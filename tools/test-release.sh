@@ -52,7 +52,7 @@ case "$1 $2" in
   "api repos/{owner}/{repo}/pulls/"*) file="$FAKE/pulls/${2##*/}" ;;
   "api repos/"*"/git/ref/heads/"*) file="$FAKE/heads/$(printf '%s' "${2#*/heads/}" | tr / _)" ;;
   "release list") answer "$FAKE/releases" "$@"; exit ;;
-  "release view") exit 1 ;;
+  "release view") [ -e "$FAKE/draft" ] || exit 1; cat "$FAKE/draft"; exit ;;
   "release create" | "release delete") echo "$*" >>"$FAKE/writes"; exit ;;
   *) echo "gh: unexpected: $*" >&2; exit 1 ;;
 esac
@@ -165,8 +165,16 @@ workflow="$root/.github/workflows/ci.yml"
 # GitHub alone evaluates these: what is checked is that they are there.
 check "ci.yml: a push runs it on main and dev only" \
   same "    branches: [main, dev]" "$(grep -E '^ +branches:' "$workflow")"
-check "ci.yml: build and publish both refuse a fork's pull request" \
-  same 2 "$(grep -cF 'github.event.pull_request.head.repo.full_name == github.repository' "$workflow")"
+# A job's condition, on one line.
+condition() {
+  awk -v job="  $1:" '$0 == job { found = 1 } found && /^    if: >-$/ { inside = 1; next }
+    inside && !/^      / { exit } inside' "$workflow" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//; s/( /(/g'
+}
+own="(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.head_ref, 'feat/') || startsWith(github.head_ref, 'fix/')))"
+check "ci.yml: build runs on a push, a release of main and this repository's own pull requests" \
+  same "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || $own" "$(condition build)"
+check "ci.yml: publish refuses a fork's pull request as well" \
+  same "needs.build.outputs.skip != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || $own)" "$(condition publish)"
 
 step ci.yml version
 step ci.yml publish
@@ -219,6 +227,42 @@ check "alpha: a branch that moved on publishes nothing" eval '[ "$status" -eq 0 
 rm "$FAKE/heads/feat_7-search"
 published
 check "alpha: a deleted branch publishes nothing" eval '[ "$status" -eq 0 ] && [ ! -s "$FAKE/writes" ]'
+
+# publish_as <branch> <channel> <version> <tag>, at the tip of dev
+publish_as() {
+  : >"$FAKE/writes"
+  run_step publish CHANNEL="$2" VERSION="$3" TAG="$4" HEAD_REF= HEAD_SHA= GITHUB_REF_NAME="$1" GITHUB_SHA="$dev"
+}
+for branch in dev main feat_x; do
+  jq -n --arg sha "$dev" '{object: {sha: $sha}}' >"$FAKE/heads/$branch"
+done
+publish_as dev beta 0.2.0-beta.4 v0.2.0-beta.4
+check "beta: published from dev as a pre-release" \
+  eval '[ "$status" -eq 0 ] && grep -q "^release create v0.2.0-beta.4 .*--target $dev .*--prerelease --latest=false\$" "$FAKE/writes"'
+publish_as main stable 0.2.0 v0.2.0
+check "stable: published from main as the latest" \
+  eval '[ "$status" -eq 0 ] && grep -q "^release create v0.2.0 .*--target $dev .*--latest\$" "$FAKE/writes"'
+echo false >"$FAKE/draft"
+publish_as dev beta 0.2.0-beta.4 v0.2.0-beta.4
+check "a version already published is not touched" eval '[ "$status" -eq 0 ] && [ ! -s "$FAKE/writes" ]'
+echo true >"$FAKE/draft"
+publish_as dev beta 0.2.0-beta.4 v0.2.0-beta.4
+check "a draft left by a failed upload is made again" \
+  same "release delete v0.2.0-beta.4
+release create v0.2.0-beta.4" "$(cut -d ' ' -f 1-3 "$FAKE/writes")"
+rm "$FAKE/draft"
+while read -r branch channel version tag; do
+  publish_as "$branch" "$channel" "$version" "$tag"
+  check "$branch does not publish $channel $version as $tag" eval '[ "$status" -eq 1 ] && [ ! -s "$FAKE/writes" ]'
+done <<'EOF'
+feat/x stable 9.0.0 v9.0.0
+feat/x alpha 0.2.0 v0.2.0
+feat/x alpha 0.2.0-alpha.feat-x.4 v0.2.0
+feat/x alpha 0.2.0-alpha.feat-y.4 v0.2.0-alpha.feat-y.4
+feat/x beta 0.2.0-beta.4 v0.2.0-beta.4
+dev stable 0.2.0 v0.2.0
+main beta 0.2.0-beta.4 v0.2.0-beta.4
+EOF
 
 # --- The old betas ----------------------------------------------------------------------------------
 

@@ -137,7 +137,9 @@ when a newer one is queued: its commit gets no build, and the newer run publishe
   character than ASCII letters, digits and `._/-` fails the run, and nothing is published: the
   name goes as it is into the notes and the API's addresses.
 - **`publish`**, once `verify` and `build` passed: the only job that writes. It runs no code of
-  the repository, no git, only `gh`. It reads the branch's tip again first: a branch that moved
+  the repository, no git, only `gh`. The version comes from `build`, which runs the branch's code, so
+  it is checked first: `main` publishes `X.Y.Z` only, `dev` its betas, a branch its own alphas. It
+  reads the branch's tip again then: a branch that moved
   or was deleted publishes nothing. A version already published stays as it is; a draft left by a
   failed upload is made again. Stable releases are marked latest, the others pre-releases.
 
@@ -266,9 +268,10 @@ former binary until it is closed.
   Gamme's own memory, not a setting. A plain `gamme update` stays on it, so `--channel alpha
   --branch feat/specs` then `--channel beta` goes there and back. **A stable release taken on
   the beta channel leaves the player on beta**: the channel is kept then too, even when it came
-  from the build and not from `--channel`. `install.sh` writes it in that one case (`--channel
-  beta` that gives a stable release): after installing another channel by hand, say `--channel`
-  once.
+  from the build and not from `--channel`. `install.sh` follows the same rule: the channel it
+  installs is the one followed from then on. It removes what was remembered, as the binary says its
+  own channel, and keeps beta when `--channel beta` gives a stable release. Its `--version` leaves
+  the memory as it is.
 - **`--version <X.Y.Z[-pre]>` installs that release exactly**, of any channel, as `install.sh
   --version` does, and goes without `--channel` and `--branch`. A version that does not exist is
   refused with the nearest published ones, and nothing is downloaded. It does not touch the

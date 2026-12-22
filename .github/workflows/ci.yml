@@ -280,9 +280,21 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
           TAG: ${{ needs.build.outputs.tag }}
         run: |
+          branch=${HEAD_REF:-$GITHUB_REF_NAME} sha=${HEAD_SHA:-$GITHUB_SHA}
+          # The channel, the version and the tag come from `build`, which runs the branch's code: a
+          # branch publishes its own channel's version only, whatever its scripts said.
+          number='[0-9]+\.[0-9]+\.[0-9]+'
+          case "$branch" in
+            main) own=stable shape="$number" ;;
+            dev) own=beta shape="$number-beta\.[0-9]+" ;;
+            *) own=alpha shape="$number-alpha\.$(printf '%s' "$branch" | LC_ALL=C tr -c 'A-Za-z0-9-' '-')\.[0-9]+" ;;
+          esac
+          if [ "$CHANNEL" != "$own" ] || ! [[ $VERSION =~ ^$shape$ ]] || [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::The build of this branch gave another channel's version: nothing was published."
+            exit 1
+          fi
           # Read right before publishing: a push over this commit publishes itself, after it, and
           # a deleted branch publishes nothing.
-          branch=${HEAD_REF:-$GITHUB_REF_NAME} sha=${HEAD_SHA:-$GITHUB_SHA}
           if tip=$(gh api "repos/$GH_REPO/git/ref/heads/$branch" --jq .object.sha 2> "$RUNNER_TEMP/tip.err"); then
             if [ "$tip" != "$sha" ]; then echo "::notice::$branch moved on to $tip: nothing is published."; exit 0; fi
           elif grep -q 'HTTP 404' "$RUNNER_TEMP/tip.err"; then
