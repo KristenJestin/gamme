@@ -281,7 +281,8 @@ fn load(piece: &Path, engraved: bool, hands: Option<&[PartHand]>) -> Result<Load
     if engraved {
         let engraved = engraver::shared().engrave(piece)?;
         let timeline =
-            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)?;
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)?
+                .with_fingers(&engraved.fingers);
         let passages = passages::of_engraved(&engraved);
         let score = Score::place(engraved)?;
         return Ok(Loaded {

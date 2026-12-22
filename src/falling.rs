@@ -764,6 +764,9 @@ mod tests {
     use crate::flash::{self, FLASH, Flashes};
     use crate::judge::{Grade, Judgement};
     use crate::keyboard::{Keyboard, Lights, is_black};
+    use crate::midi_in::MidiIn;
+    use crate::midi_out::testing::FakePorts;
+    use crate::play_screen::{Opening, PlayScreen, View};
     use crate::theme;
     use crate::timeline::{Hand, Note, Timeline};
 
@@ -1081,6 +1084,59 @@ mod tests {
             count(&with) - count(&without)
         };
         assert!(added(hex(theme::PAPER)) > 0, "on their notes");
+    }
+
+    /// The way of a piece the player opens, from its file to the falling notes. It is the play
+    /// screen's own, which reads the settings and unpacks Verovio in the user's folders: the test runs
+    /// again in a process of its own, whose folders are temporary.
+    #[gpui_kit::test]
+    fn a_score_opened_has_its_fingers_on_its_falling_notes(cx: &mut TestAppContext) {
+        const INSIDE: &str = "GAMME_TEST_OPENS_A_SCORE";
+        if std::env::var_os(INSIDE).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let name = "falling::tests::a_score_opened_has_its_fingers_on_its_falling_notes";
+            let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+            test.args(["--exact", name]).env(INSIDE, "1");
+            for (variable, folder) in [
+                ("HOME", "home"),
+                ("XDG_STATE_HOME", "state"),
+                ("XDG_CONFIG_HOME", "config"),
+                ("XDG_DATA_HOME", "data"),
+                ("XDG_CACHE_HOME", "cache"),
+            ] {
+                test.env(variable, home.path().join(folder));
+            }
+            let run = test.output().unwrap();
+            let said = String::from_utf8_lossy(&run.stdout);
+            let ran = run.status.success() && said.contains("1 passed");
+            assert!(ran, "{said}{}", String::from_utf8_lossy(&run.stderr));
+            return;
+        }
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+            crate::pixel::register(cx);
+        });
+        let piece = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/five-fingers.musicxml");
+        let opening = Opening {
+            view: View::Falling,
+            ..Opening::file(piece)
+        };
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let ports = Arc::new(FakePorts::new(&[], &[]));
+            let midi_in = MidiIn::start(ports.clone(), || None);
+            PlayScreen::new(opening, ports, &midi_in, window, cx)
+        });
+        cx.simulate_resize(size(px(1_200.), px(900.)));
+        cx.run_until_parked();
+        // The figures alone are drawn in rows thinner than a cell, in the paper's colour.
+        let thin = cx.update(|window, _| px(CELL).scale(window.scale_factor()));
+        let rows = painted(cx)
+            .iter()
+            .filter(|(at, color)| *color == hex(theme::PAPER) && at.size.height < thin)
+            .count();
+        assert!(rows >= 30, "{rows} rows of figures");
     }
 
     /// A piece paused at its start, drawn as the play screen draws it: nothing asks for a frame.
