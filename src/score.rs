@@ -6,6 +6,7 @@
 //! empty groups of notes and measures pulling boxes to the origin).
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use resvg::usvg::{self, fontdb, roxmltree};
@@ -126,10 +127,15 @@ impl Score {
         let mut parts = Parts::default();
         for svg in &engraved.pages {
             let svg = parts.read(svg)?;
-            pages.push(
-                usvg::Tree::from_str(&svg, &options)
-                    .map_err(|error| format!("a page cannot be read: {error}"))?,
-            );
+            let tree = |svg: &str| {
+                usvg::Tree::from_str(svg, &options)
+                    .map_err(|error| format!("a page cannot be read: {error}"))
+            };
+            let page = tree(&svg)?;
+            pages.push(match fit_header(&page, &svg) {
+                Some(svg) => tree(&svg)?,
+                None => page,
+            });
         }
         let wanted = parts.wanted(&engraved.events);
         let mut placed = HashMap::new();
@@ -338,7 +344,12 @@ struct Parts {
 }
 
 impl Parts {
-    /// Reads a page, and gives it back with an id on each notehead.
+    /// Reads a page, and gives it back with an id on each notehead and each text of its header
+    /// ([`HEADER`]), and its texts without their tooltips.
+    ///
+    /// Verovio labels a title with a `<title>` (a browser's tooltip), first in the `<tspan>` that
+    /// places it. usvg skips the label but keeps the blank before it, and gives that blank the
+    /// place: the title itself, left with none, is drawn around the left edge, cut.
     fn read(&mut self, svg: &str) -> Result<String> {
         let options = roxmltree::ParsingOptions {
             allow_dtd: true,
@@ -352,9 +363,25 @@ impl Parts {
                     .attribute("class")
                     .is_some_and(|classes| classes.split_whitespace().any(|c| c == class))
         }
-        // Where an id goes, after `<g`, in the order of the text.
-        let mut ids: Vec<(usize, String)> = Vec::new();
+        // What is put in place of what, in the order of the text.
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        let mut headers = 0;
         for node in document.descendants() {
+            let name = node.tag_name().name();
+            if name == "title"
+                && node
+                    .ancestors()
+                    .any(|above| above.tag_name().name() == "text")
+            {
+                edits.push((node.range(), String::new()));
+            } else if name == "text"
+                && node.attribute("id").is_none()
+                && node.ancestors().any(|above| is(above, "pgHead"))
+            {
+                let at = node.range().start + "<text".len();
+                edits.push((at..at, format!(" id=\"{HEADER}{headers}\"")));
+                headers += 1;
+            }
             let Some(id) = node.attribute("id") else {
                 continue;
             };
@@ -374,7 +401,8 @@ impl Parts {
                     Some(head_id) => head_id.to_owned(),
                     None if svg[head.range().start..].starts_with("<g") => {
                         let head_id = format!("{id}-head");
-                        ids.push((head.range().start + "<g".len(), head_id.clone()));
+                        let at = head.range().start + "<g".len();
+                        edits.push((at..at, format!(" id=\"{head_id}\"")));
                         head_id
                     }
                     None => continue,
@@ -382,12 +410,12 @@ impl Parts {
                 self.heads.insert(id.to_owned(), head_id);
             }
         }
-        let mut page = String::with_capacity(svg.len() + ids.len() * 24);
+        let mut page = String::with_capacity(svg.len() + edits.len() * 24);
         let mut from = 0;
-        for (at, id) in ids {
-            page.push_str(&svg[from..at]);
-            page.push_str(&format!(" id=\"{id}\""));
-            from = at;
+        for (range, text) in edits {
+            page.push_str(&svg[from..range.start]);
+            page.push_str(&text);
+            from = range.end;
         }
         page.push_str(&svg[from..]);
         Ok(page)
@@ -433,6 +461,64 @@ fn fonts() -> Arc<fontdb::Database> {
             Arc::new(fonts)
         })
         .clone()
+}
+
+/// The id of each text of a page's header (its title, or its credits), before its number there.
+const HEADER: &str = "page-header-";
+
+/// `svg`, the page `tree` was read from, with the texts of its header that are wider than its
+/// systems made smaller, to their width: Verovio neither breaks nor shrinks a long title. `None`
+/// when they all fit. Nothing else moves.
+fn fit_header(tree: &usvg::Tree, svg: &str) -> Option<String> {
+    let mut fits = Vec::new();
+    header_fits(
+        tree.root(),
+        usvg::Transform::default(),
+        tree.size().width(),
+        &mut fits,
+    );
+    if fits.is_empty() {
+        return None;
+    }
+    Some(fits.iter().fold(svg.to_owned(), |svg, (id, fit)| {
+        let id = format!(" id=\"{id}\"");
+        let (k, x, y) = (fit.sx, fit.tx, fit.ty);
+        let fitted = format!("{id} transform=\"matrix({k} 0 0 {k} {x} {y})\"");
+        svg.replacen(&id, &fitted, 1)
+    }))
+}
+
+/// The transform that brings each text of the header that is out of the page's margins between
+/// them, on the foot it had, by its id; `parent` the transform above `group`.
+fn header_fits(
+    group: &usvg::Group,
+    parent: usvg::Transform,
+    page_width: f32,
+    out: &mut Vec<(String, usvg::Transform)>,
+) {
+    let transform = parent.pre_concat(group.transform());
+    for node in group.children() {
+        match node {
+            usvg::Node::Group(child) => header_fits(child, transform, page_width, out),
+            usvg::Node::Text(text) if text.id().starts_with(HEADER) => {
+                let area = Area::of(text.bounding_box());
+                // The text is placed from the left margin; the right one is as wide.
+                let room = (page_width - 2. * transform.tx) / transform.sx;
+                if area.left >= 0. && area.right <= room {
+                    continue;
+                }
+                let k = (room / area.width()).min(1.);
+                let width = area.width() * k;
+                let left = (area.left + (area.width() - width) / 2.)
+                    .min(room - width)
+                    .max(0.);
+                let (x, y) = (left - area.left * k, area.bottom * (1. - k));
+                let fit = usvg::Transform::from_row(k, 0., 0., k, x, y);
+                out.push((text.id().to_owned(), fit));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Places every node of `group` whose id is `wanted`, `parent` the transform above it.
@@ -674,6 +760,104 @@ mod tests {
             matches!(&entries[..], [one] if one.starts_with("verovio-")),
             "{entries:?}"
         );
+    }
+
+    /// The exercise engraved under `title`: the pages as Verovio drew them, and the score.
+    fn titled(title: &str) -> (Vec<String>, Score) {
+        let folder = tempfile::tempdir().unwrap();
+        let exercise =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exercise-in-c.musicxml");
+        let exercise = std::fs::read_to_string(exercise).unwrap();
+        let named = "<work-title>Exercise in C</work-title>";
+        assert!(exercise.contains(named));
+        let piece = folder.path().join("titled.musicxml");
+        let title = format!("<work-title>{title}</work-title>");
+        std::fs::write(&piece, exercise.replace(named, &title)).unwrap();
+        let engraver = engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let engraved = engraver.engrave(&piece).unwrap();
+        let pages = engraved.pages.clone();
+        (pages, Score::place(engraved).unwrap())
+    }
+
+    /// The box of the text on the first page that says `what`, all of it.
+    fn text(score: &Score, what: &str) -> Area {
+        fn find(group: &usvg::Group, parent: usvg::Transform, what: &str) -> Option<Area> {
+            let transform = parent.pre_concat(group.transform());
+            group.children().iter().find_map(|node| match node {
+                usvg::Node::Group(child) => find(child, transform, what),
+                usvg::Node::Text(text) => {
+                    let said: String = text.chunks().iter().map(|chunk| chunk.text()).collect();
+                    (said.trim() == what).then(|| ink(node, transform))?
+                }
+                _ => None,
+            })
+        }
+        find(score.pages()[0].root(), usvg::Transform::default(), what)
+            .unwrap_or_else(|| panic!("{what:?} is not on the page"))
+    }
+
+    /// Whether `title` is whole on the first page, over its first system and in its middle.
+    fn assert_over_the_score(score: &Score, title: Area) {
+        let (width, _) = score.page_size(0);
+        assert!(
+            title.left >= 0. && title.right <= width && title.top >= 0.,
+            "{title:?} is cut by a page {width} wide"
+        );
+        let system = score.measures()[0].area;
+        assert!(title.bottom <= system.top, "{title:?} is on {system:?}");
+        let middle = (title.left + title.right) / 2.;
+        assert!(
+            (middle - width / 2.).abs() < width * 0.01,
+            "{title:?} is not in the middle of a page {width} wide"
+        );
+    }
+
+    /// Whether each system is where Verovio drew it on `pages`.
+    fn assert_systems_unmoved(pages: &[String], score: &Score) {
+        let mut parts = Parts::default();
+        for page in pages {
+            parts.read(page).unwrap();
+        }
+        let systems: HashSet<String> = parts.systems.into_values().collect();
+        let places = |trees: &[usvg::Tree]| {
+            let mut placed = HashMap::new();
+            for (page, tree) in trees.iter().enumerate() {
+                let parent = usvg::Transform::default();
+                collect(tree.root(), parent, page, &systems, &mut placed);
+            }
+            placed
+        };
+        let options = usvg::Options {
+            fontdb: fonts(),
+            ..usvg::Options::default()
+        };
+        let drawn: Vec<usvg::Tree> = pages
+            .iter()
+            .map(|page| usvg::Tree::from_str(page, &options).unwrap())
+            .collect();
+        let drawn = places(&drawn);
+        assert_eq!(drawn.len(), systems.len());
+        assert_eq!(places(score.pages()), drawn);
+    }
+
+    #[test]
+    fn a_short_title_is_whole_over_the_score() {
+        let (pages, score) = titled("Exercise in C");
+        assert_over_the_score(&score, text(&score, "Exercise in C"));
+        assert_systems_unmoved(&pages, &score);
+    }
+
+    #[test]
+    fn a_title_longer_than_the_first_system_is_whole_over_the_score() {
+        let title = "An Exercise in C, Written to Be Longer Than the First System of Its Own Score, \
+                     With Every One of Its Words Kept on the Page";
+        let (pages, score) = titled(title);
+        let area = text(&score, title);
+        assert_over_the_score(&score, area);
+        // It takes the room there is, no less.
+        let (width, _) = score.page_size(0);
+        assert!(area.width() > width * 0.9, "{area:?} of {width}");
+        assert_systems_unmoved(&pages, &score);
     }
 
     #[test]
