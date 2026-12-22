@@ -435,13 +435,19 @@ impl Parts {
     }
 }
 
-/// The system's fonts, read once: Verovio's titles ask for "Times, serif".
+/// Bravura, the font Verovio engraves in, as it ships it. It draws the score's symbols as shapes,
+/// but writes those within a text (a tempo mark's note) as characters of this font, which the page
+/// carries as a WOFF2 `@font-face`: usvg reads none, and no other font has them.
+const MUSIC: &[u8] = include_bytes!("../assets/fonts/Bravura.otf");
+
+/// The system's fonts and [`MUSIC`], read once: Verovio's titles ask for "Times, serif".
 fn fonts() -> Arc<fontdb::Database> {
     static FONTS: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
     FONTS
         .get_or_init(|| {
             let mut fonts = fontdb::Database::new();
             fonts.load_system_fonts();
+            fonts.load_font_source(fontdb::Source::Binary(Arc::new(MUSIC)));
             // fontdb's own serif is "Times New Roman"; without it, it may take a symbol font.
             let serif = [
                 "Times New Roman",
