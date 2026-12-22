@@ -437,6 +437,8 @@ impl Render for Home {
             .overflow_y_scroll()
             .flex()
             .justify_center()
+            // As high as what it holds: stretched to the window, it would leave nothing to scroll.
+            .items_start()
             // A file dragged over the window says where it would go.
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(palette(cx).hover))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
