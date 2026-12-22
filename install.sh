@@ -229,6 +229,17 @@ clear_leftovers() {
   done
 }
 
+# Renames the new binary $2 over the former one in the folder $1, while no `gamme update` is between
+# reading which build is in place and replacing it: it holds the folder locked then, a moment. Without
+# `flock`, or a lock that never comes, the install asked for goes on.
+place() {
+  if command -v flock >/dev/null 2>&1 &&
+    flock -w 60 "$1" mv -f "$2" "$1/gamme" 2>/dev/null; then
+    return 0
+  fi
+  mv -f "$2" "$1/gamme"
+}
+
 # Removes what an install wrote, the files named here: no clone nor archive needed.
 uninstall() {
   clear_leftovers "$1"
@@ -308,7 +319,7 @@ main() {
       misuse "$version is not a version (X.Y.Z, or X.Y.Z-pre)"
   fi
 
-  for program in curl tar sha256sum sort uname; do
+  for program in curl tar sha256sum sort sync uname; do
     command -v "$program" >/dev/null 2>&1 || fail "$program is needed"
   done
   [ "$(printf '1.10\n1.9\n' | sort -V 2>/dev/null | head -n 1)" = 1.9 ] ||
@@ -316,7 +327,8 @@ main() {
   [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || fail "there are packages for Linux x86_64 only"
 
   work=$(mktemp -d)
-  trap 'rm -rf "$work"' EXIT
+  beside=
+  trap 'rm -rf "$work" ${beside:+"$beside"}' EXIT
   answer="$work/answer.json"
   if [ -n "$version" ]; then
     name="gamme-$version-x86_64-linux.tar.gz"
@@ -389,9 +401,17 @@ main() {
   if [ -e "$bin/gamme" ]; then updating=yes; fi
   mkdir -p "$bin"
   clear_leftovers "$bin"
-  # Beside it, then renamed over it: a running Gamme keeps its own file.
-  install -m 0755 "$work/unpacked/$folder/gamme" "$bin/.gamme.new"
-  mv -f "$bin/.gamme.new" "$bin/gamme"
+  # Beside it, then renamed over it: a running Gamme keeps its own file. In a folder of its own,
+  # named as an update's (`clear_leftovers`): another install never writes the file renamed here.
+  mkdir -m 0700 "$bin/.gamme-update-$$-0" || fail "cannot make a folder in $bin: nothing was installed"
+  beside=$bin/.gamme-update-$$-0
+  install -m 0755 "$work/unpacked/$folder/gamme" "$beside/gamme"
+  # On the disk before the rename, which could reach it first: a power cut would leave the name on a
+  # damaged binary. A `sync` that takes no file flushes everything, which does as well.
+  sync "$beside/gamme" || fail "the new binary cannot be written to the disk: nothing was installed"
+  place "$bin" "$beside/gamme"
+  # Whichever build a power cut leaves now is whole: this is said, not undone.
+  sync "$bin" || say "install.sh: a power cut now could bring the former version back." >&2
   # The binary is installed: the launcher's files failing (a folder that cannot be written) is
   # said, not undone.
   desktop_files "$work/unpacked/$folder" "$bin/gamme" "$data" ||
