@@ -120,12 +120,16 @@ step. Then passages are joined two by two, and so on up to the whole piece.
   once.
 - **Joined**: a joined passage starts at step 4 (both hands, wait off), not at the first: its hands
   were learnt apart already.
-- **The count**: a fault starts it again at once. A run stopped midway does not count, and does not
-  start it again. It is not kept: on reopening, the step is, and the count is at 0.
+- **The count**: a fault starts it again at once. A run stopped midway (left, restarted, or a seek)
+  does not count, and does not start it again. A pause is not a stop: resumed where it stood, the
+  run is the same, and counts. The count is not kept: on reopening, the step is, and the count is
+  at 0.
 - **A passed step** pauses the piece until the player goes on.
-- **An earlier step** can be played again, of any passage up to where the player stands: nothing is
-  lost, and going on comes back to where he stood.
-- **Nothing to play**: a step whose hand has no note in the passage is passed over.
+- **A step already passed** can be played again, of any passage: nothing is lost, and going on comes
+  back to where the player stood.
+- **Nothing to play**: a step whose hand has no note in the passage is passed over. It is not kept
+  as passed: if the player corrects the hands of a MIDI file and that hand now has notes, the step
+  opens again and comes first. The steps really passed stay passed, later ones included.
 - **Leaving** the ladder to play freely is always possible. Stars are earned on the whole piece only
   (§5.3).
 

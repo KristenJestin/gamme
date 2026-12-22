@@ -8,20 +8,23 @@
 //!   has the same id: it is climbed once.
 //! - **The steps** are [`STEPS`]. A joined passage starts at [`JOINED`], both hands without the
 //!   wait: its hands were learnt apart already. A step whose hand has no note in the passage is
-//!   passed without being played: there is nothing to play in it.
+//!   passed over: there is nothing to play in it. It is not one passed: once the hand has notes
+//!   (the player corrected the hands of a MIDI file), it is the next to play, and the steps
+//!   passed after it still are.
 //! - **A run** is one pass over the passage, every note it owes judged. It is clean without a note
 //!   missed or a wrong key and, once the wait is off, without a late note either. [`CLEAN_RUNS`]
 //!   clean ones in a row pass the step. A fault starts the count again as soon as it is made. A
-//!   run stopped midway has notes never judged: it counts for nothing, and takes nothing away.
+//!   run stopped midway (left, or a seek) has notes never judged: it counts for nothing, and takes
+//!   nothing away. A pause is no stop: resumed where it stood, the run is the same.
 //! - **A miss is said late**, some 350 ms after its note, when the next pass may have begun: the
 //!   runs are told apart by the pass of each judgement, and a pass that is over waits for the
 //!   notes it still owes. The count is read from the runs in the order they were played, not in
 //!   the order they were judged: a fault takes nothing from the run before it.
 //! - **A step passed** stops the climb ([`Ladder::waiting`]) until the player goes on
 //!   ([`Ladder::go_on`]).
-//! - **An earlier step** ([`Ladder::practise`]) can be played again, of any passage up to where the
-//!   player stands: it takes nothing away, and going on comes back to where he stood.
-//! - **What is kept** is how many steps of each passage are passed, by [`Passage::id`]. The count
+//! - **A step passed** can be played again ([`Ladder::practise`]), of any passage: it takes nothing
+//!   away, and going on comes back to where the player stood.
+//! - **What is kept** is the steps passed of each passage, by [`Passage::id`]. The count
 //!   of clean runs is not: they are in a row in one sitting. An id no passage has any more (the
 //!   cutting changed) is not looked at.
 
@@ -30,7 +33,7 @@
     expect(dead_code, reason = "the play screen climbs it next (#22)")
 )]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use crate::judge::{Grade, Judgement};
@@ -62,8 +65,8 @@ const fn step(playing: Playing, speed: u32, wait: bool) -> Step {
     }
 }
 
-/// The steps of a passage, the first one first. What is kept of a passage is how many are passed:
-/// another list of steps is another format of the progress (`progress.rs`).
+/// The steps of a passage, the first one first. What is kept of a passage is the places of those
+/// passed: another list of steps is another format of the progress (`progress.rs`).
 pub const STEPS: [Step; 8] = [
     step(Playing::Right, SLOW, true),
     step(Playing::Left, SLOW, true),
@@ -98,15 +101,25 @@ pub struct Climb {
     pub measures: Range<usize>,
     /// The first of its steps: [`JOINED`] for a joined passage, which has none before it.
     pub first: usize,
-    /// How many of its steps are passed, up to all of [`STEPS`].
-    pub passed: usize,
+    /// Which of its steps were passed, played that is.
+    passed: [bool; STEPS.len()],
     /// The notes of each hand in it: right, left.
     notes: [usize; 2],
 }
 
 impl Climb {
+    /// Whether `step` was passed: one passed over is not.
+    pub fn passed(&self, step: usize) -> bool {
+        self.passed.get(step).is_some_and(|&passed| passed)
+    }
+
+    /// Its first step left: not passed, and with something to play.
+    pub fn next(&self) -> Option<usize> {
+        (self.first..STEPS.len()).find(|&step| !self.passed[step] && self.owed(step) > 0)
+    }
+
     pub fn learnt(&self) -> bool {
-        self.passed >= STEPS.len()
+        self.next().is_none()
     }
 
     /// How many notes a run at `step` owes.
@@ -128,13 +141,6 @@ impl Climb {
             _ => "both hands",
         };
         format!("{hands}, {} %", STEPS[step].speed)
-    }
-
-    /// Passes the steps that have nothing to play.
-    fn settle(&mut self) {
-        while !self.learnt() && self.owed(self.passed) == 0 {
-            self.passed += 1;
-        }
     }
 }
 
@@ -190,7 +196,7 @@ impl Ladder {
     pub fn new(
         levels: &[Vec<Passage>],
         timeline: &Timeline,
-        passed: &BTreeMap<String, u32>,
+        passed: &BTreeMap<String, BTreeSet<u32>>,
     ) -> Option<Self> {
         let mut climbs: Vec<Climb> = Vec::new();
         let mut places: HashMap<String, usize> = HashMap::new();
@@ -201,17 +207,16 @@ impl Ladder {
                 let place = |passage: &Passage| {
                     let id = passage.id();
                     *places.entry(id.clone()).or_insert_with(|| {
-                        let kept = passed.get(&id).map_or(0, |&passed| passed as usize);
-                        let first = if level == 0 { 0 } else { JOINED };
-                        let mut climb = Climb {
-                            id,
+                        let kept = passed.get(&id);
+                        climbs.push(Climb {
                             measures: passage.measures.clone(),
-                            first,
-                            passed: kept.clamp(first, STEPS.len()),
+                            first: if level == 0 { 0 } else { JOINED },
+                            passed: std::array::from_fn(|step| {
+                                kept.is_some_and(|kept| kept.contains(&(step as u32)))
+                            }),
                             notes: notes(timeline, &passage.measures),
-                        };
-                        climb.settle();
-                        climbs.push(climb);
+                            id,
+                        });
                         climbs.len() - 1
                     })
                 };
@@ -244,13 +249,14 @@ impl Ladder {
         &self.levels
     }
 
-    /// Where the player stands: the first passage not learnt and its first step not passed; the
-    /// last step of the whole piece once everything is learnt.
+    /// Where the player stands: the first passage not learnt and its first step left; the last
+    /// step of the whole piece once everything is learnt.
     pub fn standing(&self) -> (usize, usize) {
-        let last = self.climbs.len() - 1;
-        let passage = self.climbs.iter().position(|climb| !climb.learnt());
-        let passage = passage.unwrap_or(last);
-        (passage, self.climbs[passage].passed.min(STEPS.len() - 1))
+        self.climbs
+            .iter()
+            .enumerate()
+            .find_map(|(passage, climb)| Some((passage, climb.next()?)))
+            .unwrap_or((self.climbs.len() - 1, STEPS.len() - 1))
     }
 
     /// The passage practised and its step, by their places in [`Ladder::climbs`] and [`STEPS`].
@@ -297,14 +303,13 @@ impl Ladder {
         self.start(passage, step);
     }
 
-    /// Whether the player may practise `step` of `passage`: he stands there, or was there before,
-    /// and there is something to play.
+    /// Whether the player may practise `step` of `passage`: he stands there, or passed it, and
+    /// there is something to play.
     pub fn open(&self, passage: usize, step: usize) -> bool {
-        let standing = self.standing();
         let Some(climb) = self.climbs.get(passage).filter(|_| step < STEPS.len()) else {
             return false;
         };
-        ((passage, step) == standing || (passage <= standing.0 && step < climb.passed))
+        ((passage, step) == self.standing() || climb.passed(step))
             && step >= climb.first
             && climb.owed(step) > 0
     }
@@ -377,11 +382,7 @@ impl Ladder {
             _ => self.waiting = true,
         }
         let climb = &mut self.climbs[self.passage];
-        let again = self.step < climb.passed;
-        if !again {
-            climb.passed = self.step + 1;
-            climb.settle();
-        }
+        let again = std::mem::replace(&mut climb.passed[self.step], true);
         Some(News::Passed {
             again,
             learnt: !again && climb.learnt(),
@@ -468,10 +469,11 @@ mod tests {
         piece(measures, |_, _| false)
     }
 
-    fn kept(passed: &[(&str, u32)]) -> BTreeMap<String, u32> {
+    /// The first `passed` steps of each passage.
+    fn kept(passed: &[(&str, u32)]) -> BTreeMap<String, BTreeSet<u32>> {
         passed
             .iter()
-            .map(|&(id, passed)| (id.to_owned(), passed))
+            .map(|&(id, passed)| (id.to_owned(), (0..passed).collect()))
             .collect()
     }
 
@@ -492,6 +494,8 @@ mod tests {
         wrong: Option<usize>,
         /// A key for no note, struck just before the loop comes round and read just after.
         seam: bool,
+        /// Paused after this many notes, then resumed there.
+        paused: Option<usize>,
         /// Stopped after this many notes.
         stopped: Option<usize>,
     }
@@ -501,6 +505,7 @@ mod tests {
         late: None,
         wrong: None,
         seam: false,
+        paused: None,
         stopped: None,
     };
 
@@ -619,6 +624,15 @@ mod tests {
                     news.extend(self.hear(ladder));
                     return news;
                 }
+                if play.paused == Some(rank) {
+                    for playing in [false, false, true] {
+                        self.judge.at(Moment {
+                            playing,
+                            ..self.moment(note.on_ms - 200.)
+                        });
+                        news.extend(self.hear(ladder));
+                    }
+                }
                 let after = latency
                     + match play.late == Some(rank) {
                         true => 200. * speed,
@@ -696,7 +710,7 @@ mod tests {
             }]
         );
         assert!(ladder.waiting());
-        assert_eq!(ladder.climbs()[0].passed, 1);
+        assert_eq!(ladder.climbs()[0].next(), Some(1));
         // Nothing counts until the player goes on, and the step shown is the one passed.
         assert!(player.run(&mut ladder, CLEAN).is_empty());
         assert_eq!((ladder.practised(), ladder.clean()), ((0, 0), 3));
@@ -754,7 +768,7 @@ mod tests {
             );
             assert_eq!(ladder.clean(), 0, "step {step}, {grade:?}");
             assert_eq!(player.run(&mut ladder, CLEAN), [News::Clean(1)]);
-            assert_eq!(ladder.climbs()[0].passed, step as usize, "not passed");
+            assert_eq!(ladder.climbs()[0].next(), Some(step as usize), "not passed");
         }
     }
 
@@ -941,6 +955,30 @@ mod tests {
     }
 
     #[test]
+    fn a_run_paused_and_resumed_where_it_stood_is_the_same_run() {
+        let timeline = full(8);
+        for step in [0, 6] {
+            let mut ladder = ladder(&timeline, &[("1-4", step)]);
+            let mut player = Player::at(&ladder, &timeline);
+            let paused = Play {
+                paused: Some(8),
+                ..CLEAN
+            };
+            assert_eq!(player.run(&mut ladder, paused), [News::Clean(1)]);
+            // What was played before the pause is still of the run.
+            let wrong = Play {
+                wrong: Some(3),
+                ..paused
+            };
+            assert!(matches!(
+                player.run(&mut ladder, wrong)[..],
+                [News::Fault { .. }]
+            ));
+            assert_eq!(ladder.clean(), 0, "step {step}");
+        }
+    }
+
+    #[test]
     fn a_player_climbs_the_whole_piece_in_order() {
         let timeline = full(8);
         let mut ladder = ladder(&timeline, &[]);
@@ -1039,8 +1077,8 @@ mod tests {
         let ladder = ladder(&timeline, &[]);
         assert_eq!(ids(&ladder), ["1-4", "5-8", "9-10", "1-8", "1-10"]);
         assert_eq!(ladder.levels()[1], [3, 2]);
-        assert_eq!(ladder.climbs()[2].passed, 0, "from its first step");
-        assert_eq!(ladder.climbs()[3].passed, JOINED);
+        assert_eq!(ladder.climbs()[2].next(), Some(0), "from its first step");
+        assert_eq!(ladder.climbs()[3].next(), Some(JOINED));
     }
 
     #[test]
@@ -1057,6 +1095,38 @@ mod tests {
             climb(&mut ladder, &timeline);
         }
         assert_eq!(ladder.practised(), (1, 0));
+    }
+
+    #[test]
+    fn a_step_passed_over_opens_again_once_its_hand_has_notes() {
+        const ID: &str = "0123456789abcdef01234567";
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::at(&home.path().join("state/gamme"));
+        // The hands of a MIDI file, all given to the right at first.
+        let before = piece(8, |_, hand| hand == Hand::Left);
+        let mut ladder = ladder(&before, &[]);
+        let mut climbed = Vec::new();
+        for _ in 0..3 {
+            let (passage, step) = ladder.practised();
+            climbed.push(step);
+            climb(&mut ladder, &before);
+            let id = &ladder.climbs()[passage].id;
+            store.pass_step(ID, id, step as u32).unwrap();
+        }
+        assert_eq!(climbed, [0, 2, 3], "the left hand's is passed over");
+        assert!(!ladder.climbs()[0].passed(1), "which is not passed");
+        // Corrected: the left hand has notes.
+        let after = full(8);
+        let levels = passages::of_midi(&after);
+        let mut ladder = Ladder::new(&levels, &after, &store.load(ID).ladder).unwrap();
+        assert_eq!(ladder.practised(), (0, 1), "the step opened again first");
+        for step in [0, 2, 3] {
+            assert!(ladder.climbs()[0].passed(step), "{step} still passed");
+            assert!(ladder.open(0, step), "{step}");
+        }
+        assert!(!ladder.open(0, 4), "what was not passed stays locked");
+        climb(&mut ladder, &after);
+        assert_eq!(ladder.practised(), (0, 4), "on past those passed");
     }
 
     #[test]
@@ -1079,15 +1149,26 @@ mod tests {
         let ladder = ladder(&timeline, &[("1-5", 8), ("6-8", 3), ("", 2), ("5-8", 2)]);
         assert_eq!(ids(&ladder), ["1-4", "5-8", "1-8"]);
         assert_eq!(ladder.practised(), (0, 0));
-        assert_eq!(ladder.climbs()[1].passed, 2, "kept for when he gets there");
+        assert_eq!(
+            ladder.climbs()[1].next(),
+            Some(2),
+            "kept for when he gets there"
+        );
     }
 
     #[test]
-    fn more_steps_passed_than_there_are_is_all_of_them() {
+    fn steps_there_are_not_are_not_looked_at() {
         let timeline = full(8);
-        let ladder = ladder(&timeline, &[("1-4", u32::MAX), ("1-8", 1)]);
-        assert_eq!(ladder.climbs()[0].passed, STEPS.len());
-        assert_eq!(ladder.climbs()[2].passed, JOINED, "never before its first");
+        let mut passed = kept(&[("1-4", 8), ("1-8", 1)]);
+        passed.insert("5-8".to_owned(), BTreeSet::from([0, 8, u32::MAX]));
+        let ladder = Ladder::new(&passages::of_midi(&timeline), &timeline, &passed).unwrap();
+        assert!(ladder.climbs()[0].learnt());
+        assert_eq!(ladder.practised(), (1, 1));
+        assert_eq!(
+            ladder.climbs()[2].next(),
+            Some(JOINED),
+            "never before its first"
+        );
     }
 
     #[test]
@@ -1111,7 +1192,9 @@ mod tests {
             ("9-16", 8, "the whole piece, both hands, 50 %"),
             ("1-16", 8, "the whole piece, both hands, 100 %"),
         ] {
-            store.pass_steps(ID, id, passed).unwrap();
+            for step in 0..passed {
+                store.pass_step(ID, id, step).unwrap();
+            }
             let ladder = open();
             assert_eq!(ladder.sentence(&NONE), wanted);
             assert_eq!(ladder.clean(), 0, "the count is not kept");
