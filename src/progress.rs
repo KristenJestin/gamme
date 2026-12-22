@@ -469,7 +469,7 @@ impl Store {
                              the same piece may undo a change: {error}"
                         );
                     });
-                    return Ok(None);
+                    return Err(io::ErrorKind::Unsupported.into());
                 }
             }
             if Instant::now() >= until {
