@@ -175,7 +175,7 @@ curl -fsSL https://raw.githubusercontent.com/KristenJestin/gamme/dev/install.sh 
 `main` has an `install.sh` once the first stable release is out; until then take `dev`'s, or
 the line each release's notes give, of its own commit. From a clone, `./install.sh` does the
 same. No Rust and no root are needed: `curl`, `tar`, `sha256sum`, GNU `sort` (it compares
-versions) and `uname`, on Linux x86_64, all checked first. Its body is one function called on its
+versions), `sync` and `uname`, on Linux x86_64, all checked first. Its body is one function called on its
 last line, so a download cut short runs nothing. It follows Flottille's `install.sh`.
 
 - **Which release**, read from GitHub's API (`/releases/latest`, `/releases/tags/v<version>`,
@@ -205,7 +205,9 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
   checks the file a line names, which could be another.
 - **Installed**: the binary is written beside (`~/.local/bin/.gamme.new`), then renamed over
   `gamme`, so a window already open keeps its own file, and the former version until it is
-  closed. The desktop entry and the icon go from the archive's `share/` to `$XDG_DATA_HOME`
+  closed. It is flushed to the disk before the rename, and the folder after it, as `gamme update`
+  does ("Updating", "A power cut"). It puts in place what it was asked for, whatever is there,
+  an older build too. The desktop entry and the icon go from the archive's `share/` to `$XDG_DATA_HOME`
   (`~/.local/share` by default), the entry's `Exec=` naming the binary's real path, quoted and
   escaped as the Desktop Entry spec says when it holds another character than letters, digits
   and `/._+-`. The launcher's files failing is said, not undone.
@@ -287,6 +289,18 @@ former binary until it is closed.
 - **The same version is not installed again**: it says so and replaces nothing. **An older one
   is refused**, whether it is the latest of the channel (a numbering change left it below this
   build) or the version asked for. `--force` installs either.
+- **Two updates at once**: from the moment it reads which build is in place until it has replaced
+  it, an update holds the binary's folder locked, so another waits for its turn (a minute at most,
+  then it fails and replaces nothing). It reads that version again then: **a newer build put there
+  since it looked stays**, it says so in one sentence, and exits 0. It is replaced all the same when
+  the channel was changed on purpose, that is when `--channel` asks for one that does not give
+  such a build (`--channel stable` over a beta; the beta channel gives stable releases too), or
+  with `--force`. A build in place that does not say its version is replaced. From the window,
+  any build put there since it started stays. `install.sh` takes the same lock for its rename when
+  `flock` is there. On a file system without locks, the version is read again all the same.
+- **A power cut**: the new binary is flushed to the disk before it is renamed over the old one, and
+  the folder after. A binary that cannot be flushed replaces nothing. A folder that cannot be is
+  said, not undone: a power cut then leaves the old binary or the new one, whole.
 - **Leftovers**: an update killed midway leaves its folder beside the binary. The next `gamme
   update`, even one with nothing to install, `install.sh` once it has a build to install, or
   `install.sh --uninstall` removes it, and only it: a folder named exactly
