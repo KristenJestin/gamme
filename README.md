@@ -31,7 +31,8 @@ by default), one private file per piece, never sent anywhere: the stars (the bes
 earned, never lowered), the best score at each speed, the history of the last 200 runs, and the
 steps passed on the practice ladder. A piece removed and imported again gets them all back, as it is
 the same piece. Two Gamme windows on the same piece both keep what they add, and a file of a format
-this version does not know is shown as far as it can be read, never changed.
+this version does not know is shown as far as it can be read, never changed: what is then played on
+that piece is not kept.
 
 ## Playing a piece
 

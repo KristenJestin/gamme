@@ -24,14 +24,14 @@
 //! - **A change** reads the file, applies the run or the steps and writes it again, one at a time
 //!   whatever the process (`Store::change`): it holds a lock (`flock`) on the progress folder
 //!   itself, so no lock file is ever left, and the system frees it when its process dies. Reading
-//!   takes no lock: a file is replaced whole. A lock still held by another after [`WAIT`] fails
-//!   the change, and the file stays as it is. Where folders cannot be locked (some network file
-//!   systems), the changes take turns in the process only.
+//!   takes no lock: a file is replaced whole. A lock still held by another process after [`WAIT`]
+//!   fails the change, and the file stays as it is. Where folders cannot be locked (some network
+//!   file systems), the changes take turns in the process only, and the error output says so.
 //! - **What cannot be read** never loses the piece nor stops a run: a file that is not JSON, or
 //!   whose parts are not what they should be, shows what could be read and nothing more. Before
 //!   the next change replaces it, its content is kept beside it as
 //!   `<id>.json.unreadable-<seconds>`. Keys this version does not know are written back as they
-//!   were. A file of a newer format (`version` above [`FORMAT`], or anything but a whole number)
+//!   were. A file of a newer format (`version` above [`FORMAT`], or not written as a whole number)
 //!   is read the same way for what is shown, but never written nor copied aside: another version's
 //!   meanings are not ours to change. A key written twice in one object, which Gamme never does,
 //!   is read as the last one says, unnoticed.
@@ -39,8 +39,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -55,11 +56,11 @@ pub const FORMAT: u64 = 1;
 /// How many runs a piece keeps: the latest ones.
 pub const HISTORY: usize = 200;
 
-/// How long a change waits for its turn: far more than the others take, unless one of them is
+/// How long a change waits for another process's: far more than one takes, unless that process is
 /// stuck, and short enough not to hold the background threads the window counts on.
 const WAIT: Duration = Duration::from_secs(5);
 
-/// How often it looks whether its turn came.
+/// How often it looks whether the other process is done.
 const LOOK: Duration = Duration::from_millis(2);
 
 /// One run that ended, as it is kept.
@@ -325,8 +326,8 @@ pub struct Store {
     wait: Duration,
 }
 
-/// The changes of progress files take turns in the process, even where the folder cannot be
-/// locked ([`Store::turn`]).
+/// The changes of progress files take turns in the process, before the folder's lock is asked for
+/// ([`Store::turn`]).
 static CHANGES: Mutex<()> = Mutex::new(());
 
 /// The turn of one change, over when it goes.
@@ -346,16 +347,10 @@ impl Drop for Turn {
     }
 }
 
-/// Sleeps before the next look at a turn, or fails once `until` is past.
-fn look_again(until: Instant) -> io::Result<()> {
-    if Instant::now() >= until {
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "another change of the progress does not end",
-        ));
-    }
-    std::thread::sleep(LOOK);
-    Ok(())
+/// Whether `folder` is still the one at `path`, not one removed or moved since it was opened.
+fn is_at(folder: &fs::File, path: &Path) -> io::Result<bool> {
+    let opened = folder.metadata()?;
+    Ok(fs::metadata(path).is_ok_and(|now| (now.dev(), now.ino()) == (opened.dev(), opened.ino())))
 }
 
 impl Store {
@@ -415,33 +410,49 @@ impl Store {
         self.change(id, |progress| progress.pass_step(passage, step))
     }
 
-    /// Waits until no other change is under way, in this process or another, for [`WAIT`] at
-    /// most. The folder's lock first: waiting for another process then holds nothing here.
+    /// Waits until no other change is under way: as long as it takes in this process, where each
+    /// one ends, then for [`WAIT`] at most in another, which may be stuck.
     fn turn(&self) -> io::Result<Turn> {
-        let until = Instant::now() + self.wait;
-        config::private_folder(&self.folder)?;
-        let folder = fs::File::open(&self.folder)?;
-        let locked = loop {
-            match folder.try_lock() {
-                Ok(()) => break true,
-                Err(fs::TryLockError::WouldBlock) => look_again(until)?,
-                // Not a lock held but a folder that cannot have one: the progress is kept all
-                // the same.
-                Err(fs::TryLockError::Error(_)) => break false,
-            }
-        };
-        let folder = locked.then_some(folder);
-        let process = loop {
-            match CHANGES.try_lock() {
-                Ok(turn) => break turn,
-                Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
-                Err(TryLockError::WouldBlock) => look_again(until)?,
-            }
-        };
+        let process = CHANGES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         Ok(Turn {
-            folder,
+            folder: self.lock_folder()?,
             _process: process,
         })
+    }
+
+    /// The progress folder, locked against the other processes; none when it cannot be.
+    fn lock_folder(&self) -> io::Result<Option<fs::File>> {
+        let until = Instant::now() + self.wait;
+        loop {
+            config::private_folder(&self.folder)?;
+            // Opened again at each look: a lock on a folder since replaced keeps no one out.
+            let folder = fs::File::open(&self.folder)?;
+            match folder.try_lock() {
+                Ok(()) if is_at(&folder, &self.folder)? => return Ok(Some(folder)),
+                Ok(()) | Err(fs::TryLockError::WouldBlock) => {}
+                // Not a lock held but a folder that cannot have one: the progress is kept all
+                // the same.
+                Err(fs::TryLockError::Error(error)) => {
+                    static SAID: Once = Once::new();
+                    SAID.call_once(|| {
+                        eprintln!(
+                            "gamme: the progress folder cannot be locked, another Gamme writing \
+                             the same piece may undo a change: {error}"
+                        );
+                    });
+                    return Ok(None);
+                }
+            }
+            if Instant::now() >= until {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another Gamme does not finish writing the progress",
+                ));
+            }
+            std::thread::sleep(LOOK);
+        }
     }
 
     /// Changes a piece's progress and keeps it: one change at a time ([`Store::turn`]), the file
@@ -953,7 +964,17 @@ mod tests {
 
     #[test]
     fn a_version_that_is_not_a_number_is_left_as_a_newer_format_is() {
-        for version in [r#""2""#, r#""next""#, "null", "[1]", "1.5", "-1"] {
+        for version in [
+            r#""2""#,
+            r#""next""#,
+            "null",
+            "[1]",
+            "1.5",
+            "-1",
+            // Numbers, but not as Gamme writes one: what wrote them is not known here.
+            "1.0",
+            "99999999999999999999",
+        ] {
             let (_home, store) = state();
             fs::create_dir_all(&store.folder).unwrap();
             let text = format!(
@@ -1106,6 +1127,22 @@ mod tests {
         store.wait = WAIT;
         store.record(ID, run(50, 2, 1)).unwrap();
         assert_eq!(store.load(ID).history.len(), 2);
+    }
+
+    #[test]
+    fn a_folder_moved_away_or_replaced_is_not_the_one_opened() {
+        let (home, store) = state();
+        store.record(ID, run(50, 1, 1)).unwrap();
+        let opened = fs::File::open(&store.folder).unwrap();
+        assert!(is_at(&opened, &store.folder).unwrap());
+        fs::rename(&store.folder, home.path().join("moved")).unwrap();
+        assert!(!is_at(&opened, &store.folder).unwrap(), "moved away");
+        fs::create_dir(&store.folder).unwrap();
+        assert!(!is_at(&opened, &store.folder).unwrap(), "replaced");
+        // Its lock keeps no one out of the new one.
+        opened.lock().unwrap();
+        store.record(ID, run(50, 2, 1)).unwrap();
+        opened.unlock().unwrap();
     }
 
     #[test]
