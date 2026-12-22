@@ -533,11 +533,6 @@ impl Watcher {
             if refused.is_some_and(|at| !self.refused[at].due()) {
                 continue;
             }
-            if refused.is_some_and(|at| self.refused[at].wait > 1)
-                && midi_out::broken("broken_it_never_comes_back")
-            {
-                continue;
-            }
             match (self.connect(port), refused) {
                 (Ok(connection), refused) => {
                     if let Some(at) = refused {
@@ -550,13 +545,6 @@ impl Watcher {
                 (Err(error), None) => {
                     eprintln!("gamme: MIDI in: {error}");
                     self.refused.push(Refused::new(port.clone()));
-                    if midi_out::broken(
-                        "a_keyboard_that_fails_to_reconnect_leaves_the_other_as_it_is",
-                    ) {
-                        for other in std::mem::take(&mut self.connections) {
-                            self.close(other);
-                        }
-                    }
                 }
             }
         }
@@ -997,11 +985,6 @@ mod tests {
         assert_eq!(keys.pedals(), [127]);
         assert!(ports.send_from(VMPK, &[0xB0, 64, 0]));
         assert_eq!(keys.pedals(), [127, 0]);
-    }
-
-    #[test]
-    fn broken_it_never_comes_back() {
-        a_keyboard_that_fails_to_reconnect_leaves_the_other_as_it_is();
     }
 
     #[test]
