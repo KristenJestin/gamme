@@ -217,6 +217,12 @@ impl Transport {
         }
     }
 
+    /// Other input ports to listen to, for the tests of what a keyboard changes.
+    #[cfg(test)]
+    pub fn listen_to(&mut self, midi_in: MidiIn) {
+        self.midi_in = midi_in;
+    }
+
     /// Whether the play screen shows the falling notes from now on.
     pub fn set_aid(&mut self, aid: bool) {
         // The piece may have ended since the last tick: what is shown from now on is after the run.

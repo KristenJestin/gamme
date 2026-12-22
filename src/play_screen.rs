@@ -2283,11 +2283,23 @@ mod tests {
     #[gpui_kit::test]
     fn a_run_with_the_wait_is_said_whole_beside_the_ladder(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[("1-4", 2)], true);
+        // The wait is for who has a keyboard.
+        let ports = FakePorts::new(&[], &["Keys:Keys 1 20:0"]);
+        let midi_in = MidiIn::start(Arc::new(ports), || None);
+        let started = Instant::now();
+        while !midi_in.listening_to_any() {
+            assert!(started.elapsed() < Duration::from_secs(10), "no keyboard");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let transport = table.transport();
+        transport.update(table.cx, |t, _| t.listen_to(midi_in));
+        table.tick();
         table.press("space");
         assert_eq!(table.played(), (Playing::Both, 50, Some((0, 3))));
         // The piece waits for its first chord, and nothing is judged yet.
         table.go_to(500.);
         table.tick();
+        assert!(table.clock().held());
         let sizes = [(1100., 700.), (900., 560.)];
         let empty = sizes.map(|(width, height)| {
             table.resize(width, height);
@@ -2305,7 +2317,6 @@ mod tests {
             }
         }
         table.tick();
-        let transport = table.transport();
         for ((width, height), empty) in sizes.into_iter().zip(empty) {
             table.resize(width, height);
             let (bar, said) = (table.bounds("transport"), table.bounds("transport-judged"));
