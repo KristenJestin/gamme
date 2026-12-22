@@ -27,6 +27,7 @@ fn api() -> String {
 const CHANNEL: &str = env!("GAMME_CHANNEL");
 /// The branch an alpha was built from, empty for any other build.
 const BRANCH: &str = env!("GAMME_BRANCH");
+const NEEDS_BRANCH: &str = "the alpha channel needs --branch <name>";
 /// This build's version alone, `0.3.0-beta.12`.
 const VERSION: &str = env!("GAMME_VERSION_NUMBER");
 
@@ -129,6 +130,11 @@ pub fn run(request: Request) -> Result<ExitCode> {
         kept.branch
             .filter(|_| kept.channel.as_deref() == Some(&channel))
     });
+    // A wrong use that `parse` cannot see: only the memory and the build know a branch.
+    if chosen && channel == "alpha" && branch.is_none() && BRANCH.is_empty() {
+        eprintln!("gamme: {NEEDS_BRANCH}");
+        return Ok(ExitCode::from(2));
+    }
     let binary = std::env::current_exe()?.canonicalize()?;
     if let Some(dir) = binary.parent() {
         clear_leftovers(dir);
@@ -379,7 +385,7 @@ fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
         "alpha" => {
             let branch = branch
                 .or(Some(BRANCH).filter(|b| !b.is_empty()))
-                .ok_or("the alpha channel needs --branch <name>")?;
+                .ok_or(NEEDS_BRANCH)?;
             let Some(url) = highest_alpha(&releases()?, &slug(branch)) else {
                 return Err(format!(
                     "there is no alpha release for {branch}: --channel beta (or another --branch) \

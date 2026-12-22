@@ -291,7 +291,8 @@ former binary until it is closed.
   running update holds locked. An install killed midway leaves `.gamme.new`: the next install
   writes over it, and `gamme update` removes it once it is an hour old, as its name says no
   process. In doubt a leftover stays (`install.sh` needs `flock` to tell).
-- A wrong use of the options exits 2, a failure 1.
+- A wrong use of the options exits 2, `--channel alpha` when no branch is known among them (none
+  given, remembered or built from); a failure exits 1.
 
 `GAMME_RELEASES`, as for `install.sh`, names the API's root for tests; `tools/test-install.sh`
 runs the real binary's `update` against the same fake server, in CI's `verify` job (a `local`
