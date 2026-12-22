@@ -70,5 +70,5 @@ and only public ones: a name is resolved first, refused if any of its addresses 
 network, and `curl` is held to those. It does not use the player's `~/.curlrc` nor their proxy. Each
 answer is bounded in size and in time. `src/repository.rs` checks the list, no path of which can
 leave the repository's folder. Before the library sees a file, it has the size and the sum the list
-says, it is a score, and a compressed one was unpacked within bounds (64 files, 64 MiB). What is
-written goes only under `$XDG_DATA_HOME/gamme`, under names Gamme makes.
+says, it is a score, of 32 MiB, 2 million XML nodes and no entity at most, once unpacked; a compressed one is
+kept as the score it holds, so that nothing opens the archive again. What is written goes only under `$XDG_DATA_HOME/gamme`, under names Gamme makes.

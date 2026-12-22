@@ -12,7 +12,8 @@
 use std::cmp::Reverse;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
@@ -205,7 +206,20 @@ impl Library {
         check_id(id)?;
         let _turn = turn();
         let folder = self.root.join(id);
-        let Some(mut piece) = read_piece(&folder) else {
+        let existing = read_piece(&folder);
+        // Another piece than the one asked for: one the player imported, or another repository's.
+        if let Some(piece) = &existing
+            && !piece
+                .source
+                .as_ref()
+                .is_some_and(|it| (&it.repository, &it.key) == (&source.repository, &source.key))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("its place is “{}”'s", piece.title),
+            ));
+        }
+        let Some(mut piece) = existing else {
             let piece = Piece {
                 id: id.to_owned(),
                 title: title.to_owned(),
@@ -234,7 +248,13 @@ impl Library {
         piece.composer = composer.map(str::to_owned);
         piece.kind = found.kind;
         piece.source = Some(source);
-        write_metadata(&folder, &piece)?;
+        if let Err(error) = write_metadata(&folder, &piece) {
+            // The piece stays as it was, and nothing names the new file.
+            if old != piece.file {
+                fs::remove_file(folder.join(&piece.file)).ok();
+            }
+            return Err(error);
+        }
         if old != piece.file {
             // Best effort: nothing names it any more.
             fs::remove_file(folder.join(old)).ok();
@@ -242,7 +262,8 @@ impl Library {
         Ok(piece)
     }
 
-    /// Keeps what a repository's list says of a piece now, its file staying as it is.
+    /// Keeps what a repository's list says of a piece now, its file staying as it is: `source` but
+    /// for its sum, which is the file's. A piece that is no longer the repository's stays as it is.
     pub fn describe(
         &self,
         id: &str,
@@ -251,32 +272,47 @@ impl Library {
         source: Source,
     ) -> io::Result<()> {
         self.change(id, |piece| {
+            let Some(kept) = &piece.source else { return };
+            if (&kept.repository, &kept.key) != (&source.repository, &source.key) {
+                return;
+            }
+            let sha256 = kept.sha256.clone();
             piece.title = title.to_owned();
             piece.composer = composer.map(str::to_owned);
-            piece.source = Some(source);
+            piece.source = Some(Source { sha256, ..source });
         })
     }
 
     /// Puts a piece in place whole: written in a folder of its own that the listing skips, then
     /// renamed.
     fn keep(&self, piece: &Piece, bytes: &[u8]) -> io::Result<()> {
-        let staging = self.root.join(format!(".import-{}", piece.id));
-        // A leftover of an import that crashed.
-        match fs::remove_dir_all(&staging) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        fs::create_dir_all(&staging)?;
-        let written = fs::write(staging.join(&piece.file), bytes)
+        static KEPT: AtomicU64 = AtomicU64::new(0);
+        config::private_folder(&self.root)?;
+        // Its own, for another Gamme may be keeping the same piece.
+        let staging = self.root.join(format!(
+            ".import-{}-{}-{}",
+            piece.id,
+            std::process::id(),
+            KEPT.fetch_add(1, Relaxed)
+        ));
+        let written = config::write_private(&staging, &piece.file, bytes)
             .and_then(|()| write_metadata(&staging, piece));
         let placed = written.and_then(|()| {
-            // A folder with no piece in it (a crash between the two renames) is in the way.
             let folder = self.root.join(&piece.id);
+            if read_piece(&folder).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "another Gamme has just put it there",
+                ));
+            }
+            // A folder with no piece in it (a crash, a file dropped there) is in the way.
             match fs::remove_dir_all(&folder) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
             }
-            fs::rename(&staging, folder)
+            fs::rename(&staging, folder)?;
+            sync(&self.root);
+            Ok(())
         });
         if placed.is_err() {
             fs::remove_dir_all(&staging).ok();
@@ -364,10 +400,21 @@ pub(crate) fn is_id(id: &str) -> bool {
     id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Whether `file` is the name of a file, and no path that would lead out of the piece's folder.
+fn is_plain_name(file: &str) -> bool {
+    let mut parts = Path::new(file).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(name)), None) if name == file
+    )
+}
+
 fn read_piece(folder: &Path) -> Option<Piece> {
     let text = fs::read_to_string(folder.join(METADATA)).ok()?;
     match serde_json::from_str::<Piece>(&text) {
-        Ok(piece) if folder.file_name()?.to_str()? == piece.id => Some(piece),
+        Ok(piece) if folder.file_name()?.to_str()? == piece.id && is_plain_name(&piece.file) => {
+            Some(piece)
+        }
         Ok(_) => None,
         Err(error) => {
             eprintln!(
@@ -392,11 +439,31 @@ fn write_metadata(folder: &Path, piece: &Piece) -> io::Result<()> {
         std::process::id(),
         WRITES.fetch_add(1, Relaxed)
     ));
-    let written = fs::write(&aside, json).and_then(|()| fs::rename(&aside, folder.join(METADATA)));
-    if written.is_err() {
-        fs::remove_file(&aside).ok();
+    let written = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&aside)?;
+        file.write_all(&json)?;
+        // On disk before it has its name: never an empty one under it, even after a power cut.
+        file.sync_all()?;
+        fs::rename(&aside, folder.join(METADATA))
+    })();
+    match written {
+        Ok(()) => sync(folder),
+        Err(_) => {
+            fs::remove_file(&aside).ok();
+        }
     }
     written
+}
+
+/// Puts a folder's names on disk. Best effort: some file systems do not take it.
+fn sync(folder: &Path) {
+    if let Ok(folder) = fs::File::open(folder) {
+        folder.sync_all().ok();
+    }
 }
 
 /// The file's name without its extension: the title of a score that names none.

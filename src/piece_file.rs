@@ -63,41 +63,64 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Read, String> {
         .map(|(_, extension)| extension.to_ascii_lowercase());
     match extension.as_deref() {
         Some("mxl") => read_compressed(bytes),
-        Some("musicxml" | "xml" | "mei") => read_xml(bytes),
+        Some("musicxml" | "xml" | "mei") => read_xml(bytes, u32::MAX, u16::MAX),
         Some("mid" | "midi") => read_midi(bytes),
         Some(other) => Err(format!("is not a score Gamme reads (.{other}): {KNOWN}")),
         None => Err(format!("has no extension to tell what it is: {KNOWN}")),
     }
 }
 
-/// The most files an archive from outside may hold, and the most they may weigh unpacked, all
-/// together: a score is one of them, with its container and perhaps a few images.
-const MAX_FILES: usize = 64;
-const MAX_UNPACKED: u64 = 64 * 1024 * 1024;
+/// The most the score of a file from outside may weigh unpacked, the most nodes its XML may have
+/// (each costs far more in memory than in the file), and how deep they may be nested: what engraves
+/// it goes down them one call inside another.
+const MAX_UNTRUSTED: u64 = 32 * 1024 * 1024;
+const MAX_NODES: u32 = 2_000_000;
+const MAX_DEPTH: u16 = 100;
 
-/// Reads a file nobody vouches for (one a repository gives): as [`read`] does, once every file of
-/// a compressed score was unpacked within bounds, the ones Gamme does not read included, for what
-/// engraves the score opens the archive its own way.
-pub fn read_untrusted(name: &str, bytes: &[u8]) -> Result<Read, String> {
-    if name.ends_with(".mxl") || bytes.starts_with(b"PK") {
-        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
-            .map_err(|error| format!("is not a zip archive that can be read ({error})"))?;
-        if archive.len() > MAX_FILES {
-            return Err("is an archive with too many files in it to be a score".into());
-        }
-        let mut left = MAX_UNPACKED;
-        for index in 0..archive.len() {
-            let entry = archive
-                .by_index(index)
-                .map_err(|error| format!("is an archive that cannot be unpacked ({error})"))?;
-            let unpacked = std::io::copy(&mut entry.take(left + 1), &mut std::io::sink())
-                .map_err(|error| format!("is an archive that cannot be unpacked ({error})"))?;
-            left = left
-                .checked_sub(unpacked)
-                .ok_or("is too large once unpacked to be a score")?;
-        }
+/// Reads a file nobody vouches for (one a repository gives), within tighter bounds than [`read`],
+/// and gives back the bytes to keep: the score itself, out of its archive when it came in one, so
+/// that nothing else ever opens that archive.
+pub fn read_untrusted(name: &str, bytes: &[u8]) -> Result<(Read, Vec<u8>), String> {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase());
+    let compressed = extension.as_deref() == Some("mxl");
+    let score = match extension.as_deref() {
+        Some("mxl") => score_in(bytes, MAX_UNTRUSTED)?,
+        Some("musicxml" | "xml" | "mei") => bytes.to_vec(),
+        _ => return read(name, bytes).map(|read| (read, bytes.to_vec())),
+    };
+    if score.len() as u64 > MAX_UNTRUSTED {
+        return Err("is too large to be a score".into());
     }
-    read(name, bytes)
+    // No score declares an entity; one that is long and named a million times would fill the
+    // memory, which the parser does not guard against.
+    if score.windows(8).any(|bytes| bytes == b"<!ENTITY") {
+        return Err("declares XML entities, which no score needs".into());
+    }
+    let read = read_xml(&score, MAX_NODES, MAX_DEPTH)?;
+    if compressed && read.kind != Kind::MusicXml {
+        return Err("is a zip archive whose score is not MusicXML".into());
+    }
+    Ok((read, score))
+}
+
+/// Whether the elements of a document are nested deeper than `most`.
+fn is_deeper(document: &Document, most: u16) -> bool {
+    let mut depths: Vec<u16> = Vec::new();
+    for node in document.descendants() {
+        // A parent comes before its children.
+        let depth = node
+            .parent()
+            .map_or(0, |parent| depths[parent.id().get_usize()] + 1);
+        if depth > most {
+            return true;
+        }
+        let at = node.id().get_usize();
+        depths.resize(depths.len().max(at + 1), 0);
+        depths[at] = depth;
+    }
+    false
 }
 
 fn read_midi(bytes: &[u8]) -> Result<Read, String> {
@@ -132,12 +155,26 @@ fn read_midi(bytes: &[u8]) -> Result<Read, String> {
     })
 }
 
-/// A compressed MusicXML is a zip: `META-INF/container.xml` names the score inside.
+/// A compressed MusicXML, by the score in it.
 fn read_compressed(bytes: &[u8]) -> Result<Read, String> {
+    let score = score_in(bytes, MAX_BYTES)?;
+    let read = read_xml(&score, u32::MAX, u16::MAX)?;
+    match read.kind {
+        Kind::MusicXml => Ok(Read {
+            extension: "mxl",
+            ..read
+        }),
+        _ => Err("is a zip archive whose score is not MusicXML".into()),
+    }
+}
+
+/// The score in a compressed MusicXML, of `most` bytes at most: it is a zip, whose
+/// `META-INF/container.xml` names the score inside.
+fn score_in(bytes: &[u8], most: u64) -> Result<Vec<u8>, String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|error| {
         format!("is not a compressed MusicXML file: it is not a zip archive ({error})")
     })?;
-    let named = match inflate(&mut archive, "META-INF/container.xml")? {
+    let named = match inflate(&mut archive, "META-INF/container.xml", most)? {
         Some(container) => root_file(&container),
         None => None,
     };
@@ -156,19 +193,9 @@ fn read_compressed(bytes: &[u8]) -> Result<Read, String> {
     let Some(path) = path else {
         return Err("is a zip archive with no MusicXML score in it".into());
     };
-    let Some(score) = inflate(&mut archive, &path)? else {
-        return Err(format!(
-            "is a compressed MusicXML file whose score, {path}, is missing from the archive"
-        ));
-    };
-    let read = read_xml(&score)?;
-    match read.kind {
-        Kind::MusicXml => Ok(Read {
-            extension: "mxl",
-            ..read
-        }),
-        _ => Err("is a zip archive whose score is not MusicXML".into()),
-    }
+    inflate(&mut archive, &path, most)?.ok_or_else(|| {
+        format!("is a compressed MusicXML file whose score, {path}, is missing from the archive")
+    })
 }
 
 /// The file `META-INF/container.xml` names as the score.
@@ -187,6 +214,7 @@ fn root_file(container: &[u8]) -> Option<String> {
 fn inflate(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     name: &str,
+    most: u64,
 ) -> Result<Option<Vec<u8>>, String> {
     let entry = match archive.by_name(name) {
         Ok(entry) => entry,
@@ -199,29 +227,34 @@ fn inflate(
     };
     let mut content = Vec::new();
     entry
-        .take(MAX_BYTES + 1)
+        .take(most + 1)
         .read_to_end(&mut content)
         .map_err(|error| {
             format!("is a compressed MusicXML file that cannot be unpacked ({error})")
         })?;
-    if content.len() as u64 > MAX_BYTES {
+    if content.len() as u64 > most {
         return Err("is too large once unpacked to be a score".into());
     }
     Ok(Some(content))
 }
 
 /// An XML file: its root says whether it is MusicXML or MEI, whatever its extension.
-fn read_xml(bytes: &[u8]) -> Result<Read, String> {
+/// One of more than `nodes` nodes, or nested deeper than `depth`, is refused.
+fn read_xml(bytes: &[u8], nodes: u32, depth: u16) -> Result<Read, String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "is not a UTF-8 text file: Gamme reads XML scores in UTF-8".to_owned())?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     // A MusicXML file opens with a DOCTYPE; the parser does not fetch what it names.
     let options = ParsingOptions {
         allow_dtd: true,
+        nodes_limit: nodes,
         ..ParsingOptions::default()
     };
     let document = Document::parse_with_options(text, options)
         .map_err(|error| format!("is not well-formed XML ({error})"))?;
+    if depth < u16::MAX && is_deeper(&document, depth) {
+        return Err("is nested too deep to be a score".into());
+    }
     let root = document.root_element();
     match root.tag_name().name() {
         "score-partwise" | "score-timewise" => musicxml(&document),
@@ -487,29 +520,66 @@ mod tests {
         assert_eq!(read.extension, "mxl");
     }
 
-    #[test]
-    fn an_untrusted_archive_is_bounded_in_every_file_it_holds() {
+    /// A compressed MusicXML of this score, with its container.
+    fn mxl(score: &[u8]) -> Vec<u8> {
         use std::io::Write as _;
-        // A score that reads, then `extra` files of `size` zeros, which weigh next to nothing packed.
-        let archive = |extra: usize, size: usize| {
-            let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
-            let options = zip::write::SimpleFileOptions::default();
-            archive.start_file("score.xml", options).unwrap();
-            archive.write_all(MUSICXML.as_bytes()).unwrap();
-            for index in 0..extra {
-                archive.start_file(format!("{index}.png"), options).unwrap();
-                archive.write_all(&vec![0; size]).unwrap();
-            }
-            archive.finish().unwrap().into_inner()
-        };
-        assert!(read_untrusted("a.mxl", &archive(2, 1_000)).is_ok());
-        let bomb = archive(3, 24 * 1024 * 1024);
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        let container =
+            br#"<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>"#;
+        for (name, content) in [
+            ("META-INF/container.xml", &container[..]),
+            ("score.xml", score),
+        ] {
+            archive.start_file(name, options).unwrap();
+            archive.write_all(content).unwrap();
+        }
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn an_untrusted_score_is_kept_out_of_its_archive() {
+        let (read, kept) = read_untrusted("a.mxl", &mxl(MUSICXML.as_bytes())).unwrap();
+        assert_eq!(read.extension, "musicxml");
+        assert_eq!(kept, MUSICXML.as_bytes());
+        let (read, kept) = read_untrusted("a.mid", &midi(None, true)).unwrap();
+        assert_eq!((read.extension, kept), ("mid", midi(None, true)));
+    }
+
+    #[test]
+    fn an_untrusted_score_is_bounded_once_unpacked() {
+        // Blanks, which weigh next to nothing packed.
+        let blanks = " ".repeat(MAX_UNTRUSTED as usize);
+        let bomb = mxl(MUSICXML
+            .replace("<part-list>", &format!("{blanks}<part-list>"))
+            .as_bytes());
         assert!(bomb.len() < 1024 * 1024);
         let why = read_untrusted("a.mxl", &bomb).unwrap_err();
         assert!(why.contains("too large once unpacked"), "{why}");
-        let why = read_untrusted("a.mxl", &archive(64, 1)).unwrap_err();
-        assert!(why.contains("too many files"), "{why}");
         assert!(read_untrusted("a.mxl", b"plain text").is_err());
+    }
+
+    #[test]
+    fn an_untrusted_score_with_entities_too_many_nodes_or_too_deep_is_refused() {
+        let entity = MUSICXML.replace("partwise.dtd\">", "partwise.dtd\" [<!ENTITY a \"aaaa\">]>");
+        assert!(entity.contains("ENTITY"));
+        for (name, bytes) in [
+            ("a.musicxml", entity.clone().into_bytes()),
+            ("a.mxl", mxl(entity.as_bytes())),
+        ] {
+            let why = read_untrusted(name, &bytes).unwrap_err();
+            assert!(why.contains("entities"), "{why}");
+        }
+        let with = |inside: String| {
+            let text = MUSICXML.replace("<part-list>", &format!("{inside}<part-list>"));
+            read_untrusted("a.musicxml", text.as_bytes())
+        };
+        assert!(with("<a/>".repeat(1_000)).is_ok());
+        assert!(with("<a/>".repeat(MAX_NODES as usize)).is_err());
+        let deep = |depth: usize| with("<a>".repeat(depth) + &"</a>".repeat(depth));
+        assert!(deep(90).is_ok());
+        let why = deep(200).unwrap_err();
+        assert!(why.contains("too deep"), "{why}");
     }
 
     #[test]

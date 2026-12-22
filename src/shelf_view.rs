@@ -1,0 +1,607 @@
+//! What the pieces of the shelf (`shelf.rs`) look like, on the home screen and on a repository's
+//! page: their rows, here or not, with what is under way for each; their "⋯" menus; and the two
+//! dialogs these open, about a piece and to remove one.
+
+use std::collections::HashMap;
+
+use gpui_design_system::{
+    Button, Confirm, Icon, ListRow, Menu, Modal, Type as _, icon, palette, space,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::icons;
+use crate::library::Piece;
+use crate::progress::Glance;
+use crate::run_end::star_icons;
+use crate::shelf::{Fetch, Place, Row, Shelf, Stand};
+use crate::tally::grouped;
+
+/// Under this width a row has no room beside its title: what stood there goes under it.
+const NARROW: Pixels = px(640.);
+
+pub fn is_narrow(window: &Window) -> bool {
+    window.viewport_size().width < NARROW
+}
+
+/// The names of the levels (`docs/pdmx.md`, section 3), and what each asks.
+pub const LEVEL_NAMES: [(&str, &str); 5] = [
+    ("First pieces", "One note per hand, small moves, slow."),
+    ("Beginner", "Both hands moving, short chords, first jumps."),
+    ("Lower intermediate", "Longer pieces, faster runs, octaves."),
+    (
+        "Upper intermediate",
+        "Chords and jumps together, harder keys.",
+    ),
+    ("Advanced", "Speed, wide chords and jumps at once."),
+];
+
+/// When a piece was played, in the words of a list: "just now", "5 min ago", "3 h ago", "2 d ago".
+pub fn ago(now: u64, then: u64) -> String {
+    let seconds = now.saturating_sub(then);
+    match seconds {
+        0..=59 => "just now".to_owned(),
+        60..=3_599 => format!("{} min ago", seconds / 60),
+        3_600..=86_399 => format!("{} h ago", seconds / 3_600),
+        _ => format!("{} d ago", seconds / 86_400),
+    }
+}
+
+/// How many of `rows` are here, and the stars they have, when there is one.
+pub fn summary<'a>(rows: impl Iterator<Item = &'a Row>, shelf: &Shelf) -> String {
+    let (mut here, mut all, mut stars) = (0, 0, 0);
+    for row in rows {
+        all += 1;
+        if let Some(id) = row.stand.piece() {
+            here += 1;
+            stars += shelf
+                .glances
+                .get(id)
+                .map_or(0, |glance| glance.stars.into());
+        }
+    }
+    let downloaded = format!("{here} of {all} downloaded");
+    match stars {
+        0 => downloaded,
+        stars => format!("{downloaded} \u{b7} {stars} of {} stars", all * 3),
+    }
+}
+
+fn named(text: String) -> ElementId {
+    ElementId::Name(text.into())
+}
+
+/// A piece's name in the ids of its rows: its repository's id, and its own there.
+pub fn id_of((repository, key): &Place) -> String {
+    format!("{repository}-{key}")
+}
+
+/// What a dialog says of a piece.
+#[derive(Clone, Default)]
+struct About {
+    title: String,
+    composer: Option<String>,
+    lines: Vec<(&'static str, String)>,
+    credit: Option<String>,
+}
+
+/// The piece whose removal is asked.
+#[derive(Clone)]
+struct Removal {
+    id: String,
+    title: String,
+    downloaded: bool,
+}
+
+/// The menus of the rows, which keep their state while the rows stay, and the dialogs they open.
+/// A screen draws it last, once.
+pub struct PieceDialogs {
+    shelf: Entity<Shelf>,
+    menus: HashMap<String, Entity<Menu>>,
+    /// Each dialog keeps what it says while it fades away.
+    about: (About, bool),
+    removal: (Option<Removal>, bool),
+}
+
+impl PieceDialogs {
+    pub fn new(shelf: Entity<Shelf>, _: &mut Context<Self>) -> Self {
+        Self {
+            shelf,
+            menus: HashMap::new(),
+            about: Default::default(),
+            removal: (None, false),
+        }
+    }
+
+    /// The menu of a piece of the library.
+    pub fn piece_menu(&mut self, piece: &Piece, cx: &mut Context<Self>) -> Entity<Menu> {
+        let id = piece.id.clone();
+        self.menu(format!("piece-{id}"), None, Some(id), cx)
+    }
+
+    /// The menu of a row of a level; it changes with where the piece stands.
+    pub fn row_menu(&mut self, row: &Row, cx: &mut Context<Self>) -> Entity<Menu> {
+        let here = row.stand.piece().map(str::to_owned);
+        let name = format!("row-{}", id_of(&row.place));
+        let place = Some((row.place.clone(), row.stand.clone()));
+        self.menu(name, place, here, cx)
+    }
+
+    fn menu(
+        &mut self,
+        name: String,
+        row: Option<(Place, Stand)>,
+        piece: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Entity<Menu> {
+        // Its entries are given once: another standing is another menu.
+        let stand = match &row {
+            Some((_, Stand::Missing)) => "missing",
+            Some((_, Stand::Changed(_))) => "changed",
+            _ => "here",
+        };
+        let key = format!("{name}-{stand}");
+        if let Some(menu) = self.menus.get(&key) {
+            return menu.clone();
+        }
+        let this = cx.entity().downgrade();
+        let menu = cx.new(|cx| {
+            let mut menu = Menu::new(named(format!("{name}-more")), "Actions of this piece", cx);
+            if let Some((place, stand)) = row.clone()
+                && !matches!(stand, Stand::Here(_))
+            {
+                let this = this.clone();
+                let label = match stand {
+                    Stand::Changed(_) => "Get the new file",
+                    _ => "Download",
+                };
+                let id = named(format!("{name}-download"));
+                menu = menu.entry(id, label, Some(icons::DOWNLOAD), move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        this.shelf
+                            .update(cx, |shelf, cx| shelf.download(&place, false, cx));
+                    })
+                    .ok();
+                });
+            }
+            let about = {
+                let (this, piece) = (this.clone(), piece.clone());
+                let place = row.map(|(place, _)| place);
+                move |_: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| {
+                        this.show_about(place.as_ref(), piece.as_deref(), cx);
+                    })
+                    .ok();
+                }
+            };
+            menu = menu.entry(
+                named(format!("{name}-about")),
+                "About this piece…",
+                Some(Icon::Text),
+                about,
+            );
+            if let Some(piece) = piece {
+                menu = menu.danger(
+                    named(format!("{name}-remove")),
+                    "Remove…",
+                    move |_, cx| {
+                        this.update(cx, |this, cx| this.ask_removal(&piece, cx))
+                            .ok();
+                    },
+                );
+            }
+            menu
+        });
+        self.menus.insert(key, menu.clone());
+        menu
+    }
+
+    /// Says where a piece comes from: what was kept with it, else what its list says.
+    fn show_about(&mut self, place: Option<&Place>, piece: Option<&str>, cx: &mut Context<Self>) {
+        let shelf = self.shelf.read(cx);
+        let piece = piece.and_then(|id| shelf.pieces.iter().find(|piece| piece.id == id));
+        let level = |level: Option<u8>| match level {
+            Some(level) => {
+                let (name, _) = LEVEL_NAMES[usize::from(level.clamp(1, 5)) - 1];
+                format!("{level}, {}", name.to_lowercase())
+            }
+            None => "None".to_owned(),
+        };
+        let about = match (piece, place) {
+            (Some(piece), _) if piece.source.is_some() => {
+                let source = piece.source.clone().expect("just looked at");
+                let gone = shelf.source(&source.repository).is_none();
+                let name = source.repository_name;
+                About {
+                    title: piece.title.clone(),
+                    composer: piece.composer.clone(),
+                    lines: vec![
+                        ("Level", level(source.level)),
+                        (
+                            "Repository",
+                            if gone {
+                                format!("{name}, removed since")
+                            } else {
+                                name
+                            },
+                        ),
+                        ("Source", source.origin),
+                        ("Licence", source.licence),
+                    ],
+                    credit: source.credit,
+                }
+            }
+            (Some(piece), _) => About {
+                title: piece.title.clone(),
+                composer: piece.composer.clone(),
+                lines: vec![
+                    ("Source", "Imported from a file of yours".to_owned()),
+                    ("Level", "None: only a repository gives one".to_owned()),
+                ],
+                credit: None,
+            },
+            (None, Some((repository, key))) => {
+                let Some(source) = shelf.source(repository) else {
+                    return;
+                };
+                let Some(entry) = source.entries().iter().find(|entry| &entry.key == key) else {
+                    return;
+                };
+                About {
+                    title: entry.title.clone(),
+                    composer: entry.composer.clone(),
+                    lines: vec![
+                        ("Level", level(entry.level)),
+                        ("Repository", source.name().to_owned()),
+                        ("Source", entry.source.clone()),
+                        ("Licence", entry.licence.clone()),
+                    ],
+                    credit: source.list.as_ref().and_then(|list| list.credit.clone()),
+                }
+            }
+            (None, None) => return,
+        };
+        self.about = (about, true);
+        cx.notify();
+    }
+
+    fn ask_removal(&mut self, id: &str, cx: &mut Context<Self>) {
+        let shelf = self.shelf.read(cx);
+        if let Some(piece) = shelf.pieces.iter().find(|piece| piece.id == id) {
+            let removal = Removal {
+                id: piece.id.clone(),
+                title: piece.title.clone(),
+                downloaded: piece.source.is_some(),
+            };
+            self.removal = (Some(removal), true);
+            cx.notify();
+        }
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.about.1 = false;
+        self.removal.1 = false;
+        cx.notify();
+    }
+
+    fn remove_asked(&mut self, cx: &mut Context<Self>) {
+        if let (Some(removal), true) = &self.removal {
+            let id = removal.id.clone();
+            self.shelf
+                .update(cx, |shelf, cx| shelf.remove_piece(&id, cx));
+        }
+        self.close(cx);
+    }
+}
+
+impl Render for PieceDialogs {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
+        let close = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.close(cx)).ok();
+        };
+        let (about, open) = &self.about;
+        let mut dialog = Modal::new("about-piece", about.title.clone())
+            .cancel_label("Close")
+            .takes_focus()
+            .open(*open)
+            .on_close(close.clone())
+            .child(facts("about-piece", &about.lines, cx));
+        if let Some(composer) = &about.composer {
+            dialog = dialog.sentence(composer.clone());
+        }
+        if let Some(credit) = &about.credit {
+            dialog = dialog.child(credit_line("about-piece-credit", credit, cx));
+        }
+
+        let (removal, open) = &self.removal;
+        let (question, sentence) = match removal {
+            Some(Removal {
+                title, downloaded, ..
+            }) => (
+                format!("Remove “{title}”?"),
+                if *downloaded {
+                    "Its file leaves this computer. Its stars and progress are kept, and it can be \
+                     downloaded again."
+                } else {
+                    "The piece leaves your library, with its copy of the file. The file you \
+                     imported it from is not touched."
+                },
+            ),
+            None => (String::new(), ""),
+        };
+        let this = cx.entity().downgrade();
+        let confirm = Confirm::new("remove-piece", question)
+            .sentence(sentence)
+            .action("Remove piece")
+            .open(*open)
+            .on_confirm(move |_, cx| {
+                this.update(cx, |this, cx| this.remove_asked(cx)).ok();
+            })
+            .on_cancel(close);
+        div().absolute().child(dialog).child(confirm)
+    }
+}
+
+/// Facts, one a line: what each is, then its value, whole.
+pub fn facts(id: &'static str, lines: &[(&'static str, String)], cx: &App) -> impl IntoElement {
+    let p = palette(cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .ui_text()
+        .text_size(px(13.))
+        .children(lines.iter().map(|(what, value)| {
+            div()
+                .id(named(format!("{id}-{}", what.to_lowercase())))
+                .aria_label(SharedString::from(format!("{what}: {value}")))
+                .flex()
+                .gap(space::MD)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(92.))
+                        .text_color(p.faint)
+                        .child(*what),
+                )
+                .child(div().flex_1().min_w_0().child(value.clone()))
+                .test_support()
+        }))
+}
+
+/// The `https` addresses in a text, without the punctuation that follows them.
+fn addresses(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("https://") {
+        let start = from + at;
+        let rest = &text[start..];
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let address = rest[..end].trim_end_matches(['.', ',', ';', ':', ')', '”', '"', '\'']);
+        found.push(start..start + address.len());
+        from = start + end;
+    }
+    found
+}
+
+/// Whom the pieces are owed to, its addresses opened by a click.
+pub fn credit_line(id: &'static str, credit: &str, cx: &App) -> impl IntoElement {
+    let p = palette(cx);
+    let found = addresses(credit);
+    let link = HighlightStyle {
+        color: Some(p.text),
+        underline: Some(UnderlineStyle {
+            thickness: px(1.),
+            color: Some(p.line2),
+            wavy: false,
+        }),
+        ..Default::default()
+    };
+    let links: Vec<_> = found
+        .iter()
+        .map(|range| credit[range.clone()].to_owned())
+        .collect();
+    let marks: Vec<_> = found.iter().map(|range| (range.clone(), link)).collect();
+    let text = StyledText::new(credit.to_owned()).with_highlights(marks);
+    div()
+        .id(id)
+        .aria_label(SharedString::from(credit.to_owned()))
+        .pl(space::MD)
+        .border_l_2()
+        .border_color(p.line2)
+        .ui_text()
+        .text_size(px(12.5))
+        .text_color(p.mute)
+        .child(
+            InteractiveText::new(named(format!("{id}-text")), text)
+                .on_click(found, move |index, _, cx| cx.open_url(&links[index])),
+        )
+        .test_support()
+}
+
+/// The end of a row that was played: its stars.
+fn stars(id: &str, glance: Glance, cx: &App) -> Option<AnyElement> {
+    glance.played.then(|| {
+        div()
+            .id(named(format!("{id}-stars")))
+            .aria_label(format!("{} of 3 stars", glance.stars))
+            .flex()
+            .gap(space::XS)
+            .children(star_icons(glance.stars, cx))
+            .into_any_element()
+    })
+}
+
+/// What a piece here says of its runs: its best score, and when it was played (`whole`), or the
+/// first of the two alone.
+fn played(piece: &Piece, glance: Glance, now: u64, whole: bool) -> String {
+    let when = match piece.last_played {
+        Some(at) => format!("played {}", ago(now, at)),
+        None => "not played yet".to_owned(),
+    };
+    match glance.top {
+        Some((speed, score)) if whole => {
+            format!("best {} at {speed} % \u{b7} {when}", grouped(score))
+        }
+        Some((speed, score)) => format!("best {} at {speed} %", grouped(score)),
+        None => when,
+    }
+}
+
+/// The words under a title: whose it is, then `more` when the row is narrow.
+fn under(who: Option<String>, more: Option<String>) -> Option<String> {
+    match (who, more) {
+        (Some(who), Some(more)) => Some(format!("{who} \u{b7} {more}")),
+        (who, more) => who.or(more),
+    }
+}
+
+/// A piece of the library, on the home screen's first list.
+pub fn piece_row(
+    piece: &Piece,
+    shelf: &Shelf,
+    menu: Entity<Menu>,
+    now: u64,
+    narrow: bool,
+    cx: &App,
+) -> ListRow {
+    let glance = shelf.glances.get(&piece.id).copied().unwrap_or_default();
+    // A piece with no composer says what its kind gives, which MIDI has less of.
+    let who = match (&piece.composer, piece.kind.engraved()) {
+        (Some(composer), _) => Some(composer.clone()),
+        (None, false) => Some("Falling notes only, no score".to_owned()),
+        (None, true) => None,
+    };
+    let id = format!("piece-{}", piece.id);
+    let said = played(piece, glance, now, !narrow);
+    ListRow::new(named(id.clone()), piece.title.clone())
+        .leading(icon(icons::MUSIC).text_color(palette(cx).faint))
+        .when(!narrow, |row| {
+            row.tag(piece.kind.label()).meta(said.clone())
+        })
+        .when_some(under(who, narrow.then_some(said)), |row, line| {
+            row.line(line)
+        })
+        .when_some(stars(&id, glance, cx), |row, stars| row.trailing(stars))
+        .more(menu)
+}
+
+/// A piece of a repository, here or not. `shelf` is the entity its button acts on.
+pub fn level_row(
+    row: &Row,
+    shelf: &Entity<Shelf>,
+    menu: Entity<Menu>,
+    now: u64,
+    narrow: bool,
+    cx: &App,
+) -> ListRow {
+    let p = palette(cx);
+    let it = shelf.read(cx);
+    let id = format!("row-{}", id_of(&row.place));
+    let piece = row
+        .stand
+        .piece()
+        .and_then(|id| it.pieces.iter().find(|piece| piece.id == id));
+    let who = match (&row.composer, &row.from) {
+        (Some(composer), Some(from)) => Some(format!("{composer} \u{b7} {from}")),
+        (composer, from) => composer.clone().or(from.clone()),
+    };
+    let fetch = it.fetch(&row.place);
+    let glance = piece
+        .and_then(|piece| it.glances.get(&piece.id).copied())
+        .unwrap_or_default();
+    let said = match (fetch, piece) {
+        (Some(Fetch::Waiting), _) => Some("waiting".to_owned()),
+        (Some(Fetch::Getting), _) => Some("downloading…".to_owned()),
+        (Some(Fetch::Failed(_)), _) => Some("did not arrive".to_owned()),
+        (None, Some(_)) if matches!(row.stand, Stand::Changed(_)) => Some("new file".to_owned()),
+        (None, Some(piece)) => Some(played(piece, glance, now, !narrow)),
+        (None, None) => None,
+    };
+    // What the row does besides opening its piece.
+    let button = match fetch {
+        Some(Fetch::Getting) if it.stoppable(&row.place) => {
+            Some((Icon::Close, "Stop this download".to_owned(), true))
+        }
+        Some(Fetch::Getting | Fetch::Waiting) => None,
+        Some(Fetch::Failed(why)) => Some((Icon::Restart, format!("Try again: {why}"), false)),
+        None => match row.stand {
+            Stand::Missing => Some((icons::DOWNLOAD, "Download".to_owned(), false)),
+            Stand::Changed(_) => Some((icons::DOWNLOAD, "Get the new file".to_owned(), false)),
+            Stand::Here(_) => None,
+        },
+    };
+    let trailing = match button {
+        Some((glyph, tip, stop)) => {
+            let (shelf, place) = (shelf.clone(), row.place.clone());
+            let button =
+                Button::icon(named(format!("{id}-get")), glyph, tip).on_click(move |_, _, cx| {
+                    shelf.update(cx, |shelf, cx| match stop {
+                        true => shelf.stop_one(&place, cx),
+                        false => shelf.download(&place, false, cx),
+                    });
+                });
+            Some(
+                div()
+                    .id(named(format!("{id}-button")))
+                    // The button's clicks are its own, not the row's, which plays.
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(button)
+                    .into_any_element(),
+            )
+        }
+        None => stars(&id, glance, cx),
+    };
+    let (open, place) = (shelf.clone(), row.place.clone());
+    let missing = row.stand == Stand::Missing;
+    ListRow::new(named(id), row.title.clone())
+        .leading(icon(icons::MUSIC).text_color(p.faint))
+        .when_some(piece.filter(|_| !narrow), |row, piece| {
+            row.tag(piece.kind.label())
+        })
+        .when_some(said.clone().filter(|_| !narrow), |row, said| row.meta(said))
+        .when_some(under(who, said.filter(|_| narrow)), |row, line| {
+            row.line(line)
+        })
+        .when_some(trailing, |row, trailing| row.trailing(trailing))
+        // Not here: its title is fainter than those that are.
+        .when(missing, |row| {
+            row.decorate(move |row| row.text_color(p.mute))
+        })
+        .more(menu)
+        .on_click(move |_, _, cx| {
+            open.update(cx, |shelf, cx| shelf.open(&place, cx));
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{addresses, ago};
+
+    #[test]
+    fn a_time_is_said_in_the_biggest_unit_it_fills() {
+        assert_eq!(ago(1_000, 1_000), "just now");
+        assert_eq!(ago(1_059, 1_000), "just now");
+        assert_eq!(ago(1_060, 1_000), "1 min ago");
+        assert_eq!(ago(1_000 + 3_599, 1_000), "59 min ago");
+        assert_eq!(ago(1_000 + 3_600, 1_000), "1 h ago");
+        assert_eq!(ago(1_000 + 86_400 * 3, 1_000), "3 d ago");
+        // A clock set back is not a time to come.
+        assert_eq!(ago(10, 1_000), "just now");
+    }
+
+    #[test]
+    fn the_addresses_of_a_credit_are_found_without_their_punctuation() {
+        let credit = "From A (https://example.org/a), then https://example.org/b?x=1. No http://c";
+        let found: Vec<_> = addresses(credit)
+            .into_iter()
+            .map(|range| &credit[range])
+            .collect();
+        assert_eq!(
+            found,
+            ["https://example.org/a", "https://example.org/b?x=1"]
+        );
+        assert!(addresses("Written by A. Writer").is_empty());
+    }
+}

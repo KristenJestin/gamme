@@ -174,7 +174,7 @@ fn words(text: &str, most: usize) -> Result<String, &'static str> {
     let shown: String = text
         .chars()
         .filter(|c| {
-            !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            !matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180e}' | '\u{3164}' | '\u{ffa0}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e0fff}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
         })
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
@@ -184,6 +184,12 @@ fn words(text: &str, most: usize) -> Result<String, &'static str> {
         count if count > most => Err("is too long"),
         _ => Ok(shown),
     }
+}
+
+/// The start of a message that may quote what is outside, as it can be shown.
+pub fn message(text: &str) -> String {
+    let start: String = text.chars().take(200).collect();
+    words(&start, 200).unwrap_or_else(|_| "it cannot be read".into())
 }
 
 /// The same for a text that may be left out: an empty one is.
@@ -271,10 +277,7 @@ impl List {
             format: u64,
         }
         // What `serde` quotes of the list is from outside too.
-        let shown = |error: serde_json::Error| {
-            let text: String = error.to_string().chars().take(200).collect();
-            words(&text, 200).unwrap_or_else(|_| "it is not JSON".into())
-        };
+        let shown = |error: serde_json::Error| message(&error.to_string());
         let Format { format } = serde_json::from_slice(bytes).map_err(shown)?;
         if format != FORMAT {
             return Err(format!("its format is {format}, and Gamme reads {FORMAT}"));
@@ -474,6 +477,7 @@ mod tests {
     fn a_text_from_outside_cannot_reorder_or_hide_what_is_shown() {
         let read = with("title", "Study\u{202e}\n No.\u{200b} 1".into()).unwrap();
         assert_eq!(read.pieces[0].title, "Study No. 1");
+        assert!(with("title", "\u{3164}\u{61c}\u{e0041}".into()).is_err());
     }
 
     /// Gamme's own repository, as it is published from this one: the list the default address

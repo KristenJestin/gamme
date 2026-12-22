@@ -17,7 +17,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs as _};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::time::Duration;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use url::{Host, Url};
 
@@ -25,6 +26,12 @@ use crate::soundfont::die_with_parent;
 
 /// The most redirects followed for one file.
 const REDIRECTS: usize = 5;
+
+/// How long a name may take to be resolved.
+const RESOLVING: Duration = Duration::from_secs(10);
+
+/// The least a body may weigh whatever the file's own limit: a redirect and a refusal have one too.
+const SMALL: u64 = 64 * 1024;
 
 /// What `curl` says of the request, on its error output, after this mark.
 const MARK: &str = "gamme-said ";
@@ -147,6 +154,28 @@ fn is_plain(host: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
+/// The addresses of `host`. The system's resolver cannot be stopped: a thread waits for it, and is
+/// left to it after [`RESOLVING`], or when the download is stopped.
+fn resolve(host: &str, port: u16, cancel: &Cancel) -> Result<Vec<IpAddr>, Error> {
+    let (send, answer) = mpsc::channel();
+    let name = host.to_owned();
+    std::thread::spawn(move || {
+        let found = (name.as_str(), port)
+            .to_socket_addrs()
+            .map(|all| all.map(|address| address.ip()).collect());
+        send.send(found).ok();
+    });
+    let until = Instant::now() + RESOLVING;
+    loop {
+        match answer.recv_timeout(Duration::from_millis(50)) {
+            Ok(found) => return found.map_err(|error| Error::NoAnswer(error.to_string())),
+            Err(RecvTimeoutError::Timeout) if cancel.cancelled() => return Err(Error::Cancelled),
+            Err(RecvTimeoutError::Timeout) if Instant::now() < until => {}
+            Err(_) => return Err(Error::NoAnswer("the name is not resolved in time".into())),
+        }
+    }
+}
+
 /// What one request gave.
 enum Answer {
     File(Vec<u8>),
@@ -155,7 +184,7 @@ enum Answer {
 
 impl Curl {
     /// The addresses `url` may be asked at, all of them public.
-    fn vet(&self, url: &Url) -> Result<Vec<IpAddr>, Error> {
+    fn vet(&self, url: &Url, cancel: &Cancel) -> Result<Vec<IpAddr>, Error> {
         let port = url.port_or_known_default().unwrap_or(443);
         let literal = match url.host() {
             Some(Host::Ipv4(ip)) => Some(IpAddr::V4(ip)),
@@ -175,11 +204,7 @@ impl Curl {
         }
         let ips = match (literal, url.host_str()) {
             (Some(ip), _) => vec![ip],
-            (None, Some(host)) if is_plain(host) => (host, port)
-                .to_socket_addrs()
-                .map_err(|error| Error::NoAnswer(error.to_string()))?
-                .map(|address| address.ip())
-                .collect(),
+            (None, Some(host)) if is_plain(host) => resolve(host, port, cancel)?,
             _ => return Err(Error::NotAllowed(NOT_PLAIN)),
         };
         if ips.is_empty() {
@@ -193,7 +218,8 @@ impl Curl {
     }
 
     fn ask(&self, url: &Url, most: u64, cancel: &Cancel) -> Result<Answer, Error> {
-        let ips = self.vet(url)?;
+        let ips = self.vet(url, cancel)?;
+        let bound = most.max(SMALL);
         let mut command = Command::new("curl");
         // `-q` is only heeded first.
         command
@@ -207,8 +233,10 @@ impl Curl {
                 },
             ])
             .args(["--noproxy", "*"])
-            .args(["--connect-timeout", "10", "--max-time", "60"])
-            .args(["--max-filesize", &most.to_string()]);
+            .args(["--connect-timeout", "10", "--max-time", "600"])
+            // Under 1 KiB/s for 20 seconds, nobody is there any more.
+            .args(["--speed-limit", "1024", "--speed-time", "20"])
+            .args(["--max-filesize", &bound.to_string()]);
         if let Some(Host::Domain(host)) = url.host() {
             let port = url.port_or_known_default().unwrap_or(443);
             let ips: Vec<_> = ips
@@ -240,7 +268,7 @@ impl Curl {
         // had all it may take closes its pipe, and `curl` ends.
         let body = std::thread::spawn(move || {
             let mut body = Vec::new();
-            out.take(most + 1).read_to_end(&mut body).map(|_| body)
+            out.take(bound + 1).read_to_end(&mut body).map(|_| body)
         });
         let said = std::thread::spawn(move || {
             let mut said = Vec::new();
@@ -269,7 +297,7 @@ impl Curl {
             .map_err(|error| Error::NoAnswer(error.to_string()))?;
         let said = said.join().expect("the reader does not panic");
         // 63: the size the server announces is over the limit.
-        if body.len() as u64 > most || status.code() == Some(63) {
+        if body.len() as u64 > bound || status.code() == Some(63) {
             return Err(Error::TooLarge);
         }
         if !status.success() {
@@ -289,6 +317,7 @@ impl Curl {
             return Err(Error::NotAllowed(NOT_PUBLIC));
         }
         match code {
+            200 if body.len() as u64 > most => Err(Error::TooLarge),
             200 => Ok(Answer::File(body)),
             301 | 302 | 303 | 307 | 308 => facts
                 .next()
@@ -421,7 +450,7 @@ mod tests {
             "/said" => whole(&[7; 5_000]),
             _ => {
                 let mut answer = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
-                answer.extend([7; 500_000]);
+                answer.extend(vec![7; 500_000]);
                 answer
             }
         });
@@ -447,11 +476,8 @@ mod tests {
             get(&curl, &format!("{at}/cut"), 1_000),
             Err(Error::NoAnswer(_))
         ));
-        // A port just let go of: nobody listens there.
-        let gone = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // Nobody listens on this port.
+        let gone: SocketAddr = "127.0.0.1:1".parse().unwrap();
         let curl = Curl { exempt: Some(gone) };
         assert!(matches!(
             get(&curl, &format!("http://{gone}/"), 1_000),
@@ -488,13 +514,19 @@ mod tests {
             ("https://127.0.0.1/", NOT_PUBLIC),
             ("https://[::1]/", NOT_PUBLIC),
             ("https://0x7f.1/", NOT_PUBLIC),
+            // A name, which the machine itself resolves.
+            ("https://localhost/", NOT_PUBLIC),
             ("https://name:word@93.184.215.14/", NOT_PLAIN),
             // `curl --resolve` would read these as an order of its own.
             ("https://-example.org/", NOT_PLAIN),
             ("https://example.org./", NOT_PLAIN),
         ] {
             let url = Url::parse(url).unwrap();
-            assert_eq!(curl.vet(&url), Err(Error::NotAllowed(why)), "{url}");
+            assert_eq!(
+                curl.vet(&url, &Cancel::default()),
+                Err(Error::NotAllowed(why)),
+                "{url}"
+            );
         }
     }
 

@@ -32,12 +32,18 @@ mod raster;
 #[allow(dead_code)] // Until the home screen shows them.
 mod repositories;
 #[allow(dead_code)]
+mod repositories_page;
+#[allow(dead_code)]
 mod repository;
 mod run_end;
 mod score;
 mod score_view;
 mod screens;
 mod settings;
+#[allow(dead_code)]
+mod shelf;
+#[allow(dead_code)]
+mod shelf_view;
 mod soundfont;
 mod stars;
 mod tally;

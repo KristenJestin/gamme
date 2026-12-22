@@ -1,0 +1,971 @@
+//! The shelf: the library and the repositories (`library.rs`, `repositories.rs`) as the window knows
+//! them, and what is being downloaded, one state for the home screen and the repositories' pages.
+//! Their work is blocking and runs off the main thread; this only puts its results in place, and
+//! says them in toasts.
+//!
+//! The lists are read again when the window opens, at most once a day each, and when the player
+//! asks. A piece is downloaded by its row, alone; a whole repository in one [`Job`], one at a time,
+//! which goes on whatever the screen.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gpui_design_system::{Toast, toast};
+use gpui_kit::{App, AppContext as _, Context, EventEmitter};
+
+use crate::library::{Library, Piece};
+use crate::progress::{Glance, Store};
+use crate::repositories::{
+    Found, Leaving, ListError, PieceError, Repositories, Repository, Standing, Step,
+};
+use crate::repository::LEVELS;
+use crate::web::{self, Cancel};
+
+/// A piece of a repository: the repository's id, and the piece's name in its list.
+pub type Place = (String, String);
+
+/// Where a piece of a repository stands, as its row shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stand {
+    Missing,
+    /// It is here, as the piece of this id.
+    Here(String),
+    /// It is here, and its repository has a newer file.
+    Changed(String),
+}
+
+impl Stand {
+    /// The piece of the library it is, when it is there.
+    pub fn piece(&self) -> Option<&str> {
+        match self {
+            Stand::Missing => None,
+            Stand::Here(id) | Stand::Changed(id) => Some(id),
+        }
+    }
+}
+
+/// What is under way for a piece, or why it did not come.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fetch {
+    Waiting,
+    Getting,
+    Failed(String),
+}
+
+/// A row of a level: a piece of a repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub place: Place,
+    pub title: String,
+    pub composer: Option<String>,
+    /// The repository's name, when it is not Gamme's own.
+    pub from: Option<String>,
+    pub level: Option<u8>,
+    pub stand: Stand,
+}
+
+/// The download of a whole repository.
+pub struct Job {
+    pub repository: String,
+    pub name: String,
+    /// How many pieces it fetches, and how many arrived.
+    pub total: usize,
+    pub arrived: usize,
+    /// The titles of those that did not come.
+    pub failed: Vec<String>,
+    pub running: bool,
+    /// Tells it from another: the steps of one that was put away are not the next one's.
+    number: usize,
+    cancel: Cancel,
+}
+
+/// The shelf asks for a piece to be played: one just downloaded by a click on its row.
+pub struct Play(pub Piece);
+
+/// What the library and the repositories hold, read together.
+struct Read {
+    pieces: Vec<Piece>,
+    glances: HashMap<String, Glance>,
+    repositories: Vec<Repository>,
+}
+
+pub struct Shelf {
+    /// `None` when there is no home folder to keep anything in.
+    library: Option<Library>,
+    repositories: Option<Repositories>,
+    store: Option<Store>,
+    pub pieces: Vec<Piece>,
+    /// What was kept of each piece's runs, by its id.
+    pub glances: HashMap<String, Glance>,
+    pub sources: Vec<Repository>,
+    /// Every piece of every list, in order.
+    rows: Vec<Row>,
+    /// Whether the library was read once: until then it is not empty, only unknown.
+    pub loaded: bool,
+    fetches: HashMap<Place, Fetch>,
+    /// The way to stop a piece downloaded alone.
+    alone: HashMap<Place, Cancel>,
+    pub job: Option<Job>,
+    /// The repositories whose list is being read.
+    reading: HashSet<String>,
+    /// Those whose list could not be, since the window opened.
+    unread: HashSet<String>,
+    /// How many times the library was asked for: only the last answer is put in place.
+    asked: usize,
+    /// How many jobs there were.
+    jobs: usize,
+}
+
+impl EventEmitter<Play> for Shelf {}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// "1 piece", "3 pieces".
+pub fn pieces(count: usize) -> String {
+    match count {
+        1 => "1 piece".to_owned(),
+        count => format!("{count} pieces"),
+    }
+}
+
+impl Shelf {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let library = Library::open();
+        let repositories = library.clone().and_then(Repositories::open);
+        Self::with(library, repositories, Store::open(), cx)
+    }
+
+    pub fn with(
+        library: Option<Library>,
+        repositories: Option<Repositories>,
+        store: Option<Store>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut shelf = Self {
+            // With no library there is nothing to read.
+            loaded: library.is_none(),
+            library,
+            repositories,
+            store,
+            pieces: Vec::new(),
+            glances: HashMap::new(),
+            sources: Vec::new(),
+            rows: Vec::new(),
+            fetches: HashMap::new(),
+            alone: HashMap::new(),
+            job: None,
+            reading: HashSet::new(),
+            unread: HashSet::new(),
+            asked: 0,
+            jobs: 0,
+        };
+        shelf.reload(true, cx);
+        shelf
+    }
+
+    pub fn library(&self) -> Option<&Library> {
+        self.library.as_ref()
+    }
+
+    /// Reads the library again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.reload(false, cx);
+    }
+
+    /// Reads the library and the lists kept again, off the main thread; with `lists`, then asks the
+    /// repositories for those that are due.
+    fn reload(&mut self, lists: bool, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let (repositories, store) = (self.repositories.clone(), self.store.clone());
+        self.asked += 1;
+        let asked = self.asked;
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move {
+                    let pieces = library.list();
+                    Read {
+                        glances: store
+                            .map(|store| {
+                                store.glances(pieces.iter().map(|piece| piece.id.as_str()))
+                            })
+                            .unwrap_or_default(),
+                        repositories: repositories.map(|all| all.list()).unwrap_or_default(),
+                        pieces,
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.asked == asked {
+                    this.pieces = read.pieces;
+                    this.glances = read.glances;
+                    this.sources = read.repositories;
+                    this.loaded = true;
+                    this.settle();
+                    cx.notify();
+                }
+                if lists {
+                    this.read_due(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Works the rows out again, once the pieces or the lists changed.
+    fn settle(&mut self) {
+        self.rows = self
+            .sources
+            .iter()
+            .flat_map(|source| {
+                source
+                    .standings(&self.pieces)
+                    .into_iter()
+                    .map(|(entry, standing)| Row {
+                        place: (source.id.clone(), entry.key.clone()),
+                        title: entry.title.clone(),
+                        composer: entry.composer.clone(),
+                        from: (!source.own()).then(|| source.name().to_owned()),
+                        level: entry.level,
+                        stand: match standing {
+                            Standing::Missing => Stand::Missing,
+                            Standing::Here(piece) => Stand::Here(piece.id.clone()),
+                            Standing::Changed(piece) => Stand::Changed(piece.id.clone()),
+                        },
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    }
+
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// The pieces of a level, Gamme's own first.
+    pub fn level(&self, level: u8) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(move |row| row.level == Some(level))
+    }
+
+    /// The first piece of the lowest level, for a player who has none.
+    pub fn first(&self) -> Option<&Row> {
+        (1..=LEVELS).find_map(|level| self.level(level).next())
+    }
+
+    pub fn source(&self, id: &str) -> Option<&Repository> {
+        self.sources.iter().find(|source| source.id == id)
+    }
+
+    fn own(&self) -> Option<&Repository> {
+        self.sources.iter().find(|source| source.own())
+    }
+
+    /// How many pieces of a repository are here, of how many.
+    pub fn count(&self, id: &str) -> (usize, usize) {
+        let rows = self.rows.iter().filter(|row| row.place.0 == id);
+        rows.fold((0, 0), |(here, all), row| {
+            (here + usize::from(row.stand != Stand::Missing), all + 1)
+        })
+    }
+
+    /// How many pieces of a repository are missing, or changed.
+    pub fn wanted(&self, id: &str) -> usize {
+        let wanted = |row: &&Row| row.place.0 == id && !matches!(row.stand, Stand::Here(_));
+        self.rows.iter().filter(wanted).count()
+    }
+
+    pub fn fetch(&self, place: &Place) -> Option<&Fetch> {
+        self.fetches.get(place)
+    }
+
+    /// Whether the piece `place` can be stopped on its own.
+    pub fn stoppable(&self, place: &Place) -> bool {
+        self.alone.contains_key(place)
+    }
+
+    pub fn is_reading(&self, id: &str) -> bool {
+        self.reading.contains(id)
+    }
+
+    /// Whether Gamme's own list is being read, for the first time.
+    pub fn first_reading(&self) -> bool {
+        self.own()
+            .is_some_and(|own| own.list.is_none() && self.is_reading(&own.id))
+    }
+
+    /// Whether Gamme's own list was never read, and could not be now.
+    pub fn no_list(&self) -> bool {
+        self.own()
+            .is_some_and(|own| own.list.is_none() && self.unread.contains(&own.id))
+    }
+
+    /// Asks the repositories for the lists that are due, without a word if one does not answer.
+    fn read_due(&mut self, cx: &mut Context<Self>) {
+        let now = now();
+        let due: Vec<_> = self
+            .sources
+            .iter()
+            .filter(|source| source.due(now))
+            .map(|source| source.id.clone())
+            .collect();
+        for id in due {
+            self.read_list(&id, false, cx);
+        }
+    }
+
+    /// Reads a repository's list again; `asked` by the player, it says what came of it.
+    pub fn read_list(&mut self, id: &str, asked: bool, cx: &mut Context<Self>) {
+        let (Some(repositories), Some(source)) =
+            (self.repositories.clone(), self.source(id).cloned())
+        else {
+            return;
+        };
+        if !self.reading.insert(id.to_owned()) {
+            return;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let before = source.list.clone();
+            let id = source.id.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move { repositories.refresh(&source, &Cancel::default()) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.reading.remove(&id);
+                match read {
+                    Ok(source) => {
+                        this.unread.remove(&id);
+                        if asked {
+                            let same = source.list == before;
+                            toast(
+                                Toast::success(if same { "Nothing new in " } else { "Read " })
+                                    .quoted_title(source.name()),
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        this.unread.insert(id);
+                        if asked {
+                            toast(
+                                Toast::failure("The list was not read").detail(error.to_string()),
+                                cx,
+                            );
+                        }
+                    }
+                }
+                this.refresh(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks again for Gamme's own list, when there is none.
+    pub fn try_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.own().map(|own| own.id.clone()) {
+            self.read_list(&id, true, cx);
+        }
+    }
+
+    /// The piece of a row, played when it is here, else downloaded then played.
+    pub fn open(&mut self, place: &Place, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.iter().find(|row| &row.place == place) else {
+            return;
+        };
+        match row.stand.piece() {
+            Some(id) => {
+                let piece = self.pieces.iter().find(|piece| piece.id == id);
+                if let Some(piece) = piece.cloned() {
+                    cx.emit(Play(piece));
+                }
+            }
+            None => self.download(place, true, cx),
+        }
+    }
+
+    fn busy(&self, place: &Place) -> bool {
+        matches!(
+            self.fetches.get(place),
+            Some(Fetch::Waiting | Fetch::Getting)
+        )
+    }
+
+    /// Downloads one piece; then plays it, if that is what was asked.
+    pub fn download(&mut self, place: &Place, play: bool, cx: &mut Context<Self>) {
+        let Some(repositories) = self.repositories.clone() else {
+            return;
+        };
+        let Some((source, entry)) = self.source(&place.0).and_then(|source| {
+            let entry = source.entries().iter().find(|entry| entry.key == place.1)?;
+            Some((source.clone(), entry.clone()))
+        }) else {
+            return;
+        };
+        if self.busy(place) {
+            return;
+        }
+        let cancel = Cancel::default();
+        self.fetches.insert(place.clone(), Fetch::Getting);
+        self.alone.insert(place.clone(), cancel.clone());
+        cx.notify();
+        let place = place.clone();
+        cx.spawn(async move |this, cx| {
+            let title = entry.title.clone();
+            let got = cx
+                .background_executor()
+                .spawn(async move { repositories.download(&source, &entry, &cancel) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.alone.remove(&place);
+                this.fetches.remove(&place);
+                match got {
+                    Ok(piece) => {
+                        this.arrived(piece.clone());
+                        // For its stars, if it was here before.
+                        this.refresh(cx);
+                        if play {
+                            cx.emit(Play(piece));
+                        } else {
+                            toast(Toast::success("Downloaded ").quoted_title(&title), cx);
+                        }
+                    }
+                    Err(PieceError::Web(web::Error::Cancelled)) => {}
+                    Err(error) => {
+                        this.fetches.insert(place, Fetch::Failed(error.to_string()));
+                        toast(
+                            Toast::failure("Not downloaded: ")
+                                .quoted_title(&title)
+                                .detail(said(&error)),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Stops the download of one piece.
+    pub fn stop_one(&mut self, place: &Place, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.alone.get(place) {
+            cancel.cancel();
+            cx.notify();
+        }
+    }
+
+    /// Puts a piece just downloaded in place, before the library is read again.
+    fn arrived(&mut self, piece: Piece) {
+        // An answer on its way may not know it.
+        self.asked += 1;
+        self.pieces.retain(|other| other.id != piece.id);
+        let at = self
+            .pieces
+            .iter()
+            .position(|other| {
+                (other.last_played, other.imported_at) <= (piece.last_played, piece.imported_at)
+            })
+            .unwrap_or(self.pieces.len());
+        self.pieces.insert(at, piece);
+        self.settle();
+    }
+
+    /// Downloads what is missing or changed of a repository.
+    pub fn download_all(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (Some(repositories), Some(source)) =
+            (self.repositories.clone(), self.source(id).cloned())
+        else {
+            return;
+        };
+        if self.job.as_ref().is_some_and(|job| job.running) {
+            toast(
+                Toast::failure("Another download is under way")
+                    .detail("Wait for its end, or stop it first."),
+                cx,
+            );
+            return;
+        }
+        let wanted: Vec<Place> = self
+            .rows
+            .iter()
+            .filter(|row| row.place.0 == id && !matches!(row.stand, Stand::Here(_)))
+            .map(|row| row.place.clone())
+            .filter(|place| !self.busy(place))
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        for place in &wanted {
+            self.fetches.insert(place.clone(), Fetch::Waiting);
+        }
+        let cancel = Cancel::default();
+        self.jobs += 1;
+        let number = self.jobs;
+        self.job = Some(Job {
+            repository: id.to_owned(),
+            name: source.name().to_owned(),
+            total: wanted.len(),
+            arrived: 0,
+            failed: Vec::new(),
+            running: true,
+            number,
+            cancel: cancel.clone(),
+        });
+        cx.notify();
+        let keys: Vec<_> = wanted.into_iter().map(|(_, key)| key).collect();
+        let (send, steps) = async_channel::unbounded();
+        cx.background_executor()
+            .spawn(async move {
+                repositories.download_all(&source, &keys, &cancel, |step| {
+                    send.try_send(step).ok();
+                });
+            })
+            .detach();
+        cx.spawn(async move |this, cx| {
+            while let Ok(step) = steps.recv().await {
+                if this
+                    .update(cx, |this, cx| this.stepped(number, step, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            this.update(cx, |this, cx| this.finished(number, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn stepped(&mut self, number: usize, step: Step, cx: &mut Context<Self>) {
+        let Some(job) = self.job.as_mut().filter(|job| job.number == number) else {
+            return;
+        };
+        let id = job.repository.clone();
+        match step {
+            Step::Started(key) => {
+                self.fetches.insert((id, key), Fetch::Getting);
+            }
+            Step::Arrived(key, piece) => {
+                job.arrived += 1;
+                self.fetches.remove(&(id, key));
+                self.arrived(*piece);
+            }
+            Step::Failed(key, error) => {
+                let place = (id, key);
+                let row = self.rows.iter().find(|row| row.place == place);
+                job.failed
+                    .push(row.map_or_else(|| place.1.clone(), |row| row.title.clone()));
+                self.fetches.insert(place, Fetch::Failed(error.to_string()));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The job is over: done, stopped, or with pieces that did not come, which it stays to say.
+    fn finished(&mut self, number: usize, cx: &mut Context<Self>) {
+        let Some(mut job) = self.job.take_if(|job| job.number == number) else {
+            return;
+        };
+        self.fetches.retain(|(id, _), fetch| {
+            *id != job.repository || !matches!(fetch, Fetch::Waiting | Fetch::Getting)
+        });
+        if job.cancel.cancelled() {
+            let (here, all) = self.count(&job.repository);
+            let detail =
+                format!("{here} of {all} pieces are here. The others can be downloaded later.");
+            toast(Toast::success("Download stopped").detail(detail), cx);
+        } else if job.failed.is_empty() {
+            toast(
+                Toast::success(format!("Downloaded {}", pieces(job.arrived)))
+                    .detail("They work without a network."),
+                cx,
+            );
+        } else {
+            job.running = false;
+            self.job = Some(job);
+        }
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// Stops the download of a whole repository, at the piece it is at.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = &self.job {
+            job.cancel.cancel();
+            cx.notify();
+        }
+    }
+
+    /// Downloads again what the last job did not get.
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = self.job.take_if(|job| !job.running) {
+            self.download_all(&job.repository, cx);
+        }
+    }
+
+    /// Puts away what the last job said of its failures.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = self.job.take_if(|job| !job.running) {
+            self.fetches.retain(|(id, _), fetch| {
+                *id != job.repository || !matches!(fetch, Fetch::Failed(_))
+            });
+            cx.notify();
+        }
+    }
+
+    /// Whether something is being written: the window waits for it before it restarts.
+    pub fn is_downloading(&self) -> bool {
+        !self.alone.is_empty() || self.job.as_ref().is_some_and(|job| job.running)
+    }
+
+    /// What reads an address, for the page that adds one: blocking, to run off the main thread.
+    pub fn checker(&self) -> Option<Repositories> {
+        self.repositories.clone()
+    }
+
+    /// Adds a repository that was checked, then calls `done` with its id, or why it was not.
+    pub fn add(
+        &mut self,
+        found: Found,
+        done: impl FnOnce(Result<String, ListError>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repositories) = self.repositories.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let added = cx
+                .background_executor()
+                .spawn(async move { repositories.add(&found) })
+                .await;
+            this.update(cx, |this, cx| {
+                let added = added.map(|source| {
+                    toast(Toast::success("Added ").quoted_title(source.name()), cx);
+                    let id = source.id.clone();
+                    // Here at once, for the page that opens on it.
+                    this.asked += 1;
+                    this.sources.push(source);
+                    this.settle();
+                    this.refresh(cx);
+                    cx.notify();
+                    id
+                });
+                done(added, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Removes a piece from the library, whatever it came from; its progress stays.
+    pub fn remove_piece(&mut self, id: &str, cx: &mut Context<Self>) {
+        let piece = self.pieces.iter().find(|piece| piece.id == id);
+        let (Some(library), Some(piece)) = (self.library.clone(), piece.cloned()) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let title = piece.title.clone();
+            let removed = cx
+                .background_executor()
+                .spawn(async move { library.remove(&piece.id) })
+                .await;
+            this.update(cx, |this, cx| {
+                match removed {
+                    Ok(()) => toast(Toast::success("Removed ").quoted_title(&title), cx),
+                    Err(error) => toast(
+                        Toast::failure("The piece was not removed").detail(error.to_string()),
+                        cx,
+                    ),
+                }
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// How many pieces downloaded from a repository are here: what its removal is about. One the
+    /// player imported himself is not one of them.
+    pub fn downloaded(&self, id: &str) -> usize {
+        self.pieces
+            .iter()
+            .filter(|piece| {
+                piece
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.repository == id)
+            })
+            .count()
+    }
+
+    pub fn remove_source(&mut self, id: &str, leaving: Leaving, cx: &mut Context<Self>) {
+        let (Some(repositories), Some(source)) =
+            (self.repositories.clone(), self.source(id).cloned())
+        else {
+            return;
+        };
+        // Its downloads stop: one that is past its last look still lands, as a piece kept.
+        if let Some(job) = self.job.take_if(|job| job.repository == id) {
+            job.cancel.cancel();
+        }
+        for (_, cancel) in self.alone.iter().filter(|((of, _), _)| of == id) {
+            cancel.cancel();
+        }
+        self.fetches.retain(|(of, _), _| of != id);
+        let count = self.downloaded(id);
+        cx.spawn(async move |this, cx| {
+            let name = source.name().to_owned();
+            let removed = cx
+                .background_executor()
+                .spawn(async move { repositories.remove(&source, leaving) })
+                .await;
+            this.update(cx, |this, cx| {
+                match removed {
+                    Ok(()) => {
+                        let title = Toast::success("Removed ").quoted_title(&name);
+                        let kept = pieces(count);
+                        toast(
+                            match leaving {
+                                _ if count == 0 => title,
+                                Leaving::All => {
+                                    title.detail(format!("{kept} downloaded from it stay here."))
+                                }
+                                Leaving::Progress => {
+                                    title.detail(format!("{kept} removed, their progress kept."))
+                                }
+                                Leaving::Nothing => {
+                                    title.detail(format!("{kept} removed, with their progress."))
+                                }
+                            },
+                            cx,
+                        );
+                    }
+                    Err(error) => toast(
+                        Toast::failure("The repository was not removed").detail(error.to_string()),
+                        cx,
+                    ),
+                }
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// Why a piece did not come, as a sentence, with what to look at.
+fn said(error: &PieceError) -> String {
+    match error {
+        PieceError::Web(web::Error::NoAnswer(_)) => {
+            "Its address does not answer: check the network. The pieces already here still play."
+                .to_owned()
+        }
+        error => {
+            let error = error.to_string();
+            let mut letters = error.chars();
+            let first = letters.next().map(|first| first.to_uppercase().to_string());
+            format!("{}{}.", first.unwrap_or_default(), letters.as_str())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::{Entity, TestAppContext};
+
+    use super::*;
+    use crate::repositories::testing::{ADDRESS, World, score};
+
+    fn shelf(world: &World, cx: &mut TestAppContext) -> Entity<Shelf> {
+        let (library, store) = (world.library().clone(), world.store().clone());
+        let repositories = world.repositories.clone();
+        let shelf = cx.new(|cx| Shelf::with(Some(library), Some(repositories), Some(store), cx));
+        cx.run_until_parked();
+        shelf
+    }
+
+    /// Gamme's own repository, with these pieces.
+    fn own(world: &World, keys: &[&str]) {
+        let scores: Vec<_> = keys.iter().map(|key| score(key)).collect();
+        let pieces: Vec<_> = keys
+            .iter()
+            .zip(&scores)
+            .map(|(key, bytes)| (*key, bytes.as_slice()))
+            .collect();
+        world.publish(crate::repositories::OWN, &pieces);
+    }
+
+    fn own_id(shelf: &Entity<Shelf>, cx: &mut TestAppContext) -> String {
+        shelf.read_with(cx, |shelf, _| shelf.own().unwrap().id.clone())
+    }
+
+    #[gpui_kit::test]
+    fn the_first_launch_reads_the_list_and_a_click_downloads_and_plays(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let first = shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.pieces.is_empty());
+            assert!(!shelf.no_list());
+            shelf.first().unwrap().clone()
+        });
+        let played = Rc::new(RefCell::new(Vec::new()));
+        let heard = played.clone();
+        cx.update(|cx| {
+            cx.subscribe(&shelf, move |_, Play(piece), _| {
+                heard.borrow_mut().push(piece.title.clone());
+            })
+            .detach();
+        });
+        shelf.update(cx, |shelf, cx| shelf.open(&first.place, cx));
+        cx.run_until_parked();
+        assert_eq!(*played.borrow(), ["Study 1"]);
+        // Here now, it is played with nothing asked of the network.
+        world.lose_network();
+        shelf.update(cx, |shelf, cx| shelf.open(&first.place, cx));
+        cx.run_until_parked();
+        assert_eq!(played.borrow().len(), 2);
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.pieces.len(), 1));
+    }
+
+    #[gpui_kit::test]
+    fn a_first_launch_with_no_network_says_so_until_the_list_is_read(cx: &mut TestAppContext) {
+        let world = World::new();
+        let shelf = shelf(&world, cx);
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.loaded);
+            assert!(shelf.no_list());
+            assert!(shelf.first().is_none());
+        });
+        own(&world, &["1"]);
+        shelf.update(cx, |shelf, cx| {
+            shelf.try_again(cx);
+            assert!(shelf.first_reading());
+        });
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| {
+            assert!(!shelf.no_list());
+            assert!(shelf.first().is_some());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_list_read_today_is_not_asked_for_again(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1"]);
+        shelf(&world, cx);
+        world.forget_asked();
+        let again = shelf(&world, cx);
+        assert!(world.asked().is_empty());
+        again.read_with(cx, |shelf, _| assert_eq!(shelf.rows().len(), 1));
+    }
+
+    #[gpui_kit::test]
+    fn all_are_downloaded_and_the_one_that_failed_is_tried_again(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2", "3"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let url = format!("{}scores/2.musicxml", crate::repositories::OWN);
+        world.give(&url, Err(web::Error::Refused(500)));
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| {
+            let job = shelf.job.as_ref().unwrap();
+            assert!(!job.running);
+            assert_eq!(
+                (job.arrived, job.failed.as_slice()),
+                (2, &["Study 2".to_owned()][..])
+            );
+            assert_eq!(shelf.count(&id), (2, 3));
+            assert!(matches!(
+                shelf.fetch(&(id.clone(), "2".into())),
+                Some(Fetch::Failed(_))
+            ));
+        });
+        world.give(&url, Ok(score("2")));
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| shelf.retry(cx));
+        cx.run_until_parked();
+        assert_eq!(world.asked(), [url]);
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert_eq!(shelf.wanted(&id), 0);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_stop_keeps_what_arrived_and_waits_for_nothing(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2", "3"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        shelf.update(cx, |shelf, cx| {
+            shelf.download_all(&id, cx);
+            assert!(shelf.is_downloading());
+            shelf.stop(cx);
+        });
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert!(!shelf.is_downloading());
+            assert!(
+                shelf
+                    .rows()
+                    .iter()
+                    .all(|row| shelf.fetch(&row.place).is_none())
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_repository_is_added_and_removed_with_its_pieces_kept(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1"]);
+        world.publish(ADDRESS, &[("e", &score("e"))]);
+        let shelf = shelf(&world, cx);
+        let found = world
+            .repositories
+            .check(ADDRESS, &Cancel::default())
+            .unwrap();
+        let added = Rc::new(RefCell::new(None));
+        let told = added.clone();
+        shelf.update(cx, |shelf, cx| {
+            shelf.add(
+                found,
+                move |id, _| *told.borrow_mut() = Some(id.unwrap()),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let id = added.borrow().clone().unwrap();
+        shelf.update(cx, |shelf, cx| {
+            assert_eq!(shelf.level(1).count(), 2);
+            shelf.download(&(id.clone(), "e".into()), false, cx);
+        });
+        cx.run_until_parked();
+        shelf.update(cx, |shelf, cx| {
+            assert_eq!(shelf.downloaded(&id), 1);
+            shelf.remove_source(&id, Leaving::All, cx);
+        });
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| {
+            assert_eq!(shelf.sources.len(), 1);
+            assert_eq!(shelf.level(1).count(), 1);
+            assert_eq!(shelf.pieces[0].title, "Study e");
+        });
+    }
+}
