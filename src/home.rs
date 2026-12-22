@@ -483,13 +483,15 @@ mod tests {
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, ElementId, Entity, TestAppContext, VisualTestContext, px, size,
+        AppContext as _, ElementId, Entity, ScrollDelta, ScrollWheelEvent, TestAppContext,
+        VisualTestContext, point, px, size,
     };
 
     use super::Home;
     use crate::repositories::OWN;
     use crate::repositories::testing::{World, score};
-    use crate::shelf::Shelf;
+    use crate::repository::{LEVELS, LIST};
+    use crate::shelf::{Play, Shelf};
     use crate::shelf_view::id_of;
     use crate::theme;
     use crate::update::testing::Fake;
@@ -598,6 +600,64 @@ mod tests {
         assert!(shown.has("job-failed"));
         shown.shelf.update(shown.cx, |shelf, cx| shelf.dismiss(cx));
         assert!(!shown.has("job-failed"));
+    }
+
+    #[gpui_kit::test]
+    fn the_last_piece_of_the_last_level_is_scrolled_to_and_played(cx: &mut TestAppContext) {
+        let world = World::new();
+        let keys: Vec<_> = (0..60).map(|index| index.to_string()).collect();
+        let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+        publish(&world, &keys);
+        // Twelve pieces a level.
+        let list = world.web.files.lock().unwrap()[&format!("{OWN}{LIST}")].clone();
+        let mut list: serde_json::Value = serde_json::from_slice(&list.unwrap()).unwrap();
+        for (index, piece) in list["pieces"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            piece["level"] = (index / 12 + 1).into();
+        }
+        world.give(&format!("{OWN}{LIST}"), Ok(list.to_string().into_bytes()));
+
+        let Shown {
+            home, shelf, cx, ..
+        } = home(&world, None, cx);
+        let last = shelf.read_with(cx, |shelf, _| shelf.level(LEVELS).last().unwrap().clone());
+        shelf.update(cx, |shelf, cx| shelf.download_all(&last.place.0, cx));
+        home.update(cx, |home, cx| {
+            home.all = true;
+            home.unfolded = [true; LEVELS as usize];
+            cx.notify();
+        });
+        let played = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = played.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&shelf, move |_, Play(piece), _| {
+                heard.borrow_mut().push(piece.title.clone());
+            })
+            .detach();
+        });
+        let id = ElementId::Name(format!("row-{}", id_of(&last.place)).into());
+        for (width, height) in [(1_100., 760.), (1_100., 560.), (480., 760.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let mut turn = |by: f32| {
+                cx.simulate_event(ScrollWheelEvent {
+                    position: point(px(200.), px(300.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                cx.update(|window, _| window.find(id.clone()).bounds().bottom())
+            };
+            assert!(turn(100_000.) > px(height), "out of view at first");
+            assert!(turn(-100_000.) <= px(height), "{width} by {height}");
+            cx.update(|window, cx| window.click(id.clone(), cx));
+            cx.run_until_parked();
+            assert_eq!(played.borrow_mut().pop(), Some(last.title.clone()));
+        }
     }
 
     #[gpui_kit::test]

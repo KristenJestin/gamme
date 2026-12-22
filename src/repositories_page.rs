@@ -760,13 +760,40 @@ mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{
+        AppContext as _, ElementId, Entity, ScrollDelta, ScrollWheelEvent, TestAppContext,
+        VisualTestContext, point, px, size,
+    };
 
     use super::{At, RepositoriesPage};
     use crate::repositories::testing::{ADDRESS, World, score};
     use crate::repositories::{Leaving, OWN};
-    use crate::shelf::Shelf;
+    use crate::shelf::{Play, Shelf};
+    use crate::shelf_view::id_of;
     use crate::theme;
+    use crate::web::Cancel;
+
+    /// The sizes of a window: normal, low, narrow.
+    const SIZES: [(f32, f32); 3] = [(1_100., 760.), (1_100., 560.), (480., 760.)];
+
+    /// Scrolls from the top of the page to its end with the wheel, then clicks `id`, its last row.
+    fn click_last(id: &ElementId, (width, height): (f32, f32), cx: &mut VisualTestContext) {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let mut turn = |by: f32| {
+            cx.simulate_event(ScrollWheelEvent {
+                position: point(px(200.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            cx.update(|window, _| window.find(id.clone()).bounds().bottom())
+        };
+        assert!(turn(100_000.) > px(height), "out of view at first");
+        assert!(turn(-100_000.) <= px(height), "{width} by {height}");
+        cx.update(|window, cx| window.click(id.clone(), cx));
+        cx.run_until_parked();
+    }
 
     fn page<'a>(
         world: &World,
@@ -827,6 +854,58 @@ mod tests {
             assert_eq!(page.shelf.read(cx).sources.len(), 2);
         });
         assert!(cx.update(|window, _| window.try_find("repository-download").is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn the_last_repository_of_a_long_list_is_scrolled_to_and_opened(cx: &mut TestAppContext) {
+        let world = World::new();
+        for index in 0..20 {
+            let address = format!("https://example.org/{index}/");
+            world.publish(&address, &[("e", &score("e"))]);
+            let found = world.repositories.check(&address, &Cancel::default());
+            world.repositories.add(&found.unwrap()).unwrap();
+        }
+        let (page, cx) = page(&world, cx);
+        let last = page.read_with(cx, |page, cx| {
+            page.shelf.read(cx).sources.last().unwrap().id.clone()
+        });
+        let id = ElementId::Name(format!("repository-{last}").into());
+        for size in SIZES {
+            click_last(&id, size, cx);
+            page.read_with(cx, |page, _| assert_eq!(page.at, At::One(last.clone())));
+            page.update(cx, |page, cx| page.back(cx));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_last_piece_of_a_long_repository_is_scrolled_to_and_played(cx: &mut TestAppContext) {
+        let world = World::new();
+        let keys: Vec<_> = (0..30).map(|index| index.to_string()).collect();
+        let scores: Vec<_> = keys.iter().map(|key| score(key)).collect();
+        let pieces: Vec<_> = keys
+            .iter()
+            .zip(&scores)
+            .map(|(key, bytes)| (key.as_str(), bytes.as_slice()))
+            .collect();
+        world.publish(ADDRESS, &pieces);
+        let repository = world.add();
+        let (page, cx) = page(&world, cx);
+        page.update(cx, |page, cx| page.show(&repository.id, cx));
+        let played = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = played.clone();
+        let shelf = page.read_with(cx, |page, _| page.shelf.clone());
+        cx.update(|_, cx| {
+            cx.subscribe(&shelf, move |_, Play(piece), _| {
+                heard.borrow_mut().push(piece.title.clone());
+            })
+            .detach();
+        });
+        let place = (repository.id.clone(), "29".to_owned());
+        let id = ElementId::Name(format!("row-{}", id_of(&place)).into());
+        for size in SIZES {
+            click_last(&id, size, cx);
+            assert_eq!(played.borrow_mut().pop().as_deref(), Some("Study 29"));
+        }
     }
 
     #[gpui_kit::test]
