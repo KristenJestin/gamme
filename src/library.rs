@@ -1,22 +1,27 @@
-//! The library: the pieces the player imported, kept under `$XDG_DATA_HOME/gamme/library`.
+//! The library: the pieces the player imported or downloaded, kept under
+//! `$XDG_DATA_HOME/gamme/library`.
 //!
-//! One folder per piece, named by the first bytes of the sum of its file, so that the same score
-//! imported twice is the same piece: `<id>/score.<ext>` is the file as it came, `<id>/piece.json`
-//! its metadata. A piece is put in place whole (written aside, then renamed), so that a crash
-//! leaves no half piece. Everything here is blocking work: the window runs it off its main thread.
+//! One folder per piece. An imported one is named by the first bytes of the sum of its file, so that
+//! the same score imported twice is the same piece; one downloaded from a repository
+//! (`repositories.rs`) by the repository and the piece's name in it, so that it stays the same
+//! piece, with its progress, when its file changes there. `<id>/score.<ext>` is the file as it came,
+//! `<id>/piece.json` its metadata. A piece is put in place whole (written aside, then renamed), so
+//! that a crash leaves no half piece. Everything here is blocking work: the window runs it off its
+//! main thread.
 
 use std::cmp::Reverse;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::config;
 use crate::piece_file::{self, Kind};
 use crate::practice::Choice;
 use crate::timeline::PartHand;
@@ -26,7 +31,7 @@ const METADATA: &str = "piece.json";
 /// One piece of the library.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Piece {
-    /// The folder's name: 24 hex digits of the file's sum.
+    /// The folder's name, 24 hex digits (see the module).
     pub id: String,
     pub title: String,
     pub composer: Option<String>,
@@ -45,6 +50,40 @@ pub struct Piece {
     /// left them: `None` until he chooses, and he listens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub practice: Option<Choice>,
+    /// Where it was downloaded from: `None` for a file the player imported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+}
+
+/// The repository a piece was downloaded from, and what its list said of it: kept with the piece,
+/// so that it is still told once the repository is removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    /// The repository's id (`repositories.rs`).
+    pub repository: String,
+    pub repository_name: String,
+    /// The piece's own name in the repository's list.
+    pub key: String,
+    pub level: Option<u8>,
+    /// Where the score comes from, in the repository's words.
+    pub origin: String,
+    pub licence: String,
+    pub credit: Option<String>,
+    /// The sum of the file downloaded, in 64 hex digits.
+    pub sha256: String,
+}
+
+/// The sum of a file, in 64 hex digits.
+pub fn sum(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The id that goes with a sum: its first 24 digits.
+pub fn id_of(sum: &str) -> String {
+    sum.chars().take(24).collect()
 }
 
 /// Why a file was not imported, as a sentence the player can read.
@@ -120,13 +159,9 @@ impl Library {
             fs::read(source).map_err(|error| refuse(format!("cannot be read ({error})")))?;
         let found = piece_file::read(&name, &bytes).map_err(refuse)?;
 
-        let id: String = Sha256::digest(&bytes)
-            .iter()
-            .take(12)
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let folder = self.root.join(&id);
-        if let Some(already) = read_piece(&folder) {
+        let sum = sum(&bytes);
+        let id = id_of(&sum);
+        if let Some(already) = self.with_file(&sum).or_else(|| self.piece(&id)) {
             return Err(refuse(format!(
                 "is already in the library, as “{}”",
                 already.title
@@ -143,10 +178,83 @@ impl Library {
             last_played: None,
             hands: None,
             practice: None,
+            source: None,
         };
         self.keep(&piece, &bytes)
             .map_err(|error| refuse(format!("could not be kept in the library ({error})")))?;
         Ok(piece)
+    }
+
+    /// The piece whose file has this sum, imported or downloaded.
+    pub fn with_file(&self, sum: &str) -> Option<Piece> {
+        self.list().into_iter().find(|piece| piece.has_file(sum))
+    }
+
+    /// Puts a file downloaded from a repository in place, as the piece `id`: a new piece, or the new
+    /// file of the one that is there, which keeps all the player made of it. `found` is what
+    /// `piece_file` read in `bytes`.
+    pub fn place(
+        &self,
+        id: &str,
+        title: &str,
+        composer: Option<&str>,
+        source: Source,
+        found: &piece_file::Read,
+        bytes: &[u8],
+    ) -> io::Result<Piece> {
+        check_id(id)?;
+        let _turn = turn();
+        let folder = self.root.join(id);
+        let Some(mut piece) = read_piece(&folder) else {
+            let piece = Piece {
+                id: id.to_owned(),
+                title: title.to_owned(),
+                composer: composer.map(str::to_owned),
+                kind: found.kind,
+                file: format!("score.{}", found.extension),
+                imported_at: now(),
+                last_played: None,
+                hands: None,
+                practice: None,
+                source: Some(source),
+            };
+            self.keep(&piece, bytes)?;
+            return Ok(piece);
+        };
+        // The new file has a name of its own, and the metadata, replaced whole, goes from the one
+        // to the other: a crash leaves the piece with its old file or its new one.
+        let file = format!("score-{}.{}", id_of(&source.sha256), found.extension);
+        config::write_private(&folder, &file, bytes)?;
+        // Hands were given to the parts of a kind of file: a MIDI's tracks are not staves.
+        if piece.kind != found.kind {
+            piece.hands = None;
+        }
+        let old = std::mem::replace(&mut piece.file, file);
+        piece.title = title.to_owned();
+        piece.composer = composer.map(str::to_owned);
+        piece.kind = found.kind;
+        piece.source = Some(source);
+        write_metadata(&folder, &piece)?;
+        if old != piece.file {
+            // Best effort: nothing names it any more.
+            fs::remove_file(folder.join(old)).ok();
+        }
+        Ok(piece)
+    }
+
+    /// Keeps what a repository's list says of a piece now, its file staying as it is.
+    pub fn describe(
+        &self,
+        id: &str,
+        title: &str,
+        composer: Option<&str>,
+        source: Source,
+    ) -> io::Result<()> {
+        self.change(id, |piece| {
+            piece.title = title.to_owned();
+            piece.composer = composer.map(str::to_owned);
+            piece.source = Some(source);
+        })
     }
 
     /// Puts a piece in place whole: written in a folder of its own that the listing skips, then
@@ -178,12 +286,7 @@ impl Library {
 
     /// Removes a piece and its file. A piece that is not there is already removed.
     pub fn remove(&self, id: &str) -> io::Result<()> {
-        if !is_id(id) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{id:?} is not a piece's id"),
-            ));
-        }
+        check_id(id)?;
         match fs::remove_dir_all(self.root.join(id)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -219,21 +322,41 @@ impl Library {
     /// process: two at once (the hands and the practice kept off the main thread, a piece marked
     /// played) would each write what it read, and the one written last lose the other's.
     fn change(&self, id: &str, change: impl FnOnce(&mut Piece)) -> io::Result<()> {
-        if !is_id(id) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{id:?} is not a piece's id"),
-            ));
-        }
-        let _turn = CHANGES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        check_id(id)?;
+        let _turn = turn();
         let folder = self.root.join(id);
         let mut piece = read_piece(&folder)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such piece"))?;
         change(&mut piece);
         write_metadata(&folder, &piece)
     }
+}
+
+impl Piece {
+    /// Whether its file has this sum. An imported piece keeps it as its id only.
+    pub fn has_file(&self, sum: &str) -> bool {
+        match &self.source {
+            Some(source) => source.sha256 == sum,
+            None => self.id == id_of(sum),
+        }
+    }
+}
+
+fn check_id(id: &str) -> io::Result<()> {
+    if is_id(id) {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{id:?} is not a piece's id"),
+    ))
+}
+
+/// The turn of one change ([`CHANGES`]).
+fn turn() -> MutexGuard<'static, ()> {
+    CHANGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// A 24-digit hex id: nothing that could leave the library's folder.

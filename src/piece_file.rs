@@ -70,6 +70,36 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Read, String> {
     }
 }
 
+/// The most files an archive from outside may hold, and the most they may weigh unpacked, all
+/// together: a score is one of them, with its container and perhaps a few images.
+const MAX_FILES: usize = 64;
+const MAX_UNPACKED: u64 = 64 * 1024 * 1024;
+
+/// Reads a file nobody vouches for (one a repository gives): as [`read`] does, once every file of
+/// a compressed score was unpacked within bounds, the ones Gamme does not read included, for what
+/// engraves the score opens the archive its own way.
+pub fn read_untrusted(name: &str, bytes: &[u8]) -> Result<Read, String> {
+    if name.ends_with(".mxl") || bytes.starts_with(b"PK") {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+            .map_err(|error| format!("is not a zip archive that can be read ({error})"))?;
+        if archive.len() > MAX_FILES {
+            return Err("is an archive with too many files in it to be a score".into());
+        }
+        let mut left = MAX_UNPACKED;
+        for index in 0..archive.len() {
+            let entry = archive
+                .by_index(index)
+                .map_err(|error| format!("is an archive that cannot be unpacked ({error})"))?;
+            let unpacked = std::io::copy(&mut entry.take(left + 1), &mut std::io::sink())
+                .map_err(|error| format!("is an archive that cannot be unpacked ({error})"))?;
+            left = left
+                .checked_sub(unpacked)
+                .ok_or("is too large once unpacked to be a score")?;
+        }
+    }
+    read(name, bytes)
+}
+
 fn read_midi(bytes: &[u8]) -> Result<Read, String> {
     if !bytes.starts_with(b"MThd") {
         return Err("is not a MIDI file: it does not start with a MIDI header".into());
@@ -455,6 +485,31 @@ mod tests {
         assert_eq!(read.kind, Kind::MusicXml);
         assert_eq!(read.title.as_deref(), Some("Little Song"));
         assert_eq!(read.extension, "mxl");
+    }
+
+    #[test]
+    fn an_untrusted_archive_is_bounded_in_every_file_it_holds() {
+        use std::io::Write as _;
+        // A score that reads, then `extra` files of `size` zeros, which weigh next to nothing packed.
+        let archive = |extra: usize, size: usize| {
+            let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default();
+            archive.start_file("score.xml", options).unwrap();
+            archive.write_all(MUSICXML.as_bytes()).unwrap();
+            for index in 0..extra {
+                archive.start_file(format!("{index}.png"), options).unwrap();
+                archive.write_all(&vec![0; size]).unwrap();
+            }
+            archive.finish().unwrap().into_inner()
+        };
+        assert!(read_untrusted("a.mxl", &archive(2, 1_000)).is_ok());
+        let bomb = archive(3, 24 * 1024 * 1024);
+        assert!(bomb.len() < 1024 * 1024);
+        let why = read_untrusted("a.mxl", &bomb).unwrap_err();
+        assert!(why.contains("too large once unpacked"), "{why}");
+        let why = read_untrusted("a.mxl", &archive(64, 1)).unwrap_err();
+        assert!(why.contains("too many files"), "{why}");
+        assert!(read_untrusted("a.mxl", b"plain text").is_err());
     }
 
     #[test]

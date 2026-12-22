@@ -25,6 +25,11 @@ pub fn library() -> Option<PathBuf> {
     Some(data_home()?.join("gamme").join("library"))
 }
 
+/// `$XDG_DATA_HOME/gamme/repositories`: the repositories of pieces, each with its last list.
+pub fn repositories() -> Option<PathBuf> {
+    Some(data()?.join("repositories"))
+}
+
 /// `$XDG_CACHE_HOME/gamme`: what Gamme can make again (Verovio's resources).
 pub fn cache() -> Option<PathBuf> {
     Some(folder("XDG_CACHE_HOME", ".cache")?.join("gamme"))

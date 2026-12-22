@@ -29,6 +29,10 @@ mod practice;
 mod progress;
 mod rail;
 mod raster;
+#[allow(dead_code)] // Until the home screen shows them.
+mod repositories;
+#[allow(dead_code)]
+mod repository;
 mod run_end;
 mod score;
 mod score_view;
@@ -43,6 +47,8 @@ mod touch;
 mod transport;
 mod update;
 mod wall_clock;
+#[allow(dead_code)]
+mod web;
 
 use gpui_kit::*;
 

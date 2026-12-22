@@ -410,6 +410,30 @@ impl Store {
         self.change(id, |progress| progress.pass_step(passage, step))
     }
 
+    /// Whether something is kept of this piece.
+    pub fn has(&self, id: &str) -> bool {
+        Self::name(id).is_ok_and(|name| self.folder.join(name).is_file())
+    }
+
+    /// Forgets a piece's progress for good, what was set aside of it included: only when the player
+    /// asks for it. Blocking.
+    pub fn forget(&self, id: &str) -> io::Result<()> {
+        let name = Self::name(id)?;
+        if !self.folder.is_dir() {
+            return Ok(());
+        }
+        let _turn = self.turn()?;
+        let aside = format!("{name}.unreadable-");
+        for entry in fs::read_dir(&self.folder)?.filter_map(Result::ok) {
+            let file = entry.file_name();
+            let file = file.to_string_lossy();
+            if file == name.as_str() || file.starts_with(&aside) {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Waits until no other change is under way: as long as it takes in this process, where each
     /// one ends, then for [`WAIT`] at most in another, which may be stuck.
     fn turn(&self) -> io::Result<Turn> {
@@ -552,6 +576,25 @@ mod tests {
         );
         // Another piece has its own.
         assert_eq!(again.load(OTHER), Progress::default());
+    }
+
+    #[test]
+    fn a_forgotten_piece_leaves_nothing_and_the_others_stay() {
+        let (_home, store) = state();
+        // Nothing was ever kept: nothing to forget, and no folder made for it.
+        store.forget(ID).unwrap();
+        assert!(!store.folder.exists());
+        store.record(ID, run(50, 2_300, 1)).unwrap();
+        store.record(OTHER, run(50, 100, 1)).unwrap();
+        fs::write(file(&store, ID), "not json").unwrap();
+        // The next change sets the unreadable file aside.
+        store.record(ID, run(50, 2_300, 1)).unwrap();
+        assert!(store.has(ID));
+        store.forget(ID).unwrap();
+        assert!(!store.has(ID));
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 1);
+        assert_eq!(store.load(OTHER).stars, 1);
+        assert!(store.forget("../x").is_err());
     }
 
     #[test]

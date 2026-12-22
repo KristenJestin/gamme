@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "name": "Gamme's pieces",
+  "description": "Short pieces to try Gamme with, by level.",
+  "pieces": [
+    {
+      "id": "five-notes",
+      "title": "Five Notes Up and Down",
+      "composer": "Gamme",
+      "level": 1,
+      "source": "Written for Gamme",
+      "licence": "CC0 1.0",
+      "file": "scores/five-notes.musicxml",
+      "bytes": 8132,
+      "sha256": "bbc945e4a412135fadfae678d154ceeaab8fc75521c26232757d399bbf9b3f5a"
+    },
+    {
+      "id": "hands-in-turn",
+      "title": "Hands in Turn",
+      "composer": "Gamme",
+      "level": 1,
+      "source": "Written for Gamme",
+      "licence": "CC0 1.0",
+      "file": "scores/hands-in-turn.musicxml",
+      "bytes": 7453,
+      "sha256": "3b0e1bf40b65f72118714a7b57ae8d5b873a8de66fac00ef8c4989c27cd38acf"
+    },
+    {
+      "id": "steps-and-chords",
+      "title": "Steps and Chords",
+      "composer": "Gamme",
+      "level": 2,
+      "source": "Written for Gamme",
+      "licence": "CC0 1.0",
+      "file": "scores/steps-and-chords.musicxml",
+      "bytes": 10537,
+      "sha256": "c6a56a637ca33269c0b43c68771f8582d2d53ab6a50711fca120f44bcd89ca29"
+    }
+  ]
+}
