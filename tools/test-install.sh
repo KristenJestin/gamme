@@ -1004,6 +1004,10 @@ else
   update_meeting "$tmp/tar-installs"
   check "update: the build install.sh put in place for another channel meanwhile stays, said, exit 0" \
     eval 'exited 0 && installed "$switched" && nothing_chosen && nothing_beside && said "nothing was replaced"'
+  fresh_binary update-switched-install-forced
+  update_meeting "$tmp/tar-installs" --force
+  check "update: --force alone does not undo a switch by install.sh, which keeps no channel" \
+    eval 'exited 0 && installed "$switched" && nothing_chosen'
   fresh_binary update-switched-chosen
   update_meeting "$tmp/tar-switches" --channel stable
   check "update: --channel still goes where it was asked to, and is remembered" \
@@ -1022,7 +1026,6 @@ else
   # waits for whoever reads it. A pipe cannot be flushed, so the channel is then not kept, and said.
   held_while_kept() {
     local pid pipe=
-    rm -f "$tmp/turn"
     mkdir -p "$state/gamme"
     chmod 0700 "$state/gamme"
     (cd "$tmp/cwd" && exec env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" TMPDIR="$home/tmp" \
@@ -1034,11 +1037,17 @@ else
       [ -z "$pipe" ] || break
       sleep 0.05
     done
-    timeout 20 sh -c 'exec 3<"$1"; if flock -n "$2" true; then echo free; else echo held; fi >"$3"; cat <&3 >/dev/null' \
-      sh "$pipe" "$bin" "$tmp/turn" || true
+    # Before the pipe is opened: the update waits there, and still holds the folder a second later when
+    # it writes in its turn.
+    for _ in $(seq 200); do
+      flock -n "$bin" true || break
+      sleep 0.05
+    done
+    if flock -w 1 "$bin" true; then echo free; else echo held; fi >"$tmp/turn"
+    timeout 20 cat "$pipe" >/dev/null || true
     status=0
     wait "$pid" || status=$?
-    [ "$(cat "$tmp/turn" 2>/dev/null)" = held ]
+    [ "$(cat "$tmp/turn")" = held ]
   }
   fresh_binary update-one-turn
   check "update: the channel is kept in the turn that replaces the binary" \

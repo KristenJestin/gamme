@@ -433,14 +433,18 @@ impl Updates {
                         cx.notify();
                         return;
                     }
-                    Ok(version) => State::Ready {
-                        notes: if version == offer.version.to_string() {
-                            offer.notes
-                        } else {
-                            Vec::new()
-                        },
-                        version,
-                    },
+                    Ok(version) => {
+                        // The build in place may be another's, of a channel chosen with it.
+                        this.following = Some(following);
+                        State::Ready {
+                            notes: if version == offer.version.to_string() {
+                                offer.notes
+                            } else {
+                                Vec::new()
+                            },
+                            version,
+                        }
+                    }
                     Err(why) => {
                         this.download_failed = Some(why).filter(|why| *why != Trouble::Cancelled);
                         State::Available(offer)
@@ -919,6 +923,25 @@ mod tests {
                 State::Available(offer) => assert_eq!(offer.version.to_string(), "0.5.0-beta.1"),
                 other => panic!("{other:?}"),
             }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_build_put_in_place_elsewhere_is_shown_with_its_channel(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        let updates = updates(&fake, false, cx);
+        // As `gamme update --channel beta` in a terminal does. The binary is made anew, not written
+        // over: it is another file.
+        fake.here().follow("beta").unwrap();
+        std::fs::rename(fake.binary(), fake.config()).unwrap();
+        fake.put_version("0.5.0-beta.1");
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert_eq!(fake.installed(), "0.5.0-beta.1");
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update ready"));
+        updates.read_with(cx, |updates, _| {
+            assert_eq!(updates.following().unwrap().channel, "beta");
         });
     }
 

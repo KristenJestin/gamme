@@ -297,7 +297,7 @@ pub fn run(request: Request) -> Result<ExitCode> {
     let binary = std::env::current_exe()?.canonicalize()?;
     let dir = binary.parent().ok_or("the binary has no folder")?;
     // Another build put there meanwhile never has the same id: a process keeps the file it runs from.
-    let running = file_id(&binary);
+    let running = file_id(Path::new("/proc/self/exe"));
     clear_leftovers(dir);
     if !chosen && wanted.is_none() && kept.channel.is_some() {
         match (channel.as_str(), branch.as_deref()) {
@@ -330,15 +330,22 @@ pub fn run(request: Request) -> Result<ExitCode> {
     let plain = !chosen && wanted.is_none();
     let switched =
         || plain && followed((None, None), &remembered(&state), (CHANNEL, BRANCH)) != following;
+    // `install.sh` keeps no channel when its build says its own: that build is then what tells.
+    let switched_by_its_build = || {
+        plain
+            && file_id(&binary) != running
+            && remembered(&state).channel.is_none()
+            && version_said(&binary)
+                .ok()
+                .and_then(|said| Version::parse(&said).ok())
+                .is_some_and(|there| {
+                    !gives(&following, &there) || leaves_beta(&following.channel, Some(&there))
+                })
+    };
     let stays_beta = plain && leaves_beta(&channel, new.as_ref());
     if let (Some(new), Ok(this)) = (&new, &Version::parse(VERSION)) {
         if new == this && !force {
-            let keeps = chosen || stays_beta;
-            let held = if keeps {
-                hold(dir, &Watch::default())?
-            } else {
-                None
-            };
+            let held = hold(dir, &Watch::default())?;
             // Another build may have taken this one's place: the channel asked for puts it back, below.
             if !chosen || file_id(&binary) == running {
                 println!("Gamme is already {this}: nothing to update (--force installs it again).");
@@ -346,7 +353,7 @@ pub fn run(request: Request) -> Result<ExitCode> {
                 if let Err(error) = desktop::follow(&data_home, &binary) {
                     eprintln!("gamme: the launcher entry was not updated: {error}");
                 }
-                if keeps && !switched() {
+                if chosen || (stays_beta && !switched()) {
                     remember_choice(&state, &following);
                 }
                 return Ok(ExitCode::SUCCESS);
@@ -371,7 +378,7 @@ pub fn run(request: Request) -> Result<ExitCode> {
     let archive = verified(api, &url, size, watch)?;
     let kept = || {
         // `--force` is about versions: it does not undo the choice of a channel.
-        if switched() {
+        if switched() || (force && switched_by_its_build()) {
             return Some(Placed::Switched);
         }
         let new = new.as_ref().filter(|_| !force)?;
@@ -1828,8 +1835,21 @@ mod tests {
                 // It wrote nothing: the reader is let go.
                 let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
             });
+            // Before the pipe is opened: the writer waits there, and still holds the folder a second
+            // later when it writes in its turn.
+            let becomes = |held: bool, within: Duration| {
+                let until = Instant::now() + within;
+                while is_held(fake) != held {
+                    if Instant::now() > until {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                true
+            };
+            let held =
+                becomes(true, Duration::from_secs(10)) && !becomes(false, Duration::from_secs(1));
             let mut kept = std::fs::File::open(&pipe).unwrap();
-            let held = is_held(fake);
             std::io::copy(&mut kept, &mut std::io::sink()).unwrap();
             held
         })
