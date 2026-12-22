@@ -726,6 +726,8 @@ impl Render for SettingsPage {
             .overflow_y_scroll()
             .flex()
             .justify_center()
+            // As high as what it holds: stretched to the window, it would leave nothing to scroll.
+            .items_start()
             .child(
                 div()
                     .w(space::COLUMN)
@@ -812,12 +814,16 @@ impl Render for SettingsPage {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, px, size};
+    use gpui_kit::{
+        AppContext as _, Entity, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext,
+        point, px, size,
+    };
 
     use super::{PortInfo, SettingsPage, latency_text, mib, port_choice};
     use crate::effects::{self, Effects, Strength};
@@ -827,29 +833,50 @@ mod tests {
     use crate::updates::Updates;
     use crate::{config, soundfont, theme};
 
-    #[gpui_kit::test]
-    fn the_page_is_drawn_and_the_effects_chosen_on_it_are_used_and_kept(cx: &mut TestAppContext) {
+    /// Held by each test that keeps settings: the saves are numbered for the whole process, and one
+    /// that comes after another test's newer one is not written.
+    static SAVES: Mutex<()> = Mutex::new(());
+
+    /// The page in a window `width` by `height`, of the settings kept in `folder`, never the real
+    /// ones, and of the build `fake` has installed.
+    fn page<'a>(
+        folder: &Path,
+        fake: &Fake,
+        (width, height): (f32, f32),
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<SettingsPage>,
+        Entity<Updates>,
+        &'a mut VisualTestContext,
+    ) {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
         });
-        // Folders of its own: never the real ones.
-        let folder = tempfile::tempdir().unwrap();
-        let (kept, data) = (folder.path().join("config"), folder.path().join("data"));
+        let (config, data) = (folder.join("config"), folder.join("data"));
         let ports = Arc::new(FakePorts::new(&[], &[]));
         let midi_in = MidiIn::start(ports.clone(), || None);
-        let folders = (Some(kept.clone()), Some(data));
-        let fake = Fake::new("0.3.0", "stable", "main");
-        fake.release("0.3.0", "");
-        let (here, config) = (fake.here(), kept.clone());
+        let folders = (Some(config.clone()), Some(data));
+        let here = fake.here();
         let updates = cx.new(|cx| Updates::new(Some(here), Some(config), false, cx));
         let given = updates.clone();
         let (page, cx) = cx.add_window_view(|window, cx| {
             SettingsPage::kept_in(folders, ports, midi_in, given, window, cx)
         });
-        cx.simulate_resize(size(px(900.), px(2_400.)));
+        cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
         assert!(page.read_with(cx, |page, _| page.read));
+        (page, updates, cx)
+    }
+
+    #[gpui_kit::test]
+    fn the_page_is_drawn_and_the_effects_chosen_on_it_are_used_and_kept(cx: &mut TestAppContext) {
+        let _saves = SAVES.lock();
+        let folder = tempfile::tempdir().unwrap();
+        let kept = folder.path().join("config");
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (page, updates, cx) = page(folder.path(), &fake, (900., 2_400.), cx);
         assert_eq!(cx.update(|_, cx| effects::current(cx)), Effects::default());
 
         let strong = Effects::new(Strength::Strong);
@@ -864,6 +891,43 @@ mod tests {
         cx.run_until_parked();
         assert!(!updates.read_with(cx, |updates, _| updates.checks()));
         assert!(!config::read(&kept).unwrap().check_updates);
+    }
+
+    #[gpui_kit::test]
+    fn the_last_setting_is_scrolled_to_and_used_in_a_low_window(cx: &mut TestAppContext) {
+        const LAST: &str = "settings-version-checks";
+        let _saves = SAVES.lock();
+        let bottom =
+            |cx: &mut VisualTestContext| cx.update(|window, _| window.find(LAST).bounds().bottom());
+        // Every size is tried before any fails.
+        let mut out_of_reach = Vec::new();
+        for (width, height) in [(1_100., 700.), (1_100., 560.), (900., 560.)] {
+            let folder = tempfile::tempdir().unwrap();
+            let fake = Fake::new("0.3.0", "stable", "main");
+            fake.release("0.3.0", "");
+            let (_, updates, cx) = page(folder.path(), &fake, (width, height), cx);
+            let before = bottom(cx);
+            assert!(before > px(height), "out of view at first");
+            cx.simulate_event(ScrollWheelEvent {
+                position: point(px(200.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-10_000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            let after = bottom(cx);
+            if after > px(height) {
+                out_of_reach.push(format!(
+                    "{width} by {height}: its bottom at {before:?}, then {after:?}"
+                ));
+                continue;
+            }
+            cx.update(|window, cx| window.click(LAST, cx));
+            cx.run_until_parked();
+            assert!(!updates.read_with(cx, |updates, _| updates.checks()));
+            let kept = config::read(&folder.path().join("config")).unwrap();
+            assert!(!kept.check_updates, "{width} by {height}");
+        }
+        assert!(out_of_reach.is_empty(), "{out_of_reach:#?}");
     }
 
     /// Each key and its velocity, and the pedal's values.
@@ -896,6 +960,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         const KEYBOARD: &str = "Stage Keys MIDI 1 40:0";
+        let _saves = SAVES.lock();
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
