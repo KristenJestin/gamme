@@ -148,7 +148,10 @@ impl Transport {
                             this.notice = Some(notice);
                             cx.notify();
                         }
-                        this.wall.tick(&this.player.clock);
+                        // The executor's clock: the tests' windows have one of their own, or the
+                        // piece would move there by what the machine took.
+                        let now = cx.background_executor().now();
+                        this.wall.tick_at(&this.player.clock, now);
                         if let Some(judge) = &mut this.judge {
                             judge.tick(&this.player.clock);
                         }
