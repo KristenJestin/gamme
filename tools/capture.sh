@@ -5,6 +5,8 @@
 # nothing open, on its start page.
 # The app never sees the real home: HOME and the four XDG folders (data, state, config, cache) are
 # temporary ones, whatever the caller's environment says, and removed afterwards.
+# GAMME_BIN: the binary to capture, target/release/gamme by default: CI's, downloaded, needs no
+# local build (AGENTS.md, "Commands").
 # STATE: a folder copied in as $XDG_STATE_HOME/gamme (what was read before, say).
 # DATA: a folder copied in as $XDG_DATA_HOME/gamme (a library of pieces, say).
 # CACHE: a folder used as $XDG_CACHE_HOME, kept after the run: to share Verovio's unpacked

@@ -44,6 +44,9 @@ pub struct Engraved {
     /// with `svgAdditionalAttribute`, but Verovio's names of elements are kept per thread, and
     /// only the main thread's are filled.
     pub written: HashMap<String, Written>,
+    /// The slurs and the phrases (MEI's own mark) of the score, in its order: the ids of the notes
+    /// each starts and ends on. Which of them mark a phrase is said by `passages.rs`.
+    pub slurs: Vec<(String, String)>,
 }
 
 /// A moment of the timemap.
@@ -51,6 +54,9 @@ pub struct Engraved {
 pub struct Event {
     /// Milliseconds from the start, at the piece's own tempo.
     pub tstamp: f64,
+    /// Quarter notes from the start, whatever the tempo.
+    #[serde(default)]
+    pub qstamp: f64,
     /// The notes that start here.
     #[serde(default)]
     pub on: Vec<String>,
@@ -196,26 +202,34 @@ impl Toolkit {
         let midi = base64::engine::general_purpose::STANDARD
             .decode(ffi::render_to_midi(tk.pin_mut()).trim())
             .map_err(|error| format!("Verovio's MIDI cannot be read: {error}"))?;
-        let written = written(&ffi::get_mei(tk.pin_mut(), "{}"))?;
+        let mei = ffi::get_mei(tk.pin_mut(), "{}");
+        let mei = document(&mei)?;
+        let (written, slurs) = (written(&mei), slurs(&mei));
         Ok(Engraved {
             pages,
             events,
             numbers,
             midi,
             written,
+            slurs,
         })
     }
 }
 
-/// Each note of an MEI document, by its id: the `@n` of its staff, and its `@pname` and `@oct`.
-fn written(mei: &str) -> Result<HashMap<String, Written>> {
-    const XML: &str = "http://www.w3.org/XML/1998/namespace";
+/// The namespace of an MEI element's `xml:id`.
+const XML: &str = "http://www.w3.org/XML/1998/namespace";
+
+fn document(mei: &str) -> Result<roxmltree::Document<'_>> {
     let options = roxmltree::ParsingOptions {
         allow_dtd: true,
         ..roxmltree::ParsingOptions::default()
     };
-    let document = roxmltree::Document::parse_with_options(mei, options)
-        .map_err(|error| format!("Verovio's MEI cannot be read: {error}"))?;
+    roxmltree::Document::parse_with_options(mei, options)
+        .map_err(|error| format!("Verovio's MEI cannot be read: {error}"))
+}
+
+/// Each note of an MEI document, by its id: the `@n` of its staff, and its `@pname` and `@oct`.
+fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
     let mut written = HashMap::new();
     for note in document
         .descendants()
@@ -237,7 +251,33 @@ fn written(mei: &str) -> Result<HashMap<String, Written>> {
             .and_then(|(pname, oct)| Written::key(pname, oct));
         written.insert(id.to_owned(), Written { staff, key });
     }
-    Ok(written)
+    written
+}
+
+/// The notes each slur and phrase of an MEI document starts and ends on; a chord is its first
+/// note. One placed by beats (`@tstamp`) rather than on notes is left out.
+fn slurs(document: &roxmltree::Document) -> Vec<(String, String)> {
+    let note_of: HashMap<&str, &str> = document
+        .descendants()
+        .filter(|node| matches!(node.tag_name().name(), "note" | "chord"))
+        .filter_map(|node| {
+            let note = node
+                .descendants()
+                .find(|below| below.tag_name().name() == "note")?;
+            Some((node.attribute((XML, "id"))?, note.attribute((XML, "id"))?))
+        })
+        .collect();
+    document
+        .descendants()
+        .filter(|node| matches!(node.tag_name().name(), "slur" | "phrase"))
+        .filter_map(|slur| {
+            let note = |end: &str| {
+                let id = slur.attribute(end)?.strip_prefix('#')?;
+                note_of.get(id).map(|&note| note.to_owned())
+            };
+            Some((note("startid")?, note("endid")?))
+        })
+        .collect()
 }
 
 /// The folder of Verovio's resources for `version`, unpacked into `cache` the first time and
@@ -313,7 +353,7 @@ mod tests {
               <chord><note xml:id="n1" pname="e" oct="5"/><note xml:id="n2" pname="g" oct="5"><accid accid="s"/></note></chord>
             </layer></staff><staff n="2"><layer n="1"><note xml:id="n3" pname="c" oct="3"/><note pname="d" oct="3"/></layer></staff></measure>
             </section></score></mdiv></body></music></mei>"#;
-        let found = written(mei).unwrap();
+        let found = written(&document(mei).unwrap());
         assert_eq!(found.len(), 3);
         assert_eq!(
             found["n1"],
@@ -334,7 +374,21 @@ mod tests {
                 key: Some(48)
             }
         );
-        assert!(written("<mei").is_err());
+        assert!(document("<mei").is_err());
+    }
+
+    #[test]
+    fn the_slurs_and_phrases_of_an_mei_say_the_notes_they_start_and_end_on() {
+        let mei = r##"<mei xmlns="http://www.music-encoding.org/ns/mei"><music><body><mdiv><score><section>
+            <measure><staff n="1"><layer n="1">
+              <chord xml:id="c1"><note xml:id="n1"/><note xml:id="n2"/></chord><note xml:id="n3"/><note xml:id="n4"/>
+            </layer></staff>
+            <slur startid="#c1" endid="#n3"/><phrase startid="#n3" endid="#n4"/>
+            <slur startid="#n1" endid="#gone"/><slur tstamp="1" tstamp2="0m+2"/></measure>
+            </section></score></mdiv></body></music></mei>"##;
+        let found = slurs(&document(mei).unwrap());
+        let owned = |from: &str, to: &str| (from.to_owned(), to.to_owned());
+        assert_eq!(found, [owned("n1", "n3"), owned("n3", "n4")]);
     }
 
     #[test]

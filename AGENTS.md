@@ -25,21 +25,31 @@ as issues of their own.
 ## Commands
 
 ```
-cargo build
-cargo test --locked
-cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --check
+tools/commit-message.sh --range origin/dev..HEAD
 ```
 
-The last three are CI's `verify` job (`.github/workflows/ci.yml`), on Rust 1.95, the crate's
-`rust-version`.
+- **Nothing is compiled on the maintainer's machine**, which is in use while you work: no
+  `cargo build`, `test`, `clippy`, `check` or `run`. Of the checks, only the two above run there.
+- **The build, clippy and the tests are CI's** (`.github/workflows/ci.yml`): push the branch, and
+  `verify` runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and
+  `cargo test --locked` on Rust 1.95, the crate's `rust-version`, while `build` makes the release
+  binary. `gh run list --branch <branch>` finds the run, `gh run view <run> --log-failed` says
+  what failed.
+- **A capture uses the binary CI published for the branch**, its alpha, there once `verify` and
+  `build` passed. Take the branch's newest from `gh release list`, download it out of the
+  repository, and name its binary in `GAMME_BIN` (`gamme --version` says the commit it was built
+  from):
 
-- **The machine is the maintainer's own, in use while you work.** One cargo at a time, at low
-  priority (`nice -n 19 cargo build`), no parallel builds, no stress loops; `.cargo/config.toml`
-  caps the jobs.
+  ```
+  gh release download v0.2.0-alpha.feat-12-search.4 --dir <folder>
+  tar -xzf <folder>/gamme-0.2.0-alpha.feat-12-search.4-x86_64-linux.tar.gz -C <folder>
+  GAMME_BIN=<folder>/gamme-0.2.0-alpha.feat-12-search.4/gamme tools/capture.sh <piece> <out.png>
+  ```
+
+  An empty `<piece>` (`""`) opens the home screen; the script's header lists its other settings.
 - **Verovio's C++ (`verovio-sys`, through the `verovio` crate) takes ~35 minutes to compile, once
-  per profile.** Never clean the `target/` folder for nothing, never build the same profile
-  twice from scratch. CI caches it (`docs/releases.md`).
+  per profile.** CI caches it (`ci.yml`); a run that finds no cache is that much longer.
 - **Verovio finds its elements' classes by name only on the main thread** (its registry is
   `thread_local`, filled at start-up), and Gamme's toolkit lives on the engraver's thread
   (`engraver.rs`). An option that names classes, such as `svgAdditionalAttribute`, fails there
@@ -69,11 +79,12 @@ The last three are CI's `verify` job (`.github/workflows/ci.yml`), on Rust 1.95,
 | `fonts.rs` | The bundled pixel fonts (Jersey 10 for titles and controls, Gamme Dot for text), registered through the kit at start-up, and `Pixel`: Gamme's own texts at whole multiples of their face's grid |
 | `look.rs` | Gamme's pixel look on the kit (`init_with`): the faces, corners notched by a cell, lines and a hard shadow a cell wide, every size on the grid of 4-pixel `CELL`s |
 | `appearance.rs` | Omarchy's colours or Gamme's: the choice, kept in the state folder, and its control |
-| `engraver.rs` | The one Verovio toolkit of the process, on its own thread; its resources unpacked once into the cache; a piece's pages, timemap, MIDI and written notes |
+| `engraver.rs` | The one Verovio toolkit of the process, on its own thread; its resources unpacked once into the cache; a piece's pages, timemap, MIDI, written notes and slurs |
 | `score.rs` | A piece engraved: its pages, where its measures and notes sit, the cursor at each moment |
 | `raster.rs` | The pages rasterized (resvg), off the main thread |
 | `score_view.rs` | The score as the play screen holds it, the cursor, the sounding notes and the judgements on their notes drawn over it every frame; the `Playhead` the clock feeds |
 | `timeline.rs` | The notes of a piece in time, each with its hand, its measure and its engraved note (from Verovio's MIDI, or a MIDI file's tracks), and where its measures start |
+| `passages.rs` | A piece cut into passages of about 4 measures, along its phrases, then joined two by two (design §4.1), pure: for the practice ladder, nothing calls it yet |
 | `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of a MIDI piece's parts, the keys played (lit, sounded, kept, handed to the wait) |
 | `practice.rs` | Practice: the hands the player plays (the computer plays the others), the player's chords, the judge of the wait (`Waiter`), the A–B loop chosen, or Rework in its place |
 | `judge.rs` | The judge of every note (perfect, good, late, missed, wrong), pure, on the piece's time laid end to end across the loop's passes; `Live` feeds it from the clock, the run's judgements kept in order |
@@ -118,7 +129,8 @@ Besides `src/`:
   - `version.sh`, `changelog.sh`, `package.sh`: the version, the notes and the archive of a
     build (`docs/releases.md`);
   - `test-install.sh`: `install.sh` and `gamme update` run against fake releases from a local
-    server, in temporary `HOME` and XDG folders;
+    server, in temporary `HOME` and XDG folders; the `gamme update` part needs a `local` build,
+    which CI's are not, and is skipped without one;
   - `commit-message.sh`, `branch-guard.sh`: the checks of `.githooks/` (see Git and pull
     requests).
 - `.github/workflows/`: `ci.yml`, `release.yml`, `alpha-cleanup.yml` (`docs/releases.md`) and
@@ -146,8 +158,9 @@ Besides `src/`:
 - **Tests never use the real config, state or home**: a temporary `HOME` and temporary XDG
   folders.
 - **Never open a window on the user's screen.** No test opens one (GPUI's tests use its own test
-  platform). A screenshot, or a look at the running window, goes through `tools/capture.sh`: a
-  nested headless Weston with its own bus, `HOME` and XDG folders, never the user's session.
+  platform). A screenshot, or a look at the running window, goes through `tools/capture.sh` (with
+  CI's binary, see Commands): a nested headless Weston with its own bus, `HOME` and XDG folders,
+  never the user's session.
 
 ## How the work is organised
 
@@ -207,6 +220,7 @@ issue, a pull request, a commit or an example. Examples use invented data.
 
 ## When done
 
-Run the four checks of Commands (`cargo build`, `cargo test --locked`,
-`cargo clippy --all-targets --locked -- -D warnings`, `cargo fmt --check`), plus the checks the
-issue asks for, and report their real output. If something fails, say so; don't claim green.
+Run the two local checks of Commands (`cargo fmt --check`, `tools/commit-message.sh`), push the
+branch and wait for CI's verdict on its last commit (`verify`, `build`, and the pull request's
+`commit-messages` and `shape`), do the checks the issue asks for, and report their real output. If
+something fails, say so; don't claim green before CI is.
