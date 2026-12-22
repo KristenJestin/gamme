@@ -27,6 +27,7 @@ mod play_screen;
 mod player;
 mod practice;
 mod progress;
+mod progress_bar;
 mod rail;
 mod raster;
 #[allow(dead_code)] // Until the home screen shows them.
@@ -52,6 +53,8 @@ mod timeline;
 mod touch;
 mod transport;
 mod update;
+mod update_view;
+mod updates;
 mod wall_clock;
 #[allow(dead_code)]
 mod web;
@@ -113,8 +116,7 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     }
-    play(opening);
-    std::process::ExitCode::SUCCESS
+    play(opening)
 }
 
 fn play_command(args: Vec<String>) -> std::process::ExitCode {
@@ -142,8 +144,7 @@ fn play_command(args: Vec<String>) -> std::process::ExitCode {
     play(Some(play_screen::Opening {
         font,
         ..play_screen::Opening::file(file)
-    }));
-    std::process::ExitCode::SUCCESS
+    }))
 }
 
 fn effects_command(args: impl Iterator<Item = String>) -> std::process::ExitCode {
@@ -179,11 +180,22 @@ fn update_command(args: Vec<String>) -> std::process::ExitCode {
     })
 }
 
-/// Opens the window on the home screen, or on `opening` played.
-fn play(opening: Option<play_screen::Opening>) {
+/// Opens the window on the home screen, or on `opening` played. When it closes for a restart
+/// (`updates.rs`), this process becomes the build in place, on its home screen.
+fn play(opening: Option<play_screen::Opening>) -> std::process::ExitCode {
+    // Before anything replaces the binary.
+    let here = update::Here::new();
     window(None, |window, cx| {
-        cx.new(|cx| screens::Screens::new(opening, window, cx))
+        cx.new(|cx| screens::Screens::new(opening, here, window, cx))
     });
+    if let Some(binary) = updates::restart_asked() {
+        use std::os::unix::process::CommandExt as _;
+        // It returns only when it fails.
+        let error = std::process::Command::new(&binary).exec();
+        eprintln!("gamme: {} cannot start: {error}", binary.display());
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
 }
 
 /// Opens the window on what `build` makes, with the hit effects `effects`, or the settings'.

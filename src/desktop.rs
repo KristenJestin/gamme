@@ -13,8 +13,9 @@ fn entry_path(data_home: &Path) -> PathBuf {
 }
 
 /// The `Exec` of the entry for `binary`: its path as it is, or in double quotes when it holds a
-/// character the format reserves (a space). None when it holds one that no quoting can say (a
-/// quote, a backtick, `$`, a backslash, `%`).
+/// character the format reserves (a space). None when it holds one that must be escaped as well (a
+/// quote, a backtick, `$`, a backslash, `%`): the format can say it and `install.sh` does, but it is
+/// not done here; nor a newline, which no entry can hold.
 fn exec_line(binary: &Path) -> Option<String> {
     let path = binary.to_str()?;
     if path.contains(['"', '`', '$', '\\', '%', '\n']) {
@@ -140,7 +141,7 @@ mod tests {
     }
 
     #[test]
-    fn a_path_no_quoting_can_say_gets_no_entry() {
+    fn a_path_that_would_need_escaping_gets_no_entry() {
         for path in ["/a/$HOME/gamme", "/a/b\"c/gamme", "/a/50%/gamme"] {
             assert!(exec_line(Path::new(path)).is_none(), "{path}");
         }
