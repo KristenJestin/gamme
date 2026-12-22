@@ -380,7 +380,10 @@ notes of every file tried. His Étude Op. 10 No. 12 has four accidentals missing
 - **Set right**: misspelt words, clefs written away from the notes they are for (Debussy's Sarabande,
   Brahms's Ballade, Field's Nocturne), an 8va line that ended in the wrong measure, hairpins drawn one on
   the other (Brahms's waltz), rests drawn on another voice's note, accidentals written on a hidden
-  note only.
+  note only, slurs whose end the file gives before their start (*Clair de lune* had one 26 measures long),
+  and four measures where a second voice's notes, given after an 8va they sound before, were drawn an
+  octave low (Chopin's Op. 72 No. 1, 37; the *Consolation*, 56; the cadenza of *Liebestraum*; Scriabin's
+  Étude, 53): the same notes, in another order.
 - **Tempos**: an uploader's steps through a rubato were replaced by one mark for each section, the speed
   the file holds longest there, or on average in Debussy's first Arabesque. *La fille aux cheveux de lin*
   is played at the 66 it prints, not at 56. The words over them were compared with old printed editions

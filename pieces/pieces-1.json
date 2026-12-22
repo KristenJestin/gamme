@@ -452,8 +452,8 @@
       "source": "PDMX, MuseScore score 5037212",
       "licence": "CC0 1.0",
       "file": "scores/chopin-nocturne-op-72-1.mxl",
-      "bytes": 21225,
-      "sha256": "4b361b1c3426063e44196bd71e85ed9891f478980bc9e22d2e7afe6f76f502db"
+      "bytes": 24107,
+      "sha256": "e0705acce92975a25344543c8b309ca4c3478b2942db885a2ea4f166faa13ae6"
     },
     {
       "id": "field-nocturne-1",
@@ -474,8 +474,8 @@
       "source": "PDMX, MuseScore score 5962353",
       "licence": "CC0 1.0",
       "file": "scores/mozart-k-397.mxl",
-      "bytes": 26021,
-      "sha256": "02699bc850e448d477a6d68bdf3e9390e20941483b7bebb622fe874236aee664"
+      "bytes": 28172,
+      "sha256": "cb58e6efadfd8f31baea5aeb93921fe238770248f6bf8696724bb49e22edd559"
     },
     {
       "id": "debussy-cheveux-de-lin",
@@ -485,8 +485,8 @@
       "source": "PDMX, MuseScore score 5125937",
       "licence": "CC0 1.0",
       "file": "scores/debussy-cheveux-de-lin.mxl",
-      "bytes": 12439,
-      "sha256": "abb0c19677de862eee3f1a32efacd57fd9878cb39c82468f1984c78180332d0c"
+      "bytes": 13337,
+      "sha256": "3989305ebb1e8345c86c91a4fb6519ffa1747b1fe41b454be37ff571978ada8b"
     },
     {
       "id": "chopin-nocturne-op-9-1",
@@ -507,8 +507,8 @@
       "source": "PDMX, MuseScore score 1128841",
       "licence": "CC0 1.0",
       "file": "scores/liszt-consolation-3.mxl",
-      "bytes": 17600,
-      "sha256": "f401e63ed79c87041c20fb1fc4d2c79353b5a507f9711d4f98567a584a22affe"
+      "bytes": 20011,
+      "sha256": "5840a097decdadf4d735bfb8f3710785db7cf5712ef7a4954c3cbd21f1be5cdf"
     },
     {
       "id": "bach-bwv-974-adagio",
@@ -540,8 +540,8 @@
       "source": "PDMX, MuseScore score 4794868",
       "licence": "CC0 1.0",
       "file": "scores/debussy-clair-de-lune.mxl",
-      "bytes": 25373,
-      "sha256": "9eaf94cb27a8beeffcc692722b885e5dcb00897e948e65f9ab11b962103adadc"
+      "bytes": 27462,
+      "sha256": "d552fcffa0a383bde2beb48d68dfd5b054ae763706dfa49c84b4ea26d2fbceca"
     },
     {
       "id": "debussy-sarabande",
@@ -562,8 +562,8 @@
       "source": "PDMX, MuseScore score 5233397",
       "licence": "CC0 1.0",
       "file": "scores/grieg-puck.mxl",
-      "bytes": 11982,
-      "sha256": "5e8f1201a98a869ef54c38e2c3f2c21c99301ee2312766780272d850498b441a"
+      "bytes": 13178,
+      "sha256": "e4263c456aa3c4d6275e7d60d2e0762939f8ac77d5ca8324cd95cd2b45d3f491"
     },
     {
       "id": "liszt-liebestraum-3",
@@ -573,8 +573,8 @@
       "source": "PDMX, MuseScore score 6282292",
       "licence": "CC0 1.0",
       "file": "scores/liszt-liebestraum-3.mxl",
-      "bytes": 32902,
-      "sha256": "c8ce4cca20ed0cde72d65d75a9479c15cdd67b67f8db998024587e9b11ea05cc"
+      "bytes": 35952,
+      "sha256": "3e3b2699cf45c1b5526a4d76741080e86eda24d252a69c511ba7b613a6b7e5be"
     },
     {
       "id": "joplin-magnetic-rag",
@@ -650,8 +650,8 @@
       "source": "PDMX, MuseScore score 6325171",
       "licence": "CC0 1.0",
       "file": "scores/scriabin-op-8-12.mxl",
-      "bytes": 34569,
-      "sha256": "fe1f1ac2a259194262d1269393bb206a56f88dc0bf4a4788f24339c787c4806d"
+      "bytes": 38952,
+      "sha256": "4dd1ff3f444812aef708c9e7d85b09e7e94e11d064229209797ccc9f9af3f6e0"
     },
     {
       "id": "brahms-op-39-15",
