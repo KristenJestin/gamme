@@ -125,6 +125,7 @@ impl ScoreView {
     }
 
     /// The score it shows.
+    #[cfg(test)]
     pub fn score(&self) -> &Arc<Score> {
         &self.score
     }
