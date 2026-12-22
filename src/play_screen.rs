@@ -375,12 +375,25 @@ fn given(timeline: Timeline, hands: Option<&[PartHand]>) -> Timeline {
 
 /// Engraves the piece and reads its timeline, or reads a MIDI file, with the hands kept for it.
 fn load(piece: &Path, engraved: bool, hands: Option<&[PartHand]>) -> Result<Loaded, String> {
-    if engraved {
-        return Loaded::engraved(engraver::shared().engrave(piece)?, hands);
-    }
-    let bytes =
+    load_by(piece, engraved, hands, |score| {
+        engraver::shared().engrave_score(score)
+    })
+}
+
+/// [`load`], the score engraved by `engrave`.
+fn load_by(
+    piece: &Path,
+    engraved: bool,
+    hands: Option<&[PartHand]>,
+    engrave: impl FnOnce(String) -> Result<Engraved, String>,
+) -> Result<Loaded, String> {
+    let score =
         std::fs::read(piece).map_err(|e| format!("cannot read {}: {e}", piece.display()))?;
-    let timeline = Timeline::from_smf(&bytes)?;
+    if engraved {
+        let score = String::from_utf8_lossy(&score).into_owned();
+        return Loaded::engraved(engrave(score)?, hands);
+    }
+    let timeline = Timeline::from_smf(&score)?;
     Ok(Loaded {
         score: None,
         passages: Arc::new(passages::of_midi(&timeline)),
@@ -3340,6 +3353,119 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert!(!parse("tune.MID").unwrap().engraved());
+    }
+
+    /// The ways a file comes to be opened: a piece of the library, `gamme <file>` and
+    /// `gamme play <file>`. A library may hold what an older version kept: `bytes` are put there as
+    /// they are.
+    fn ways_in(home: &Path, name: &str, bytes: &[u8]) -> [Opening; 3] {
+        let file = home.join(name);
+        std::fs::write(&file, bytes).unwrap();
+        let library = Library::at(home.join("library"));
+        let kind = match name.ends_with(".mid") {
+            true => "a-tune.mid",
+            false => "short-dance.mei",
+        };
+        let mut kept = library.import(&fixture(kind)).unwrap();
+        kept.file = name.to_owned();
+        std::fs::write(library.file(&kept), bytes).unwrap();
+        let file = file.to_str().unwrap().to_owned();
+        [
+            Opening::piece(library, kept),
+            Opening::parse(file.clone(), std::iter::empty()).unwrap(),
+            Opening {
+                font: Some(SMALL_PIANO),
+                ..Opening::file(file)
+            },
+        ]
+    }
+
+    /// `score` in the archive of a compressed MusicXML.
+    fn mxl(score: &str) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        archive.start_file("score.xml", options).unwrap();
+        archive.write_all(score.as_bytes()).unwrap();
+        archive.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_file_past_a_bound_is_refused_as_an_import_before_the_engraver_whatever_the_way_in() {
+        let song = std::fs::read_to_string(fixture("little-song.musicxml")).unwrap();
+        let with = |inside: &str| song.replace("<part-list>", &format!("{inside}<part-list>"));
+        let deep = with(&("<a>".repeat(200) + &"</a>".repeat(200)));
+        let crowded = with(&"<a/>".repeat(4_000_000));
+        let entity = song.replacen(
+            "<score-partwise",
+            "<!DOCTYPE score-partwise [<!ENTITY a \"aaaa\">]><score-partwise",
+            1,
+        );
+        assert_ne!(entity, song);
+        let mut long = std::fs::read(fixture("a-tune.mid")).unwrap();
+        long.resize(8 * 1024 * 1024 + 1, 0);
+        for (name, bytes, why) in [
+            ("score.musicxml", deep.clone().into_bytes(), "too deep"),
+            ("score.mxl", mxl(&deep), "too deep"),
+            ("score.mxl", mxl(&entity), "entities"),
+            ("score.mxl", mxl(&crowded), "too many elements"),
+            (
+                "score.mxl",
+                mxl(&with(&" ".repeat(64 * 1024 * 1024))),
+                "too large once unpacked",
+            ),
+            ("score.mxl", vec![0; 16 * 1024 * 1024 + 1], "too large"),
+            ("score.mid", long, "too large"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let ways = ways_in(home.path(), name, &bytes);
+            let import = Library::at(home.path().join("other")).import(&home.path().join(name));
+            let import = import.unwrap_err().to_string();
+            assert!(import.contains(why), "{import}");
+            for (way, opening) in ways.into_iter().enumerate() {
+                let mut engraver_called = false;
+                let opened = super::load_by(&opening.piece, opening.engraved(), None, |_| {
+                    engraver_called = true;
+                    Err("engraved".into())
+                });
+                assert!(!engraver_called, "way {way}: {import}");
+                assert_eq!(opened.err(), Some(import.clone()), "way {way}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_engraved_is_what_was_checked_and_every_kind_still_opens() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let read = |name: &str| std::fs::read(fixture(name)).unwrap();
+        let song = String::from_utf8(read("little-song.musicxml")).unwrap();
+        let dance = String::from_utf8(read("short-dance.mei")).unwrap();
+        for (name, bytes, wanted) in [
+            ("score.musicxml", song.clone().into_bytes(), Some(&song)),
+            ("score.mxl", mxl(&song), Some(&song)),
+            ("score.mei", dance.clone().into_bytes(), Some(&dance)),
+            ("score.mid", read("a-tune.mid"), None),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            for (way, opening) in ways_in(home.path(), name, &bytes).into_iter().enumerate() {
+                let mut text = None;
+                let opened = super::load_by(&opening.piece, opening.engraved(), None, |score| {
+                    // Nothing is left to be opened a second time.
+                    std::fs::remove_file(&opening.piece).unwrap();
+                    text = Some(score.clone());
+                    engraver.engrave_score(score)
+                });
+                let opened = opened.unwrap_or_else(|why| panic!("{name}, way {way}: {why}"));
+                assert_eq!(text.as_ref(), wanted, "{name}, way {way}");
+                assert_eq!(opened.score.is_some(), wanted.is_some(), "{name}");
+                assert!(!opened.timeline.notes().is_empty(), "{name}, way {way}");
+                // For the next way, which opens the same file.
+                std::fs::write(&opening.piece, &bytes).unwrap();
+            }
+        }
+        // One that starts with a byte order mark, as some programs write.
+        assert!(engraver.engrave_score(format!("\u{feff}{song}")).is_ok());
     }
 
     #[test]

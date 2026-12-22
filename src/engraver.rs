@@ -71,7 +71,7 @@ pub struct Event {
 }
 
 struct Job {
-    piece: PathBuf,
+    score: String,
     reply: mpsc::Sender<Result<Engraved>>,
 }
 
@@ -91,9 +91,9 @@ impl Engraver {
                 let mut toolkit: Option<Toolkit> = None;
                 for job in received {
                     let engraved = match &mut toolkit {
-                        Some(toolkit) => toolkit.engrave(&job.piece),
+                        Some(toolkit) => toolkit.engrave(&job.score),
                         None => match Toolkit::new(cache.as_deref()) {
-                            Ok(made) => toolkit.insert(made).engrave(&job.piece),
+                            Ok(made) => toolkit.insert(made).engrave(&job.score),
                             // Not kept: the next piece tries again (a cache that was full, say).
                             Err(error) => Err(error),
                         },
@@ -107,20 +107,24 @@ impl Engraver {
         }
     }
 
-    /// Engraves `piece` (MusicXML, compressed or not, or MEI). Blocks until it is done: call it
-    /// off the main thread.
-    pub fn engrave(&self, piece: &Path) -> Result<Engraved> {
+    /// Engraves a score (MusicXML or MEI) that was read and checked already (`library.rs`): its
+    /// text and not its file, for Verovio to open nothing by itself, an archive least of all. Blocks
+    /// until it is done: call it off the main thread.
+    pub fn engrave_score(&self, score: String) -> Result<Engraved> {
         let (reply, answer) = mpsc::channel();
-        let job = Job {
-            piece: piece.to_owned(),
-            reply,
-        };
+        let job = Job { score, reply };
         self.jobs
             .lock()
             .map_err(|_| "the engraver stopped")?
             .send(job)
             .map_err(|_| "the engraver stopped")?;
         answer.recv().map_err(|_| "the engraver stopped")?
+    }
+
+    /// The same for a file of the tests' own.
+    #[cfg(test)]
+    pub fn engrave(&self, piece: &Path) -> Result<Engraved> {
+        self.engrave_score(std::fs::read_to_string(piece).unwrap())
     }
 }
 
@@ -154,16 +158,17 @@ impl Toolkit {
         Ok(Self(inner))
     }
 
-    fn engrave(&mut self, piece: &Path) -> Result<Engraved> {
-        let file = piece.to_str().ok_or("the piece's path is not UTF-8")?;
+    fn engrave(&mut self, score: &str) -> Result<Engraved> {
+        // Verovio does not know a text that starts with a byte order mark.
+        let score = score.strip_prefix('\u{feff}').unwrap_or(score);
         let tk = &mut self.0;
-        if !ffi::load_file(tk.pin_mut(), file) {
-            return Err(format!("Verovio cannot read {}", piece.display()));
+        if !ffi::load_data(tk.pin_mut(), score) {
+            return Err("Verovio cannot read this score".into());
         }
         // Verovio aborts the process when it is asked to draw a piece with no page.
         let count = ffi::page_count(tk.pin_mut());
         if count <= 0 {
-            return Err(format!("{} has nothing to engrave", piece.display()));
+            return Err("This score has nothing to engrave".into());
         }
         let pages = (1..=count)
             .map(|page| ffi::render_to_svg(tk.pin_mut(), page, false))
