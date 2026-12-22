@@ -118,7 +118,9 @@ make_archive() {
   if [ "$how" = broken ]; then
     printf '#!/bin/sh\necho "gamme: error while loading shared libraries: libfake.so.1" >&2\nexit 127\n' >"$fake"
   elif [ "$how" = uninstalls ]; then
-    printf '#!/bin/sh\n%s "%s" --uninstall >/dev/null 2>&1\nexit 127\n' "${shell[*]}" "$script" >"$fake"
+    # In a home of these tests alone, whoever runs it.
+    printf '#!/bin/sh\ncase "$HOME" in "%s"/*) %s "%s" --uninstall >/dev/null 2>&1 ;; esac\nexit 127\n' \
+      "$tmp" "${shell[*]}" "$script" >"$fake"
   else
     printf '#!/bin/sh\nif [ "${1:-}" = --version ]; then echo "gamme %s (%s, 0123456789ab)"; fi\n' \
       "$version" "$channel" >"$fake"
@@ -831,7 +833,7 @@ tag_only api 0.7.0
 fresh_home uninstall-behind-install
 install_sh --version 0.7.0
 check "--uninstall right behind an install: it does not say that it stays installed" \
-  eval 'exited 0 && said "was uninstalled meanwhile" && ! said "stays installed" && all_removed'
+  eval 'exited 0 && said "was uninstalled meanwhile" && ! said "stays installed" && ! said "to your PATH" && all_removed'
 
 # What an install or an update killed while it wrote the launcher's files left.
 fresh_home uninstall-launcher-leftovers

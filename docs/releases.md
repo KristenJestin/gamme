@@ -217,12 +217,12 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
   `gamme`, so a window already open keeps its own file, and the former version until it is
   closed. It is flushed to the disk before the rename, and the folder after it, as `gamme update`
   does ("Updating", "A power cut"). It puts in place what it was asked for, whatever is there,
-  an older build too. The desktop entry and the icon go from the archive's `share/` to `$XDG_DATA_HOME`
+  an older build too, unless the build that was there when it started was uninstalled meanwhile. The desktop entry and the icon go from the archive's `share/` to `$XDG_DATA_HOME`
   (`~/.local/share` by default), the entry's `Exec=` naming the binary's real path, quoted and
   escaped as the Desktop Entry spec says when it holds another character than letters, digits
   and `/._+-`. The launcher's files failing is said, not undone.
 - **Then** `~/.local/bin/gamme --version` is run and printed. A binary that does not answer (a
-  system library missing) stays installed, and that is said. It also says when `~/.local/bin` is
+  system library missing) stays installed, and that is said; one uninstalled just before is said to be. It also says when `~/.local/bin` is
   not in `PATH`.
 - **What a killed update left** beside the binary is removed ("Updating", "Leftovers").
 - **`--uninstall`** needs no clone, no archive and no network: it removes `gamme`,
@@ -232,7 +232,9 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
   It waits, a minute at most, for an update or an install that is replacing the binary, then removes what that one put
   in place ("Updating", "Two updates at once"). One still downloading or unpacking is not waited for:
   it finds the binary it was to replace gone, says so, exits 1 and puts nothing back. A first install,
-  which had no binary to replace when it started, installs its own.
+  which had no binary to replace when it started, installs its own. This is about the binary in
+  `~/.local/bin`: when that is a link, only the link is removed, and an update of the binary it leads to
+  goes on, and writes the launcher's files again.
 
 `GAMME_RELEASES` names another root of the API than
 `https://api.github.com/repos/KristenJestin/gamme`, for tests: `tools/test-install.sh` serves
@@ -325,7 +327,7 @@ former binary until it is closed.
   the build was found: the window then looks at that channel. A channel chosen in Settings waits for
   its turn too. `install.sh` takes the same lock to rename its binary, keep its channel and write the
   launcher's files, when a `flock` that can wait (`-w`, which BusyBox's lacks) is there, goes on without it after a minute, and installs what it
-  was asked for. `install.sh --uninstall` takes it too, before it removes anything and until all is
+  was asked for (but over a build uninstalled meanwhile, as above). `install.sh --uninstall` takes it too, before it removes anything and until all is
   removed, and goes on without it in the same cases. On a file
   system without locks, both are read again all the same.
 - **A power cut**: the new binary is flushed to the disk before it is renamed over the old one, and

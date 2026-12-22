@@ -586,7 +586,8 @@ impl Here {
         }
         let folder = self.binary.parent().ok_or("the binary has no folder")?;
         clear_leftovers(folder);
-        // Said before the download rather than after it.
+        // Both said before the download rather than after it.
+        still_there(&self.binary)?;
         let probe = tempfile_dir(folder).map_err(|error| {
             format!("Gamme cannot write in the folder it is installed in: {error}")
         })?;
@@ -1716,6 +1717,14 @@ mod tests {
         );
         let folder = fake.binary().parent().unwrap().to_owned();
         assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+        // Gone before the download, nothing is asked for.
+        let before = fake.requests();
+        let error = fake.here().install(&offer, &Watch::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("was uninstalled meanwhile"),
+            "{error}"
+        );
+        assert_eq!(fake.requests(), before);
     }
 
     /// Puts 0.4.0 in the place of `fake`'s build, as `gamme update` does.

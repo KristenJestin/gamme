@@ -450,6 +450,7 @@ main() {
     say "$said"
   elif [ ! -e "$bin/gamme" ]; then
     say "install.sh: Gamme was uninstalled meanwhile." >&2
+    exit 0
   else
     say "install.sh: $bin/gamme --version did not answer: $said" >&2
     echo "install.sh: it stays installed; see the release's notes for the system libraries it needs." >&2
