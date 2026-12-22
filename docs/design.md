@@ -170,7 +170,7 @@ locally, never sent anywhere.
 - **Views**: score and falling notes together (the default), falling notes only, score only.
 - **Hands**: listen (the computer plays all), right hand, left hand, both. The computer plays the
   part the player does not.
-- **Wait**, **speed** (25–100 %), **loop** A–B on measures, seek by measure.
+- **Wait**, **speed** (25, 50, 75 or 100 %), **loop** A–B on measures, seek by measure.
 - **Sound**: the built-in piano, a SoundFont downloaded on first use into the data folder, with
   its progress shown (a small piano by default; a large concert grand as an option); or MIDI out
   to a piano with its own speakers.

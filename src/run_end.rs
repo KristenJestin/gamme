@@ -11,8 +11,8 @@
 //!   time)"). Late notes count, so the end says them "to rework" rather than "missed".
 //! - **Rework** loops those measures one after the other, in the order of play (`clock.rs`'s
 //!   spans: measures 3 and 7 play 3, 7, 3, 7…; measures that follow each other play as one span),
-//!   at the next speed below the run's among those the transport offers (100 % to 50 %, 50 % to
-//!   25 %; 25 % stays): the step the player would take himself, and one the speed control shows.
+//!   at the next speed below the run's among those the transport gives it (100 % and 75 % to 50 %,
+//!   50 % to 25 %; 25 % stays), each one the speed control shows.
 //!
 //! The pure parts are [`most_missed`], [`rework`] and [`Summary::of`]; [`view`] draws them with
 //! the kit's components, the run's figures and its stars in the game's pixel art (`pixel.rs`).
@@ -126,7 +126,7 @@ pub struct Summary {
 
 impl Summary {
     /// The end of the run of `judgements`, of a piece whose pass owes `owed` notes; `aided` and
-    /// `engraved` as [`Feat`] says, `offered` the speeds the transport offers.
+    /// `engraved` as [`Feat`] says, `offered` the speeds Rework slows to.
     pub fn of(
         judgements: &[Judgement],
         owed: usize,
