@@ -415,7 +415,6 @@ main() {
   # On the disk before the rename, which could reach it first: a power cut would leave the name on a
   # damaged binary. A `sync` that takes no file flushes everything, which does as well.
   sync "$beside/gamme" || fail "the new binary cannot be written to the disk: nothing was installed"
-  hold "$bin"
   mv -f "$beside/gamme" "$bin/gamme"
   # In the same turn, so that the channel followed is that of the build in place. A channel installed
   # is chosen: what `gamme update` remembered of another is forgotten, as the binary says its own. But
