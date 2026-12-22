@@ -260,7 +260,8 @@ impl Layout {
         let free = |left: f32, wide: f32, from: f64, to: f64, on_note: bool| {
             notes.iter().enumerate().all(|(other, near)| {
                 let over = (is_black(near.key), other) > (is_black(note.key), own);
-                if other == own || (on_note && !over) {
+                // The plate is within the note, whatever comes once it is over.
+                if other == own || (on_note && (!over || near.on_ms >= note.off_ms)) {
                     return true;
                 }
                 let (mut x, mut w) = self.column(near.key);
@@ -938,6 +939,9 @@ mod tests {
         // Less room, a smaller figure; a black key's note has enough for the large one.
         assert_eq!(first(layout, &[note(60, 0., 150.)]), Some((1., false)));
         assert_eq!(first(layout, &[note(61, 0., 900.)]), Some((2., false)));
+        // Just long enough, and its key struck again at once: its finger is its own.
+        let again = [note(60, 0., 135.), note(60, 135., 900.)];
+        assert_eq!(first(layout, &again), Some((1., false)));
         // A keyboard of narrow keys: 3 cells to a white key's note, 1 to a black one's.
         for key in [60, 61] {
             let narrow = first(self::layout(), &[note(key, 0., 900.)]);
