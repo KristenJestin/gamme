@@ -1,5 +1,6 @@
 mod appearance;
 mod clock;
+mod coach;
 mod config;
 mod desktop;
 mod engraver;
@@ -23,6 +24,7 @@ mod play_screen;
 mod player;
 mod practice;
 mod progress;
+mod rail;
 mod raster;
 mod run_end;
 mod score;

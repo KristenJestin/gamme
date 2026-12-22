@@ -152,14 +152,37 @@ impl Climb {
         }
     }
 
-    /// "both hands, 75 %": the hands that have notes in it.
-    fn words(&self, step: usize) -> String {
-        let hands = match (STEPS[step].playing, self.notes) {
+    /// The hands that have notes in a step.
+    fn hands(&self, step: usize) -> &'static str {
+        match (STEPS[step].playing, self.notes) {
             (Playing::Right, _) | (_, [_, 0]) => "right hand",
             (Playing::Left, _) | (_, [0, _]) => "left hand",
             _ => "both hands",
+        }
+    }
+
+    /// "both hands, 75 %".
+    fn words(&self, step: usize) -> String {
+        format!("{}, {} %", self.hands(step), STEPS[step].speed)
+    }
+
+    /// A step told from the others in a few words: "left hand, wait", "both hands, slow", "both
+    /// hands, 75 %".
+    pub fn step_words(&self, step: usize) -> String {
+        let how = match STEPS[step] {
+            Step { wait: true, .. } => "wait".to_owned(),
+            Step { speed: SLOW, .. } => "slow".to_owned(),
+            Step { speed, .. } => format!("{speed} %"),
         };
-        format!("{hands}, {} %", STEPS[step].speed)
+        format!("{}, {how}", self.hands(step))
+    }
+
+    /// How many of its own steps are passed, and how many it has.
+    pub fn climbed(&self) -> (usize, usize) {
+        let own = (0..STEPS.len()).filter(|&step| self.has(step));
+        own.fold((0, 0), |(passed, all), step| {
+            (passed + usize::from(self.passed[step]), all + 1)
+        })
     }
 }
 
@@ -1180,6 +1203,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_steps_are_told_apart_in_words_and_counted_from_those_there_are() {
+        let timeline = full(8);
+        let ladder = ladder(&timeline, &[("1-4", 3), ("1-8", 4)]);
+        let climb = &ladder.climbs()[0];
+        let words: Vec<String> = (0..STEPS.len()).map(|s| climb.step_words(s)).collect();
+        assert_eq!(
+            words[..5],
+            [
+                "right hand, wait",
+                "left hand, wait",
+                "both hands, wait",
+                "both hands, slow",
+                "both hands, 60 %"
+            ]
+        );
+        assert_eq!(climb.climbed(), (3, 8));
+        assert_eq!(ladder.climbs()[2].climbed(), (1, 5), "joined");
     }
 
     #[test]
