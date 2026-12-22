@@ -18,6 +18,7 @@ mod passages;
 mod paths;
 mod piano;
 mod piece_file;
+mod pixel;
 mod play_screen;
 mod player;
 mod practice;
@@ -155,6 +156,7 @@ fn window(opening: Option<play_screen::Opening>) {
                 )])
                 .desktop(desktop);
             gpui_design_system::init(identity, cx);
+            pixel::register(cx);
             appearance::restore(cx);
             let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
             let options = WindowOptions {

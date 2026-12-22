@@ -11,10 +11,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_design_system::theme::{radius, target_palette};
-use gpui_design_system::{Skeleton, Type as _, awaiting, palette, space};
+use gpui_design_system::{Skeleton, awaiting, palette, space};
 use gpui_kit::*;
 
 use crate::flash::{self, Flash, Inks};
+use crate::pixel::{self, Greyscale};
 use crate::raster;
 use crate::score::{Cursor, Placed, Score};
 
@@ -255,6 +256,7 @@ impl ScoreView {
                 // A halo around each note judged, and its word over it, rising; the newest
                 // word by its note, an older one in its way lifted over it.
                 let mut judged = Vec::new();
+                let mut words = Vec::new();
                 let mut said: Vec<flash::Place> = Vec::new();
                 for &(flash, head) in marks.iter().rev().filter(|(_, head)| head.page == page) {
                     let (ink, strength) = (inks.get(flash.grade), flash.strength(now));
@@ -274,30 +276,39 @@ impl ScoreView {
                             .bg(ink.opacity(0.25 * strength)),
                     );
                     let size = flash::SCORE_WORD_SIZE;
-                    let text = flash.grade.word();
-                    let tall = (size * 1.4).round();
-                    // Wide enough for the word in the kit's face, as it is not measured here.
-                    let wide = text.len() as f32 * size * 0.62 + 2. * flash::WORD_PAD;
-                    let left = (a.left + a.right) / 2. * k - wide / 2.;
-                    let top = a.top * k - halo - tall - flash::RISE / 2. * rise;
-                    let place = flash::lift(&said, left, wide, top, tall);
+                    let text = SharedString::from(flash.grade.word());
+                    let tall = (size * 1.2).round();
+                    let run = TextRun {
+                        font: font(pixel::FACE),
+                        ..window.text_style().to_run(text.len())
+                    };
+                    let line =
+                        window
+                            .text_system()
+                            .shape_line(text.clone(), px(size), &[run], None);
+                    let over = flash::over_note(
+                        (a.left + a.right) / 2. * k,
+                        a.top * k - halo - flash::RISE / 2. * rise,
+                        f32::from(line.width()),
+                        tall,
+                    );
+                    let place = flash::lift(&said, over.left, over.wide, over.top, tall);
                     said.push(place);
-                    judged.push(
+                    words.push(Greyscale::new(
                         div()
                             .absolute()
                             .left(px(place.left))
                             .top(px(place.top))
                             .w(px(place.wide))
-                            .rounded(px(2.))
+                            .px(px(flash::WORD_PAD))
                             .bg(p.card.opacity(flash::WORD_GROUND * strength))
-                            .text_center()
-                            .ui_text()
+                            .whitespace_nowrap()
+                            .font_family(pixel::FACE)
                             .text_size(px(size))
                             .line_height(px(tall))
-                            .semibold()
                             .text_color(ink.opacity(strength))
                             .child(text),
-                    );
+                    ));
                 }
                 let line = moment.cursor.filter(|c| c.page == page).map(|c| {
                     div()
@@ -322,6 +333,7 @@ impl ScoreView {
                     .children(band)
                     .children(heads)
                     .children(judged)
+                    .children(words)
                     .children(line)
                     .into_any_element()
             })

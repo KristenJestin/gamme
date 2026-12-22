@@ -53,6 +53,8 @@ resvg = { version = "0.46.0", default-features = false, features = ["text", "sys
 zip = { version = "9.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+# GPUI's test platform, for what a window paints: no test opens one. In the tests only.
+gpui-kit = { version = "=0.8.0", default-features = false, features = ["assets", "gpui-fast", "test-support"] }
 tempfile = "3"
 
 [profile.release]

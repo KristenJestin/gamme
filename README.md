@@ -212,7 +212,8 @@ Known limits:
   the piece it is let up for you, which also ends the notes you hold by the pedal alone (a key you let
   go in the pause included), and it is down again once the piece plays on, or you strike a key or
   move the pedal. The pedal of the very piano the piece
-  goes to is its own: it may still hold the piece's notes until you let it up.
+  goes to is its own: it may still hold the piece's notes until you let it up, and another
+  keyboard's pedal moved while it is down may reach the piano only once it goes up.
 
 ## MIDI out and the settings
 
@@ -282,8 +283,15 @@ dark until chosen) or Omarchy (the desktop's theme, followed as it changes). Off
 window shows Nocturne whatever is chosen, and the control says why Omarchy is not available. The
 choice applies at once and is kept in `$XDG_STATE_HOME/gamme/appearance.json`.
 
-The style is pixel art everywhere except the score, which stays engraved; the pixel-art
-interface is its own issue.
+**Pixel art is for the game**: the falling notes, the keyboard, the judgements' flashes and words,
+the figures of the score, the combo and the accuracy, and the stars of the end of a run
+(`src/pixel.rs`, `src/falling.rs`), on a grid of 4-pixel cells. The score stays engraved, and what is
+read or set (titles, texts, buttons, the home and settings screens) is the design system's, as in the
+other applications on it. The keyboard's black keys are the night's colour on a light ground and a
+slate on a dark one: at least 3:1 with the ground above them and with the white keys.
+
+The figures and the judgements' words are in **Jersey 10** (Sarah Cadigan-Fried), bundled as
+published, at its own pixel size (18.67 pixels to the em) and in greyscale, where it is sharp.
 
 ## Building
 
@@ -297,7 +305,8 @@ whose C++ takes about 35 minutes to compile the first time. `AGENTS.md` says how
 ## Licence
 
 AGPL-3.0-only (see `LICENSE`). The bundled Geist and Geist Mono fonts, from the design system,
-are under the SIL Open Font License (`assets/fonts/OFL.txt`). Verovio is LGPL-3.0-or-later. The
+are under the SIL Open Font License (`assets/fonts/OFL.txt`), and so is Jersey 10
+(`assets/fonts/Jersey10-OFL.txt`). Verovio is LGPL-3.0-or-later. The
 SoundFonts are downloaded, not distributed with Gamme: the small upright is the FreePats project's
 *Upright Piano KW* (CC0 1.0), the concert grand is Alexander Holm's *Salamander Grand Piano*,
 packed by FreePats (CC BY 3.0: credit to Alexander Holm).

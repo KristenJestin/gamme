@@ -212,7 +212,8 @@ checked first: its paper says both CC0 and CC-BY.
 ## 8. The window
 
 Every screen is built from `gpui-design-system`'s components; a component it lacks is added to the
-kit, not drawn in Gamme. Everything that moves is animated. The theme follows the desktop
+kit, not drawn in Gamme. The game alone is pixel art: the falling notes, the keyboard, the
+judgements, the run's figures and the stars of its end. Everything that moves is animated. The theme follows the desktop
 (Omarchy) unless the player chooses one.
 
 Screens: home (pieces), play, with the end of a run as a dialog over it, settings (MIDI in and out,
