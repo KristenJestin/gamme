@@ -137,6 +137,12 @@ impl ScoreView {
         &self.score
     }
 
+    /// Whether the cursor is in view for good: no frame is asked for to bring it there.
+    #[cfg(test)]
+    pub fn rests(&self) -> bool {
+        self.shown && !self.settling
+    }
+
     /// The judgements showing at `now`, each with the head of its note.
     fn marks(&self, now: Instant) -> Vec<(Flash, Placed)> {
         let Some(judged) = &self.judged else {

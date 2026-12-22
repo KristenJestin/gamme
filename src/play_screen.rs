@@ -3365,6 +3365,46 @@ mod tests {
         assert!(table.playing() && table.aided());
     }
 
+    /// The pages are laid out on whole pixels: what they lose or gain there adds up from page to page,
+    /// and the foot of the last one is still where the view goes, and stops asking for frames.
+    #[gpui_kit::test]
+    fn the_view_comes_to_rest_at_the_foot_of_a_long_score(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "exercise-in-c.musicxml", &[]);
+        table.click("rail-leave");
+        table.resize(900., 560.);
+        let view = table.score_view();
+        let score = view.read_with(table.cx, |view, _| view.score().clone());
+        let pages = score.pages().len();
+        assert!(pages > 2, "{pages} pages");
+        table.clock().seek_ms(score.duration() - 1.);
+        let mut restless = Vec::new();
+        for width in (880..=940).step_by(5) {
+            table.resize(width as f32, 560.);
+            if !view.read_with(table.cx, |view, _| view.rests()) {
+                restless.push(width);
+            }
+        }
+        assert!(restless.is_empty(), "{pages} pages, {restless:?}");
+    }
+
+    /// The pages already smaller for a system to be whole, the zoom goes on from there.
+    #[gpui_kit::test]
+    fn the_score_zooms_out_over_the_hands_in_a_low_window(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        table.click("rail-leave");
+        table.click("play-hands");
+        table.resize(1100., 480.);
+        let wide = |table: &mut Table<'_>| table.bounds(("score-page", 0)).size.width;
+        let whole = wide(&mut table);
+        assert!(whole < px(1000.), "{whole:?}: smaller already");
+        table.press("-");
+        table.settle();
+        assert!(wide(&mut table) < whole - px(1.));
+        table.press("0");
+        table.settle();
+        assert_eq!(wide(&mut table), whole);
+    }
+
     /// Hidden for want of room, the notes are not offered back, by the switch or its key; they are as
     /// soon as they show, as the player left them.
     #[gpui_kit::test]

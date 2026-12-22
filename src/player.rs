@@ -991,6 +991,10 @@ mod tests {
             hands: &Hands,
             lost: &Arc<AtomicBool>,
         ) -> Result<Box<dyn Any>, String> {
+            assert!(
+                !self.is_open(),
+                "what sounded on the last one ended with it"
+            );
             *self.lost.lock().unwrap() = lost.clone();
             let renderer = Renderer::new(
                 Heard::default(),
