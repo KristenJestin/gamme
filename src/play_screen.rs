@@ -2850,6 +2850,37 @@ mod tests {
         assert_eq!((kept.history.len(), kept.stars), (1, 3));
     }
 
+    /// The loop starts midway and ends with the piece: made, it sends the piece back there.
+    #[gpui_kit::test]
+    fn a_loop_made_within_the_tick_that_ends_the_piece_keeps_its_run(cx: &mut TestAppContext) {
+        let mut table = before_a_whole_run(cx);
+        table.press("v");
+        table.press("v");
+        table.press("space");
+        table.tick();
+        table.play_on(|table| table.press("a"));
+        table.press("b");
+        table.tick();
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 3));
+    }
+
+    /// Another judge as the piece plays, then the notes gone before a tick: its run saw them.
+    #[gpui_kit::test]
+    fn the_notes_seen_for_less_than_a_tick_after_hands_are_chosen_aid_the_run(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = before_a_whole_run(cx);
+        table.press("v");
+        table.press("space");
+        table.tick();
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
+        table.press("v");
+        table.tick();
+        assert!(table.playing() && table.aided());
+    }
+
     #[gpui_kit::test]
     fn hands_chosen_within_the_tick_that_ends_the_piece_keep_its_run(cx: &mut TestAppContext) {
         let mut table = at_the_end_of_a_whole_run(cx);
