@@ -60,8 +60,8 @@ struct Bounds {
     nodes: u32,
 }
 
-/// A file the player imports: 4 million nodes are some 100,000 notes, far over any piano piece. With
-/// as many attributes, 600 MB in memory at most.
+/// A file the player imports: 4 million nodes are some 100,000 notes, far over any piano piece.
+/// With as many attributes, 600 MB in memory at most.
 const IMPORTED: Bounds = Bounds {
     bytes: MAX_BYTES,
     nodes: 4_000_000,
@@ -100,38 +100,37 @@ const MAX_CONTAINER: u64 = 64 * 1024;
 /// The sentence that ends a refusal for a file with no known extension.
 const KNOWN: &str = "Gamme reads .mxl, .musicxml, .mei, .mid and .midi files";
 
-/// Reads a file given its name (for its extension) and its content. The error says why it is
-/// refused, as a phrase that goes after the file's name.
-pub fn read(name: &str, bytes: &[u8]) -> Result<Read, String> {
-    let extension = name
-        .rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase());
-    match extension.as_deref() {
-        Some("mxl") => read_compressed(bytes, &IMPORTED).map(|(read, _)| Read {
-            extension: "mxl",
-            ..read
-        }),
-        Some("musicxml" | "xml" | "mei") => read_xml(bytes, &IMPORTED),
-        Some("mid" | "midi") => read_midi(bytes),
-        Some(other) => Err(format!("is not a score Gamme reads (.{other}): {KNOWN}")),
-        None => Err(format!("has no extension to tell what it is: {KNOWN}")),
-    }
+/// Reads a file the player imports, given its name (for its extension) and its content, and gives
+/// back the bytes to keep: the score itself, out of its archive when it came in one, so that nothing
+/// else ever opens that archive. The error says why it is refused, as a phrase that goes after the
+/// file's name.
+pub fn read_imported(name: &str, bytes: &[u8]) -> Result<(Read, Vec<u8>), String> {
+    read_within(name, bytes, &IMPORTED)
 }
 
-/// Reads a file nobody vouches for (one a repository gives), within tighter bounds than [`read`],
-/// and gives back the bytes to keep: the score itself, out of its archive when it came in one, so
-/// that nothing else ever opens that archive.
+/// The same for a file nobody vouches for (one a repository gives), within tighter bounds.
 pub fn read_untrusted(name: &str, bytes: &[u8]) -> Result<(Read, Vec<u8>), String> {
+    read_within(name, bytes, &DOWNLOADED)
+}
+
+/// What a file is, for the tests that do not keep it.
+#[cfg(test)]
+pub fn read(name: &str, bytes: &[u8]) -> Result<Read, String> {
+    read_imported(name, bytes).map(|(read, _)| read)
+}
+
+fn read_within(name: &str, bytes: &[u8], bounds: &Bounds) -> Result<(Read, Vec<u8>), String> {
     let extension = name
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase());
-    match extension.as_deref() {
-        Some("mxl") => read_compressed(bytes, &DOWNLOADED),
-        Some("musicxml" | "xml" | "mei") => {
-            read_xml(bytes, &DOWNLOADED).map(|read| (read, bytes.to_vec()))
-        }
-        _ => read(name, bytes).map(|read| (read, bytes.to_vec())),
-    }
+    let read = match extension.as_deref() {
+        Some("mxl") => return read_compressed(bytes, bounds),
+        Some("musicxml" | "xml" | "mei") => read_xml(bytes, bounds)?,
+        Some("mid" | "midi") => read_midi(bytes)?,
+        Some(other) => return Err(format!("is not a score Gamme reads (.{other}): {KNOWN}")),
+        None => return Err(format!("has no extension to tell what it is: {KNOWN}")),
+    };
+    Ok((read, bytes.to_vec()))
 }
 
 /// Whether the elements of a document are nested deeper than `most`.
@@ -421,14 +420,15 @@ fn text(node: &Node) -> Option<String> {
     clean(&all)
 }
 
-/// A name a file gave itself, on one line and without control characters; `None` when nothing
-/// of it is left.
+/// A name a file gave itself, on one line, without control characters and cut at [`MAX_NAME`];
+/// `None` when nothing of it is left.
 fn clean(name: &str) -> Option<String> {
     let name: String = name
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = name.chars().take(MAX_NAME).collect();
     (!name.is_empty()).then_some(name)
 }
 
@@ -490,6 +490,13 @@ mod tests {
         );
         let found = read("a.musicxml", credit.as_bytes()).unwrap();
         assert_eq!(found.title.as_deref(), Some("From a credit"));
+    }
+
+    #[test]
+    fn a_title_that_never_ends_is_cut() {
+        let long = MUSICXML.replace("Little   Song", &"a".repeat(1_000_000));
+        let found = read("a.musicxml", long.as_bytes()).unwrap();
+        assert_eq!(found.title, Some("a".repeat(200)));
     }
 
     #[test]
@@ -557,6 +564,10 @@ mod tests {
         assert!(why.contains("no notes"), "{why}");
         let why = read("tune.mid", b"not midi at all").unwrap_err();
         assert!(why.contains("MIDI header"), "{why}");
+        let mut large = midi(None, true);
+        large.resize(MAX_MIDI + 1, 0);
+        let why = read("tune.mid", &large).unwrap_err();
+        assert!(why.contains("too large"), "{why}");
     }
 
     #[test]
@@ -578,7 +589,7 @@ mod tests {
         let read = read("song.mxl", &bytes).unwrap();
         assert_eq!(read.kind, Kind::MusicXml);
         assert_eq!(read.title.as_deref(), Some("Little Song"));
-        assert_eq!(read.extension, "mxl");
+        assert_eq!(read.extension, "musicxml");
     }
 
     /// A compressed MusicXML of this score, with its container.
@@ -653,7 +664,11 @@ mod tests {
             std::fs::write(&file, bytes).unwrap();
             library.import(&file).map_err(|error| error.to_string())
         };
-        import("ordinary.mxl", &mxl(MUSICXML.as_bytes())).unwrap();
+        let piece = import("ordinary.mxl", &mxl(MUSICXML.as_bytes())).unwrap();
+        let kept = std::fs::read(library.file(&piece)).unwrap();
+        assert_eq!(kept, MUSICXML.as_bytes(), "out of its archive");
+        let again = import("again.mxl", &mxl(MUSICXML.as_bytes())).unwrap_err();
+        assert!(again.contains("already in the library"), "{again}");
         let before = library.list();
         assert_eq!(before.len(), 1);
 
@@ -663,6 +678,7 @@ mod tests {
         };
         let ten: String = (0..10).map(|n| format!(" a{n}=''")).collect();
         let entity = MUSICXML.replace("partwise.dtd\">", "partwise.dtd\" [<!ENTITY a \"aaaa\">]>");
+        let many: String = (0..1_001).map(|n| format!(" a{n}=''")).collect();
         let container = format!(
             "<container><rootfiles>{}<rootfile full-path=\"score.xml\"/></rootfiles></container>",
             "<a/>".repeat(100_000)
@@ -673,6 +689,12 @@ mod tests {
             (
                 "attributes",
                 with(format!("<a{ten}/>").repeat(400_000)),
+                "too many",
+            ),
+            ("one element", with(format!("<a{many}/>")), "too many"),
+            (
+                "namespaces",
+                with("<a xmlns:z=''/>".repeat(1_001)),
                 "too many",
             ),
             (

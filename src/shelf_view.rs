@@ -227,7 +227,7 @@ impl PieceDialogs {
                 // One kept under Gamme's name before that name was refused does not say it either.
                 let name = match shelf.source(&source.repository) {
                     Some(now) => now.name().to_owned(),
-                    None if is_gammes(&source.repository_name) => "Another than Gamme's".to_owned(),
+                    None if is_gammes(&source.repository_name) => "Not Gamme's own".to_owned(),
                     None => source.repository_name,
                 };
                 About {
@@ -705,8 +705,9 @@ mod tests {
     use gpui_kit::{AppContext as _, TestAppContext};
 
     use super::{PieceDialogs, addresses, ago};
-    use crate::repositories::OWN;
-    use crate::repositories::testing::{World, score};
+    use crate::library::Source;
+    use crate::repositories::testing::{ADDRESS, World, score};
+    use crate::repositories::{Leaving, OWN};
     use crate::shelf::{Shelf, Stand};
     use crate::theme;
 
@@ -732,6 +733,44 @@ mod tests {
         let imported = menu("imported");
         assert!(imported == menu("imported"));
         assert!(imported != menu("downloaded"));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_kept_under_gammes_name_before_does_not_say_it(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        world.all(&repository);
+        let piece = world.library().list().remove(0);
+        let source = Source {
+            repository_name: "Gamme".to_owned(),
+            ..piece.source.clone().unwrap()
+        };
+        world
+            .library()
+            .describe(&piece.id, &piece.title, None, source)
+            .unwrap();
+        let mut said = Vec::new();
+        for removed in [false, true] {
+            if removed {
+                world
+                    .repositories
+                    .remove(&repository, Leaving::All)
+                    .unwrap();
+            }
+            let (library, store) = (world.library().clone(), world.store().clone());
+            let repositories = world.repositories.clone();
+            let shelf =
+                cx.new(|cx| Shelf::with(Some(library), Some(repositories), Some(store), cx));
+            cx.run_until_parked();
+            let dialogs = cx.new(|cx| PieceDialogs::new(shelf, cx));
+            dialogs.update(cx, |dialogs, cx| {
+                dialogs.show_about(None, Some(&piece.id), cx);
+                said.push(dialogs.about.0.lines[1].1.clone());
+            });
+        }
+        assert_eq!(said[0], repository.name());
+        assert_eq!(said[1], "Not Gamme's own, removed since");
     }
 
     #[test]
