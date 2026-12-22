@@ -185,7 +185,8 @@ lists the pieces played last, then the rest.
 
 From v0.4, a curated selection of public-domain piano pieces from PDMX (a public-domain MusicXML
 dataset drawn from MuseScore, with a complexity score per piece), sorted by level. Its licence is
-checked first: its paper says both CC0 and CC-BY.
+checked first: its paper says both CC0 and CC-BY. The licence, the selection and the levels proposed
+are in [`pdmx.md`](pdmx.md).
 
 ## 8. The window
 
