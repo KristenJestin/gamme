@@ -36,7 +36,8 @@ trap cleanup EXIT
 
 # The server: `<file>.status` holds another status than 200; a file not there is a 404. A list of
 # releases, `<folder>.list`, is answered a page at a time as GitHub does (`per_page`, 30 when not
-# said and 100 at most, and `page`), `<folder>.list.<page>.status` holding the status of one page.
+# said and 100 at most, and `page`; past the end, brackets around a blank line, as it writes an
+# empty list), `<folder>.list.<page>.status` holding the status of one page.
 # Every path asked for is written to the log. It stops by itself after ten minutes.
 mkdir -p "$tmp/www"
 : >"$tmp/requests.log"
@@ -64,6 +65,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with open(path + ".list", "rb") as f:
                     listed = json.load(f)[(page - 1) * size : page * size]
                 body = json.dumps(listed, separators=(",", ":")).encode()
+                if not listed:
+                    body = b"[\n\n]\n"
                 status_file = path + ".list." + str(page) + ".status"
             if os.path.isfile(status_file):
                 with open(status_file) as f:
