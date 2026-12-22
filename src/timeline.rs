@@ -449,7 +449,7 @@ impl Timeline {
         }
         for (index, moved) in movable {
             let onset = &mut onsets[index];
-            if votes[&(onset.at.to_bits(), onset.staff)] >= 0 {
+            if votes[&(onset.at.to_bits(), onset.staff)] >= 1_000 {
                 onset.key = moved;
             }
         }
