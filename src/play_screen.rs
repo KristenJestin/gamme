@@ -1410,8 +1410,8 @@ mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::any::Any;
     use std::path::Path;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use gpui_design_system::color::{hex, mix};
@@ -1430,8 +1430,8 @@ mod tests {
     use crate::library::Library;
     use crate::midi_in::{MidiIn, Played};
     use crate::midi_out::testing::FakePorts;
-    use crate::piano::Hands;
-    use crate::player::{Audio, Player};
+    use crate::piano::{self, Hands, Renderer, Sink};
+    use crate::player::{Audio, Player, Sound};
     use crate::practice::{Choice, Playing};
     use crate::progress::Store;
     use crate::rail::{self, Rail};
@@ -1464,17 +1464,83 @@ mod tests {
         }
     }
 
-    /// Players with neither, their data in `data`.
-    fn silent(data: std::path::PathBuf) -> MakePlayer {
+    /// Players on `audio`, with no download, their data in `data`.
+    fn players(data: std::path::PathBuf, audio: Arc<dyn Audio>) -> MakePlayer {
         Box::new(move |timeline, _| {
             Some(Player::new(
                 timeline,
                 data.clone(),
                 SMALL_PIANO,
                 Arc::new(Nothing),
-                Arc::new(Nothing),
+                audio.clone(),
             ))
         })
+    }
+
+    /// The piece's keys as they sound, and all those struck so far.
+    #[derive(Clone, Default)]
+    struct Ringing {
+        ringing: Vec<u8>,
+        struck: Vec<u8>,
+    }
+
+    impl Sink for Ringing {
+        fn note_on(&mut self, key: u8, _: u8) {
+            self.ringing.push(key);
+            self.struck.push(key);
+        }
+        fn note_off(&mut self, key: u8) {
+            self.ringing.retain(|ringing| *ringing != key);
+        }
+        fn release_all(&mut self) {
+            self.ringing.clear();
+        }
+        fn live_on(&mut self, _: u8, _: u8) {}
+        fn live_off(&mut self, _: u8) {}
+        fn live_pedal(&mut self, _: u8) {}
+        fn render(&mut self, _: &mut [f32], _: &mut [f32]) {}
+    }
+
+    /// An output without its device: the callback's logic, rendered when the test asks for it.
+    #[derive(Default)]
+    struct Deviceless {
+        opens: AtomicU32,
+        renderer: Mutex<Option<Renderer<Ringing>>>,
+    }
+
+    impl Deviceless {
+        /// One buffer of `ms` milliseconds more.
+        fn render(&self, ms: usize) -> Ringing {
+            let mut renderer = self.renderer.lock().unwrap();
+            let renderer = renderer.as_mut().expect("the output is open");
+            renderer.render(&mut vec![0.; ms], &mut vec![0.; ms]);
+            renderer.sink().clone()
+        }
+    }
+
+    impl Audio for Deviceless {
+        fn open(
+            &self,
+            _: &Path,
+            timeline: &Timeline,
+            clock: &Clock,
+            hands: &Hands,
+            _: &Arc<AtomicBool>,
+        ) -> Result<Box<dyn Any>, String> {
+            self.opens.fetch_add(1, Relaxed);
+            *self.renderer.lock().unwrap() = Some(Renderer::new(
+                Ringing::default(),
+                piano::events(timeline),
+                clock.clone(),
+                hands.clone(),
+                1_000,
+            ));
+            Ok(Box::new(()))
+        }
+
+        fn needs_soundfont(&self) -> bool {
+            false
+        }
     }
 
     fn fixture(name: &str) -> std::path::PathBuf {
@@ -1561,7 +1627,7 @@ mod tests {
                 passages: Arc::new(passages::of_midi(&timeline)),
                 timeline,
             };
-            Self::seat(cx, home, opening, id, loaded)
+            Self::seat(cx, home, opening, id, loaded, Arc::new(Nothing))
         }
 
         /// A fixture imported and opened from the library, these steps of its passages passed.
@@ -1581,6 +1647,14 @@ mod tests {
 
         /// The piece of the library in `home`, as it was left there.
         fn reopen(cx: &'a mut TestAppContext, home: tempfile::TempDir) -> Self {
+            Self::reopen_on(cx, home, Arc::new(Nothing))
+        }
+
+        fn reopen_on(
+            cx: &'a mut TestAppContext,
+            home: tempfile::TempDir,
+            audio: Arc<dyn Audio>,
+        ) -> Self {
             let library = Library::at(home.path().join("library"));
             let piece = library.list().remove(0);
             let id = piece.id.clone();
@@ -1591,7 +1665,7 @@ mod tests {
                 false => super::load(&opening.piece, false, hands.as_deref()),
             };
             let loaded = loaded.unwrap();
-            Self::seat(cx, home, opening, id, loaded)
+            Self::seat(cx, home, opening, id, loaded, audio)
         }
 
         fn seat(
@@ -1600,14 +1674,16 @@ mod tests {
             opening: Opening,
             id: String,
             loaded: Loaded,
+            audio: Arc<dyn Audio>,
         ) -> Self {
             let store = Store::at(&home.path().join("state"));
             let (kept, data) = (store.clone(), home.path().join("data"));
             let progress = store.load(&id);
             let (screen, cx) = cx.add_window_view(move |window, cx| {
                 let midi_in = MidiIn::start(Arc::new(FakePorts::new(&[], &[])), || None);
+                let players = players(data, audio);
                 let mut screen =
-                    PlayScreen::loading(opening, Some(kept), silent(data), &midi_in, window, cx);
+                    PlayScreen::loading(opening, Some(kept), players, &midi_in, window, cx);
                 screen.progress = progress;
                 screen.ready(loaded, 0., false, cx);
                 screen
@@ -1638,6 +1714,39 @@ mod tests {
         fn hands_kept(&self) -> Option<Vec<PartHand>> {
             let library = Library::at(self.home.path().join("library"));
             library.list().remove(0).hands
+        }
+
+        /// Whether the piece's file on the disk has hands, whatever is on its way there.
+        fn hands_on_disk(&self) -> bool {
+            let piece = self.home.path().join("library").join(&self.id);
+            let text = std::fs::read_to_string(piece.join("piece.json")).unwrap();
+            text.contains("\"hands\"")
+        }
+
+        /// How many outlines of the right hand's falling notes the window paints: a colour nothing
+        /// else has.
+        fn notes_painted(&mut self) -> usize {
+            let outline = mix(hex(theme::ACCENT), hex(theme::NIGHT), 0.55);
+            let quads = self.cx.update(|window, _| window.painted_quads());
+            quads
+                .iter()
+                .filter(|quad| quad.background.as_solid() == Some(outline))
+                .count()
+        }
+
+        fn resize(&mut self, width: f32, height: f32) {
+            self.cx.simulate_resize(size(px(width), px(height)));
+            self.settle();
+        }
+
+        /// The output is open.
+        fn sounds(&mut self) {
+            let transport = self.transport();
+            let started = Instant::now();
+            while transport.read_with(self.cx, |t, _| t.player().sound()) != Sound::Ready {
+                assert!(started.elapsed() < Duration::from_secs(10), "no output");
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
 
         fn score_view(&mut self) -> Entity<ScoreView> {
@@ -2153,18 +2262,12 @@ mod tests {
         table
     }
 
-    /// What the window paints, not what the screen means to: the outline of a right hand's note is
-    /// a colour nothing else has.
+    /// What the window paints, not what the screen means to.
     #[gpui_kit::test]
     fn no_note_is_painted_at_the_last_step_until_they_are_brought_back(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
-        let outline = mix(hex(theme::ACCENT), hex(theme::NIGHT), 0.55);
         let mut notes = || {
-            let quads = table.cx.update(|window, _| window.painted_quads());
-            let count = quads
-                .iter()
-                .filter(|quad| quad.background.as_solid() == Some(outline))
-                .count();
+            let count = table.notes_painted();
             table.press("n");
             count
         };
@@ -2504,7 +2607,7 @@ mod tests {
     /// On a window too low for the lines, they stop at their share of it and scroll.
     #[gpui_kit::test]
     fn the_hands_take_a_share_of_the_window_at_most(cx: &mut TestAppContext) {
-        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        let mut table = Table::open_fixture(cx, "three-voices.mid", &[]);
         table.click("play-hands");
         table.cx.simulate_resize(size(px(900.), px(400.)));
         table.settle();
@@ -2571,6 +2674,217 @@ mod tests {
                 table.click("rail-leave");
             }
         }
+    }
+
+    /// His loop is the piece's last measure; the ladder, come back, plays from the first. A hand is
+    /// changed there, then the ladder left.
+    fn stands_in_his_loop_once_the_ladder_is_left(mut table: Table<'_>) {
+        let transport = table.transport();
+        let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
+        let last = timeline.measure_count() - 1;
+        assert!(last > 0);
+        table.click("rail-leave");
+        table
+            .clock()
+            .seek_ms(timeline.measure_start_ms(last).unwrap());
+        table.press("a");
+        table.press("b");
+        table.click("transport-ladder");
+        table.press("space");
+        assert_eq!(table.clock().measure(&timeline), 0, "the ladder's");
+
+        table.click("play-hands");
+        table.click("play-hand-1-left");
+        table.click("rail-leave");
+        assert_eq!(table.clock().looped().as_slice(), [(last, last)]);
+        assert_eq!(table.clock().measure(&timeline), last);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_stands_in_its_loop_when_the_ladder_is_left_after_a_hand_changed(
+        cx: &mut TestAppContext,
+    ) {
+        let table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        stands_in_his_loop_once_the_ladder_is_left(table);
+    }
+
+    #[gpui_kit::test]
+    fn a_midi_piece_stands_in_its_loop_when_the_ladder_is_left_after_a_hand_changed(
+        cx: &mut TestAppContext,
+    ) {
+        let table = Table::open_fixture(cx, "three-voices.mid", &[]);
+        stands_in_his_loop_once_the_ladder_is_left(table);
+    }
+
+    /// The write has not run: the window asked for it, and opens the piece again.
+    #[gpui_kit::test]
+    fn a_piece_opened_again_before_its_hands_are_written_has_the_new_ones(cx: &mut TestAppContext) {
+        use PartHand::{Left, Right};
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        let again = table.screen.update(table.cx, |screen, cx| {
+            screen.set_hand(1, Left, cx);
+            screen.opening.clone()
+        });
+        assert!(!table.hands_on_disk(), "not written yet");
+        assert_eq!(again.hands(), Some(vec![Right, Left, Left]));
+        table.cx.run_until_parked();
+        assert!(table.hands_on_disk());
+        assert_eq!(again.hands(), Some(vec![Right, Left, Left]));
+    }
+
+    /// What the panel says of hands kept for other parts than the score's.
+    const UNFIT: &str =
+        "The hands saved for this piece do not fit this score, so they were not used.";
+
+    #[gpui_kit::test]
+    fn hands_that_do_not_fit_the_score_are_said_and_kept_until_one_is_changed(
+        cx: &mut TestAppContext,
+    ) {
+        use PartHand::{Left, Right, Split};
+        dressed(cx);
+        let home = tempfile::tempdir().unwrap();
+        let library = Library::at(home.path().join("library"));
+        let id = library
+            .import(&fixture("three-staves.musicxml"))
+            .unwrap()
+            .id;
+        library.set_hands(&id, &[Split, Split]).unwrap();
+        let mut table = Table::reopen(cx, home);
+        assert_eq!(table.hands(), [Right, Right, Left], "the guess");
+        table.click("play-hands");
+        assert!(table.says(UNFIT));
+        // Looking at them, or choosing what is chosen already, changes nothing.
+        table.click("play-hand-1-right");
+        assert!(table.says(UNFIT));
+        assert_eq!(table.hands_kept(), Some(vec![Split, Split]));
+
+        table.click("play-hand-1-left");
+        assert!(!table.says(UNFIT));
+        assert_eq!(table.hands_kept(), Some(vec![Right, Left, Left]));
+    }
+
+    #[gpui_kit::test]
+    fn hands_that_fit_the_score_are_not_said_unused(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        table.click("play-hands");
+        assert!(!table.says(UNFIT), "none saved");
+        table.click("play-hand-1-left");
+        let home = table.leave();
+        let mut table = Table::reopen(cx, home);
+        table.click("play-hands");
+        assert!(!table.says(UNFIT));
+    }
+
+    #[gpui_kit::test]
+    fn a_hand_changed_keeps_the_output_open_and_leaves_no_note_ringing(cx: &mut TestAppContext) {
+        dressed(cx);
+        let home = tempfile::tempdir().unwrap();
+        let library = Library::at(home.path().join("library"));
+        library.import(&fixture("three-staves.musicxml")).unwrap();
+        let output = Arc::new(Deviceless::default());
+        let mut table = Table::reopen_on(cx, home, output.clone());
+        table.click("rail-leave");
+        table.click("play-hands");
+        table.press("space");
+        table.sounds();
+        table.clock().seek_ms(0.);
+        assert!(!output.render(10).ringing.is_empty(), "the piece sounds");
+
+        // Played again before the output rendered anything of the pause.
+        table.click("play-hand-1-left");
+        assert!(!table.playing());
+        table.press("space");
+        table.sounds();
+        assert!(table.playing());
+        assert!(output.render(1).ringing.is_empty());
+
+        // The computer plays the left hand: the staff just given to it, and no other.
+        table.press("h");
+        assert_eq!(table.played().0, Playing::Right);
+        table.clock().seek_ms(0.);
+        let before = output.render(1).struck.len();
+        table.clock().seek_ms(0.);
+        assert_eq!(output.render(20).struck[before..], [57]);
+        assert_eq!(output.opens.load(Relaxed), 1);
+    }
+
+    /// The ladder left and the hands shown in a low window: the system played is whole in view, at
+    /// the start of the piece and further on, and the falling notes come back with the room.
+    fn a_whole_system_is_read(mut table: Table<'_>) {
+        table.click("rail-leave");
+        table.click("play-hands");
+        table.settle();
+        assert!(table.notes_painted() > 0, "room for both");
+        let view = table.score_view();
+        let duration = view.read_with(table.cx, |view, _| view.score().duration());
+        for (width, height) in [(1100., 560.), (900., 560.)] {
+            table.resize(width, height);
+            for share in [0., 0.6] {
+                table.clock().seek_ms(duration * share);
+                table.settle();
+                let (line, view) = (table.bounds("score-cursor"), table.bounds("score-scroll"));
+                // The cursor goes 6 px past its system at each end.
+                let whole =
+                    line.top() + px(6.) >= view.top() && line.bottom() - px(6.) <= view.bottom();
+                assert!(whole, "{width}, {share}: {line:?} in {view:?}");
+                assert_eq!(table.notes_painted(), 0);
+                assert!(table.bounds("transport").bottom() <= px(height));
+            }
+            table.click("play-hands");
+            table.clock().seek_ms(0.);
+            table.settle();
+            assert!(table.notes_painted() > 0, "the hands put away");
+            table.click("play-hands");
+        }
+        table.resize(1100., 760.);
+        assert!(table.notes_painted() > 0, "room again");
+    }
+
+    #[gpui_kit::test]
+    fn a_system_of_two_staves_is_read_whole_over_the_hands_in_a_low_window(
+        cx: &mut TestAppContext,
+    ) {
+        a_whole_system_is_read(Table::open_fixture(cx, "exercise-in-c.musicxml", &[]));
+    }
+
+    #[gpui_kit::test]
+    fn a_system_of_three_staves_is_read_whole_over_the_hands_in_a_low_window(
+        cx: &mut TestAppContext,
+    ) {
+        a_whole_system_is_read(Table::open_fixture(cx, "three-staves.musicxml", &[]));
+    }
+
+    /// Hidden for want of room, the notes are no less the player's aid, and no more: he did not
+    /// put them away himself, nor bring them back.
+    #[gpui_kit::test]
+    fn the_notes_hidden_by_the_hands_change_nothing_of_a_run_s_aid(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.resize(900., 560.);
+        // The score alone, at the ladder's last step: not aided, whatever comes and goes.
+        table.press("space");
+        table.tick();
+        for _ in 0..2 {
+            table.click("play-hands");
+            table.tick();
+            assert!(table.playing() && !table.aided());
+        }
+        // Off the ladder, a run played over the hands is one with the notes.
+        table.click("rail-leave");
+        table.click("play-hands");
+        table.press("space");
+        table.tick();
+        assert!(table.playing() && table.aided());
+    }
+
+    #[gpui_kit::test]
+    fn the_hands_shown_in_a_low_window_cost_the_score_alone_no_star(cx: &mut TestAppContext) {
+        let stars = stars_of_a_whole_run(cx, |table| {
+            table.cx.simulate_resize(size(px(900.), px(560.)));
+            table.click("play-hands");
+            table.click("play-hands");
+            table.cx.simulate_resize(size(px(1100.), px(760.)));
+        });
+        assert_eq!(stars, 3);
     }
 
     fn parse(line: &str) -> Result<Opening, String> {
