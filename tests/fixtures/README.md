@@ -1,6 +1,12 @@
 `crossed-fingers.musicxml`: two measures where a note could take another's finger (an 8va, sharps, two
 voices on one key, a tie), written by hand for the timeline's tests (`src/timeline.rs`). CC0.
 
+`stacked-fingers.musicxml`: two measures with fingers in brackets and several fingers on one note,
+alone or in a chord, written by hand for the timeline's tests (`src/timeline.rs`). CC0.
+
+`octave-lines.mei`: four measures under an 8va and 8vb that the notes themselves do not say, written
+by hand for the timeline's tests (`src/timeline.rs`). CC0.
+
 `fake.7z`: a 7z of one file, `fake/fake.sf2` ("RIFF 7z stand-in"), compressed with BZip2 as the
 small piano's own archive is, made with
 `bsdtar --format 7zip --options 7zip:compression=bzip2 -cf fake.7z fake/fake.sf2`. It stands for
