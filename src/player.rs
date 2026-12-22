@@ -9,7 +9,7 @@
 //!
 //! An output that cannot be opened, or that is lost while the piece plays (a MIDI port unplugged),
 //! gives way to its [`Audio::fallback`] when it has one: the piece goes on from where it stood and
-//! [`Player::notice`] says what happened.
+//! [`Player::notice`] says what happened. The pedal the player holds then goes to what takes over.
 //!
 //! The keys the player strikes (MIDI in) sound on the same output, through [`Player::keys`]:
 //! [`Player::warm`] opens it without playing, so that they sound before the piece does.
@@ -20,7 +20,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -139,13 +139,27 @@ impl Keys {
     }
 
     pub fn pedal(&self, value: u8, from: &str) {
-        self.0.audio().live_pedal(value, from);
+        // Kept and the output read in one go: an output that gives way right after hands on this
+        // value, and one that gave way before is not the one it is sent to.
+        let audio = {
+            let mut current = self.0.current();
+            current.pedal = value;
+            current.audio.clone()
+        };
+        audio.live_pedal(value, from);
     }
 }
 
-struct Shared {
+/// The output in place, and what the one that takes over from it must know.
+struct Current {
     /// What sounds the piece: the one the player was given, then its fallback if it gave way.
-    audio: Mutex<Arc<dyn Audio>>,
+    audio: Arc<dyn Audio>,
+    /// The player's pedal as he left it last.
+    pedal: u8,
+}
+
+struct Shared {
+    current: Mutex<Current>,
     /// What the window is to say once: the output was replaced, and why.
     notice: Mutex<Option<String>>,
     /// An output gave way and its fallback is not open yet: what is to be said of it, which is
@@ -198,7 +212,7 @@ impl Player {
             font,
             fetcher,
             shared: Arc::new(Shared {
-                audio: Mutex::new(audio),
+                current: Mutex::new(Current { audio, pedal: 0 }),
                 notice: Mutex::new(None),
                 pending: Mutex::new(None),
                 sound: Mutex::new(Sound::Off),
@@ -466,8 +480,12 @@ impl Job {
 }
 
 impl Shared {
+    fn current(&self) -> MutexGuard<'_, Current> {
+        self.current.lock().expect("the audio's lock")
+    }
+
     fn audio(&self) -> Arc<dyn Audio> {
-        self.audio.lock().expect("the audio's lock").clone()
+        self.current().audio.clone()
     }
 
     /// The flag a new output is opened with, which is the one [`Shared::lost`] reads from now on.
@@ -486,15 +504,24 @@ impl Shared {
     }
 
     /// Puts the output's fallback in its place, if it has one. What is to be told of it (`why`
-    /// follows the output's name) waits for the fallback to open.
+    /// follows the output's name) waits for the fallback to open. The pedal the player holds goes
+    /// to it now: it is not told of it again before the pedal moves.
     fn fall_back(&self, why: &str) -> bool {
-        let mut audio = self.audio.lock().expect("the audio's lock");
-        let Some(next) = audio.fallback() else {
+        let mut current = self.current();
+        let Some(next) = current.audio.fallback() else {
             return false;
         };
-        let name = audio.label().unwrap_or_else(|| "The sound output".into());
+        let name = current
+            .audio
+            .label()
+            .unwrap_or_else(|| "The sound output".into());
         *self.pending.lock().expect("the notice's lock") = Some(format!("{name} {why}."));
-        *audio = next;
+        if current.pedal > 0 {
+            // Before it is in place, so that a later move of the pedal comes after. No port is
+            // named: what takes over is the built-in piano, which has no keyboard of its own.
+            next.live_pedal(current.pedal, "");
+        }
+        current.audio = next;
         true
     }
 
@@ -972,6 +999,27 @@ mod tests {
         assert_eq!(piano.ringing(), [60], "the pedal holds it");
         player.keys().pedal(0, "40:0");
         assert!(piano.ringing().is_empty());
+        drop(player);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_pedal_held_before_a_midi_output_that_is_not_there_sustains_on_the_built_in_piano() {
+        let data = temp("player-pedal-absent");
+        let piano = Arc::new(Deviceless::default());
+        let player = Player::new(
+            timeline(),
+            data.clone(),
+            font(),
+            Arc::new(Serves(Arc::new(AtomicBool::new(true)))),
+            Midi::new(piano.clone(), true),
+        );
+        player.keys().pedal(127, "40:0");
+        player.warm();
+        until("the built-in piano", || player.sound() == Sound::Ready);
+        player.keys().note(60, 90, "40:0");
+        player.keys().note(60, 0, "40:0");
+        assert_eq!(piano.ringing(), [60], "the pedal holds it");
         drop(player);
         let _ = std::fs::remove_dir_all(data);
     }
