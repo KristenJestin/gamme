@@ -549,12 +549,14 @@ fn collect(
 }
 
 /// The box around what `node` draws on the page, `parent` the transform above it: each group's
-/// own transform composed the way resvg draws, and empty groups taking no room. A text is its
+/// own transform composed the way resvg draws, and empty groups taking no room, nor what is hidden
+/// (Verovio marks where a section starts with a dot no one sees, over the system). A text is its
 /// letters' outlines: its own box is as tall as its font says, far more than a note for [`MUSIC`].
 fn ink(node: &usvg::Node, parent: usvg::Transform) -> Option<Area> {
     let group = match node {
         usvg::Node::Group(group) => group,
         usvg::Node::Text(text) => text.flattened(),
+        usvg::Node::Path(path) if !path.is_visible() => return None,
         _ => return node.bounding_box().transform(parent).map(Area::of),
     };
     let transform = parent.pre_concat(group.transform());
@@ -579,6 +581,7 @@ mod tests {
 <svg class="definition-scale" viewBox="0 0 2000 1000">
 <g class="page-margin" transform="translate(100, 50)">
 <g id="sys1" class="system">
+  <g class="placeholder" visibility="hidden"><ellipse cx="0" cy="0" rx="40" ry="40"/></g>
   <path d="M0 100 L1800 100" stroke="black" stroke-width="2"/>
   <path d="M0 300 L1800 300" stroke="black" stroke-width="2"/>
   <g id="m1" class="measure">
