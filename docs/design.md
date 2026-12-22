@@ -199,8 +199,8 @@ sound and touch, latency, theme).
 
 ## 9. Releases
 
-As Flottille's: versions computed from the commits, alpha per push to a `feat/` or `fix/` branch,
-beta per `dev` commit, stable by the release workflow; `install.sh` and `gamme update`. See
+As Flottille's: versions computed from the commits, alpha per push to the pull
+request of a `feat/` or `fix/` branch, beta per `dev` commit, stable by the release workflow; `install.sh` and `gamme update`. See
 [`releases.md`](releases.md).
 
 ## 10. Milestones

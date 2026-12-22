@@ -8,7 +8,7 @@ Flottille's (KristenJestin/flottille, `docs/releases.md`).
 |---|---|---|---|
 | `main` | stable | `0.2.0` | release `v0.2.0`, latest |
 | `dev` | beta | `0.2.0-beta.12` | pre-release `v0.2.0-beta.12` |
-| `feat/*`, `fix/*` | alpha | `0.2.0-alpha.feat-12-search.4` | a pre-release per push, all deleted with the branch |
+| `feat/*`, `fix/*` with a pull request | alpha | `0.2.0-alpha.feat-12-search.4` | a pre-release per push to the pull request, all deleted with the branch; without a pull request, nothing |
 
 Nothing is published anywhere but GitHub's releases of the repository. A published version is
 never replaced, its tag never moved nor its files changed: each build is its own release, an
@@ -28,7 +28,7 @@ cannot be started. So the first time, in this order:
 
 1. Push `dev`.
 2. Make `dev` the default branch on GitHub (the repository's settings, "Default branch").
-3. Only then push or delete `feat/` and `fix/` branches.
+3. Only then open pull requests from `feat/` and `fix/` branches, or delete them.
 
 ## Releasing
 
@@ -83,9 +83,26 @@ fast-forward), and is then that very commit.
   commits as before, or as few as an earlier push), nothing is published: the release stays the
   former commit's until a push gives a version not yet published.
 
-`tools/changelog.sh [--at <rev> | <range>]` lists the Angular commits since the last release,
-grouped (breaking changes, features, fixes, performance, other), `- **<scope>**: <subject>`, in
-the commits' own language.
+### The notes
+
+`tools/changelog.sh [--at <rev> | <range>]` writes a release's notes, since the last release:
+
+- **`### What's new`**, what the player can do now: the `Note: <one sentence>` line of the
+  description of each merged `feat`, `fix` and `perf` pull request, oldest first, with its number.
+  The line starts with `Note:`, and the first one counts. It is read through the API (`gh`), by the
+  number the squash kept, when the build runs: a note corrected after the merge is in the next
+  build's notes, never in those already published.
+- **`### All changes`**, every Angular commit, grouped (breaking changes, features, fixes,
+  performance, other), `- **<scope>**: <subject>`, in the commits' own language.
+
+Only the note of a pull request by the repository's owner, a member or a collaborator is read
+(`author_association`): the author of any other can edit its description after the merge. A pull
+request without a note is in the full list only. One that cannot be read fails the build rather
+than publish notes that lack it. A note is text all the way: printed, written into a file, and
+given to `gh` as that file.
+
+CI's `shape` job warns, never fails, when a `feat` or `fix` that changes the app (`src/`,
+`assets/`, `packaging/`, `install.sh`) has no note.
 
 `Cargo.toml` keeps its own version. CI gives the computed one to the build
 (`GAMME_BUILD_VERSION` and `GAMME_BUILD_CHANNEL`, read by `build.rs`).
@@ -95,23 +112,28 @@ the commits' own language.
 
 ## What CI does
 
-`.github/workflows/ci.yml` runs on every pull request, on a push to `main`, `dev`, `feat/**`
-and `fix/**`, and by hand. A newer push cancels the older runs of its ref. On `dev` and `main`,
+`.github/workflows/ci.yml` runs on every pull request, a draft too, on a push to `main` and `dev`,
+and by hand. A push to a branch without a pull request runs nothing. A newer push cancels the older runs of its ref. On `dev` and `main`,
 whose runs publish, a run that started is never cancelled, but one still waiting is, by GitHub,
 when a newer one is queued: its commit gets no build, and the newer run publishes the tip.
 
 - **`verify`**: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and
   `cargo test --locked`, on Rust 1.95. No test opens a window. Then `cargo build --locked` makes
   a `local` `gamme`, never published, and `tools/test-install.sh` runs with it: `install.sh` and
-  `gamme update` against fake releases. `publish` waits for `verify`, so an update
+  `gamme update` against fake releases. `tools/test-release.sh` tests the version, the notes, the
+  scripts that make and publish an alpha and the choice of the old betas, on throwaway
+  repositories. On a pull request, all of it runs on the merge with its base. `publish` waits for `verify`, so an update
   broken there is not published. What only a published build has (its channel and branch, its
   archive made by `tools/package.sh`) is not tested by it.
-- **`build`**, on a push (and on `main` when the `release` workflow starts it): with a token that
+- **`build`**, on a push (and on `main` when the `release` workflow starts it), and on a pull
+  request from a `feat/` or `fix/` branch of this repository, never of a fork: with a token that
   can only read, on Ubuntu 22.04, old enough a C library (glibc 2.35) that the binary runs on
   current Arch and Debian stable. It computes the channel (`main` stable, `dev` beta, any other
   branch alpha) and the version, builds with `cargo build --release --locked`, packages with
   `tools/package.sh` and writes the notes: the version, the channel, the commit, the install
-  line, the window's system libraries and the changelog. A branch whose name holds another
+  line, the window's system libraries and the changelog. An alpha is built from the head of the
+  pull request's branch, not from its merge commit. A pull request that conflicts with its base
+  has no run, so no alpha, until the conflict is solved. A branch whose name holds another
   character than ASCII letters, digits and `._/-` fails the run, and nothing is published: the
   name goes as it is into the notes and the API's addresses.
 - **`publish`**, once `verify` and `build` passed: the only job that writes. It runs no code of
@@ -121,6 +143,14 @@ when a newer one is queued: its commit gets no build, and the newer run publishe
 
 `.github/workflows/alpha-cleanup.yml` deletes a branch's alphas, with their tags, when the branch
 is deleted.
+
+`.github/workflows/beta-cleanup.yml` keeps the last ten betas of each version: the older ones go,
+with their tags, the oldest first, thirty at most in a run. It names published `v<X.Y.Z>-beta.<N>`
+pre-releases and nothing else, never a release nor an alpha. The version does not count the betas'
+tags, so it does not change. **It deletes nothing for now**: started by hand from `dev`
+(`gh workflow run beta-cleanup.yml --ref dev`), it lists what it would delete, and its token can
+only read. Turning it on is a change of that file, once the maintainer agrees: `DELETE: "true"`,
+`contents: write` and a `schedule`, with the tests of `tools/test-release.sh` that hold it off.
 
 ## The archive
 
@@ -147,8 +177,11 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
 - **Which release**, read from GitHub's API (`/releases/latest`, `/releases/tags/v<version>`,
   `/releases?per_page=100`) with `curl`, `sed`, `awk`, `tr` and `sort`, no `jq`:
   - stable (the default): the latest release;
-  - `--channel beta`: the `-beta.` pre-release **published last** of the 100 newest releases,
-    not the highest version; a draft is never offered;
+  - `--channel beta`: the higher version of two, so that beta never lags behind stable: the
+    latest beta, which is the `-beta.` pre-release **published last** of the 100 newest releases,
+    not the highest (a draft is never offered), and the latest stable release (`0.2.0` is above
+    `0.2.0-beta.12`). When it is the stable release, the beta channel is kept for `gamme update`
+    ("Updating"), as that binary says stable;
   - `--channel alpha --branch <name>`: the **highest version** among the branch's alphas,
     `*-alpha.<slug>.<n>` of the 100 newest releases, the slug made as CI makes it and matched
     whole, so `feat-a` never takes `feat-a-b`'s. A branch without one is said.
@@ -218,11 +251,11 @@ already right. When there is nothing to update, the entry's path is still fixed 
 
 `gamme update [--channel stable|beta|alpha] [--branch <name>] [--version <X.Y.Z[-pre]>]
 [--force]` replaces the binary it runs from with the channel's latest build, as `flottille update`
-does (it has no rc and no next line, which Gamme does not have): by default the channel last
+does (without its rc and next lines, which Gamme does not have): by default the channel last
 chosen with `--channel` (and, for alpha, its branch), else the one it was built on (a `local`
 build takes stable) and, for an alpha, the branch it was built from (`GAMME_BUILD_BRANCH`, given
-by CI). It reads the releases as `install.sh` does (stable: the latest release; beta: the
-`-beta.` pre-release published last; alpha: the highest version of the branch's alphas), with the
+by CI). It reads the releases as `install.sh` does (stable: the latest release; beta: the higher
+of the `-beta.` pre-release published last and the latest release; alpha: the highest version of the branch's alphas), with the
 user's own `curl` spawned without a shell, checks the archive's SHA-256 sum (a wrong one replaces
 nothing), unpacks it with `tar` in a folder beside the binary and renames the new binary over the
 old one: the file is the old one or the new one, never half of one. A window open keeps the
@@ -231,8 +264,11 @@ former binary until it is closed.
 - **The channel is remembered.** `--channel` (with its branch for an alpha) is kept once the
   update succeeds, in `$XDG_STATE_HOME/gamme/update-channel.json` (`~/.local/state/gamme/`): it is
   Gamme's own memory, not a setting. A plain `gamme update` stays on it, so `--channel alpha
-  --branch feat/specs` then `--channel beta` goes there and back. `install.sh` does not write
-  it: after installing another channel by hand, say `--channel` once.
+  --branch feat/specs` then `--channel beta` goes there and back. **A stable release taken on
+  the beta channel leaves the player on beta**: the channel is kept then too, even when it came
+  from the build and not from `--channel`. `install.sh` writes it in that one case (`--channel
+  beta` that gives a stable release): after installing another channel by hand, say `--channel`
+  once.
 - **`--version <X.Y.Z[-pre]>` installs that release exactly**, of any channel, as `install.sh
   --version` does, and goes without `--channel` and `--branch`. A version that does not exist is
   refused with the nearest published ones, and nothing is downloaded. It does not touch the
@@ -247,10 +283,11 @@ runs the real binary's `update` against the same fake server, in CI's `verify` j
 
 ## What only a real push proves
 
-The version and changelog scripts were tried by hand on throwaway repositories, no test of them
-is committed; the archive is made from a binary, and `install.sh` runs against a fake API. What
-cannot run off GitHub is the workflows themselves: a `feat/` push publishing an alpha, a second
-one the next beside it; deleting the branch removing them; the first squash into `dev`
+The version and changelog scripts, and the scripts of the workflows' steps that make an alpha and
+choose the old betas, are tested on throwaway repositories (`tools/test-release.sh`); the archive
+is made from a binary, and `install.sh` runs against a fake API. What cannot run off GitHub is the
+workflows themselves: a pull request publishing its alpha, a second push the next beside it, a
+branch without a pull request and a fork's pull request publishing none; deleting the branch removing them; the first squash into `dev`
 publishing `0.1.0-beta.N`; the first `release` run moving `main` with the workflow's token, the
 pull request shown merged, `ci.yml` started on `main`, `v0.1.0` tagged on the commit released
 and marked latest, its binary starting without Rust; a run from another branch or of a commit
