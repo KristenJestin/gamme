@@ -586,11 +586,11 @@ fn paint(
             if note.on_ms <= position && note.off_ms > position {
                 sounding[usize::from(note.key)] = Some(note.hand);
             }
-            let shows = shows(index, note);
-            if shows <= 0. {
-                continue;
-            }
             if let Some(rect) = layout.note(note.key, note.on_ms, note.off_ms, position) {
+                let shows = shows(index, note);
+                if shows <= 0. {
+                    continue;
+                }
                 for (cell, color) in note_cells(rect, color_of(index, note)) {
                     quad(cell, faint(color, shows));
                 }
