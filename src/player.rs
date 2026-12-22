@@ -509,6 +509,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::midi_out::testing::FakePorts;
+    use crate::midi_out::{MidiOut, PEDAL_DOWN};
+    use crate::piano::{Renderer, Sink};
     use crate::soundfont::{Archive, Error};
     use crate::timeline::{Hand, Note};
 
@@ -836,6 +839,152 @@ mod tests {
         keys.pedal(127, "24:0");
         assert_eq!(*piano.keys.lock().unwrap(), [(60, 0), (128, 127)]);
         assert_eq!(midi.keys.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// The player's keys as a synthesizer sounds them: a key let go rings on under the pedal.
+    #[derive(Default)]
+    struct Heard {
+        down: Vec<u8>,
+        ringing: Vec<u8>,
+        pedal: bool,
+    }
+
+    impl Sink for Heard {
+        fn note_on(&mut self, _: u8, _: u8) {}
+        fn note_off(&mut self, _: u8) {}
+        fn release_all(&mut self) {}
+        fn live_on(&mut self, key: u8, _: u8) {
+            self.down.push(key);
+            self.ringing.push(key);
+        }
+        fn live_off(&mut self, key: u8) {
+            self.down.retain(|down| *down != key);
+            if !self.pedal {
+                self.ringing.retain(|ringing| *ringing != key);
+            }
+        }
+        fn live_pedal(&mut self, value: u8) {
+            self.pedal = value >= PEDAL_DOWN;
+            if !self.pedal {
+                self.ringing.clone_from(&self.down);
+            }
+        }
+        fn render(&mut self, _: &mut [f32], _: &mut [f32]) {}
+    }
+
+    /// The built-in piano without its device: its keys and the callback's logic, each buffer
+    /// rendered when the test asks for one.
+    #[derive(Default)]
+    struct Deviceless {
+        piano: Builtin,
+        renderer: Mutex<Option<Renderer<Heard>>>,
+    }
+
+    impl Deviceless {
+        /// The player's keys that ring once a buffer more is rendered.
+        fn ringing(&self) -> Vec<u8> {
+            let mut renderer = self.renderer.lock().unwrap();
+            let renderer = renderer.as_mut().expect("the built-in piano is open");
+            renderer.render(&mut [0.; 8], &mut [0.; 8]);
+            renderer.sink().ringing.clone()
+        }
+    }
+
+    impl Audio for Deviceless {
+        fn open(
+            &self,
+            _: &Path,
+            timeline: &Timeline,
+            clock: &Clock,
+            hands: &Hands,
+            _: &Arc<AtomicBool>,
+        ) -> Result<Box<dyn Any>, String> {
+            let renderer = Renderer::new(
+                Heard::default(),
+                piano::events(timeline),
+                clock.clone(),
+                hands.clone(),
+                1_000,
+            )
+            .with_live(self.piano.keys.clone());
+            *self.renderer.lock().unwrap() = Some(renderer);
+            Ok(Box::new(()))
+        }
+
+        fn live(&self, key: u8, velocity: u8, from: &str) {
+            self.piano.live(key, velocity, from);
+        }
+
+        fn live_pedal(&self, value: u8, from: &str) {
+            self.piano.live_pedal(value, from);
+        }
+    }
+
+    /// A player on a simulated MIDI port, the pedal of another keyboard moved to `pedal`, then
+    /// the port unplugged: the built-in piano plays when it returns.
+    fn unplugged(data: &Path, pedal: Option<u8>) -> (Player, Arc<Deviceless>) {
+        let piano = Arc::new(Deviceless::default());
+        let ports = Arc::new(FakePorts::new(&["Test piano 20:0"], &[]));
+        let player = Player::new(
+            timeline(),
+            data.to_owned(),
+            font(),
+            Arc::new(Serves(Arc::new(AtomicBool::new(true)))),
+            Arc::new(MidiOut::new(
+                ports.clone(),
+                "Test piano".into(),
+                piano.clone(),
+            )),
+        );
+        player.warm();
+        until("the MIDI output", || player.sound() == Sound::Ready);
+        assert!(player.output_label().is_some(), "on the MIDI output");
+        if let Some(value) = pedal {
+            player.keys().pedal(value, "40:0");
+            assert!(ports.sent().contains(&vec![0xB0, 64, value]));
+        }
+        ports.unplug();
+        until("the built-in piano", || {
+            player.sound() == Sound::Ready && player.output_label().is_none()
+        });
+        (player, piano)
+    }
+
+    #[test]
+    fn a_pedal_held_as_the_midi_output_is_lost_sustains_on_the_built_in_piano() {
+        let data = temp("player-pedal-held");
+        let (player, piano) = unplugged(&data, Some(127));
+        player.keys().note(60, 90, "40:0");
+        assert_eq!(piano.ringing(), [60]);
+        player.keys().note(60, 0, "40:0");
+        assert_eq!(piano.ringing(), [60], "the pedal holds it");
+        drop(player);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_pedal_let_up_after_the_midi_output_is_lost_ends_what_it_held() {
+        let data = temp("player-pedal-let-up");
+        let (player, piano) = unplugged(&data, Some(127));
+        player.keys().note(60, 90, "40:0");
+        player.keys().note(60, 0, "40:0");
+        assert_eq!(piano.ringing(), [60], "the pedal holds it");
+        player.keys().pedal(0, "40:0");
+        assert!(piano.ringing().is_empty());
+        drop(player);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn no_pedal_held_as_the_midi_output_is_lost_sustains_nothing() {
+        let data = temp("player-pedal-none");
+        let (player, piano) = unplugged(&data, None);
+        player.keys().note(60, 90, "40:0");
+        assert_eq!(piano.ringing(), [60]);
+        player.keys().note(60, 0, "40:0");
+        assert!(piano.ringing().is_empty());
+        drop(player);
         let _ = std::fs::remove_dir_all(data);
     }
 
