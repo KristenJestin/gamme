@@ -718,6 +718,113 @@ install_sh --uninstall
 check "--uninstall again: nothing to remove, exit 0" exited 0
 api_root=api
 
+# The player's pieces, progress, settings and channel followed stay, to the letter.
+fresh_home uninstall-keeps
+install_sh
+mkdir -p "$data/gamme/library/a-piece" "$state/gamme/progress" "$home/.config/gamme"
+echo score >"$data/gamme/library/a-piece/score.musicxml"
+echo stars >"$state/gamme/progress/a-piece.json"
+echo beta >"$state/gamme/update-channel.json"
+echo piano >"$home/.config/gamme/settings.json"
+mkdir "$tmp/kept"
+cp -r "$data/gamme" "$tmp/kept/data"
+cp -r "$state" "$tmp/kept/state"
+cp -r "$home/.config" "$tmp/kept/config"
+install_sh --uninstall
+check "--uninstall: the pieces, the progress, the settings and the channel stay" \
+  eval 'exited 0 && nothing_installed && diff -r "$data/gamme" "$tmp/kept/data" &&
+    diff -r "$state" "$tmp/kept/state" && diff -r "$home/.config" "$tmp/kept/config"'
+
+# An uninstall while another program has its turn to replace the binary: it waits, then removes what was
+# put in place. No test here counts on a delay: the one that has its turn makes $tmp/holding, then waits
+# for $tmp/go, made once the uninstall asks for its turn (a `flock` that says so) or is over.
+mkdir "$tmp/flock-says"
+{
+  printf '#!/bin/sh\ncase "$1" in -w) : >"%s" ;; esac\n' "$tmp/asked"
+  printf 'exec "%s" "$@"\n' "$(command -v flock)"
+} >"$tmp/flock-says/flock"
+chmod 0755 "$tmp/flock-says/flock"
+# Lines of a `sh` program: says that it has its turn, then waits for $tmp/go, for less than an update
+# waits for a build to say its version.
+pauses() {
+  printf ': >"%s"\n' "$tmp/holding"
+  printf 'for _ in $(seq 240); do\n  [ ! -e "%s" ] || break\n  sleep 0.05\ndone\n' "$tmp/go"
+}
+# Waits for one of these files, twenty seconds at most.
+wait_for() {
+  local file
+  for _ in $(seq 400); do
+    for file in "$@"; do [ ! -e "$file" ] || return 0; done
+    sleep 0.05
+  done
+  return 1
+}
+# Uninstalls while the process $1, started just before, has its turn. $status is what the uninstall
+# exits with, $other what the process does.
+uninstall_meeting() {
+  local held=yes
+  wait_for "$tmp/holding" || held=no
+  sync_folder="$tmp/flock-says"
+  {
+    ended=0
+    install_apart "$tmp/uninstall" --uninstall || ended=$?
+    : >"$tmp/over"
+    exit "$ended"
+  } &
+  local uninstalling=$!
+  sync_folder=
+  wait_for "$tmp/asked" "$tmp/over" || held=no
+  : >"$tmp/go"
+  other=0
+  wait "$1" || other=$?
+  status=0
+  wait "$uninstalling" || status=$?
+  cp "$tmp/uninstall/out" "$tmp/out"
+  cp "$tmp/uninstall/err" "$tmp/err"
+  [ "$held" = yes ]
+}
+no_meeting() { rm -f "$tmp/holding" "$tmp/go" "$tmp/asked" "$tmp/over"; }
+# Nothing at all in the binary's folder: no binary, no folder of an update, no lock.
+all_removed() { [ -z "$(ls -A "$bin")" ] && [ -z "$(find "$data" -name '*gamme*')" ]; }
+
+fresh_home uninstall-meets-install
+install_sh --version 0.1.0
+mkdir "$tmp/mv-holds"
+{
+  printf '#!/bin/sh\nfor last; do :; done\ncase "$last" in */bin/gamme)\n'
+  pauses
+  printf ';; esac\nexec "%s" "$@"\n' "$(command -v mv)"
+} >"$tmp/mv-holds/mv"
+chmod 0755 "$tmp/mv-holds/mv"
+no_meeting
+sync_folder="$tmp/mv-holds"
+install_apart "$tmp/one" --version 0.1.1 &
+check "--uninstall while an install replaces the binary: nothing is left once both are over" \
+  eval 'uninstall_meeting "$!" && exited 0 && [ "$other" -eq 0 ] && all_removed'
+
+# A folder that cannot be locked: a `flock` that fails as on a file system without locks, or for a turn
+# that never comes; then a folder that cannot be read.
+mkdir "$tmp/flock-fails"
+printf '#!/bin/sh\n: >"%s"\necho "flock: 9: No locks available" >&2\nexit 71\n' "$tmp/asked" >"$tmp/flock-fails/flock"
+chmod 0755 "$tmp/flock-fails/flock"
+fresh_home uninstall-unlocked
+install_sh
+no_meeting
+sync_folder="$tmp/flock-fails"
+install_sh --uninstall
+sync_folder=
+check "--uninstall: a folder that cannot be locked: all is removed the same" \
+  eval 'exited 0 && [ -e "$tmp/asked" ] && all_removed'
+fresh_home uninstall-unreadable
+install_sh
+chmod 0300 "$bin"
+install_sh --uninstall
+chmod 0700 "$bin"
+check "--uninstall: a folder that cannot be read: all is removed the same" eval 'exited 0 && all_removed'
+fresh_home uninstall-nowhere
+install_sh --uninstall
+check "--uninstall: no folder at all: exit 0, none made" eval 'exited 0 && [ ! -e "$bin" ]'
+
 # --- gamme update ------------------------------------------------------------------------------
 # The real binary (GAMME_BIN, else the debug or release build), copied into a temporary
 # ~/.local/bin, updates itself from the same fake server; the archives hold the fake `gamme`
@@ -1057,6 +1164,33 @@ else
   check "update: the channel is kept in a turn of its own when there is nothing to install" \
     eval 'held_while_kept --channel stable && exited 0 && unchanged'
   api_root=up
+
+  # An uninstall while an update has its turn, before it renames its binary: the `tar` it calls puts in
+  # place a build that takes its time to say its version, which the update asks for in its turn.
+  fresh_binary uninstall-meets-update
+  {
+    printf '#!/bin/sh\n'
+    pauses
+    printf 'echo "gamme 0.0.0 (stable, 0123456789ab)"\n'
+  } >"$tmp/slow-gamme"
+  chmod 0755 "$tmp/slow-gamme"
+  mkdir "$tmp/tar-slows"
+  {
+    printf '#!/bin/sh\ncp "%s" "%s" && mv -f "%s" "$HOME/.local/bin/gamme" || exit\n' \
+      "$tmp/slow-gamme" "$tmp/slow-gamme.new" "$tmp/slow-gamme.new"
+    printf 'exec "%s" "$@"\n' "$(command -v tar)"
+  } >"$tmp/tar-slows/tar"
+  chmod 0755 "$tmp/tar-slows/tar"
+  no_meeting
+  tar_folder="$tmp/tar-slows"
+  {
+    update_sh --channel stable
+    cp "$tmp/out" "$tmp/updated"
+    exit "$status"
+  } &
+  tar_folder=
+  check "--uninstall while an update replaces the binary: nothing is left once both are over" \
+    eval 'uninstall_meeting "$!" && exited 0 && [ "$other" -eq 0 ] && grep -qF "is now $n.1.1" "$tmp/updated" && all_removed'
 
   # Channels, remembered between updates.
   fresh_binary update-beta
