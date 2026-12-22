@@ -741,6 +741,35 @@ mod tests {
     }
 
     #[test]
+    fn a_write_interrupted_or_that_fails_leaves_the_progress_as_it_was() {
+        // Read whole, and in part: the second is first copied aside, and that fails.
+        for text in [
+            r#"{"version":1,"stars":2,"ladder":{"1-4":3}}"#,
+            r#"{"version":1,"stars":2,"ladder":{"1-4":3,"5-8":"x"}}"#,
+        ] {
+            let (_home, store) = state();
+            fs::create_dir_all(&store.folder).unwrap();
+            fs::write(file(&store, ID), text).unwrap();
+            // Cut short in another process: the temporary file is all it left.
+            let cut = store.folder.join(format!("{ID}.json.0.tmp"));
+            fs::write(&cut, r#"{"version":1,"st"#).unwrap();
+            assert_eq!(store.load(ID).ladder["1-4"], 3, "{text}");
+            // A folder where each temporary file goes: nothing can be written.
+            let pid = std::process::id();
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let asides = (now..now + 60).map(|at| format!("{ID}.json.unreadable-{at}"));
+            for name in asides.chain([format!("{ID}.json")]) {
+                fs::create_dir(store.folder.join(format!("{name}.{pid}.tmp"))).unwrap();
+            }
+            assert!(store.pass_steps(ID, "1-4", 4).is_err(), "{text}");
+            assert_eq!(fs::read_to_string(file(&store, ID)).unwrap(), text);
+        }
+    }
+
+    #[test]
     fn steps_are_not_kept_in_a_file_of_a_newer_format() {
         let (_home, store) = state();
         fs::create_dir_all(&store.folder).unwrap();
