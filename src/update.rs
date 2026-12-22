@@ -438,7 +438,7 @@ fn replace(data_home: &Path, binary: &Path, name: &str, archive: &[u8]) -> Resul
             return Err(format!("cannot unpack {name}").into());
         }
         let folder = name.trim_end_matches("-x86_64-linux.tar.gz");
-        std::fs::rename(work.join(folder).join("gamme"), binary)?;
+        std::fs::rename(work.join(folder).join("gamme"), work.join("gamme"))?;
         // The binary is replaced: failing to write the launcher's files is said, not undone.
         if let Err(error) = desktop::write(data_home, &work.join(folder).join("share"), binary) {
             eprintln!("gamme: the launcher entry was not updated: {error}");
