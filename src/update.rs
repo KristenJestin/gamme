@@ -1111,7 +1111,8 @@ fn is_gone(pid: u32) -> bool {
 
 /// Removes what an update or an install killed midway left in `dir`, a folder the user shares with
 /// other programs. Only what is certainly that, the user's own and no link: an update's folder whose
-/// process is gone and which nothing holds locked, and `install.sh`'s file once it is an hour old,
+/// process is gone and which nothing holds locked, and the file of an `install.sh` from before it had
+/// such a folder, once it is an hour old,
 /// as its name says no process and it is renamed as soon as it is written. The rest stays, and so
 /// does what cannot be removed: the update does not depend on it.
 fn clear_leftovers(dir: &Path) {
@@ -1188,6 +1189,17 @@ pub mod testing {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Writes the program at `path` from another process: a file this one has open for writing, or a
+    /// child it is starting meanwhile, cannot be run.
+    fn copy_program(path: &Path, script: &str) {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("program");
+        write_program(&program, script);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let copied = Command::new("cp").arg(&program).arg(path).status();
+        assert!(copied.unwrap().success());
     }
 
     /// The archive of a build of `version` whose program is `script`.
@@ -1269,7 +1281,7 @@ pub mod testing {
         pub fn new(version: &str, channel: &str, branch: &str) -> Self {
             let folder = tempfile::tempdir().unwrap();
             let binary = folder.path().join("bin/gamme");
-            write_program(&binary, &says(version));
+            copy_program(&binary, &says(version));
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let served = Arc::new(Mutex::new(Served::default()));
@@ -1364,23 +1376,12 @@ pub mod testing {
 
         /// The binary in place no longer starts, and says `why`.
         pub fn break_installed(&self, why: &str) {
-            self.put(&format!("echo '{why}' >&2; exit 127"));
+            copy_program(&self.here.binary, &format!("echo '{why}' >&2; exit 127"));
         }
 
         /// The binary in place is now a build of `version`.
         pub fn put_version(&self, version: &str) {
-            self.put(&says(version));
-        }
-
-        fn put(&self, script: &str) {
-            let program = self.folder.path().join("program");
-            write_program(&program, script);
-            // Written by another process: a file this one has open for writing cannot be run.
-            let copied = Command::new("cp")
-                .arg(&program)
-                .arg(&self.here.binary)
-                .status();
-            assert!(copied.unwrap().success());
+            copy_program(&self.here.binary, &says(version));
         }
 
         pub fn requests(&self) -> usize {

@@ -203,7 +203,7 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
   and `sha256sum --check` runs before anything is installed: a mismatch installs nothing. The
   `.sha256` must be one line naming that archive, or nothing is installed either: `sha256sum`
   checks the file a line names, which could be another.
-- **Installed**: the binary is written beside (`~/.local/bin/.gamme.new`), then renamed over
+- **Installed**: the binary is written beside, in a folder of its own, then renamed over
   `gamme`, so a window already open keeps its own file, and the former version until it is
   closed. It is flushed to the disk before the rename, and the folder after it, as `gamme update`
   does ("Updating", "A power cut"). It puts in place what it was asked for, whatever is there,
@@ -217,7 +217,7 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
 - **What a killed update left** beside the binary is removed ("Updating", "Leftovers").
 - **`--uninstall`** needs no clone, no archive and no network: it removes `gamme`,
   `applications/gamme.desktop` and the icon (`icons/hicolor/*/apps/gamme.svg` and `.png`), and
-  what a killed update or install left (`.gamme.new`), and keeps the config and the state.
+  what a killed update or install left ("Updating", "Leftovers"), and keeps the config and the state.
 
 `GAMME_RELEASES` names another root of the API than
 `https://api.github.com/repos/KristenJestin/gamme`, for tests: `tools/test-install.sh` serves
@@ -297,7 +297,7 @@ former binary until it is closed.
   such a build (`--channel stable` over a beta; the beta channel gives stable releases too), or
   with `--force`. A build in place that does not say its version is replaced. From the window,
   any build put there since it started stays. `install.sh` takes the same lock for its rename when
-  `flock` is there. On a file system without locks, the version is read again all the same.
+  `flock` is there, and goes on without it after a minute. On a file system without locks, the version is read again all the same.
 - **A power cut**: the new binary is flushed to the disk before it is renamed over the old one, and
   the folder after. A binary that cannot be flushed replaces nothing. A folder that cannot be is
   said, not undone: a power cut then leaves the old binary or the new one, whole.
@@ -305,9 +305,9 @@ former binary until it is closed.
   update`, even one with nothing to install, `install.sh` once it has a build to install, or
   `install.sh --uninstall` removes it, and only it: a folder named exactly
   `.gamme-update-<pid>-<n>`, the user's own and no link, whose process is gone and which no
-  running update holds locked. An install killed midway leaves `.gamme.new`: the next install
-  writes over it, and `gamme update` removes it once it is an hour old, as its name says no
-  process. In doubt a leftover stays (`install.sh` needs `flock` to tell). A home
+  running update holds locked. An install killed midway leaves the same, named by its own
+  process. One made by an older `install.sh` left `.gamme.new`: `gamme update` removes it once it
+  is an hour old, as its name says no process, and so does `--uninstall`. In doubt a leftover stays (`install.sh` needs `flock` to tell). A home
   shared with another machine, or with a container, that shares neither its locks nor its process
   ids is the one case it cannot see: an update running there can lose its folder and fail, the
   binary installed unchanged.

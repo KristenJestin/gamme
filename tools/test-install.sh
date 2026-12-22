@@ -492,20 +492,39 @@ printf '#!/bin/sh\necho "${1##*/} $("$HOME/.local/bin/gamme" --version)" >>"%s"\
 chmod 0755 "$tmp/sync/sync"
 sync_folder="$tmp/sync"
 : >"$tmp/synced"
-echo .gamme.new >"$tmp/fails"
+echo gamme >"$tmp/fails"
 install_sh --version 0.1.1
 check "a new binary that cannot be flushed: exit 1, said, nothing replaced nor left" \
   eval 'exited 1 && said "cannot be written to the disk: nothing was installed" && kept'
 : >"$tmp/synced"
 echo none >"$tmp/fails"
 install_sh --version 0.1.1
-printf '%s\n' ".gamme.new gamme 0.1.0 (stable, 0123456789ab)" "bin gamme 0.1.1 (stable, 0123456789ab)" >"$tmp/expected"
+printf '%s\n' "gamme gamme 0.1.0 (stable, 0123456789ab)" "bin gamme 0.1.1 (stable, 0123456789ab)" >"$tmp/expected"
 check "the new binary is flushed before the rename, its folder after" \
   eval 'exited 0 && cmp -s "$tmp/synced" "$tmp/expected"'
 echo bin >"$tmp/fails"
 install_sh --version 0.1.0
 check "a folder that cannot be flushed is said, not undone" \
   eval 'exited 0 && said "a power cut now could bring the former version back" && kept'
+
+# While an update holds the folder, between reading which build is in place and replacing it, an
+# install waits: its new binary flushed, the former one still there.
+echo none >"$tmp/fails"
+: >"$tmp/synced"
+exec 8<"$bin"
+flock 8
+install_sh --version 0.1.1 8<&- &
+for _ in $(seq 100); do
+  [ -s "$tmp/synced" ] && break
+  sleep 0.05
+done
+sleep 0.5
+check "an install waits for the update that is replacing the binary" \
+  eval '[ -s "$tmp/synced" ] && installed "gamme 0.1.0 (stable, 0123456789ab)"'
+exec 8<&-
+wait "$!"
+check "an install that waited is done once the update ends" \
+  eval 'installed "gamme 0.1.1 (stable, 0123456789ab)" && nothing_beside'
 sync_folder=
 
 # What an update killed midway left beside the binary goes, and nothing else. No process has the id
