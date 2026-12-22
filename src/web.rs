@@ -97,9 +97,9 @@ pub async fn apart<T: Send + 'static>(
     executor: BackgroundExecutor,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> T {
-    // The tests' executor only waits for the work it runs itself.
+    // The tests' executor only waits for the work it runs itself, unless a test says it waits.
     #[cfg(test)]
-    let along = true;
+    let along = !APART.get();
     #[cfg(not(test))]
     let along = false;
     if along {
