@@ -30,10 +30,42 @@ pub fn command(first: &[&str], protocols: &str) -> Command {
 /// Makes `command`'s child die when the thread that starts it does (the app closing, a crash):
 /// a download or an unpacking must not outlive Gamme.
 pub fn die_with_parent(command: &mut Command) {
-    // SAFETY: `prctl` is async-signal-safe and touches no memory of this process.
+    let gamme = std::process::id();
+    // SAFETY: these are system calls, async-signal-safe, and touch no memory of this process.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            // A parent that died between the fork and the call above sends no signal: the child is
+            // another's by now. One that dies from here on sends it. Nobody is left to read an
+            // error, so the child just ends.
+            if libc::getppid() as u32 != gamme {
+                libc::_exit(1);
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Keeps `command`'s child from making any file larger than `most` bytes: past them its writes
+/// fail, whatever it was told to fetch and however fast it comes.
+pub fn write_at_most(command: &mut Command, most: u64) {
+    // SAFETY: as in `die_with_parent`; `limit` is the child's own.
+    unsafe {
+        command.pre_exec(move || {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            limit.rlim_cur = limit.rlim_max.min(most);
+            // Without the signal, which would kill it with no word, the write says it failed.
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == -1
+                || libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+            {
                 return Err(io::Error::last_os_error());
             }
             Ok(())

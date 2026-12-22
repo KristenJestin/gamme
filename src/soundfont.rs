@@ -2,9 +2,10 @@
 //! `$XDG_DATA_HOME/gamme/soundfonts`.
 //!
 //! A download is resumable: it goes to `<id>.part` by HTTP `Range` from what that file already
-//! holds, is checked (size, then SHA-256) before anything is unpacked, and a corrupt file is
-//! thrown away and fetched once more from the start. The network is behind [`Fetcher`] (the real
-//! one runs the user's `curl`, as `update.rs` does), so the logic is tested with a fake.
+//! holds, never grows past the size the archive is known to have, is checked (size, then SHA-256)
+//! before anything is unpacked, and a corrupt file is thrown away and fetched once more from the
+//! start. The network is behind [`Fetcher`] (the real one runs the user's `curl`, as `update.rs`
+//! does), so the logic is tested with a fake.
 //!
 //! The folders are `0700` and the files `0600`, and an install holds a lock on a file of its own,
 //! so that two Gammes never resume the same `.part`. The children it runs (`curl`, `tar`) die
@@ -197,7 +198,8 @@ pub trait Fetcher: Send + Sync {
     /// (an HTTP `Range` request), from the start when it is not there or the server does not
     /// take ranges. Calls `progress.set_downloaded` as the file grows and returns
     /// [`Error::Cancelled`] when `progress.cancelled()`. A failure leaves what was received in
-    /// `partial`.
+    /// `partial`, but for a body larger than the bytes to download in all, which `progress` says:
+    /// `partial` never grows past them, and is removed.
     fn fetch(&self, url: &str, partial: &Path, progress: &Progress) -> Result<(), Error>;
 }
 
@@ -270,6 +272,8 @@ fn said_by(child: &mut Child) -> String {
 
 impl Fetcher for Curl {
     fn fetch(&self, url: &str, partial: &Path, progress: &Progress) -> Result<(), Error> {
+        // The bound is the archive's own size, exactly: whatever is larger is not that archive.
+        let (_, most) = progress.bytes();
         for attempt in 0..2 {
             let first: &[&str] = match self.isolated {
                 Some(_) => &["-q"],
@@ -283,8 +287,12 @@ impl Fetcher for Curl {
                     .env("NO_PROXY", "*")
                     .env("no_proxy", "*");
             }
+            // `curl` looks at the size the server says first; what it does not say, or says wrong,
+            // is stopped as it is written.
+            curl::write_at_most(&mut command, most);
             command
                 .args(["--location", "--fail"])
+                .args(["--max-filesize", &most.to_string()])
                 .args([
                     "--connect-timeout",
                     "20",
@@ -312,6 +320,16 @@ impl Fetcher for Curl {
             if status.code() == Some(33) && attempt == 0 {
                 let _ = fs::remove_file(partial);
                 continue;
+            }
+            // 63: larger, by what the server says; 23: a write failed, here for want of room under
+            // the bound (on a full disk it fails before).
+            let full = progress.bytes().0 >= most;
+            if status.code() == Some(63) || (status.code() == Some(23) && full) {
+                let _ = fs::remove_file(partial);
+                progress.set_downloaded(0);
+                return Err(failed(format!(
+                    "cannot download {url}: the server gives more than the {most} bytes expected"
+                )));
             }
             let message = said_by(&mut child);
             return Err(failed(format!(
