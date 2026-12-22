@@ -3,11 +3,14 @@
 # releases, never GitHub's: a small local server on 127.0.0.1 (python3) answers the API and serves
 # fake archives, named to both by GAMME_RELEASES. HOME, XDG_DATA_HOME, XDG_STATE_HOME and TMPDIR
 # are temporary folders, never yours. A fake archive holds a `gamme` script that answers
-# --version: no build.
-#   tools/test-install.sh          GAMME_BIN names another binary than target/{debug,release}/gamme:
-#                                  a `local` build, which the published ones are not
+# --version, packaged by tools/package.sh as a real build is: no build.
+#   tools/test-install.sh          GAMME_BIN names another binary than target/{debug,release}/gamme,
+#                                  of any version and channel; an alpha's needs its branch in
+#                                  GAMME_BUILD_BRANCH, as its build did
 # TEST_SH is the shell install.sh runs under: dash when it is installed, sh otherwise.
 set -euo pipefail
+# The usual one: a file private by its own mode is told from one the umask made so.
+umask 022
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 script="$root/install.sh"
@@ -31,27 +34,39 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# The server: a path's `?` is read as `@` in the file's name; `<file>.status` holds another
-# status than 200; a file not there is a 404. Every path asked for is written to the log. It
-# stops by itself after ten minutes.
+# The server: `<file>.status` holds another status than 200; a file not there is a 404. A list of
+# releases, `<folder>.list`, is answered a page at a time as GitHub does (`per_page`, 30 when not
+# said and 100 at most, and `page`), `<folder>.list.<page>.status` holding the status of one page.
+# Every path asked for is written to the log. It stops by itself after ten minutes.
 mkdir -p "$tmp/www"
 : >"$tmp/requests.log"
 python3 -I -c '
-import http.server, os, sys, threading
+import http.server, json, os, sys, threading, urllib.parse
 root, port_file, log = sys.argv[1:4]
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         with open(log, "a") as f:
             f.write(self.path + "\n")
-        path = os.path.normpath(os.path.join(root, self.path.lstrip("/").replace("?", "@")))
+        asked, _, query = self.path.partition("?")
+        path = os.path.normpath(os.path.join(root, asked.lstrip("/")))
         status, body = 404, b"{\"message\": \"Not Found\"}"
         if path.startswith(root + os.sep):
+            status_file = path + ".status"
             if os.path.isfile(path):
                 status = 200
                 with open(path, "rb") as f:
                     body = f.read()
-            if os.path.isfile(path + ".status"):
-                with open(path + ".status") as f:
+            elif os.path.isfile(path + ".list"):
+                status = 200
+                options = urllib.parse.parse_qs(query)
+                size = min(int(options.get("per_page", ["30"])[0]), 100)
+                page = int(options.get("page", ["1"])[0])
+                with open(path + ".list", "rb") as f:
+                    listed = json.load(f)[(page - 1) * size : page * size]
+                body = json.dumps(listed, separators=(",", ":")).encode()
+                status_file = path + ".list." + str(page) + ".status"
+            if os.path.isfile(status_file):
+                with open(status_file) as f:
                     status = int(f.read())
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
@@ -87,29 +102,31 @@ download="$base/dl/releases/download"
 
 # --- Fake releases ---------------------------------------------------------------------------
 
-# A fake archive of the version $1, as tools/package.sh lays it out, its `gamme` answering
-# --version for the channel $2. With $3 = broken, its `gamme` fails as a binary missing a
-# library does; with $3 = wrong-sum, the sum published is not its own.
+# A fake archive of the version $1, made by tools/package.sh, its `gamme` answering --version for
+# the channel $2. With $3 = broken, its `gamme` fails as a binary missing a library does; with
+# wrong-sum, the sum published is not its own; with no-archive or no-sum, that file is not there;
+# with cut, half of the archive is there, its `gamme` whole, and the sum is that half's.
 make_archive() {
   local version=$1 channel=$2 how=${3:-}
-  local folder="$tmp/build/gamme-$version" out="$tmp/www/dl/releases/download/v$version"
+  local fake="$tmp/build/gamme" out="$tmp/www/dl/releases/download/v$version"
   local name="gamme-$version-x86_64-linux.tar.gz"
-  mkdir -p "$folder/share/applications" "$out"
+  mkdir -p "$tmp/build"
   if [ "$how" = broken ]; then
-    printf '#!/bin/sh\necho "gamme: error while loading shared libraries: libfake.so.1" >&2\nexit 127\n' >"$folder/gamme"
+    printf '#!/bin/sh\necho "gamme: error while loading shared libraries: libfake.so.1" >&2\nexit 127\n' >"$fake"
   else
     printf '#!/bin/sh\nif [ "${1:-}" = --version ]; then echo "gamme %s (%s, 0123456789ab)"; fi\n' \
-      "$version" "$channel" >"$folder/gamme"
+      "$version" "$channel" >"$fake"
   fi
-  chmod 0755 "$folder/gamme"
-  cp "$root/LICENSE" "$folder/LICENSE"
-  cp "$root/packaging/linux/gamme.desktop" "$folder/share/applications/"
-  cp -r "$root/packaging/linux/icons" "$folder/share/icons"
-  tar -C "$tmp/build" -czf "$out/$name" "gamme-$version"
-  (cd "$out" && sha256sum "$name" >"$name.sha256")
-  if [ "$how" = wrong-sum ]; then
-    printf '%064d  %s\n' 0 "$name" >"$out/$name.sha256"
-  fi
+  "$root/tools/package.sh" "$version" "$fake" "$out" >/dev/null
+  case "$how" in
+    wrong-sum) printf '%064d  %s\n' 0 "$name" >"$out/$name.sha256" ;;
+    no-archive) rm "$out/$name" ;;
+    no-sum) rm "$out/$name.sha256" ;;
+    cut)
+      truncate -s "$(($(stat -c %s "$out/$name") / 2))" "$out/$name"
+      (cd "$out" && sha256sum "$name" >"$name.sha256")
+      ;;
+  esac
 }
 
 # A release of the API, as GitHub writes it: its tag, its dates (published_at null for a draft)
@@ -147,9 +164,11 @@ make_api() {
       release_json "$version" "$published"
     done
     printf ']'
-  } >"$api/releases@per_page=100"
+  } >"$api/releases.list"
   if [ -n "$latest" ]; then cp "$api/releases/tags/v$latest" "$api/releases/latest"; fi
 }
+# The release $2 in the API $1 by its tag alone: no list holds it.
+tag_only() { release_json "$2" 2026-11-07T10:00:00Z >"$tmp/www/$1/releases/tags/v$2"; }
 
 make_archive 0.1.0 stable
 make_archive 0.1.1 stable
@@ -186,17 +205,39 @@ grep -v -e '^0\.1\.1 ' -e '^0\.3\.0 ' -e '^0\.4\.0 ' < <(releases) | make_api ap
 make_api empty </dev/null
 # The beta channel's other cases: a stable release above the last beta (its own version released,
 # betas of it still listed), one with no beta at all, and one below a beta with no other stable.
-make_api released 0.1.2 <<'EOF'
+released() {
+  cat <<'EOF'
 0.1.2 2026-11-11T09:00:00Z
 0.1.2-beta.3 2026-11-10T09:00:00Z
 0.1.1 2026-11-05T09:00:00Z
 EOF
+}
+released | make_api released 0.1.2
 make_api only-stable 0.1.1 <<'EOF'
 0.1.1 2026-11-05T09:00:00Z
 EOF
 make_api only-beta <<'EOF'
 0.1.2-beta.3 2026-11-10T09:00:00Z
 EOF
+# A beta and a branch's alpha past the second page of the list, behind another branch's alphas; and
+# the same with that third page failing.
+paged() {
+  local n
+  for n in $(seq 210 -1 1); do echo "0.2.0-alpha.feat-many.$n 2026-11-20T09:00:00Z"; done
+  cat <<'EOF'
+0.1.2-beta.3 2026-11-10T09:00:00Z
+0.2.0-alpha.feat-a-b.10 2026-11-09T10:00:00Z
+0.1.1 2026-11-05T09:00:00Z
+EOF
+}
+# From the releases read from stdin, the API $1 and the API $1-failing; $2 as make_api's.
+make_paged() {
+  make_api "$1" "$2"
+  rm -rf "$tmp/www/$1-failing"
+  cp -r "$tmp/www/$1" "$tmp/www/$1-failing"
+  echo 502 >"$tmp/www/$1-failing/releases.list.3.status"
+}
+paged | make_paged paged 0.1.1
 mkdir -p "$tmp/www/broken/releases"
 echo 500 >"$tmp/www/broken/releases/latest.status"
 # A port nothing listens on: the server's, once it is stopped, is not known; 1 is reserved.
@@ -252,6 +293,7 @@ installed() { [ -x "$bin/gamme" ] && [ "$("$bin/gamme" --version)" = "$1" ]; }
 chosen() { grep -qF "$1" "$state/gamme/update-channel.json" 2>/dev/null; }
 nothing_chosen() { [ ! -e "$state/gamme/update-channel.json" ]; }
 nothing_installed() { [ ! -e "$bin/gamme" ] && [ ! -e "$data/applications/gamme.desktop" ]; }
+nothing_beside() { [ "$(ls -A "$bin")" = gamme ]; }
 temp_removed() { [ -z "$(ls -A "$home/tmp")" ]; }
 requests() { wc -l <"$tmp/requests.log"; }
 no_request_since() { [ "$(requests)" -eq "$1" ]; }
@@ -417,6 +459,40 @@ for version in 0.5.0 0.5.1 0.5.2; do
   check "a sum's file not one line naming the archive ($version): the download folder is removed" temp_removed
 done
 
+# An archive or its sum not there, an archive that cannot be unpacked: the one installed stays.
+make_archive 0.6.0 stable no-archive
+make_archive 0.6.1 stable no-sum
+make_archive 0.6.2 stable cut
+for version in 0.6.0 0.6.1 0.6.2; do tag_only api "$version"; done
+fresh_home missing
+install_sh --version 0.1.0
+kept() { installed "gamme 0.1.0 (stable, 0123456789ab)" && nothing_beside && temp_removed; }
+install_sh --version 0.6.0
+check "an archive not there: exit 1, said, nothing replaced nor left" \
+  eval 'exited 1 && said "cannot download $download/v0.6.0/gamme-0.6.0-x86_64-linux.tar.gz" && kept'
+install_sh --version 0.6.1
+check "a .sha256 not there: exit 1, said, nothing replaced nor left" \
+  eval 'exited 1 && said "cannot download $download/v0.6.1/gamme-0.6.1-x86_64-linux.tar.gz.sha256" && kept'
+install_sh --version 0.6.2
+check "an archive that cannot be unpacked: exit 1, said, nothing replaced nor left" \
+  eval 'exited 1 && said "cannot unpack gamme-0.6.2" && kept'
+
+# The list of releases is read whole, not its first page alone.
+fresh_home paged
+api_root=paged
+install_sh --channel beta
+check "beta: a beta past the first pages of the list is found" \
+  eval 'exited 0 && installed "gamme 0.1.2-beta.3 (beta, 0123456789ab)"'
+install_sh --channel alpha --branch feat/a_b
+check "alpha: an alpha past the first pages of the list is found" \
+  eval 'exited 0 && installed "gamme 0.2.0-alpha.feat-a-b.10 (alpha, 0123456789ab)"'
+fresh_home paged-failing
+api_root=paged-failing
+install_sh --channel beta
+check "beta: a page of the list failing is said, nothing installed from the others" \
+  eval 'exited 1 && said "GitHub answered 502" && nothing_installed'
+api_root=api
+
 # 404, network and GitHub failures.
 fresh_home failures
 api_root=empty
@@ -469,14 +545,50 @@ if [ -z "$real_binary" ]; then
   echo "# gamme update: SKIPPED, no binary: CI's verify job runs this part, with a build made for it"
 else
   echo "# gamme update, the real binary $real_binary, against $base"
-  # A local build is the crate's version, which the "already" checks below rely on.
-  [ "$("$real_binary" --version | cut -d ' ' -f 2)" = 0.1.0 ] || {
-    echo "test-install.sh: $real_binary is not a local build at 0.1.0, the crate's version these fake releases are made around" >&2
-    exit 1
-  }
-  # A release older than the build, for the refusal of a step back (its tag only).
-  make_archive 0.0.9 stable
-  release_json 0.0.9 2026-10-01T09:00:00Z >"$tmp/www/api/releases/tags/v0.0.9"
+  # `gamme 0.2.0-beta.12 (beta, 0123456789ab)`: the fake releases are made around its version,
+  # whichever it is, those above raised to the next major version, $n.
+  said=$("$real_binary" --version)
+  this=$(cut -d ' ' -f 2 <<<"$said")
+  built=$(sed 's/^[^(]*(\([a-z]*\).*/\1/' <<<"$said")
+  n=$((${this%%.*} + 1))
+  raised() { sed "s/^0\./$n./"; }
+  echo "# the build: $this, $built"
+  make_archive "$this" stable
+  make_archive 0.0.0 stable
+  make_archive "$n.1.1" stable
+  make_archive "$n.1.2-beta.3" beta
+  make_archive "$n.1.2" stable
+  make_archive "$n.2.0-alpha.feat-a-b.10" alpha
+  make_archive "$n.4.0" stable wrong-sum
+  make_archive "$n.6.0" stable no-archive
+  make_archive "$n.6.1" stable no-sum
+  make_archive "$n.6.2" stable cut
+  # What a plain update of this build takes: its own channel's, and for an alpha its branch's.
+  own=
+  case "$built" in
+    local | stable) own_taken="$n.1.1 (stable" ;;
+    beta) own_taken="$n.1.2-beta.3 (beta" ;;
+    alpha)
+      slug=$(printf '%s' "${GAMME_BUILD_BRANCH:?the branch this alpha was built from}" | LC_ALL=C tr -c 'A-Za-z0-9-' '-')
+      own="$n.2.0-alpha.$slug.7"
+      own_taken="$own (alpha"
+      make_archive "$own" alpha
+      ;;
+    *)
+      echo "test-install.sh: $real_binary is of no channel known: $said" >&2
+      exit 1
+      ;;
+  esac
+  {
+    releases | raised
+    if [ -n "$own" ]; then echo "$own 2026-11-08T10:00:00Z"; fi
+  } | make_api up "$n.1.1"
+  for version in "$this" 0.0.0 "$n.6.0" "$n.6.1" "$n.6.2"; do tag_only up "$version"; done
+  released | raised | make_api up-released "$n.1.2"
+  echo "$n.1.1 2026-11-05T09:00:00Z" | make_api up-only-stable "$n.1.1"
+  echo "$this 2026-11-05T09:00:00Z" | make_api up-same "$this"
+  paged | raised | make_paged up-paged "$n.1.1"
+  api_root=up
 
   # A new home with the real binary in ~/.local/bin, and its own state folder.
   fresh_binary() {
@@ -484,133 +596,187 @@ else
     mkdir -p "$bin" "$state"
     cp "$real_binary" "$bin/gamme"
   }
+  # The folder of a `tar` put before the system's, when a test needs one.
+  tar_folder=
   update_sh() {
     local api=$api_root
     case "$api" in *://*) ;; *) api="$base/$api" ;; esac
     status=0
     (cd "$tmp/cwd" && env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" \
-      TMPDIR="$home/tmp" GAMME_RELEASES="$api" "$bin/gamme" update "$@" >"$tmp/out" 2>"$tmp/err") ||
+      TMPDIR="$home/tmp" PATH="${tar_folder:+$tar_folder:}$PATH" GAMME_RELEASES="$api" "$bin/gamme" update "$@" >"$tmp/out" 2>"$tmp/err") ||
       status=$?
   }
   unchanged() { cmp -s "$bin/gamme" "$real_binary"; }
-  nothing_beside() { [ "$(ls -A "$bin")" = gamme ]; }
 
-  # A local build takes stable.
-  fresh_binary update-stable
+  # The build's own channel (a local one takes stable), and an alpha's own branch.
+  fresh_binary update-own
   update_sh
-  check "update: a local build takes the latest stable" \
-    eval 'exited 0 && installed "gamme 0.1.1 (stable, 0123456789ab)" && said "is now 0.1.1"'
+  check "update: a plain update of a $built build takes ${own_taken%% *}" \
+    eval 'exited 0 && installed "gamme $own_taken, 0123456789ab)" && said "is now ${own_taken%% *}"'
   check "update: the entry runs the real path, quoted" exec_line
   check "update: the icon is in the data folder" icon
   check "update: nothing left beside the binary" nothing_beside
-  check "update: no --channel, nothing remembered" eval '[ ! -e "$state/gamme/update-channel.json" ]'
+  check "update: no --channel, nothing remembered" nothing_chosen
+  if [ "$built" = beta ]; then
+    cp "$real_binary" "$bin/gamme"
+    api_root=up-released
+    update_sh
+    check "update: a beta build that takes a stable release stays on beta" \
+      eval 'exited 0 && installed "gamme $n.1.2 (stable, 0123456789ab)" && chosen "\"channel\":\"beta\""'
+    api_root=up
+  fi
 
   # The same version is not installed again; the entry follows the binary.
   fresh_binary update-same
-  update_sh --version 0.1.0
+  update_sh --version "$this"
   check "update: the same version says so and replaces nothing" \
-    eval 'exited 0 && unchanged && said "already 0.1.0" && nothing_beside'
+    eval 'exited 0 && unchanged && said "already $this" && nothing_beside && nothing_chosen'
   check "update: the entry is not made by an update that installs nothing" \
     eval '[ ! -e "$data/applications/gamme.desktop" ]'
   mkdir -p "$data/applications"
   printf '[Desktop Entry]\nName=Gamme\nExec=/moved/gamme\nIcon=gamme\n' >"$data/applications/gamme.desktop"
-  update_sh --version 0.1.0
+  update_sh --version "$this"
   check "update: an entry pointing elsewhere is pointed at the binary again" exec_line
 
+  # A channel chosen when its latest is this very version: nothing to install, but it is followed.
+  api_root=up-same
+  update_sh --channel stable
+  check "update: --channel with that version already installed is remembered, nothing replaced" \
+    eval 'exited 0 && unchanged && said "already $this" && nothing_beside && chosen "\"channel\":\"stable\""'
+  api_root=up
+
   # An older release is refused unless forced.
-  update_sh --version 0.0.9
+  update_sh --version 0.0.0
   check "update: an older version is refused, nothing replaced" \
-    eval 'exited 1 && unchanged && said "older than this 0.1.0" && said "--force"'
-  update_sh --version 0.0.9 --force
+    eval 'exited 1 && unchanged && said "older than this $this" && said "--force"'
+  update_sh --version 0.0.0 --force
   check "update: --force goes back to an older version" \
-    eval 'exited 0 && installed "gamme 0.0.9 (stable, 0123456789ab)"'
+    eval 'exited 0 && installed "gamme 0.0.0 (stable, 0123456789ab)"'
   fresh_binary update-force
-  update_sh --version 0.1.0 --force
+  update_sh --version "$this" --force
   check "update: --force installs the same version again" \
-    eval 'exited 0 && installed "gamme 0.1.0 (stable, 0123456789ab)"'
+    eval 'exited 0 && installed "gamme $this (stable, 0123456789ab)"'
+
+  # What it downloads is its owner's alone, seen by the `tar` it calls.
+  fresh_binary update-private
+  mkdir "$tmp/tar"
+  printf '#!/bin/sh\nstat -c %%a "$2" "${2%%/*}" >"%s"\nexec "%s" "$@"\n' \
+    "$tmp/modes" "$(command -v tar)" >"$tmp/tar/tar"
+  chmod 0755 "$tmp/tar/tar"
+  tar_folder="$tmp/tar"
+  update_sh --channel stable
+  tar_folder=
+  check "update: the archive downloaded and its folder are private (600, 700)" \
+    eval 'exited 0 && [ "$(tr "\n" " " <"$tmp/modes")" = "600 700 " ]'
 
   # Channels, remembered between updates.
   fresh_binary update-beta
   update_sh --channel beta
   check "update: --channel beta takes the beta published last" \
-    eval 'exited 0 && installed "gamme 0.1.2-beta.3 (beta, 0123456789ab)"'
+    eval 'exited 0 && installed "gamme $n.1.2-beta.3 (beta, 0123456789ab)"'
   check "update: --channel is remembered" chosen '"channel":"beta"'
   cp "$real_binary" "$bin/gamme"
   update_sh
   check "update: a plain update follows the channel last chosen" \
-    eval 'exited 0 && said "Following the channel last chosen: beta" && installed "gamme 0.1.2-beta.3 (beta, 0123456789ab)"'
+    eval 'exited 0 && said "Following the channel last chosen: beta" && installed "gamme $n.1.2-beta.3 (beta, 0123456789ab)"'
   # Beta never lags behind stable, and stays beta.
   cp "$real_binary" "$bin/gamme"
-  api_root=released
+  api_root=up-released
   update_sh
   check "update: on beta, a stable release above the last beta is taken" \
-    eval 'exited 0 && said "Following the channel last chosen: beta" && installed "gamme 0.1.2 (stable, 0123456789ab)"'
+    eval 'exited 0 && said "Following the channel last chosen: beta" && installed "gamme $n.1.2 (stable, 0123456789ab)"'
   check "update: on beta, the channel remembered stays beta after a stable release" chosen '"channel":"beta"'
   cp "$real_binary" "$bin/gamme"
-  api_root=only-stable
+  api_root=up-only-stable
   update_sh
   check "update: on beta, with no beta published, the stable release" \
-    eval 'exited 0 && installed "gamme 0.1.1 (stable, 0123456789ab)"'
+    eval 'exited 0 && installed "gamme $n.1.1 (stable, 0123456789ab)"'
   cp "$real_binary" "$bin/gamme"
-  api_root=api
+  api_root=up
   update_sh
   check "update: on beta, a stable release below the last beta is not taken" \
-    eval 'exited 0 && installed "gamme 0.1.2-beta.3 (beta, 0123456789ab)"'
+    eval 'exited 0 && installed "gamme $n.1.2-beta.3 (beta, 0123456789ab)"'
   # install.sh --channel beta that gave a stable release: the update after it is on beta still.
   fresh_binary update-after-install
-  api_root=released
+  api_root=up-released
   install_sh --channel beta
   cp "$real_binary" "$bin/gamme"
-  api_root=api
+  api_root=up
   update_sh
   check "update: after install.sh --channel beta gave a stable release, still on beta" \
-    eval 'exited 0 && said "Following the channel last chosen: beta" && installed "gamme 0.1.2-beta.3 (beta, 0123456789ab)"'
+    eval 'exited 0 && said "Following the channel last chosen: beta" && installed "gamme $n.1.2-beta.3 (beta, 0123456789ab)"'
   cp "$real_binary" "$bin/gamme"
   update_sh --channel alpha --branch feat/a_b
   check "update: an alpha is the highest of its branch's slug" \
-    eval 'exited 0 && installed "gamme 0.2.0-alpha.feat-a-b.10 (alpha, 0123456789ab)"'
+    eval 'exited 0 && installed "gamme $n.2.0-alpha.feat-a-b.10 (alpha, 0123456789ab)"'
   check "update: the alpha's branch is remembered" chosen '"branch":"feat/a_b"'
   cp "$real_binary" "$bin/gamme"
   update_sh
   check "update: a plain update follows the alpha and its branch" \
-    eval 'exited 0 && said "alpha (feat/a_b)" && installed "gamme 0.2.0-alpha.feat-a-b.10 (alpha, 0123456789ab)"'
+    eval 'exited 0 && said "alpha (feat/a_b)" && installed "gamme $n.2.0-alpha.feat-a-b.10 (alpha, 0123456789ab)"'
   cp "$real_binary" "$bin/gamme"
-  update_sh --version 0.1.1
+  update_sh --version "$n.1.1"
   check "update: --version does not touch the channel remembered" \
-    eval 'exited 0 && installed "gamme 0.1.1 (stable, 0123456789ab)" && chosen "\"channel\":\"alpha\""'
+    eval 'exited 0 && installed "gamme $n.1.1 (stable, 0123456789ab)" && chosen "\"channel\":\"alpha\""'
   cp "$real_binary" "$bin/gamme"
   update_sh --channel alpha --branch feat/none
   check "update: an alpha of a branch with none: exit 1, said, nothing replaced" \
     eval 'exited 1 && unchanged && said "there is no alpha release for feat/none"'
   check "update: a --channel that failed is not remembered" chosen '"branch":"feat/a_b"'
 
+  # The list of releases is read whole, not its first page alone.
+  fresh_binary update-paged
+  api_root=up-paged
+  update_sh --channel beta
+  check "update: a beta past the first pages of the list is found" \
+    eval 'exited 0 && installed "gamme $n.1.2-beta.3 (beta, 0123456789ab)"'
+  cp "$real_binary" "$bin/gamme"
+  update_sh --channel alpha --branch feat/a_b
+  check "update: an alpha past the first pages of the list is found" \
+    eval 'exited 0 && installed "gamme $n.2.0-alpha.feat-a-b.10 (alpha, 0123456789ab)"'
+  fresh_binary update-paged-failing
+  api_root=up-paged-failing
+  update_sh --channel beta
+  check "update: a page of the list failing is said, nothing taken from the others" \
+    eval 'exited 1 && unchanged && said "GitHub answered 502" && nothing_beside && nothing_chosen'
+  api_root=up
+
   # Failures replace nothing and leave nothing.
   fresh_binary update-failures
-  update_sh --version 0.4.0
+  update_sh --version "$n.6.0"
+  check "update: an archive not there: exit 1, said, nothing replaced nor left" \
+    eval 'exited 1 && unchanged && said "cannot read $download/v$n.6.0/gamme-$n.6.0-x86_64-linux.tar.gz:" && nothing_beside'
+  update_sh --version "$n.6.1"
+  check "update: a .sha256 not there: exit 1, said, nothing replaced nor left" \
+    eval 'exited 1 && unchanged && said "cannot read $download/v$n.6.1/gamme-$n.6.1-x86_64-linux.tar.gz.sha256:" && nothing_beside'
+  update_sh --version "$n.6.2"
+  check "update: an archive that cannot be unpacked: exit 1, said, nothing replaced nor left" \
+    eval 'exited 1 && unchanged && said "cannot unpack gamme-$n.6.2" && nothing_beside'
+  update_sh --version "$n.4.0"
   check "update: a wrong sum replaces nothing" \
     eval 'exited 1 && unchanged && said "is not the one published: nothing was replaced" && nothing_beside'
-  update_sh --version 0.0.1
+  update_sh --version "$n.0.1"
   check "update: a version not there is refused with the nearest ones" \
-    eval 'exited 1 && unchanged && said "there is no release 0.0.1" && said "close versions: 0.1.0, 0.1.1, 0.1.2-beta.3"'
-  check "update: a version not there downloads nothing" eval '! grep -q "gamme-0.0.1" "$tmp/requests.log"'
+    eval 'exited 1 && unchanged && said "there is no release $n.0.1" && said "close versions: $n.1.0, $n.1.1, $n.1.2-beta.3"'
+  check "update: a version not there downloads nothing" eval '! grep -q "gamme-$n.0.1" "$tmp/requests.log"'
   api_root=empty
-  update_sh
+  update_sh --channel stable
   check "update: no stable release (404): exit 1, said" \
     eval 'exited 1 && unchanged && said "there is no stable release yet"'
   api_root=$nowhere
   update_sh
   check "update: the network failing is said" eval 'exited 1 && unchanged && said "cannot read"'
   api_root=broken
-  update_sh
+  update_sh --channel stable
   check "update: GitHub failing is said" eval 'exited 1 && unchanged && said "GitHub answered 500"'
-  api_root=api
+  api_root=up
   before=$(requests)
   for args in "--channel" "--channel nightly" "--branch feat/x" "--channel beta --branch feat/x" \
-    "--version 0.1.0 --channel beta" "--version 1.2" "--version v1.2.3" "--bogus"; do
+    "--version 0.1.0 --channel beta" "--version 1.2" "--version v1.2.3" "--version 01.2.3" \
+    "--version 1.2.3/../x" "--bogus"; do
     read -ra words <<<"$args"
     update_sh "${words[@]}"
-    check "update '$args' is refused (exit 2 or 1) and nothing replaced" \
-      eval '[ "$status" -ge 1 ] && [ "$status" -le 2 ] && unchanged'
+    check "update '$args' is refused (exit 2) and nothing replaced" eval 'exited 2 && unchanged'
   done
   check "update: no wrong use reached the server" no_request_since "$before"
   update_sh --help
@@ -621,9 +787,9 @@ else
   real_data=$data
   data="$home/a file"
   : >"$data"
-  update_sh
+  update_sh --channel stable
   check "update: a data folder that cannot be written: replaced all the same, said" \
-    eval 'exited 0 && installed "gamme 0.1.1 (stable, 0123456789ab)" && said "the launcher entry was not updated"'
+    eval 'exited 0 && installed "gamme $n.1.1 (stable, 0123456789ab)" && said "the launcher entry was not updated"'
   data=$real_data
 fi
 
