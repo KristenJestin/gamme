@@ -123,15 +123,17 @@ when a newer one is queued: its commit gets no build, and the newer run publishe
   `gamme update` against fake releases. `tools/test-release.sh` tests the version, the notes, the
   scripts that make and publish an alpha and the choice of the old betas, on throwaway
   repositories. On a pull request, all of it runs on the merge with its base. `publish` waits for `verify`, so an update
-  broken there is not published. What only a published build has (its channel and branch, its
-  archive made by `tools/package.sh`) is not tested by it.
+  broken there is not published. The fake archives are made by `tools/package.sh`; what only a
+  published build has (its channel and branch) is tested in `build`.
 - **`build`**, on a push (and on `main` when the `release` workflow starts it), and on a pull
   request from a `feat/` or `fix/` branch of this repository, never of a fork: with a token that
   can only read, on Ubuntu 22.04, old enough a C library (glibc 2.35) that the binary runs on
   current Arch and Debian stable. It computes the channel (`main` stable, `dev` beta, any other
   branch alpha) and the version, builds with `cargo build --release --locked`, packages with
   `tools/package.sh` and writes the notes: the version, the channel, the commit, the install
-  line, the window's system libraries and the changelog. An alpha is built from the head of the
+  line, the window's system libraries and the changelog. Then `tools/test-install.sh` runs again,
+  with a copy of that very binary: its version, its default channel and, for an alpha, its branch.
+  An alpha is built from the head of the
   pull request's branch, not from its merge commit. A pull request that conflicts with its base
   has no run, so no alpha, until the conflict is solved. A branch whose name holds another
   character than ASCII letters, digits and `._/-` fails the run, and nothing is published: the
