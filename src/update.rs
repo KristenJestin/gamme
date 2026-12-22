@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::{desktop, paths};
+use crate::{config, desktop, paths};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -91,30 +91,19 @@ struct Choice {
     branch: Option<String>,
 }
 
-fn choice_file(state: &Path) -> PathBuf {
-    state.join("update-channel.json")
-}
+/// Its file in the state folder.
+const CHOICE: &str = "update-channel.json";
 
 /// The remembered choice; none when there is no file, or one that is not ours to read.
 fn remembered(state: &Path) -> Choice {
-    std::fs::read(choice_file(state))
+    std::fs::read(state.join(CHOICE))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
 
 fn remember(state: &Path, choice: &Choice) -> Result<()> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(state)?;
-    // Written beside the file and renamed over it, so that the file is the old choice or the new
-    // one, never half of one. The process's id keeps two updates from writing the same file.
-    let file = choice_file(state);
-    let temp = file.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&temp, serde_json::to_vec(choice)?)?;
-    std::fs::rename(&temp, &file)?;
+    config::write_private(state, CHOICE, &serde_json::to_vec(choice)?)?;
     Ok(())
 }
 

@@ -269,8 +269,8 @@ old one: the file is the old one or the new one, never half of one. A window ope
 former binary until it is closed.
 
 - **The channel is remembered.** `--channel` (with its branch for an alpha) is kept once the
-  update succeeds, in `$XDG_STATE_HOME/gamme/update-channel.json` (`~/.local/state/gamme/`): it is
-  Gamme's own memory, not a setting. A plain `gamme update` stays on it, so `--channel alpha
+  update succeeds, in `$XDG_STATE_HOME/gamme/update-channel.json` (`~/.local/state/gamme/`), a
+  file `0600` in a folder `0700`: it is Gamme's own memory, not a setting. A plain `gamme update` stays on it, so `--channel alpha
   --branch feat/specs` then `--channel beta` goes there and back. **A stable release taken on
   the beta channel leaves the player on beta**: the channel is kept then too, even when it came
   from the build and not from `--channel`. `install.sh` follows the same rule: the channel it
