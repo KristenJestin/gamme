@@ -28,7 +28,8 @@
 //!   the next change replaces it, its content is kept beside it as
 //!   `<id>.json.unreadable-<seconds>`. Keys this version does not know are written back as they
 //!   were. A file of a newer format (`version` above [`FORMAT`]) is read the same way for what is
-//!   shown, but never written: another version's meanings are not ours to change.
+//!   shown, but never written: another version's meanings are not ours to change. A key written
+//!   twice in one object, which Gamme never does, is read as the last one says, unnoticed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -729,10 +730,12 @@ mod tests {
         for (ladder, wanted) in [
             (r#"[8, 3]"#, None),
             (r#""high""#, None),
-            (
-                r#"{"1-4":[0,"x",-1,99999999999,2],"5-8":"x","9-12":3}"#,
-                Some(&some),
-            ),
+            // One thing wrong in each: none is hidden by another.
+            (r#"{"1-4":[0,"x",2]}"#, Some(&some)),
+            (r#"{"1-4":[0,-1,2]}"#, Some(&some)),
+            (r#"{"1-4":[0,99999999999,2]}"#, Some(&some)),
+            (r#"{"1-4":[0,2],"5-8":"x"}"#, Some(&some)),
+            (r#"{"1-4":[0,2],"9-12":3}"#, Some(&some)),
         ] {
             let (_home, store) = state();
             fs::create_dir_all(&store.folder).unwrap();
@@ -757,11 +760,36 @@ mod tests {
     }
 
     #[test]
+    fn steps_twice_or_out_of_order_and_no_step_at_all_are_no_loss() {
+        for (ladder, wanted) in [
+            (r#"{"1-4":[2,0,0,2]}"#, BTreeSet::from([0, 1, 2])),
+            (r#"{"1-4":[]}"#, BTreeSet::from([1])),
+            ("{}", BTreeSet::from([1])),
+        ] {
+            let (_home, store) = state();
+            fs::create_dir_all(&store.folder).unwrap();
+            let text = format!(r#"{{"version":1,"ladder":{ladder}}}"#);
+            fs::write(file(&store, ID), text).unwrap();
+            store.pass_step(ID, "1-4", 1).unwrap();
+            assert_eq!(store.load(ID).ladder["1-4"], wanted, "{ladder}");
+            assert_eq!(
+                fs::read_dir(&store.folder).unwrap().count(),
+                1,
+                "{ladder}: nothing put aside"
+            );
+        }
+    }
+
+    #[test]
     fn a_write_interrupted_or_that_fails_leaves_the_progress_as_it_was() {
-        // Read whole, and in part: the second is first copied aside, and that fails.
-        for text in [
-            r#"{"version":1,"stars":2,"ladder":{"1-4":[0,1]}}"#,
-            r#"{"version":1,"stars":2,"ladder":{"1-4":[0,1],"5-8":"x"}}"#,
+        // Read whole: its own write fails. Read in part: only the copy put aside first does, and
+        // without it the file is not written.
+        for (text, aside) in [
+            (r#"{"version":1,"stars":2,"ladder":{"1-4":[0,1]}}"#, false),
+            (
+                r#"{"version":1,"stars":2,"ladder":{"1-4":[0,1],"5-8":"x"}}"#,
+                true,
+            ),
         ] {
             let (_home, store) = state();
             fs::create_dir_all(&store.folder).unwrap();
@@ -771,14 +799,19 @@ mod tests {
             fs::write(&cut, r#"{"version":1,"st"#).unwrap();
             let passed = BTreeSet::from([0, 1]);
             assert_eq!(store.load(ID).ladder["1-4"], passed, "{text}");
-            // A folder where each temporary file goes: nothing can be written.
+            // A folder where the temporary file goes: it cannot be written.
             let pid = std::process::id();
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_secs();
-            let asides = (now..now + 60).map(|at| format!("{ID}.json.unreadable-{at}"));
-            for name in asides.chain([format!("{ID}.json")]) {
+            let names: Vec<String> = match aside {
+                true => (now..now + 60)
+                    .map(|at| format!("{ID}.json.unreadable-{at}"))
+                    .collect(),
+                false => vec![format!("{ID}.json")],
+            };
+            for name in names {
                 fs::create_dir(store.folder.join(format!("{name}.{pid}.tmp"))).unwrap();
             }
             assert!(store.pass_step(ID, "1-4", 2).is_err(), "{text}");
