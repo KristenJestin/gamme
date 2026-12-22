@@ -559,7 +559,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_design_system::{Identity, Theme};
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, VisualTestContext, px, size};
 
     use super::{Back, HelpPage, SHOWN, inside, stage, tune};
