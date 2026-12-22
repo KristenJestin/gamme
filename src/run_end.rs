@@ -372,7 +372,7 @@ pub fn view(
         .map(|said| {
             div()
                 .id("run-end-best")
-                .pixel_title(2.)
+                .pixel_title(1.)
                 .text_color(p.acc)
                 .child(said)
         });
@@ -382,11 +382,12 @@ pub fn view(
             .flex()
             .flex_col()
             .gap(space::XS)
-            .child(div().pixel_title(2.).child("The measures to rework"))
+            .child(div().pixel_title(1.).child("The measures to rework"))
             .children(summary.missed.iter().map(|faults| {
                 div()
                     .flex()
-                    .gap(space::SM)
+                    // Two numbers side by side: "Measure 1", "4 missed".
+                    .gap(space::LG)
                     .pixel_text()
                     .child(
                         div()

@@ -276,13 +276,23 @@ impl ScoreView {
                             .bg(ink.opacity(0.25 * strength)),
                     );
                     let size = flash::SCORE_WORD_SIZE;
-                    let text = flash.grade.word();
-                    let tall = (size * 1.4).round();
-                    // Wide enough for the word in the title face, as it is not measured here.
-                    let wide = text.len() as f32 * size * 0.62 + 2. * flash::WORD_PAD;
-                    let left = (a.left + a.right) / 2. * k - wide / 2.;
-                    let top = a.top * k - halo - tall - flash::RISE / 2. * rise;
-                    let place = flash::lift(&said, left, wide, top, tall);
+                    let text = SharedString::from(flash.grade.word());
+                    let tall = (size * 1.2).round();
+                    let run = TextRun {
+                        font: font(fonts::TITLE),
+                        ..window.text_style().to_run(text.len())
+                    };
+                    let line =
+                        window
+                            .text_system()
+                            .shape_line(text.clone(), px(size), &[run], None);
+                    let over = flash::over_note(
+                        (a.left + a.right) / 2. * k,
+                        a.top * k - halo - flash::RISE / 2. * rise,
+                        f32::from(line.width()),
+                        tall,
+                    );
+                    let place = flash::lift(&said, over.left, over.wide, over.top, tall);
                     said.push(place);
                     judged.push(
                         div()
@@ -290,9 +300,9 @@ impl ScoreView {
                             .left(px(place.left))
                             .top(px(place.top))
                             .w(px(place.wide))
-                            .rounded(px(2.))
+                            .px(px(flash::WORD_PAD))
                             .bg(p.card.opacity(flash::WORD_GROUND * strength))
-                            .text_center()
+                            .whitespace_nowrap()
                             .font_family(fonts::TITLE)
                             .text_size(px(size))
                             .line_height(px(tall))

@@ -192,6 +192,23 @@ fn on_grid(pixels: f32) -> f32 {
     (pixels / CELL).round() * CELL
 }
 
+/// How tall a word's box is: its line, in whole cells.
+fn word_tall() -> f32 {
+    (flash::WORD_SIZE * 1.2 / CELL).ceil() * CELL
+}
+
+/// Where a word `text` pixels wide goes over the keys whose middle is at `middle`, risen by `rise`
+/// (0 to 1) from the bottom of an area `area` cells high, in a canvas `width` wide: whole cells.
+fn word_place(middle: f32, text: f32, rise: f32, area: f32, width: f32) -> flash::Place {
+    let wide = ((text + 2. * flash::WORD_PAD) / CELL).ceil() * CELL;
+    let most = (((width - wide) / CELL).floor() * CELL).max(0.);
+    flash::Place {
+        left: on_grid(middle - wide / 2.).clamp(0., most),
+        top: on_grid(area * CELL - CELL - word_tall() - flash::RISE * rise),
+        wide,
+    }
+}
+
 /// The falling notes of `timeline` at `position`, over its keyboard, filling their parent, with
 /// the judgements of `flashes` as they stand at `now`; their words in the title face.
 pub fn falling(
@@ -376,7 +393,7 @@ fn paint(
     // nearest the keys, an older one in its way lifted over it. Each sits on whole cells.
     let style = window.text_style();
     let font_size = px(flash::WORD_SIZE);
-    let tall = (flash::WORD_SIZE * 1.2 / CELL).ceil() * CELL;
+    let tall = word_tall();
     let mut said: Vec<flash::Place> = Vec::new();
     for word in shown.flashes.words(now).iter().rev() {
         if !keyboard.shows(word.low) || !keyboard.shows(word.high) {
@@ -394,10 +411,8 @@ fn paint(
             .text_system()
             .shape_line(text, font_size, &[run], None);
         let wide = f32::from(line.width());
-        let boxed = ((wide + 2. * flash::WORD_PAD) / CELL).ceil() * CELL;
-        let left = on_grid((middle - boxed / 2.).clamp(0., (width - boxed).max(0.)));
-        let top = on_grid(layout.area * CELL - CELL - tall - flash::RISE * word.flash.rise(now));
-        let place = flash::lift(&said, left, boxed, top, tall);
+        let over = word_place(middle, wide, word.flash.rise(now), layout.area, width);
+        let place = flash::lift(&said, over.left, over.wide, over.top, tall);
         said.push(place);
         let at = point(origin.x + px(place.left), origin.y + px(place.top.max(0.)));
         // On the ground's colour: a word over the note it judged, tinted alike, still reads.
@@ -409,14 +424,15 @@ fn paint(
             ground,
         ));
         // A word that cannot be shaped is not said; the flash on the key still shows.
-        let text_at = point(at.x + px(((boxed - wide) / 2.).round()), at.y);
+        let text_at = point(at.x + px(((place.wide - wide) / 2.).round()), at.y);
         let _ = line.paint(text_at, px(tall), TextAlign::Left, None, window, cx);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CELL, LOOKAHEAD_MS, Layout, Rect, note_cells, on_grid};
+    use super::{CELL, LOOKAHEAD_MS, Layout, Rect, note_cells, on_grid, word_place, word_tall};
+    use crate::flash;
     use crate::keyboard::Keyboard;
     use gpui_design_system::color::hex;
 
@@ -482,6 +498,41 @@ mod tests {
             note_cells(Rect::new(0., 0., 2., 9.), hex(0x7C5CFF)).len(),
             1
         );
+    }
+
+    #[test]
+    fn a_note_is_on_whole_cells_at_every_moment() {
+        let layout = layout();
+        for step in 0..200 {
+            let position = f64::from(step) * 7.3;
+            for key in [48, 49, 60, 71] {
+                if let Some(rect) = layout.note(key, 900., 1_333., position) {
+                    for value in [rect.x, rect.y, rect.w, rect.h] {
+                        assert_eq!(value.fract(), 0., "{rect:?} at {position}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_is_on_whole_cells_inside_the_canvas_as_it_rises() {
+        let width = 290.;
+        for step in 0..=20 {
+            let rise = step as f32 / 20.;
+            for middle in [2., 91.3, 288.] {
+                let place = word_place(middle, 47.3, rise, 100., width);
+                for value in [place.left, place.top, place.wide, word_tall()] {
+                    assert_eq!((value / CELL).fract(), 0., "{place:?}");
+                }
+                assert!(place.left >= 0. && place.left + place.wide <= width);
+                assert!(place.wide >= 47.3 + 2. * flash::WORD_PAD);
+            }
+        }
+        // It starts a cell over the keys, and rises.
+        let top = |rise| word_place(91., 47., rise, 100., width).top;
+        assert_eq!(top(0.) + word_tall() + CELL, 100. * CELL);
+        assert_eq!(top(0.) - top(1.), flash::RISE);
     }
 
     #[test]

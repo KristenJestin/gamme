@@ -12,6 +12,7 @@ use gpui_design_system::ToastStack;
 use gpui_kit::*;
 
 use crate::config;
+use crate::fonts;
 use crate::home::{self, Home};
 use crate::midi_in::MidiIn;
 use crate::midi_out::{Alsa, Ports};
@@ -113,6 +114,11 @@ impl Render for Screens {
             Screen::Play { screen, .. } => screen.clone().into_any_element(),
             Screen::Settings { screen, .. } => screen.clone().into_any_element(),
         };
-        div().size_full().child(screen).child(self.toasts.clone())
+        // The kit's texts that name no face (a switch's words) take the window's.
+        div()
+            .size_full()
+            .font_family(fonts::TEXT)
+            .child(screen)
+            .child(self.toasts.clone())
     }
 }

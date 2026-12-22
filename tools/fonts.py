@@ -12,6 +12,11 @@ Both are under the SIL Open Font License 1.1, DotGothic16 with no Reserved Font 
 Modified Version of it may be bundled; it is renamed all the same, so that it is never taken for
 the original. What changes:
 
+- The grid: DotGothic16 draws most of its Latin letters half a pixel right of the em's 16 x 16
+  grid, all of them 0.4 pixel under it, and its pixels overlap by a sixth, so that at 16 pixels
+  each stroke is smeared over two pixels of the screen. Here every glyph is drawn again from its
+  own pixels, each one whole cell of the grid: the letters are the same, sharp at 16 pixels and
+  its whole multiples.
 - "ç": DotGothic16 draws it as its "c" lifted by two pixels and one row taller, the cedilla above
   the baseline, so that it stands above every other lowercase letter ("leÇon"). Here it is the
   font's own "c" on the baseline, with the font's own cedilla (the rows under the lifted bowl)
@@ -52,6 +57,8 @@ FAMILY = "Gamme Dot"
 POSTSCRIPT = "GammeDot-Regular"
 # DotGothic16 draws on 16 pixels to the em.
 GRID = 16
+# The one character whose pixels are not all on one grid (the bars of "€"): read by their middles.
+UNEVEN = "Euro"
 # Basic Latin, Latin-1, Latin Extended-A, general punctuation (… ’ “ ” and U+202F), currency,
 # letterlike symbols, arrows.
 UNICODES = [*range(0x20, 0x7F), *range(0xA0, 0x180), *range(0x2000, 0x2070),
@@ -72,8 +79,20 @@ def fetch(folder):
     return files
 
 
+class OffGrid(Exception):
+    """A glyph that is not made of whole pixels."""
+
+
+def phase(edges, among):
+    """The offset of the grid the `edges` lie on, in cells, of those in `among`."""
+    def away(offset):
+        return sum(abs((edge - offset + 0.5) % 1 - 0.5) for edge in edges)
+    return min(among, key=away)
+
+
 def pixels(font, name):
-    """The glyph's filled pixels, as (column, row), row 0 on the baseline."""
+    """The glyph's filled pixels, as (column, row), row 0 on the baseline: read on the grid the
+    glyph was drawn on, half a pixel right of the em's or not, and 0.4 pixel under it or not."""
     from fontTools.pens.recordingPen import DecomposingRecordingPen
 
     px = font["head"].unitsPerEm / GRID
@@ -91,6 +110,10 @@ def pixels(font, name):
         else:
             raise SystemExit(f"fonts.py: {name} has a curve, it is not a pixel glyph")
 
+    points = [point for polygon in polygons for point in polygon]
+    right = phase([x / px for x, _ in points], (0, 0.5))
+    down = phase([y / px for _, y in points], (0, -0.4))
+
     def inside(x, y):
         odd = False
         for polygon in polygons:
@@ -100,8 +123,17 @@ def pixels(font, name):
                     odd = not odd
         return odd
 
-    return {(c, r) for c in range(-2, GRID) for r in range(-6, GRID + 4)
-            if inside((c + 0.5) * px, (r + 0.5) * px)}
+    cells = set()
+    for c in range(-2, GRID + 2):
+        for r in range(-6, GRID + 4):
+            # A pixel is whole or not there: its middle and its four quarters agree.
+            said = {inside((c + right + x) * px, (r + down + y) * px)
+                    for x, y in ((0.5, 0.5), (0.3, 0.3), (0.3, 0.7), (0.7, 0.3), (0.7, 0.7))}
+            if len(said) > 1 and name != UNEVEN:
+                raise OffGrid(f"{name} is not on a grid at column {c}, row {r}")
+            if inside((c + right + 0.5) * px, (r + down + 0.5) * px):
+                cells.add((c, r))
+    return cells
 
 
 def glyph(font, cells):
@@ -144,11 +176,7 @@ def gamme_dot(source, out):
         raise SystemExit("fonts.py: the \"ç\" of this DotGothic16 is not lifted any more")
     bottom = min(r for _, r in c)
     cedilla = {(x, r - lift) for x, r in old if r < bottom + lift}
-    name = cmap[ord("ç")]
-    new = glyph(font, c | cedilla)
-    new.recalcBounds(font["glyf"])
-    font["glyf"][name] = new
-    font["hmtx"][name] = (font["hmtx"][name][0], new.xMin)
+    redrawn = {cmap[ord("ç")]: c | cedilla}
 
     if 0x202F not in cmap:
         font["glyf"]["uni202F"] = TTGlyphPen(None).glyph()
@@ -172,8 +200,8 @@ def gamme_dot(source, out):
         elif record.nameID == 3:
             record.string = f"{POSTSCRIPT};modified for Gamme"
         elif record.nameID == 5:
-            record.string = (f"{record.toUnicode()}; modified for Gamme: ç on the baseline, "
-                             "U+202F, Latin only")
+            record.string = (f"{record.toUnicode()}; modified for Gamme: on its grid, "
+                             "ç on the baseline, U+202F, Latin only")
     for nid in (21, 22):
         font["name"].removeNames(nameID=nid)
 
@@ -186,6 +214,27 @@ def gamme_dot(source, out):
     cut = subset.Subsetter(options)
     cut.populate(unicodes=UNICODES)
     cut.subset(font)
+
+    # Every glyph kept, on the em's own grid. All are read before any is written: some are made
+    # of others.
+    mapped = set(font.getBestCmap().values())
+    for name in font.getGlyphOrder():
+        if name in redrawn or name == ".notdef":
+            continue
+        try:
+            redrawn[name] = pixels(font, name)
+        except OffGrid as off:
+            # Vertical text's variants, which Gamme never sets, may be; a character may not.
+            if name in mapped:
+                raise SystemExit(f"fonts.py: {off}")
+            print(f"kept as it is: {off}")
+    for name, cells in redrawn.items():
+        if not cells:
+            continue
+        new = glyph(font, cells)
+        new.recalcBounds(font["glyf"])
+        font["glyf"][name] = new
+        font["hmtx"][name] = (font["hmtx"][name][0], new.xMin)
     font.save(out)
 
 
@@ -201,8 +250,9 @@ def main():
         licence = files["DotGothic16-OFL.txt"].read_text()
         (OUT / "GammeDot-OFL.txt").write_text(
             "Gamme Dot is a Modified Version of DotGothic16, made by tools/fonts.py of Gamme\n"
-            "(https://github.com/KristenJestin/gamme): its \"ç\" redrawn on the baseline, U+202F\n"
-            "added, cut to the Latin scripts, renamed. It is under the same licence.\n\n"
+            "(https://github.com/KristenJestin/gamme): its glyphs drawn again on the em's grid,\n"
+            "its \"ç\" on the baseline, U+202F added, cut to the Latin scripts, renamed. It is under the\n"
+            "same licence.\n\n"
             + licence)
         (OUT / "Jersey10-Regular.ttf").write_bytes(files["Jersey10-Regular.ttf"].read_bytes())
         (OUT / "Jersey10-OFL.txt").write_bytes(files["Jersey10-OFL.txt"].read_bytes())

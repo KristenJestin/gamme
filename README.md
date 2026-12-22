@@ -283,16 +283,18 @@ every component in Gamme's pixel look (`src/look.rs`): corners cut by a cell, li
 hard shadow under the controls that a pressed button moves onto, every size on a grid of 4-pixel
 cells, and pixel icons (`python3 tools/icons.py` writes them). The kit sets its own texts at its
 own sizes, which are not yet whole multiples of the pixel fonts' grids: those texts are a little
-soft until the kit can snap them. The falling notes and the keys are drawn on the same grid: a note is outlined in a darker shade of its colour,
-lit along its left edge and frayed at its top, and a key that sounds sinks into its front edge.
+soft until the kit can snap them. The falling notes and the keys are drawn on the same grid: a
+note is outlined in a darker shade of its colour, lit along its left edge and frayed at its top,
+and a key that sounds sinks into its front edge.
 
 The type is two pixel fonts, bundled: **Jersey 10** (Sarah Cadigan-Fried) for the titles and the
 buttons, and **Gamme Dot** for the text. Gamme Dot is DotGothic16 (Fontworks) changed for Gamme:
-its "ç" stood a row above the other lowercase letters and is put back on the baseline, the narrow
+its letters, drawn half a pixel off the em's grid, are put on it, so that they are sharp; its "ç" stood a row above the other lowercase letters and is put back on the baseline, the narrow
 no-break space French puts before `: ; ! ?` is added, and only the Latin scripts are kept.
 `python3 tools/fonts.py` writes both from their upstream files, pinned and checked (it needs
 fontTools, which the build does not). A pixel font is set only at its own size or a whole
-multiple of it, so that its pixels stay whole.
+multiple of it (16 pixels for Gamme Dot, 18.67 for Jersey 10), and in greyscale, so that its pixels
+stay whole.
 
 ## Building
 

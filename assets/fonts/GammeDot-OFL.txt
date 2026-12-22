@@ -1,6 +1,7 @@
 Gamme Dot is a Modified Version of DotGothic16, made by tools/fonts.py of Gamme
-(https://github.com/KristenJestin/gamme): its "ç" redrawn on the baseline, U+202F
-added, cut to the Latin scripts, renamed. It is under the same licence.
+(https://github.com/KristenJestin/gamme): its glyphs drawn again on the em's grid,
+its "ç" on the baseline, U+202F added, cut to the Latin scripts, renamed. It is under the
+same licence.
 
 Copyright 2020 The DotGothic16 Project Authors (https://github.com/fontworks-fonts/DotGothic16)
 
