@@ -825,16 +825,16 @@ mod tests {
             };
             within.descendants().filter(is).collect()
         }
-        /// The first symbol a group draws: its code in the font, and where it is put.
-        fn symbol<'a>(group: Node<'a, '_>) -> (&'a str, f32, f32) {
+        /// The first symbol a group draws, if any: its code in the font, and where it is put.
+        fn symbol<'a>(group: Node<'a, '_>) -> Option<(&'a str, f32, f32)> {
             let mut below = group.descendants();
-            let drawn = below.find(|node| node.tag_name().name() == "use").unwrap();
+            let drawn = below.find(|node| node.tag_name().name() == "use")?;
             let href = drawn.attribute(("http://www.w3.org/1999/xlink", "href"));
             let put = drawn.attribute("transform").unwrap();
             let put = put.strip_prefix("translate(").unwrap();
             let (x, y) = put.split_once(')').unwrap().0.split_once(',').unwrap();
             let number = |text: &str| text.trim().parse().unwrap();
-            (&href.unwrap()[1..5], number(x), number(y))
+            Some((&href.unwrap()[1..5], number(x), number(y)))
         }
         let options = roxmltree::ParsingOptions {
             allow_dtd: true,
@@ -856,8 +856,8 @@ mod tests {
                         .map(|y| y.parse().unwrap())
                         .collect();
                     let step = (lines[4] - lines[0]) / 8.;
-                    for clef in all(group, "clef") {
-                        let (code, x, y) = symbol(clef);
+                    // A clef both voices have is drawn by one of them: the other's group is empty.
+                    for (code, x, y) in all(group, "clef").into_iter().filter_map(symbol) {
                         // The full clef of a line's start, or the small one of a change.
                         let key = match code {
                             "E050" | "E07A" => 4 * 7 + 4,
@@ -867,7 +867,7 @@ mod tests {
                         clefs.entry(staff).or_default().push((x, y, key));
                     }
                     for note in all(group, "note") {
-                        let (_, x, y) = symbol(all(note, "notehead")[0]);
+                        let (_, x, y) = symbol(all(note, "notehead")[0]).unwrap();
                         notes.push((note.attribute("id").unwrap(), staff, x, y, step));
                     }
                 }
@@ -893,7 +893,7 @@ mod tests {
         let engraved = engraver.engrave(&piece).unwrap();
         let read: HashMap<String, u8> =
             engraved.pages.iter().flat_map(|svg| as_read(svg)).collect();
-        assert_eq!(read.len(), 20, "every note of the file");
+        assert_eq!(read.len(), 30, "every note of the file");
         let mut misread: Vec<_> = read
             .iter()
             .map(|(id, &read)| (engraved.written[id].key.unwrap(), read))
@@ -901,6 +901,14 @@ mod tests {
             .collect();
         misread.sort();
         assert!(misread.is_empty(), "(written, read): {misread:?}");
+        // What is hidden lengthens no measure: one of them is of two beats, the others of four.
+        let starts: Vec<f64> = engraved
+            .events
+            .iter()
+            .filter(|event| event.measure_on.is_some())
+            .map(|event| event.qstamp)
+            .collect();
+        assert_eq!(starts, [0., 4., 8., 12., 16., 20., 24., 28., 30.]);
     }
 
     /// TEMPORARY, for the measure of #122: removed before the merge.

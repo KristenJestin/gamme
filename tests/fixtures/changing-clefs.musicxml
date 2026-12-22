@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Written by hand for Gamme's tests, free to redistribute (CC0). The left hand changes clef inside
      measures and between them, with a second voice held, silent, or hidden, and the measures
-     numbered again from 1, as a second movement's are. No accidental, no octave line: every note is
+     numbered again from 1, as a second movement's are. A voice also starts with a hidden rest of half
+     a measure, and a measure of two beats has a hidden voice before a clef change. No accidental, no octave line: every note is
      read from its height and the clef before it alone. -->
 <score-partwise version="4.0">
   <work><work-title>Changing Clefs</work-title></work>
@@ -59,6 +60,30 @@
       <note><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><voice>5</voice><type>half</type><staff>2</staff></note>
       <attributes><clef number="2"><sign>F</sign><line>4</line></clef></attributes>
       <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>5</voice><type>half</type><staff>2</staff></note>
+    </measure>
+    <measure number="5">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>8</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>8</duration></backup>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>5</voice><type>half</type><staff>2</staff></note>
+      <note><pitch><step>E</step><octave>3</octave></pitch><duration>4</duration><voice>5</voice><type>half</type><staff>2</staff></note>
+      <backup><duration>8</duration></backup>
+      <note print-object="no"><rest/><duration>4</duration><voice>6</voice><staff>2</staff></note>
+      <note><pitch><step>A</step><octave>2</octave></pitch><duration>4</duration><voice>6</voice><type>half</type><staff>2</staff></note>
+    </measure>
+    <measure number="X1" implicit="yes">
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>half</type><staff>1</staff></note>
+      <backup><duration>4</duration></backup>
+      <note><pitch><step>G</step><octave>3</octave></pitch><duration>2</duration><voice>5</voice><type>quarter</type><staff>2</staff></note>
+      <note><pitch><step>A</step><octave>3</octave></pitch><duration>2</duration><voice>5</voice><type>quarter</type><staff>2</staff></note>
+      <backup><duration>4</duration></backup>
+      <note print-object="no"><rest/><duration>4</duration><voice>6</voice><staff>2</staff></note>
+    </measure>
+    <measure number="6">
+      <attributes><clef number="2"><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>8</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>8</duration></backup>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><voice>5</voice><type>half</type><staff>2</staff></note>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration><voice>5</voice><type>half</type><staff>2</staff></note>
       <barline location="right"><bar-style>light-heavy</bar-style></barline>
     </measure>
   </part>
