@@ -1,0 +1,21 @@
+# Verovio's C++ and the bridge to it. The bridge comes from the `verovio-sys` crate 0.3.6
+# (README.md says what is whose); `verovio/` is Verovio itself, a git submodule.
+[package]
+name = "verovio-sys"
+# Verovio's own.
+version = "6.5.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Verovio's music engraver, compiled from its sources, and a cxx bridge to it"
+license = "LGPL-3.0-or-later"
+links = "verovio"
+publish = false
+
+[dependencies]
+cxx = "1.0"
+# Verovio's fonts, in the binary.
+include_dir = "0.7"
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }
+cxx-build = "1.0"

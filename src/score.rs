@@ -549,12 +549,14 @@ fn collect(
 }
 
 /// The box around what `node` draws on the page, `parent` the transform above it: each group's
-/// own transform composed the way resvg draws, and empty groups taking no room. A text is its
+/// own transform composed the way resvg draws, and empty groups taking no room, nor what is hidden
+/// (Verovio marks where a section starts with a dot no one sees, over the system). A text is its
 /// letters' outlines: its own box is as tall as its font says, far more than a note for [`MUSIC`].
 fn ink(node: &usvg::Node, parent: usvg::Transform) -> Option<Area> {
     let group = match node {
         usvg::Node::Group(group) => group,
         usvg::Node::Text(text) => text.flattened(),
+        usvg::Node::Path(path) if !path.is_visible() => return None,
         _ => return node.bounding_box().transform(parent).map(Area::of),
     };
     let transform = parent.pre_concat(group.transform());
@@ -579,6 +581,7 @@ mod tests {
 <svg class="definition-scale" viewBox="0 0 2000 1000">
 <g class="page-margin" transform="translate(100, 50)">
 <g id="sys1" class="system">
+  <g class="placeholder" visibility="hidden"><ellipse cx="0" cy="0" rx="40" ry="40"/></g>
   <path d="M0 100 L1800 100" stroke="black" stroke-width="2"/>
   <path d="M0 300 L1800 300" stroke="black" stroke-width="2"/>
   <g id="m1" class="measure">
@@ -812,6 +815,103 @@ mod tests {
             });
             assert!(over, "{fing:?} is over no note");
         }
+    }
+
+    /// The key a reader finds for each note of a page, by its id: its height on its staff, under the
+    /// last clef drawn before it there. Neither accidentals nor octave lines are read.
+    fn as_read(svg: &str) -> HashMap<String, u8> {
+        type Node<'a, 'input> = roxmltree::Node<'a, 'input>;
+        fn all<'a, 'input>(within: Node<'a, 'input>, class: &str) -> Vec<Node<'a, 'input>> {
+            let is = |node: &Node| {
+                node.attribute("class")
+                    .is_some_and(|said| said.split_whitespace().any(|one| one == class))
+            };
+            within.descendants().filter(is).collect()
+        }
+        /// The first symbol a group draws, if any: its code in the font, and where it is put.
+        fn symbol<'a>(group: Node<'a, '_>) -> Option<(&'a str, f32, f32)> {
+            let mut below = group.descendants();
+            let drawn = below.find(|node| node.tag_name().name() == "use")?;
+            let href = drawn.attribute(("http://www.w3.org/1999/xlink", "href"));
+            let put = drawn.attribute("transform").unwrap();
+            let put = put.strip_prefix("translate(").unwrap();
+            let (x, y) = put.split_once(')').unwrap().0.split_once(',').unwrap();
+            let number = |text: &str| text.trim().parse().unwrap();
+            Some((&href.unwrap()[1..5], number(x), number(y)))
+        }
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..roxmltree::ParsingOptions::default()
+        };
+        let document = roxmltree::Document::parse_with_options(svg, options).unwrap();
+        let mut read = HashMap::new();
+        for system in all(document.root(), "system") {
+            // Each staff's clefs: where they are, and the white key of the line they name.
+            let mut clefs: HashMap<usize, Vec<(f32, f32, i32)>> = HashMap::new();
+            let mut notes = Vec::new();
+            for measure in all(system, "measure") {
+                for (staff, group) in all(measure, "staff").into_iter().enumerate() {
+                    // Its five lines come first, from the top: "M0 1000 L500 1000".
+                    let lines: Vec<f32> = group
+                        .children()
+                        .filter_map(|node| node.attribute("d")?.split_whitespace().nth(1))
+                        .take(5)
+                        .map(|y| y.parse().unwrap())
+                        .collect();
+                    let step = (lines[4] - lines[0]) / 8.;
+                    // A clef both voices have is drawn by one of them: the other's group is empty.
+                    for (code, x, y) in all(group, "clef").into_iter().filter_map(symbol) {
+                        // The full clef of a line's start, or the small one of a change.
+                        let key = match code {
+                            "E050" | "E07A" => 4 * 7 + 4,
+                            "E062" | "E07C" => 3 * 7 + 3,
+                            other => panic!("{other} is no clef of the fixture"),
+                        };
+                        clefs.entry(staff).or_default().push((x, y, key));
+                    }
+                    for note in all(group, "note") {
+                        let (_, x, y) = symbol(all(note, "notehead")[0]).unwrap();
+                        notes.push((note.attribute("id").unwrap(), staff, x, y, step));
+                    }
+                }
+            }
+            for (id, staff, x, y, step) in notes {
+                let before = clefs[&staff].iter().filter(|clef| clef.0 < x);
+                let clef = before.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+                let white = clef.2 + ((clef.1 - y) / step).round() as i32;
+                let within = [0, 2, 4, 5, 7, 9, 11][white.rem_euclid(7) as usize];
+                let key = 12 * (white.div_euclid(7) + 1) + within;
+                read.insert(id.to_owned(), key as u8);
+            }
+        }
+        read
+    }
+
+    #[test]
+    fn every_note_is_read_in_the_clef_drawn_before_it() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = engraver::Engraver::start(Some(cache.path().join("gamme")));
+        let piece =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/changing-clefs.musicxml");
+        let engraved = engraver.engrave(&piece).unwrap();
+        let read: HashMap<String, u8> =
+            engraved.pages.iter().flat_map(|svg| as_read(svg)).collect();
+        assert_eq!(read.len(), 30, "every note of the file");
+        let mut misread: Vec<_> = read
+            .iter()
+            .map(|(id, &read)| (engraved.written[id].key.unwrap(), read))
+            .filter(|(written, read)| written != read)
+            .collect();
+        misread.sort();
+        assert!(misread.is_empty(), "(written, read): {misread:?}");
+        // What is hidden lengthens no measure: one of them is of two beats, the others of four.
+        let starts: Vec<f64> = engraved
+            .events
+            .iter()
+            .filter(|event| event.measure_on.is_some())
+            .map(|event| event.qstamp)
+            .collect();
+        assert_eq!(starts, [0., 4., 8., 12., 16., 20., 24., 28., 30.]);
     }
 
     /// The exercise engraved under `title`: the pages as Verovio drew them, and the score.
