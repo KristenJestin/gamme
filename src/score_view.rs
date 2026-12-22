@@ -18,6 +18,7 @@ use crate::flash::{self, Flash, Inks};
 use crate::pixel::{self, Greyscale};
 use crate::raster;
 use crate::score::{Cursor, Placed, Score};
+use crate::timeline::BARLINE_MS;
 
 /// Around the pages and between them.
 const PAGE_GAP: Pixels = space::XL;
@@ -35,6 +36,18 @@ pub trait Playhead: 'static {
     /// Whether it moves: the score is drawn every frame, the view following the cursor, while
     /// it does.
     fn moving(&self) -> bool;
+}
+
+/// Where the score is read for a piece that stands at `position`. The score counts as the timemap
+/// does, a rounding after the notes at some barlines (`timeline.rs`): a piece that stands on such
+/// a barline is at the start of the measure, not at the end of the one before.
+fn read_at(score: &Score, position: f64) -> f64 {
+    let measures = score.measures();
+    let next = measures.partition_point(|measure| measure.at <= position);
+    match measures.get(next) {
+        Some(measure) if measure.at - position <= BARLINE_MS => measure.at,
+        _ => position,
+    }
 }
 
 /// The judgements shown on the notes: the flashes, and the head of each note of the timeline
@@ -213,8 +226,7 @@ impl ScoreView {
         let now = Instant::now();
         let marks = self.marks(now);
         let score = self.score.clone();
-        let position = self.playhead.position();
-        let moment = score.at(position);
+        let moment = score.at(read_at(&score, self.playhead.position()));
         let measure = moment.measure.map(|m| m.number);
         if measure != self.followed {
             self.followed = measure;
@@ -406,5 +418,31 @@ impl Render for ScoreView {
 pub fn timing(what: std::fmt::Arguments) {
     if std::env::var_os("GAMME_TIMING").is_some() {
         eprintln!("gamme: {what}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_at;
+    use crate::score::Score;
+    use crate::timeline::{Timeline, testing};
+
+    /// The clock is sent to where the notes start each measure, which the timemap rounds apart.
+    #[test]
+    fn a_piece_sent_to_a_barline_shows_the_measure_it_starts() {
+        let engraved = testing::engraved_apart();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let score = Score::place(engraved).unwrap();
+        let mut apart = 0;
+        for index in 0..timeline.measure_count() {
+            let start = timeline.measure_start_ms(index).unwrap();
+            let shown = |ms: f64| score.at(ms).measure.unwrap().number;
+            assert_eq!(shown(read_at(&score, start)), index + 1);
+            apart += usize::from(shown(start) != index + 1);
+            // Between barlines, where it stands.
+            assert_eq!(read_at(&score, start + 500.), start + 500.);
+        }
+        assert!(apart > 0, "some barline is rounded apart");
     }
 }
