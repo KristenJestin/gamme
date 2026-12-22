@@ -1355,8 +1355,8 @@ pub mod testing {
         /// The version of the binary in place, read from its text.
         pub fn installed(&self) -> String {
             let text = std::fs::read_to_string(&self.here.binary).unwrap();
-            let version = text.split_whitespace().skip_while(|word| *word != "'gamme");
-            version.skip(1).next().unwrap_or_default().to_owned()
+            let mut words = text.split_whitespace().skip_while(|word| *word != "'gamme");
+            words.nth(1).unwrap_or_default().to_owned()
         }
 
         /// Whether the binary is alone in its folder.

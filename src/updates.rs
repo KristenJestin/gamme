@@ -671,10 +671,8 @@ mod tests {
     fn the_check_turned_off_asks_nothing_until_it_is_asked(cx: &mut TestAppContext) {
         let fake = Fake::new("0.3.0", "stable", "");
         fake.release("0.4.0", "");
-        let off = Settings {
-            check_updates: false,
-            ..Settings::default()
-        };
+        let mut off = Settings::default();
+        off.check_updates = false;
         config::save(&fake.config(), &off).unwrap();
         let updates = updates(&fake, false, cx);
         cx.executor().advance_clock(EVERY * 3);
