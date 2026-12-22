@@ -10,6 +10,7 @@ mod effects_preview;
 mod engraver;
 mod falling;
 mod flash;
+mod help;
 mod home;
 mod icons;
 mod judge;

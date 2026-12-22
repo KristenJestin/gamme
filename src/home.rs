@@ -1,13 +1,14 @@
 //! The home screen: the pieces of the library, the last played first, then the pieces of the
 //! repositories by level, here or to download. It imports a file (a file picker, or a file dropped
-//! on the window) and opens the repositories' pages and the settings; what a row does (play,
-//! download, remove) goes through the shelf (`shelf.rs`), which asks for the piece to be played.
+//! on the window) and opens the repositories' pages, the help and the settings; what a row does
+//! (play, download, remove) goes through the shelf (`shelf.rs`), which asks for the piece to be played.
 //!
 //! The library's work (reading, copying, listing) is blocking and runs off the main thread; the
 //! screen only puts its results in place and says them in toasts.
 //!
 //! When a newer build can be installed, a button of the header says so and opens its dialog
-//! (`updates.rs`, `update_view.rs`).
+//! (`updates.rs`, `update_view.rs`). The header holds two buttons: that one takes the place of Help,
+//! which goes in the header's "⋯" menu meanwhile.
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -42,6 +43,9 @@ struct Row {
 /// The home screen asks for the settings page.
 pub struct OpenSettings;
 
+/// The home screen asks for the help page.
+pub struct OpenHelp;
+
 /// The home screen asks for the repositories' pages.
 pub struct OpenRepositories;
 
@@ -58,9 +62,12 @@ pub struct Home {
     updates: Entity<Updates>,
     /// Whether the dialog of the update is open: a click on its button opens it.
     update_open: bool,
+    /// The header's "⋯", where Help is while an update is offered.
+    more: Entity<Menu>,
 }
 
 impl EventEmitter<OpenSettings> for Home {}
+impl EventEmitter<OpenHelp> for Home {}
 impl EventEmitter<OpenRepositories> for Home {}
 
 impl Home {
@@ -73,6 +80,17 @@ impl Home {
         .detach();
         let mut unfolded = [false; LEVELS as usize];
         unfolded[0] = true;
+        let this = cx.entity().downgrade();
+        let more = cx.new(|cx| {
+            Menu::new("home-more", "More", cx).entry(
+                "home-more-help",
+                "Help",
+                Some(icons::HELP),
+                move |_, cx| {
+                    this.update(cx, |_, cx| cx.emit(OpenHelp)).ok();
+                },
+            )
+        });
         Self {
             dialogs: cx.new(|cx| PieceDialogs::new(shelf.clone(), cx)),
             shelf,
@@ -82,6 +100,7 @@ impl Home {
             importing: 0,
             updates,
             update_open: false,
+            more,
         }
     }
 
@@ -399,7 +418,7 @@ impl Render for Home {
         let levels = self.levels(now, narrow, cx);
         let home = cx.entity().downgrade();
 
-        // The button of the update, left of Settings, only while there is something to install.
+        // Left of Settings: the button of the update while there is something to install, or Help.
         let mut header = PageHeader::new("home-header", "Gamme");
         if let Some(label) = self.updates.read(cx).button() {
             let glyph = match self.updates.read(cx).state() {
@@ -407,12 +426,19 @@ impl Render for Home {
                 _ => icons::UPDATE,
             };
             let home = home.clone();
-            header = header.action("home-update", label, Some(glyph), move |_, cx| {
-                home.update(cx, |home, cx| {
-                    home.update_open = true;
-                    cx.notify();
+            header = header
+                .action("home-update", label, Some(glyph), move |_, cx| {
+                    home.update(cx, |home, cx| {
+                        home.update_open = true;
+                        cx.notify();
+                    })
+                    .ok();
                 })
-                .ok();
+                .more(self.more.clone());
+        } else {
+            let home = home.clone();
+            header = header.action("home-help", "Help", Some(icons::HELP), move |_, cx| {
+                home.update(cx, |_, cx| cx.emit(OpenHelp)).ok();
             });
         }
         let update_home = home.clone();
@@ -482,6 +508,8 @@ impl Render for Home {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use std::time::Duration;
+
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -489,7 +517,7 @@ mod tests {
         VisualTestContext, point, px, size,
     };
 
-    use super::Home;
+    use super::{Home, OpenHelp};
     use crate::repositories::OWN;
     use crate::repositories::testing::{World, score};
     use crate::repository::{LEVELS, LIST};
@@ -659,6 +687,55 @@ mod tests {
             cx.update(|window, cx| window.click(id.clone(), cx));
             cx.run_until_parked();
             assert_eq!(played.borrow_mut().pop(), Some(last.title.clone()));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn help_is_a_button_or_in_the_menu_while_an_update_is_offered(cx: &mut TestAppContext) {
+        let world = World::new();
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        for (offered, width) in [(false, 1_100.), (false, 480.), (true, 1_100.), (true, 480.)] {
+            let mut shown = home(&world, offered.then_some(&fake), cx);
+            shown.cx.simulate_resize(size(px(width), px(760.)));
+            let there: Vec<_> = ["home-update", "home-help", "home-settings", "home-more"]
+                .into_iter()
+                .filter(|&id| shown.has(id))
+                .collect();
+            // Two buttons at most, and the "⋯".
+            let wanted: &[_] = match offered {
+                true => &["home-update", "home-settings", "home-more"],
+                false => &["home-help", "home-settings"],
+            };
+            assert_eq!(there, wanted, "{width}");
+            // One after the other, within the window.
+            let mut left = px(24.);
+            for id in wanted {
+                let bounds = shown.cx.update(|window, _| window.find(*id).bounds());
+                assert!(bounds.left() >= left, "{id} at {width}");
+                left = bounds.right();
+            }
+            assert!(left <= px(width - 24.), "{width}");
+
+            let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+            let heard = asked.clone();
+            let Shown { home, cx, .. } = shown;
+            cx.update(|_, cx| {
+                cx.subscribe(&home, move |_, _: &OpenHelp, _| heard.set(heard.get() + 1))
+                    .detach();
+            });
+            let ways: &[_] = match offered {
+                true => &["home-more", "home-more-help"],
+                false => &["home-help"],
+            };
+            for id in ways {
+                assert_eq!(asked.get(), 0);
+                cx.update(|window, cx| window.click(*id, cx));
+                // The menu fades in.
+                cx.executor().advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+            }
+            assert_eq!(asked.get(), 1, "{width}");
         }
     }
 
