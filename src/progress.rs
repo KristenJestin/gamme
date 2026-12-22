@@ -30,8 +30,8 @@
 //! - **What cannot be read** never loses the piece nor stops a run: a file that is not JSON, or
 //!   whose parts are not what they should be, shows what could be read and nothing more. Before
 //!   the next change replaces it, its content is kept beside it as
-//!   `<id>.json.unreadable-<seconds>`. Keys this version does not know are written back as they
-//!   were. A file of a newer format (`version` above [`FORMAT`], or not written as a whole number)
+//!   `<id>.json.unreadable-<seconds>` (then `-2`, `-3`… for others of the same second). Keys
+//!   this version does not know are written back as they were. A file of a newer format (`version` above [`FORMAT`], or not written as a whole number)
 //!   is read the same way for what is shown, but never written nor copied aside: another version's
 //!   meanings are not ours to change. A key written twice in one object, which Gamme never does,
 //!   is read as the last one says, unnoticed.
@@ -403,7 +403,8 @@ impl Store {
             .collect()
     }
 
-    /// Adds a run to a piece's progress and keeps it. Blocking.
+    /// Adds a run to a piece's progress and keeps it: what it did to the progress as the file had
+    /// it then, whichever process wrote it. Blocking.
     pub fn record(&self, id: &str, run: Run) -> io::Result<Outcome> {
         self.change(id, |progress| progress.add(run))
     }
@@ -469,7 +470,7 @@ impl Store {
                              the same piece may undo a change: {error}"
                         );
                     });
-                    return Err(io::ErrorKind::Unsupported.into());
+                    return Ok(None);
                 }
             }
             if Instant::now() >= until {
@@ -480,6 +481,21 @@ impl Store {
             }
             std::thread::sleep(LOOK);
         }
+    }
+
+    /// The name of a copy of `name` put aside now: one no other copy has.
+    fn free_aside(&self, name: &str) -> String {
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let first = format!("{name}.unreadable-{at}");
+        let mut aside = first.clone();
+        let mut copy = 1;
+        while fs::symlink_metadata(self.folder.join(&aside)).is_ok() {
+            copy += 1;
+            aside = format!("{first}-{copy}");
+        }
+        aside
     }
 
     /// Changes a piece's progress and keeps it: one change at a time ([`Store::turn`]), the file
@@ -495,16 +511,16 @@ impl Store {
             Err(error) => return Err(error),
         };
         if progress.newer() {
-            return Err(io::Error::other(format!(
-                "{name} is of a format newer than this version's ({FORMAT}), or unknown to it: \
-                 left as it is"
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "{name} is of a format newer than this version's ({FORMAT}), or unknown to it: \
+                     left as it is"
+                ),
+            ));
         }
         if let Some(bytes) = original.filter(|_| progress.held.lossy) {
-            let at = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs());
-            config::write_private(&self.folder, &format!("{name}.unreadable-{at}"), &bytes)?;
+            config::write_private(&self.folder, &self.free_aside(&name), &bytes)?;
         }
         let outcome = change(&mut progress);
         let json = progress.to_json().map_err(io::Error::other)?;
