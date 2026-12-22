@@ -4,7 +4,7 @@
 //! reads after the file's name ("is not a MIDI file: ..."), which the library turns into the
 //! sentence the player sees.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read as _};
 
 use midly::{MetaMessage, MidiMessage, Smf, TrackEventKind};
@@ -181,27 +181,278 @@ fn too_much(document: &Document) -> Option<&'static str> {
         true => "octave",
         false => "octave-shift",
     };
-    let octaves = document.descendants().filter(|node| is(node, octave));
+    // What ends one in a MusicXML file is another element.
+    let ends = |node: &Node| matches!(node.attribute("type"), Some("stop" | "continue"));
+    let octaves = document
+        .descendants()
+        .filter(|node| is(node, octave) && !ends(node));
     if octaves.count() > MAX_OCTAVES {
         return Some("holds too many octave lines to be a score");
     }
     let endless = document.descendants().any(|node| {
         // Those of the lyrics are read byte by byte, for ASCII's letters only.
-        let lyric = node.parent().is_some_and(|parent| is(&parent, "text"));
+        let lyric = node
+            .parent()
+            .is_some_and(|parent| is(&parent, "text") || is(&parent, "other-play"));
         let letter: fn(char) -> bool = match lyric {
             true => |c| c.is_ascii_alphabetic(),
             false => char::is_alphabetic,
         };
         // Blanks alone are the layout of the file, which no one reads.
-        let text = node
-            .text()
-            .filter(|text| node.is_text() && text.len() > MAX_RUN && !text.trim().is_empty());
+        let text = node.text().filter(|text| {
+            node.is_text() && text.len() > MAX_RUN && (lyric || !text.trim().is_empty())
+        });
         text.is_some_and(|text| runs_on(text, letter))
             || node
                 .attributes()
                 .any(|attribute| runs_on(attribute.value(), char::is_alphabetic))
     });
-    endless.then_some("holds a number too long to be a score's")
+    if endless {
+        return Some("holds a number or a text too long, as no score has");
+    }
+    let sound = match is(&document.root_element(), "mei") {
+        true => mei_makes_sense(document),
+        false => musicxml_makes_sense(document),
+    };
+    (!sound).then_some("holds a number or a reference that no score has")
+}
+
+/// The number a text starts with, as Verovio's parser reads it: 0 for none.
+fn whole(text: &str) -> i64 {
+    let text = text.trim_start();
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    // It reads hexadecimal too, which no score is written in.
+    if digits.starts_with("0x") || digits.starts_with("0X") {
+        return i64::MAX;
+    }
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    let number = match end {
+        0 => 0,
+        _ => digits[..end].parse().unwrap_or(i64::MAX),
+    };
+    if text.starts_with('-') {
+        -number
+    } else {
+        number
+    }
+}
+
+/// The number an element holds. None for one in several pieces (a comment, a CDATA), which Verovio's
+/// parser does not put together as ours does.
+fn number(node: Node) -> Option<i64> {
+    let written = &node.document().input_text()[node.range()];
+    let plain = !written.contains("<!") && node.children().all(|child| child.is_text());
+    plain.then(|| whole(node.text().unwrap_or_default()))
+}
+
+fn child<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
+    node.children().find(|child| is(child, name))
+}
+
+/// The most measures of a score: hours of music.
+const MAX_MEASURES: usize = 20_000;
+
+/// Whether the numbers of a MusicXML file are ones that Verovio can count with (#144). It checks
+/// few: it divides by some, makes as many things as others say, and finds a staff by its number, so
+/// that one may end it, never end, or fill the memory.
+fn musicxml_makes_sense(document: &Document) -> bool {
+    /// The most parts, a large orchestra's being under sixty.
+    const MAX_PARTS: usize = 128;
+    /// The most staves of a part: an organ has three.
+    const MAX_STAVES: i64 = 16;
+    /// The most quarter notes in a measure, a cadenza's even.
+    const LONGEST: i64 = 1_000;
+    /// The most notes of a part in a measure.
+    const MAX_CROWD: usize = 2_000;
+    /// The most groups of parts, which may all be one in another, and the most tuplets and beams
+    /// that start in a measure.
+    const MAX_GROUPS: usize = 100;
+    const MAX_OPENED: usize = 1_000;
+
+    // It reads the names as they are written: a prefixed one is another element for it.
+    let input = document.input_text();
+    let prefixed = document.descendants().any(|node| {
+        let mut written = input[node.range()].split([' ', '\t', '\n', '\r', '/', '>']);
+        node.is_element() && written.next().is_some_and(|name| name.contains(':'))
+    });
+    let starts = |node: &Node| node.attribute("type") == Some("start");
+    let groups = document
+        .descendants()
+        .filter(|node| is(node, "part-group") && starts(node));
+    let root = document.root_element();
+    let parts: Vec<_> = root.children().filter(|node| is(node, "part")).collect();
+    if prefixed || groups.count() > MAX_GROUPS || parts.len() > MAX_PARTS {
+        return false;
+    }
+    let mut all = 0;
+    // How many make a quarter note: said once for all the parts, or again.
+    let mut divisions = None;
+    for part in parts {
+        let measures: Vec<_> = part.children().filter(|node| is(node, "measure")).collect();
+        let staves = measures
+            .first()
+            .and_then(|&first| child(child(first, "attributes")?, "staves"))
+            .map_or(Some(1), number)
+            .filter(|staves| (1..=MAX_STAVES).contains(staves));
+        let Some(staves) = staves.filter(|_| measures.len() <= MAX_MEASURES) else {
+            return false;
+        };
+        for measure in measures {
+            let (mut at, mut notes, mut opened) = (0, 0, 0);
+            for node in measure.children() {
+                let name = node.tag_name().name();
+                match name {
+                    "attributes" => {
+                        for said in node.children().filter(|node| is(node, "divisions")) {
+                            match number(said) {
+                                Some(said @ 1..=1_000_000) => divisions = Some(said),
+                                _ => return false,
+                            }
+                        }
+                    }
+                    "note" | "forward" | "backup" | "figured-bass" => {
+                        let longest = divisions.map_or(10_000, |said| said * LONGEST);
+                        let lasts = child(node, "duration").map_or(Some(0), number);
+                        let Some(lasts) = lasts.filter(|lasts| (0..=longest).contains(lasts))
+                        else {
+                            return false;
+                        };
+                        notes += usize::from(name == "note");
+                        match name {
+                            "backup" => at -= lasts,
+                            "figured-bass" => {}
+                            _ if child(node, "chord").is_some() => {}
+                            _ => at += lasts,
+                        }
+                        if at > longest {
+                            return false;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for node in measure.descendants().filter(Node::is_element) {
+                let said = |name: &str| node.attribute(name).map_or(1, whole);
+                let holds = |bounds: std::ops::RangeInclusive<i64>| {
+                    number(node).is_some_and(|number| bounds.contains(&number))
+                };
+                let sound = match node.tag_name().name() {
+                    "staff" => holds(1..=staves),
+                    "beat-type" => holds(1..=1_024),
+                    // "3+2" too.
+                    "beats" => {
+                        let text = node.text().unwrap_or_default();
+                        let mut counts = text.split('+').map(whole);
+                        number(node).is_some() && counts.all(|count| (0..=1_000).contains(&count))
+                    }
+                    "interchangeable" => child(node, "beat-type").is_some(),
+                    "multiple-rest" => holds(0..=10_000),
+                    "repeat" => (0..=32).contains(&said("times")),
+                    "print" => (0..=1_000).contains(&said("blank-page")),
+                    "tuplet" | "tremolo" => {
+                        opened += usize::from(starts(&node));
+                        true
+                    }
+                    "beam" => {
+                        opened += usize::from(node.text() == Some("begin"));
+                        true
+                    }
+                    _ => true,
+                };
+                if !sound {
+                    return false;
+                }
+            }
+            all += notes;
+            if notes > MAX_CROWD || opened > MAX_OPENED || all > MAX_NOTES {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The same for an MEI file: it follows the references without looking whether they lead back.
+fn mei_makes_sense(document: &Document) -> bool {
+    /// The most sections played again.
+    const MAX_PLAYED: usize = 1_000;
+    /// The most notes in a measure, all its staves counted.
+    const MAX_CROWD: usize = 10_000;
+
+    fn id<'a>(node: &Node<'a, '_>) -> Option<&'a str> {
+        node.attribute(("http://www.w3.org/XML/1998/namespace", "id"))
+    }
+    let elements = || document.descendants().filter(Node::is_element);
+    let (mut notes, mut measures) = (0, 0);
+    // The elements that stand for another, with all they are in.
+    let mut standing = HashSet::new();
+    // What each expansion plays, by its id, and what they all do.
+    let mut expansions: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut played = Vec::new();
+    for node in elements() {
+        let sound = match node.tag_name().name() {
+            // Verovio's own files, laid out already.
+            "pages" => false,
+            "note" => {
+                notes += 1;
+                true
+            }
+            "measure" => {
+                measures += 1;
+                let held = node.descendants().filter(|node| is(node, "note"));
+                held.count() <= MAX_CROWD
+            }
+            "meterSig" if node.parent().is_some_and(|it| is(&it, "meterSigGrp")) => {
+                node.attribute("unit").is_some_and(|unit| whole(unit) > 0)
+            }
+            "expansion" => {
+                let list = node.attribute("plist").unwrap_or_default();
+                let list = list
+                    .split_whitespace()
+                    .map(|id| id.strip_prefix('#').unwrap_or(id));
+                played.extend(list.clone());
+                if let Some(id) = id(&node) {
+                    expansions.entry(id).or_default().extend(list);
+                }
+                played.len() <= MAX_PLAYED
+            }
+            _ => true,
+        };
+        let dots = node.attribute("dots").map_or(0, whole);
+        if !sound || !(0..=10).contains(&dots) {
+            return false;
+        }
+        if node.attribute("sameas").is_some() {
+            standing.extend(node.ancestors().map(|above| above.id().get_usize()));
+        }
+    }
+    if notes > MAX_NOTES || measures > MAX_MEASURES {
+        return false;
+    }
+    let standing: HashSet<&str> = elements()
+        .filter(|node| standing.contains(&node.id().get_usize()))
+        .filter_map(|node| id(&node))
+        .collect();
+    let leads_back = elements()
+        .filter_map(|node| node.attribute("sameas")?.rsplit('#').next())
+        .any(|target| standing.contains(target));
+    if leads_back {
+        return false;
+    }
+    // One that plays itself never ends.
+    let mut left = MAX_PLAYED;
+    while let Some(id) = played.pop() {
+        if left == 0 {
+            return false;
+        }
+        left -= 1;
+        if let Some(more) = expansions.get(id) {
+            played.extend(more);
+        }
+    }
+    true
 }
 
 fn read_midi(bytes: &[u8]) -> Result<Read, String> {

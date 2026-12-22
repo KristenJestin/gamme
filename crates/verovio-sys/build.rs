@@ -170,7 +170,16 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0, made on a copy: each what it wrote, once, and what is
 /// compiled in its place.
-const CORRECTIONS: [(&str, &str); 4] = [HIDDEN_REST, OWN_BARLINES, NO_EXIT, GROUP_END];
+const CORRECTIONS: [(&str, &str); 8] = [
+    HIDDEN_REST,
+    OWN_BARLINES,
+    NO_EXIT,
+    GROUP_END,
+    CLEF_OF_NO_STAFF,
+    NO_METER,
+    VOICE_END,
+    NO_DIVISIONS,
+];
 
 /// Verovio reads a hidden rest without a written value (`<type>`), as a silent voice is often
 /// written, as an `mSpace`, whatever its duration, and gives that no length. What follows one in its
@@ -202,6 +211,32 @@ const GROUP_END: (&str, &str) = (
     "                m_staffGrpStack.pop_back();",
     "                if (m_staffGrpStack.size() > 1) m_staffGrpStack.pop_back();",
 );
+
+/// A clef for a staff its part does not have ended the process: it is left out (#144, as the next
+/// three).
+const CLEF_OF_NO_STAFF: (&str, &str) = (
+    "        Clef *meiClef = ConvertClef(clef);",
+    "        if (!staff) continue;\n        Clef *meiClef = ConvertClef(clef);",
+);
+
+/// A part that ends without a meter (`senza-misura`) leaves a beat of 0, divided by where a clef
+/// changes with a measure. What it computes there only has to be past the end of the measure.
+const NO_METER: (&str, &str) = (
+    "4 * m_ppq * steps / m_meterUnit;",
+    "4 * m_ppq * steps / std::max(m_meterUnit, 1);",
+);
+
+/// The end of a principal voice that never started was put on the first of none. There is nothing to
+/// end.
+const VOICE_END: (&str, &str) = (
+    r#"        if (HasAttributeWithValue(lead, "type", "stop")) {"#,
+    r#"        if (HasAttributeWithValue(lead, "type", "stop") && m_bracketStack.empty()) {
+        }
+        else if (HasAttributeWithValue(lead, "type", "stop")) {"#,
+);
+
+/// Time that passes was never filled in a score that does not say how it counts it.
+const NO_DIVISIONS: (&str, &str) = ("    while (dur > 0) {", "    while (dur > 0 && m_ppq > 0) {");
 
 /// [`CORRECTED`] with its [`CORRECTIONS`], in `out`.
 fn corrected(verovio: &Path, out: &Path) -> PathBuf {
