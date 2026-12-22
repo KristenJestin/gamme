@@ -465,8 +465,11 @@ impl Transport {
     /// Plays, or pauses. Until the piano is ready the clock starts at once and the wall clock
     /// moves it: the piece is seen going on, and heard from when the piano can.
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        // Asked before: an output that fails at once takes the wish to play away with it, and the
+        // piece still goes on in silence.
+        let plays = !self.player.wants_to_play();
         self.player.toggle();
-        if self.player.wants_to_play() && self.player.sound() != Sound::Ready {
+        if plays && self.player.sound() != Sound::Ready {
             self.player.clock.play();
         }
         cx.notify();
