@@ -149,9 +149,10 @@ when a newer one is queued: its commit gets no build, and the newer run publishe
 fetch) is long to compile. Each job keeps its compiled archives in a cache of their own, named after
 the content of that folder, the submodule's commit included, and saves them as soon as they are
 made. A run compiles it only when that folder changed and neither its branch nor `dev` has it yet.
-`build` compiles with GCC 13, from Ubuntu's `ubuntu-toolchain-r/test`: Verovio needs it, and Ubuntu
-22.04 stops at GCC 12. That GCC's C++ library goes into the binary, as Debian 12 and Ubuntu 22.04
-have an older one: `build` fails if the binary needs the system's, or a C library newer than 2.35.
+`build` compiles with GCC 14, from Ubuntu's `ubuntu-toolchain-r/test`: Verovio needs GCC 13.3 or
+newer, and Ubuntu 22.04 stops at GCC 12. That GCC's C++ library goes into the binary, as Debian 12
+and Ubuntu 22.04 have an older one: `build` fails if the binary needs the system's, or a C library
+or a libgcc newer than Ubuntu 22.04's.
 
 `.github/workflows/alpha-cleanup.yml` deletes a branch's alphas, with their tags, when the branch
 is deleted.

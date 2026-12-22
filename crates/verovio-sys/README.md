@@ -10,8 +10,8 @@ published one stops at Verovio 6.2.1, which draws notes in the wrong clef after 
 | `src/lib.rs` (but for `DATA`), `src/vrv_bridge.cpp`, `include/vrv_bridge.h` | [verovio-rs](https://github.com/ro-ag/verovio-rs) 0.3.6, copyright (C) 2026 Rodrigo Agurto and contributors |
 | `build.rs` | written for Gamme, after verovio-rs's and Verovio's `cmake/CMakeLists.txt` |
 
-`git submodule update --init --depth 1` fetches the sources. GCC 13 or newer compiles them (they use
-C++20's `<format>`).
+`git submodule update --init --depth 1` fetches the sources. GCC 13.3 or newer compiles them (they
+use C++20's `<format>`, which GCC 13.1 does not evaluate as they need).
 
 **Verovio is compiled with one correction**, made by `build.rs` on a copy (`corrected`, which says
 why); the submodule is never changed. When Verovio has it, take it out there.

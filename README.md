@@ -383,7 +383,7 @@ git submodule update --init --depth 1
 nice -n 19 cargo build --release
 ```
 
-Rust 1.95 or newer and GCC 13 or newer: Gamme engraves scores with [Verovio](https://www.verovio.org),
+Rust 1.95 or newer and GCC 13.3 or newer: Gamme engraves scores with [Verovio](https://www.verovio.org),
 whose sources are that submodule and whose C++ is long to compile the first time. `AGENTS.md` says how to work on it.
 
 ## Licence

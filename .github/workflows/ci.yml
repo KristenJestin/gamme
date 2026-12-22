@@ -76,7 +76,7 @@ jobs:
           prefix-key: v1-rust
       # The window links against fontconfig and freetype; GPUI loads Wayland and Vulkan at run
       # time. ALSA's headers are for `cpal` and `midir` (sound and MIDI), which the play screen
-      # adds. Verovio's C++ needs GCC 13 or newer, which the runner has.
+      # adds. Verovio's C++ needs GCC 13.3 or newer, which the runner has.
       - name: Have the window's system libraries
         run: |
           sudo apt-get update
@@ -226,15 +226,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libasound2-dev
-          # Verovio needs GCC 13, which this Ubuntu has not: Ubuntu's own toolchains, for it.
+          # Verovio needs GCC 13.3, and this Ubuntu stops at 12: Ubuntu's own toolchains, for the
+          # oldest one Verovio is tested with. It links too, for its own libgcc.
           sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
-          sudo apt-get install -y g++-13
-          echo "CC=gcc-13" >> "$GITHUB_ENV"
-          echo "CXX=g++-13" >> "$GITHUB_ENV"
-          # GCC 13's C++ library is newer than the one of the systems the binary runs on: it goes into
+          sudo apt-get install -y g++-14
+          echo "CC=gcc-14" >> "$GITHUB_ENV"
+          echo "CXX=g++-14" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=gcc-14" >> "$GITHUB_ENV"
+          # GCC 14's C++ library is newer than the one of the systems the binary runs on: it goes into
           # the binary. Found first and alone in this folder, the archive is taken for `-lstdc++`.
           mkdir "$RUNNER_TEMP/libstdc++"
-          ln -s "$(g++-13 -print-file-name=libstdc++.a)" "$RUNNER_TEMP/libstdc++/"
+          ln -s "$(g++-14 -print-file-name=libstdc++.a)" "$RUNNER_TEMP/libstdc++/"
           echo "RUSTFLAGS=-L native=$RUNNER_TEMP/libstdc++" >> "$GITHUB_ENV"
       - if: steps.version.outputs.skip != 'true'
         uses: Swatinem/rust-cache@v2
@@ -273,18 +275,20 @@ jobs:
           # Checked above to hold only the characters a branch is named with here.
           GAMME_BUILD_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: cargo build --release --locked
-      # No C++ library of the system's, and no newer a C library than this Ubuntu's.
+      # No C++ library of the system's, and no newer a C library or libgcc than this Ubuntu's.
       - name: What the binary needs of the system
         if: steps.version.outputs.skip != 'true'
         run: |
           readelf -d target/release/gamme | grep NEEDED
           if readelf -d target/release/gamme | grep -q 'libstdc++'; then
-            echo "::error::The binary needs the system's libstdc++, of GCC 13 or newer."
+            echo "::error::The binary needs the system's libstdc++, of GCC 14 or newer."
             exit 1
           fi
-          newest=$(readelf -V target/release/gamme | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
-          echo "The newest C library symbols it needs: $newest"
-          [ "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -n 1)" = GLIBC_2.35 ]
+          for most in GLIBC_2.35 GCC_12.0.0; do
+            newest=$(readelf -V target/release/gamme | grep -o "${most%_*}_[0-9.]*" | sort -uV | tail -n 1)
+            echo "The newest ${most%_*} symbols it needs: $newest"
+            [ "$(printf '%s\n' "$newest" "$most" | sort -V | tail -n 1)" = "$most" ]
+          done
       # TEMPORARY, for the measure of #122: removed before the merge.
       - name: Time a long piece
         run: |
