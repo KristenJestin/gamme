@@ -15,17 +15,19 @@
 //!   25 %; 25 % stays): the step the player would take himself, and one the speed control shows.
 //!
 //! The pure parts are [`most_missed`], [`rework`] and [`Summary::of`]; [`view`] draws them with
-//! the kit's components.
+//! the kit's components, the run's figures and its stars in the game's pixel art (`pixel.rs`).
 
 use std::collections::BTreeMap;
 
-use gpui_design_system::{Button, Icon, LabelledLine, Modal, lines_block, palette, space};
+use gpui_design_system::{
+    Button, Icon, LabelledLine, Modal, Type as _, lines_block, palette, space,
+};
 use gpui_kit::*;
 
 use crate::clock::Spans;
-use crate::fonts::Pixel as _;
 use crate::icons;
 use crate::judge::{Grade, Judgement};
+use crate::pixel;
 use crate::progress::Outcome;
 use crate::stars::{self, Feat};
 use crate::tally::{self, Standing, Tally};
@@ -274,8 +276,8 @@ pub fn best_text(outcome: &Outcome, summary: &Summary) -> Option<String> {
     }
 }
 
-/// The stars of a piece, as many as the most, the first `earned` filled: in the end of a run and
-/// in the home screen's rows.
+/// The stars of a piece, as many as the most, the first `earned` filled, as the home screen's rows
+/// show them: the kit's icons, where the end of a run has the game's (`pixel.rs`).
 pub fn star_icons(earned: u8, cx: &App) -> Vec<AnyElement> {
     let p = palette(cx);
     (0..stars::MOST)
@@ -330,7 +332,7 @@ pub fn view(
             "Score",
             tally::grouped(standing.score),
         )
-        .child(tally::grouped(standing.score))
+        .child(pixel::figure(&tally::grouped(standing.score), p.text))
         .into_any_element(),
         LabelledLine::new(
             "run-end-accuracy",
@@ -338,7 +340,7 @@ pub fn view(
             "Accuracy",
             accuracy.clone(),
         )
-        .child(accuracy)
+        .child(pixel::figure(&accuracy, p.text))
         .into_any_element(),
         LabelledLine::new(
             "run-end-combo",
@@ -346,10 +348,10 @@ pub fn view(
             "Best combo",
             standing.best_combo.to_string(),
         )
-        .child(standing.best_combo.to_string())
+        .child(pixel::figure(&standing.best_combo.to_string(), p.text))
         .into_any_element(),
         LabelledLine::new("run-end-stars", icons::STAR, "Stars", stars_said.clone())
-            .children(star_icons(summary.stars, cx))
+            .children(pixel::stars(summary.stars, cx))
             .child(
                 div()
                     .pl(space::XS)
@@ -363,7 +365,7 @@ pub fn view(
     let note = said_of_stars.map(|said| {
         div()
             .id("run-end-stars-note")
-            .pixel_text()
+            .ui_text()
             .text_color(p.mute)
             .child(said)
     });
@@ -372,7 +374,8 @@ pub fn view(
         .map(|said| {
             div()
                 .id("run-end-best")
-                .pixel_title(1.)
+                .ui_text()
+                .semibold()
                 .text_color(p.acc)
                 .child(said)
         });
@@ -382,13 +385,12 @@ pub fn view(
             .flex()
             .flex_col()
             .gap(space::XS)
-            .child(div().pixel_title(1.).child("The measures to rework"))
+            .child(div().ui_text().semibold().child("The measures to rework"))
             .children(summary.missed.iter().map(|faults| {
                 div()
                     .flex()
-                    // Two numbers side by side: "Measure 1", "4 missed".
-                    .gap(space::LG)
-                    .pixel_text()
+                    .gap(space::SM)
+                    .ui_text()
                     .child(
                         div()
                             .text_color(p.text)

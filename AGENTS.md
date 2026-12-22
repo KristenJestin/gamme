@@ -68,7 +68,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `home.rs` | The home screen: the library's pieces, import (picker, drop), removal, and opening one |
 | `library.rs` | The library in `$XDG_DATA_HOME/gamme/library`: import, list, remove, mark played, the hands and the practice kept per piece |
 | `piece_file.rs` | What an imported file is: MusicXML, MEI or MIDI, its title and composer, why it is refused |
-| `icons.rs` | The pixel icons (`tools/icons.py`): Gamme's own, and the kit's its screens show under their Lucide names, served before the kit's |
+| `icons.rs` | The icons Gamme adds to the kit's (Lucide) |
 | `update.rs` | `gamme update`: the channel's latest build, its sum checked, the binary replaced |
 | `desktop.rs` | The launcher entry and the icon, written by `update` as `install.sh` writes them |
 | `paths.rs` | `$XDG_STATE_HOME/gamme`, `$XDG_CONFIG_HOME/gamme`, `$XDG_CACHE_HOME/gamme`, `$XDG_DATA_HOME`, `$XDG_DATA_HOME/gamme` and the library's folder |
@@ -76,8 +76,6 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `settings.rs` | The settings page, from the kit's components; the latency's calibration, played along with clicks |
 | `touch.rs` | The touch of the player's keys on the built-in piano: the pure velocity curve (light, normal, heavy, fixed), applied before the keys enter `piano.rs`'s ring |
 | `theme.rs` | Gamme's palette, "Nocturne", light and dark, on the kit's tokens |
-| `fonts.rs` | The bundled pixel fonts (Jersey 10 for titles and controls, Gamme Dot for text), registered through the kit at start-up, and `Pixel`: Gamme's own texts at whole multiples of their face's grid |
-| `look.rs` | Gamme's pixel look on the kit (`init_with`): the faces, corners notched by a cell, lines and a hard shadow a cell wide, every size on the grid of 4-pixel `CELL`s |
 | `appearance.rs` | Omarchy's colours or Gamme's: the choice, kept in the state folder, and its control |
 | `engraver.rs` | The one Verovio toolkit of the process, on its own thread; its resources unpacked once into the cache; a piece's pages, timemap, MIDI, written notes and slurs |
 | `score.rs` | A piece engraved: its pages, where its measures and notes sit, the cursor at each moment |
@@ -94,7 +92,8 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `progress.rs` | What a piece's runs earned (design §5.4): stars (never lowered), best score per speed, the last 200 runs, one file per piece in `$XDG_STATE_HOME/gamme/progress`, read leniently and written atomically; the home screen's stars, the end's "New best" |
 | `run_end.rs` | The end of a run: the measures most missed and Rework's plan (pure), and the dialog that shows them with the stars |
 | `flash.rs` | The judgements on screen, fading (pure), and every colour and size they are drawn with, from the palette |
-| `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in pixel art on a grid of 4-pixel cells, the judgements flashing on the notes and keys, their words over them |
+| `pixel.rs` | The game's pixel art: its grid of 4-pixel `CELL`s, its bundled face (Jersey 10, painted in greyscale), the run's figures and the stars of its end; what is read or set stays the kit's |
+| `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in pixel art on the grid of `CELL`s, the judgements flashing on the notes and keys, their words over them |
 | `keyboard.rs` | The on-screen keyboard's keys and places, and the keys lit from outside (MIDI in) |
 | `wall_clock.rs` | The clock moved by the wall clock while no sound moves it (the piano not ready, no output) |
 | `clock.rs` | The play position shared with the audio thread (atomics): play, pause, seek, speed; the chords it waits at and the loop it goes round (spans of measures, apart or not), obeyed by whoever steps it (`step`, `commit`); where the piece stood at a key's instant (`position_at`) |
@@ -121,11 +120,6 @@ Besides `src/`:
     keys and clicks into its display;
   - `brand.py`: writes the mark's SVGs and the icon's SVG and PNGs from one pixel grid; edit the
     grid there and run `python3 tools/brand.py`, never a generated file;
-  - `icons.py`: writes the pixel icons (`assets/icons/`, 7 x 7 cells) from their grids; edit a
-    grid there, never a generated file;
-  - `fonts.py`: writes the bundled pixel fonts (`assets/fonts/`: Jersey 10, and Gamme Dot, a
-    changed DotGothic16) from their pinned upstream files; needs fontTools, never a generated
-    file edited by hand;
   - `version.sh`, `changelog.sh`, `package.sh`: the version, the notes and the archive of a
     build (`docs/releases.md`);
   - `test-install.sh`: `install.sh` and `gamme update` run against fake releases from a local

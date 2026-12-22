@@ -7,7 +7,8 @@
 //! note is outlined in a darker shade of its colour, lit along its left edge, and dithered at its
 //! top, where it ends. A key sounds in its hand's colour while the piece plays it, and in the hit
 //! colour while it is lit from outside ([`Lights`]: the keys the player strikes); a key that
-//! sounds is pressed: it sinks into its front edge.
+//! sounds is pressed: it sinks into its front edge. The black keys are the night's colour, or a
+//! slate where the night would melt into the ground above them.
 //!
 //! A judgement (`flash.rs`) flashes in its grade's colour on the note it judged, while that note
 //! is near the keys, and on its key, and its word rises over the key and fades, a cell at a time:
@@ -17,13 +18,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_design_system::Palette;
-use gpui_design_system::color::{hex, mix};
+use gpui_design_system::color::{contrast, hex, mix};
 use gpui_kit::*;
 
 use crate::flash::{self, Flashes, Inks};
-use crate::fonts;
 use crate::keyboard::{Keyboard, Lights, is_black};
-use crate::look::CELL;
+use crate::pixel::{self, CELL};
 use crate::theme;
 use crate::timeline::{Hand, Timeline};
 
@@ -41,20 +41,33 @@ struct Look {
     now: Hsla,
     white: Hsla,
     black: Hsla,
+    /// Around a black key.
+    rim: Hsla,
     gap: Hsla,
     inks: Inks,
 }
 
+/// The least contrast of a black key with the ground above it, and with the white keys.
+const KEY_CONTRAST: f32 = 3.;
+
 impl Look {
     fn of(p: &Palette) -> Self {
         let (paper, night) = (hex(theme::PAPER), hex(theme::NIGHT));
+        let gap = mix(night, paper, 0.35);
+        let (black, rim) = if contrast(night, p.card) >= KEY_CONTRAST {
+            (night, gap)
+        } else {
+            // Halfway for the eye between a dark ground and the white keys, rimmed by the night.
+            (mix(night, paper, 0.46), night)
+        };
         Self {
             ground: p.card,
             line: p.line,
             now: p.line2,
             white: paper,
-            black: night,
-            gap: mix(night, paper, 0.35),
+            black,
+            rim,
+            gap,
             inks: Inks::of(p),
         }
     }
@@ -238,7 +251,7 @@ pub fn falling(
     // The canvas paints its words in the text style around it.
     div()
         .size_full()
-        .font_family(fonts::TITLE)
+        .font_family(pixel::FACE)
         .text_size(px(flash::WORD_SIZE))
         .child(notes)
 }
@@ -372,7 +385,7 @@ fn paint(
     for key in keyboard.keys().filter(|&key| is_black(key)) {
         let (x, w) = layout.key(key);
         let (fill, down) = color(key, look.black);
-        quad(Rect::new(x, top, w, black_height), look.gap);
+        quad(Rect::new(x, top, w, black_height), look.rim);
         quad(
             Rect::new(x + 1., top, (w - 2.).max(1.), black_height - 1.),
             fill,
@@ -425,7 +438,9 @@ fn paint(
         ));
         // A word that cannot be shaped is not said; the flash on the key still shows.
         let text_at = point(at.x + px(((place.wide - wide) / 2.).round()), at.y);
-        let _ = line.paint(text_at, px(tall), TextAlign::Left, None, window, cx);
+        let _ = pixel::greyscale(window, cx, |window, cx| {
+            line.paint(text_at, px(tall), TextAlign::Left, None, window, cx)
+        });
     }
 }
 
@@ -436,7 +451,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gpui_design_system::appearance::{Appearance, Source, appear};
-    use gpui_design_system::color::hex;
+    use gpui_design_system::color::{contrast, hex};
+    use gpui_design_system::omarchy::palette_from_toml;
     use gpui_design_system::theme::Shade;
     use gpui_design_system::{Identity, Theme, palette};
     use gpui_kit::{
@@ -445,12 +461,13 @@ mod tests {
     };
 
     use super::{
-        CELL, LOOKAHEAD_MS, Layout, Rect, falling, note_cells, on_grid, word_place, word_tall,
+        CELL, KEY_CONTRAST, LOOKAHEAD_MS, Layout, Look, Rect, falling, note_cells, on_grid,
+        word_place, word_tall,
     };
     use crate::flash::{self, Flashes};
     use crate::keyboard::{Keyboard, Lights};
+    use crate::theme;
     use crate::timeline::{Hand, Note, Timeline};
-    use crate::{look, theme};
 
     /// Two octaves from C3, 14 white keys of 5 cells in 72 cells, over 125 cells of height.
     fn layout() -> Layout {
@@ -558,6 +575,28 @@ mod tests {
         assert_eq!(on_grid(-2.1), -4.);
     }
 
+    #[test]
+    fn the_black_keys_stand_out_from_the_ground_and_from_the_white_keys() {
+        let desktop = |background, foreground| {
+            palette_from_toml(&format!(
+                "background = \"{background}\"\nforeground = \"{foreground}\"\naccent = \"#7c5cff\"\n"
+            ))
+            .unwrap()
+        };
+        for (name, p) in [
+            ("Nocturne, dark", theme::nocturne(Shade::Dark)),
+            ("Nocturne, light", theme::nocturne(Shade::Light)),
+            ("a dark desktop", desktop("#16141f", "#e8e6f0")),
+            ("a light desktop", desktop("#f5f5fb", "#1a1830")),
+        ] {
+            let look = Look::of(&p);
+            for (what, behind) in [("the ground", look.ground), ("a white key", look.white)] {
+                let ratio = contrast(look.black, behind);
+                assert!(ratio >= KEY_CONTRAST, "{name}: {ratio:.2} with {what}");
+            }
+        }
+    }
+
     /// A piece paused at its start, drawn as the play screen draws it: nothing asks for a frame.
     struct Paused(Arc<Timeline>);
 
@@ -591,7 +630,7 @@ mod tests {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             let identity = Identity::new("Gamme").themes([nocturne]);
-            gpui_design_system::init_with(identity, look::gamme(), cx);
+            gpui_design_system::init(identity, cx);
         });
         let note = |key, hand| Note {
             key,
@@ -609,16 +648,20 @@ mod tests {
         cx.simulate_resize(size(px(580.), px(400.)));
         cx.run_until_parked();
 
-        // The ground is the palette's; the keys and the notes keep their colours in both shades.
+        // The ground is the palette's, the black keys follow it; the white keys and the notes keep
+        // their colours in both shades.
         let ground = |shade| theme::nocturne(shade).card;
-        let kept = [theme::PAPER, theme::NIGHT, theme::ACCENT, theme::SECOND].map(hex);
-        let count = |quads: &[(Bounds<ScaledPixels>, Hsla)]| {
-            kept.map(|color| quads.iter().filter(|(_, c)| *c == color).count())
+        let kept = [theme::PAPER, theme::ACCENT, theme::SECOND].map(hex);
+        let of = |quads: &[(Bounds<ScaledPixels>, Hsla)], color: Hsla| {
+            quads.iter().filter(|(_, c)| *c == color).count()
         };
+        let count = |quads: &[_]| kept.map(|color| of(quads, color));
+        let black = |shade| Look::of(&theme::nocturne(shade)).black;
         let dark = painted(cx);
         assert_eq!(dark[0].1, ground(Shade::Dark));
         // Two octaves at rest: 14 white keys and 10 black ones; a note in each hand.
-        assert_eq!(count(&dark), [14, 10, 1, 1]);
+        assert_eq!(count(&dark), [14, 1, 1]);
+        assert_eq!(of(&dark, black(Shade::Dark)), 10);
 
         cx.update(|_, cx| {
             let light = Appearance {
@@ -638,6 +681,8 @@ mod tests {
                 "frame {frame}: everything stays where it was"
             );
         }
-        assert_eq!(painted(cx)[0].1, ground(Shade::Light), "it was repainted");
+        let light = painted(cx);
+        assert_eq!(light[0].1, ground(Shade::Light), "it was repainted");
+        assert_eq!(of(&light, black(Shade::Light)), 10);
     }
 }

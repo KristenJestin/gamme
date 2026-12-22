@@ -11,12 +11,11 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_design_system::theme::{radius, target_palette};
-use gpui_design_system::{Corners, Skeleton, awaiting, look, palette, space};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_design_system::{Skeleton, awaiting, palette, space};
 use gpui_kit::*;
 
 use crate::flash::{self, Flash, Inks};
-use crate::fonts;
+use crate::pixel::{self, Greyscale};
 use crate::raster;
 use crate::score::{Cursor, Placed, Score};
 
@@ -257,6 +256,7 @@ impl ScoreView {
                 // A halo around each note judged, and its word over it, rising; the newest
                 // word by its note, an older one in its way lifted over it.
                 let mut judged = Vec::new();
+                let mut words = Vec::new();
                 let mut said: Vec<flash::Place> = Vec::new();
                 for &(flash, head) in marks.iter().rev().filter(|(_, head)| head.page == page) {
                     let (ink, strength) = (inks.get(flash.grade), flash.strength(now));
@@ -279,7 +279,7 @@ impl ScoreView {
                     let text = SharedString::from(flash.grade.word());
                     let tall = (size * 1.2).round();
                     let run = TextRun {
-                        font: font(fonts::TITLE),
+                        font: font(pixel::FACE),
                         ..window.text_style().to_run(text.len())
                     };
                     let line =
@@ -294,7 +294,7 @@ impl ScoreView {
                     );
                     let place = flash::lift(&said, over.left, over.wide, over.top, tall);
                     said.push(place);
-                    judged.push(
+                    words.push(Greyscale::new(
                         div()
                             .absolute()
                             .left(px(place.left))
@@ -303,12 +303,12 @@ impl ScoreView {
                             .px(px(flash::WORD_PAD))
                             .bg(p.card.opacity(flash::WORD_GROUND * strength))
                             .whitespace_nowrap()
-                            .font_family(fonts::TITLE)
+                            .font_family(pixel::FACE)
                             .text_size(px(size))
                             .line_height(px(tall))
                             .text_color(ink.opacity(strength))
                             .child(text),
-                    );
+                    ));
                 }
                 let line = moment.cursor.filter(|c| c.page == page).map(|c| {
                     div()
@@ -326,17 +326,14 @@ impl ScoreView {
                     .flex_none()
                     .w(px(page_width))
                     .h(px(height * k))
-                    // The page's paper takes the look's corners: rounded in the kit's own, square
-                    // in a pixel one (a page cannot be cut by a notch: GPUI does not clip).
-                    .when(look().corners == Corners::Rounded, |page| {
-                        page.rounded(radius::CARD)
-                    })
+                    .rounded(radius::CARD)
                     .bg(p.card)
                     .overflow_hidden()
                     .child(img(image.clone()).size_full())
                     .children(band)
                     .children(heads)
                     .children(judged)
+                    .children(words)
                     .children(line)
                     .into_any_element()
             })

@@ -20,23 +20,23 @@ use gpui_design_system::Palette;
 use gpui_design_system::color::hex;
 use gpui_kit::Hsla;
 
-use crate::fonts;
 use crate::judge::{Grade, Judgement};
+use crate::pixel;
 use crate::theme;
 
 /// How long a judgement shows.
 pub const FLASH: Duration = Duration::from_millis(700);
 /// How far a word rises while it fades, in pixels: six cells of the falling notes' grid.
 pub const RISE: f32 = 24.;
-/// The size of a word over the keys, in pixels: the title face (Jersey 10) at its own grid.
-pub const WORD_SIZE: f32 = fonts::TITLE_GRID;
+/// The size of a word over the keys, in pixels: the pixel face at its own size.
+pub const WORD_SIZE: f32 = pixel::SIZE;
 /// The room on either side of a word over the keys, on the ground's colour, in pixels: a cell.
 pub const WORD_PAD: f32 = 4.;
 /// How opaque the ground under a word over the keys is, at its brightest.
 pub const WORD_GROUND: f32 = 0.85;
-/// The size of a word over an engraved note, in pixels: the title face (Jersey 10) at its own
-/// grid.
-pub const SCORE_WORD_SIZE: f32 = fonts::TITLE_GRID;
+/// The size of a word over an engraved note, in pixels: the pixel face at its own
+/// size.
+pub const SCORE_WORD_SIZE: f32 = pixel::SIZE;
 /// How far a flash spreads around an engraved notehead at its brightest, in pixels.
 pub const HALO: f32 = 6.;
 /// How much of its grade's colour a key or a note takes at the brightest of a flash.

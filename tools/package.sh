@@ -18,10 +18,9 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/$name"
 install -m 0755 "$binary" "$work/$name/gamme"
 install -m 0644 "$root/LICENSE" "$work/$name/LICENSE"
-# The fonts' licences in one file: the design system's Geist, then Gamme's own pixel fonts.
-cat "$root/assets/fonts/OFL.txt" \
-  <(printf '\n\n') "$root/assets/fonts/Jersey10-OFL.txt" \
-  <(printf '\n\n') "$root/assets/fonts/GammeDot-OFL.txt" >"$work/$name/LICENSE-fonts.txt"
+# The fonts' licences in one file: the design system's Geist, then the game's Jersey 10.
+cat "$root/assets/fonts/OFL.txt" <(printf '\n\n') "$root/assets/fonts/Jersey10-OFL.txt" \
+  >"$work/$name/LICENSE-fonts.txt"
 chmod 0644 "$work/$name/LICENSE-fonts.txt"
 (cd "$root/packaging/linux" && find gamme.desktop icons -type f | sort) | while read -r file; do
   case "$file" in

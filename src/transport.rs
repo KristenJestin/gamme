@@ -24,15 +24,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_design_system::{
-    Button, Icon, Segmented, Select, SelectOption, Switch, look, palette, space,
+    Button, Icon, Segmented, Select, SelectOption, Switch, Type as _, palette, space,
 };
 use gpui_kit::*;
 
 use crate::flash::{self, Flashes};
-use crate::fonts::Pixel as _;
 use crate::icons;
 use crate::judge::Live;
 use crate::midi_in::{MidiIn, Played};
+use crate::pixel;
 use crate::player::{Player, Sound};
 use crate::practice::{self, Choice, Playing, Practice};
 use crate::run_end::{self, Summary};
@@ -461,7 +461,7 @@ impl Transport {
         let waiting = self.player.clock.held().then(|| {
             div()
                 .id("transport-waiting")
-                .pixel_text()
+                .ui_text()
                 .text_color(p.acc)
                 .whitespace_nowrap()
                 .child(format!("Waiting for {}…", choice.playing.words()))
@@ -488,15 +488,25 @@ impl Transport {
                 .items_center()
                 .gap(space::MD)
                 .children(said.into_iter().map(|(what, value)| {
+                    // The game's own figures are in pixel art, what else is said is text.
+                    let value = match what {
+                        "Score" | "Combo" | "Accuracy" => {
+                            pixel::figure(&value, p.text).into_any_element()
+                        }
+                        _ => div()
+                            .text_color(p.text)
+                            .semibold()
+                            .child(value)
+                            .into_any_element(),
+                    };
                     div()
                         .flex()
-                        .items_baseline()
-                        .gap(space::SM)
-                        .pixel_text()
+                        .items_center()
+                        .gap(space::XS)
+                        .ui_text()
                         .whitespace_nowrap()
                         .child(div().text_color(p.mute).child(what))
-                        // The run's figures in the title face, as a game says them.
-                        .child(div().pixel_title(1.).text_color(p.text).child(value))
+                        .child(value)
                 }))
         });
         let rework = self.rework_at_hand().map(|plan| {
@@ -536,7 +546,7 @@ impl Transport {
             .child(
                 div()
                     .id("transport-loop")
-                    .pixel_text()
+                    .ui_text()
                     .text_color(if looped { p.text } else { p.mute })
                     .whitespace_nowrap()
                     .child(label),
@@ -554,7 +564,7 @@ impl Transport {
             .gap_y(space::SM)
             .child(
                 div()
-                    .pixel_text()
+                    .ui_text()
                     .text_color(p.mute)
                     .whitespace_nowrap()
                     .child("You play (h)"),
@@ -717,7 +727,7 @@ impl Render for Transport {
             .gap(space::SM)
             .px(space::XL)
             .py(space::MD)
-            .border_t(look().border)
+            .border_t_1()
             .border_color(p.line)
             .bg(p.bg)
             .child(
@@ -731,7 +741,7 @@ impl Render for Transport {
                     .child(
                         div()
                             .id("transport-position")
-                            .pixel_text()
+                            .ui_text()
                             .text_color(p.text)
                             .whitespace_nowrap()
                             .child(place),
@@ -751,7 +761,7 @@ impl Render for Transport {
                             .flex_1()
                             // A long error wraps in the bar, which grows, not past the window.
                             .min_w_0()
-                            .pixel_text()
+                            .ui_text()
                             .text_color(p.mute)
                             .child(sound),
                     )
@@ -760,7 +770,7 @@ impl Render for Transport {
             .children(
                 self.notice
                     .clone()
-                    .map(|notice| div().id("transport-notice").pixel_text().child(notice)),
+                    .map(|notice| div().id("transport-notice").ui_text().child(notice)),
             )
     }
 }
@@ -768,8 +778,59 @@ impl Render for Transport {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use gpui_design_system::color::contrast;
+    use gpui_design_system::omarchy::palette_from_toml;
+    use gpui_design_system::{Button, Identity, Palette, Theme, palette};
+    use gpui_kit::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
+    };
+
     use super::{Sound, Stage, sound_text, time_text};
     use crate::soundfont::SMALL_PIANO;
+
+    /// An invented light theme of the desktop.
+    fn light_desktop() -> Palette {
+        palette_from_toml(
+            "background = \"#f5f5fb\"\nforeground = \"#1a1830\"\naccent = \"#7c5cff\"\n",
+        )
+        .unwrap()
+    }
+
+    /// The loop's buttons on the bar's ground.
+    struct LoopButtons;
+
+    impl Render for LoopButtons {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .bg(palette(cx).bg)
+                .child(Button::secondary("transport-loop-a", "A"))
+                .child(Button::secondary("transport-loop-b", "B"))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_loop_s_buttons_read_with_a_light_theme_of_the_desktop(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let light = Theme::new("light", "Light", |_| light_desktop());
+            gpui_design_system::init(Identity::new("Gamme").themes([light]), cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| LoopButtons);
+        cx.run_until_parked();
+        let ink = light_desktop().text;
+        let grounds: Vec<_> = cx
+            .update(|window, _| window.painted_quads())
+            .iter()
+            .filter_map(|quad| quad.background.as_solid())
+            .filter(|ground| ground.a > 0.1)
+            .collect();
+        assert!(!grounds.is_empty());
+        // Whatever is painted under their words, the words read on it.
+        for ground in grounds {
+            assert!(contrast(ink, ground) >= 4.5, "{ground:?}");
+        }
+    }
 
     #[test]
     fn time_reads_minutes_and_seconds() {

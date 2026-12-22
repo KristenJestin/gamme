@@ -282,23 +282,15 @@ dark until chosen) or Omarchy (the desktop's theme, followed as it changes). Off
 window shows Nocturne whatever is chosen, and the control says why Omarchy is not available. The
 choice applies at once and is kept in `$XDG_STATE_HOME/gamme/appearance.json`.
 
-The style is pixel art everywhere except the score, which stays engraved. The design system draws
-every component in Gamme's pixel look (`src/look.rs`): corners cut by a cell, lines a cell wide, a
-hard shadow under the controls that a pressed button moves onto, every size on a grid of 4-pixel
-cells, and pixel icons (`python3 tools/icons.py` writes them). The kit sets its own texts at its
-own sizes, which are not yet whole multiples of the pixel fonts' grids: those texts are a little
-soft until the kit can snap them. The falling notes and the keys are drawn on the same grid: a
-note is outlined in a darker shade of its colour, lit along its left edge and frayed at its top,
-and a key that sounds sinks into its front edge.
+**Pixel art is for the game**: the falling notes, the keyboard, the judgements' flashes and words,
+the figures of the score, the combo and the accuracy, and the stars of the end of a run
+(`src/pixel.rs`, `src/falling.rs`), on a grid of 4-pixel cells. The score stays engraved, and what is
+read or set (titles, texts, buttons, the home and settings screens) is the design system's, as in the
+other applications on it. The keyboard's black keys are the night's colour on a light ground and a
+slate on a dark one: at least 3:1 with the ground above them and with the white keys.
 
-The type is two pixel fonts, bundled: **Jersey 10** (Sarah Cadigan-Fried) for the titles and the
-buttons, and **Gamme Dot** for the text. Gamme Dot is DotGothic16 (Fontworks) changed for Gamme:
-its letters, drawn half a pixel off the em's grid, are put on it, so that they are sharp; its "ç" stood a row above the other lowercase letters and is put back on the baseline, the narrow
-no-break space French puts before `: ; ! ?` is added, and only the Latin scripts are kept.
-`python3 tools/fonts.py` writes both from their upstream files, pinned and checked (it needs
-fontTools, which the build does not). A pixel font is set only at its own size or a whole
-multiple of it (16 pixels for Gamme Dot, 18.67 for Jersey 10), and in greyscale, so that its pixels
-stay whole.
+The figures and the judgements' words are in **Jersey 10** (Sarah Cadigan-Fried), bundled as
+published, at its own pixel size (18.67 pixels to the em) and in greyscale, where it is sharp.
 
 ## Building
 
@@ -311,11 +303,9 @@ whose C++ takes about 35 minutes to compile the first time. `AGENTS.md` says how
 
 ## Licence
 
-AGPL-3.0-only (see `LICENSE`). The bundled fonts are under the SIL Open Font License 1.1: Geist
-and Geist Mono, from the design system (`assets/fonts/OFL.txt`), Jersey 10
-(`assets/fonts/Jersey10-OFL.txt`) and Gamme Dot, a Modified Version of DotGothic16
-(`assets/fonts/GammeDot-OFL.txt`); a release holds the three in `LICENSE-fonts.txt`. Verovio is
-LGPL-3.0-or-later. The
+AGPL-3.0-only (see `LICENSE`). The bundled Geist and Geist Mono fonts, from the design system,
+are under the SIL Open Font License (`assets/fonts/OFL.txt`), and so is Jersey 10
+(`assets/fonts/Jersey10-OFL.txt`). Verovio is LGPL-3.0-or-later. The
 SoundFonts are downloaded, not distributed with Gamme: the small upright is the FreePats project's
 *Upright Piano KW* (CC0 1.0), the concert grand is Alexander Holm's *Salamander Grand Piano*,
 packed by FreePats (CC BY 3.0: credit to Alexander Holm).

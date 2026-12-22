@@ -5,20 +5,19 @@ mod desktop;
 mod engraver;
 mod falling;
 mod flash;
-mod fonts;
 mod home;
 mod icons;
 mod judge;
 mod keyboard;
 mod latency;
 mod library;
-mod look;
 mod midi_in;
 mod midi_out;
 mod passages;
 mod paths;
 mod piano;
 mod piece_file;
+mod pixel;
 mod play_screen;
 mod player;
 mod practice;
@@ -155,8 +154,8 @@ fn window(opening: Option<play_screen::Opening>) {
                     theme::nocturne,
                 )])
                 .desktop(desktop);
-            fonts::register(cx);
-            gpui_design_system::init_with(identity, look::gamme(), cx);
+            gpui_design_system::init(identity, cx);
+            pixel::register(cx);
             appearance::restore(cx);
             let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
             let options = WindowOptions {
