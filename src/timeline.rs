@@ -424,10 +424,39 @@ impl Timeline {
             }
         }
 
+        // Verovio cuts the times of its MIDI to the tick before, but not those of its timemap. A
+        // barline may fall between two ticks, past a repeat sign inside a measure (on a 64th note,
+        // say): its notes are then up to a tick early, which in a slow piece is more than
+        // `BARLINE_MS`. They are put back on it.
+        let barlines: Vec<(f64, f64)> = events
+            .iter()
+            .filter(|event| event.measure_on.is_some())
+            .map(|event| (event.qstamp * read.ticks_per_beat as f64, event.tstamp))
+            .collect();
+        let struck_at = |note: &Raw| {
+            let tick = note.start;
+            let on = read.tempo.ms(tick);
+            let next = barlines.partition_point(|&(at, _)| at < tick as f64);
+            let Some(&(at, barline)) = barlines.get(next) else {
+                return on;
+            };
+            // A whole tick before is another moment: a grace note, in the slowest pieces.
+            let cut = at - (tick as f64) < 1. - 1e-6;
+            let early = barline - on;
+            // Where the two do not tell the same time (the tempo changed on such a barline, and is
+            // cut with it), no more than a tick and the timemap's rounding is made up for.
+            let most = read.tempo.ms(tick + 1) - on + 1.;
+            // The shortest notes may be over by then.
+            let sounds = barline < read.tempo.ms(note.end);
+            match cut && early > BARLINE_MS && early <= most && sounds {
+                true => barline,
+                false => on,
+            }
+        };
         let times: Vec<(f64, f64)> = read
             .notes
             .iter()
-            .map(|note| (read.tempo.ms(note.start), read.tempo.ms(note.end)))
+            .map(|note| (struck_at(note), read.tempo.ms(note.end)))
             .collect();
         let struck = |onset: &Onset, key: Option<u8>| {
             read.notes.iter().zip(&times).any(|(note, &(on, _))| {
@@ -1338,6 +1367,30 @@ mod tests {
             vec![53, 81],
         ];
         assert_eq!(played, wanted);
+    }
+
+    /// At 10 quarters a minute a tick lasts 12.5 ms: a note of one tick, cut from a barline almost a
+    /// tick later, is over when the barline comes.
+    #[test]
+    fn a_note_put_back_on_its_barline_still_ends_after_it_starts() {
+        let beat = u32::from(PPQ);
+        let upper = vec![
+            note(0, 72, true),
+            note(beat, 72, false),
+            note(0, 74, true),
+            note(1, 74, false),
+        ];
+        let midi = smf(vec![vec![meta(0, tempo(6_000_000))], upper]);
+        let barline = Event {
+            qstamp: 1. + 0.99 / f64::from(PPQ),
+            ..event(6013., &[], Some("m2"))
+        };
+        let events = [event(0., &[], Some("m1")), barline];
+        let timeline = Timeline::from_engraved(&midi, &events, &HashMap::new()).unwrap();
+        assert_eq!(timeline.notes().len(), 2);
+        for note in timeline.notes() {
+            assert!(note.off_ms > note.on_ms, "{note:?}");
+        }
     }
 
     #[test]

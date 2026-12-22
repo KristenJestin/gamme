@@ -2,8 +2,8 @@
 <!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
 <!-- Written for Gamme's tests; CC0, free to use and redistribute. Three measures for two hands at 20
      quarters a minute. The repeat sign falls inside the second, before its last 64th note, an upbeat
-     to the third: what follows the sign, the repeat included, starts between two ticks of a MIDI
-     file. No two measures share a key. -->
+     to the third: the measures played again, and the third, start between two ticks of Verovio's
+     MIDI. No two measures share a key. -->
 <score-partwise version="4.0">
   <work>
     <work-title>Slow Upbeat</work-title>
