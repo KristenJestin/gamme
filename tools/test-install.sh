@@ -108,7 +108,8 @@ download="$base/dl/releases/download"
 # A fake archive of the version $1, made by tools/package.sh, its `gamme` answering --version for
 # the channel $2. With $3 = broken, its `gamme` fails as a binary missing a library does; with
 # wrong-sum, the sum published is not its own; with no-archive or no-sum, that file is not there;
-# with cut, the archive lacks its end, its `gamme` whole, and the sum is what is left's.
+# with cut, the archive lacks its end, its `gamme` whole, and the sum is what is left's; with uninstalls,
+# its `gamme` is uninstalled when it is run, and answers as a program that is not there.
 make_archive() {
   local version=$1 channel=$2 how=${3:-}
   local fake="$tmp/build/gamme" out="$tmp/www/dl/releases/download/v$version"
@@ -116,6 +117,8 @@ make_archive() {
   mkdir -p "$tmp/build"
   if [ "$how" = broken ]; then
     printf '#!/bin/sh\necho "gamme: error while loading shared libraries: libfake.so.1" >&2\nexit 127\n' >"$fake"
+  elif [ "$how" = uninstalls ]; then
+    printf '#!/bin/sh\n%s "%s" --uninstall >/dev/null 2>&1\nexit 127\n' "${shell[*]}" "$script" >"$fake"
   else
     printf '#!/bin/sh\nif [ "${1:-}" = --version ]; then echo "gamme %s (%s, 0123456789ab)"; fi\n' \
       "$version" "$channel" >"$fake"
@@ -507,20 +510,38 @@ install_sh --version 0.1.0
 check "a folder that cannot be flushed is said, not undone" \
   eval 'exited 0 && said "a power cut now could bring the former version back" && kept'
 
+# A `flock` that makes $tmp/asked when it is asked to wait for a turn that another program has: tried
+# without waiting first, on the very descriptor given, so that whoever asked is certain to wait.
+mkdir "$tmp/flock-says"
+{
+  printf '#!/bin/sh\nif [ "$1" = -w ] && ! "%s" -n "$3"; then : >"%s"; fi\n' "$(command -v flock)" "$tmp/asked"
+  printf 'exec "%s" "$@"\n' "$(command -v flock)"
+} >"$tmp/flock-says/flock"
+chmod 0755 "$tmp/flock-says/flock"
+# Waits for one of these files, twenty seconds at most.
+wait_for() {
+  local file
+  for _ in $(seq 400); do
+    for file in "$@"; do [ ! -e "$file" ] || return 0; done
+    sleep 0.05
+  done
+  return 1
+}
+
 # While an update holds the folder, between reading which build is in place and replacing it, an
 # install waits: its new binary flushed, the former one still there.
 echo none >"$tmp/fails"
 : >"$tmp/synced"
+cp "$tmp/flock-says/flock" "$tmp/sync/flock"
 exec 8<"$bin"
 flock 8
-install_sh --version 0.1.1 8<&- &
-for _ in $(seq 100); do
-  [ -s "$tmp/synced" ] && break
-  sleep 0.05
-done
-sleep 0.5
+{
+  install_sh --version 0.1.1
+  : >"$tmp/over"
+} 8<&- &
+wait_for "$tmp/asked" "$tmp/over" || true
 check "an install waits for the update that is replacing the binary" \
-  eval '[ -s "$tmp/synced" ] && installed "gamme 0.1.0 (stable, 0123456789ab)"'
+  eval '[ -e "$tmp/asked" ] && [ -s "$tmp/synced" ] && installed "gamme 0.1.0 (stable, 0123456789ab)"'
 exec 8<&-
 wait "$!"
 check "an install that waited is done once the update ends" \
@@ -737,27 +758,12 @@ check "--uninstall: the pieces, the progress, the settings and the channel stay"
 
 # An uninstall while another program has its turn to replace the binary: it waits, then removes what was
 # put in place. No test here counts on a delay: the one that has its turn makes $tmp/holding, then waits
-# for $tmp/go, made once the uninstall asks for its turn (a `flock` that says so) or is over.
-mkdir "$tmp/flock-says"
-{
-  printf '#!/bin/sh\ncase "$1" in -w) : >"%s" ;; esac\n' "$tmp/asked"
-  printf 'exec "%s" "$@"\n' "$(command -v flock)"
-} >"$tmp/flock-says/flock"
-chmod 0755 "$tmp/flock-says/flock"
+# for $tmp/go, made once the uninstall waits for its turn ($tmp/flock-says) or is over.
 # Lines of a `sh` program: says that it has its turn, then waits for $tmp/go, for less than an update
 # waits for a build to say its version.
 pauses() {
   printf ': >"%s"\n' "$tmp/holding"
   printf 'for _ in $(seq 240); do\n  [ ! -e "%s" ] || break\n  sleep 0.05\ndone\n' "$tmp/go"
-}
-# Waits for one of these files, twenty seconds at most.
-wait_for() {
-  local file
-  for _ in $(seq 400); do
-    for file in "$@"; do [ ! -e "$file" ] || return 0; done
-    sleep 0.05
-  done
-  return 1
 }
 # Uninstalls while the process $1, started just before, has its turn; what that one says is in the
 # folder $2. $status is what the uninstall exits with, $other what the process does.
@@ -801,6 +807,40 @@ sync_folder="$tmp/mv-holds"
 install_apart "$tmp/one" --version 0.1.1 &
 check "--uninstall while an install replaces the binary: nothing is left once both are over" \
   eval 'uninstall_meeting "$!" "$tmp/one" && exited 0 && [ "$other" -eq 0 ] && all_removed'
+
+# An uninstall while an install still unpacks, before it asks for its turn: the `tar` it calls uninstalls.
+mkdir "$tmp/tar-removes"
+printf '#!/bin/sh\n%s "%s" --uninstall >/dev/null 2>&1\nexec "%s" "$@"\n' \
+  "${shell[*]}" "$script" "$(command -v tar)" >"$tmp/tar-removes/tar"
+chmod 0755 "$tmp/tar-removes/tar"
+fresh_home uninstall-meets-unpacking
+install_sh --version 0.1.0
+sync_folder="$tmp/tar-removes"
+install_sh --version 0.1.1
+check "--uninstall while an install unpacks over a build: it is not put back, said, exit 1" \
+  eval 'exited 1 && said "was uninstalled meanwhile" && all_removed && temp_removed'
+fresh_home uninstall-meets-first-install
+install_sh --version 0.1.1
+check "--uninstall while a first install unpacks: there was nothing to remove, it is installed" \
+  eval 'exited 0 && installed "gamme 0.1.1 (stable, 0123456789ab)" && nothing_beside && exec_line'
+sync_folder=
+
+# An uninstall between the end of an install's turn and its asking the new binary for its version.
+make_archive 0.7.0 stable uninstalls
+tag_only api 0.7.0
+fresh_home uninstall-behind-install
+install_sh --version 0.7.0
+check "--uninstall right behind an install: it does not say that it stays installed" \
+  eval 'exited 0 && said "was uninstalled meanwhile" && ! said "stays installed" && all_removed'
+
+# What an install or an update killed while it wrote the launcher's files left.
+fresh_home uninstall-launcher-leftovers
+install_sh
+: >"$data/applications/.gamme.desktop.new"
+: >"$data/icons/hicolor/scalable/apps/.gamme.svg.new"
+: >"$data/icons/hicolor/48x48/apps/.gamme.png.new"
+install_sh --uninstall
+check "--uninstall: the launcher's files left half written are removed" eval 'exited 0 && all_removed'
 
 # A folder that cannot be locked: a `flock` that fails as on a file system without locks, or for a turn
 # that never comes; then a folder that cannot be read.
@@ -1128,6 +1168,25 @@ else
   check "update: --channel giving the version that ran puts it back when another took its place" \
     eval 'exited 0 && installed "gamme $this (stable, 0123456789ab)" && chosen "\"channel\":\"stable\""'
   api_root=up
+
+  # An uninstall while an update has not asked for its turn yet: the `tar` or the `curl` it calls
+  # uninstalls.
+  gone_for_good() { exited 1 && said "was uninstalled meanwhile" && all_removed && nothing_chosen; }
+  runs_first "$tmp/tar-uninstalls" tar "${shell[*]} '$script' --uninstall"
+  fresh_binary update-uninstalled
+  mkdir "$data"
+  update_meeting "$tmp/tar-uninstalls" --channel stable
+  check "update: Gamme uninstalled while it unpacks is not put back, said, exit 1" gone_for_good
+  # A build with nothing to install says so as well: a local one, which stable gives its own version.
+  if [ "$built" = local ]; then
+    runs_first "$tmp/curl-uninstalls" curl "${shell[*]} '$script' --uninstall"
+    api_root=up-same
+    fresh_binary update-uninstalled-same
+    mkdir "$data"
+    update_meeting "$tmp/curl-uninstalls"
+    check "update: nor does it say that it is up to date" gone_for_good
+    api_root=up
+  fi
 
   # The channel is kept while the folder is held: the file written first is a pipe, where the update
   # waits for whoever reads it. A pipe cannot be flushed, so the channel is then not kept, and said.

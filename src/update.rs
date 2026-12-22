@@ -1687,6 +1687,25 @@ mod tests {
         assert!(fake.nothing_left());
     }
 
+    #[test]
+    fn a_build_uninstalled_meanwhile_is_not_put_back() {
+        let fake = Fake::new("0.3.0", "stable", "main");
+        // Asked for its version once it is unpacked, before the update has its turn.
+        let script = format!(
+            "rm '{}'; echo 'gamme 0.4.0 (stable, 0123456789ab)'",
+            fake.binary().display()
+        );
+        fake.release_of("0.4.0", "", archive("0.4.0", &script));
+        let offer = newer(check(&fake));
+        let error = fake.here().install(&offer, &Watch::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("was uninstalled meanwhile"),
+            "{error}"
+        );
+        let folder = fake.binary().parent().unwrap().to_owned();
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+    }
+
     /// Puts 0.4.0 in the place of `fake`'s build, as `gamme update` does.
     fn update(fake: &Fake, flush: impl Fn(&Path) -> std::io::Result<()>) -> Result<Placed> {
         let binary = fake.binary();
