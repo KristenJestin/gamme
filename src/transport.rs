@@ -218,6 +218,10 @@ impl Transport {
 
     /// Whether the play screen shows the falling notes from now on.
     pub fn set_aid(&mut self, aid: bool) {
+        // The piece may have ended since the last tick: what is shown from now on is after the run.
+        if let Some(judge) = &mut self.judge {
+            judge.tick(&self.player.clock);
+        }
         self.aid = aid;
         self.follow_aid();
     }
@@ -229,7 +233,7 @@ impl Transport {
     }
 
     /// The run being played was aided once the falling notes were shown during it, while it played
-    /// or on a pause. Shown before it began, they are no aid.
+    /// or on a pause. Shown before it began or once it ended, they are no aid.
     fn follow_aid(&mut self) {
         let run = self.judge.as_ref().map_or(0, Live::runs);
         if run != self.aided_run {
@@ -238,7 +242,8 @@ impl Transport {
             self.begun = false;
         }
         self.begun |= self.player.clock.playing();
-        self.aided |= self.aid && self.begun;
+        let ended = self.judge.as_ref().is_some_and(Live::ended);
+        self.aided |= self.aid && self.begun && !ended;
     }
 
     /// Makes the end of a run that just ended, and shows it; hides the one shown once another
@@ -1117,10 +1122,12 @@ mod tests {
     }
 
     /// A run without a fault, at full speed, the falling notes gone; `midway` is what happens
-    /// halfway. The stars it earns.
-    fn stars_without_the_notes(
+    /// halfway, `after` what does once the piece is over, before a tick sees it. The stars it
+    /// earns.
+    fn stars_of_a_run(
         cx: &mut TestAppContext,
         midway: impl FnOnce(&mut Transport, &Clock),
+        after: impl FnOnce(&mut Transport),
     ) -> u8 {
         let (view, cx) = transport(cx);
         view.update(cx, |t, cx| {
@@ -1141,6 +1148,7 @@ mod tests {
                 }
             }
             go_to(NOTES * 500);
+            after(t);
             t.judge.as_mut().unwrap().tick(&clock);
             t.follow_aid();
             assert!(t.look_for_the_end(cx));
@@ -1150,26 +1158,33 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_run_without_the_notes_earns_the_third_star(cx: &mut TestAppContext) {
-        assert_eq!(stars_without_the_notes(cx, |_, _| {}), 3);
+        assert_eq!(stars_of_a_run(cx, |_, _| {}, |_| {}), 3);
+    }
+
+    #[gpui_kit::test]
+    fn the_notes_seen_once_the_piece_is_over_cost_nothing(cx: &mut TestAppContext) {
+        assert_eq!(stars_of_a_run(cx, |_, _| {}, |t| t.set_aid(true)), 3);
     }
 
     #[gpui_kit::test]
     fn the_notes_brought_back_for_a_moment_cost_the_run_its_third_star(cx: &mut TestAppContext) {
-        let stars = stars_without_the_notes(cx, |t, _| {
+        let midway = |t: &mut Transport, _: &Clock| {
             t.set_aid(true);
             t.set_aid(false);
-        });
+        };
+        let stars = stars_of_a_run(cx, midway, |_| {});
         assert_eq!(stars, 2);
     }
 
     #[gpui_kit::test]
     fn the_notes_brought_back_on_a_pause_cost_it_too(cx: &mut TestAppContext) {
-        let stars = stars_without_the_notes(cx, |t, clock| {
+        let midway = |t: &mut Transport, clock: &Clock| {
             clock.pause();
             t.set_aid(true);
             t.set_aid(false);
             clock.play();
-        });
+        };
+        let stars = stars_of_a_run(cx, midway, |_| {});
         assert_eq!(stars, 2);
     }
 
