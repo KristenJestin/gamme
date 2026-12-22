@@ -584,8 +584,8 @@ mod tests {
     /// The folder [`engraved_apart`] gives its score in, and takes the answer from.
     const APART: &str = "GAMME_TEST_ENGRAVED_APART";
 
-    /// What the engraver says of a score, in a process of its own: what ends that one is an error
-    /// here, and not the end of the tests.
+    /// What becomes of a score that is opened, checked then engraved, in a process of its own: what
+    /// ends that one is an error here, and not the end of the tests.
     fn engraved_apart(name: &str, score: &str) -> std::result::Result<Result<String>, String> {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join(name), score).unwrap();
@@ -601,7 +601,7 @@ mod tests {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            if started.elapsed().as_secs() > 60 {
+            if started.elapsed().as_secs() > 20 {
                 child.kill().unwrap();
                 child.wait().unwrap();
                 return Err("it never ended".into());
@@ -623,9 +623,20 @@ mod tests {
             return;
         };
         let folder = file.parent().unwrap();
+        // What fills the memory fills that much of it only.
+        let most = libc::rlimit {
+            rlim_cur: 4 << 30,
+            rlim_max: 4 << 30,
+        };
+        // SAFETY: `most` is only read, and lives through the call.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_AS, &most) }, 0);
         let engraver = Engraver::start(Some(folder.join("cache")));
         // It still engraves after a score it refused.
-        let engraved = engraver.engrave(&file);
+        let engraved = crate::library::open_score(&file)
+            .map_err(|why| why.to_string())
+            .and_then(|(kind, score)| {
+                engraver.engrave_score(kind, String::from_utf8(score).unwrap())
+            });
         let song = fixture("little-song.musicxml");
         assert!(engraver.engrave(Path::new(&song)).is_ok());
         let (answer, text) = match engraved {
@@ -732,6 +743,135 @@ mod tests {
             }
         }
         assert!(ended.is_empty(), "{ended:#?}");
+    }
+
+    const WHOLE: &str = "<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>";
+
+    /// The song with a second measure that starts with `start`.
+    fn longer(start: &str) -> String {
+        let second = format!("</measure><measure number=\"2\">{start}{WHOLE}</measure>");
+        song("</measure>", &second)
+    }
+
+    /// What some programs write, and Verovio ended on.
+    #[test]
+    fn a_real_score_that_ended_verovio_is_drawn() {
+        let clef =
+            r#"<attributes><clef number="2"><sign>F</sign><line>4</line></clef></attributes>"#;
+        let voice = r#"<direction><direction-type><principal-voice type="stop" symbol="none"/></direction-type></direction>"#;
+        // The last part ends without a meter, and a clef of it changes with a measure.
+        let free = "<attributes><time><senza-misura/></time></attributes>";
+        let bass = "<attributes><clef><sign>F</sign><line>4</line></clef></attributes>";
+        let last = longer(free);
+        let last = last.replacen(
+            "</part>",
+            &format!("<measure number=\"3\">{bass}{WHOLE}</measure></part>"),
+            1,
+        );
+        let part = last.find("<part id").unwrap()..last.find("</score-partwise>").unwrap();
+        let first = last[part.clone()].replace(free, "");
+        let second = last[part.clone()].replace("P1", "P2");
+        let two = format!("{}{first}{second}</score-partwise>", &last[..part.start]).replace(
+            "</part-list>",
+            r#"<score-part id="P2"><part-name>Flute</part-name></score-part></part-list>"#,
+        );
+        let mut wrong = Vec::new();
+        for (name, score) in [
+            ("the clef of no staff", longer(clef)),
+            ("the end of no voice", longer(voice)),
+            ("no meter", two),
+        ] {
+            let engraved = engraved_apart("a.musicxml", &score);
+            if !matches!(engraved, Ok(Ok(_))) {
+                wrong.push((name, engraved));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Small files that end Verovio, or that it never ends with: refused before it.
+    #[test]
+    fn a_score_that_makes_no_sense_is_refused_before_verovio() {
+        let forward = "<forward><duration>4</duration></forward>";
+        let shift = |staff: &str| {
+            format!(
+                r#"<direction><direction-type><octave-shift type="down"/></direction-type><staff>{staff}</staff></direction>"#
+            )
+        };
+        let divisions = |new: &str| {
+            let song = longer(forward);
+            song.replace("<divisions>1<", &format!("<divisions>{new}<"))
+        };
+        let meter = "<beats>4</beats><beat-type>4</beat-type>";
+        let repeat = r#"<barline location="right"><repeat direction="backward" times="2000000000"/></barline></measure>"#;
+        let groups = r#"<part-group type="start" number="1"/>"#.repeat(200_000);
+        let blank = format!(
+            "<lyric><text><![CDATA[{}]]></text></lyric></note>",
+            " ".repeat(200_000)
+        );
+        let musicxml = [
+            ("divisions of zero", divisions("0")),
+            ("divisions in two texts", divisions("<!-- 1 -->0")),
+            (
+                "a time that never ends",
+                longer("<forward><duration>2000000000</duration></forward>"),
+            ),
+            ("a staff far away", longer(&shift("30000"))),
+            ("a staff in hexadecimal", longer(&shift("0x7530"))),
+            (
+                "a note on a staff far away",
+                song(
+                    "<duration>1</duration>",
+                    "<duration>1</duration><staff>500000000</staff>",
+                ),
+            ),
+            ("no staff", song("<key>", "<staves>0</staves><key>")),
+            (
+                "too many staves",
+                song("<key>", "<staves>32767</staves><key>"),
+            ),
+            (
+                "a meter of zero",
+                song(
+                    meter,
+                    "<beats>3</beats><beat-type>4</beat-type><beats>2</beats><beat-type>0</beat-type>",
+                ),
+            ),
+            ("a repeat without end", song("</measure>", repeat)),
+            (
+                "groups in groups",
+                song("<part-list>", &format!("<part-list>{groups}")),
+            ),
+            ("a lyric of blanks", song("</note>", &blank)),
+        ];
+        let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();
+        let section = "<section>";
+        let expansion = |plist: &str| {
+            let itself = format!("<section><expansion xml:id=\"e\" plist=\"{plist}\"/>");
+            dance.replacen(section, &itself, 1)
+        };
+        let note = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let mei = [
+            ("an expansion in itself", expansion("#e")),
+            (
+                "a tuplet that stands for the beam it is in",
+                dance.replacen(
+                    note,
+                    &format!("<beam xml:id=\"b\">{note}<tuplet num=\"3\" numbase=\"2\" sameas=\"#b\"/></beam>"),
+                    1,
+                ),
+            ),
+        ];
+        let musicxml = musicxml.map(|(name, score)| (name, "a.musicxml", score));
+        let mei = mei.map(|(name, score)| (name, "a.mei", score));
+        let mut wrong = Vec::new();
+        for (name, file, score) in musicxml.into_iter().chain(mei) {
+            let engraved = engraved_apart(file, &score);
+            if !matches!(&engraved, Ok(Err(why)) if why.contains("no score has")) {
+                wrong.push((name, engraved));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Its reader runs the tools a text names, which open files.
