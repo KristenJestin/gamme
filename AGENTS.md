@@ -72,10 +72,13 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `library.rs` | The library in `$XDG_DATA_HOME/gamme/library`: import, list, remove, mark played, the hands and the practice kept per piece |
 | `piece_file.rs` | What an imported file is: MusicXML, MEI or MIDI, its title and composer, why it is refused |
 | `icons.rs` | The icons Gamme adds to the kit's (Lucide) |
-| `update.rs` | `gamme update`: the channel's latest build, its sum checked, the binary replaced |
+| `update.rs` | `gamme update`: the channel's latest build, its sum checked, the binary replaced; the same check, notes, download and replacement for the window (`Here`), and the fake releases of the tests |
+| `updates.rs` | Updating from the window: when it looks for a newer build, the download asked for, the channel chosen, the restart, nothing while a piece is open |
+| `update_view.rs` | What it looks like: the dialog of the main screen's button and the settings' Version section |
+| `progress_bar.rs` | A thin bar that fills, waiting to be in the kit |
 | `desktop.rs` | The launcher entry and the icon, written by `update` as `install.sh` writes them |
 | `paths.rs` | `$XDG_STATE_HOME/gamme`, `$XDG_CONFIG_HOME/gamme`, `$XDG_CACHE_HOME/gamme`, `$XDG_DATA_HOME`, `$XDG_DATA_HOME/gamme` and the library's folder |
-| `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects), written atomically, and the output they choose (`Settings::audio`) |
+| `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the check for new versions), written atomically, and the output they choose (`Settings::audio`) |
 | `settings.rs` | The settings page, from the kit's components; the latency's calibration, played along with clicks |
 | `touch.rs` | The touch of the player's keys on the built-in piano: the pure velocity curve (light, normal, heavy, fixed), applied before the keys enter `piano.rs`'s ring |
 | `theme.rs` | Gamme's palette, "Nocturne", light and dark, on the kit's tokens |

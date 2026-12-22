@@ -1,0 +1,836 @@
+//! Updating from the window (`docs/releases.md`, "From the window"): looks for a newer build at the
+//! start and every [`EVERY`], says it, downloads it when the player asks, and starts Gamme again on
+//! it when they ask. The work is `update.rs`'s, the same as `gamme update`'s, off the main thread;
+//! what it looks like is `update_view.rs`.
+//!
+//! While a piece is open ([`Updates::set_playing`]) nothing is looked for, said or restarted; a
+//! download already asked for goes on, silently. A failure is kept to be read where updates are
+//! shown, never a toast.
+//!
+//! A build put in place is run by the next start: a window goes on from the file it was started
+//! from.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui_design_system::{Toast, toast};
+use gpui_kit::{App, Context};
+use serde::{Deserialize, Serialize};
+
+use crate::config;
+use crate::update::{Cancelled, Checked, Following, Here, Offer, Offline, Watch, WrongSum};
+
+/// How often a newer build is looked for while the window stays open.
+const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How often the progress of a download is drawn.
+const REDRAW: Duration = Duration::from_millis(100);
+
+/// Why something failed, for the player.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Trouble {
+    Offline,
+    WrongSum,
+    Cancelled,
+    Other(String),
+}
+
+impl Trouble {
+    fn of(error: Box<dyn std::error::Error>) -> Self {
+        if error.is::<Offline>() {
+            Self::Offline
+        } else if error.is::<WrongSum>() {
+            Self::WrongSum
+        } else if error.is::<Cancelled>() {
+            Self::Cancelled
+        } else {
+            Self::Other(error.to_string())
+        }
+    }
+
+    fn why(&self) -> &str {
+        match self {
+            Self::Other(why) => why,
+            _ => "no connection",
+        }
+    }
+}
+
+/// Where the update stands.
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    /// Nothing newer is known.
+    Nothing,
+    /// The channel's latest, older than this build.
+    Older(String),
+    Available(Offer),
+    Downloading(Offer),
+    /// In place: the next start is this version. Its notes, when they were read.
+    Ready {
+        version: String,
+        notes: Vec<String>,
+    },
+}
+
+/// When the channel was last read, kept in the state folder to be said at the next start.
+#[derive(Serialize, Deserialize)]
+struct LastCheck {
+    at: u64,
+}
+
+const LAST_CHECK: &str = "update-check.json";
+
+fn last_check(state: &Path) -> Option<u64> {
+    let bytes = std::fs::read(state.join(LAST_CHECK)).ok()?;
+    let kept: LastCheck = serde_json::from_slice(&bytes).ok()?;
+    Some(kept.at)
+}
+
+fn keep_check(state: &Path, at: u64) {
+    // Said only: a failure to keep it costs nothing.
+    if let Ok(bytes) = serde_json::to_vec(&LastCheck { at }) {
+        let _ = config::write_private(state, LAST_CHECK, &bytes);
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// The binary to run once the window has closed, when a restart was asked.
+static RESTART: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The restart asked for, once: `main.rs` runs it when the window has closed.
+pub fn restart_asked() -> Option<PathBuf> {
+    RESTART.lock().ok()?.take()
+}
+
+fn quit_to(binary: PathBuf, cx: &mut App) {
+    if let Ok(mut restart) = RESTART.lock() {
+        *restart = Some(binary);
+    }
+    cx.quit();
+}
+
+pub struct Updates {
+    /// The build that runs; none when it cannot tell where it is installed, and nothing is done.
+    here: Option<Here>,
+    following: Option<Following>,
+    /// Whether it looks for a newer build by itself: the settings', once they are read.
+    checks: bool,
+    checking: bool,
+    /// Told apart from a check whose channel is no longer the one followed.
+    turn: u64,
+    /// When the channel was last read, and whether it was since the window opened.
+    checked: Option<u64>,
+    fresh: bool,
+    check_failed: Option<Trouble>,
+    download_failed: Option<Trouble>,
+    restart_failed: Option<String>,
+    state: State,
+    watch: Arc<Watch>,
+    /// A piece is open; a check came due meanwhile.
+    playing: bool,
+    due: bool,
+    /// Something a restart would cut (an import).
+    held: bool,
+    /// Leaves for the binary in place; a test's own does not quit.
+    leave: fn(PathBuf, &mut App),
+}
+
+impl Updates {
+    /// Those of the build `here`, with the settings of the folder `config`; `playing` when the
+    /// window opens on a piece.
+    pub fn new(
+        here: Option<Here>,
+        config: Option<PathBuf>,
+        playing: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let updates = Self {
+            here,
+            following: None,
+            checks: false,
+            checking: false,
+            turn: 0,
+            checked: None,
+            fresh: false,
+            check_failed: None,
+            download_failed: None,
+            restart_failed: None,
+            state: State::Nothing,
+            watch: Arc::default(),
+            playing,
+            due: false,
+            held: false,
+            leave: quit_to,
+        };
+        let Some(here) = updates.here.clone().filter(|here| !here.is_local()) else {
+            return updates;
+        };
+        cx.spawn(async move |this, cx| {
+            let (checks, following, checked) = cx
+                .background_executor()
+                .spawn(async move {
+                    // Settings that cannot be read may say no.
+                    let checks = config.is_none_or(|config| {
+                        config::read(&config).is_ok_and(|settings| settings.check_updates)
+                    });
+                    (checks, here.following(), last_check(here.state()))
+                })
+                .await;
+            let read = this.update(cx, |this, cx| {
+                this.checks = checks;
+                this.following = Some(following);
+                this.checked = checked;
+                cx.notify();
+            });
+            if read.is_err() {
+                return;
+            }
+            while this.update(cx, |this, cx| this.check_by_itself(cx)).is_ok() {
+                cx.background_executor().timer(EVERY).await;
+            }
+        })
+        .detach();
+        updates
+    }
+
+    pub fn here(&self) -> Option<&Here> {
+        self.here.as_ref()
+    }
+
+    /// The channel followed, once it is read.
+    pub fn following(&self) -> Option<&Following> {
+        self.following.as_ref()
+    }
+
+    pub fn checks(&self) -> bool {
+        self.checks
+    }
+
+    pub fn checking(&self) -> bool {
+        self.checking
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// Whether a build downloads or is in place: the channel is not chosen meanwhile, nor read.
+    pub fn is_busy(&self) -> bool {
+        matches!(self.state, State::Downloading(_) | State::Ready { .. })
+    }
+
+    fn check_by_itself(&mut self, cx: &mut Context<Self>) {
+        if !self.checks {
+            return;
+        }
+        if self.playing {
+            self.due = true;
+        } else {
+            self.check(cx);
+        }
+    }
+
+    /// A piece is open, or no longer: what came due meanwhile is done then.
+    pub fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
+        self.playing = playing;
+        if !playing && std::mem::take(&mut self.due) {
+            self.check_by_itself(cx);
+        }
+        cx.notify();
+    }
+
+    /// Something a restart would cut is under way, or no longer.
+    pub fn hold(&mut self, held: bool, cx: &mut Context<Self>) {
+        self.held = held;
+        cx.notify();
+    }
+
+    /// Whether it looks for a newer build by itself, from now on; turned on, it does at once.
+    pub fn set_checks(&mut self, checks: bool, cx: &mut Context<Self>) {
+        if self.checks != checks {
+            self.checks = checks;
+            self.due = false;
+            self.check_by_itself(cx);
+            cx.notify();
+        }
+    }
+
+    /// Looks for a newer build now.
+    pub fn check(&mut self, cx: &mut Context<Self>) {
+        let Some(here) = self.here.clone() else {
+            return;
+        };
+        if self.checking || self.is_busy() || here.is_local() {
+            return;
+        }
+        self.checking = true;
+        cx.notify();
+        let turn = self.turn;
+        cx.spawn(async move |this, cx| {
+            let (found, at) = cx
+                .background_executor()
+                .spawn(async move {
+                    let found = here.check().map_err(Trouble::of);
+                    let at = now();
+                    if found.is_ok() {
+                        keep_check(here.state(), at);
+                    }
+                    (found, at)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.turn == turn {
+                    this.checking = false;
+                    if !this.is_busy() {
+                        this.found(found, at);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn found(&mut self, found: Result<Checked, Trouble>, at: u64) {
+        match found {
+            Ok(found) => {
+                self.checked = Some(at);
+                self.fresh = true;
+                self.check_failed = None;
+                self.download_failed = None;
+                self.state = match found {
+                    Checked::UpToDate => State::Nothing,
+                    Checked::Older(version) => State::Older(version.to_string()),
+                    Checked::Newer(offer) => State::Available(offer),
+                    Checked::Installed(version) => State::Ready {
+                        version,
+                        notes: Vec::new(),
+                    },
+                };
+            }
+            // What was found before is still there to download.
+            Err(why) => self.check_failed = Some(why),
+        }
+    }
+
+    /// Follows `channel` from now on, and looks at it unless checks are off.
+    pub fn follow(&mut self, channel: &'static str, cx: &mut Context<Self>) {
+        let Some(here) = self.here.clone() else {
+            return;
+        };
+        if self.is_busy() || here.is_local() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let (kept, following) = cx
+                .background_executor()
+                .spawn(async move {
+                    let kept = here.follow(channel).map_err(|error| error.to_string());
+                    (kept, here.following())
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                match kept {
+                    Ok(()) if !this.is_busy() => {
+                        this.turn += 1;
+                        this.checking = false;
+                        this.fresh = false;
+                        this.checked = None;
+                        this.check_failed = None;
+                        this.download_failed = None;
+                        this.state = State::Nothing;
+                        this.following = Some(following);
+                        this.check_by_itself(cx);
+                    }
+                    Ok(()) => this.following = Some(following),
+                    Err(why) => toast(Toast::failure("The channel was not kept").detail(why), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Downloads the build found and puts it in place.
+    pub fn download(&mut self, cx: &mut Context<Self>) {
+        let (Some(here), State::Available(offer)) = (self.here.clone(), self.state.clone()) else {
+            return;
+        };
+        self.state = State::Downloading(offer.clone());
+        self.download_failed = None;
+        self.watch = Arc::default();
+        cx.notify();
+        let watch = self.watch.clone();
+        cx.spawn(async move |this, cx| {
+            let wanted = offer.clone();
+            let installed = cx
+                .background_executor()
+                .spawn(async move { here.install(&wanted, &watch).map_err(Trouble::of) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.state = match installed {
+                    Ok(version) => State::Ready {
+                        notes: if version == offer.version.to_string() {
+                            offer.notes
+                        } else {
+                            Vec::new()
+                        },
+                        version,
+                    },
+                    Err(why) => {
+                        this.download_failed = Some(why).filter(|why| *why != Trouble::Cancelled);
+                        State::Available(offer)
+                    }
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REDRAW).await;
+                let going = this.update(cx, |this, cx| {
+                    cx.notify();
+                    matches!(this.state, State::Downloading(_))
+                });
+                if !going.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Stops the download: nothing of it is left. One that is being put in place already ends.
+    pub fn cancel(&self) {
+        self.watch.cancel();
+    }
+
+    /// Whether a restart can be asked now: a build is in place, no piece is open, and nothing would
+    /// be cut.
+    pub fn can_restart(&self) -> bool {
+        matches!(self.state, State::Ready { .. }) && !self.playing && !self.held
+    }
+
+    /// Closes the window and starts Gamme again, on the build in place. Not when that build does not
+    /// start: it says why, and the window stays.
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
+        let Some(here) = self.here.clone().filter(|_| self.can_restart()) else {
+            return;
+        };
+        self.restart_failed = None;
+        let binary = here.binary().to_owned();
+        cx.spawn(async move |this, cx| {
+            let answers = cx
+                .background_executor()
+                .spawn(async move { here.answers().map_err(|error| error.to_string()) })
+                .await;
+            this.update(cx, |this, cx| {
+                match answers {
+                    // A piece may have been opened meanwhile.
+                    Ok(_) if this.can_restart() => (this.leave)(binary, cx),
+                    Ok(_) => {}
+                    Err(why) => this.restart_failed = Some(why),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What the main screen's button says; none when there is nothing to install, or a piece is
+    /// open.
+    pub fn button(&self) -> Option<String> {
+        if self.playing {
+            return None;
+        }
+        match &self.state {
+            State::Nothing | State::Older(_) => None,
+            State::Available(_) => Some("Update".into()),
+            State::Downloading(_) => Some(match self.percent() {
+                Some(percent) => format!("Downloading {percent} %"),
+                None => "Downloading".into(),
+            }),
+            State::Ready { .. } => Some("Update ready".into()),
+        }
+    }
+
+    /// How much of the download came, from 0 to 1, when its size is known.
+    pub fn share(&self) -> Option<f32> {
+        match &self.state {
+            State::Downloading(Offer {
+                size: Some(size), ..
+            }) => Some((self.watch.received() as f64 / *size as f64).min(1.) as f32),
+            _ => None,
+        }
+    }
+
+    fn percent(&self) -> Option<u32> {
+        self.share().map(|share| (share * 100.) as u32)
+    }
+
+    /// The download's line: "42 % (8.6 of 20.5 MiB)".
+    pub fn progress(&self) -> String {
+        let came = self.watch.received();
+        match (&self.state, self.percent()) {
+            (
+                State::Downloading(Offer {
+                    size: Some(size), ..
+                }),
+                Some(percent),
+            ) => format!("{percent} % ({} of {} MiB)", mib(came), mib(*size)),
+            _ => format!("{} MiB", mib(came)),
+        }
+    }
+
+    /// What went wrong with the download or the restart, in a sentence.
+    pub fn failure(&self) -> Option<String> {
+        if let Some(why) = &self.restart_failed {
+            return Some(format!("The new version does not start: {why}."));
+        }
+        self.download_failed.as_ref().map(|why| match why {
+            Trouble::WrongSum => "The file received is not the one published, so it was not kept. \
+                                  Nothing was changed."
+                .to_owned(),
+            why => format!("The download stopped: {}. Nothing was changed.", why.why()),
+        })
+    }
+
+    /// The settings' line when there is nothing to install. `ago` says how long ago a time was.
+    pub fn standing(&self, ago: impl Fn(u64) -> String) -> String {
+        if self.checking {
+            return "Looking for a new version…".into();
+        }
+        if let Some(why) = &self.check_failed {
+            let last = self
+                .checked
+                .map(|at| format!(" Last checked {}.", ago(at)))
+                .unwrap_or_default();
+            return format!("Could not check for a new version: {}.{last}", why.why());
+        }
+        if let State::Older(version) = &self.state {
+            let channel = match self.following.as_ref().map(|f| f.channel.as_str()) {
+                Some("beta") => "Beta",
+                Some("alpha") => "its branch",
+                _ => "Stable",
+            };
+            return format!(
+                "This build is newer than {channel}'s {version}: it stays until a newer one is out."
+            );
+        }
+        match self.checked {
+            Some(at) if self.fresh => format!("Up to date, checked {}.", ago(at)),
+            Some(at) => format!("Last checked {}.", ago(at)),
+            None => "Not checked yet.".into(),
+        }
+    }
+}
+
+/// Bytes in MiB: "20.5".
+pub fn mib(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / f64::from(1 << 20))
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use std::path::PathBuf;
+
+    use gpui_kit::{App, AppContext as _, Entity, Global, TestAppContext};
+
+    use super::{EVERY, State, Updates};
+    use crate::config::{self, Settings};
+    use crate::update::testing::{Fake, archive};
+
+    /// The binary a restart was asked for, in place of quitting.
+    struct Left(PathBuf);
+    impl Global for Left {}
+
+    fn leave(binary: PathBuf, cx: &mut App) {
+        cx.set_global(Left(binary));
+    }
+
+    fn updates(fake: &Fake, playing: bool, cx: &mut TestAppContext) -> Entity<Updates> {
+        let (here, config) = (fake.here(), fake.config());
+        let updates = cx.new(|cx| Updates::new(Some(here), Some(config), playing, cx));
+        updates.update(cx, |updates, _| updates.leave = leave);
+        cx.run_until_parked();
+        updates
+    }
+
+    fn button(updates: &Entity<Updates>, cx: &TestAppContext) -> Option<String> {
+        updates.read_with(cx, |updates, _| updates.button())
+    }
+
+    fn standing(updates: &Entity<Updates>, cx: &TestAppContext) -> String {
+        updates.read_with(cx, |updates, _| updates.standing(|_| "just now".into()))
+    }
+
+    fn failure(updates: &Entity<Updates>, cx: &TestAppContext) -> Option<String> {
+        updates.read_with(cx, |updates, _| updates.failure())
+    }
+
+    #[gpui_kit::test]
+    fn a_newer_version_is_said_then_installed_on_a_click_and_restarted_into(
+        cx: &mut TestAppContext,
+    ) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "- Slow a loop down. (#7)");
+        let updates = updates(&fake, false, cx);
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
+        assert!(!fake.asked("tar.gz"), "nothing is downloaded by itself");
+
+        updates.update(cx, |updates, cx| updates.download(cx));
+        assert_eq!(button(&updates, cx).as_deref(), Some("Downloading 0 %"));
+        cx.run_until_parked();
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update ready"));
+        assert_eq!(fake.installed(), "0.4.0");
+        updates.read_with(cx, |updates, _| match updates.state() {
+            State::Ready { version, notes } => {
+                assert_eq!(version, "0.4.0");
+                assert_eq!(notes, &["Slow a loop down."]);
+            }
+            other => panic!("{other:?}"),
+        });
+
+        updates.update(cx, |updates, cx| updates.restart(cx));
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(cx.global::<Left>().0, fake.binary()));
+    }
+
+    #[gpui_kit::test]
+    fn nothing_newer_shows_nothing(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.4.0", "stable", "");
+        fake.release("0.4.0", "");
+        let updates = updates(&fake, false, cx);
+        assert_eq!(button(&updates, cx), None);
+        assert_eq!(standing(&updates, cx), "Up to date, checked just now.");
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_check_is_a_line_and_no_button(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "").offline();
+        let updates = updates(&fake, false, cx);
+        assert_eq!(button(&updates, cx), None);
+        assert_eq!(
+            standing(&updates, cx),
+            "Could not check for a new version: no connection."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_check_turned_off_asks_nothing_until_it_is_asked(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        let off = Settings {
+            check_updates: false,
+            ..Settings::default()
+        };
+        config::save(&fake.config(), &off).unwrap();
+        let updates = updates(&fake, false, cx);
+        cx.executor().advance_clock(EVERY * 3);
+        cx.run_until_parked();
+        // Nor does a channel chosen.
+        updates.update(cx, |updates, cx| updates.follow("beta", cx));
+        cx.run_until_parked();
+        assert_eq!(fake.requests(), 0);
+        assert_eq!(standing(&updates, cx), "Not checked yet.");
+
+        updates.update(cx, |updates, cx| updates.check(cx));
+        cx.run_until_parked();
+        assert!(fake.requests() > 0);
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
+    }
+
+    #[gpui_kit::test]
+    fn it_checks_again_from_time_to_time(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.3.0", "");
+        let updates = updates(&fake, false, cx);
+        assert_eq!(button(&updates, cx), None);
+        fake.release("0.4.0", "");
+        cx.executor().advance_clock(EVERY);
+        cx.run_until_parked();
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
+    }
+
+    #[gpui_kit::test]
+    fn during_a_run_nothing_is_checked_said_or_restarted(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        // The window opened on a piece.
+        let updates = updates(&fake, true, cx);
+        cx.executor().advance_clock(EVERY);
+        cx.run_until_parked();
+        assert_eq!(fake.requests(), 0);
+
+        // Back to the pieces: the check that came due is made.
+        updates.update(cx, |updates, cx| updates.set_playing(false, cx));
+        cx.run_until_parked();
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
+
+        // A download asked before a run ends during it, and says nothing.
+        updates.update(cx, |updates, cx| {
+            updates.download(cx);
+            updates.set_playing(true, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.installed(), "0.4.0");
+        assert_eq!(button(&updates, cx), None);
+        updates.update(cx, |updates, cx| updates.restart(cx));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!cx.has_global::<Left>(), "no restart during a run"));
+
+        updates.update(cx, |updates, cx| updates.set_playing(false, cx));
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update ready"));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_opened_as_a_restart_begins_is_not_cut(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        // Nor is an import.
+        updates.update(cx, |updates, cx| {
+            updates.hold(true, cx);
+            assert!(!updates.can_restart());
+            updates.hold(false, cx);
+            updates.restart(cx);
+            updates.set_playing(true, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!cx.has_global::<Left>()));
+    }
+
+    #[gpui_kit::test]
+    fn a_version_that_does_not_start_is_not_restarted_into(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release_of(
+            "0.4.0",
+            "",
+            archive("0.4.0", "echo 'a library is missing' >&2; exit 127"),
+        );
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        updates.update(cx, |updates, cx| updates.restart(cx));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!cx.has_global::<Left>()));
+        assert_eq!(
+            failure(&updates, cx).as_deref(),
+            Some("The new version does not start: a library is missing.")
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_download_is_said_and_can_be_tried_again(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        let updates = updates(&fake, false, cx);
+        fake.cut_archives(true);
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            failure(&updates, cx).as_deref(),
+            Some("The download stopped: no connection. Nothing was changed.")
+        );
+        assert_eq!(fake.installed(), "0.3.0");
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
+
+        fake.cut_archives(false);
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert_eq!(failure(&updates, cx), None);
+        assert_eq!(fake.installed(), "0.4.0");
+    }
+
+    #[gpui_kit::test]
+    fn a_wrong_sum_is_said_and_nothing_is_replaced(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        fake.wrong_sum("0.4.0");
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert!(
+            failure(&updates, cx)
+                .unwrap()
+                .contains("not the one published")
+        );
+        assert_eq!(fake.installed(), "0.3.0");
+        assert!(fake.nothing_left());
+    }
+
+    #[gpui_kit::test]
+    fn a_cancelled_download_is_no_failure(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| {
+            updates.download(cx);
+            updates.cancel();
+        });
+        cx.run_until_parked();
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
+        assert_eq!(failure(&updates, cx), None);
+        assert_eq!(fake.installed(), "0.3.0");
+        assert!(fake.nothing_left());
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_chosen_is_kept_and_looked_at(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.3.0", "");
+        fake.release("0.4.0-beta.2", "");
+        let updates = updates(&fake, false, cx);
+        assert_eq!(button(&updates, cx), None);
+        updates.update(cx, |updates, cx| updates.follow("beta", cx));
+        cx.run_until_parked();
+        assert_eq!(fake.here().following().channel, "beta");
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
+    }
+
+    #[gpui_kit::test]
+    fn from_beta_back_to_stable_the_newer_build_stays(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.3.0", "");
+        fake.release("0.4.0-beta.2", "");
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| updates.follow("stable", cx));
+        cx.run_until_parked();
+        assert_eq!(button(&updates, cx), None);
+        assert_eq!(
+            standing(&updates, cx),
+            "This build is newer than Stable's 0.3.0: it stays until a newer one is out."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_local_build_is_neither_checked_nor_replaced(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.1.0", "local", "");
+        fake.release("0.4.0", "");
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| {
+            updates.set_checks(true, cx);
+            updates.check(cx);
+            updates.follow("beta", cx);
+            updates.download(cx);
+        });
+        cx.executor().advance_clock(EVERY);
+        cx.run_until_parked();
+        assert_eq!(fake.requests(), 0);
+        assert_eq!(button(&updates, cx), None);
+        assert_eq!(fake.installed(), "0.1.0");
+    }
+}

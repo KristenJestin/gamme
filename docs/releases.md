@@ -272,7 +272,8 @@ former binary until it is closed.
 
 - **The channel is remembered.** `--channel` (with its branch for an alpha) is kept once the
   update succeeds, in `$XDG_STATE_HOME/gamme/update-channel.json` (`~/.local/state/gamme/`), a
-  file `0600` in a folder `0700`: it is Gamme's own memory, not a setting. A plain `gamme update` stays on it, so `--channel alpha
+  file `0600` in a folder `0700`: it is Gamme's own memory, not a setting. An alpha asked without
+  `--branch` keeps the branch it used, so that another build follows it too. A plain `gamme update` stays on it, so `--channel alpha
   --branch feat/specs` then `--channel beta` goes there and back. **A stable release taken on
   the beta channel leaves the player on beta**: the channel is kept then too, even when it came
   from the build and not from `--channel`. `install.sh` follows the same rule: the channel it
@@ -293,10 +294,50 @@ former binary until it is closed.
   running update holds locked. An install killed midway leaves `.gamme.new`: the next install
   writes over it, and `gamme update` removes it once it is an hour old, as its name says no
   process. In doubt a leftover stays (`install.sh` needs `flock` to tell). A home
-  shared with another machine whose locks are not is the one case it cannot see: an update running
-  there can fail, its binary unchanged.
+  shared with another machine, or with a container, that shares neither its locks nor its process
+  ids is the one case it cannot see: an update running there can lose its folder and fail, the
+  binary installed unchanged.
 - A wrong use of the options exits 2, `--channel alpha` when no branch is known among them (none
   given, remembered or built from); a failure exits 1.
+
+### From the window
+
+The window updates with the code of `gamme update` (`src/update.rs`): the same channel, the same
+sum checked before anything is replaced, no downgrade. `src/updates.rs` says when,
+`src/update_view.rs` what it looks like.
+
+- **It looks** for what a plain `gamme update` would take when it starts, then every 6 hours, and on
+  **Check now** (Settings, Version). **Check for new versions**, there, turns it off (`check_updates`
+  in `settings.json`): no request is made then but by **Check now**. A value it cannot read, or
+  settings it cannot read, mean off.
+- **An `Update` button** comes in the main screen's header when there is a newer build, and nothing
+  otherwise. It opens a dialog, which never opens by itself: the notes of what this build lacks
+  ("What's new" of the stable releases passed on the way and of the build found, less those of the
+  installed build's release), and **Download**. Settings, Version, offers the same.
+- **Nothing is downloaded without a click.** The archive is read in memory, no larger than its
+  release says, with its progress; **Cancel** stops it, and nothing was written. Its sum checked, it
+  is unpacked beside the binary and renamed over it, as `gamme update` does.
+- **Applied at the next start**: an open window goes on from the file it was started from, and the
+  next start is the new one. **Restart now** closes the window and starts it again, on the main
+  screen, once the new binary has answered `--version`; when it does not, the window stays and says
+  why. It waits for an import to end.
+- **While a piece is open**, nothing is looked for, said or restarted: a check that comes due is made
+  on the way back to the pieces. A download already asked for goes on, silently.
+- **A failure is said where it is looked at**, never in a toast: a check's in Settings, a download's
+  in the dialog and in Settings.
+- **The channel** is chosen in Settings, Stable or Beta, and remembered as `--channel` does. A build
+  newer than the channel's latest stays until a newer one is out. An alpha follows its branch, and
+  **Use Stable** or **Use Beta** leaves it; another alpha is chosen from the command line.
+- **A local build** is neither checked nor replaced from its window: `gamme update` does it.
+- When `gamme update` replaced the binary while a window was open, the window's next check says that
+  build is ready, and downloads nothing over it.
+
+When the channel was last read is kept in `$XDG_STATE_HOME/gamme/update-check.json`.
+
+`curl` follows `https` alone, redirections included, for the window and for `gamme update`, but when
+`GAMME_RELEASES` names an `http` root (the tests').
+
+### For tests
 
 `GAMME_RELEASES`, as for `install.sh`, names the API's root for tests; `tools/test-install.sh`
 runs the real binary's `update` against the same fake server, in CI's `verify` job (a `local`

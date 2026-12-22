@@ -1,19 +1,21 @@
 //! What the player chose in the settings page, kept in `$XDG_CONFIG_HOME/gamme/settings.json`:
 //! which piano the built-in synthesizer plays (its SoundFont), whether the piece goes to a MIDI
 //! output instead, which MIDI input the keys come from, the touch of the player's keys on the
-//! built-in piano, the latency of his keys (`latency.rs`), and the hit effects (`effects.rs`).
+//! built-in piano, the latency of his keys (`latency.rs`), the hit effects (`effects.rs`), and
+//! whether Gamme looks for a new version (`updates.rs`).
 //!
 //! The colours are the kit's appearance state and stay in the state folder (`appearance.rs`).
 //!
 //! The file is written beside and renamed over the old one, the folder `0700` and the file `0600`.
 //! Absent, or a key missing: the defaults (the small piano, no MIDI out, every input port, a light
-//! touch, no latency, no effects).
+//! touch, no latency, no effects, new versions looked for).
 //!
 //! What this version does not understand is not lost by saving:
 //! - a key it does not know (written by a newer Gamme, or by hand) is kept as it is, in
 //!   [`Settings::extra`];
-//! - a `touch`, a `latency_ms` or `effects` it cannot read is the default for what Gamme does, but its value
-//!   in the file is written back as it was until the player changes that setting;
+//! - a `touch`, a `latency_ms` or `effects` it cannot read is the default for what Gamme does (a
+//!   `check_updates` it cannot read is no), but its value in the file is written back as it was
+//!   until the player changes that setting;
 //! - a file it cannot read at all (not JSON, or a `piano`, `midi_out` or `midi_in` of the wrong
 //!   type) is put aside as `settings.json.unreadable` before the first save replaces it.
 
@@ -57,6 +59,10 @@ pub struct Settings {
     pub latency_ms: i32,
     /// The hit effects of the judgements, a prototype (#48): off until they are chosen.
     pub effects: Effects,
+    /// Whether Gamme looks for a new version by itself (`updates.rs`). Missing, it does; a value
+    /// that is not yes or no is no: nothing is asked of the network on a doubt.
+    #[serde(default = "yes", deserialize_with = "yes_or_no")]
+    pub check_updates: bool,
     /// The keys of the file this version does not know, as they were read: they are written
     /// back unchanged, so that an older Gamme does not undo what a newer one kept.
     #[serde(flatten)]
@@ -75,6 +81,7 @@ impl Default for Settings {
             touch: Touch::default(),
             latency_ms: 0,
             effects: Effects::default(),
+            check_updates: true,
             extra: Map::new(),
             unread: Vec::new(),
         }
@@ -82,7 +89,7 @@ impl Default for Settings {
 }
 
 /// The keys read as a default when their value cannot be read.
-const TOLERANT: [&str; 3] = ["touch", "latency_ms", "effects"];
+const TOLERANT: [&str; 4] = ["touch", "latency_ms", "effects", "check_updates"];
 
 /// A value in the file that was read as something else: `raw` as the file had it, `read_as` what
 /// it came to. The file keeps `raw` for as long as the setting is still `read_as`: the player
@@ -104,6 +111,14 @@ fn latency_or_none<'de, D: serde::Deserializer<'de>>(read: D) -> Result<i32, D::
         .map_or(0, |ms| ms.round() as i32))
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn yes_or_no<'de, D: serde::Deserializer<'de>>(read: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(read)?.as_bool().unwrap_or(false))
+}
+
 impl Settings {
     /// What `key` holds now, as it is written in the file.
     fn written(&self, key: &str) -> Option<Value> {
@@ -111,6 +126,7 @@ impl Settings {
             "touch" => Some(Value::from(self.touch.id())),
             "latency_ms" => Some(Value::from(self.latency_ms)),
             "effects" => serde_json::to_value(self.effects).ok(),
+            "check_updates" => Some(Value::from(self.check_updates)),
             _ => None,
         }
     }
@@ -286,6 +302,26 @@ mod tests {
         assert_eq!(settings.midi_in, None);
         assert_eq!(settings.touch, Touch::Light);
         assert_eq!(settings.font().id, soundfont::SMALL_PIANO.id);
+    }
+
+    #[test]
+    fn new_versions_are_looked_for_unless_the_file_says_otherwise() {
+        let config = Temp::new("check-updates");
+        std::fs::create_dir_all(&config.0).unwrap();
+        for (text, checks) in [
+            ("{}", true),
+            (r#"{"check_updates":true}"#, true),
+            (r#"{"check_updates":false}"#, false),
+            (r#"{"check_updates":"never"}"#, false),
+        ] {
+            std::fs::write(file(&config.0), text).unwrap();
+            assert_eq!(read(&config.0).unwrap().check_updates, checks, "{text}");
+        }
+        // What was not understood is written back as it was.
+        let settings = read(&config.0).unwrap();
+        save(&config.0, &settings).unwrap();
+        let text = std::fs::read_to_string(file(&config.0)).unwrap();
+        assert!(text.contains("\"check_updates\": \"never\""), "{text}");
     }
 
     #[test]

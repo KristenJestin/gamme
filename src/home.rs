@@ -5,6 +5,9 @@
 //! The library's work (reading, copying, listing) is blocking and runs off the main thread; the
 //! screen only puts its results in place and says them in toasts.
 //!
+//! When a newer build can be installed, a button of the header says so and opens its dialog
+//! (`updates.rs`, `update_view.rs`).
+//!
 //! A piece that was played shows its stars and its best score (`progress.rs`), read with the
 //! list.
 
@@ -24,6 +27,8 @@ use crate::library::{ImportError, Library, Piece};
 use crate::progress::{Glance, Store};
 use crate::run_end::star_icons;
 use crate::tally::grouped;
+use crate::update_view;
+use crate::updates::{State, Updates};
 
 /// A row of the list: a piece, what was kept of its runs, and the menu of its "⋯" button, which
 /// keeps its state while the row stays.
@@ -64,13 +69,17 @@ pub struct Home {
     asking: Option<(Piece, bool)>,
     /// How many imports are under way.
     importing: usize,
+    updates: Entity<Updates>,
+    /// Whether the dialog of the update is open: a click on its button opens it.
+    update_open: bool,
 }
 
 impl EventEmitter<Open> for Home {}
 impl EventEmitter<OpenSettings> for Home {}
 
 impl Home {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(updates: Entity<Updates>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         let library = Library::open();
         let home = Self {
             // With no library there is nothing to read: the list is empty, and importing says why
@@ -83,9 +92,23 @@ impl Home {
             menus: HashMap::new(),
             asking: None,
             importing: 0,
+            updates,
+            update_open: false,
         };
         home.refresh(cx);
         home
+    }
+
+    /// Closes the dialog of the update: it does not come back by itself.
+    pub fn close_update(&mut self) {
+        self.update_open = false;
+    }
+
+    /// A restart waits for the imports.
+    fn hold_updates(&self, cx: &mut Context<Self>) {
+        let importing = self.importing > 0;
+        self.updates
+            .update(cx, |updates, cx| updates.hold(importing, cx));
     }
 
     /// Reads the library again, off the main thread: a piece played comes first.
@@ -185,6 +208,7 @@ impl Home {
             return;
         };
         self.importing += 1;
+        self.hold_updates(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (results, (pieces, glances)) = cx
@@ -196,6 +220,7 @@ impl Home {
                 .await;
             this.update(cx, |this, cx| {
                 this.importing -= 1;
+                this.hold_updates(cx);
                 this.set_pieces(pieces, glances, cx);
                 announce(results, cx);
             })
@@ -312,7 +337,7 @@ fn announce(results: Vec<Result<Piece, ImportError>>, cx: &mut App) {
 }
 
 /// When a piece was played, in the words of a list: "just now", "5 min ago", "3 h ago", "2 d ago".
-fn ago(now: u64, then: u64) -> String {
+pub fn ago(now: u64, then: u64) -> String {
     let seconds = now.saturating_sub(then);
     match seconds {
         0..=59 => "just now".to_owned(),
@@ -381,6 +406,37 @@ impl Render for Home {
             section
         };
 
+        // The button of the update, left of Settings, only while there is something to install.
+        let mut header = PageHeader::new("home-header", "Gamme");
+        if let Some(label) = self.updates.read(cx).button() {
+            let glyph = match self.updates.read(cx).state() {
+                State::Ready { .. } => Icon::Check,
+                _ => icons::UPDATE,
+            };
+            let home = home.clone();
+            header = header.action("home-update", label, Some(glyph), move |_, cx| {
+                home.update(cx, |home, cx| {
+                    home.update_open = true;
+                    cx.notify();
+                })
+                .ok();
+            });
+        }
+        let update_home = home.clone();
+        let update = update_view::dialog(
+            &self.updates,
+            self.update_open,
+            move |_, cx| {
+                update_home
+                    .update(cx, |home, cx| {
+                        home.close_update();
+                        cx.notify();
+                    })
+                    .ok();
+            },
+            cx,
+        );
+
         let (question, open) = match &self.asking {
             Some((piece, open)) => (format!("Remove “{}”?", piece.title), *open),
             None => (String::new(), false),
@@ -409,7 +465,7 @@ impl Render for Home {
                     .flex_col()
                     .gap(space::XL)
                     .child(
-                        PageHeader::new("home-header", "Gamme")
+                        header
                             .action("home-settings", "Settings", Some(Icon::Settings), {
                                 let home = cx.entity().downgrade();
                                 move |_, cx| {
@@ -423,6 +479,7 @@ impl Render for Home {
                     .child(section)
                     .child(div().flex_1()),
             )
+            .child(update)
             .child(
                 Confirm::new("remove-piece", question)
                     .sentence(

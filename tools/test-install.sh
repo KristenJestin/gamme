@@ -687,6 +687,14 @@ else
     api_root=up
   fi
 
+  # An alpha asked without its branch: the one it was built from is kept, as no other build knows it.
+  if [ "$built" = alpha ]; then
+    fresh_binary update-own-branch
+    update_sh --channel alpha
+    check "update: --channel alpha without --branch remembers the branch it used" \
+      eval 'exited 0 && installed "gamme $own_taken, 0123456789ab)" && chosen "\"branch\":\"$GAMME_BUILD_BRANCH\""'
+  fi
+
   # The same version is not installed again; the entry follows the binary.
   fresh_binary update-same
   update_sh --version "$this"
