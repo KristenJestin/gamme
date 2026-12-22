@@ -677,9 +677,12 @@ mod tests {
     fn the_pictures_show_every_note_then_some_then_none() {
         let tune = tune();
         let seen = SHOWN.map(|(step, _)| {
-            let shows = |on_ms| aid::shows(aid::of_step(step), on_ms, LOOKAHEAD_MS);
+            let seen = |on_ms| {
+                let shows = aid::shows(aid::of_step(step), on_ms, LOOKAHEAD_MS);
+                shows.cover > 0. && shows.color > 0.
+            };
             let notes = tune.notes().iter();
-            notes.filter(|note| shows(note.on_ms) > 0.).count()
+            notes.filter(|note| seen(note.on_ms)).count()
         });
         assert_eq!(seen, [4, 2, 0]);
     }
