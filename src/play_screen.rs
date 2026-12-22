@@ -2278,6 +2278,61 @@ mod tests {
         assert_eq!((kept.stars, kept.history.len()), (0, 0));
     }
 
+    /// Beside the ladder, all that is said of a run with the wait is in the transport's bar, and the
+    /// piece keeps its room as it comes.
+    #[gpui_kit::test]
+    fn a_run_with_the_wait_is_said_whole_beside_the_ladder(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[("1-4", 2)], true);
+        // The wait is for who has a keyboard.
+        let ports = FakePorts::new(&[], &["Keys:Keys 1 20:0"]);
+        let midi_in = MidiIn::start(Arc::new(ports), || None);
+        let started = Instant::now();
+        while !midi_in.listening_to_any() {
+            assert!(started.elapsed() < Duration::from_secs(10), "no keyboard");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let transport = table.transport();
+        transport.update(table.cx, |t, _| t.listen_to(midi_in));
+        table.tick();
+        table.press("space");
+        assert_eq!(table.played(), (Playing::Both, 50, Some((0, 3))));
+        // The piece waits for its first chord, and nothing is judged yet.
+        table.go_to(500.);
+        table.tick();
+        assert!(table.clock().held());
+        let sizes = [(1100., 700.), (900., 560.)];
+        let empty = sizes.map(|(width, height)| {
+            table.resize(width, height);
+            assert!(!table.has("transport-judged"));
+            table.bounds("transport")
+        });
+        // The passage but its last chord, which the piece waits for: 22 notes, and a wrong key.
+        for beat in (0..15).filter(|beat| beat % 4 != 0) {
+            table.go_to(beat as f64 * 500.);
+            if beat == 1 {
+                table.strike(100);
+            }
+            for key in [72, 48] {
+                table.strike(key + (beat % 4) as u8);
+            }
+        }
+        table.tick();
+        for ((width, height), empty) in sizes.into_iter().zip(empty) {
+            table.resize(width, height);
+            let (bar, said) = (table.bounds("transport"), table.bounds("transport-judged"));
+            assert!(
+                said.left() >= bar.left() + space::XL && said.right() <= bar.right() - space::XL,
+                "{width}: {said:?} in {bar:?}"
+            );
+            assert!(said.top() >= bar.top() && said.bottom() <= bar.bottom());
+            assert_eq!(bar, empty, "{width}: nothing moves");
+        }
+        transport.read_with(table.cx, |t, _| {
+            let run = t.judged().unwrap().1;
+            assert_eq!(run.iter().filter(|said| !said.timed).count(), 23);
+        });
+    }
+
     /// The piece goes where these tests send it, however long the machine takes: 600 ms is more
     /// than what is left of the passage after its last note, and than its first note is away.
     #[gpui_kit::test]
