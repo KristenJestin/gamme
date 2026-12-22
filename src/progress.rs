@@ -879,4 +879,142 @@ mod tests {
         }
         assert_eq!(store.load(ID).history.len(), 8);
     }
+
+    #[test]
+    fn a_version_that_is_not_a_number_is_left_as_a_newer_format_is() {
+        for version in [r#""2""#, r#""next""#, "null", "[1]", "1.5", "-1"] {
+            let (_home, store) = state();
+            fs::create_dir_all(&store.folder).unwrap();
+            let text = format!(
+                r#"{{"version":{version},"stars":2,"best":{{"75":4100}},"ladder":{{"1-4":[0]}}}}"#
+            );
+            fs::write(file(&store, ID), &text).unwrap();
+            // What the piece opens with, and what the home screen shows of it.
+            let progress = store.load(ID);
+            assert_eq!(progress.stars, 2, "{version}");
+            assert_eq!(progress.ladder["1-4"], BTreeSet::from([0]), "{version}");
+            assert_eq!(store.glances([ID])[ID].top, Some((75, 4_100)), "{version}");
+            assert!(store.record(ID, run(100, 1, 3)).is_err(), "{version}");
+            assert!(store.pass_step(ID, "1-4", 1).is_err(), "{version}");
+            assert_eq!(fs::read_to_string(file(&store, ID)).unwrap(), text);
+            assert_eq!(
+                fs::read_dir(&store.folder).unwrap().count(),
+                1,
+                "{version}: nothing put aside"
+            );
+        }
+    }
+
+    /// How many changes each of two processes makes: both histories fit in [`HISTORY`].
+    const CHANGES_EACH: u32 = 60;
+
+    /// What the other process does, and where: given to it in its environment.
+    const ROLE: &str = "GAMME_TEST_PROGRESS_ROLE";
+    const HOME: &str = "GAMME_TEST_PROGRESS_HOME";
+
+    /// Another process on the same state folder, killed when it goes: this very test binary, on
+    /// [`another_process`] alone.
+    struct Other(std::process::Child);
+
+    impl Other {
+        fn start(home: &Path, role: &str) -> Self {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "progress::tests::another_process", "--nocapture"])
+                .env(ROLE, role)
+                .env(HOME, home)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let other = Self(child);
+            wait_for(&home.join(format!("{role}.ready")));
+            other
+        }
+    }
+
+    impl Drop for Other {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn wait_for(path: &Path) {
+        let since = std::time::Instant::now();
+        while !path.exists() {
+            assert!(since.elapsed().as_secs() < 60, "{path:?} never came");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Not a test of its own: what [`Other`] runs. With the other tests, it does nothing.
+    #[test]
+    fn another_process() {
+        let (Ok(role), Some(home)) = (std::env::var(ROLE), std::env::var_os(HOME)) else {
+            return;
+        };
+        let home = PathBuf::from(home);
+        let store = Store::at(&home.join("state/gamme"));
+        let ready = || fs::write(home.join(format!("{role}.ready")), "").unwrap();
+        if role == "holder" {
+            // In the middle of a change, for longer than any test: it is killed there.
+            let folder = fs::File::open(&store.folder).unwrap();
+            folder.lock().unwrap();
+            ready();
+            std::thread::sleep(std::time::Duration::from_secs(120));
+            return;
+        }
+        ready();
+        wait_for(&home.join("go"));
+        for n in 0..CHANGES_EACH {
+            match role.as_str() {
+                "runs" => {
+                    store.record(ID, run(50, u64::from(n) + 1, 0)).unwrap();
+                }
+                "steps" => store.pass_step(ID, "1-4", n).unwrap(),
+                _ => panic!("{role}?"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn two_processes_changing_the_same_piece_lose_nothing() {
+        let (home, store) = state();
+        let mut others = ["runs", "steps"].map(|role| Other::start(home.path(), role));
+        // Both are waiting: they start together.
+        fs::write(home.path().join("go"), "").unwrap();
+        for other in &mut others {
+            assert!(other.0.wait().unwrap().success());
+        }
+        let progress = store.load(ID);
+        let scores: Vec<u64> = progress.history.iter().map(|run| run.score).collect();
+        let wanted: Vec<u64> = (1..=u64::from(CHANGES_EACH)).collect();
+        assert_eq!(scores, wanted, "every run");
+        assert_eq!(
+            progress.ladder.get("1-4"),
+            Some(&(0..CHANGES_EACH).collect::<BTreeSet<_>>()),
+            "every step"
+        );
+        // The file alone: no lock, no temporary file, nothing put aside.
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_process_killed_in_the_middle_of_a_change_leaves_the_piece_free() {
+        let (home, store) = state();
+        store.record(ID, run(50, 1, 1)).unwrap();
+        let mut holder = Other::start(home.path(), "holder");
+        let waiting = {
+            let store = store.clone();
+            std::thread::spawn(move || store.record(ID, run(50, 2, 1)))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!waiting.is_finished(), "it waits for the other's change");
+        assert_eq!(store.load(ID).history.len(), 1, "reading does not wait");
+        holder.0.kill().unwrap();
+        holder.0.wait().unwrap();
+        waiting.join().unwrap().unwrap();
+        store.record(ID, run(50, 3, 1)).unwrap();
+        assert_eq!(store.load(ID).history.len(), 3);
+    }
 }
