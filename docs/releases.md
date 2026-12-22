@@ -227,10 +227,12 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
 - **What a killed update left** beside the binary is removed ("Updating", "Leftovers").
 - **`--uninstall`** needs no clone, no archive and no network: it removes `gamme`,
   `applications/gamme.desktop` and the icon (`icons/hicolor/*/apps/gamme.svg` and `.png`), and
-  what a killed update or install left ("Updating", "Leftovers"), and keeps the config and the state.
+  what a killed update or install left ("Updating", "Leftovers"; the launcher's files half written,
+  `.gamme.desktop.new`, `.gamme.svg.new` and `.gamme.png.new`, too), and keeps the config and the state.
   It waits, a minute at most, for an update or an install that is replacing the binary, then removes what that one put
-  in place ("Updating", "Two updates at once"). One still downloading or unpacking is not waited for,
-  and puts its binary in place afterwards.
+  in place ("Updating", "Two updates at once"). One still downloading or unpacking is not waited for:
+  it finds the binary it was to replace gone, says so, exits 1 and puts nothing back. A first install,
+  which had no binary to replace when it started, installs its own.
 
 `GAMME_RELEASES` names another root of the API than
 `https://api.github.com/repos/KristenJestin/gamme`, for tests: `tools/test-install.sh` serves
@@ -315,12 +317,14 @@ former binary until it is closed.
     below the beta it was bringing; and when another channel was chosen it replaces nothing. It says
     so and exits 0; the next one follows that channel. `--force` is about versions: it replaces the
     build, not when another channel was chosen;
-  - a build in place that does not say its version is replaced.
+  - a build in place that does not say its version is replaced;
+  - **no build in place any more**, uninstalled meanwhile: nothing is put back, with `--force` or from the
+    window too. It says so and exits 1.
 
   From the window, any build put there since it started stays, and so does a channel chosen since
   the build was found: the window then looks at that channel. A channel chosen in Settings waits for
   its turn too. `install.sh` takes the same lock to rename its binary, keep its channel and write the
-  launcher's files, when a `flock` that can wait (`-w`) is there, goes on without it after a minute, and installs what it
+  launcher's files, when a `flock` that can wait (`-w`, which BusyBox's lacks) is there, goes on without it after a minute, and installs what it
   was asked for. `install.sh --uninstall` takes it too, before it removes anything and until all is
   removed, and goes on without it in the same cases. On a file
   system without locks, both are read again all the same.

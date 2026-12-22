@@ -346,6 +346,7 @@ pub fn run(request: Request) -> Result<ExitCode> {
     if let (Some(new), Ok(this)) = (&new, &Version::parse(VERSION)) {
         if new == this && !force {
             let held = hold(dir, &Watch::default())?;
+            still_there(&binary)?;
             // Another build may have taken this one's place: the channel asked for puts it back, below.
             if !chosen || file_id(&binary) == running {
                 println!("Gamme is already {this}: nothing to update (--force installs it again).");
@@ -1074,6 +1075,7 @@ type Held = Option<std::fs::File>;
 /// and nothing is left beside it. The launcher's files of the archive are written too. `kept` says
 /// what stays instead, if anything: it is asked last, while no other update can put a build in place
 /// nor choose a channel. The folder is given back still held, for the channel to be kept meanwhile.
+/// A binary uninstalled meanwhile is not put back.
 /// `flush` is [`flush`], but in tests.
 fn replace(
     data_home: &Path,
@@ -1123,6 +1125,7 @@ fn replace(
             format!("the new version cannot be written to the disk ({why}): nothing was replaced")
         })?;
         let held = hold(dir, watch)?;
+        still_there(binary)?;
         if let Some(stays) = kept() {
             return Ok((stays, held));
         }
@@ -1169,6 +1172,15 @@ fn hold(dir: &Path, watch: &Watch) -> Result<Held> {
             Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+}
+
+/// Fails when the binary to replace is gone, for certain: asked while its folder is held, as
+/// `install.sh --uninstall` removes it in its turn.
+fn still_there(binary: &Path) -> Result<()> {
+    if matches!(binary.try_exists(), Ok(false)) {
+        return Err("Gamme was uninstalled meanwhile, so it was not put back".into());
+    }
+    Ok(())
 }
 
 /// A folder of its own beside the binary, so that the rename stays on one file system. Its owner's
