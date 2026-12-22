@@ -814,6 +814,130 @@ mod tests {
         }
     }
 
+    /// The key a reader finds for each note of a page, by its id: its height on its staff, under the
+    /// last clef drawn before it there. Neither accidentals nor octave lines are read.
+    fn as_read(svg: &str) -> HashMap<String, u8> {
+        type Node<'a, 'input> = roxmltree::Node<'a, 'input>;
+        fn all<'a, 'input>(within: Node<'a, 'input>, class: &str) -> Vec<Node<'a, 'input>> {
+            let is = |node: &Node| {
+                node.attribute("class")
+                    .is_some_and(|said| said.split_whitespace().any(|one| one == class))
+            };
+            within.descendants().filter(is).collect()
+        }
+        /// The first symbol a group draws: its code in the font, and where it is put.
+        fn symbol<'a>(group: Node<'a, '_>) -> (&'a str, f32, f32) {
+            let mut below = group.descendants();
+            let drawn = below.find(|node| node.tag_name().name() == "use").unwrap();
+            let href = drawn.attribute(("http://www.w3.org/1999/xlink", "href"));
+            let put = drawn.attribute("transform").unwrap();
+            let put = put.strip_prefix("translate(").unwrap();
+            let (x, y) = put.split_once(')').unwrap().0.split_once(',').unwrap();
+            let number = |text: &str| text.trim().parse().unwrap();
+            (&href.unwrap()[1..5], number(x), number(y))
+        }
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..roxmltree::ParsingOptions::default()
+        };
+        let document = roxmltree::Document::parse_with_options(svg, options).unwrap();
+        let mut read = HashMap::new();
+        for system in all(document.root(), "system") {
+            // Each staff's clefs: where they are, and the white key of the line they name.
+            let mut clefs: HashMap<usize, Vec<(f32, f32, i32)>> = HashMap::new();
+            let mut notes = Vec::new();
+            for measure in all(system, "measure") {
+                for (staff, group) in all(measure, "staff").into_iter().enumerate() {
+                    // Its five lines come first, from the top: "M0 1000 L500 1000".
+                    let lines: Vec<f32> = group
+                        .children()
+                        .filter_map(|node| node.attribute("d")?.split_whitespace().nth(1))
+                        .take(5)
+                        .map(|y| y.parse().unwrap())
+                        .collect();
+                    let step = (lines[4] - lines[0]) / 8.;
+                    for clef in all(group, "clef") {
+                        let (code, x, y) = symbol(clef);
+                        let key = match code {
+                            "E050" => 4 * 7 + 4,
+                            "E062" => 3 * 7 + 3,
+                            other => panic!("{other} is no clef of the fixture"),
+                        };
+                        clefs.entry(staff).or_default().push((x, y, key));
+                    }
+                    for note in all(group, "note") {
+                        let (_, x, y) = symbol(all(note, "notehead")[0]);
+                        notes.push((note.attribute("id").unwrap(), staff, x, y, step));
+                    }
+                }
+            }
+            for (id, staff, x, y, step) in notes {
+                let before = clefs[&staff].iter().filter(|clef| clef.0 < x);
+                let clef = before.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+                let white = clef.2 + ((clef.1 - y) / step).round() as i32;
+                let within = [0, 2, 4, 5, 7, 9, 11][white.rem_euclid(7) as usize];
+                let key = 12 * (white.div_euclid(7) + 1) + within;
+                read.insert(id.to_owned(), key as u8);
+            }
+        }
+        read
+    }
+
+    #[test]
+    fn every_note_is_read_in_the_clef_drawn_before_it() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = engraver::Engraver::start(Some(cache.path().join("gamme")));
+        let piece =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/changing-clefs.musicxml");
+        let engraved = engraver.engrave(&piece).unwrap();
+        let read: HashMap<String, u8> =
+            engraved.pages.iter().flat_map(|svg| as_read(svg)).collect();
+        assert_eq!(read.len(), 20, "every note of the file");
+        let mut misread: Vec<_> = read
+            .iter()
+            .map(|(id, &read)| (engraved.written[id].key.unwrap(), read))
+            .filter(|(written, read)| written != read)
+            .collect();
+        misread.sort();
+        assert!(misread.is_empty(), "(written, read): {misread:?}");
+    }
+
+    /// TEMPORARY, for the measure of #122: removed before the merge.
+    #[test]
+    fn time_to_engrave_a_long_piece() {
+        let folder = tempfile::tempdir().unwrap();
+        let exercise =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exercise-in-c.musicxml");
+        let exercise = std::fs::read_to_string(exercise).unwrap();
+        let start = exercise.find("<measure").unwrap();
+        let end = exercise.find("</part>").unwrap();
+        let mut long = exercise[..start].to_owned();
+        let mut number = 0;
+        for _ in 0..8 {
+            for measure in exercise[start..end].split("<measure number=\"").skip(1) {
+                number += 1;
+                let rest = &measure[measure.find('"').unwrap()..];
+                long.push_str(&format!("<measure number=\"{number}{rest}"));
+            }
+        }
+        long.push_str(&exercise[end..]);
+        let piece = folder.path().join("long.musicxml");
+        std::fs::write(&piece, long).unwrap();
+        let engraver = engraver::Engraver::start(Some(folder.path().join("gamme")));
+        engraver.engrave(&piece).unwrap();
+        for _ in 0..5 {
+            let begun = std::time::Instant::now();
+            let engraved = engraver.engrave(&piece).unwrap();
+            let engraving = begun.elapsed();
+            let pages = engraved.pages.len();
+            Score::place(engraved).unwrap();
+            let opened = begun.elapsed();
+            println!(
+                "TIMING {number} measures, {pages} pages: engraved {engraving:?}, placed {opened:?}"
+            );
+        }
+    }
+
     /// The exercise engraved under `title`: the pages as Verovio drew them, and the score.
     fn titled(title: &str) -> (Vec<String>, Score) {
         let folder = tempfile::tempdir().unwrap();
