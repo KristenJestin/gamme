@@ -60,8 +60,8 @@ struct Bounds {
     nodes: u32,
 }
 
-/// A file the player imports: 4 million nodes are some 100,000 notes, far over any piano piece, and
-/// 300 MB in memory at most.
+/// A file the player imports: 4 million nodes are some 100,000 notes, far over any piano piece. With
+/// as many attributes, 600 MB in memory at most.
 const IMPORTED: Bounds = Bounds {
     bytes: MAX_BYTES,
     nodes: 4_000_000,
@@ -76,6 +76,19 @@ const DOWNLOADED: Bounds = Bounds {
 /// How deep the elements may be nested: what engraves the score goes down them one call inside
 /// another. A score has some twenty levels.
 const MAX_DEPTH: u16 = 100;
+
+/// The most attributes of one element, and the most namespaces declared in a file: the parser
+/// compares the first two by two, and copies the second into each element that declares one more. A
+/// score has ten or so of either; an “=” in a comment counts too.
+const MAX_ALIKE: usize = 1_000;
+
+/// The most a MIDI file may weigh, as a repository's: its events, two bytes at least, cost 32 in
+/// memory. An hour of dense playing is under 1 MiB.
+const MAX_MIDI: usize = 8 * 1024 * 1024;
+
+/// The most characters kept of a title or a composer, as in a repository's list: they are drawn
+/// whole.
+const MAX_NAME: usize = 200;
 
 /// The most an archive may weigh: scores pack ten times and more, and each file an archive says it
 /// has, 46 bytes at least there, costs hundreds in memory.
@@ -142,6 +155,9 @@ fn is_deeper(document: &Document, most: u16) -> bool {
 fn read_midi(bytes: &[u8]) -> Result<Read, String> {
     if !bytes.starts_with(b"MThd") {
         return Err("is not a MIDI file: it does not start with a MIDI header".into());
+    }
+    if bytes.len() > MAX_MIDI {
+        return Err("is too large to be a MIDI file".into());
     }
     let smf = Smf::parse(bytes).map_err(|error| format!("is not a valid MIDI file ({error})"))?;
     let mut notes = false;
@@ -271,8 +287,20 @@ fn read_xml(bytes: &[u8], bounds: &Bounds) -> Result<Read, String> {
     }
     // Counted before the parser, which makes room for as many elements as there are “<” and as
     // many attributes as there are “=” before it looks at any limit.
-    let count = |mark: u8| bytes.iter().filter(|byte| **byte == mark).count();
-    if count(b'<').max(count(b'=')) > bounds.nodes as usize {
+    let (mut elements, mut attributes, mut of_one, mut most_of_one) = (0, 0, 0, 0);
+    for byte in bytes {
+        match byte {
+            b'<' => (elements, of_one) = (elements + 1, 0),
+            b'=' => {
+                (attributes, of_one) = (attributes + 1, of_one + 1);
+                most_of_one = most_of_one.max(of_one);
+            }
+            _ => {}
+        }
+    }
+    if elements.max(attributes) > bounds.nodes as usize
+        || most_of_one.max(text.matches("xmlns").count()) > MAX_ALIKE
+    {
         return Err(TOO_MANY.into());
     }
     // A MusicXML file opens with a DOCTYPE; the parser does not fetch what it names.
