@@ -80,7 +80,9 @@ pub trait Audio: Send + Sync {
     /// id), sounded on the output open now; nothing when none is. Called on MIDI's threads.
     fn live(&self, _key: u8, _velocity: u8, _from: &str) {}
 
-    /// The player's sustain pedal (its value, 64 and above down), as [`Audio::live`].
+    /// The player's sustain pedal (its value, 64 and above down), as [`Audio::live`]. An output that
+    /// takes over is also given the pedal held then, on whichever thread puts it in place and with
+    /// no port (`from` is empty); the player's lock is held, so it must not wait there.
     fn live_pedal(&self, _value: u8, _from: &str) {}
 }
 
