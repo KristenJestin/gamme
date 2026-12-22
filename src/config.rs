@@ -23,6 +23,7 @@ use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -245,10 +246,49 @@ pub fn private_folder(folder: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
 }
 
+/// How old a temporary file is before it can be one a crash left: a write takes far less, that of
+/// a process not seen from here (another machine's, on a shared folder) too.
+const ABANDONED: Duration = Duration::from_secs(60 * 60);
+
+/// The process that writes the temporary file `name`, as [`write_private`] names it.
+fn writer_of(name: &str) -> Option<u32> {
+    let (_, process) = name.strip_suffix(".tmp")?.rsplit_once('.')?;
+    let digits = process.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| process.parse().ok())?
+}
+
+/// Removes the temporary files a crash left in `folder`: old, their process gone. Best effort, and
+/// what is not sure stays.
+fn remove_abandoned(folder: &Path) {
+    let processes = Path::new("/proc");
+    // Without it, every process would seem gone.
+    if !processes.join("self").exists() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let Some(writer) = entry.file_name().to_str().and_then(writer_of) else {
+            continue;
+        };
+        let old = entry.metadata().is_ok_and(|file| {
+            let age = file.modified().ok().and_then(|at| at.elapsed().ok());
+            file.is_file() && age.is_some_and(|age| age >= ABANDONED)
+        });
+        let alive = processes.join(writer.to_string()).try_exists();
+        if old && matches!(alive, Ok(false)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Writes `name` in `folder` (made `0700` if it is new) as `0600`, beside and then renamed over
-/// the old one, so that it is the old content or the new one, never half of one.
+/// the old one, so that it is the old content or the new one, never half of one. What a crash left
+/// beside is removed first ([`remove_abandoned`]).
 pub fn write_private(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     private_folder(folder)?;
+    remove_abandoned(folder);
     let path = folder.join(name);
     let temp = folder.join(format!("{name}.{}.tmp", std::process::id()));
     let written = (|| {
@@ -460,6 +500,74 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(names, ["settings.json"]);
+    }
+
+    /// A process that lives until it goes.
+    struct Alive(std::process::Child);
+
+    impl Drop for Alive {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn a_temporary_file_left_by_a_crash_is_removed_and_one_being_written_is_not() {
+        let config = Temp::new("crashed");
+        save(&config.0, &Settings::default()).unwrap();
+        let alive = Alive(
+            std::process::Command::new("sleep")
+                .arg("600")
+                .spawn()
+                .unwrap(),
+        );
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let (alive, ended) = (alive.0.id(), ended.id());
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let leave = |name: &str, age| {
+            let path = config.0.join(name);
+            std::fs::write(&path, "half").unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+        };
+        // Left by a process that ended, whichever file it was writing.
+        leave(&format!("settings.json.{ended}.tmp"), day);
+        leave(&format!("other.json.{ended}.tmp"), day);
+        let kept = [
+            // Its process is still there, however long it takes.
+            format!("settings.json.{alive}.tmp"),
+            // Written a moment ago: its process may be one not seen from here.
+            format!("fresh.json.{ended}.tmp"),
+            // Not named as Gamme's are.
+            "notes.tmp".to_owned(),
+            "settings.json.old.tmp".to_owned(),
+            format!("settings.json.{ended}"),
+        ];
+        for name in &kept {
+            let fresh = name.starts_with("fresh");
+            leave(
+                name,
+                if fresh {
+                    std::time::Duration::ZERO
+                } else {
+                    day
+                },
+            );
+        }
+
+        save(&config.0, &Settings::default()).unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(&config.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut wanted = kept.to_vec();
+        wanted.push("settings.json".to_owned());
+        wanted.sort();
+        assert_eq!(names, wanted);
     }
 
     #[test]
