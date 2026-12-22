@@ -1121,6 +1121,53 @@ mod tests {
         }
     }
 
+    /// The callback stalls with everything held: the most releases there can be.
+    #[test]
+    fn with_the_ring_full_the_releases_and_the_pedal_up_still_arrive() {
+        let (mut renderer, _, live) = live_rig(vec![]);
+        // Twice, so that the second stall is elsewhere in the ring.
+        for stall in 0..2 {
+            for key in 0..128 {
+                assert!(live.push(key, 90));
+            }
+            assert!(live.push_pedal(127));
+            run(&mut renderer, 1, 100);
+            renderer.sink.calls.clear();
+
+            fill(&live);
+            for key in 0..128 {
+                live.push(key, 0);
+            }
+            live.push_pedal(0);
+            // A key struck is lost, and its release with it.
+            assert!(!live.push(61, 90));
+            live.push(61, 0);
+            run(&mut renderer, 1, 100);
+
+            let at = stall * 200 + 100;
+            let mut expected: Vec<_> = (0..LIVE_SLOTS).map(|_| Call::LiveOn(60, at)).collect();
+            expected.extend((0..128).map(|key| Call::LiveOff(key, at)));
+            expected.push(Call::Pedal(0, at));
+            assert_eq!(renderer.sink.calls, expected);
+        }
+    }
+
+    #[test]
+    fn a_pedal_the_output_opened_with_goes_up_with_the_ring_full() {
+        let live = LiveKeys::default();
+        fill(&live);
+        // Only the output that opens is told of it, not the ring.
+        assert!(!live.push_pedal(127));
+        let (renderer, _, _) = rig(vec![]);
+        let mut renderer = renderer.with_live(live.clone());
+        fill(&live);
+        // Below 64 is up, for a pedal that does not rest at 0.
+        live.push_pedal(30);
+        run(&mut renderer, 1, 100);
+        assert_eq!(renderer.sink.calls.first(), Some(&Call::Pedal(127, 0)));
+        assert_eq!(renderer.sink.calls.last(), Some(&Call::Pedal(30, 0)));
+    }
+
     #[test]
     fn the_buffer_asked_for_is_small_within_what_the_device_takes() {
         use cpal::{BufferSize, SupportedBufferSize};

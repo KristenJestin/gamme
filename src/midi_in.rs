@@ -774,6 +774,50 @@ mod tests {
         listening(&midi, &["Digital Piano:Digital Piano MIDI 1 24:0"]);
     }
 
+    /// A keyboard back at the same address between two looks leaves a connection that is dead and
+    /// looks alive: the player chooses the port again, the one chosen already.
+    #[test]
+    fn choosing_the_same_port_again_connects_to_it_afresh() {
+        for choice in [Some("Keystation 49:Keystation 49 MIDI 1"), None] {
+            let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
+            let midi = start(&ports, choice);
+            let keys = Arc::new(Recorder::default());
+            let _attached = midi.attach(keys.clone());
+            listening(&midi, &[KEYSTATION]);
+            ports.send_from(KEYSTATION, &[0x90, 60, 100]);
+            ports.send_from(KEYSTATION, &[0xB0, 64, 127]);
+            ports.replug_input_unseen(KEYSTATION);
+            looked(&ports, 3);
+            assert!(!ports.send_from(KEYSTATION, &[0x90, 62, 100]), "dead");
+
+            midi.choose(choice.map(str::to_owned));
+            until("the keyboard heard again", || {
+                ports.send_from(KEYSTATION, &[0x90, 64, 100])
+            });
+            // What was held on the dead connection is let go.
+            assert_eq!(keys.keys(), [(60, 100), (60, 0), (64, 100)]);
+            assert_eq!(keys.pedals(), [127, 0]);
+            // Once for the choice, not at each look.
+            looked(&ports, 3);
+            assert_eq!(ports.input_connections(), 2);
+        }
+    }
+
+    #[test]
+    fn a_port_chosen_while_the_list_cannot_be_read_is_connected_to_once_it_can() {
+        let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
+        let midi = start(&ports, None);
+        listening(&midi, &[KEYSTATION]);
+        ports.cannot_look();
+        midi.choose(None);
+        looked(&ports, 3);
+        // Not knowing what is there, what works is kept.
+        assert!(ports.send_from(KEYSTATION, &[0x90, 60, 100]));
+        assert_eq!(ports.input_connections(), 1);
+        ports.can_look();
+        until("connected to afresh", || ports.input_connections() == 2);
+    }
+
     /// The ids of the inputs listened to, in order of id.
     fn listening_ids(ports: &FakePorts, ids: &[&str]) {
         until(&format!("listening to {ids:?}"), || {

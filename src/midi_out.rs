@@ -933,6 +933,7 @@ pub mod testing {
         /// Whether connecting to an input fails.
         refuse_inputs: AtomicBool,
         looks: AtomicU32,
+        output_looks: AtomicU32,
         sent: Arc<Mutex<Vec<Vec<u8>>>>,
         /// Whether the wires refuse what they are sent, as a port that went does.
         broken: Arc<AtomicBool>,
@@ -960,6 +961,7 @@ pub mod testing {
                 input_connections: Mutex::new(0),
                 refuse_inputs: AtomicBool::new(false),
                 looks: AtomicU32::new(0),
+                output_looks: AtomicU32::new(0),
                 sent: Arc::default(),
                 broken: Arc::default(),
                 connections: Mutex::new(0),
@@ -988,6 +990,16 @@ pub mod testing {
         /// The input port named so is unplugged: not listed any more, and silent.
         pub fn unplug_input(&self, name: &str) {
             self.inputs.lock().unwrap().retain(|port| port.name != name);
+        }
+
+        /// The input port named so is unplugged and plugged back at the same address between two
+        /// looks: it is listed as before, but what was connected to it hears nothing any more.
+        pub fn replug_input_unseen(&self, name: &str) {
+            for input in self.listening.lock().unwrap().iter() {
+                if input.port.name == name {
+                    input.open.store(false, Relaxed);
+                }
+            }
         }
 
         /// Connecting to an input fails from now on, or works again.
@@ -1066,6 +1078,16 @@ pub mod testing {
             self.outputs.lock().unwrap().clear();
         }
 
+        /// An output port appears, after those there already.
+        pub fn plug_output(&self, name: &str) {
+            self.outputs.lock().unwrap().push(name.to_owned());
+        }
+
+        /// How many times an output was looked for in the list, each look over.
+        pub fn output_looks(&self) -> u32 {
+            self.output_looks.load(Relaxed)
+        }
+
         /// The wires fail from now on.
         pub fn break_wires(&self) {
             self.broken.store(true, Relaxed);
@@ -1133,7 +1155,9 @@ pub mod testing {
             if self.unknown.load(Relaxed) {
                 return None;
             }
-            Some(self.outputs().contains(port))
+            let present = self.outputs().contains(port);
+            self.output_looks.fetch_add(1, Relaxed);
+            Some(present)
         }
 
         fn connect_output(&self, port: &PortInfo) -> Result<Box<dyn Wire>, String> {
@@ -2082,6 +2106,18 @@ mod tests {
         let opened = opened();
         opened.ports.unplug();
         until("the output to be lost", || opened.lost.load(Relaxed));
+    }
+
+    /// At the same address, and no send fails: only a look while it is away can tell.
+    #[test]
+    fn an_output_plugged_back_within_a_second_is_a_lost_output() {
+        let opened = opened();
+        // Right after a look, so that one a second later would find it back.
+        until("a look", || opened.ports.output_looks() > 0);
+        opened.ports.unplug();
+        std::thread::sleep(Duration::from_millis(600));
+        opened.ports.plug_output("Digital Piano MIDI 1 20:0");
+        assert!(opened.lost.load(Relaxed));
     }
 
     #[test]
