@@ -325,12 +325,18 @@ impl Player {
     /// hands from the same atomics as before.
     pub fn give_hands(&mut self, hands: &[PartHand]) {
         self.pause();
+        // Paused, it is what was played: the window's is ahead of it while the piece plays, and the
+        // notes in between would never be struck.
+        let at = self.clock.position_ms();
         let timeline = self.timeline.with_hands(hands);
         let chords = Chords::of(&timeline);
-        self.hands.give(&self.timeline);
+        self.hands.give(&timeline);
         self.clock.set_gates(&chords.marks(&timeline).gates_ms);
         self.timeline = Arc::new(timeline);
         self.chords = Arc::new(chords);
+        // A seek, not the pause alone: played again before the output rendered anything of the pause,
+        // the notes that sounded are let go all the same, and the chords released are owed again.
+        self.clock.seek_ms(at);
     }
 
     pub fn set_speed(&self, percent: u32) {
