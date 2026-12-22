@@ -7,7 +7,8 @@
 #   … | sh -s -- --version 0.2.0-beta.12
 #   ./install.sh [options]            the same from a clone
 # The archive's SHA-256 sum is checked before anything is installed.
-# The launcher's entry and icon go to $XDG_DATA_HOME. `GAMME_RELEASES` names another place of
+# The launcher's entry and icon go to $XDG_DATA_HOME; the beta channel is kept in $XDG_STATE_HOME
+# when it gave a stable release (`remember_beta`). `GAMME_RELEASES` names another place of
 # the releases' API (for tests). Everything is in `main`, called on the last line: a download cut
 # short runs nothing.
 set -eu
@@ -18,7 +19,8 @@ Installs Gamme from a release into ~/.local/bin, and adds it to the
 application launcher. Run it again to update.
 
   install.sh                                  the latest stable release
-  install.sh --channel beta                   the beta published last
+  install.sh --channel beta                   the last beta, or the latest stable
+                                              release when it is above it
   install.sh --channel alpha --branch <name>  the highest alpha of a branch
   install.sh --version X.Y.Z[-pre]            that release exactly, of any channel
   install.sh --uninstall                      remove what it installed (config and state are kept)
@@ -78,6 +80,34 @@ latest_beta() {
   published "$1" | awk '$2 ~ /^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$/ { print }' |
     LC_ALL=C sort -k 1,1 -k 2,2V | tail -n 1 | cut -d ' ' -f 3
 }
+
+# The version of the archive at the address $1, without its pre-release: `0.2.0` for
+# `…/gamme-0.2.0-beta.12-x86_64-linux.tar.gz`.
+core_of() {
+  core=${1##*/gamme-}
+  printf '%s' "${core%%-*}"
+}
+
+# The beta channel's archive: the latest beta ($1), or the latest stable release ($2) when its
+# version is not below it (`0.2.0` is above `0.2.0-beta.12`, so a release is above its own
+# betas). Either may be empty.
+highest_of() {
+  if [ -z "$1" ] || [ -z "$2" ]; then
+    printf '%s' "$1$2"
+    return
+  fi
+  top=$(printf '%s\n%s\n' "$(core_of "$1")" "$(core_of "$2")" | sort -V | tail -n 1)
+  if [ "$(core_of "$2")" = "$top" ]; then printf '%s' "$2"; else printf '%s' "$1"; fi
+}
+
+# Keeps the beta channel for `gamme update`, in the state folder $1, as it keeps it itself: a
+# stable release's binary would follow stable. Beside the file, then renamed over it.
+remember_beta() (
+  umask 077
+  mkdir -p "$1" &&
+    printf '%s' '{"channel":"beta","branch":null}' >"$1/.update-channel.json.new" &&
+    mv -f "$1/.update-channel.json.new" "$1/update-channel.json"
+)
 
 # The archive of the highest version among the alphas of the branch whose slug is $2, in a list
 # of releases: `*-alpha.<slug>.<n>`, the slug whole (`feat-a` is not `feat-a-b`).
@@ -203,6 +233,8 @@ main() {
   bin=$HOME/.local/bin
   data=${XDG_DATA_HOME:-}
   case "$data" in /*) ;; *) data=$HOME/.local/share ;; esac
+  state=${XDG_STATE_HOME:-}
+  case "$state" in /*) ;; *) state=$HOME/.local/state ;; esac
 
   if [ "$remove" = yes ]; then
     if [ -n "$channel$branch$version" ]; then
@@ -270,6 +302,12 @@ main() {
       beta)
         read_api "$api/releases?per_page=100" "$answer" || : >"$answer"
         url=$(latest_beta "$answer")
+        # Asked for apart: the newest betas and alphas can fill the list.
+        stable=
+        if read_api "$api/releases/latest" "$work/stable.json"; then
+          stable=$(archives "$work/stable.json" | head -n 1)
+        fi
+        url=$(highest_of "$url" "$stable")
         [ -n "$url" ] || fail "there is no beta release"
         ;;
       alpha)
@@ -318,6 +356,13 @@ main() {
   desktop_files "$work/unpacked/$folder" "$bin/gamme" "$data" ||
     echo "install.sh: the launcher entry was not written: see above." >&2
   say "Installed ${folder#gamme-} in $bin (gamme)."
+  if [ "$channel" = beta ]; then
+    case "${folder#gamme-}" in
+      *-*) ;;
+      *) remember_beta "$state/gamme" 2>/dev/null ||
+        say "install.sh: the beta channel was not remembered: say \`gamme update --channel beta\` once." >&2 ;;
+    esac
+  fi
   # Installed is installed: a binary that cannot run here (a system library missing) is said,
   # not undone.
   if said=$("$bin/gamme" --version 2>&1); then
