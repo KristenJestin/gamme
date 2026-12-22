@@ -9,6 +9,7 @@ mod home;
 mod icons;
 mod judge;
 mod keyboard;
+mod ladder;
 mod latency;
 mod library;
 mod midi_in;

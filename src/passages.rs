@@ -70,13 +70,6 @@ impl Passage {
 
     /// What the passage is known by in its piece: the written measures it plays, from 1, not the
     /// numbers the score prints: "5-8", or "5-7,9" with a second ending.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the practice ladder keeps its progress by it (#22)"
-        )
-    )]
     pub fn id(&self) -> String {
         let runs: Vec<String> = self
             .written
