@@ -39,7 +39,7 @@ pub struct Feat {
     pub waited: bool,
     /// Whether every note owed was judged at least once.
     pub whole: bool,
-    /// Whether the falling notes were shown while it played.
+    /// Whether the falling notes were shown during it, on a pause too.
     pub aided: bool,
     /// Whether the piece has a score: a MIDI file has none.
     pub engraved: bool,

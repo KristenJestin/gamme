@@ -63,6 +63,8 @@ pub struct Rail {
     /// Each measure's name as the score prints it, in the order of play; empty when they are
     /// counted.
     names: Vec<SharedString>,
+    /// Whether the piece has a score: without one its falling notes never fade.
+    engraved: bool,
     /// The passage looked at, when it is not the one practised.
     looking: Option<usize>,
     /// The step chosen in the passage shown, before it is practised.
@@ -89,10 +91,11 @@ struct InView {
 impl EventEmitter<Ask> for Rail {}
 
 impl Rail {
-    pub fn new(coach: Coach, names: Vec<SharedString>) -> Self {
+    pub fn new(coach: Coach, names: Vec<SharedString>, engraved: bool) -> Self {
         Self {
             coach,
             names,
+            engraved,
             looking: None,
             picked: None,
             scroll: ScrollHandle::new(),
@@ -444,6 +447,12 @@ impl Rail {
                 .full_width()
                 .on_click(cx.listener(|rail, _, _, cx| rail.whole(cx)))
         };
+        // The last step had none: once the piece is learnt, playing it whole shows them all.
+        let notes_back = || {
+            let text = "The falling notes come back whole; the Score view plays without them.";
+            self.engraved
+                .then(|| mute("rail-notes-back", text.to_owned()))
+        };
         let look_away = |label: String| {
             Button::secondary("rail-look-away", label)
                 .full_width()
@@ -487,7 +496,7 @@ impl Rail {
         if self.coach.mode() == Mode::Opening {
             let label = "Play the whole piece";
             return match ladder.learnt() {
-                true => below.child(whole(
+                true => below.children(notes_back()).child(whole(
                     Button::primary("rail-whole", label).leading(Icon::Play),
                 )),
                 false => below
@@ -511,6 +520,7 @@ impl Rail {
             if ladder.learnt() && !again {
                 return below
                     .child(mute("rail-said", "You know the whole piece.".to_owned()))
+                    .children(notes_back())
                     .child(whole(
                         Button::primary("rail-whole", "Play the whole piece").leading(Icon::Play),
                     ));
@@ -760,7 +770,7 @@ mod tests {
             .map(|&(id, passed)| (id.to_owned(), (0..passed).collect()))
             .collect();
         let ladder = Ladder::new(&passages::of_midi(&timeline), &timeline, &passed).unwrap();
-        let (rail, cx) = cx.add_window_view(|_, _| Rail::new(Coach::new(ladder), Vec::new()));
+        let (rail, cx) = cx.add_window_view(|_, _| Rail::new(Coach::new(ladder), Vec::new(), true));
         cx.simulate_resize(size(px(268.), px(620.)));
         let asks = Asks::default();
         let heard = asks.clone();

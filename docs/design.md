@@ -163,9 +163,9 @@ The player can bring it back at any time; the third star is only earned without 
   is there when the step fades them under the score, and is not kept once the piece is left.
 - **Never faded**: the falling notes with no score on screen, as nothing would be left to read (a MIDI
   piece, and the "Falling notes" view at every step), and any piece out of the ladder.
-- **The third star**: a run in which the notes of a step that fades them were seen whole, brought back
-  or in the "Falling notes" view, even for a moment or on a pause, is played with the aid: no third
-  star. The step itself is passed all the same. Today a run on the ladder earns no star at all
+- **The third star**: a run in which the falling notes were seen whole, even for a moment or on a
+  pause, on the ladder or off it, is played with the aid: no third star. Seen before the run starts,
+  they cost nothing; going back to the start midway is still the same run. A step is passed all the same. Today a run on the ladder earns no star at all
   (§4.1): this holds whatever becomes of that.
 
 ### 4.3 Fingerings

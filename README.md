@@ -101,8 +101,8 @@ waiting for you; both hands without the wait; then 60, 75, 90 and 100 %.
 - The passages come in order, the later ones locked. Once learnt they are joined two by two, from
   “both hands” without the wait, up to the whole piece. The map at the foot of the column shows
   them all: click one to see its steps, and a step you passed to practise it again.
-- **Play the whole piece**, or **Leave the ladder**, plays freely with your own settings;
-  **Back to the ladder** comes back. Stars are earned there, on the whole piece, not on the ladder.
+- **Play the whole piece**, or **Leave the ladder**, plays freely with your own settings, the falling
+  notes whole again; **Back to the ladder** comes back. Stars are earned there, on the whole piece, not on the ladder.
 
 The ladder listens to a MIDI keyboard: with none plugged in, no step can be passed. A file opened
 without importing it has no ladder, as nothing is kept of it.
@@ -186,7 +186,7 @@ When the piece reaches its end, a dialog sums the run up: its score, its accurac
 the stars it earned, and the measures to rework.
 
 - **Stars**: one at 50 % speed, two at 75 %, three at 100 % with the falling notes not shown (the
-  **Score** view); each needs 90 % accuracy with **Wait for me** off, on the whole piece (every
+  **Score** view), not even for a moment or on a pause; each needs 90 % accuracy with **Wait for me** off, on the whole piece (every
   note of your hands judged, struck or missed). A run counts at the slowest speed it was played
   at. A MIDI piece has no score, so it stops at two. When no star came, the dialog says what they
   ask. They are kept with the piece, and the dialog says "New best" when the run earned more
