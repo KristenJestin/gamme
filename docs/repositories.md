@@ -9,7 +9,8 @@ its pieces can change without a new version of the app. Its address is one const
 `src/repositories.rs`). It holds sixty pieces, twelve for each level, the first of level 1 being the
 one offered to start with; [`pdmx.md`](pdmx.md), section 5, says where each comes from and how its
 rights were checked. A test of `src/repository.rs` reads the list and every file as the app does: run
-`sha256sum` and `wc -c` again on a file that changes.
+`sha256sum` and `wc -c` again on a file that changes. Another, of `src/score.rs`, engraves them and
+holds each note to its file: the clef it is read under and the key it is played on.
 
 ## Publishing one
 

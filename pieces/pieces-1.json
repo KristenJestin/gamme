@@ -419,8 +419,8 @@
       "source": "PDMX, MuseScore score 5077352",
       "licence": "CC0 1.0",
       "file": "scores/debussy-arabesque-1.mxl",
-      "bytes": 27868,
-      "sha256": "628732b6b6f84cbb33f44b85303d58af3b9dec2bfa6e997034a279be52ab2a6c"
+      "bytes": 27943,
+      "sha256": "1df282f70972e68e79b6ac81bb7dbe0e47d9e2f26774f25977b098ca12da8538"
     },
     {
       "id": "mendelssohn-op-19-6",
@@ -463,8 +463,8 @@
       "source": "PDMX, MuseScore score 5685852",
       "licence": "CC0 1.0",
       "file": "scores/field-nocturne-1.mxl",
-      "bytes": 17874,
-      "sha256": "94e143ddb1214482bc31a588bb8ccba3af0905bc9bb23ae2466b7491e1d026a9"
+      "bytes": 17877,
+      "sha256": "f510400df93cfc49b41155a75e5854a0435069be9d878369f055a32998caf6ec"
     },
     {
       "id": "mozart-k-397",
@@ -486,7 +486,7 @@
       "licence": "CC0 1.0",
       "file": "scores/debussy-cheveux-de-lin.mxl",
       "bytes": 12439,
-      "sha256": "26f5209c5fbacfad66562a2636604ab9b6003399bc74f319e02921d61ad6f2fc"
+      "sha256": "abb0c19677de862eee3f1a32efacd57fd9878cb39c82468f1984c78180332d0c"
     },
     {
       "id": "chopin-nocturne-op-9-1",
@@ -496,8 +496,8 @@
       "source": "PDMX, MuseScore score 6306868",
       "licence": "CC0 1.0",
       "file": "scores/chopin-nocturne-op-9-1.mxl",
-      "bytes": 28722,
-      "sha256": "b326cda643d8349999c4c146474080b8ed57421e62f5b153bbd56cb9f40e945a"
+      "bytes": 28352,
+      "sha256": "60a241e2d5f699a6bd9e59a153e5317ec82f36e4a3f485480aad14772ce7bd4a"
     },
     {
       "id": "liszt-consolation-3",
@@ -639,8 +639,8 @@
       "source": "PDMX, MuseScore score 6348501",
       "licence": "CC0 1.0",
       "file": "scores/brahms-op-10-1.mxl",
-      "bytes": 25215,
-      "sha256": "a7520da5e6cfe338c39892d9a5407f0258b35c9a0e9625de2dddc9e48b1efaa9"
+      "bytes": 25184,
+      "sha256": "b6c33c7820578d0b917ae211c19d6f48f1a3a71e80aedc04f6ed5cad7cc831e6"
     },
     {
       "id": "scriabin-op-8-12",
@@ -650,8 +650,8 @@
       "source": "PDMX, MuseScore score 6325171",
       "licence": "CC0 1.0",
       "file": "scores/scriabin-op-8-12.mxl",
-      "bytes": 34566,
-      "sha256": "ba652a2047e725ba8945b081d555cfcd7ad21107795982ea52d6cb476d41a601"
+      "bytes": 34569,
+      "sha256": "fe1f1ac2a259194262d1269393bb206a56f88dc0bf4a4788f24339c787c4806d"
     },
     {
       "id": "brahms-op-39-15",

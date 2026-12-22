@@ -377,10 +377,17 @@ notes of every file tried. His Étude Op. 10 No. 12 has four accidentals missing
   letters, brackets and lines, frames round words, three fingerings that were on the wrong note, a repeat that never
   closed, an empty measure before the start, a tie from a small note to its main one (*Magnetic Rag*,
   measure 62: the engraver took it to measure 94), the second of two 3s under one beam (Brahms's waltz).
-- **Set right**: misspelt words, a clef written in a voice without notes (Debussy's Sarabande), tempo
-  marks that only served playback, an 8va line that ended in the wrong measure, hairpins drawn one on
+- **Set right**: misspelt words, clefs written away from the notes they are for (Debussy's Sarabande,
+  Brahms's Ballade, Field's Nocturne), an 8va line that ended in the wrong measure, hairpins drawn one on
   the other (Brahms's waltz), rests drawn on another voice's note, accidentals written on a hidden
   note only.
+- **Tempos**: an uploader's steps through a rubato were replaced by one mark for each section, the speed
+  the file holds longest there, or on average in Debussy's first Arabesque. *La fille aux cheveux de lin*
+  is played at the 66 it prints, not at 56. The words over them were compared with old printed editions
+  for [Kuhlau and Clementi](https://archive.org/details/sonatinaalbumcol00kh), [Mozart's
+  Fantasy](https://archive.org/details/twelvepiecesforp00moza) and the Arabesque
+  ([Durand](https://archive.org/details/premirearabesque01debu)): they agree, and none of the four gives a
+  metronome figure, so the speeds are the uploaders'.
 - **Not touched**: every other note and rest. A program compared each file with the original one: pitch,
   length, voice, staff and place are the same, but for the corrections above and two measures of
   Chopin's Op. 9 No. 1, whose left hand began 1/480 of a beat late.
