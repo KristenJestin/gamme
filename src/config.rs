@@ -1,0 +1,573 @@
+//! What the player chose in the settings page, kept in `$XDG_CONFIG_HOME/gamme/settings.json`:
+//! which piano the built-in synthesizer plays (its SoundFont), whether the piece goes to a MIDI
+//! output instead, which MIDI input the keys come from, the touch of the player's keys on the
+//! built-in piano, and the latency of his keys (`latency.rs`).
+//!
+//! The colours are the kit's appearance state and stay in the state folder (`appearance.rs`).
+//!
+//! The file is written beside and renamed over the old one, the folder `0700` and the file `0600`.
+//! Absent, or a key missing: the defaults (the small piano, no MIDI out, every input port, a light
+//! touch, no latency).
+//!
+//! What this version does not understand is not lost by saving:
+//! - a key it does not know (written by a newer Gamme, or by hand) is kept as it is, in
+//!   [`Settings::extra`];
+//! - a `touch` or a `latency_ms` it cannot read is the default for what Gamme does, but its value
+//!   in the file is written back as it was until the player changes that setting;
+//! - a file it cannot read at all (not JSON, or a `piano`, `midi_out` or `midi_in` of the wrong
+//!   type) is put aside as `settings.json.unreadable` before the first save replaces it.
+
+use std::io::Write as _;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::latency;
+use crate::midi_out::{MidiOut, Ports};
+use crate::paths;
+use crate::player::{Audio, Builtin};
+use crate::soundfont::{self, Font};
+use crate::touch::Touch;
+
+/// The settings, as they are kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// The SoundFont the built-in piano plays, by its `Font::id`: the small upright (the
+    /// default) or the concert grand.
+    pub piano: String,
+    /// The MIDI output the piece sounds on, by the port's key (`midi_out::keys`: its name, and
+    /// "Name (2)"... for identical devices), instead of the built-in piano. None: the built-in
+    /// piano.
+    pub midi_out: Option<String>,
+    /// The only MIDI input port the player's keys are read from (`midi_in.rs`). None: every port,
+    /// as it appears.
+    pub midi_in: Option<String>,
+    /// How the player's keys are struck on the built-in piano (`touch.rs`). A value this version
+    /// does not know is the default, and the file is read all the same.
+    pub touch: Touch,
+    /// How late the player's keys land, in ms, as the settings' calibration measured it: the
+    /// judge takes it away from each key. Missing, or not a number within
+    /// ±[`latency::LIMIT_MS`], it is 0.
+    #[serde(default, deserialize_with = "latency_or_none")]
+    pub latency_ms: i32,
+    /// The keys of the file this version does not know, as they were read: they are written
+    /// back unchanged, so that an older Gamme does not undo what a newer one kept.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+    /// The values this version could not read (see [`Unread`]), to be written back.
+    #[serde(skip)]
+    unread: Vec<Unread>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            piano: soundfont::SMALL_PIANO.id.to_owned(),
+            midi_out: None,
+            midi_in: None,
+            touch: Touch::default(),
+            latency_ms: 0,
+            extra: Map::new(),
+            unread: Vec::new(),
+        }
+    }
+}
+
+/// The keys read as a default when their value cannot be read.
+const TOLERANT: [&str; 2] = ["touch", "latency_ms"];
+
+/// A value in the file that was read as something else: `raw` as the file had it, `read_as` what
+/// it came to. The file keeps `raw` for as long as the setting is still `read_as`: the player
+/// changing it is what replaces it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Unread {
+    key: &'static str,
+    raw: Value,
+    read_as: Value,
+}
+
+/// A latency this version cannot take (a text, a value out of range, a file edited by hand) is
+/// none: the file is read all the same.
+fn latency_or_none<'de, D: serde::Deserializer<'de>>(read: D) -> Result<i32, D::Error> {
+    let value = serde_json::Value::deserialize(read)?;
+    Ok(value
+        .as_f64()
+        .filter(|ms| ms.is_finite() && ms.abs() <= f64::from(latency::LIMIT_MS))
+        .map_or(0, |ms| ms.round() as i32))
+}
+
+impl Settings {
+    /// What `key` holds now, as it is written in the file.
+    fn written(&self, key: &str) -> Option<Value> {
+        match key {
+            "touch" => Some(Value::from(self.touch.id())),
+            "latency_ms" => Some(Value::from(self.latency_ms)),
+            _ => None,
+        }
+    }
+
+    /// Notes the values of `file` (the whole file as read) that were read as something else.
+    fn note_unread(&mut self, file: &Value) {
+        for key in TOLERANT {
+            let (Some(raw), Some(read_as)) = (file.get(key), self.written(key)) else {
+                continue;
+            };
+            if *raw != read_as {
+                self.unread.push(Unread {
+                    key,
+                    raw: raw.clone(),
+                    read_as,
+                });
+            }
+        }
+    }
+
+    /// The SoundFont chosen; one this version does not know (a file edited by hand, or written by
+    /// another version) is the default.
+    pub fn font(&self) -> Font {
+        soundfont::FONTS
+            .iter()
+            .find(|font| font.id == self.piano)
+            .copied()
+            .unwrap_or(soundfont::SMALL_PIANO)
+    }
+
+    /// What plays the piece, and the SoundFont it would use: the MIDI output when one is chosen,
+    /// the built-in piano otherwise (and when the MIDI output cannot be used: see
+    /// [`Audio::fallback`]).
+    pub fn audio(&self, ports: Arc<dyn Ports>) -> (Arc<dyn Audio>, Font) {
+        let builtin: Arc<dyn Audio> = Arc::new(Builtin::new(self.touch));
+        let audio: Arc<dyn Audio> = match &self.midi_out {
+            Some(port) => Arc::new(MidiOut::new(ports, port.clone(), builtin)),
+            None => builtin,
+        };
+        (audio, self.font())
+    }
+}
+
+fn file(config: &Path) -> PathBuf {
+    config.join("settings.json")
+}
+
+/// The settings kept: the defaults when there is no file, and why when there is one that cannot
+/// be read.
+pub fn read(config: &Path) -> Result<Settings, String> {
+    let bytes = match std::fs::read(file(config)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Settings::default());
+        }
+        Err(error) => return Err(format!("settings.json: {error}")),
+    };
+    let why = |error: serde_json::Error| format!("settings.json: {error}");
+    let file: Value = serde_json::from_slice(&bytes).map_err(why)?;
+    let mut settings: Settings = serde_json::from_value(file.clone()).map_err(why)?;
+    settings.note_unread(&file);
+    Ok(settings)
+}
+
+/// The settings kept, for a start: the defaults when none are kept, or when they cannot be read,
+/// and then why, for the window to say (it is on the error output too). Reads a file: not for the
+/// main thread.
+pub fn load() -> (Settings, Option<String>) {
+    let Some(config) = paths::config() else {
+        return (Settings::default(), None);
+    };
+    match read(&config) {
+        Ok(settings) => (settings, None),
+        Err(why) => {
+            eprintln!("gamme: the kept settings cannot be read, the defaults are used: {why}");
+            (Settings::default(), Some(why))
+        }
+    }
+}
+
+/// Keeps `settings`: what it was read with that this version does not know is written back too
+/// (see the module's notes).
+pub fn save(config: &Path, settings: &Settings) -> std::io::Result<()> {
+    let mut file = serde_json::to_value(settings)?;
+    if let Value::Object(keys) = &mut file {
+        for unread in &settings.unread {
+            // Not changed since it was read: the file's own value stays.
+            if keys.get(unread.key) == Some(&unread.read_as) {
+                keys.insert(unread.key.to_owned(), unread.raw.clone());
+            }
+        }
+    }
+    put_aside_if_unreadable(config);
+    write_private(config, "settings.json", &serde_json::to_vec_pretty(&file)?)
+}
+
+/// A file that is there and cannot be read as settings is about to be replaced by what the page
+/// shows (the defaults): its content is kept beside it first, for the player to get back.
+fn put_aside_if_unreadable(config: &Path) {
+    let Ok(bytes) = std::fs::read(file(config)) else {
+        return;
+    };
+    if serde_json::from_slice::<Settings>(&bytes).is_err() {
+        // Best effort: the save goes on whether or not it worked.
+        let _ = write_private(config, "settings.json.unreadable", &bytes);
+    }
+}
+
+/// Writes `name` in `folder` (made `0700` if it is new) as `0600`, beside and then renamed over
+/// the old one, so that it is the old content or the new one, never half of one.
+pub fn write_private(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    // A folder that was there already keeps the mode it had: it is made private.
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+    let path = folder.join(name);
+    let temp = folder.join(format!("{name}.{}.tmp", std::process::id()));
+    let written = (|| {
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)?;
+        out.write_all(bytes)?;
+        out.sync_all()?;
+        std::fs::rename(&temp, &path)
+    })();
+    if written.is_err() {
+        // Not left beside the file kept.
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::midi_out::testing::FakePorts;
+
+    /// A folder of its own in the temporary one, removed on drop: never the real config.
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("gamme-config-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            Self(path)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn nothing_kept_is_the_small_piano_on_every_input() {
+        let config = Temp::new("default");
+        let settings = read(&config.0).unwrap();
+        assert_eq!(settings, Settings::default());
+        assert_eq!(settings.piano, soundfont::SMALL_PIANO.id);
+        assert_eq!(settings.midi_out, None);
+        assert_eq!(settings.midi_in, None);
+        assert_eq!(settings.touch, Touch::Light);
+        assert_eq!(settings.font().id, soundfont::SMALL_PIANO.id);
+    }
+
+    #[test]
+    fn a_touch_is_kept_with_the_other_settings_as_they_are() {
+        let config = Temp::new("touch");
+        let kept = Settings {
+            piano: soundfont::CONCERT_GRAND.id.into(),
+            midi_out: Some("Digital Piano MIDI 1".into()),
+            midi_in: Some("Keystation 49".into()),
+            touch: Touch::Normal,
+            latency_ms: 35,
+            ..Settings::default()
+        };
+        save(&config.0, &kept).unwrap();
+        // The touch changes, the rest of what was kept does not.
+        let mut read_back = read(&config.0).unwrap();
+        read_back.touch = Touch::Heavy;
+        save(&config.0, &read_back).unwrap();
+        assert_eq!(
+            read(&config.0).unwrap(),
+            Settings {
+                touch: Touch::Heavy,
+                ..kept
+            }
+        );
+        let text = std::fs::read_to_string(file(&config.0)).unwrap();
+        assert!(text.contains("\"touch\": \"heavy\""), "{text}");
+    }
+
+    #[test]
+    fn a_touch_missing_or_unknown_is_light_and_the_rest_is_kept() {
+        let config = Temp::new("touch-unknown");
+        std::fs::create_dir_all(&config.0).unwrap();
+        for text in [
+            r#"{"piano":"grand","midi_in":"Keystation 49"}"#,
+            r#"{"piano":"grand","midi_in":"Keystation 49","touch":"firm"}"#,
+            r#"{"piano":"grand","midi_in":"Keystation 49","touch":7}"#,
+            r#"{"piano":"grand","midi_in":"Keystation 49","touch":null}"#,
+        ] {
+            std::fs::write(file(&config.0), text).unwrap();
+            let settings = read(&config.0).unwrap();
+            assert_eq!(settings.touch, Touch::Light, "{text}");
+            assert_eq!(settings.piano, "grand", "{text}");
+            assert_eq!(settings.midi_in.as_deref(), Some("Keystation 49"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_latency_missing_or_unknown_is_none_and_the_rest_is_kept() {
+        let config = Temp::new("latency");
+        std::fs::create_dir_all(&config.0).unwrap();
+        for (text, latency) in [
+            (r#"{"piano":"grand"}"#, 0),
+            (r#"{"piano":"grand","latency_ms":42}"#, 42),
+            (r#"{"piano":"grand","latency_ms":-17}"#, -17),
+            (r#"{"piano":"grand","latency_ms":12.6}"#, 13),
+            (r#"{"piano":"grand","latency_ms":250}"#, 250),
+            (r#"{"piano":"grand","latency_ms":-250}"#, -250),
+            (r#"{"piano":"grand","latency_ms":251}"#, 0),
+            (r#"{"piano":"grand","latency_ms":-9000}"#, 0),
+            (r#"{"piano":"grand","latency_ms":"fast"}"#, 0),
+            (r#"{"piano":"grand","latency_ms":null}"#, 0),
+            (r#"{"piano":"grand","latency_ms":[3]}"#, 0),
+        ] {
+            std::fs::write(file(&config.0), text).unwrap();
+            let settings = read(&config.0).unwrap();
+            assert_eq!(settings.latency_ms, latency, "{text}");
+            assert_eq!(settings.piano, "grand", "{text}");
+        }
+        // Kept as a number, and read back.
+        let kept = Settings {
+            latency_ms: 28,
+            ..Settings::default()
+        };
+        save(&config.0, &kept).unwrap();
+        let text = std::fs::read_to_string(file(&config.0)).unwrap();
+        assert!(text.contains("\"latency_ms\": 28"), "{text}");
+        assert_eq!(read(&config.0).unwrap(), kept);
+    }
+
+    #[test]
+    fn what_is_chosen_is_kept_and_read_again() {
+        let config = Temp::new("roundtrip");
+        let chosen = Settings {
+            piano: soundfont::CONCERT_GRAND.id.into(),
+            midi_out: Some("Digital Piano MIDI 1".into()),
+            midi_in: Some("Keystation 49".into()),
+            touch: Touch::Heavy,
+            latency_ms: -20,
+            ..Settings::default()
+        };
+        save(&config.0, &chosen).unwrap();
+        assert_eq!(read(&config.0).unwrap(), chosen);
+        assert_eq!(chosen.font().id, soundfont::CONCERT_GRAND.id);
+        // A new choice replaces the last, and no temporary file is left.
+        let back = Settings::default();
+        save(&config.0, &back).unwrap();
+        assert_eq!(read(&config.0).unwrap(), back);
+        let leftovers: Vec<_> = std::fs::read_dir(&config.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, ["settings.json"]);
+    }
+
+    #[test]
+    fn the_folder_is_0700_and_the_file_0600() {
+        let config = Temp::new("modes");
+        save(&config.0.join("gamme"), &Settings::default()).unwrap();
+        assert_eq!(mode(&config.0.join("gamme")), 0o700);
+        assert_eq!(mode(&file(&config.0.join("gamme"))), 0o600);
+    }
+
+    #[test]
+    fn a_folder_that_was_there_with_another_mode_is_made_0700() {
+        let config = Temp::new("existing");
+        std::fs::create_dir_all(&config.0).unwrap();
+        std::fs::set_permissions(&config.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        save(&config.0, &Settings::default()).unwrap();
+        assert_eq!(mode(&config.0), 0o700);
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_no_temporary_file() {
+        let config = Temp::new("failed");
+        // The name is a folder: the rename onto it fails after the temporary file was written.
+        std::fs::create_dir_all(config.0.join("settings.json")).unwrap();
+        assert!(save(&config.0, &Settings::default()).is_err());
+        let names: Vec<_> = std::fs::read_dir(&config.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["settings.json"]);
+    }
+
+    #[test]
+    fn a_key_missing_is_its_default_and_a_file_that_cannot_be_read_is_a_reason() {
+        let config = Temp::new("unreadable");
+        std::fs::create_dir_all(&config.0).unwrap();
+        std::fs::write(file(&config.0), r#"{"midi_in":"Keystation 49"}"#).unwrap();
+        assert_eq!(
+            read(&config.0).unwrap(),
+            Settings {
+                midi_in: Some("Keystation 49".into()),
+                ..Settings::default()
+            }
+        );
+        // A piano this version does not know is the default one, and is kept as it is.
+        std::fs::write(file(&config.0), r#"{"piano":"giant"}"#).unwrap();
+        let unknown = read(&config.0).unwrap();
+        assert_eq!(unknown.piano, "giant");
+        assert_eq!(unknown.font().id, soundfont::SMALL_PIANO.id);
+        for text in [
+            "not json",
+            r#"{"midi_out":3}"#,
+            r#"{"piano":null}"#,
+            "[1]",
+            "\"text\"",
+        ] {
+            std::fs::write(file(&config.0), text).unwrap();
+            let why = read(&config.0).unwrap_err();
+            assert!(why.starts_with("settings.json: "), "{text}: {why}");
+        }
+    }
+
+    /// The file as a JSON value.
+    fn kept_file(config: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(file(config)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn keys_this_version_does_not_know_are_kept_through_a_change() {
+        let config = Temp::new("extra");
+        std::fs::create_dir_all(&config.0).unwrap();
+        std::fs::write(
+            file(&config.0),
+            r#"{"piano":"grand","metronome":{"on":true,"bpm":[60,72]},"theme":"dusk","gain":0.5,"later":null}"#,
+        )
+        .unwrap();
+        let mut settings = read(&config.0).unwrap();
+        assert_eq!(settings.piano, "grand");
+        assert_eq!(settings.extra.len(), 4);
+        // A change made in the page, and kept.
+        settings.touch = Touch::Heavy;
+        settings.midi_in = Some("Keystation 49".into());
+        save(&config.0, &settings).unwrap();
+        let after = kept_file(&config.0);
+        assert_eq!(
+            after["metronome"],
+            serde_json::json!({"on": true, "bpm": [60, 72]})
+        );
+        assert_eq!(after["theme"], "dusk");
+        assert_eq!(after["gain"], 0.5);
+        assert!(after["later"].is_null() && after.get("later").is_some());
+        assert_eq!(after["touch"], "heavy");
+        assert_eq!(after["midi_in"], "Keystation 49");
+        // And they are read again, and kept again.
+        let again = read(&config.0).unwrap();
+        assert_eq!(again, settings);
+        save(&config.0, &again).unwrap();
+        assert_eq!(kept_file(&config.0), after);
+        // The defaults have none.
+        assert!(Settings::default().extra.is_empty());
+    }
+
+    #[test]
+    fn a_touch_or_latency_that_cannot_be_read_is_written_back_until_it_is_changed() {
+        let config = Temp::new("unread");
+        std::fs::create_dir_all(&config.0).unwrap();
+        std::fs::write(
+            file(&config.0),
+            r#"{"piano":"grand","touch":"firm","latency_ms":"fast"}"#,
+        )
+        .unwrap();
+        let mut settings = read(&config.0).unwrap();
+        assert_eq!(settings.touch, Touch::Light);
+        assert_eq!(settings.latency_ms, 0);
+        // Something else is changed: the two values are as the file had them.
+        settings.piano = "upright".into();
+        save(&config.0, &settings).unwrap();
+        let after = kept_file(&config.0);
+        assert_eq!(after["piano"], "upright");
+        assert_eq!(after["touch"], "firm");
+        assert_eq!(after["latency_ms"], "fast");
+        // The touch is chosen: it is the file's no more, the latency's is still.
+        settings.touch = Touch::Normal;
+        save(&config.0, &settings).unwrap();
+        let after = kept_file(&config.0);
+        assert_eq!(after["touch"], "normal");
+        assert_eq!(after["latency_ms"], "fast");
+        // A calibration measures it: the same.
+        settings.latency_ms = 31;
+        save(&config.0, &settings).unwrap();
+        assert_eq!(kept_file(&config.0)["latency_ms"], 31);
+        // Read again, nothing is left to write back.
+        assert!(read(&config.0).unwrap().unread.is_empty());
+        // A value that is read as it is, is not held back.
+        std::fs::write(file(&config.0), r#"{"touch":"heavy","latency_ms":-17}"#).unwrap();
+        assert!(read(&config.0).unwrap().unread.is_empty());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_put_aside_before_the_page_replaces_it() {
+        let config = Temp::new("aside");
+        std::fs::create_dir_all(&config.0).unwrap();
+        for text in ["{ not json", r#"{"midi_out":3,"future":1}"#] {
+            std::fs::write(file(&config.0), text).unwrap();
+            assert!(read(&config.0).is_err());
+            // The page shows the defaults and saves a choice over the file.
+            save(&config.0, &Settings::default()).unwrap();
+            let aside = config.0.join("settings.json.unreadable");
+            assert_eq!(std::fs::read_to_string(&aside).unwrap(), text);
+            assert_eq!(mode(&aside), 0o600);
+            assert_eq!(read(&config.0).unwrap(), Settings::default());
+            // What is readable is not put aside, so the copy is not replaced by the defaults.
+            save(&config.0, &Settings::default()).unwrap();
+            assert_eq!(std::fs::read_to_string(&aside).unwrap(), text);
+            std::fs::remove_file(&aside).unwrap();
+        }
+        // A file that is fine, or none, leaves nothing beside it.
+        save(&config.0, &Settings::default()).unwrap();
+        let names: Vec<_> = std::fs::read_dir(&config.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["settings.json"]);
+    }
+
+    #[test]
+    fn a_midi_output_chosen_replaces_the_built_in_piano() {
+        let ports = Arc::new(FakePorts::new(&["Digital Piano 20:0"], &[]));
+        let (built_in, font) = Settings::default().audio(ports.clone());
+        assert_eq!(built_in.label(), None);
+        assert!(built_in.needs_soundfont());
+        assert_eq!(font.id, soundfont::SMALL_PIANO.id);
+
+        let chosen = Settings {
+            piano: soundfont::CONCERT_GRAND.id.into(),
+            midi_out: Some("Digital Piano".into()),
+            midi_in: None,
+            touch: Touch::Fixed,
+            latency_ms: 0,
+            ..Settings::default()
+        };
+        let (midi, font) = chosen.audio(ports);
+        assert_eq!(midi.label().unwrap(), "MIDI output “Digital Piano”");
+        assert!(!midi.needs_soundfont());
+        assert!(midi.fallback().is_some(), "the built-in piano stands by");
+        assert_eq!(font.id, soundfont::CONCERT_GRAND.id);
+    }
+}
