@@ -9,8 +9,8 @@
 //! through the one listing client [`Ports`] keeps (a client made for each look is one that other
 //! MIDI software sees come and go), connects what is new and lets go of what is gone. A list that
 //! cannot be read changes nothing: not knowing is not a port gone. A port that cannot be
-//! connected to is tried again at the next look, then less and less often ([`Refused`]): a failed
-//! try can cost a client, and one at each look would never end.
+//! connected to is tried again at the next look, then less and less often ([`Refused`]): each
+//! try makes a client, and one at each look would never end.
 //!
 //! Identical keyboards (the same name past ALSA's numbers) are each listened to, and the one
 //! chosen is kept as `midi_out::keys` names it: the first by ALSA's numbers by its plain name, the
@@ -47,6 +47,7 @@
 //! Gamme's own ports (its MIDI out) are never listened to, and "Midi Through" only when it is
 //! chosen: it echoes what other software sends it, and the piece itself when it is the output.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -565,7 +566,16 @@ impl Watcher {
             let at = Instant::now();
             lock(&hub).message(serial, message, at);
         });
-        match self.ports.connect_input(port, on_message) {
+        // The library panics when ALSA has no queue left: one more failed try, not the end of the
+        // thread, which would leave the keys held and no port watched.
+        let tried = catch_unwind(AssertUnwindSafe(|| {
+            self.ports.connect_input(port, on_message)
+        }));
+        let tried = tried.unwrap_or_else(|_| {
+            let name = &port.name;
+            Err(format!("connecting to “{name}” failed unexpectedly"))
+        });
+        match tried {
             Ok(link) => {
                 lock(&self.hub).connected(serial);
                 Ok(Connection {
@@ -932,6 +942,23 @@ mod tests {
             watcher.look(None);
         }
         assert_eq!(ports.input_connections(), 3);
+    }
+
+    #[test]
+    fn a_try_that_panics_is_a_failed_try_and_lets_go_what_was_held() {
+        let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
+        let keys = Arc::new(Recorder::default());
+        let mut watcher = by_hand(&ports, &keys);
+        watcher.look(None);
+        assert!(ports.send_from(KEYSTATION, &[0x90, 60, 100]));
+        ports.panic_inputs(true);
+        watcher.start_afresh();
+        watcher.look(None);
+        assert_eq!(keys.keys(), [(60, 100), (60, 0)]);
+        assert!(!lock(&watcher.hub).listening());
+        ports.panic_inputs(false);
+        watcher.look(None);
+        assert!(ports.send_from(KEYSTATION, &[0x90, 62, 100]));
     }
 
     /// The pedal may have gone up on the dead connection: kept down, it would hold every note.
