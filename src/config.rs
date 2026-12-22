@@ -23,6 +23,7 @@ use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -245,10 +246,49 @@ pub fn private_folder(folder: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
 }
 
+/// How old a temporary file is before it can be one a crash left: a write takes far less, that of
+/// a process not seen from here (another machine's, on a shared folder) too.
+const ABANDONED: Duration = Duration::from_secs(60 * 60);
+
+/// The process that writes the temporary file `name`, as [`write_private`] names it.
+fn writer_of(name: &str) -> Option<u32> {
+    let (_, process) = name.strip_suffix(".tmp")?.rsplit_once('.')?;
+    let digits = process.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| process.parse().ok())?
+}
+
+/// Removes the temporary files a crash left in `folder`: old, their process gone. Best effort, and
+/// what is not sure stays.
+fn remove_abandoned(folder: &Path) {
+    let processes = Path::new("/proc");
+    // Without it, every process would seem gone.
+    if !processes.join("self").exists() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let Some(writer) = entry.file_name().to_str().and_then(writer_of) else {
+            continue;
+        };
+        let old = entry.metadata().is_ok_and(|file| {
+            let age = file.modified().ok().and_then(|at| at.elapsed().ok());
+            file.is_file() && age.is_some_and(|age| age >= ABANDONED)
+        });
+        let alive = processes.join(writer.to_string()).try_exists();
+        if old && matches!(alive, Ok(false)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Writes `name` in `folder` (made `0700` if it is new) as `0600`, beside and then renamed over
-/// the old one, so that it is the old content or the new one, never half of one.
+/// the old one, so that it is the old content or the new one, never half of one. What a crash left
+/// beside is removed first ([`remove_abandoned`]).
 pub fn write_private(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     private_folder(folder)?;
+    remove_abandoned(folder);
     let path = folder.join(name);
     let temp = folder.join(format!("{name}.{}.tmp", std::process::id()));
     let written = (|| {
