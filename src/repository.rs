@@ -186,13 +186,89 @@ fn words(text: &str, most: usize) -> Result<String, &'static str> {
     }
 }
 
-/// Whether `name` reads as one of Gamme's own names, which no other repository may take: whatever
-/// its case, its spaces, its punctuation and what does not show in it, and with the letters of
-/// other alphabets that look like those. The best known of them: no list of these is whole.
+/// “Gamme”, and the words that add nothing of its own to a name that has it: whose it is, or what
+/// any repository is. Not “for”: “Pieces for Gamme” is an honest name.
+const SAYS_NOTHING: [&str; 27] = [
+    "gamme's",
+    "gamme",
+    "the",
+    "own",
+    "by",
+    "from",
+    "of",
+    "pieces",
+    "piece",
+    "scores",
+    "score",
+    "music",
+    "piano",
+    "library",
+    "repository",
+    "repo",
+    "collection",
+    "list",
+    "app",
+    "team",
+    "project",
+    "original",
+    "official",
+    "officiel",
+    "officielle",
+    "verified",
+    "certified",
+];
+
+/// How the words start that say a thing is Gamme's own, in a few languages.
+const CLAIMS: [&str; 6] = ["offici", "ofici", "offizi", "uffici", "verifi", "certifi"];
+
+/// Whether `text` is made of [`SAYS_NOTHING`]'s words only, one after the other.
+fn says_nothing(text: &str) -> bool {
+    text.is_empty()
+        || SAYS_NOTHING
+            .iter()
+            .any(|word| text.strip_prefix(word).is_some_and(says_nothing))
+}
+
+/// Whether `name` passes for one of Gamme's own names, which no other repository may take. With
+/// the word “Gamme” in it, it does when:
+///
+/// - the rest is only words that say nothing of its own ([`SAYS_NOTHING`]), or there is no rest;
+/// - or it says that it is Gamme's: “Gamme's”, “official” and the like ([`CLAIMS`]).
+///
+/// Any other name keeps the word: “gamme” is French for a scale, and “Gamme majeure” or “Gammes”
+/// (its plural) are honest.
+///
+/// It is read whatever its case, its spaces, its punctuation and what does not show in it, and with
+/// the letters of other alphabets that look like those. The best known of them: no list of these is
+/// whole.
 pub fn is_gammes(name: &str) -> bool {
-    let read: String = name
-        .chars()
-        .filter(|c| c.is_alphanumeric())
+    let read = as_read(name);
+    let words: Vec<_> = read
+        .split(' ')
+        .map(|word| word.trim_matches('\''))
+        .collect();
+    // Its spaces are put anywhere, or nowhere.
+    let whole = words.concat();
+    if matches!(whole.replace('\'', "").as_str(), "gamme" | "gammespieces") {
+        return true;
+    }
+    let named = words.contains(&"gamme");
+    let claims = |word: &&str| CLAIMS.iter().any(|claim| word.starts_with(claim));
+    words.contains(&"gamme's")
+        || (named && words.iter().any(claims))
+        || (whole.contains("gamme") && says_nothing(&whole))
+}
+
+/// A name in small plain letters, as the eye reads it: its words apart, its apostrophes kept.
+fn as_read(name: &str) -> String {
+    name.chars()
+        .filter(|c| !matches!(c, '\u{300}'..='\u{36f}'))
+        .map(|c| match c {
+            '\'' | '\u{2019}' | '\u{2018}' | '\u{2bc}' | '\u{2b9}' | '\u{2032}' | '\u{ff07}'
+            | '`' | '\u{b4}' => '\'',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        })
         .flat_map(char::to_lowercase)
         .map(|c| match c {
             // Full width.
@@ -201,19 +277,24 @@ pub fn is_gammes(name: &str) -> bool {
             '\u{1d400}'..='\u{1d6a3}' => char::from(b'a' + ((c as u32 - 0x1d400) % 26) as u8),
             // Cyrillic, Greek and phonetic letters, in small as their capitals come here too, and
             // small capitals.
-            '\u{430}' | '\u{3b1}' | '\u{251}' | '\u{1d00}' => 'a',
+            '\u{430}' | '\u{3b1}' | '\u{251}' | '\u{1d00}' | '\u{e0}'..='\u{e5}' => 'a',
             '\u{441}' | '\u{3f2}' | '\u{1d04}' => 'c',
-            '\u{435}' | '\u{3b5}' | '\u{1d07}' => 'e',
+            '\u{435}'
+            | '\u{3b5}'
+            | '\u{1d07}'
+            | '\u{e8}'..='\u{eb}'
+            | '\u{113}'
+            | '\u{117}'
+            | '\u{119}' => 'e',
             '\u{50d}' | '\u{261}' | '\u{262}' => 'g',
-            '\u{456}' | '\u{3b9}' | '\u{26a}' => 'i',
+            '\u{456}' | '\u{3b9}' | '\u{26a}' | '\u{ec}'..='\u{ef}' => 'i',
             '\u{43c}' | '\u{3bc}' | '\u{b5}' | '\u{1d0d}' => 'm',
+            '\u{43e}' | '\u{3bf}' | '\u{1d0f}' => 'o',
             '\u{440}' | '\u{3c1}' | '\u{1d18}' => 'p',
             '\u{455}' | '\u{a731}' => 's',
             c => c,
         })
-        .collect();
-    // The app's, and the one its own repository has.
-    matches!(read.as_str(), "gamme" | "gammespieces")
+        .collect()
 }
 
 /// The start of a message that may quote what is outside, as it can be shown.
@@ -541,6 +622,7 @@ mod tests {
             "Gammes",
             "Gammes et arpèges",
             "Gammes officielles",
+            "Gammes du piano",
             "Gamme de do",
             "Do, ré, mi : la gamme en 24 études",
             "Pieces for Gamme",
