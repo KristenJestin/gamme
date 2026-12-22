@@ -52,6 +52,38 @@ pub struct Read {
 /// The most a score may weigh, plain or inflated: an archive that unpacks to more is refused.
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+/// How large a score may be: what it weighs once unpacked, and how many elements, texts and
+/// attributes its XML may have. Each of these costs some 70 bytes in memory and as few as 4 in the
+/// file, and a few KiB of archive hold a million of them: the weight alone bounds little.
+struct Bounds {
+    bytes: u64,
+    nodes: u32,
+}
+
+/// A file the player imports: 4 million nodes are some 100,000 notes, far over any piano piece, and
+/// 300 MB in memory at most.
+const IMPORTED: Bounds = Bounds {
+    bytes: MAX_BYTES,
+    nodes: 4_000_000,
+};
+
+/// A file nobody vouches for: half of it.
+const DOWNLOADED: Bounds = Bounds {
+    bytes: 32 * 1024 * 1024,
+    nodes: 2_000_000,
+};
+
+/// How deep the elements may be nested: what engraves the score goes down them one call inside
+/// another. A score has some twenty levels.
+const MAX_DEPTH: u16 = 100;
+
+/// The most an archive may weigh: scores pack ten times and more, and each file an archive says it
+/// has, 46 bytes at least there, costs hundreds in memory.
+const MAX_ARCHIVE: u64 = 16 * 1024 * 1024;
+
+/// The most `META-INF/container.xml` may weigh unpacked: it names a file or two.
+const MAX_CONTAINER: u64 = 64 * 1024;
+
 /// The sentence that ends a refusal for a file with no known extension.
 const KNOWN: &str = "Gamme reads .mxl, .musicxml, .mei, .mid and .midi files";
 
@@ -62,20 +94,16 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Read, String> {
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase());
     match extension.as_deref() {
-        Some("mxl") => read_compressed(bytes),
-        Some("musicxml" | "xml" | "mei") => read_xml(bytes, u32::MAX, u16::MAX),
+        Some("mxl") => read_compressed(bytes, &IMPORTED).map(|(read, _)| Read {
+            extension: "mxl",
+            ..read
+        }),
+        Some("musicxml" | "xml" | "mei") => read_xml(bytes, &IMPORTED),
         Some("mid" | "midi") => read_midi(bytes),
         Some(other) => Err(format!("is not a score Gamme reads (.{other}): {KNOWN}")),
         None => Err(format!("has no extension to tell what it is: {KNOWN}")),
     }
 }
-
-/// The most the score of a file from outside may weigh unpacked, the most nodes its XML may have
-/// (each costs far more in memory than in the file), and how deep they may be nested: what engraves
-/// it goes down them one call inside another.
-const MAX_UNTRUSTED: u64 = 32 * 1024 * 1024;
-const MAX_NODES: u32 = 2_000_000;
-const MAX_DEPTH: u16 = 100;
 
 /// Reads a file nobody vouches for (one a repository gives), within tighter bounds than [`read`],
 /// and gives back the bytes to keep: the score itself, out of its archive when it came in one, so
@@ -84,25 +112,13 @@ pub fn read_untrusted(name: &str, bytes: &[u8]) -> Result<(Read, Vec<u8>), Strin
     let extension = name
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase());
-    let compressed = extension.as_deref() == Some("mxl");
-    let score = match extension.as_deref() {
-        Some("mxl") => score_in(bytes, MAX_UNTRUSTED)?,
-        Some("musicxml" | "xml" | "mei") => bytes.to_vec(),
-        _ => return read(name, bytes).map(|read| (read, bytes.to_vec())),
-    };
-    if score.len() as u64 > MAX_UNTRUSTED {
-        return Err("is too large to be a score".into());
+    match extension.as_deref() {
+        Some("mxl") => read_compressed(bytes, &DOWNLOADED),
+        Some("musicxml" | "xml" | "mei") => {
+            read_xml(bytes, &DOWNLOADED).map(|read| (read, bytes.to_vec()))
+        }
+        _ => read(name, bytes).map(|read| (read, bytes.to_vec())),
     }
-    // No score declares an entity; one that is long and named a million times would fill the
-    // memory, which the parser does not guard against.
-    if score.windows(8).any(|bytes| bytes == b"<!ENTITY") {
-        return Err("declares XML entities, which no score needs".into());
-    }
-    let read = read_xml(&score, MAX_NODES, MAX_DEPTH)?;
-    if compressed && read.kind != Kind::MusicXml {
-        return Err("is a zip archive whose score is not MusicXML".into());
-    }
-    Ok((read, score))
 }
 
 /// Whether the elements of a document are nested deeper than `most`.
@@ -155,15 +171,12 @@ fn read_midi(bytes: &[u8]) -> Result<Read, String> {
     })
 }
 
-/// A compressed MusicXML, by the score in it.
-fn read_compressed(bytes: &[u8]) -> Result<Read, String> {
-    let score = score_in(bytes, MAX_BYTES)?;
-    let read = read_xml(&score, u32::MAX, u16::MAX)?;
+/// A compressed MusicXML, by the score in it, and that score.
+fn read_compressed(bytes: &[u8], bounds: &Bounds) -> Result<(Read, Vec<u8>), String> {
+    let score = score_in(bytes, bounds.bytes)?;
+    let read = read_xml(&score, bounds)?;
     match read.kind {
-        Kind::MusicXml => Ok(Read {
-            extension: "mxl",
-            ..read
-        }),
+        Kind::MusicXml => Ok((read, score)),
         _ => Err("is a zip archive whose score is not MusicXML".into()),
     }
 }
@@ -171,10 +184,13 @@ fn read_compressed(bytes: &[u8]) -> Result<Read, String> {
 /// The score in a compressed MusicXML, of `most` bytes at most: it is a zip, whose
 /// `META-INF/container.xml` names the score inside.
 fn score_in(bytes: &[u8], most: u64) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > MAX_ARCHIVE {
+        return Err("is too large to be a compressed score".into());
+    }
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|error| {
         format!("is not a compressed MusicXML file: it is not a zip archive ({error})")
     })?;
-    let named = match inflate(&mut archive, "META-INF/container.xml", most)? {
+    let named = match inflate(&mut archive, "META-INF/container.xml", MAX_CONTAINER)? {
         Some(container) => root_file(&container),
         None => None,
     };
@@ -239,20 +255,37 @@ fn inflate(
 }
 
 /// An XML file: its root says whether it is MusicXML or MEI, whatever its extension.
-/// One of more than `nodes` nodes, or nested deeper than `depth`, is refused.
-fn read_xml(bytes: &[u8], nodes: u32, depth: u16) -> Result<Read, String> {
+/// One past the `bounds`, or nested too deep, is refused.
+fn read_xml(bytes: &[u8], bounds: &Bounds) -> Result<Read, String> {
+    const TOO_MANY: &str = "holds too many elements to be a score";
+    if bytes.len() as u64 > bounds.bytes {
+        return Err("is too large to be a score".into());
+    }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "is not a UTF-8 text file: Gamme reads XML scores in UTF-8".to_owned())?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // No score declares an entity; one that is long and named a million times would fill the
+    // memory, which the parser does not guard against.
+    if text.contains("<!ENTITY") {
+        return Err("declares XML entities, which no score needs".into());
+    }
+    // Counted before the parser, which makes room for as many elements as there are “<” and as
+    // many attributes as there are “=” before it looks at any limit.
+    let count = |mark: u8| bytes.iter().filter(|byte| **byte == mark).count();
+    if count(b'<').max(count(b'=')) > bounds.nodes as usize {
+        return Err(TOO_MANY.into());
+    }
     // A MusicXML file opens with a DOCTYPE; the parser does not fetch what it names.
     let options = ParsingOptions {
         allow_dtd: true,
-        nodes_limit: nodes,
+        nodes_limit: bounds.nodes,
         ..ParsingOptions::default()
     };
-    let document = Document::parse_with_options(text, options)
-        .map_err(|error| format!("is not well-formed XML ({error})"))?;
-    if depth < u16::MAX && is_deeper(&document, depth) {
+    let document = Document::parse_with_options(text, options).map_err(|error| match error {
+        roxmltree::Error::NodesLimitReached => TOO_MANY.to_owned(),
+        error => format!("is not well-formed XML ({error})"),
+    })?;
+    if is_deeper(&document, MAX_DEPTH) {
         return Err("is nested too deep to be a score".into());
     }
     let root = document.root_element();
@@ -550,7 +583,7 @@ mod tests {
     #[test]
     fn an_untrusted_score_is_bounded_once_unpacked() {
         // Blanks, which weigh next to nothing packed.
-        let blanks = " ".repeat(MAX_UNTRUSTED as usize);
+        let blanks = " ".repeat(DOWNLOADED.bytes as usize);
         let bomb = mxl(MUSICXML
             .replace("<part-list>", &format!("{blanks}<part-list>"))
             .as_bytes());
@@ -576,7 +609,7 @@ mod tests {
             read_untrusted("a.musicxml", text.as_bytes())
         };
         assert!(with("<a/>".repeat(1_000)).is_ok());
-        assert!(with("<a/>".repeat(MAX_NODES as usize)).is_err());
+        assert!(with("<a/>".repeat(DOWNLOADED.nodes as usize)).is_err());
         let deep = |depth: usize| with("<a>".repeat(depth) + &"</a>".repeat(depth));
         assert!(deep(90).is_ok());
         let why = deep(200).unwrap_err();
