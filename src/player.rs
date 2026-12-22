@@ -1234,8 +1234,15 @@ mod tests {
     /// The voices of [`three_voices`] given to the other hand, each.
     const SWAPPED: [PartHand; 3] = [PartHand::Right, PartHand::Left, PartHand::Left];
 
-    /// How far the piece is when its hands change, in ms: the bass sounds.
-    const CHANGED_AT: usize = 300;
+    /// How far the piece is when its hands change, in ms: the bass sounds, and the melody's next note
+    /// comes 1 ms later.
+    const CHANGED_AT: usize = 499;
+
+    /// The window shows the piece past that next note, ahead of what plays it: nothing is late but the
+    /// next buffer.
+    fn is_shown_further_on(player: &Player) {
+        until("the window", || player.clock.position_ms() > 500.);
+    }
 
     /// The piece is at [`CHANGED_AT`] still, plays, and nothing sounds yet on `output`. To its end,
     /// the computer plays the left hand as it is now, each of its notes once, and none rings on.
@@ -1275,6 +1282,7 @@ mod tests {
             let from = player.clock.snapshot();
             let us = CHANGED_AT as u64 * 1_000;
             assert!(player.clock.advance_unclaimed(&from, us));
+            is_shown_further_on(&player);
 
             player.give_hands(&SWAPPED);
             assert!(!player.wants_to_play());
@@ -1302,6 +1310,7 @@ mod tests {
             player.play();
             until("the piano", || player.sound() == Sound::Ready);
             assert!(!output.piece(CHANGED_AT).0.is_empty(), "the piece sounds");
+            is_shown_further_on(&player);
 
             output.unplug();
             let failed = |player: &Player| matches!(player.sound(), Sound::Failed(_));
@@ -1331,6 +1340,7 @@ mod tests {
             player.play();
             until("the MIDI output", || player.sound() == Sound::Ready);
             assert!(!midi.piece(CHANGED_AT).0.is_empty(), "the piece sounds");
+            is_shown_further_on(&player);
 
             midi.unplug();
             if taking_over {
