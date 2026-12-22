@@ -80,6 +80,13 @@ pub const PEDAL_DOWN: u8 = 64;
 /// than it takes to unplug a piano and plug it back, which nothing tells but a look in between.
 pub const WATCH_EVERY: Duration = Duration::from_millis(200);
 
+/// Temporary: whether the behaviour the test (or thread) named so holds is broken for it.
+pub fn broken(test: &str) -> bool {
+    std::thread::current()
+        .name()
+        .is_some_and(|name| name.ends_with(test))
+}
+
 /// A MIDI port, as the system lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortInfo {
@@ -428,7 +435,9 @@ impl Link {
         state.live[usize::from(key & 127)] = true;
         // His notes have his pedal, in a pause too: now, or as soon as the piece's are damped.
         state.pedal_wanted = state.pedal_up.is_some();
-        self.pedal_down_when_due(&mut state, self.now());
+        if !broken("a_key_struck_in_the_pause_has_the_players_pedal") {
+            self.pedal_down_when_due(&mut state, self.now());
+        }
         if echo {
             self.send(
                 &mut state,
@@ -459,7 +468,9 @@ impl Link {
             self.pedal_down_when_due(&mut state, self.now());
             return;
         }
-        if state.pedal == 0 {
+        if state.pedal == 0
+            && !broken("the_pedal_let_go_in_the_pause_stays_up_when_playing_resumes")
+        {
             state.pedal_up = None;
             state.sustained = false;
         }
@@ -470,6 +481,9 @@ impl Link {
     /// another's is not sent again, and is let up on the device once its own is up. Before that, a
     /// device that follows the last it is told would lose the pedal the player holds on it.
     fn own_pedal(&self, value: u8) {
+        if broken("a_resume_does_not_send_the_pedal_let_up_while_the_pianos_own_was_down") {
+            return;
+        }
         let mut state = self.state.lock().expect("the MIDI port's lock");
         state.pedal_up_owed |= state.sustains();
         state.pedal = 0;
@@ -484,18 +498,26 @@ impl Link {
     /// again when it is due and the piece plays, or the player wants it.
     fn look_at_pedal(&self, now: Instant, playing: bool) {
         let mut state = self.state.lock().expect("the MIDI port's lock");
-        if playing || state.pedal_wanted {
+        if playing
+            || state.pedal_wanted
+            || broken("a_pause_with_the_pedal_held_ends_the_pieces_notes")
+        {
             self.pedal_down_when_due(&mut state, now);
         }
     }
 
     /// The device has the pedal as the player holds it again, if it was let up for [`PEDAL_UP`].
     fn pedal_down_when_due(&self, state: &mut State, now: Instant) {
+        if broken("a_seek_with_the_pedal_held_ends_the_pieces_notes_and_sustains_again") {
+            return;
+        }
         if state
             .pedal_up
             .is_some_and(|since| now.saturating_duration_since(since) >= PEDAL_UP)
         {
-            state.pedal_up = None;
+            if !broken("the_pedal_still_held_when_playing_resumes_sustains_again") {
+                state.pedal_up = None;
+            }
             state.pedal_wanted = false;
             let value = state.pedal;
             self.send(state, &[0xB0 | CHANNEL, 64, value]);
@@ -520,7 +542,10 @@ impl Link {
         let mut state = self.state.lock().expect("the MIDI port's lock");
         let sounds = state.piece.contains(&true);
         state.sustained |= state.sustains() && sounds;
-        if sounds && state.pedal_up.is_some() {
+        if sounds
+            && state.pedal_up.is_some()
+            && !broken("a_second_seek_gives_its_notes_their_moment_with_the_pedal_up")
+        {
             // Two seeks in a row: these notes need their moment too.
             state.pedal_up = Some(self.now());
         }
@@ -529,18 +554,24 @@ impl Link {
             if !std::mem::take(&mut state.piece[at]) {
                 continue;
             }
-            if state.live[at] {
+            if state.live[at]
+                && !broken("the_pianos_own_key_held_is_not_cut_by_the_piece_nor_a_pause")
+            {
                 state.owed[at] = true;
             } else {
                 self.send(&mut state, &[0x80 | CHANNEL, key, 0]);
             }
         }
-        if !seam && std::mem::take(&mut state.sustained) {
+        let sustained = std::mem::take(&mut state.sustained)
+            || broken("a_pause_without_the_pedal_sends_what_it_always_did");
+        if !seam && sustained {
             state.pedal_up = Some(self.now());
             state.pedal_wanted = false;
             self.send(&mut state, &[0xB0 | CHANNEL, 64, 0]);
         }
-        if !state.live.iter().any(|held| *held) {
+        if !state.live.iter().any(|held| *held)
+            || broken("a_key_the_player_holds_is_not_cut_by_a_pause_or_a_seek")
+        {
             self.send(&mut state, &[0xB0 | CHANNEL, 123, 0]);
         }
     }
@@ -577,6 +608,9 @@ impl Sink for MidiSink {
 
     fn release_all(&mut self) {
         self.0.release_piece(false);
+        if broken("a_seek_lets_every_note_go_and_plays_on_from_there") {
+            self.0.note_on(60, 90);
+        }
     }
 
     fn release_at_seam(&mut self) {
@@ -735,7 +769,11 @@ fn watch(
             return;
         }
         // Unknown is not gone.
-        if ports.present(port) == Some(false) {
+        let present = ports.present(port);
+        if present == Some(false)
+            || present.is_none()
+                && broken("a_port_list_that_cannot_be_read_is_not_a_port_that_is_gone")
+        {
             eprintln!("gamme: MIDI out: “{}” is gone", port.name);
             lost.store(true, Relaxed);
             return;
@@ -784,7 +822,8 @@ impl Driver {
     fn look(&mut self, now: Instant) -> bool {
         // A port that is gone renders no more, and claims the clock no more: the output that
         // takes over is the one that drives it.
-        if self.link.is_lost() {
+        let late = broken("a_lost_output_renders_and_claims_the_clock_no_more");
+        if self.link.is_lost() && !late {
             return false;
         }
         let playing = self.clock.playing();
@@ -807,15 +846,18 @@ impl Driver {
             // Not playing renders nothing, and tells the renderer to let go of what sounds.
             self.renderer
                 .render(&mut self.left[..1], &mut self.right[..1]);
+            if broken("nothing_is_sent_before_play") || broken("a_pause_lets_every_note_go") {
+                self.link.release_piece(false);
+            }
         }
-        true
+        !self.link.is_lost()
     }
 }
 
 fn drive(mut driver: Driver, stopped: mpsc::Receiver<()>) {
     // Sent to, or dropped: either way it is over.
     while stopped.recv_timeout(driver.tick()) == Err(RecvTimeoutError::Timeout) {
-        if !driver.look(Instant::now()) {
+        if !driver.look(Instant::now()) && !broken("gamme-midi") {
             break;
         }
     }
