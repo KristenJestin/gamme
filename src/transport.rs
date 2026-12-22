@@ -217,6 +217,12 @@ impl Transport {
         }
     }
 
+    /// Other input ports to listen to, for the tests of what a keyboard changes.
+    #[cfg(test)]
+    pub fn listen_to(&mut self, midi_in: MidiIn) {
+        self.midi_in = midi_in;
+    }
+
     /// Whether the play screen shows the falling notes from now on.
     pub fn set_aid(&mut self, aid: bool) {
         // The piece may have ended since the last tick: what is shown from now on is after the run.
@@ -555,7 +561,7 @@ impl Transport {
     }
 
     /// The run as it stands: score, combo, accuracy, once something was judged.
-    fn tally_text(&self, cx: &App) -> Option<Stateful<Div>> {
+    fn tally_text(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let p = palette(cx);
         let said = self
             .judge
@@ -589,6 +595,7 @@ impl Transport {
                         .child(div().text_color(p.mute).child(what))
                         .child(value)
                 }))
+                .test_support()
         })
     }
 
@@ -857,15 +864,18 @@ impl Render for Transport {
             time_text(position),
             time_text(timeline.duration_ms()),
         );
-        // The ladder leads: its rail says the hands, the wait and the speed, and the run's figures
-        // take the speed's place. What the piece waits for goes under them, where it moves nothing
-        // as it comes and goes.
+        // The ladder leads: its rail says the hands, the wait and the speed. The run's figures have a
+        // line of their own, as beside the rail the first has no room for them all; it is there
+        // before them, so that nothing moves as they come and go, and asks for a keyboard meanwhile.
+        // What the piece waits for goes under them, where it moves nothing either.
         let led = self.ladder == LadderAt::Shown;
         let practice = (!led).then(|| self.practice_row(cx));
-        let beside = div().flex().flex_none().items_center().gap(space::MD);
-        let beside = match led {
-            true => beside.children(self.tally_text(cx)),
-            false => beside
+        let speed = (!led).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::MD)
                 .child(
                     div()
                         .ui_text()
@@ -873,15 +883,25 @@ impl Render for Transport {
                         .whitespace_nowrap()
                         .child("Speed"),
                 )
-                .child(speeds),
-        };
+                .child(speeds)
+        });
         let waiting = led.then(|| self.waiting(cx)).flatten();
-        let keyboard = (led && !self.practice.keyboard()).then(|| {
+        let figures = led.then(|| {
+            let tally = self.tally_text(cx);
+            let keyboard = (tally.is_none() && !self.practice.keyboard()).then(|| {
+                div()
+                    .id("transport-keyboard")
+                    .ui_text()
+                    .text_color(p.text)
+                    .child("Plug in a MIDI keyboard: the ladder listens to it.")
+            });
             div()
-                .id("transport-keyboard")
-                .ui_text()
-                .text_color(p.text)
-                .child("Plug in a MIDI keyboard: the ladder listens to it.")
+                .flex()
+                .items_center()
+                // As high as a figure.
+                .min_h(px(6. * pixel::CELL))
+                .children(tally)
+                .children(keyboard)
         });
 
         div()
@@ -913,10 +933,10 @@ impl Render for Transport {
                             .child(place),
                     )
                     .child(div().flex_1())
-                    .child(beside),
+                    .children(speed),
             )
             .children(practice)
-            .children(keyboard)
+            .children(figures)
             .child(
                 div()
                     .flex()
