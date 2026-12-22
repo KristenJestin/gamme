@@ -37,7 +37,7 @@ The address the player adds is a folder. Gamme reads `pieces-1.json` in it:
 | Field | What it is |
 |---|---|
 | `format` | `1` |
-| `name` | The repository's name, 80 characters at most |
+| `name` | The repository's name, 80 characters at most. One that reads as Gamme's own (“Gamme”, “Gamme's pieces”) is not used: the repository is shown under its address |
 | `description`, `credit` | May be left out: a sentence on what it holds (300 at most), whom its pieces are owed to (1,000) |
 | `id` | The piece's own name in the list, never changed nor given to another piece: 1 to 64 lowercase letters, digits and `-`. The player's stars, scores and practice go with it, whatever becomes of the file or the title |
 | `title`, `source`, `licence` | What the app shows (200, 500 and 200 characters at most) |
