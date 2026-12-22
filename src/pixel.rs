@@ -135,17 +135,36 @@ pub fn figure(text: &str, ink: Hsla) -> Greyscale {
 }
 
 /// The cells of a star, `X` the ink: whole when it is earned, its outline when it is not.
-const STAR: [&str; 7] = [
-    "...X...", "..XXX..", "XXXXXXX", ".XXXXX.", "..XXX..", ".XX.XX.", "XX...XX",
+const STAR: Star = [
+    ".....X.....",
+    "....XXX....",
+    "....XXX....",
+    "XXXXXXXXXXX",
+    ".XXXXXXXXX.",
+    "..XXXXXXX..",
+    "..XXXXXXX..",
+    ".XXXXXXXXX.",
+    ".XXXX.XXXX.",
+    ".XX.....XX.",
 ];
-const STAR_LEFT: [&str; 7] = [
-    "...X...", "..X.X..", "XXX.XXX", ".X...X.", "..X.X..", ".XX.XX.", "XX...XX",
+const STAR_LEFT: Star = [
+    ".....X.....",
+    "....X.X....",
+    "....X.X....",
+    "XXXXX.XXXXX",
+    ".X.......X.",
+    "..X.....X..",
+    "..X.....X..",
+    ".X...X...X.",
+    ".X.XX.XX.X.",
+    ".XX.....XX.",
 ];
+type Star = [&'static str; 10];
 /// A star's cell, in pixels: half a [`CELL`], for a star the height of its line.
 const STAR_CELL: f32 = CELL / 2.;
 
 /// Each run of ink of a star, in cells: its left, its top and its width.
-fn star_runs(star: [&'static str; 7]) -> Vec<(usize, usize, usize)> {
+fn star_runs(star: Star) -> Vec<(usize, usize, usize)> {
     let mut runs = Vec::new();
     for (y, row) in star.into_iter().enumerate() {
         let mut x = 0;
@@ -170,7 +189,6 @@ pub fn stars(earned: u8, cx: &App) -> Vec<AnyElement> {
             } else {
                 (STAR_LEFT, p.faint)
             };
-            let side = px(7. * STAR_CELL);
             canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
@@ -184,7 +202,8 @@ pub fn stars(earned: u8, cx: &App) -> Vec<AnyElement> {
                 },
             )
             .flex_none()
-            .size(side)
+            .w(px(STAR[0].len() as f32 * STAR_CELL))
+            .h(px(STAR.len() as f32 * STAR_CELL))
             .into_any_element()
         })
         .collect()
@@ -261,15 +280,19 @@ mod tests {
     }
 
     #[test]
-    fn a_star_is_seven_whole_cells_a_side() {
+    fn a_star_is_whole_cells_and_its_outline_is_inside_it() {
         for star in [STAR, STAR_LEFT] {
-            assert!(star.iter().all(|row| row.len() == 7));
+            assert!(star.iter().all(|row| row.len() == STAR[0].len()));
             let inked: usize = star_runs(star).iter().map(|run| run.2).sum();
             let drawn: usize = star.iter().map(|row| row.matches('X').count()).sum();
             assert_eq!(inked, drawn);
         }
-        assert_eq!(star_runs(STAR)[..2], [(3, 0, 1), (2, 1, 3)]);
-        assert_eq!(star_runs(STAR_LEFT)[1..3], [(2, 1, 1), (4, 1, 1)]);
+        assert_eq!(star_runs(STAR)[..2], [(5, 0, 1), (4, 1, 3)]);
+        assert_eq!(star_runs(STAR_LEFT)[1..3], [(4, 1, 1), (6, 1, 1)]);
+        for (whole, left) in STAR.iter().zip(STAR_LEFT) {
+            let mut cells = whole.bytes().zip(left.bytes());
+            assert!(cells.all(|(whole, left)| left == b'.' || whole == b'X'));
+        }
         assert_eq!(STAR_CELL.fract(), 0.);
     }
 
