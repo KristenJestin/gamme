@@ -155,6 +155,7 @@ make_archive 0.1.0 stable
 make_archive 0.1.1 stable
 make_archive 0.2.0-beta.12 beta
 make_archive 0.1.2-beta.3 beta
+make_archive 0.1.2 stable
 make_archive 0.2.0-beta.13 beta
 make_archive 0.2.0-alpha.feat-a-b.3 alpha
 make_archive 0.2.0-alpha.feat-a-b.10 alpha
@@ -181,6 +182,19 @@ EOF
 # Before 0.1.1: 0.1.0 is the latest stable.
 grep -v -e '^0\.1\.1 ' -e '^0\.3\.0 ' -e '^0\.4\.0 ' < <(releases) | make_api api 0.1.0
 make_api empty </dev/null
+# The beta channel's other cases: a stable release above the last beta (its own version released,
+# betas of it still listed), one with no beta at all, and one below a beta with no other stable.
+make_api released 0.1.2 <<'EOF'
+0.1.2 2026-11-11T09:00:00Z
+0.1.2-beta.3 2026-11-10T09:00:00Z
+0.1.1 2026-11-05T09:00:00Z
+EOF
+make_api only-stable 0.1.1 <<'EOF'
+0.1.1 2026-11-05T09:00:00Z
+EOF
+make_api only-beta <<'EOF'
+0.1.2-beta.3 2026-11-10T09:00:00Z
+EOF
 mkdir -p "$tmp/www/broken/releases"
 echo 500 >"$tmp/www/broken/releases/latest.status"
 # A port nothing listens on: the server's, once it is stopped, is not known; 1 is reserved.
@@ -217,6 +231,7 @@ fresh_home() {
   mkdir -p "$home/tmp" "$tmp/cwd"
   bin="$home/.local/bin"
   data="$home/data"
+  state="$home/state"
 }
 
 # Runs install.sh as `curl … | sh -s -- <args>` does, from a folder that is not the clone, with
@@ -226,11 +241,14 @@ install_sh() {
   local api=$api_root
   case "$api" in *://*) ;; *) api="$base/$api" ;; esac
   status=0
-  (cd "$tmp/cwd" && env HOME="$home" XDG_DATA_HOME="$data" TMPDIR="$home/tmp" \
-    GAMME_RELEASES="$api" "${shell[@]}" -s -- "$@" <"$script" >"$tmp/out" 2>"$tmp/err") ||
+  (cd "$tmp/cwd" && env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" \
+    TMPDIR="$home/tmp" GAMME_RELEASES="$api" "${shell[@]}" -s -- "$@" <"$script" >"$tmp/out" 2>"$tmp/err") ||
     status=$?
 }
 installed() { [ -x "$bin/gamme" ] && [ "$("$bin/gamme" --version)" = "$1" ]; }
+# The channel `gamme update` follows, as kept in the state folder.
+chosen() { grep -qF "$1" "$state/gamme/update-channel.json" 2>/dev/null; }
+nothing_chosen() { [ ! -e "$state/gamme/update-channel.json" ]; }
 nothing_installed() { [ ! -e "$bin/gamme" ] && [ ! -e "$data/applications/gamme.desktop" ]; }
 temp_removed() { [ -z "$(ls -A "$home/tmp")" ]; }
 requests() { wc -l <"$tmp/requests.log"; }
@@ -294,6 +312,37 @@ check "--version of a release not there: nothing downloaded" eval '! grep -q "ga
 install_sh --channel beta
 check "beta: the one published last, not the highest nor the draft" eval 'exited 0 && installed "gamme 0.1.2-beta.3 (beta, 0123456789ab)"'
 
+check "beta: a stable release below the last beta is not taken" eval '! installed "gamme 0.1.1 (stable, 0123456789ab)"'
+check "beta: a beta's own binary says its channel, nothing is kept" nothing_chosen
+
+# Beta never lags behind stable: the release above the last beta, and the channel stays beta.
+fresh_home beta-released
+api_root=released
+install_sh --channel beta
+check "beta: a stable release above the last beta is installed" eval 'exited 0 && installed "gamme 0.1.2 (stable, 0123456789ab)"'
+check "beta: the channel kept for gamme update stays beta" chosen '"channel":"beta"'
+api_root=only-stable
+install_sh --channel beta
+check "beta: with no beta published, the stable release" eval 'exited 0 && installed "gamme 0.1.1 (stable, 0123456789ab)"'
+api_root=only-beta
+install_sh --channel beta
+check "beta: with no stable release, the beta" eval 'exited 0 && installed "gamme 0.1.2-beta.3 (beta, 0123456789ab)"'
+: >"$home/not a folder"
+state="$home/not a folder"
+api_root=released
+install_sh --channel beta
+check "beta: a channel that cannot be kept is said, not undone" \
+  eval 'exited 0 && installed "gamme 0.1.2 (stable, 0123456789ab)" && said "the beta channel was not remembered"'
+api_root=broken
+install_sh --channel beta
+check "beta: GitHub failing is said, nothing replaced" eval 'exited 1 && said "cannot read" && installed "gamme 0.1.2 (stable, 0123456789ab)"'
+fresh_home stable-keeps-nothing
+api_root=released
+install_sh
+check "stable: no channel is kept" eval 'exited 0 && installed "gamme 0.1.2 (stable, 0123456789ab)" && nothing_chosen'
+api_root=api
+fresh_home alpha
+
 # Alpha: the highest of the branch's slug, whole.
 install_sh --channel alpha --branch feat/a_b
 check "alpha feat/a_b: the highest of feat-a-b, not feat-a-b-c's" eval 'exited 0 && installed "gamme 0.2.0-alpha.feat-a-b.10 (alpha, 0123456789ab)"'
@@ -310,7 +359,7 @@ check "a binary that does not answer --version stays installed, said" \
 
 # From the clone, as ./install.sh.
 status=0
-(cd "$root" && env HOME="$home" XDG_DATA_HOME="$data" TMPDIR="$home/tmp" \
+(cd "$root" && env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" TMPDIR="$home/tmp" \
   GAMME_RELEASES="$base/api" "${shell[@]}" ./install.sh --version 0.1.0 >"$tmp/out" 2>"$tmp/err") ||
   status=$?
 check "./install.sh from the clone installs as well" eval 'exited 0 && installed "gamme 0.1.0 (stable, 0123456789ab)"'
@@ -421,11 +470,9 @@ else
   make_archive 0.0.9 stable
   release_json 0.0.9 2026-10-01T09:00:00Z >"$tmp/www/api/releases/tags/v0.0.9"
 
-  state="" # $XDG_STATE_HOME of the run: kept between runs of one home
   # A new home with the real binary in ~/.local/bin, and its own state folder.
   fresh_binary() {
     fresh_home "$1"
-    state="$home/state"
     mkdir -p "$bin" "$state"
     cp "$real_binary" "$bin/gamme"
   }
@@ -439,7 +486,6 @@ else
   }
   unchanged() { cmp -s "$bin/gamme" "$real_binary"; }
   nothing_beside() { [ "$(ls -A "$bin")" = gamme ]; }
-  chosen() { grep -qF "$1" "$state/gamme/update-channel.json"; }
 
   # A local build takes stable.
   fresh_binary update-stable
@@ -484,6 +530,32 @@ else
   cp "$real_binary" "$bin/gamme"
   update_sh
   check "update: a plain update follows the channel last chosen" \
+    eval 'exited 0 && said "Following the channel last chosen: beta" && installed "gamme 0.1.2-beta.3 (beta, 0123456789ab)"'
+  # Beta never lags behind stable, and stays beta.
+  cp "$real_binary" "$bin/gamme"
+  api_root=released
+  update_sh
+  check "update: on beta, a stable release above the last beta is taken" \
+    eval 'exited 0 && said "Following the channel last chosen: beta" && installed "gamme 0.1.2 (stable, 0123456789ab)"'
+  check "update: on beta, the channel remembered stays beta after a stable release" chosen '"channel":"beta"'
+  cp "$real_binary" "$bin/gamme"
+  api_root=only-stable
+  update_sh
+  check "update: on beta, with no beta published, the stable release" \
+    eval 'exited 0 && installed "gamme 0.1.1 (stable, 0123456789ab)"'
+  cp "$real_binary" "$bin/gamme"
+  api_root=api
+  update_sh
+  check "update: on beta, a stable release below the last beta is not taken" \
+    eval 'exited 0 && installed "gamme 0.1.2-beta.3 (beta, 0123456789ab)"'
+  # install.sh --channel beta that gave a stable release: the update after it is on beta still.
+  fresh_binary update-after-install
+  api_root=released
+  install_sh --channel beta
+  cp "$real_binary" "$bin/gamme"
+  api_root=api
+  update_sh
+  check "update: after install.sh --channel beta gave a stable release, still on beta" \
     eval 'exited 0 && said "Following the channel last chosen: beta" && installed "gamme 0.1.2-beta.3 (beta, 0123456789ab)"'
   cp "$real_binary" "$bin/gamme"
   update_sh --channel alpha --branch feat/a_b
