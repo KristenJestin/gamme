@@ -9,6 +9,10 @@ This document is the reference for what Gamme is and how it is built. Each miles
 issues; an issue that needs more than its own text gets a document of its own in `docs/`, linked
 from here.
 
+It describes the whole of Gamme, built or not. v0.1 is released; the game of v0.2 (§5) is built, in
+the betas; the method of v0.3 (§4) and the pieces by level of v0.4 (§7) are not built yet. What is
+built is described in the [README](../README.md).
+
 ## 1. What Gamme is, and what it is not
 
 Gamme is:
@@ -33,7 +37,7 @@ Linux only, on GPUI through `gpui-kit` and the shared `gpui-design-system`.
 | Word | Meaning |
 |---|---|
 | Piece | A score imported into the library: MusicXML or MEI (engraved), or MIDI (falling notes only). |
-| Part | The notes of one hand: the right hand is the upper staff, the left hand the lower one. |
+| Part | The notes of one hand: the right hand is the upper staff, the left hand the lower one. A MIDI file has no staves: its tracks and channels are given a hand, which the player can correct. |
 | Passage | A few consecutive measures of a piece, the unit of practice (§4.1). |
 | Run | One play of a piece or a passage, from start to stop, at one speed, with one setting of the aid. |
 | Wait | A setting of a run: the clock stops at each note or chord until the player strikes it. |
@@ -52,18 +56,18 @@ runs off it.
 | Part | What it does | Built on |
 |---|---|---|
 | Library | imports pieces, keeps their files and metadata in the data folder | the file system |
-| Engraving | the score as SVG pages, the timemap (when each note sounds), the notes per staff | Verovio (`verovio` crate) |
+| Engraving | the score as SVG pages, the timemap (when each note sounds), the notes per staff | Verovio (`verovio-sys`, the bridge under the `verovio` crate) |
 | Rasterizing | SVG pages into images, once per size and zoom, off the main thread | `resvg` |
-| Timeline | the notes of a piece in time, per hand, with their measure and their engraved element | Verovio's MIDI output and timemap |
+| Timeline | the notes of a piece in time, per hand, with their measure and their engraved element | Verovio's MIDI output and timemap; a MIDI file's own tracks (`midly`) |
 | Clock | the play position, shared with the audio thread; stops in wait mode | atomics |
 | Audio | the computer's part and the player's notes, through the built-in piano or MIDI out | `rustysynth`, `cpal`, `midir` |
-| MIDI in | watches input ports, connects every one that appears, timestamps each note | `midir` |
+| MIDI in | watches input ports, connects every one that appears (or only the one chosen in Settings), timestamps each note | `midir` |
 | Judge | compares the notes played with the notes expected (§5.1) | Gamme |
-| Progress | runs, best scores, stars, the ladder's state per piece | the state folder |
+| Progress | runs, best scores, stars and, from v0.3, the ladder's state, per piece | the state folder |
 
-Files: config in `$XDG_CONFIG_HOME/gamme`, the library and the SoundFont in `$XDG_DATA_HOME/gamme`,
-progress in `$XDG_STATE_HOME/gamme` (folder `0700`, files `0600`), Verovio's resources in
-`$XDG_CACHE_HOME/gamme`, unpacked once.
+Files: config in `$XDG_CONFIG_HOME/gamme`, the library and the SoundFonts in
+`$XDG_DATA_HOME/gamme`, progress and the choice of colours in `$XDG_STATE_HOME/gamme` (folder
+`0700`, files `0600`), Verovio's resources in `$XDG_CACHE_HOME/gamme`, unpacked once.
 
 ### 3.1 What the prototype taught
 
@@ -77,8 +81,9 @@ mind:
 - **`verovio` 0.3.6's `midi_values_for_element` re-renders the timemap at every call** (20 s for a
   rag): take the notes from Verovio's MIDI output instead (one track per staff, ties joined,
   ~135 ms).
-- **`Toolkit::new` unpacks its resources into a new temporary folder it never deletes**: build one
-  toolkit per process, with its resources in the cache folder, never one per call.
+- **`verovio::Toolkit::new` unpacks its resources into a new temporary folder it never deletes**,
+  and takes no other place: never call it. Build one toolkit per process on `verovio-sys`, with its
+  resources in the cache folder.
 - Rasterizing three pages takes 100–150 ms: fine on resize or zoom, never per frame. The cursor and
   the highlights are GPUI overlays drawn every frame.
 - Verovio's text font is embedded as woff2, which resvg cannot load: tempo marks lose their glyph.
@@ -89,6 +94,9 @@ Falling-notes apps teach note-matching and memorising, not reading: the common o
 teachers, and what a Royal College of Music study of an AR piano app measured (its pupils learnt
 pieces without staff notation, and their sight-reading developed more slowly). Gamme keeps their
 pull (the game, the immediate answer) and works against their flaw.
+
+This section is v0.3's (§10): the ladder, the fading aid, the fingerings on the falling notes and
+the help are not built yet.
 
 ### 4.1 The practice ladder
 
@@ -154,8 +162,8 @@ gone; each needs at least 90 % accuracy with wait off.
 
 ### 5.4 Progress
 
-Per piece: best score per speed, stars, the ladder's state, the history of runs. Kept locally,
-never sent anywhere.
+Per piece: best score per speed, stars, the ladder's state (from v0.3), the history of runs. Kept
+locally, never sent anywhere.
 
 ## 6. Playing a piece
 
@@ -166,7 +174,8 @@ never sent anywhere.
 - **Sound**: the built-in piano, a SoundFont downloaded on first use into the data folder, with
   its progress shown (a small piano by default; a large concert grand as an option); or MIDI out
   to a piano with its own speakers.
-- **MIDI in**: every input port connected as it appears; a key latency calibration in Settings.
+- **MIDI in**: every input port connected as it appears, or only the one chosen in Settings; a key
+  latency calibration in Settings.
 
 ## 7. The library
 
@@ -184,12 +193,13 @@ Every screen is built from `gpui-design-system`'s components; a component it lac
 kit, not drawn in Gamme. Everything that moves is animated. The theme follows the desktop
 (Omarchy) unless the player chooses one.
 
-Screens: home (pieces), play, end of run, settings (MIDI in and out, sound, latency, theme).
+Screens: home (pieces), play, with the end of a run as a dialog over it, settings (MIDI in and out,
+sound and touch, latency, theme).
 
 ## 9. Releases
 
-As Flottille's: versions computed from the commits, alpha per branch push, beta per `dev` commit,
-stable by the release workflow; `install.sh` and `gamme update`. See
+As Flottille's: versions computed from the commits, alpha per push to a `feat/` or `fix/` branch,
+beta per `dev` commit, stable by the release workflow; `install.sh` and `gamme update`. See
 [`releases.md`](releases.md).
 
 ## 10. Milestones
@@ -201,10 +211,11 @@ and accepted when the maintainer does on his machine what its line below says.
    built-in piano, #14 MIDI in, #15 hands, wait and loop, #16 MIDI out and settings, #8 brand):
    he installs Gamme with `install.sh`, imports a MusicXML piece, sees it engraved and falling,
    plays the right hand at 50 % with wait on his MIDI keyboard, loops measures 5–8, and hears the
-   built-in piano or his own.
+   built-in piano or his own. *Released as 0.1.0.*
 2. **v0.2 - Game** (#17 judge and latency, #18 live judgements, #19 end of run, #20 stars and
    progress): every note judged as he plays, combo and score, an end screen that names the
    measures he missed and reworks them in one click, stars and best scores kept after a restart.
+   *These four are built, in the betas; the version to release is 0.2.0.*
 3. **v0.3 - Method** (#21 passages, #22 ladder, #23 fading aid, #5 fingerings, #24 help): a new
    piece led up the ladder of its first passage to 100 %, the falling notes fading as he masters
    it, fingerings read, and on reopening he is told where he stands.
