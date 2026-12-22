@@ -13,7 +13,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -88,7 +88,7 @@ pub fn id_of(sum: &str) -> String {
     sum.chars().take(24).collect()
 }
 
-/// Why a file was not imported, as a sentence the player can read.
+/// Why a file was not imported, or not opened, as a sentence the player can read.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ImportError(String);
 
@@ -99,6 +99,61 @@ impl fmt::Display for ImportError {
 }
 
 impl std::error::Error for ImportError {}
+
+/// The name a file is told by.
+fn name_of(file: &Path) -> String {
+    file.file_name()
+        .unwrap_or(file.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Why the file `name` is refused: `why` is a phrase that goes after its name.
+fn refused(name: &str, why: &str) -> ImportError {
+    ImportError(format!("“{name}” {why}."))
+}
+
+/// A file whole, unless it is too large to be a score. The error is a phrase that goes after its
+/// name.
+fn read_file(file: &Path) -> Result<Vec<u8>, String> {
+    let unread = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound => "does not exist".to_owned(),
+        _ => format!("cannot be read ({error})"),
+    };
+    let file = fs::File::open(file).map_err(unread)?;
+    if file.metadata().map_err(unread)?.is_dir() {
+        return Err("is a folder: import the score files in it one by one".into());
+    }
+    // Bounded as it is read: what is not a plain file does not say its size.
+    let mut bytes = Vec::new();
+    file.take(piece_file::MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unread)?;
+    if bytes.len() as u64 > piece_file::MAX_BYTES {
+        return Err("is too large to be a score".into());
+    }
+    Ok(bytes)
+}
+
+/// What a file that is opened is, and the score in it, out of its archive when it is in one, within the bounds of
+/// an import and refused in the same words. What is opened after is this, never the file again.
+pub fn open_score(file: &Path) -> Result<(Kind, Vec<u8>), ImportError> {
+    let name = name_of(file);
+    read_file(file)
+        .and_then(|bytes| piece_file::read_imported(&name, &bytes))
+        .map(|(read, score)| (read.kind, score))
+        .map_err(|why| refused(&name, &why))
+}
+
+/// Where a downloaded file goes.
+#[derive(Clone, Copy, Debug)]
+pub enum Spot<'a> {
+    /// The piece of this id, made when it is not there.
+    At(&'a str),
+    /// The piece of this id, which was there when its new file was asked for: removed since, it does
+    /// not come back.
+    Of(&'a str),
+}
 
 /// The library folder; clones are cheap, and nothing is held open.
 #[derive(Clone, Debug)]
@@ -139,26 +194,10 @@ impl Library {
 
     /// Copies a file into the library, with its metadata. The error is the sentence to show.
     pub fn import(&self, source: &Path) -> Result<Piece, ImportError> {
-        let name = source
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| source.to_string_lossy().into_owned());
-        let refuse = |why: String| ImportError(format!("“{name}” {why}."));
+        let name = name_of(source);
+        let refuse = |why: String| refused(&name, &why);
 
-        let metadata = fs::metadata(source).map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => refuse("does not exist".into()),
-            _ => refuse(format!("cannot be read ({error})")),
-        })?;
-        if metadata.is_dir() {
-            return Err(refuse(
-                "is a folder: import the score files in it one by one".into(),
-            ));
-        }
-        if metadata.len() > piece_file::MAX_BYTES {
-            return Err(refuse("is too large to be a score".into()));
-        }
-        let bytes =
-            fs::read(source).map_err(|error| refuse(format!("cannot be read ({error})")))?;
+        let bytes = read_file(source).map_err(refuse)?;
         let (found, score) = piece_file::read_imported(&name, &bytes).map_err(refuse)?;
 
         // Of the file as it came, for the same one to be known again.
@@ -193,22 +232,30 @@ impl Library {
         self.list().into_iter().find(|piece| piece.has_file(sum))
     }
 
-    /// Puts a file downloaded from a repository in place, as the piece `id`: a new piece, or the new
-    /// file of the one that is there, which keeps all the player made of it. `found` is what
-    /// `piece_file` read in `bytes`.
+    /// Puts a file downloaded from a repository in place, at `spot`: a new piece, or the new file of
+    /// the one that is there, which keeps all the player made of it; `NotFound` for one that is no
+    /// longer there ([`Spot::Of`]). `found` is what `piece_file` read in `bytes`.
     pub fn place(
         &self,
-        id: &str,
+        spot: Spot,
         title: &str,
         composer: Option<&str>,
         source: Source,
         found: &piece_file::Read,
         bytes: &[u8],
     ) -> io::Result<Piece> {
+        let (Spot::At(id) | Spot::Of(id)) = spot;
         check_id(id)?;
+        // A removal takes its turn too: none comes between this look and the writing.
         let _turn = turn();
         let folder = self.root.join(id);
         let existing = read_piece(&folder);
+        if existing.is_none() && matches!(spot, Spot::Of(_)) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "it was removed meanwhile",
+            ));
+        }
         // Another piece than the one asked for: one the player imported, or another repository's.
         if let Some(piece) = &existing
             && piece
@@ -328,23 +375,48 @@ impl Library {
 
     /// Removes a piece and its file. A piece that is not there is already removed. It takes a name
     /// the listing skips first: a crash, or a change made at the same time, leaves no half piece.
+    /// From then on it is removed, even if its files cannot all go: [`Library::sweep`] tries again.
     pub fn remove(&self, id: &str) -> io::Result<()> {
         static REMOVED: AtomicU64 = AtomicU64::new(0);
         check_id(id)?;
         let _turn = turn();
+        let folder = self.root.join(id);
         let aside = self.root.join(format!(
             ".removed-{id}-{}-{}",
             std::process::id(),
             REMOVED.fetch_add(1, Relaxed)
         ));
+        let there = match fs::rename(&folder, &aside) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            renamed => renamed.map(|()| true)?,
+        };
         // Not for the piece that may be imported there next.
-        given().remove(&self.root.join(id));
-        match fs::rename(self.root.join(id), &aside) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            renamed => renamed?,
+        given().remove(&folder);
+        if there {
+            sync(&self.root);
+            if let Err(error) = fs::remove_dir_all(&aside) {
+                eprintln!("gamme: {} is left behind: {error}", aside.display());
+            }
         }
-        sync(&self.root);
-        fs::remove_dir_all(aside)
+        Ok(())
+    }
+
+    /// Removes what a crash left of the pieces being kept or removed: old, their process gone
+    /// ([`config::is_abandoned`]). Best effort, and what is not sure stays. For the window's start.
+    pub fn sweep(&self) {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let Some(process) = entry.file_name().to_str().and_then(process_of) else {
+                continue;
+            };
+            // Not what a link leads to: the entry itself.
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if is_folder && config::is_abandoned(&entry, process) {
+                fs::remove_dir_all(entry.path()).ok();
+            }
+        }
     }
 
     /// Says a piece was played, at `at` seconds since the epoch: the home screen lists it first.
@@ -444,6 +516,24 @@ fn turn() -> MutexGuard<'static, ()> {
     CHANGES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The process that made the folder `name`, as [`Library::keep`] and [`Library::remove`] name
+/// theirs: `.import-<id>-<process>-<count>`, `.removed-<id>-<process>-<count>`.
+fn process_of(name: &str) -> Option<u32> {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let rest = name
+        .strip_prefix(".import-")
+        .or_else(|| name.strip_prefix(".removed-"))?;
+    let mut parts = rest.split('-');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(id), Some(process), Some(count), None)
+            if is_id(id) && digits(process) && digits(count) =>
+        {
+            process.parse().ok()
+        }
+        _ => None,
+    }
 }
 
 /// A 24-digit hex id: nothing that could leave the library's folder.
@@ -832,6 +922,59 @@ mod tests {
         library.remove(&dance.id).unwrap();
         // It can be imported again afterwards.
         library.import(&fixture("short-dance.mei")).unwrap();
+    }
+
+    fn allow(folder: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_piece_is_removed_though_its_files_cannot_be() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        allow(&library.root.join(&id), 0o500);
+        let removed = library.remove(&id);
+        let left = library.list();
+        // For the temporary folder to go.
+        for entry in fs::read_dir(&library.root).unwrap() {
+            allow(&entry.unwrap().path(), 0o700);
+        }
+        assert_eq!(left, []);
+        removed.unwrap();
+        // It can be imported again, beside what is left of it.
+        library.import(&fixture("a-tune.mid")).unwrap();
+    }
+
+    #[test]
+    fn a_piece_that_cannot_be_removed_stays_with_its_hands() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        library.give_hands(&id, vec![PartHand::Left]);
+        allow(&library.root, 0o500);
+        let removed = library.remove(&id);
+        allow(&library.root, 0o700);
+        assert!(removed.is_err());
+        assert_eq!(
+            library.piece(&id).unwrap().hands,
+            Some(vec![PartHand::Left])
+        );
+    }
+
+    #[test]
+    fn a_piece_is_not_removed_in_the_middle_of_a_change() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        let change = turn();
+        std::thread::scope(|scope| {
+            let removing = scope.spawn(|| library.remove(&id));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let there = library.piece(&id).is_some();
+            drop(change);
+            assert!(there, "it did not wait for its turn");
+            removing.join().unwrap().unwrap();
+        });
+        assert_eq!(library.piece(&id), None);
     }
 
     #[test]

@@ -15,6 +15,7 @@ use resvg::usvg::roxmltree;
 use serde::Deserialize;
 use verovio_sys::ffi;
 
+use crate::piece_file::Kind;
 use crate::timeline::Written;
 
 /// Verovio's layout: pages 2200 units wide drawn at half size, systems broken to fit, each page
@@ -71,7 +72,8 @@ pub struct Event {
 }
 
 struct Job {
-    piece: PathBuf,
+    kind: Kind,
+    score: String,
     reply: mpsc::Sender<Result<Engraved>>,
 }
 
@@ -91,9 +93,9 @@ impl Engraver {
                 let mut toolkit: Option<Toolkit> = None;
                 for job in received {
                     let engraved = match &mut toolkit {
-                        Some(toolkit) => toolkit.engrave(&job.piece),
+                        Some(toolkit) => toolkit.engrave(job.kind, &job.score),
                         None => match Toolkit::new(cache.as_deref()) {
-                            Ok(made) => toolkit.insert(made).engrave(&job.piece),
+                            Ok(made) => toolkit.insert(made).engrave(job.kind, &job.score),
                             // Not kept: the next piece tries again (a cache that was full, say).
                             Err(error) => Err(error),
                         },
@@ -107,20 +109,28 @@ impl Engraver {
         }
     }
 
-    /// Engraves `piece` (MusicXML, compressed or not, or MEI). Blocks until it is done: call it
-    /// off the main thread.
-    pub fn engrave(&self, piece: &Path) -> Result<Engraved> {
+    /// Engraves a score that was read and checked already as `kind` (`library.rs`): its
+    /// text and not its file, for Verovio to open nothing by itself, an archive least of all. Blocks
+    /// until it is done: call it off the main thread.
+    pub fn engrave_score(&self, kind: Kind, score: String) -> Result<Engraved> {
         let (reply, answer) = mpsc::channel();
-        let job = Job {
-            piece: piece.to_owned(),
-            reply,
-        };
+        let job = Job { kind, score, reply };
         self.jobs
             .lock()
             .map_err(|_| "the engraver stopped")?
             .send(job)
             .map_err(|_| "the engraver stopped")?;
         answer.recv().map_err(|_| "the engraver stopped")?
+    }
+
+    /// The same for a file of the tests' own.
+    #[cfg(test)]
+    pub fn engrave(&self, piece: &Path) -> Result<Engraved> {
+        let kind = match piece.extension().is_some_and(|it| it == "mei") {
+            true => Kind::Mei,
+            false => Kind::MusicXml,
+        };
+        self.engrave_score(kind, std::fs::read_to_string(piece).unwrap())
     }
 }
 
@@ -154,16 +164,28 @@ impl Toolkit {
         Ok(Self(inner))
     }
 
-    fn engrave(&mut self, piece: &Path) -> Result<Engraved> {
-        let file = piece.to_str().ok_or("the piece's path is not UTF-8")?;
+    fn engrave(&mut self, kind: Kind, score: &str) -> Result<Engraved> {
+        let format = match kind {
+            Kind::MusicXml => "musicxml",
+            Kind::Mei => "mei",
+            Kind::Midi => return Err("A MIDI file has no score to engrave".into()),
+        };
+        // Verovio does not know a text that starts with a byte order mark.
+        let mut score = score.strip_prefix('\u{feff}').unwrap_or(score);
+        if kind == Kind::Mei {
+            // Verovio takes what comes first in an MEI file, a comment even, for its root element.
+            score = &score[document(score)?.root_element().range().start..];
+        }
         let tk = &mut self.0;
-        if !ffi::load_file(tk.pin_mut(), file) {
-            return Err(format!("Verovio cannot read {}", piece.display()));
+        // Said each time, never left to Verovio to guess by how the text starts: its reader of
+        // Humdrum, for one, runs the tools a text names, which open files.
+        if !ffi::set_input_from(tk.pin_mut(), format) || !ffi::load_data(tk.pin_mut(), score) {
+            return Err("Verovio cannot read this score".into());
         }
         // Verovio aborts the process when it is asked to draw a piece with no page.
         let count = ffi::page_count(tk.pin_mut());
         if count <= 0 {
-            return Err(format!("{} has nothing to engrave", piece.display()));
+            return Err("This score has nothing to engrave".into());
         }
         let pages = (1..=count)
             .map(|page| ffi::render_to_svg(tk.pin_mut(), page, false))
