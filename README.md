@@ -171,7 +171,8 @@ gamme update --channel alpha --branch feat/2-play
 The first piece opened unpacks Verovio's music fonts (about 12 MB) into `$XDG_CACHE_HOME/gamme`
 (`~/.cache/gamme`), once.
 
-Releases, channels, `install.sh` and `gamme update` are described in
+The beta channel gives the last beta, or the latest stable release when that one is newer; you stay
+on beta either way. Releases, channels, `install.sh` and `gamme update` are described in
 [`docs/releases.md`](docs/releases.md).
 
 ## The built-in piano
@@ -313,8 +314,9 @@ whose C++ takes about 35 minutes to compile the first time. `AGENTS.md` says how
 ## Licence
 
 AGPL-3.0-only (see `LICENSE`). The bundled Geist and Geist Mono fonts, from the design system,
-are under the SIL Open Font License (`assets/fonts/OFL.txt`), and so is Jersey 10
-(`assets/fonts/Jersey10-OFL.txt`). Verovio is LGPL-3.0-or-later. The
+are under the SIL Open Font License (`assets/fonts/OFL.txt`), and so are Jersey 10
+(`assets/fonts/Jersey10-OFL.txt`) and Bravura, the score's music font
+(`assets/fonts/Bravura-OFL.txt`). Verovio is LGPL-3.0-or-later. The
 SoundFonts are downloaded, not distributed with Gamme: the small upright is the FreePats project's
 *Upright Piano KW* (CC0 1.0), the concert grand is Alexander Holm's *Salamander Grand Piano*,
 packed by FreePats (CC BY 3.0: credit to Alexander Holm).

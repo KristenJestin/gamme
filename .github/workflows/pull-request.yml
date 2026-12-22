@@ -23,6 +23,14 @@ jobs:
           script: |
             const pr = context.payload.pull_request
             const body = pr.body ?? ''
+            // The release's notes give the `Note:` line first (tools/changelog.sh). A `feat` or `fix` of
+            // the app without one is warned of, never failed: the player may not see the change.
+            if (/^(feat|fix)[(:!]/.test(pr.title) && !/^Note: .*\S/m.test(body)) {
+              const files = await github.paginate(github.rest.pulls.listFiles, { ...context.repo, pull_number: pr.number, per_page: 100 })
+              if (files.some((f) => /^(src|assets|packaging)\/|^install\.sh$/.test(f.filename))) {
+                core.warning('This changes the app, but the description has no line `Note: <one sentence, what the player can do now>`. Add one, or leave it out when the player cannot see the change.', { title: 'No Note line' })
+              }
+            }
             // Housekeeping has no issue: ci, docs, chore and build pull requests are exempt.
             if (/^(ci|docs|chore|build)[(:]/.test(pr.title)) { core.info('housekeeping pull request, no issue required'); return }
             const match = /\b(?:closes|fixes|resolves)\s+#(\d+)\b/i.exec(body)

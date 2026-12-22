@@ -435,13 +435,19 @@ impl Parts {
     }
 }
 
-/// The system's fonts, read once: Verovio's titles ask for "Times, serif".
+/// Bravura, the font Verovio engraves in, as it ships it. It draws the score's symbols as shapes,
+/// but writes those within a text (a tempo mark's note) as characters of this font, which the page
+/// carries as a WOFF2 `@font-face`: usvg reads none, and no other font has them.
+const MUSIC: &[u8] = include_bytes!("../assets/fonts/Bravura.otf");
+
+/// The system's fonts and [`MUSIC`], read once: Verovio's titles ask for "Times, serif".
 fn fonts() -> Arc<fontdb::Database> {
     static FONTS: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
     FONTS
         .get_or_init(|| {
             let mut fonts = fontdb::Database::new();
             fonts.load_system_fonts();
+            fonts.load_font_source(fontdb::Source::Binary(Arc::new(MUSIC)));
             // fontdb's own serif is "Times New Roman"; without it, it may take a symbol font.
             let serif = [
                 "Times New Roman",
@@ -543,10 +549,13 @@ fn collect(
 }
 
 /// The box around what `node` draws on the page, `parent` the transform above it: each group's
-/// own transform composed the way resvg draws, and empty groups taking no room.
+/// own transform composed the way resvg draws, and empty groups taking no room. A text is its
+/// letters' outlines: its own box is as tall as its font says, far more than a note for [`MUSIC`].
 fn ink(node: &usvg::Node, parent: usvg::Transform) -> Option<Area> {
-    let usvg::Node::Group(group) = node else {
-        return node.bounding_box().transform(parent).map(Area::of);
+    let group = match node {
+        usvg::Node::Group(group) => group,
+        usvg::Node::Text(text) => text.flattened(),
+        _ => return node.bounding_box().transform(parent).map(Area::of),
     };
     let transform = parent.pre_concat(group.transform());
     group
@@ -858,6 +867,77 @@ mod tests {
         let (width, _) = score.page_size(0);
         assert!(area.width() > width * 0.9, "{area:?} of {width}");
         assert_systems_unmoved(&pages, &score);
+    }
+
+    /// A piece at 120 `unit`s a minute (MusicXML's beat unit).
+    fn marked(unit: &str) -> Score {
+        let folder = tempfile::tempdir().unwrap();
+        let round =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/round-and-back.musicxml");
+        let round = std::fs::read_to_string(round).unwrap();
+        let quarter = "<beat-unit>quarter</beat-unit>";
+        assert!(round.contains(quarter));
+        let piece = folder.path().join("marked.musicxml");
+        std::fs::write(&piece, round.replace(quarter, unit)).unwrap();
+        let engraver = engraver::Engraver::start(Some(folder.path().join("gamme")));
+        Score::place(engraver.engrave(&piece).unwrap()).unwrap()
+    }
+
+    /// The tempo mark of `score`, as its page draws it: each character with the family of the font
+    /// its glyph is from, `None` when no font has it.
+    fn tempo_mark(score: &Score) -> Vec<(String, Option<String>)> {
+        fn find(group: &usvg::Group) -> Option<&usvg::Text> {
+            group.children().iter().find_map(|node| match node {
+                usvg::Node::Group(child) => find(child),
+                usvg::Node::Text(text) => {
+                    let said: String = text.chunks().iter().map(|chunk| chunk.text()).collect();
+                    said.contains("120").then_some(&**text)
+                }
+                _ => None,
+            })
+        }
+        let page = &score.pages()[0];
+        let mark = find(page.root()).expect("the tempo mark is on the page");
+        mark.layouted()
+            .iter()
+            .flat_map(|span| &span.positioned_glyphs)
+            .map(|glyph| {
+                let face = page.fontdb().face(glyph.font).unwrap();
+                let family = (glyph.id.0 != 0).then(|| face.families[0].0.clone());
+                (glyph.text.clone(), family)
+            })
+            .collect()
+    }
+
+    /// Whether `mark` draws `symbol` with the font the score is engraved in.
+    fn assert_drawn(mark: &[(String, Option<String>)], symbol: &str) {
+        let drawn = (symbol.to_owned(), Some("Bravura".to_owned()));
+        assert!(mark.contains(&drawn), "{symbol:?} is not drawn: {mark:?}");
+    }
+
+    /// SMuFL's metNoteQuarterUp and metAugmentationDot.
+    const QUARTER: &str = "\u{ECA5}";
+    const DOT: &str = "\u{ECB7}";
+
+    #[test]
+    fn a_tempo_mark_draws_its_quarter_note() {
+        let mark = tempo_mark(&marked("<beat-unit>quarter</beat-unit>"));
+        assert_drawn(&mark, QUARTER);
+        assert!(mark.iter().all(|(text, _)| text != DOT), "{mark:?}");
+    }
+
+    #[test]
+    fn a_tempo_mark_draws_its_dotted_quarter_note() {
+        let mark = tempo_mark(&marked("<beat-unit>quarter</beat-unit><beat-unit-dot/>"));
+        assert_drawn(&mark, QUARTER);
+        assert_drawn(&mark, DOT);
+    }
+
+    #[test]
+    fn a_tempo_mark_makes_its_system_no_taller_than_its_note() {
+        let score = marked("<beat-unit>quarter</beat-unit>");
+        // The cursor and the measure shown stay under the title.
+        assert_over_the_score(&score, text(&score, "Round and Back"));
     }
 
     #[test]
