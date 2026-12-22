@@ -802,6 +802,21 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// An MEI score with these meters.
+    fn metered(mei: &str, meters: &str) -> String {
+        let plain = r#"<scoreDef meter.count="4" meter.unit="4">"#;
+        assert!(mei.contains(plain));
+        mei.replacen(plain, &format!("<scoreDef>{meters}"), 1)
+    }
+
+    #[test]
+    fn meters_by_turns_are_drawn_with_a_sign_for_one() {
+        let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();
+        let meters = r#"<meterSigGrp func="alternating"><meterSig sym="common"/><meterSig count="4" unit="4"/></meterSigGrp>"#;
+        let engraved = engraved_apart("a.mei", &metered(&dance, meters));
+        assert!(matches!(engraved, Ok(Ok(_))), "{engraved:?}");
+    }
+
     /// Small files that end Verovio, or that it never ends with: refused before it.
     #[test]
     fn a_score_that_makes_no_sense_is_refused_before_verovio() {
@@ -866,6 +881,10 @@ mod tests {
         let note = r#"<note pname="c" oct="4" dur="4"/>"#;
         let mei = [
             ("an expansion in itself", expansion("#e")),
+            (
+                "meters by turns, and none",
+                metered(&dance, r#"<meterSigGrp func="alternating"/>"#),
+            ),
             (
                 "a tuplet that stands for the beam it is in",
                 dance.replacen(
