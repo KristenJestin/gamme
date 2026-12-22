@@ -1,0 +1,497 @@
+//! A repository of pieces as it is published (`docs/repositories.md`), pure: its address, and the
+//! list of its pieces, read from bytes that are never trusted. A list is taken whole or refused
+//! whole, with a sentence that says what is wrong for whoever publishes it.
+
+use std::collections::HashSet;
+use std::net::IpAddr;
+
+use serde::Deserialize;
+use url::{Host, Url};
+
+use crate::web;
+
+/// The list's file, under the repository's address. A format this version cannot read goes under
+/// another name, so that this one stays as it is for the versions that read it.
+pub const LIST: &str = "pieces-1.json";
+
+/// The format in that file.
+const FORMAT: u64 = 1;
+
+/// The most a list may weigh.
+pub const MAX_LIST: u64 = 1024 * 1024;
+
+/// The most pieces a list may hold.
+pub const MAX_PIECES: usize = 1_000;
+
+/// The most one piece's file may weigh.
+pub const MAX_PIECE: u64 = 8 * 1024 * 1024;
+
+/// The most all the files of a repository may weigh.
+const MAX_ALL: u64 = 512 * 1024 * 1024;
+
+/// How many levels there are (`docs/pdmx.md`, section 3).
+pub const LEVELS: u8 = 5;
+
+/// Where a repository is: an `https` address that ends with a `/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Address(Url);
+
+/// Why what was typed is not an address of a repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressError {
+    Empty,
+    NotHttps,
+    Local,
+    NotAnAddress,
+}
+
+impl std::fmt::Display for AddressError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Empty => "Type the address of a repository first.",
+            Self::NotHttps => "The address must start with https://.",
+            Self::Local => "This address is on a private network: Gamme does not read it.",
+            Self::NotAnAddress => "This is not the address of a repository.",
+        })
+    }
+}
+
+impl Address {
+    /// What the player typed: with or without its `https://`, its last `/` and its list's name.
+    pub fn parse(typed: &str) -> Result<Self, AddressError> {
+        let typed = typed.trim();
+        if typed.is_empty() {
+            return Err(AddressError::Empty);
+        }
+        if typed.len() > 500 {
+            return Err(AddressError::NotAnAddress);
+        }
+        let url = match typed.contains("://") {
+            true => Url::parse(typed),
+            false => Url::parse(&format!("https://{typed}")),
+        };
+        let mut url = url.map_err(|_| AddressError::NotAnAddress)?;
+        if url.scheme() != "https" {
+            return Err(AddressError::NotHttps);
+        }
+        let local = match url.host() {
+            Some(Host::Ipv4(ip)) => !web::is_public(IpAddr::V4(ip)),
+            Some(Host::Ipv6(ip)) => !web::is_public(IpAddr::V6(ip)),
+            Some(Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+            None => return Err(AddressError::NotAnAddress),
+        };
+        if local {
+            return Err(AddressError::Local);
+        }
+        if url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(AddressError::NotAnAddress);
+        }
+        let path = url.path();
+        let path = path.strip_suffix(LIST).unwrap_or(path);
+        let path = format!("{}/", path.trim_end_matches('/'));
+        url.set_path(&path);
+        Ok(Self(url))
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// As a row shows it: without its `https://` and its last `/`.
+    pub fn short(&self) -> &str {
+        let text = self.0.as_str();
+        let text = text.strip_prefix("https://").unwrap_or(text);
+        text.strip_suffix('/').unwrap_or(text)
+    }
+
+    /// The address of a file under this one. `path` is a [`file_path`], or the list's name.
+    pub fn file(&self, path: &str) -> Url {
+        let mut url = self.0.clone();
+        url.set_path(&format!("{}{path}", self.0.path()));
+        url
+    }
+}
+
+/// One piece of a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// What names the piece in its repository, whatever becomes of its file and its title.
+    pub key: String,
+    pub title: String,
+    pub composer: Option<String>,
+    /// 1 to [`LEVELS`]; none when its repository gives none.
+    pub level: Option<u8>,
+    /// Where the score comes from, in the repository's words.
+    pub source: String,
+    pub licence: String,
+    /// Its file, under the repository's address.
+    pub file: String,
+    pub bytes: u64,
+    /// The sum of its file, in 64 hex digits.
+    pub sha256: String,
+}
+
+/// A repository's list, checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct List {
+    pub name: String,
+    pub description: Option<String>,
+    /// Whom the pieces are owed to, when the repository says it for all of them.
+    pub credit: Option<String>,
+    /// In the order of the list.
+    pub pieces: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct RawList {
+    format: u64,
+    name: String,
+    description: Option<String>,
+    credit: Option<String>,
+    pieces: Vec<RawEntry>,
+}
+
+#[derive(Deserialize)]
+struct RawEntry {
+    id: String,
+    title: String,
+    composer: Option<String>,
+    level: Option<u8>,
+    source: String,
+    licence: String,
+    file: String,
+    bytes: u64,
+    sha256: String,
+}
+
+/// A text from outside, on one line, without the characters that would hide or reorder what the
+/// window shows; the error is what is wrong with it.
+fn words(text: &str, most: usize) -> Result<String, &'static str> {
+    let shown: String = text
+        .chars()
+        .filter(|c| {
+            !matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180e}' | '\u{3164}' | '\u{ffa0}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e0fff}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        })
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    match shown.chars().count() {
+        0 => Err("is empty"),
+        count if count > most => Err("is too long"),
+        _ => Ok(shown),
+    }
+}
+
+/// The start of a message that may quote what is outside, as it can be shown.
+pub fn message(text: &str) -> String {
+    let start: String = text.chars().take(200).collect();
+    words(&start, 200).unwrap_or_else(|_| "it cannot be read".into())
+}
+
+/// The same for a text that may be left out: an empty one is.
+fn maybe(text: Option<&str>, most: usize) -> Result<Option<String>, &'static str> {
+    match text.map(|text| words(text, most)) {
+        None | Some(Err("is empty")) => Ok(None),
+        Some(Ok(text)) => Ok(Some(text)),
+        Some(Err(why)) => Err(why),
+    }
+}
+
+/// Whether `path` names a score under the repository's address and nothing else: plain names
+/// between its `/`, none of which starts with a dot.
+fn file_path(path: &str) -> Result<(), &'static str> {
+    let plain = |name: &str| {
+        !name.is_empty()
+            && !name.starts_with('.')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    };
+    if path.len() > 200 || !path.split('/').all(plain) {
+        return Err("is not a plain path (letters, digits, “.”, “-”, “_” and “/”)");
+    }
+    let kind = path.rsplit_once('.').map(|(_, kind)| kind);
+    match kind {
+        Some("mxl" | "musicxml" | "mei" | "mid" | "midi") => Ok(()),
+        _ => Err("is not a score (.mxl, .musicxml, .mei, .mid or .midi)"),
+    }
+}
+
+fn is_key(key: &str) -> bool {
+    (1..=64).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn entry(raw: RawEntry) -> Result<Entry, String> {
+    let said = |field: &str, why: &str| format!("its “{field}” {why}");
+    if !is_key(&raw.id) {
+        return Err(said(
+            "id",
+            "is not 1 to 64 lowercase letters, digits and “-”",
+        ));
+    }
+    file_path(&raw.file).map_err(|why| said("file", why))?;
+    if raw
+        .level
+        .is_some_and(|level| !(1..=LEVELS).contains(&level))
+    {
+        return Err(said("level", "is not 1 to 5"));
+    }
+    if !(1..=MAX_PIECE).contains(&raw.bytes) {
+        return Err(said(
+            "bytes",
+            "is not a size a score may have (8 MiB at most)",
+        ));
+    }
+    if raw.sha256.len() != 64 || !raw.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(said("sha256", "is not 64 hex digits"));
+    }
+    Ok(Entry {
+        title: words(&raw.title, 200).map_err(|why| said("title", why))?,
+        composer: maybe(raw.composer.as_deref(), 200).map_err(|why| said("composer", why))?,
+        source: words(&raw.source, 500).map_err(|why| said("source", why))?,
+        licence: words(&raw.licence, 200).map_err(|why| said("licence", why))?,
+        key: raw.id,
+        level: raw.level,
+        file: raw.file,
+        bytes: raw.bytes,
+        sha256: raw.sha256.to_ascii_lowercase(),
+    })
+}
+
+impl List {
+    /// Reads a list. The error is for whoever publishes it.
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() as u64 > MAX_LIST {
+            return Err("it is larger than 1 MiB".into());
+        }
+        // The format first: one from another version may have another shape.
+        #[derive(Deserialize)]
+        struct Format {
+            format: u64,
+        }
+        // What `serde` quotes of the list is from outside too.
+        let shown = |error: serde_json::Error| message(&error.to_string());
+        let Format { format } = serde_json::from_slice(bytes).map_err(shown)?;
+        if format != FORMAT {
+            return Err(format!("its format is {format}, and Gamme reads {FORMAT}"));
+        }
+        let raw: RawList = serde_json::from_slice(bytes).map_err(shown)?;
+        debug_assert_eq!(raw.format, FORMAT);
+        if raw.pieces.is_empty() {
+            return Err("it has no piece".into());
+        }
+        if raw.pieces.len() > MAX_PIECES {
+            return Err(format!("it has more than {MAX_PIECES} pieces"));
+        }
+        let mut pieces = Vec::with_capacity(raw.pieces.len());
+        let mut keys = HashSet::new();
+        for (index, raw) in raw.pieces.into_iter().enumerate() {
+            let entry = entry(raw).map_err(|why| format!("piece {}: {why}", index + 1))?;
+            if !keys.insert(entry.key.clone()) {
+                return Err(format!(
+                    "piece {}: its “id” is another piece's too",
+                    index + 1
+                ));
+            }
+            pieces.push(entry);
+        }
+        if pieces.iter().map(|entry| entry.bytes).sum::<u64>() > MAX_ALL {
+            return Err("its pieces weigh more than 512 MiB in all".into());
+        }
+        Ok(Self {
+            name: words(&raw.name, 80).map_err(|why| format!("its “name” {why}"))?,
+            description: maybe(raw.description.as_deref(), 300)
+                .map_err(|why| format!("its “description” {why}"))?,
+            credit: maybe(raw.credit.as_deref(), 1_000)
+                .map_err(|why| format!("its “credit” {why}"))?,
+            pieces,
+        })
+    }
+
+    /// What all its files weigh.
+    pub fn bytes(&self) -> u64 {
+        self.pieces.iter().map(|entry| entry.bytes).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn piece() -> Value {
+        json!({
+            "id": "study-1", "title": "Study No. 1", "composer": "A. Writer", "level": 1,
+            "source": "Written for this list", "licence": "CC0 1.0",
+            "file": "scores/study-1.musicxml", "bytes": 1200, "sha256": "ab".repeat(32),
+        })
+    }
+
+    fn list(pieces: Vec<Value>) -> Value {
+        json!({"format": 1, "name": "Example Études", "pieces": pieces})
+    }
+
+    fn parse(value: &Value) -> Result<List, String> {
+        List::parse(value.to_string().as_bytes())
+    }
+
+    /// The list's one piece with `field` changed.
+    fn with(field: &str, value: Value) -> Result<List, String> {
+        let mut piece = piece();
+        piece[field] = value;
+        parse(&list(vec![piece]))
+    }
+
+    #[test]
+    fn an_address_is_read_as_the_player_types_it() {
+        for typed in [
+            "https://example.org/etudes/",
+            "https://example.org/etudes",
+            " example.org/etudes ",
+            "https://EXAMPLE.org/etudes/pieces-1.json",
+        ] {
+            let address = Address::parse(typed).unwrap();
+            assert_eq!(address.as_str(), "https://example.org/etudes/", "{typed}");
+            assert_eq!(address.short(), "example.org/etudes");
+        }
+        let root = Address::parse("example.org").unwrap();
+        assert_eq!(root.as_str(), "https://example.org/");
+        assert_eq!(
+            root.file(LIST).as_str(),
+            "https://example.org/pieces-1.json"
+        );
+    }
+
+    #[test]
+    fn an_address_that_is_not_https_or_not_public_is_refused() {
+        for (typed, why) in [
+            ("  ", AddressError::Empty),
+            ("http://example.org/", AddressError::NotHttps),
+            ("file:///etc/passwd", AddressError::NotHttps),
+            ("https://localhost/", AddressError::Local),
+            ("https://127.0.0.1/", AddressError::Local),
+            ("192.168.1.10/pieces", AddressError::Local),
+            ("https://[::1]/", AddressError::Local),
+            ("https://name:word@example.org/", AddressError::NotAnAddress),
+            ("https://example.org/?list=1", AddressError::NotAnAddress),
+            ("https://", AddressError::NotAnAddress),
+            ("not an address", AddressError::NotAnAddress),
+        ] {
+            assert_eq!(Address::parse(typed), Err(why), "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_list_gives_its_pieces_in_order() {
+        let mut second = piece();
+        second["id"] = "study-2".into();
+        second.as_object_mut().unwrap().remove("composer");
+        second.as_object_mut().unwrap().remove("level");
+        let mut both = list(vec![piece(), second]);
+        // A key this version does not know is no fault.
+        both["later"] = json!({"any": "thing"});
+        let read = parse(&both).unwrap();
+        assert_eq!(read.name, "Example Études");
+        assert_eq!(read.bytes(), 2400);
+        let keys: Vec<_> = read.pieces.iter().map(|entry| &entry.key).collect();
+        assert_eq!(keys, ["study-1", "study-2"]);
+        assert_eq!(read.pieces[0].level, Some(1));
+        assert_eq!(read.pieces[1].level, None);
+        assert_eq!(read.pieces[1].composer, None);
+    }
+
+    #[test]
+    fn a_broken_list_is_refused_whole_and_says_where() {
+        let mut missing = piece();
+        missing.as_object_mut().unwrap().remove("file");
+        let error = parse(&list(vec![piece(), missing])).unwrap_err();
+        assert!(error.contains("missing field `file`"), "{error}");
+        let error = parse(&list(vec![piece(), piece()])).unwrap_err();
+        assert!(error.starts_with("piece 2:"), "{error}");
+        for broken in ["", "<html></html>", "[]", "{}", "{\"format\": 1}"] {
+            assert!(List::parse(broken.as_bytes()).is_err(), "{broken}");
+        }
+        assert!(parse(&list(vec![])).is_err());
+        let newer = json!({"format": 2, "anything": true});
+        assert!(parse(&newer).unwrap_err().contains("format is 2"));
+    }
+
+    #[test]
+    fn a_file_never_leaves_the_repository_and_is_always_a_score() {
+        for file in [
+            "../secret.mxl",
+            "scores/../../x.mxl",
+            "/etc/x.mxl",
+            "//example.com/x.mxl",
+            "https://example.com/x.mxl",
+            "scores//x.mxl",
+            "scores/.hidden.mxl",
+            "scores\\x.mxl",
+            "%2e%2e/x.mxl",
+            "x.mxl?y=1",
+            "x.mxl#y",
+            "x.sh",
+            "mxl",
+            "",
+        ] {
+            assert!(with("file", file.into()).is_err(), "{file}");
+        }
+        assert!(with("file", "a/b/c-1_2.mid".into()).is_ok());
+    }
+
+    #[test]
+    fn every_size_and_count_is_bounded() {
+        assert!(with("bytes", 0.into()).is_err());
+        assert!(with("bytes", (MAX_PIECE + 1).into()).is_err());
+        assert!(with("bytes", (-1).into()).is_err());
+        assert!(with("level", 0.into()).is_err());
+        assert!(with("level", 6.into()).is_err());
+        assert!(with("sha256", "ab".into()).is_err());
+        assert!(with("id", "../x".into()).is_err());
+        assert!(with("title", "x".repeat(201).into()).is_err());
+        assert!(with("title", " \n ".into()).is_err());
+        let many = |count: usize, bytes: u64| {
+            let pieces = (0..count).map(|index| {
+                let mut piece = piece();
+                piece["id"] = format!("p-{index}").into();
+                piece["bytes"] = bytes.into();
+                piece
+            });
+            parse(&list(pieces.collect()))
+        };
+        assert!(many(MAX_PIECES, 1).is_ok());
+        assert!(many(MAX_PIECES + 1, 1).is_err());
+        assert!(many(65, MAX_PIECE).is_err());
+        assert!(List::parse(&vec![b' '; MAX_LIST as usize + 1]).is_err());
+    }
+
+    #[test]
+    fn a_text_from_outside_cannot_reorder_or_hide_what_is_shown() {
+        let read = with("title", "Study\u{202e}\n No.\u{200b} 1".into()).unwrap();
+        assert_eq!(read.pieces[0].title, "Study No. 1");
+        assert!(with("title", "\u{3164}\u{61c}\u{e0041}".into()).is_err());
+    }
+
+    /// Gamme's own repository, as it is published from this one: the list the default address
+    /// gives is this file.
+    #[test]
+    fn gammes_own_list_reads_and_its_files_are_the_ones_it_says() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces");
+        let list = List::parse(&std::fs::read(root.join(LIST)).unwrap()).unwrap();
+        for entry in &list.pieces {
+            let bytes = std::fs::read(root.join(&entry.file)).unwrap();
+            assert_eq!(bytes.len() as u64, entry.bytes, "{}", entry.key);
+            assert_eq!(crate::library::sum(&bytes), entry.sha256, "{}", entry.key);
+            crate::piece_file::read(&entry.file, &bytes).unwrap();
+            assert!(entry.level.is_some(), "{}", entry.key);
+        }
+    }
+}

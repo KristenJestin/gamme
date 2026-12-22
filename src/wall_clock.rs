@@ -20,15 +20,10 @@ pub struct WallClock {
 }
 
 impl WallClock {
-    /// Moves `clock` on by the time since the last tick, at its speed, while it plays and no
-    /// audio output drives it. A tick that does not drive forgets the last one: a pause, or the
+    /// Moves `clock` on by the time from the last tick to `now`, at its speed, while it plays and
+    /// no audio output drives it. A tick that does not drive forgets the last one: a pause, or the
     /// time the piano drove it, is never counted afterwards.
-    pub fn tick(&mut self, clock: &Clock) {
-        self.tick_at(clock, Instant::now());
-    }
-
-    /// [`WallClock::tick`] at `now`: the tests choose their instants.
-    pub(crate) fn tick_at(&mut self, clock: &Clock, now: Instant) {
+    pub fn tick_at(&mut self, clock: &Clock, now: Instant) {
         let snapshot = clock.snapshot();
         if !snapshot.playing || clock.claimed() {
             self.forget();

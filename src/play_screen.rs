@@ -1763,6 +1763,11 @@ mod tests {
         /// The passage the ladder plays, once: each note as it comes, with a wrong key first when
         /// `wrong`, then the loop comes round and the judge says the run over.
         fn run(&mut self, wrong: bool) {
+            self.run_on_a_machine_that_stalls(wrong, Duration::ZERO);
+        }
+
+        /// [`Table::run`], the machine doing nothing for `stall` of real time before each tick.
+        fn run_on_a_machine_that_stalls(&mut self, wrong: bool, stall: Duration) {
             let (playing, _, led) = self.played();
             let (first, last) = led.expect("the ladder leads");
             for beat in (first * 4..(last + 1) * 4).filter(|beat| beat % 4 != 0) {
@@ -1776,9 +1781,11 @@ mod tests {
                     }
                 }
             }
+            std::thread::sleep(stall);
             self.tick();
             let end = (last + 1) as f64 * MEASURE;
             self.go_to(end + 200.);
+            std::thread::sleep(stall);
             self.tick();
         }
 
@@ -1953,6 +1960,18 @@ mod tests {
         transport.read_with(table.cx, |t, _| assert!(t.end().is_none()));
         let kept = table.store.load(&table.id);
         assert_eq!((kept.stars, kept.history.len()), (0, 0));
+    }
+
+    /// The piece goes where these tests send it, however long the machine takes: 600 ms is more
+    /// than what is left of the passage after its last note, and than its first note is away.
+    #[gpui_kit::test]
+    fn a_machine_that_stalls_changes_no_run(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[("1-4", 8), ("5-8", 7)], true);
+        table.press("space");
+        for clean in 1..=2 {
+            table.run_on_a_machine_that_stalls(false, Duration::from_millis(600));
+            assert_eq!(table.clean(), clean);
+        }
     }
 
     #[gpui_kit::test]

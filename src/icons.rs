@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use gpui_design_system::{Icon, Icons};
 use gpui_kit::{AssetSource, Result, SharedString};
 
+pub const DOWNLOAD: Icon = Icon::Lucide("download");
 pub const MUSIC: Icon = Icon::Lucide("music");
 pub const PAUSE: Icon = Icon::Lucide("pause");
 pub const SKIP_BACK: Icon = Icon::Lucide("skip-back");
@@ -22,6 +23,7 @@ pub const UPDATE: Icon = Icon::Lucide("circle-arrow-down");
 gpui_kit::assets::icon_assets!(
     Lucide,
     [
+        Download,
         Music,
         Pause,
         SkipBack,

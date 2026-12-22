@@ -7,7 +7,7 @@ score stays at the centre; falling notes over a keyboard are an aid that goes aw
 piece, because apps that only show falling notes teach to follow, not to read.
 
 **Status: first notes.** What exists today is one window with the shared design system's look
-(it follows the Omarchy theme), a home screen that lists your pieces, a play screen that shows a
+(it follows the Omarchy theme), a home screen that lists your pieces and downloads others by level, a play screen that shows a
 piece engraved and falling over a keyboard and plays it with a built-in piano or a MIDI output,
 your MIDI keyboard lighting and sounding its keys, practice with one hand or both (the piece
 waiting for you, or looping over a few measures), every note you play judged as you play it, with a
@@ -25,6 +25,18 @@ by default). The home screen lists the pieces, the last played first; a click on
 play, and a piece is removed from the "⋯" menu of its row, which leaves the original file alone.
 A file that is not a score is refused with a sentence that says why. A piece that was played
 shows its stars and its best score (at the fastest speed that has one) on its row.
+
+**By level**, under your pieces, are those of your **repositories**, from level 1 (first pieces) to 5
+(advanced). A click on one downloads it and opens it; its button, or "Download all", only downloads.
+Once here, a piece needs no network. "About this piece…", in its menu, says its source, its
+licence and whom it is owed to.
+
+**Repositories** lists where pieces come from: Gamme's own, there from the start, and those you add
+by their `https` address, which Gamme reads and shows you before you say yes. Removing one keeps
+its downloaded pieces and their progress, unless you choose otherwise. A piece whose file changes
+in its repository keeps its stars, its scores and its ladder. Gamme has not checked the pieces
+of the repositories you add: it takes score files only, each held to the sum its list gives.
+[`docs/repositories.md`](docs/repositories.md) says how to publish one.
 
 What a piece's runs earned is kept in `$XDG_STATE_HOME/gamme/progress` (`~/.local/state/gamme/progress`
 by default), one private file per piece, never sent anywhere: the stars (the best a run ever
@@ -271,7 +283,7 @@ Known limits:
 - a keyboard unplugged is seen within about a fifth of a second, so its keys and pedal are let go
   up to that late; one that goes and comes back faster still (a loose cable) may stay silent, what
   was held on it still held, until it is unplugged longer or connected to again from the settings:
-  **Look again** does it for the input chosen; with every port listened to, choose the keyboard;
+  **Look again** does it, for the input chosen or for every port;
 - on a MIDI output your sustain pedal goes on the piece's channel, so while you hold it the
   piece's notes ring on too, as they would on the piano itself. On a pause, a seek or the end of
   the piece it is let up for you, which also ends the notes you hold by the pedal alone (a key you let
@@ -295,7 +307,7 @@ The **settings page** (the Settings button of the home screen) chooses:
 - **MIDI**: the output the piece sounds on (the built-in piano until a port is chosen) and the
   input the keys are read from (every port, or one; the change applies at once), as ALSA lists
   them, with **Look again** to list a piano plugged in meanwhile, and to connect again to the input
-  chosen. A port is kept by its name, not
+  chosen, or to every one. A port is kept by its name, not
   by the numbers ALSA changes at each start. Two identical devices (the same name once the numbers
   are gone) are both listed: the first by ALSA's numbers keeps the name, the next ones are
   *Name (2)*, *Name (3)*, and each can be chosen, for the output and the input alike. A name kept

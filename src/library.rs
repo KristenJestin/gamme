@@ -1,22 +1,28 @@
-//! The library: the pieces the player imported, kept under `$XDG_DATA_HOME/gamme/library`.
+//! The library: the pieces the player imported or downloaded, kept under
+//! `$XDG_DATA_HOME/gamme/library`.
 //!
-//! One folder per piece, named by the first bytes of the sum of its file, so that the same score
-//! imported twice is the same piece: `<id>/score.<ext>` is the file as it came, `<id>/piece.json`
-//! its metadata. A piece is put in place whole (written aside, then renamed), so that a crash
-//! leaves no half piece. Everything here is blocking work: the window runs it off its main thread.
+//! One folder per piece. An imported one is named by the first bytes of the sum of its file, so that
+//! the same score imported twice is the same piece; one downloaded from a repository
+//! (`repositories.rs`) by the repository and the piece's name in it, so that it stays the same
+//! piece, with its progress, when its file changes there. `<id>/score.<ext>` is the file as it came,
+//! `<id>/piece.json` its metadata. A piece is put in place whole (written aside, then renamed), so
+//! that a crash leaves no half piece. Everything here is blocking work: the window runs it off its
+//! main thread.
 
 use std::cmp::Reverse;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::config;
 use crate::piece_file::{self, Kind};
 use crate::practice::Choice;
 use crate::timeline::PartHand;
@@ -26,7 +32,7 @@ const METADATA: &str = "piece.json";
 /// One piece of the library.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Piece {
-    /// The folder's name: 24 hex digits of the file's sum.
+    /// The folder's name, 24 hex digits (see the module).
     pub id: String,
     pub title: String,
     pub composer: Option<String>,
@@ -45,6 +51,40 @@ pub struct Piece {
     /// left them: `None` until he chooses, and he listens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub practice: Option<Choice>,
+    /// Where it was downloaded from: `None` for a file the player imported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+}
+
+/// The repository a piece was downloaded from, and what its list said of it: kept with the piece,
+/// so that it is still told once the repository is removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    /// The repository's id (`repositories.rs`).
+    pub repository: String,
+    pub repository_name: String,
+    /// The piece's own name in the repository's list.
+    pub key: String,
+    pub level: Option<u8>,
+    /// Where the score comes from, in the repository's words.
+    pub origin: String,
+    pub licence: String,
+    pub credit: Option<String>,
+    /// The sum of the file downloaded, in 64 hex digits.
+    pub sha256: String,
+}
+
+/// The sum of a file, in 64 hex digits.
+pub fn sum(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The id that goes with a sum: its first 24 digits.
+pub fn id_of(sum: &str) -> String {
+    sum.chars().take(24).collect()
 }
 
 /// Why a file was not imported, as a sentence the player can read.
@@ -120,13 +160,9 @@ impl Library {
             fs::read(source).map_err(|error| refuse(format!("cannot be read ({error})")))?;
         let found = piece_file::read(&name, &bytes).map_err(refuse)?;
 
-        let id: String = Sha256::digest(&bytes)
-            .iter()
-            .take(12)
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let folder = self.root.join(&id);
-        if let Some(already) = read_piece(&folder) {
+        let sum = sum(&bytes);
+        let id = id_of(&sum);
+        if let Some(already) = self.with_file(&sum).or_else(|| self.piece(&id)) {
             return Err(refuse(format!(
                 "is already in the library, as “{}”",
                 already.title
@@ -143,32 +179,140 @@ impl Library {
             last_played: None,
             hands: None,
             practice: None,
+            source: None,
         };
         self.keep(&piece, &bytes)
             .map_err(|error| refuse(format!("could not be kept in the library ({error})")))?;
         Ok(piece)
     }
 
+    /// The piece whose file has this sum, imported or downloaded.
+    pub fn with_file(&self, sum: &str) -> Option<Piece> {
+        self.list().into_iter().find(|piece| piece.has_file(sum))
+    }
+
+    /// Puts a file downloaded from a repository in place, as the piece `id`: a new piece, or the new
+    /// file of the one that is there, which keeps all the player made of it. `found` is what
+    /// `piece_file` read in `bytes`.
+    pub fn place(
+        &self,
+        id: &str,
+        title: &str,
+        composer: Option<&str>,
+        source: Source,
+        found: &piece_file::Read,
+        bytes: &[u8],
+    ) -> io::Result<Piece> {
+        check_id(id)?;
+        let _turn = turn();
+        let folder = self.root.join(id);
+        let existing = read_piece(&folder);
+        // Another piece than the one asked for: one the player imported, or another repository's.
+        if let Some(piece) = &existing
+            && piece
+                .source
+                .as_ref()
+                .is_none_or(|it| (&it.repository, &it.key) != (&source.repository, &source.key))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("its place is “{}”'s", piece.title),
+            ));
+        }
+        let Some(mut piece) = existing else {
+            let piece = Piece {
+                id: id.to_owned(),
+                title: title.to_owned(),
+                composer: composer.map(str::to_owned),
+                kind: found.kind,
+                file: format!("score.{}", found.extension),
+                imported_at: now(),
+                last_played: None,
+                hands: None,
+                practice: None,
+                source: Some(source),
+            };
+            self.keep(&piece, bytes)?;
+            return Ok(piece);
+        };
+        // The new file has a name of its own, and the metadata, replaced whole, goes from the one
+        // to the other: a crash leaves the piece with its old file or its new one.
+        let file = format!("score-{}.{}", id_of(&source.sha256), found.extension);
+        config::write_private(&folder, &file, bytes)?;
+        // Hands were given to the parts of a kind of file: a MIDI's tracks are not staves.
+        if piece.kind != found.kind {
+            piece.hands = None;
+        }
+        let old = std::mem::replace(&mut piece.file, file);
+        piece.title = title.to_owned();
+        piece.composer = composer.map(str::to_owned);
+        piece.kind = found.kind;
+        piece.source = Some(source);
+        if let Err(error) = write_metadata(&folder, &piece) {
+            // The piece stays as it was, and nothing names the new file.
+            if old != piece.file {
+                fs::remove_file(folder.join(&piece.file)).ok();
+            }
+            return Err(error);
+        }
+        if old != piece.file {
+            // Best effort: nothing names it any more.
+            fs::remove_file(folder.join(old)).ok();
+        }
+        Ok(piece)
+    }
+
+    /// Keeps what a repository's list says of a piece now, its file staying as it is: `source` but
+    /// for its sum, which is the file's. A piece that is no longer the repository's stays as it is.
+    pub fn describe(
+        &self,
+        id: &str,
+        title: &str,
+        composer: Option<&str>,
+        source: Source,
+    ) -> io::Result<()> {
+        self.change(id, |piece| {
+            let Some(kept) = &piece.source else { return };
+            if (&kept.repository, &kept.key) != (&source.repository, &source.key) {
+                return;
+            }
+            let sha256 = kept.sha256.clone();
+            piece.title = title.to_owned();
+            piece.composer = composer.map(str::to_owned);
+            piece.source = Some(Source { sha256, ..source });
+        })
+    }
+
     /// Puts a piece in place whole: written in a folder of its own that the listing skips, then
     /// renamed.
     fn keep(&self, piece: &Piece, bytes: &[u8]) -> io::Result<()> {
-        let staging = self.root.join(format!(".import-{}", piece.id));
-        // A leftover of an import that crashed.
-        match fs::remove_dir_all(&staging) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        fs::create_dir_all(&staging)?;
-        let written = fs::write(staging.join(&piece.file), bytes)
+        static KEPT: AtomicU64 = AtomicU64::new(0);
+        config::private_folder(&self.root)?;
+        // Its own, for another Gamme may be keeping the same piece.
+        let staging = self.root.join(format!(
+            ".import-{}-{}-{}",
+            piece.id,
+            std::process::id(),
+            KEPT.fetch_add(1, Relaxed)
+        ));
+        let written = config::write_private(&staging, &piece.file, bytes)
             .and_then(|()| write_metadata(&staging, piece));
         let placed = written.and_then(|()| {
-            // A folder with no piece in it (a crash between the two renames) is in the way.
             let folder = self.root.join(&piece.id);
+            if read_piece(&folder).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "another Gamme has just put it there",
+                ));
+            }
+            // A folder with no piece in it (a crash, a file dropped there) is in the way.
             match fs::remove_dir_all(&folder) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
             }
-            fs::rename(&staging, folder)
+            fs::rename(&staging, folder)?;
+            sync(&self.root);
+            Ok(())
         });
         if placed.is_err() {
             fs::remove_dir_all(&staging).ok();
@@ -176,18 +320,23 @@ impl Library {
         placed
     }
 
-    /// Removes a piece and its file. A piece that is not there is already removed.
+    /// Removes a piece and its file. A piece that is not there is already removed. It takes a name
+    /// the listing skips first: a crash, or a change made at the same time, leaves no half piece.
     pub fn remove(&self, id: &str) -> io::Result<()> {
-        if !is_id(id) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{id:?} is not a piece's id"),
-            ));
+        static REMOVED: AtomicU64 = AtomicU64::new(0);
+        check_id(id)?;
+        let _turn = turn();
+        let aside = self.root.join(format!(
+            ".removed-{id}-{}-{}",
+            std::process::id(),
+            REMOVED.fetch_add(1, Relaxed)
+        ));
+        match fs::rename(self.root.join(id), &aside) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            renamed => renamed?,
         }
-        match fs::remove_dir_all(self.root.join(id)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        sync(&self.root);
+        fs::remove_dir_all(aside)
     }
 
     /// Says a piece was played, at `at` seconds since the epoch: the home screen lists it first.
@@ -219,15 +368,8 @@ impl Library {
     /// process: two at once (the hands and the practice kept off the main thread, a piece marked
     /// played) would each write what it read, and the one written last lose the other's.
     fn change(&self, id: &str, change: impl FnOnce(&mut Piece)) -> io::Result<()> {
-        if !is_id(id) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{id:?} is not a piece's id"),
-            ));
-        }
-        let _turn = CHANGES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        check_id(id)?;
+        let _turn = turn();
         let folder = self.root.join(id);
         let mut piece = read_piece(&folder)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such piece"))?;
@@ -236,15 +378,53 @@ impl Library {
     }
 }
 
+impl Piece {
+    /// Whether its file has this sum. An imported piece keeps it as its id only.
+    pub fn has_file(&self, sum: &str) -> bool {
+        match &self.source {
+            Some(source) => source.sha256 == sum,
+            None => self.id == id_of(sum),
+        }
+    }
+}
+
+fn check_id(id: &str) -> io::Result<()> {
+    if is_id(id) {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{id:?} is not a piece's id"),
+    ))
+}
+
+/// The turn of one change ([`CHANGES`]).
+fn turn() -> MutexGuard<'static, ()> {
+    CHANGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// A 24-digit hex id: nothing that could leave the library's folder.
 pub(crate) fn is_id(id: &str) -> bool {
     id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Whether `file` is the name of a file, and no path that would lead out of the piece's folder.
+fn is_plain_name(file: &str) -> bool {
+    let mut parts = Path::new(file).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(name)), None) if name == file
+    )
+}
+
 fn read_piece(folder: &Path) -> Option<Piece> {
     let text = fs::read_to_string(folder.join(METADATA)).ok()?;
     match serde_json::from_str::<Piece>(&text) {
-        Ok(piece) if folder.file_name()?.to_str()? == piece.id => Some(piece),
+        Ok(piece) if folder.file_name()?.to_str()? == piece.id && is_plain_name(&piece.file) => {
+            Some(piece)
+        }
         Ok(_) => None,
         Err(error) => {
             eprintln!(
@@ -269,11 +449,31 @@ fn write_metadata(folder: &Path, piece: &Piece) -> io::Result<()> {
         std::process::id(),
         WRITES.fetch_add(1, Relaxed)
     ));
-    let written = fs::write(&aside, json).and_then(|()| fs::rename(&aside, folder.join(METADATA)));
-    if written.is_err() {
-        fs::remove_file(&aside).ok();
+    let written = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&aside)?;
+        file.write_all(&json)?;
+        // On disk before it has its name: never an empty one under it, even after a power cut.
+        file.sync_all()?;
+        fs::rename(&aside, folder.join(METADATA))
+    })();
+    match written {
+        Ok(()) => sync(folder),
+        Err(_) => {
+            fs::remove_file(&aside).ok();
+        }
     }
     written
+}
+
+/// Puts a folder's names on disk. Best effort: some file systems do not take it.
+fn sync(folder: &Path) {
+    if let Ok(folder) = fs::File::open(folder) {
+        folder.sync_all().ok();
+    }
 }
 
 /// The file's name without its extension: the title of a score that names none.
@@ -523,7 +723,7 @@ mod tests {
         let dance = library.import(&fixture("short-dance.mei")).unwrap();
         let tune = library.import(&fixture("a-tune.mid")).unwrap();
         library.remove(&dance.id).unwrap();
-        assert!(!library.root.join(&dance.id).exists());
+        assert_eq!(fs::read_dir(&library.root).unwrap().count(), 1);
         let left: Vec<_> = library.list().into_iter().map(|p| p.id).collect();
         assert_eq!(left, [tune.id]);
         // Removed twice is still removed.

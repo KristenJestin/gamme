@@ -103,6 +103,9 @@ pub struct Note {
 pub struct Written {
     pub staff: u16,
     pub key: Option<u8>,
+    /// How many keys more an 8va that `key` does not count may move it (fewer when negative); 0 for
+    /// none. What is played says whether it does.
+    pub octave: i8,
 }
 
 impl Written {
@@ -386,6 +389,8 @@ impl Timeline {
         let mut elements: Vec<String> = Vec::new();
         let mut element_of: HashMap<&str, u32> = HashMap::new();
         let mut onsets: Vec<Onset> = Vec::new();
+        // Those an 8va may move, with where to.
+        let mut movable: Vec<(usize, Option<u8>)> = Vec::new();
         // The onset each engraved note sounding now came from.
         let mut held: HashMap<&str, usize> = HashMap::new();
         for event in events {
@@ -403,6 +408,12 @@ impl Timeline {
                     (elements.len() - 1) as u32
                 });
                 held.insert(id, onsets.len());
+                if found.octave != 0 {
+                    let moved = found
+                        .key
+                        .and_then(|key| key.checked_add_signed(found.octave));
+                    movable.push((onsets.len(), moved));
+                }
                 onsets.push(Onset {
                     at: event.tstamp,
                     until: None,
@@ -412,17 +423,41 @@ impl Timeline {
                 });
             }
         }
+
+        let times: Vec<(f64, f64)> = read
+            .notes
+            .iter()
+            .map(|note| (read.tempo.ms(note.start), read.tempo.ms(note.end)))
+            .collect();
+        let struck = |onset: &Onset, key: Option<u8>| {
+            read.notes.iter().zip(&times).any(|(note, &(on, _))| {
+                note.track == onset.staff
+                    && Some(note.key) == key
+                    && (on - onset.at).abs() <= SAME_MOMENT_MS
+            })
+        };
+        // Whether an 8va moves its notes is read from what is struck: those of a moment move
+        // together when some are struck where it puts them, and no fewer than are as written.
+        let mut votes: HashMap<(u64, usize), (u32, u32)> = HashMap::new();
+        for &(index, moved) in &movable {
+            let onset = &onsets[index];
+            let vote = votes.entry((onset.at.to_bits(), onset.staff)).or_default();
+            vote.0 += u32::from(struck(onset, moved));
+            vote.1 += u32::from(struck(onset, onset.key));
+        }
+        for (index, moved) in movable {
+            let onset = &mut onsets[index];
+            let (there, written) = votes[&(onset.at.to_bits(), onset.staff)];
+            if there > 0 && there >= written {
+                onset.key = moved;
+            }
+        }
         onsets.sort_by(|a, b| a.at.total_cmp(&b.at));
 
         // Every pairing of a MIDI note with an engraved note of its staff starting with it, the
         // nearest in pitch first: a note tied from before starts in the timemap but not in the
         // MIDI, and must not take a chord's other note. Two voices on one key are told apart by how
         // long they hold it.
-        let times: Vec<(f64, f64)> = read
-            .notes
-            .iter()
-            .map(|note| (read.tempo.ms(note.start), read.tempo.ms(note.end)))
-            .collect();
         let mut pairs: Vec<(u32, u64, u64, usize, usize)> = Vec::new();
         for (index, (note, &(on, off))) in read.notes.iter().zip(&times).enumerate() {
             let from = onsets.partition_point(|onset| onset.at < on - SAME_MOMENT_MS);
@@ -1151,6 +1186,7 @@ mod tests {
                 Written {
                     staff,
                     key: Some(key),
+                    octave: 0,
                 },
             )
         })
@@ -1177,6 +1213,39 @@ mod tests {
         assert_eq!(timeline.duration_ms(), 2000.);
     }
 
+    /// Notes played neither as written nor where an 8va would put them (a part that sounds a tone
+    /// higher, say) stay as written: nothing says the line is theirs.
+    #[test]
+    fn an_8va_moves_no_note_when_nothing_struck_says_so() {
+        let beat = u32::from(PPQ);
+        let upper = vec![
+            note(0, 74, true),
+            note(0, 78, true),
+            note(beat, 74, false),
+            note(0, 78, false),
+        ];
+        let midi = smf(vec![vec![meta(0, tempo(500_000))], upper]);
+        let events = vec![event(0., &["c", "e"], Some("m1")), event(500., &[], None)];
+        let written = [("c", 72), ("e", 76)]
+            .map(|(id, key)| {
+                let written = Written {
+                    staff: 1,
+                    key: Some(key),
+                    octave: 12,
+                };
+                (id.to_owned(), written)
+            })
+            .into_iter()
+            .collect();
+        let timeline = Timeline::from_engraved(&midi, &events, &written).unwrap();
+        let found: Vec<_> = timeline
+            .notes()
+            .iter()
+            .map(|n| (n.key, timeline.element(n)))
+            .collect();
+        assert_eq!(found, [(74, Some("c")), (78, Some("e"))]);
+    }
+
     /// Under an 8va a grace note before a barline may take the engraved note of the barline, whose
     /// written pitch is nearer: the measure still starts on the barline, and the grace note is of
     /// the measure before.
@@ -1201,8 +1270,12 @@ mod tests {
         ];
         let written = [("g", 67), ("grace", 72), ("d", 74)]
             .map(|(id, key)| {
-                let key = Some(key);
-                (id.to_owned(), Written { staff: 1, key })
+                let written = Written {
+                    staff: 1,
+                    key: Some(key),
+                    octave: 0,
+                };
+                (id.to_owned(), written)
             })
             .into_iter()
             .collect();
@@ -1462,6 +1535,70 @@ mod tests {
         assert_eq!(on(4.), [(72, 1, None), (72, 2, Some(1))]);
         // A tie whose second note has a finger too: the first one's strikes.
         assert_eq!(on(6.), [(76, 2, Some(3))]);
+    }
+
+    /// A fixture at 120 quarters a minute as Verovio engraves it, with its fingers.
+    fn fingered(name: &str) -> Timeline {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = crate::engraver::Engraver::start(Some(cache.path().join("gamme")));
+        let engraved = engraver.engrave(&fixture(name)).unwrap();
+        Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+            .unwrap()
+            .with_fingers(&engraved.fingers)
+    }
+
+    /// The keys struck on `beat` (from 0, the whole piece through), with their fingers.
+    fn struck_on(timeline: &Timeline, beat: f64) -> Vec<(u8, Option<u8>)> {
+        timeline
+            .notes()
+            .iter()
+            .filter(|note| (note.on_ms / 500. - beat).abs() < 0.1)
+            .map(|note| (note.key, timeline.finger(note)))
+            .collect()
+    }
+
+    #[test]
+    fn a_finger_in_brackets_is_the_note_s() {
+        let timeline = fingered("stacked-fingers.musicxml");
+        assert_eq!(struck_on(&timeline, 0.), [(72, Some(3))]);
+        let wanted = [(72, Some(1)), (76, Some(3))];
+        assert_eq!(struck_on(&timeline, 4.), wanted);
+    }
+
+    /// The rule of docs/design.md, §4.3.
+    #[test]
+    fn several_fingers_on_one_note_are_its_own_unless_they_may_be_the_chord_s() {
+        let timeline = fingered("stacked-fingers.musicxml");
+        // All on the lowest note: the chord's, and nothing says whose each is.
+        let wanted = [(72, None), (76, None), (79, None)];
+        assert_eq!(struck_on(&timeline, 1.), wanted);
+        assert_eq!(struck_on(&timeline, 5.), [(72, None), (76, None)]);
+        // The other note has its own: a change of finger, the first strikes. So has a lone note.
+        let wanted = [(72, Some(1)), (79, Some(4))];
+        assert_eq!(struck_on(&timeline, 2.), wanted);
+        assert_eq!(struck_on(&timeline, 3.), [(76, Some(3))]);
+    }
+
+    /// `octave-lines.mei`: Verovio plays its notes an octave from where they are written, and
+    /// says so nowhere on them (no `@oct.ges`).
+    #[test]
+    fn under_an_8va_said_by_its_line_alone_each_note_keeps_its_finger() {
+        let timeline = fingered("octave-lines.mei");
+        // Written C5 E5 G5, then C5 C6: the C6 written is the key the C5 is played on.
+        let wanted = [(84, Some(1)), (88, Some(3)), (91, Some(5))];
+        assert_eq!(struck_on(&timeline, 0.), wanted);
+        assert_eq!(struck_on(&timeline, 1.), [(84, Some(1)), (96, Some(5))]);
+        // After the line, in the same measure: played as written.
+        assert_eq!(struck_on(&timeline, 2.), [(72, Some(1)), (84, Some(5))]);
+        // An 8vb placed by beats, then none.
+        let wanted = [(48, Some(1)), (52, Some(2)), (55, Some(4))];
+        assert_eq!(struck_on(&timeline, 4.), wanted);
+        assert_eq!(struck_on(&timeline, 6.), [(60, Some(2)), (64, Some(3))]);
+        // An 8vb over two measures keeps to its voice, though a lower one comes in the second.
+        let wanted = [(48, Some(1)), (52, Some(2)), (55, Some(4))];
+        assert_eq!(struck_on(&timeline, 8.), wanted);
+        assert_eq!(struck_on(&timeline, 12.)[0], (43, None));
+        assert_eq!(struck_on(&timeline, 12.)[1..], wanted);
     }
 
     #[test]

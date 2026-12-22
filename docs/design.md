@@ -175,7 +175,12 @@ so that the hand learns them from the start.
 - **Only what the score writes**: each note of a chord has its own finger, a passage played again by
   a repeat has the same ones, and notes tied are one, with the finger of the first. A note without a
   finger has none: Gamme computes and guesses nothing. Of a change of finger on a held note ("3-2"),
-  the falling note says the first, which strikes it; the score says both.
+  the falling note says the first, which strikes it; the score says both. A finger in brackets,
+  "(3)", is read as the others.
+- **Several fingerings on one note of a chord** are a change of finger when another note of the chord has
+  its own: the first is kept. When the others have none, they may as well be the whole chord's, stacked
+  on one note, and nothing in what Verovio gives tells the two apart: the falling notes say none, and
+  the score has them all.
 - **At the foot of the note**, the end that reaches the key, in the game's figures, on a plate of the
   note's outline, so that it reads the same on both hands' colours. It is as large as the note allows.
 - **A note too short** has the figure just above it, bare, in the text's ink: without a plate it

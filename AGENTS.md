@@ -67,8 +67,15 @@ tools/commit-message.sh --range origin/dev..HEAD
 | File | What it is |
 |---|---|
 | `main.rs` | The entry: arguments (`--help`, `--version`, `update`, `play`, a piece), the window and its theme |
-| `screens.rs` | The window's screens and the way between them: home, a piece played and the settings; the window's toasts |
-| `home.rs` | The home screen: the library's pieces, import (picker, drop), removal, and opening one |
+| `screens.rs` | The window's screens and the way between them: home, a piece played, the repositories and the settings; the window's toasts |
+| `home.rs` | The home screen: the library's pieces, those of the repositories by level, a first piece to start with, import (picker, drop); a restart waits for its imports and the downloads |
+| `shelf.rs` | The library and the repositories as the window knows them, one state for the home screen and the repositories' pages: what is here, what downloads, their work off the main thread |
+| `shelf_view.rs` | What the shelf's pieces look like: their rows, menus and dialogs (about, remove), the card of a whole repository's download |
+| `repositories_page.rs` | The repositories' pages: their list, adding one (checked, then confirmed), removing one, the page of each |
+| `repositories.rs` | The repositories in `$XDG_DATA_HOME/gamme/repositories`: Gamme's own (`OWN`) and those added, their lists kept, their pieces downloaded into the library, removal (`docs/repositories.md`) |
+| `repository.rs` | A repository's address and list, checked, pure |
+| `web.rs` | A file fetched from an address from outside: public `https` addresses only, redirects included, bounded |
+| `curl.rs` | The user's `curl` as every download runs it: its protocols, killed with Gamme, its answer kept in memory, bounded |
 | `library.rs` | The library in `$XDG_DATA_HOME/gamme/library`: import, list, remove, mark played, the hands and the practice kept per piece |
 | `piece_file.rs` | What an imported file is: MusicXML, MEI or MIDI, its title and composer, why it is refused |
 | `icons.rs` | The icons Gamme adds to the kit's (Lucide) |
@@ -123,6 +130,8 @@ Besides `src/`:
 - `tests/fixtures/`: the small scores the library's tests import (written by hand, free to
   redistribute): one of each kind, and broken ones; and the pieces the score's, the timeline's and the play screen's tests read (a
   piece with repeats, one on three staves, a MIDI file of three tracks), written for them (CC0).
+- `pieces/`: Gamme's own repository of pieces, read by the app from the `dev` branch
+  (`docs/repositories.md`): what is merged there reaches every player.
 - `build.rs`: the version `gamme --version` prints (`docs/releases.md`, "The version").
 - `assets/help/`: the four notes engraved in the help's pictures, at two widths, their glyphs the
   outlines of Bravura's.
