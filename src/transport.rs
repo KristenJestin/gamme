@@ -555,7 +555,7 @@ impl Transport {
     }
 
     /// The run as it stands: score, combo, accuracy, once something was judged.
-    fn tally_text(&self, cx: &App) -> Option<Stateful<Div>> {
+    fn tally_text(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let p = palette(cx);
         let said = self
             .judge
@@ -589,6 +589,7 @@ impl Transport {
                         .child(div().text_color(p.mute).child(what))
                         .child(value)
                 }))
+                .test_support()
         })
     }
 

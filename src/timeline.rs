@@ -809,6 +809,17 @@ pub mod testing {
         engraver.engrave(&piece).unwrap()
     }
 
+    /// `slow-upbeat.musicxml`: a repeat sign inside a measure, on a very short note of a slow piece.
+    pub fn cut_inside_a_measure() -> Timeline {
+        let folder = tempfile::tempdir().unwrap();
+        let piece = folder.path().join("slow-upbeat.musicxml");
+        let score = include_str!("../tests/fixtures/slow-upbeat.musicxml");
+        std::fs::write(&piece, score).unwrap();
+        let engraver = Engraver::start(Some(folder.path().join("gamme")));
+        let engraved = engraver.engrave(&piece).unwrap();
+        Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap()
+    }
+
     pub fn rounded_apart() -> Timeline {
         let engraved = engraved_apart();
         Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap()
@@ -1302,6 +1313,31 @@ mod tests {
             })
             .collect();
         assert_eq!(counts, [6, 4, 6, 4, 2]);
+    }
+
+    /// The sign falls inside measure 2 of `slow-upbeat.musicxml`: measures 1 and 2 as far as the
+    /// sign, both again, the upbeat after the sign, then 3. Each plays the notes written in it.
+    #[test]
+    fn a_repeat_sign_inside_a_measure_leaves_each_note_in_its_measure() {
+        let timeline = testing::cut_inside_a_measure();
+        let played: Vec<Vec<u8>> = (0..timeline.measure_count())
+            .map(|measure| {
+                let of = |note: &&Note| note.measure as usize == measure;
+                let mut keys: Vec<u8> = timeline.notes().iter().filter(of).map(|n| n.key).collect();
+                keys.sort_unstable();
+                keys
+            })
+            .collect();
+        let (first, second) = (vec![48, 72, 74], vec![50, 52, 76, 77]);
+        let wanted = [
+            first.clone(),
+            second.clone(),
+            first,
+            second,
+            vec![79],
+            vec![53, 81],
+        ];
+        assert_eq!(played, wanted);
     }
 
     #[test]
