@@ -25,6 +25,10 @@ const LAYOUT: &str = r#"{"pageWidth": 2200, "adjustPageHeight": true, "scale": 5
 /// Written last in a resource folder: a folder without it was never finished.
 const UNPACKED: &str = ".unpacked";
 
+/// The stack of the engraver's thread: Verovio goes down a score one call inside another, and its
+/// regular expressions down a text one character inside another (`piece_file.rs` bounds both).
+const STACK: usize = 32 * 1024 * 1024;
+
 pub type Result<T> = std::result::Result<T, String>;
 
 /// A piece as Verovio engraved it: its pages, and when each of its notes and measures sounds.
@@ -89,6 +93,7 @@ impl Engraver {
         let (jobs, received) = mpsc::channel::<Job>();
         std::thread::Builder::new()
             .name("engraver".into())
+            .stack_size(STACK)
             .spawn(move || {
                 let mut toolkit: Option<Toolkit> = None;
                 for job in received {
@@ -100,6 +105,10 @@ impl Engraver {
                             Err(error) => Err(error),
                         },
                     };
+                    // What an exception left of it is not to be used again.
+                    if engraved.is_err() {
+                        toolkit = None;
+                    }
                     let _ = job.reply.send(engraved);
                 }
             })
@@ -177,42 +186,49 @@ impl Toolkit {
             score = &score[document(score)?.root_element().range().start..];
         }
         let tk = &mut self.0;
-        // Said each time, never left to Verovio to guess by how the text starts: its reader of
-        // Humdrum, for one, runs the tools a text names, which open files.
-        if !ffi::set_input_from(tk.pin_mut(), format) || !ffi::load_data(tk.pin_mut(), score) {
+        // Said each time, never left to Verovio to guess by how the text starts: it could take it
+        // for a format nothing here checked it as.
+        if !ffi::set_input_from(tk.pin_mut(), format)
+            || !ffi::load_data(tk.pin_mut(), score).map_err(unread)?
+        {
             return Err("Verovio cannot read this score".into());
         }
         // Verovio aborts the process when it is asked to draw a piece with no page.
-        let count = ffi::page_count(tk.pin_mut());
+        let count = ffi::page_count(tk.pin_mut()).map_err(unread)?;
         if count <= 0 {
             return Err("This score has nothing to engrave".into());
         }
         let pages = (1..=count)
-            .map(|page| ffi::render_to_svg(tk.pin_mut(), page, false))
-            .collect();
-        let timemap = ffi::render_to_timemap(tk.pin_mut(), r#"{"includeMeasures": true}"#);
+            .map(|page| ffi::render_to_svg(tk.pin_mut(), page, false).map_err(unread))
+            .collect::<Result<_>>()?;
+        let timemap =
+            ffi::render_to_timemap(tk.pin_mut(), r#"{"includeMeasures": true}"#).map_err(unread)?;
         let mut events: Vec<Event> = serde_json::from_str(&timemap)
             .map_err(|error| format!("Verovio's timemap cannot be read: {error}"))?;
         let mut notated: HashMap<String, String> = HashMap::new();
-        let mut engraved = |id: &mut String| {
-            let original = notated
-                .entry(id.clone())
-                .or_insert_with(|| ffi::get_notated_id_for_element(tk.pin_mut(), id));
-            if !original.is_empty() {
-                id.clone_from(original);
-            }
-        };
         for event in &mut events {
-            event.on.iter_mut().for_each(&mut engraved);
-            event.off.iter_mut().for_each(&mut engraved);
-            event.measure_on.iter_mut().for_each(&mut engraved);
+            let ids = event.on.iter_mut().chain(&mut event.off);
+            for id in ids.chain(&mut event.measure_on) {
+                let original = match notated.get(id.as_str()) {
+                    Some(original) => original.clone(),
+                    None => {
+                        let original =
+                            ffi::get_notated_id_for_element(tk.pin_mut(), id).map_err(unread)?;
+                        notated.insert(id.clone(), original.clone());
+                        original
+                    }
+                };
+                if !original.is_empty() {
+                    *id = original;
+                }
+            }
         }
         let mut numbers = HashMap::new();
         for id in events.iter().filter_map(|event| event.measure_on.as_ref()) {
             if numbers.contains_key(id) {
                 continue;
             }
-            let attributes = ffi::get_element_attr(tk.pin_mut(), id);
+            let attributes = ffi::get_element_attr(tk.pin_mut(), id).map_err(unread)?;
             let number = serde_json::from_str::<HashMap<String, serde_json::Value>>(&attributes)
                 .ok()
                 .and_then(|mut attributes| match attributes.remove("n")? {
@@ -224,9 +240,9 @@ impl Toolkit {
             }
         }
         let midi = base64::engine::general_purpose::STANDARD
-            .decode(ffi::render_to_midi(tk.pin_mut()).trim())
+            .decode(ffi::render_to_midi(tk.pin_mut()).map_err(unread)?.trim())
             .map_err(|error| format!("Verovio's MIDI cannot be read: {error}"))?;
-        let mei = ffi::get_mei(tk.pin_mut(), "{}");
+        let mei = ffi::get_mei(tk.pin_mut(), "{}").map_err(unread)?;
         let mei = document(&mei)?;
         let (written, fingers, slurs) = (written(&mei), fingers(&mei), slurs(&mei));
         Ok(Engraved {
@@ -239,6 +255,11 @@ impl Toolkit {
             slurs,
         })
     }
+}
+
+/// What is said of a score Verovio threw an exception on.
+fn unread(error: cxx::Exception) -> String {
+    format!("Verovio cannot read this score ({error})")
 }
 
 /// The namespace of an MEI element's `xml:id`.
@@ -304,20 +325,54 @@ fn octaves<'a>(document: &'a roxmltree::Document) -> HashMap<&'a str, i8> {
     fn whole<'a, 'input>(node: roxmltree::Node<'a, 'input>) -> roxmltree::Node<'a, 'input> {
         node.ancestors().find(named("chord")).unwrap_or(node)
     }
-    let measures: Vec<_> = document.descendants().filter(named("measure")).collect();
+    struct Layer<'a> {
+        place: usize,
+        staff: Option<&'a str>,
+        n: Option<&'a str>,
+        /// The place and the id of those of its notes a line may move.
+        notes: Vec<(usize, &'a str)>,
+    }
+    let mut moved = HashMap::new();
+    let lines: Vec<_> = document.descendants().filter(named("octave")).collect();
+    if lines.is_empty() {
+        return moved;
+    }
+    // Read once for all the lines: a score may have a thousand of them (`piece_file.rs`).
+    let mut nodes = HashMap::new();
+    let mut measures = HashMap::new();
+    let mut layers: Vec<Vec<Layer>> = Vec::new();
+    for node in document.descendants() {
+        if let Some(id) = id(node) {
+            nodes.entry(id).or_insert(node);
+        }
+        if named("measure")(&node) {
+            measures.insert(place(node), layers.len());
+            let of_measure = node.descendants().filter(named("layer"));
+            let read = of_measure.map(|layer| Layer {
+                place: place(layer),
+                staff: layer
+                    .ancestors()
+                    .find(named("staff"))
+                    .and_then(|above| above.attribute("n")),
+                n: layer.attribute("n"),
+                notes: layer
+                    .descendants()
+                    .filter(named("note"))
+                    .filter(|note| note.attribute("oct.ges").is_none())
+                    .filter_map(|note| Some((place(note), id(note)?)))
+                    .collect(),
+            });
+            layers.push(read.collect());
+        }
+    }
     let measure_of = |node: roxmltree::Node| {
         let measure = node.ancestors().find(named("measure"))?;
-        measures
-            .iter()
-            .position(|&other| place(other) == place(measure))
+        measures.get(&place(measure)).copied()
     };
-    let mut moved = HashMap::new();
-    for line in document.descendants().filter(named("octave")) {
+    for line in lines {
         let end_on = |name: &str| {
             let wanted = line.attribute(name)?.strip_prefix('#')?;
-            document
-                .descendants()
-                .find(|&node| id(node) == Some(wanted))
+            nodes.get(wanted).copied()
         };
         let (start, end) = (end_on("startid").map(whole), end_on("endid").map(whole));
         let staff = line.attribute("staff").or_else(|| {
@@ -344,37 +399,27 @@ fn octaves<'a>(document: &'a roxmltree::Document) -> HashMap<&'a str, i8> {
             .unwrap_or_else(|| first.saturating_add(after().unwrap_or(0)));
         // The `@n` of its layer, once found.
         let mut voice: Option<Option<&str>> = None;
-        for measure in measures.iter().take(last.saturating_add(1)).skip(first) {
-            let layers: Vec<_> = measure
-                .descendants()
-                .filter(named("layer"))
-                .filter(|layer| {
-                    let staff_of = layer.ancestors().find(named("staff"));
-                    staff_of.and_then(|above| above.attribute("n")) == Some(staff)
-                })
-                .collect();
+        for measure in layers.iter().take(last.saturating_add(1)).skip(first) {
+            let mut of_staff = measure.iter().filter(|layer| layer.staff == Some(staff));
             let layer = match voice {
-                None if below => layers.last(),
-                None => layers.first(),
-                Some(n) => layers.iter().find(|layer| layer.attribute("n") == n),
+                None if below => of_staff.next_back(),
+                None => of_staff.next(),
+                Some(n) => of_staff.find(|layer| layer.n == n),
             };
-            let Some(&layer) = layer else {
+            let Some(layer) = layer else {
                 continue;
             };
-            voice = Some(layer.attribute("n"));
+            voice = Some(layer.n);
             // A line that starts or ends on a note of another layer is held to its measures.
             let here =
-                |node: &roxmltree::Node| node.ancestors().any(|above| place(above) == place(layer));
+                |node: &roxmltree::Node| node.ancestors().any(|above| place(above) == layer.place);
             let from = start.filter(here).map_or(0, place);
             let to = end
                 .filter(here)
                 .and_then(|end| end.descendants().next_back())
                 .map_or(usize::MAX, place);
-            for note in layer.descendants().filter(named("note")) {
-                if (from..=to).contains(&place(note))
-                    && note.attribute("oct.ges").is_none()
-                    && let Some(id) = id(note)
-                {
+            for &(at, id) in &layer.notes {
+                if (from..=to).contains(&at) {
                     moved.insert(id, if below { -keys } else { keys });
                 }
             }
@@ -696,7 +741,7 @@ mod tests {
         let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
         ffi::set_input_from(toolkit.0.pin_mut(), "humdrum");
         let read = ffi::load_data(toolkit.0.pin_mut(), "**kern\n*M4/4\n4c\n4d\n4e\n4f\n*-\n");
-        assert!(!read);
+        assert!(!read.unwrap());
     }
 
     #[test]

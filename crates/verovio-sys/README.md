@@ -13,8 +13,13 @@ published one stops at Verovio 6.2.1, which draws notes in the wrong clef after 
 `git submodule update --init --depth 1` fetches the sources. GCC 13.3 or newer compiles them (they
 use C++20's `<format>`, which GCC 13.1 does not evaluate as they need).
 
-**Verovio is compiled with one correction**, made by `build.rs` on a copy (`corrected`, which says
-why); the submodule is never changed. When Verovio has it, take it out there.
+**Verovio is compiled with a few corrections**, made by `build.rs` on a copy of one file
+(`CORRECTIONS`, each says why); the submodule is never changed. When Verovio has one, take it out
+there. It is compiled **without its reader of Humdrum**, which runs the tools a score names.
+
+**What the bridge calls on a score returns a `Result`**: an exception Verovio does not catch (a number
+it cannot read, say) is an error in Rust, where it would end the process. A toolkit that gave one is
+not used again.
 
 ## Moving to another version of Verovio
 

@@ -15,9 +15,8 @@ const LIBS: [&str; 4] = [
 ];
 
 /// Where Verovio's headers are, below its sources.
-const INCLUDES: [&str; 15] = [
+const INCLUDES: [&str; 14] = [
     "include",
-    "include/hum",
     "include/vrv",
     "libmei/dist",
     "libmei/addons",
@@ -33,10 +32,10 @@ const INCLUDES: [&str; 15] = [
     "external/brotli/c/include",
 ];
 
-/// Where its sources are, but for the libraries it compiles apart.
-const SOURCES: [&str; 7] = [
+/// Where its sources are, but for the libraries it compiles apart, and `src/hum`, which only its
+/// reader of Humdrum needs ([`set_up`]).
+const SOURCES: [&str; 6] = [
     "src",
-    "src/hum",
     "libmei/dist",
     "libmei/addons",
     "external/crc",
@@ -109,6 +108,9 @@ fn set_up(build: &mut cc::Build, verovio: &Path, out: &Path) {
         // As Verovio is released: a check of its own that fails does not end Gamme.
         .define("NDEBUG", None)
         .define("NO_DARMS_SUPPORT", None)
+        // Its reader runs the tools a score names, some of which open files; Gamme reads no
+        // Humdrum.
+        .define("NO_HUMDRUM_SUPPORT", None)
         .define("NO_RUNTIME", None)
         .define("BROTLI_STATIC", None)
         // Numbers are read alike in every locale.
@@ -166,28 +168,53 @@ fn compile(verovio: &Path, out: &Path) {
         .compile("verovio_brotli");
 }
 
-/// Gamme's one correction to Verovio 6.5.0, made on a copy.
-///
+/// Gamme's corrections to Verovio 6.5.0, made on a copy: each what it wrote, once, and what is
+/// compiled in its place.
+const CORRECTIONS: [(&str, &str); 4] = [HIDDEN_REST, OWN_BARLINES, NO_EXIT, GROUP_END];
+
 /// Verovio reads a hidden rest without a written value (`<type>`), as a silent voice is often
 /// written, as an `mSpace`, whatever its duration, and gives that no length. What follows one in its
 /// measure, the next measure's clef, was then drawn at the measure's start, before notes written in
 /// the clef before it (#122). It is read here as the `<forward>` it amounts to: time that passes.
 /// One with notations (a fermata) is left as it was, not to lose them.
-fn corrected(verovio: &Path, out: &Path) -> PathBuf {
-    let source = std::fs::read_to_string(verovio.join(CORRECTED)).unwrap();
-    let forward = r#"else if (IsElement(child, "forward")) {"#;
-    assert_eq!(
-        source.matches(forward).count(),
-        1,
-        "{CORRECTED} is no longer the one corrected here: see whether it still needs to be"
-    );
-    let copy = out.join("iomusxmlinput.cpp");
-    let source = source.replace(
-        forward,
-        r#"else if (IsElement(child, "forward")
+const HIDDEN_REST: (&str, &str) = (
+    r#"else if (IsElement(child, "forward")) {"#,
+    r#"else if (IsElement(child, "forward")
             || (IsElement(child, "note") && HasAttributeWithValue(child, "print-object", "no") && child.child("rest")
                 && !child.child("type") && !child.child("notations"))) {"#,
-    );
+);
+
+/// Verovio gives up on a score with a measure whose barline is its part's own (`non-controlling`):
+/// it puts the parts together measure by measure, and would draw them apart from each other. A part
+/// alone has no other to be apart from: it is drawn.
+const OWN_BARLINES: (&str, &str) = (
+    r#""/score-partwise/part/measure[@non-controlling='yes']""#,
+    r#""/score-partwise[part[2]]/part/measure[@non-controlling='yes']""#,
+);
+
+/// It gave up by ending the process, Gamme with it (#144): the score is refused, as any other it
+/// cannot read.
+const NO_EXIT: (&str, &str) = ("        exit(1);", "        return false;");
+
+/// The end of a group of parts that never started took away the group of all the parts, which the
+/// next part was then added to: a crash (#144). There is nothing to end.
+const GROUP_END: (&str, &str) = (
+    "                m_staffGrpStack.pop_back();",
+    "                if (m_staffGrpStack.size() > 1) m_staffGrpStack.pop_back();",
+);
+
+/// [`CORRECTED`] with its [`CORRECTIONS`], in `out`.
+fn corrected(verovio: &Path, out: &Path) -> PathBuf {
+    let mut source = std::fs::read_to_string(verovio.join(CORRECTED)).unwrap();
+    for (wrote, compiled) in CORRECTIONS {
+        assert_eq!(
+            source.matches(wrote).count(),
+            1,
+            "{CORRECTED} is no longer the one corrected here: see whether it still needs to be ({wrote})"
+        );
+        source = source.replace(wrote, compiled);
+    }
+    let copy = out.join("iomusxmlinput.cpp");
     std::fs::write(&copy, source).unwrap();
     copy
 }
