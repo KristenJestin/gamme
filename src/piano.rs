@@ -202,6 +202,10 @@ pub trait Sink {
     fn note_off(&mut self, key: u8);
     /// Lets every note of the piece go, with its release; none of the player's.
     fn release_all(&mut self);
+    /// As [`Sink::release_all`], at the seam of the loop, where the piece plays on.
+    fn release_at_seam(&mut self) {
+        self.release_all();
+    }
     /// The player's own keys and pedal, apart from the piece's.
     fn live_on(&mut self, key: u8, velocity: u8);
     fn live_off(&mut self, key: u8);
@@ -379,9 +383,14 @@ impl<S: Sink> Renderer<S> {
 
     /// Lets the piece's notes go, and none of the player's.
     fn release_all(&mut self) {
+        self.forget_struck();
+        self.sink.release_all();
+    }
+
+    /// No note of the piece is held any more, as far as the renderer knows.
+    fn forget_struck(&mut self) {
         self.held = [0; 128];
         self.struck.fill(false);
-        self.sink.release_all();
     }
 
     /// Fills `left` and `right` (the same length) with the next frames of sound.
@@ -434,7 +443,8 @@ impl<S: Sink> Renderer<S> {
                     .render(&mut left[rendered..seam], &mut right[rendered..seam]);
                 rendered = seam;
             }
-            self.release_all();
+            self.forget_struck();
+            self.sink.release_at_seam();
             self.next = self.events.partition_point(|event| event.at_us < start);
             let before = step.to_us - step.from_us;
             let after = |at: u64| frame_of(before + at.saturating_sub(start));
