@@ -1,72 +1,58 @@
-//! The home screen: the pieces of the library, the last played first, with the means to import
-//! one (a file picker, or a file dropped on the window), to remove one, and to open one: a click
-//! on its row asks the window for its play screen ([`Open`]).
+//! The home screen: the pieces of the library, the last played first, then the pieces of the
+//! repositories by level, here or to download. It imports a file (a file picker, or a file dropped
+//! on the window) and opens the repositories' pages and the settings; what a row does (play,
+//! download, remove) goes through the shelf (`shelf.rs`), which asks for the piece to be played.
 //!
 //! The library's work (reading, copying, listing) is blocking and runs off the main thread; the
 //! screen only puts its results in place and says them in toasts.
 //!
 //! When a newer build can be installed, a button of the header says so and opens its dialog
 //! (`updates.rs`, `update_view.rs`).
-//!
-//! A piece that was played shows its stars and its best score (`progress.rs`), read with the
-//! list.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{
-    Button, Confirm, EmptyLine, Icon, ListCard, ListRow, Listing, Menu, PageHeader, Section, Toast,
+    Button, Card, EmptyLine, Icon, ListCard, ListRow, Listing, Menu, PageHeader, Section, Toast,
     Type as _, icon, palette, space, toast,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::icons;
-use crate::library::{ImportError, Library, Piece};
-use crate::progress::{Glance, Store};
-use crate::run_end::star_icons;
-use crate::tally::grouped;
+use crate::library::{ImportError, Piece};
+use crate::repository::LEVELS;
+use crate::shelf::{Fetch, Shelf};
+use crate::shelf_view::{
+    LEVEL_NAMES, PieceDialogs, is_narrow, job_card, level_row, megabytes, notice, piece_row,
+    summary,
+};
 use crate::update_view;
 use crate::updates::{State, Updates};
 
-/// A row of the list: a piece, what was kept of its runs, and the menu of its "⋯" button, which
-/// keeps its state while the row stays.
+/// How many pieces are listed before the levels, until all are asked for.
+const FEW: usize = 3;
+
+/// A row of the first list: a piece, and the menu of its "⋯" button.
 #[derive(Clone)]
 struct Row {
     piece: Piece,
-    glance: Glance,
     menu: Entity<Menu>,
 }
-
-/// The library's pieces, and what was kept of each one's runs. Blocking.
-fn read(library: &Library) -> (Vec<Piece>, HashMap<String, Glance>) {
-    let pieces = library.list();
-    let glances = Store::open()
-        .map(|store| store.glances(pieces.iter().map(|piece| piece.id.as_str())))
-        .unwrap_or_default();
-    (pieces, glances)
-}
-
-/// The home screen asks to play a piece of its library.
-pub struct Open(pub Library, pub Piece);
 
 /// The home screen asks for the settings page.
 pub struct OpenSettings;
 
+/// The home screen asks for the repositories' pages.
+pub struct OpenRepositories;
+
 pub struct Home {
-    /// `None` when there is no home folder to keep a library in.
-    library: Option<Library>,
-    pieces: Vec<Piece>,
-    /// What was kept of each piece's runs, by its id.
-    glances: HashMap<String, Glance>,
-    /// Whether the library has been read once: until then the list is not empty, only unknown.
-    loaded: bool,
+    shelf: Entity<Shelf>,
+    dialogs: Entity<PieceDialogs>,
     listing: Listing<Row>,
-    menus: HashMap<String, Entity<Menu>>,
-    /// The piece whose removal is asked, and whether the question is still open (it fades away
-    /// as it closes, so the piece is kept to say its name until then).
-    asking: Option<(Piece, bool)>,
+    /// Whether every piece of the library is listed, not the first ones alone.
+    all: bool,
+    /// The levels unfolded.
+    unfolded: [bool; LEVELS as usize],
     /// How many imports are under way.
     importing: usize,
     updates: Entity<Updates>,
@@ -74,29 +60,29 @@ pub struct Home {
     update_open: bool,
 }
 
-impl EventEmitter<Open> for Home {}
 impl EventEmitter<OpenSettings> for Home {}
+impl EventEmitter<OpenRepositories> for Home {}
 
 impl Home {
-    pub fn new(updates: Entity<Updates>, cx: &mut Context<Self>) -> Self {
+    pub fn new(shelf: Entity<Shelf>, updates: Entity<Updates>, cx: &mut Context<Self>) -> Self {
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
-        let library = Library::open();
-        let home = Self {
-            // With no library there is nothing to read: the list is empty, and importing says why
-            // it cannot.
-            loaded: library.is_none(),
-            library,
-            pieces: Vec::new(),
-            glances: HashMap::new(),
+        cx.observe(&shelf, |this, _, cx| {
+            this.hold_updates(cx);
+            cx.notify();
+        })
+        .detach();
+        let mut unfolded = [false; LEVELS as usize];
+        unfolded[0] = true;
+        Self {
+            dialogs: cx.new(|cx| PieceDialogs::new(shelf.clone(), cx)),
+            shelf,
             listing: Listing::default(),
-            menus: HashMap::new(),
-            asking: None,
+            all: false,
+            unfolded,
             importing: 0,
             updates,
             update_open: false,
-        };
-        home.refresh(cx);
-        home
+        }
     }
 
     /// Closes the dialog of the update: it does not come back by itself.
@@ -104,67 +90,11 @@ impl Home {
         self.update_open = false;
     }
 
-    /// A restart waits for the imports.
+    /// A restart waits for the imports and the downloads of pieces, whichever screen shows.
     fn hold_updates(&self, cx: &mut Context<Self>) {
-        let importing = self.importing > 0;
+        let held = self.importing > 0 || self.shelf.read(cx).is_downloading();
         self.updates
-            .update(cx, |updates, cx| updates.hold(importing, cx));
-    }
-
-    /// Reads the library again, off the main thread: a piece played comes first.
-    pub fn refresh(&self, cx: &mut Context<Self>) {
-        let Some(library) = self.library.clone() else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let (pieces, glances) = cx
-                .background_executor()
-                .spawn(async move { read(&library) })
-                .await;
-            this.update(cx, |this, cx| this.set_pieces(pieces, glances, cx))
-                .ok();
-        })
-        .detach();
-    }
-
-    fn open(&mut self, id: &str, cx: &mut Context<Self>) {
-        let piece = self.pieces.iter().find(|piece| piece.id == id);
-        if let (Some(library), Some(piece)) = (self.library.clone(), piece) {
-            cx.emit(Open(library, piece.clone()));
-        }
-    }
-
-    /// Takes the library as it is now, and gives each piece the menu of its row.
-    fn set_pieces(
-        &mut self,
-        pieces: Vec<Piece>,
-        glances: HashMap<String, Glance>,
-        cx: &mut Context<Self>,
-    ) {
-        let home = cx.entity().downgrade();
-        for piece in &pieces {
-            self.menus.entry(piece.id.clone()).or_insert_with(|| {
-                let (id, home) = (piece.id.clone(), home.clone());
-                let more = ElementId::Name(format!("piece-{id}-more").into());
-                let remove = ElementId::Name(format!("piece-{id}-remove").into());
-                cx.new(|cx| {
-                    Menu::new(more, "Actions of this piece", cx).danger(
-                        remove,
-                        "Remove…",
-                        move |_, cx| {
-                            home.update(cx, |home, cx| home.ask_removal(&id, cx)).ok();
-                        },
-                    )
-                })
-            });
-        }
-        // The rows that are leaving keep their own handle on their menu.
-        self.menus
-            .retain(|id, _| pieces.iter().any(|piece| &piece.id == id));
-        self.pieces = pieces;
-        self.glances = glances;
-        self.loaded = true;
-        cx.notify();
+            .update(cx, |updates, cx| updates.hold(held, cx));
     }
 
     /// The file picker; what it returns is imported.
@@ -199,7 +129,7 @@ impl Home {
         if paths.is_empty() {
             return;
         }
-        let Some(library) = self.library.clone() else {
+        let Some(library) = self.shelf.read(cx).library().cloned() else {
             toast(
                 Toast::failure("Nowhere to keep the pieces")
                     .detail("Gamme found no home folder to keep its library in."),
@@ -211,109 +141,229 @@ impl Home {
         self.hold_updates(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (results, (pieces, glances)) = cx
+            let results: Vec<_> = cx
                 .background_executor()
-                .spawn(async move {
-                    let results: Vec<_> = paths.iter().map(|path| library.import(path)).collect();
-                    (results, read(&library))
-                })
+                .spawn(async move { paths.iter().map(|path| library.import(path)).collect() })
                 .await;
             this.update(cx, |this, cx| {
                 this.importing -= 1;
                 this.hold_updates(cx);
-                this.set_pieces(pieces, glances, cx);
+                this.shelf.update(cx, |shelf, cx| shelf.refresh(cx));
                 announce(results, cx);
+                cx.notify();
             })
             .ok();
         })
         .detach();
     }
 
-    fn ask_removal(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(piece) = self.pieces.iter().find(|piece| piece.id == id) {
-            self.asking = Some((piece.clone(), true));
-            cx.notify();
+    fn fold(&mut self, level: usize, cx: &mut Context<Self>) {
+        self.unfolded[level] = !self.unfolded[level];
+        cx.notify();
+    }
+
+    /// For a player who has no piece: the first of the lowest level, a click away.
+    fn start(&self, cx: &App) -> Option<Card> {
+        let shelf = self.shelf.read(cx);
+        if !shelf.loaded || !shelf.pieces.is_empty() || shelf.job.is_some() {
+            return None;
         }
-    }
-
-    fn cancel_removal(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, open)) = &mut self.asking {
-            *open = false;
-            cx.notify();
+        let first = shelf.first()?;
+        let list = shelf.source(&first.place.0)?.list.as_ref()?;
+        let mut who = match &first.composer {
+            Some(composer) => format!("{}, by {composer}.", first.title),
+            None => format!("{}.", first.title),
+        };
+        // Gamme's own go without saying.
+        if let Some(from) = &first.from {
+            who = format!("{who} From {from}.");
         }
-    }
-
-    fn remove_asked(&mut self, cx: &mut Context<Self>) {
-        let Some((piece, true)) = self.asking.clone() else {
-            return;
-        };
-        self.cancel_removal(cx);
-        let Some(library) = self.library.clone() else {
-            return;
-        };
-        cx.spawn(async move |this, cx| {
-            let (removed, (pieces, glances)) = cx
-                .background_executor()
-                .spawn(async move {
-                    let removed = library.remove(&piece.id).map(|()| piece);
-                    (removed, read(&library))
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.set_pieces(pieces, glances, cx);
-                match removed {
-                    Ok(piece) => toast(Toast::success("Removed ").quoted_title(&piece.title), cx),
-                    Err(error) => toast(
-                        Toast::failure("The piece was not removed").detail(error.to_string()),
-                        cx,
-                    ),
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn row(row: &Row, ink: Hsla, now: u64, home: WeakEntity<Self>, cx: &App) -> ListRow {
-        let piece = &row.piece;
-        let glance = row.glance;
-        let id = piece.id.clone();
-        let played = match piece.last_played {
-            Some(at) => format!("played {}", ago(now, at)),
-            None => "not played yet".to_owned(),
-        };
-        let played = match row.glance.top {
-            Some((speed, score)) => format!("best {} at {speed} % \u{b7} {played}", grouped(score)),
-            None => played,
-        };
-        // A piece with no composer says what its kind gives, which MIDI has less of.
-        let line = match (&piece.composer, piece.kind.engraved()) {
-            (Some(composer), _) => Some(composer.clone()),
-            (None, false) => Some("Falling notes only, no score".to_owned()),
-            (None, true) => None,
-        };
-        ListRow::new(
-            ElementId::Name(format!("piece-{}", piece.id).into()),
-            piece.title.clone(),
+        let asks = first
+            .level
+            .map_or("", |level| LEVEL_NAMES[usize::from(level) - 1].1);
+        let getting = matches!(
+            shelf.fetch(&first.place),
+            Some(Fetch::Getting | Fetch::Waiting)
+        );
+        let (all_shelf, repository) = (self.shelf.clone(), first.place.0.clone());
+        let (play_shelf, place) = (self.shelf.clone(), first.place.clone());
+        let count = list.pieces.len();
+        let all = Button::secondary("start-all", format!("Download all {count}"))
+            .leading(icons::DOWNLOAD)
+            .on_click(move |_, _, cx| {
+                all_shelf.update(cx, |shelf, cx| shelf.download_all(&repository, cx));
+            });
+        let play = Button::primary(
+            "start-play",
+            if getting { "Downloading…" } else { "Play it" },
         )
-        .leading(icon(icons::MUSIC).text_color(ink))
-        .tag(piece.kind.label())
-        .when_some(line, |row, line| row.line(line))
-        .meta(played)
-        .when(glance.played, |list_row| {
-            list_row.trailing(
-                div()
-                    .id(ElementId::Name(format!("piece-{id}-stars").into()))
-                    .aria_label(format!("{} of 3 stars", glance.stars))
-                    .flex()
-                    .gap(space::XS)
-                    .children(star_icons(glance.stars, cx)),
-            )
-        })
-        .more(row.menu.clone())
+        .leading(Icon::Play)
+        .disabled(getting)
         .on_click(move |_, _, cx| {
-            home.update(cx, |home, cx| home.open(&id, cx)).ok();
-        })
+            play_shelf.update(cx, |shelf, cx| shelf.open(&place, cx));
+        });
+        let words = format!(
+            "{who} {asks} All {count} pieces weigh {}; once downloaded, they work without a \
+             network.",
+            megabytes(list.bytes())
+        );
+        Some(Card::new().child(notice(
+            "start",
+            None,
+            "Start with a first piece",
+            words,
+            vec![all, play],
+            cx,
+        )))
+    }
+
+    /// The library's pieces: the first ones, or all.
+    fn pieces(&mut self, now: u64, narrow: bool, cx: &mut Context<Self>) -> Section {
+        let shelf = self.shelf.read(cx);
+        let (loaded, count) = (shelf.loaded, shelf.pieces.len());
+        let choice = !shelf.rows().is_empty();
+        let most = if self.all { count } else { FEW };
+        let shown: Vec<Piece> = shelf.pieces.iter().take(most).cloned().collect();
+        let rows: Vec<_> = shown
+            .into_iter()
+            .map(|piece| {
+                let menu = self
+                    .dialogs
+                    .update(cx, |dialogs, cx| dialogs.piece_menu(&piece, cx));
+                (piece.id.clone(), Row { piece, menu })
+            })
+            .collect();
+        let reduce = cx.reduce_motion();
+        self.listing
+            .sync(rows, cx.background_executor().now(), reduce);
+
+        let mut list = ListCard::new("pieces-list");
+        for slot in self.listing.rows() {
+            let Row { piece, menu } = slot.value;
+            let (shelf, id) = (self.shelf.clone(), piece.id.clone());
+            let row = piece_row(piece, self.shelf.read(cx), menu.clone(), now, narrow, cx)
+                .on_click(move |_, _, cx| shelf.update(cx, |shelf, cx| shelf.play(&id, cx)));
+            list = list.item(
+                ElementId::Name(format!("piece-{}-item", slot.key).into()),
+                slot.placement,
+                row,
+            );
+        }
+        let empty = self.listing.rows().next().is_none();
+
+        let importing = self.importing > 0;
+        let repositories = Button::quiet("repositories", "Repositories")
+            .leading(Icon::Service)
+            .tooltip("Where pieces are downloaded from")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenRepositories)));
+        let import = Button::secondary("import", if importing { "Importing…" } else { "Import" })
+            .leading(Icon::Plus)
+            .tooltip("Import a MusicXML, MEI or MIDI file, or drop it on the window")
+            .disabled(importing)
+            .on_click(cx.listener(|this, _, _, cx| this.pick(cx)));
+        let mut section = Section::new("pieces", "Pieces")
+            .sentence("What is on this computer, the last played first.")
+            .action(repositories)
+            .action(import);
+        if count > 0 {
+            section = section.count(count.to_string());
+        }
+        if !loaded {
+            return section;
+        }
+        if empty {
+            return section.child(EmptyLine::new(
+                "pieces-empty",
+                icons::MUSIC,
+                match choice {
+                    true => {
+                        "No piece yet. Choose one by its level below, or import a MusicXML, MEI \
+                         or MIDI file, or drop it on this window."
+                    }
+                    false => {
+                        "No piece yet. Import a MusicXML, MEI or MIDI file, or drop it on this \
+                         window."
+                    }
+                },
+            ));
+        }
+        section = section.child(list);
+        if count > FEW {
+            let label = match self.all {
+                true => "Show fewer".to_owned(),
+                false => format!("Show all {count}"),
+            };
+            let more =
+                Button::quiet("pieces-all", label).on_click(cx.listener(|this, _, _, cx| {
+                    this.all = !this.all;
+                    cx.notify();
+                }));
+            section = section.child(div().flex().child(more));
+        }
+        section
+    }
+
+    /// The repositories' pieces, a level under the other; none when there is nothing to say.
+    fn levels(&mut self, now: u64, narrow: bool, cx: &mut Context<Self>) -> Option<Section> {
+        let shelf = self.shelf.read(cx);
+        let (reading, no_list) = (shelf.first_reading(), shelf.no_list());
+        let levels: Vec<(u8, Vec<_>)> = (1..=LEVELS)
+            .map(|level| (level, shelf.level(level).cloned().collect::<Vec<_>>()))
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect();
+        if levels.is_empty() && !reading && !no_list {
+            return None;
+        }
+        let mut section = Section::new("levels", "By level")
+            .sentence("The pieces of your repositories. A click downloads one and opens it.");
+        if reading {
+            section = section.child(EmptyLine::new(
+                "levels-reading",
+                icons::MUSIC,
+                "Reading the list of pieces…",
+            ));
+        } else if no_list {
+            let shelf = self.shelf.clone();
+            let again = Button::secondary("levels-again", "Try again")
+                .leading(Icon::Restart)
+                .on_click(move |_, _, cx| shelf.update(cx, |shelf, cx| shelf.try_again(cx)));
+            section = section.child(
+                EmptyLine::new(
+                    "levels-none",
+                    Icon::Warning,
+                    "Gamme could not read its list of pieces: check the network. You can still \
+                     import a MusicXML, MEI or MIDI file, or drop it on this window.",
+                )
+                .action(again),
+            );
+        }
+        for (level, rows) in levels {
+            let at = usize::from(level) - 1;
+            let open = self.unfolded[at];
+            let said = summary(rows.iter(), self.shelf.read(cx), narrow);
+            // The level leads its own card, which folds down to it.
+            let glyph = if open { Icon::Chevron } else { Icon::Next };
+            let head = ListRow::new(
+                ElementId::Name(format!("level-{level}").into()),
+                format!("Level {level} \u{b7} {}", LEVEL_NAMES[at].0),
+            )
+            .leading(icon(glyph).text_color(palette(cx).faint))
+            .meta(said)
+            .decorate(move |row| row.aria_expanded(open))
+            .on_click(cx.listener(move |this, _, _, cx| this.fold(at, cx)));
+            let mut card =
+                ListCard::new(ElementId::Name(format!("level-{level}-list").into())).row(head);
+            if open {
+                for row in &rows {
+                    let menu = self
+                        .dialogs
+                        .update(cx, |dialogs, cx| dialogs.row_menu(row, cx));
+                    card = card.row(level_row(row, &self.shelf, menu, now, narrow, cx));
+                }
+            }
+            section = section.child(card);
+        }
+        Some(section)
     }
 }
 
@@ -336,75 +386,18 @@ fn announce(results: Vec<Result<Piece, ImportError>>, cx: &mut App) {
     }
 }
 
-/// When a piece was played, in the words of a list: "just now", "5 min ago", "3 h ago", "2 d ago".
-pub fn ago(now: u64, then: u64) -> String {
-    let seconds = now.saturating_sub(then);
-    match seconds {
-        0..=59 => "just now".to_owned(),
-        60..=3_599 => format!("{} min ago", seconds / 60),
-        3_600..=86_399 => format!("{} h ago", seconds / 3_600),
-        _ => format!("{} d ago", seconds / 86_400),
-    }
-}
-
 impl Render for Home {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
-        let reduce = cx.reduce_motion();
-        self.listing.sync(
-            self.pieces.iter().filter_map(|piece| {
-                let menu = self.menus.get(&piece.id)?.clone();
-                Some((
-                    piece.id.clone(),
-                    Row {
-                        piece: piece.clone(),
-                        glance: self.glances.get(&piece.id).copied().unwrap_or_default(),
-                        menu,
-                    },
-                ))
-            }),
-            cx.background_executor().now(),
-            reduce,
-        );
+        let narrow = is_narrow(window);
+        let start = self.start(cx);
+        let job = job_card(&self.shelf, cx);
+        let pieces = self.pieces(now, narrow, cx);
+        let levels = self.levels(now, narrow, cx);
         let home = cx.entity().downgrade();
-        let confirm_home = home.clone();
-
-        let mut list = ListCard::new("pieces-list");
-        for slot in self.listing.rows() {
-            list = list.item(
-                ElementId::Name(format!("piece-{}-item", slot.key).into()),
-                slot.placement,
-                Self::row(slot.value, p.faint, now, home.clone(), cx),
-            );
-        }
-        let empty = self.loaded && self.listing.rows().next().is_none();
-        let importing = self.importing > 0;
-        let import = Button::secondary("import", if importing { "Importing…" } else { "Import" })
-            .leading(Icon::Plus)
-            .tooltip("Import a MusicXML, MEI or MIDI file, or drop it on the window")
-            .disabled(importing)
-            .on_click(cx.listener(|this, _, _, cx| this.pick(cx)));
-
-        let mut section = Section::new("pieces", "Pieces")
-            .sentence("What you play, the last played first.")
-            .action(import);
-        if !self.pieces.is_empty() {
-            section = section.count(self.pieces.len().to_string());
-        }
-        let section = if empty {
-            section.child(EmptyLine::new(
-                "pieces-empty",
-                icons::MUSIC,
-                "No piece yet. Import a MusicXML, MEI or MIDI file, or drop it on this window.",
-            ))
-        } else if self.loaded {
-            section.child(list)
-        } else {
-            section
-        };
 
         // The button of the update, left of Settings, only while there is something to install.
         let mut header = PageHeader::new("home-header", "Gamme");
@@ -437,11 +430,6 @@ impl Render for Home {
             cx,
         );
 
-        let (question, open) = match &self.asking {
-            Some((piece, open)) => (format!("Remove “{}”?", piece.title), *open),
-            None => (String::new(), false),
-        };
-
         div()
             .id("home")
             .size_full()
@@ -449,6 +437,8 @@ impl Render for Home {
             .overflow_y_scroll()
             .flex()
             .justify_center()
+            // As high as what it holds: stretched to the window, it would leave nothing to scroll.
+            .items_start()
             // A file dragged over the window says where it would go.
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(palette(cx).hover))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
@@ -461,58 +451,241 @@ impl Render for Home {
                     .min_h_full()
                     .px(space::XL)
                     .pt(space::XXXL)
+                    .pb(space::XXXL)
                     .flex()
                     .flex_col()
                     .gap(space::XL)
                     .child(
                         header
-                            .action("home-settings", "Settings", Some(Icon::Settings), {
-                                let home = cx.entity().downgrade();
+                            .action(
+                                "home-settings",
+                                "Settings",
+                                Some(Icon::Settings),
                                 move |_, cx| {
                                     home.update(cx, |_, cx| cx.emit(OpenSettings)).ok();
-                                }
-                            })
+                                },
+                            )
                             .below(div().ui_text().text_color(p.mute).child(
                                 "Learn the piano: the score first, the falling notes as a help.",
                             )),
                     )
-                    .child(section)
-                    .child(div().flex_1()),
+                    .children(start)
+                    .children(job)
+                    .child(pieces)
+                    .children(levels),
             )
             .child(update)
-            .child(
-                Confirm::new("remove-piece", question)
-                    .sentence(
-                        "The piece leaves your library, with its copy of the file. The file you \
-                         imported it from is not touched.",
-                    )
-                    .action("Remove piece")
-                    .open(open)
-                    .on_confirm(move |_, cx| {
-                        confirm_home
-                            .update(cx, |home, cx| home.remove_asked(cx))
-                            .ok();
-                    })
-                    .on_cancel(move |_, cx| {
-                        home.update(cx, |home, cx| home.cancel_removal(cx)).ok();
-                    }),
-            )
+            .child(self.dialogs.clone())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ago;
+    // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use gpui_design_system::{Identity, Theme};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, ElementId, Entity, ScrollDelta, ScrollWheelEvent, TestAppContext,
+        VisualTestContext, point, px, size,
+    };
 
-    #[test]
-    fn a_time_is_said_in_the_biggest_unit_it_fills() {
-        assert_eq!(ago(1_000, 1_000), "just now");
-        assert_eq!(ago(1_059, 1_000), "just now");
-        assert_eq!(ago(1_060, 1_000), "1 min ago");
-        assert_eq!(ago(1_000 + 3_599, 1_000), "59 min ago");
-        assert_eq!(ago(1_000 + 3_600, 1_000), "1 h ago");
-        assert_eq!(ago(1_000 + 86_400 * 3, 1_000), "3 d ago");
-        // A clock set back is not a time to come.
-        assert_eq!(ago(10, 1_000), "just now");
+    use super::Home;
+    use crate::repositories::OWN;
+    use crate::repositories::testing::{World, score};
+    use crate::repository::{LEVELS, LIST};
+    use crate::shelf::{Play, Shelf};
+    use crate::shelf_view::id_of;
+    use crate::theme;
+    use crate::update::testing::Fake;
+    use crate::updates::Updates;
+    use crate::web;
+
+    struct Shown<'a> {
+        home: Entity<Home>,
+        shelf: Entity<Shelf>,
+        updates: Entity<Updates>,
+        cx: &'a mut VisualTestContext,
+    }
+
+    impl Shown<'_> {
+        fn has(&mut self, id: impl Into<ElementId>) -> bool {
+            self.cx.run_until_parked();
+            self.cx.update(|window, _| window.try_find(id).is_some())
+        }
+    }
+
+    fn home<'a>(world: &World, fake: Option<&Fake>, cx: &'a mut TestAppContext) -> Shown<'a> {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let (library, store) = (world.library().clone(), world.store().clone());
+        let repositories = world.repositories.clone();
+        let shelf = cx.new(|cx| Shelf::with(Some(library), Some(repositories), Some(store), cx));
+        let (here, config) = (fake.map(Fake::here), fake.map(Fake::config));
+        let updates = cx.new(|cx| Updates::new(here, config, false, cx));
+        let (of, with) = (shelf.clone(), updates.clone());
+        let (home, cx) = cx.add_window_view(|_, cx| Home::new(of, with, cx));
+        cx.simulate_resize(size(px(900.), px(1_400.)));
+        cx.run_until_parked();
+        Shown {
+            home,
+            shelf,
+            updates,
+            cx,
+        }
+    }
+
+    fn publish(world: &World, keys: &[&str]) {
+        let scores: Vec<_> = keys.iter().map(|key| score(key)).collect();
+        let pieces: Vec<_> = keys
+            .iter()
+            .zip(&scores)
+            .map(|(key, bytes)| (*key, bytes.as_slice()))
+            .collect();
+        world.publish(OWN, &pieces);
+    }
+
+    #[gpui_kit::test]
+    fn a_first_launch_offers_a_first_piece_until_there_is_one(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1", "2"]);
+        let mut shown = home(&world, None, cx);
+        assert!(shown.has("start"));
+        assert!(shown.has("pieces-empty"));
+        // The first level is unfolded, and folds.
+        let row = shown.shelf.read_with(shown.cx, |shelf, _| {
+            ElementId::Name(format!("row-{}", id_of(&shelf.first().unwrap().place)).into())
+        });
+        assert!(shown.has(row.clone()));
+        shown.home.update(shown.cx, |home, cx| home.fold(0, cx));
+        assert!(shown.has("level-1"));
+        assert!(!shown.has(row));
+
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let place = shelf.first().unwrap().place.clone();
+            shelf.open(&place, cx);
+        });
+        assert!(shown.has("pieces-list"));
+        assert!(!shown.has("start"));
+        assert!(!shown.has("pieces-empty"));
+    }
+
+    #[gpui_kit::test]
+    fn a_first_launch_with_no_network_says_so_and_still_imports(cx: &mut TestAppContext) {
+        let world = World::new();
+        let mut shown = home(&world, None, cx);
+        assert!(shown.has("levels-none"));
+        assert!(!shown.has("start"));
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("mine")).unwrap();
+        shown
+            .home
+            .update(shown.cx, |home, cx| home.import(vec![file], cx));
+        assert!(shown.has("pieces-list"));
+        assert!(shown.has("levels-none"));
+    }
+
+    #[gpui_kit::test]
+    fn pieces_that_did_not_arrive_are_said_until_put_away(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1", "2"]);
+        world.give(
+            &format!("{OWN}scores/2.musicxml"),
+            Err(web::Error::Refused(500)),
+        );
+        let mut shown = home(&world, None, cx);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let id = shelf.first().unwrap().place.0.clone();
+            shelf.download_all(&id, cx);
+        });
+        assert!(shown.has("job-failed"));
+        shown.shelf.update(shown.cx, |shelf, cx| shelf.dismiss(cx));
+        assert!(!shown.has("job-failed"));
+    }
+
+    #[gpui_kit::test]
+    fn the_last_piece_of_the_last_level_is_scrolled_to_and_played(cx: &mut TestAppContext) {
+        let world = World::new();
+        let keys: Vec<_> = (0..60).map(|index| index.to_string()).collect();
+        let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+        publish(&world, &keys);
+        // Twelve pieces a level.
+        let list = world.web.files.lock().unwrap()[&format!("{OWN}{LIST}")].clone();
+        let mut list: serde_json::Value = serde_json::from_slice(&list.unwrap()).unwrap();
+        for (index, piece) in list["pieces"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            piece["level"] = (index / 12 + 1).into();
+        }
+        world.give(&format!("{OWN}{LIST}"), Ok(list.to_string().into_bytes()));
+
+        let Shown {
+            home, shelf, cx, ..
+        } = home(&world, None, cx);
+        let last = shelf.read_with(cx, |shelf, _| shelf.level(LEVELS).last().unwrap().clone());
+        shelf.update(cx, |shelf, cx| shelf.download_all(&last.place.0, cx));
+        home.update(cx, |home, cx| {
+            home.all = true;
+            home.unfolded = [true; LEVELS as usize];
+            cx.notify();
+        });
+        let played = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = played.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&shelf, move |_, Play(piece), _| {
+                heard.borrow_mut().push(piece.title.clone());
+            })
+            .detach();
+        });
+        let id = ElementId::Name(format!("row-{}", id_of(&last.place)).into());
+        for (width, height) in [(1_100., 760.), (1_100., 560.), (480., 760.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let mut turn = |by: f32| {
+                cx.simulate_event(ScrollWheelEvent {
+                    position: point(px(200.), px(300.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+                cx.update(|window, _| window.find(id.clone()).bounds().bottom())
+            };
+            assert!(turn(100_000.) > px(height), "out of view at first");
+            assert!(turn(-100_000.) <= px(height), "{width} by {height}");
+            cx.update(|window, cx| window.click(id.clone(), cx));
+            cx.run_until_parked();
+            assert_eq!(played.borrow_mut().pop(), Some(last.title.clone()));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_restart_waits_for_the_download_of_a_piece(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        let world = World::new();
+        publish(&world, &["1", "2"]);
+        let shown = home(&world, Some(&fake), cx);
+        let Shown {
+            shelf, updates, cx, ..
+        } = shown;
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        let can = |cx: &mut VisualTestContext| updates.read_with(cx, |it, _| it.can_restart());
+        assert!(can(cx));
+
+        // One alone, then all of a repository.
+        let place = shelf.read_with(cx, |shelf, _| shelf.first().unwrap().place.clone());
+        shelf.update(cx, |shelf, cx| shelf.download(&place, false, cx));
+        assert!(!can(cx));
+        cx.run_until_parked();
+        assert!(can(cx));
+        shelf.update(cx, |shelf, cx| shelf.download_all(&place.0, cx));
+        assert!(!can(cx));
+        cx.run_until_parked();
+        assert!(can(cx));
     }
 }

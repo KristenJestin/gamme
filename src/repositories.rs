@@ -1,0 +1,1329 @@
+//! The repositories the library takes pieces from: Gamme's own, always there, and those the player
+//! adds. Each is a folder of `$XDG_DATA_HOME/gamme/repositories`, named by its id: `about.json` its
+//! address and when its list was read, `list.json` that list as it came, checked again each time it
+//! is read back. What is downloaded goes to the library (`library.rs`), with what the list said of
+//! it: a repository removed takes nothing with it unless the player asks.
+//!
+//! Nothing from outside is trusted: `web.rs` bounds and vets what is fetched, `repository.rs`
+//! checks the lists, and a piece's file must be the one its list announces (its size, its sum) and
+//! a score, before the library sees it.
+//!
+//! Everything here is blocking: the window runs it off its main thread.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::library::{self, Library, Piece, Source};
+use crate::progress::Store;
+use crate::repository::{Address, AddressError, Entry, LIST, List, MAX_LIST, message};
+use crate::web::{self, Cancel, Web};
+use crate::{config, paths, piece_file};
+
+/// Where Gamme's own pieces are: the `pieces/` folder of its Git repository, as `dev` has it, so
+/// that they can change without a new version of the app.
+pub const OWN: &str = "https://raw.githubusercontent.com/KristenJestin/gamme/dev/pieces/";
+
+/// What Gamme's own repository is named by, rather than by its address: its pieces keep their
+/// progress should they move.
+const OWN_NAME: &str = "gamme";
+
+/// How long a list is good for before it is read again, in seconds: a day.
+const FRESH: u64 = 24 * 60 * 60;
+
+/// The most repositories a player may have.
+const MOST: usize = 50;
+
+/// How many pieces in a row may find nobody at the address before the others are given up on.
+const GIVE_UP: usize = 3;
+
+const ABOUT: &str = "about.json";
+const KEPT_LIST: &str = "list.json";
+
+#[derive(Serialize, Deserialize)]
+struct About {
+    address: String,
+    added_at: u64,
+    /// When its list was last read, in seconds since the epoch.
+    read_at: Option<u64>,
+    /// When it could not be, since then.
+    #[serde(default)]
+    failed_at: Option<u64>,
+}
+
+/// One repository, as it is known here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repository {
+    /// 24 hex digits: its folder's name, and what its pieces say they come from.
+    pub id: String,
+    pub address: Address,
+    /// The last list read; none before the first.
+    pub list: Option<List>,
+    pub added_at: u64,
+    pub read_at: Option<u64>,
+    /// When its list could not be read, if that is the last thing that happened.
+    pub failed_at: Option<u64>,
+}
+
+impl Repository {
+    fn new(address: Address) -> Self {
+        Self {
+            id: id_of(&address),
+            address,
+            list: None,
+            added_at: 0,
+            read_at: None,
+            failed_at: None,
+        }
+    }
+
+    /// Gamme's own cannot be removed.
+    pub fn own(&self) -> bool {
+        self.id == own_id()
+    }
+
+    pub fn name(&self) -> &str {
+        match &self.list {
+            Some(list) => &list.name,
+            None if self.own() => "Gamme's pieces",
+            None => self.address.short(),
+        }
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        self.list.as_ref().map_or(&[], |list| &list.pieces)
+    }
+
+    /// Whether its list is to be read again at `now`. A clock set back does not put it off.
+    pub fn due(&self, now: u64) -> bool {
+        self.list.is_none() || self.read_at.is_none_or(|at| now < at || now - at >= FRESH)
+    }
+
+    /// Where each of its pieces stands, in the order of its list.
+    pub fn standings<'a>(&'a self, pieces: &'a [Piece]) -> Vec<(&'a Entry, Standing<'a>)> {
+        let mut downloaded: HashMap<&str, &Piece> = HashMap::new();
+        let mut files: HashMap<&str, &Piece> = HashMap::new();
+        for piece in pieces {
+            match &piece.source {
+                Some(source) => {
+                    if source.repository == self.id {
+                        downloaded.insert(&source.key, piece);
+                    }
+                    files.insert(&source.sha256, piece);
+                }
+                None => {
+                    files.insert(&piece.id, piece);
+                }
+            }
+        }
+        self.entries()
+            .iter()
+            .map(|entry| {
+                let standing = match downloaded.get(entry.key.as_str()) {
+                    Some(piece) if piece.has_file(&entry.sha256) => Standing::Here(piece),
+                    Some(piece) => Standing::Changed(piece),
+                    // The same file imported by the player, or got from another repository.
+                    None => files
+                        .get(entry.sha256.as_str())
+                        .or_else(|| files.get(&entry.sha256[..24]))
+                        .map_or(Standing::Missing, |piece| Standing::Here(piece)),
+                };
+                (entry, standing)
+            })
+            .collect()
+    }
+}
+
+/// Where a piece of a list stands on this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing<'a> {
+    Missing,
+    Here(&'a Piece),
+    /// It is here, with a file its repository has since replaced.
+    Changed(&'a Piece),
+}
+
+/// The changes of the repositories' files take turns: a list read again while its repository is
+/// removed does not bring it back.
+static CHANGES: Mutex<()> = Mutex::new(());
+
+fn turn() -> MutexGuard<'static, ()> {
+    CHANGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn own_id() -> String {
+    library::id_of(&library::sum(OWN_NAME.as_bytes()))
+}
+
+fn id_of(address: &Address) -> String {
+    match address.as_str() {
+        OWN => own_id(),
+        address => library::id_of(&library::sum(address.as_bytes())),
+    }
+}
+
+/// What an address holds, before it is added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub address: Address,
+    pub list: List,
+    bytes: Vec<u8>,
+}
+
+/// Why a list was not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListError {
+    Address(AddressError),
+    Already,
+    TooMany,
+    Web(web::Error),
+    /// It is no list Gamme reads: why, for whoever publishes it.
+    Broken(String),
+    Disk(String),
+}
+
+impl std::fmt::Display for ListError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Address(error) => error.fmt(f),
+            Self::Already => f.write_str("This repository is already in your list."),
+            Self::TooMany => write!(f, "Gamme keeps {MOST} repositories at most."),
+            Self::Web(web::Error::NoAnswer(_)) => {
+                f.write_str("This address does not answer. Check it, or try again later.")
+            }
+            Self::Web(web::Error::Refused(404)) => {
+                f.write_str("There is no list of pieces at this address.")
+            }
+            Self::Web(web::Error::TooLarge) | Self::Broken(_) => f.write_str(
+                "This address answers, but not with a list of pieces that Gamme can read.",
+            ),
+            Self::Web(error) => write!(f, "The list was not read: {error}."),
+            Self::Disk(why) => write!(f, "The repository could not be kept ({why})."),
+        }
+    }
+}
+
+impl ListError {
+    /// What whoever publishes the list needs to know.
+    pub fn for_publisher(&self) -> Option<&str> {
+        match self {
+            Self::Broken(why) => Some(why),
+            _ => None,
+        }
+    }
+}
+
+/// Why a piece was not downloaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PieceError {
+    Web(web::Error),
+    /// The file is not the one the list announces.
+    NotTheOne,
+    /// It is, and it is not a score: why, as a phrase that goes after its name.
+    NotAScore(String),
+    Disk(String),
+}
+
+impl std::fmt::Display for PieceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Web(error) => write!(f, "{error}"),
+            Self::NotTheOne => f.write_str("the file is not the one its repository announces"),
+            Self::NotAScore(why) => write!(f, "the file {why}"),
+            Self::Disk(why) => write!(f, "it could not be kept ({why})"),
+        }
+    }
+}
+
+/// What becomes of a repository's downloaded pieces when it is removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Leaving {
+    #[default]
+    All,
+    Progress,
+    Nothing,
+}
+
+/// One step of a download of several pieces, by the piece's name in its list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Started(String),
+    Arrived(String, Box<Piece>),
+    Failed(String, PieceError),
+}
+
+/// The repositories; clones are cheap, and nothing is held open.
+#[derive(Clone)]
+pub struct Repositories {
+    root: PathBuf,
+    library: Library,
+    store: Option<Store>,
+    web: Arc<dyn Web>,
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+impl Repositories {
+    /// The repositories of the data folder, `None` when there is no home to keep them in.
+    pub fn open(library: Library) -> Option<Self> {
+        let web = Arc::new(web::Curl::default());
+        Some(Self::at(
+            paths::repositories()?,
+            library,
+            Store::open(),
+            web,
+        ))
+    }
+
+    pub fn at(root: PathBuf, library: Library, store: Option<Store>, web: Arc<dyn Web>) -> Self {
+        Self {
+            root,
+            library,
+            store,
+            web,
+        }
+    }
+
+    /// Gamme's own, then the others in the order they were added. A folder that is not a
+    /// repository is skipped, and a list that no longer reads is as if it had not been read.
+    pub fn list(&self) -> Vec<Repository> {
+        let own = Repository::new(Address::parse(OWN).expect("Gamme's own address is one"));
+        let mut all = vec![self.read(&own.id).unwrap_or(own)];
+        let mut others: Vec<_> = fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|entry| self.read(entry.file_name().to_str()?))
+            .filter(|repository| !repository.own())
+            .collect();
+        others.sort_by(|a, b| (a.added_at, &a.id).cmp(&(b.added_at, &b.id)));
+        all.extend(others);
+        all
+    }
+
+    fn read(&self, id: &str) -> Option<Repository> {
+        if !library::is_id(id) {
+            return None;
+        }
+        let folder = self.root.join(id);
+        let about: About = serde_json::from_slice(&fs::read(folder.join(ABOUT)).ok()?).ok()?;
+        let address = Address::parse(&about.address).ok()?;
+        let list = fs::read(folder.join(KEPT_LIST))
+            .ok()
+            .and_then(|bytes| List::parse(&bytes).ok());
+        let repository = Repository {
+            id: id_of(&address),
+            address,
+            list,
+            added_at: about.added_at,
+            read_at: about.read_at,
+            failed_at: about.failed_at,
+        };
+        // Gamme's own may have moved since: its folder says where it was.
+        if id == own_id() {
+            return Some(Repository {
+                id: own_id(),
+                address: Address::parse(OWN).ok()?,
+                ..repository
+            });
+        }
+        (repository.id == id).then_some(repository)
+    }
+
+    fn write_about(&self, repository: &Repository) -> io::Result<()> {
+        let about = About {
+            address: repository.address.as_str().to_owned(),
+            added_at: repository.added_at,
+            read_at: repository.read_at,
+            failed_at: repository.failed_at,
+        };
+        let json = serde_json::to_vec_pretty(&about).map_err(io::Error::other)?;
+        config::private_folder(&self.root)?;
+        config::write_private(&self.root.join(&repository.id), ABOUT, &json)
+    }
+
+    fn fetch_list(&self, address: &Address, cancel: &Cancel) -> Result<Found, ListError> {
+        let bytes = self
+            .web
+            .get(&address.file(LIST), MAX_LIST, cancel)
+            .map_err(ListError::Web)?;
+        let list = List::parse(&bytes).map_err(ListError::Broken)?;
+        Ok(Found {
+            address: address.clone(),
+            list,
+            bytes,
+        })
+    }
+
+    /// Reads what the address the player typed holds. Nothing is kept.
+    pub fn check(&self, typed: &str, cancel: &Cancel) -> Result<Found, ListError> {
+        let address = Address::parse(typed).map_err(ListError::Address)?;
+        self.room_for(&address)?;
+        self.fetch_list(&address, cancel)
+    }
+
+    fn room_for(&self, address: &Address) -> Result<(), ListError> {
+        let all = self.list();
+        let id = id_of(address);
+        if all.iter().any(|repository| repository.id == id) {
+            return Err(ListError::Already);
+        }
+        if all.len() >= MOST {
+            return Err(ListError::TooMany);
+        }
+        Ok(())
+    }
+
+    /// Adds what [`check`](Self::check) found. None of its pieces is downloaded.
+    pub fn add(&self, found: &Found) -> Result<Repository, ListError> {
+        let _turn = turn();
+        self.room_for(&found.address)?;
+        let repository = Repository {
+            added_at: now(),
+            ..Repository::new(found.address.clone())
+        };
+        self.keep(repository, found)
+    }
+
+    /// Keeps a list just read. The list first: a folder with no `about.json` is no repository.
+    fn keep(&self, repository: Repository, found: &Found) -> Result<Repository, ListError> {
+        let disk = |error: io::Error| ListError::Disk(error.to_string());
+        config::private_folder(&self.root).map_err(disk)?;
+        config::write_private(&self.root.join(&repository.id), KEPT_LIST, &found.bytes)
+            .map_err(disk)?;
+        let repository = Repository {
+            list: Some(found.list.clone()),
+            read_at: Some(now()),
+            failed_at: None,
+            ..repository
+        };
+        self.write_about(&repository).map_err(disk)?;
+        Ok(repository)
+    }
+
+    /// Reads a repository's list again. A failure is noted, and the last list stays.
+    pub fn refresh(
+        &self,
+        repository: &Repository,
+        cancel: &Cancel,
+    ) -> Result<Repository, ListError> {
+        let found = match self.fetch_list(&repository.address, cancel) {
+            Ok(found) => found,
+            Err(ListError::Web(web::Error::Cancelled)) => {
+                return Err(ListError::Web(web::Error::Cancelled));
+            }
+            Err(error) => {
+                let _turn = turn();
+                let failed = Repository {
+                    failed_at: Some(now()),
+                    ..repository.clone()
+                };
+                // Removed meanwhile, it does not come back; Gamme's own has no folder before its
+                // first list, and needs none to have failed. The note itself is best effort.
+                if self.root.join(&repository.id).join(ABOUT).is_file() {
+                    self.write_about(&failed).ok();
+                }
+                return Err(error);
+            }
+        };
+        let repository = {
+            let _turn = turn();
+            if !repository.own() && self.read(&repository.id).is_none() {
+                return Err(ListError::Web(web::Error::Cancelled));
+            }
+            self.keep(repository.clone(), &found)?
+        };
+        self.describe_pieces(&repository);
+        Ok(repository)
+    }
+
+    /// The pieces downloaded from a repository say what its list now says of them. Best effort:
+    /// one that cannot be written keeps the words it had.
+    fn describe_pieces(&self, repository: &Repository) {
+        let pieces = self.library.list();
+        for (entry, standing) in repository.standings(&pieces) {
+            let (Standing::Here(piece) | Standing::Changed(piece)) = standing else {
+                continue;
+            };
+            let Some(kept) = piece
+                .source
+                .as_ref()
+                .filter(|source| source.repository == repository.id)
+            else {
+                continue;
+            };
+            let source = Source {
+                sha256: kept.sha256.clone(),
+                ..source_of(repository, entry)
+            };
+            if piece.title != entry.title || piece.composer != entry.composer || *kept != source {
+                self.library
+                    .describe(&piece.id, &entry.title, entry.composer.as_deref(), source)
+                    .ok();
+            }
+        }
+    }
+
+    /// Removes a repository the player added, and of its downloaded pieces what `leaving` says. A
+    /// piece the player imported himself is never one of them.
+    pub fn remove(&self, repository: &Repository, leaving: Leaving) -> io::Result<()> {
+        if repository.own() {
+            return Err(io::Error::other("Gamme's own repository stays"));
+        }
+        // From here on, a download that ends keeps nothing.
+        let _turn = turn();
+        if leaving != Leaving::All {
+            for piece in self.library.list() {
+                if piece
+                    .source
+                    .is_none_or(|source| source.repository != repository.id)
+                {
+                    continue;
+                }
+                // The progress first: should it fail, the piece is still there to ask again.
+                if let (Leaving::Nothing, Some(store)) = (leaving, &self.store) {
+                    store.forget(&piece.id)?;
+                }
+                self.library.remove(&piece.id)?;
+            }
+        }
+        match fs::remove_dir_all(self.root.join(&repository.id)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Downloads one piece into the library: a new one, or the new file of one that is there.
+    /// Nothing changes in the library until the whole file is here and checked.
+    pub fn download(
+        &self,
+        repository: &Repository,
+        entry: &Entry,
+        cancel: &Cancel,
+    ) -> Result<Piece, PieceError> {
+        let bytes = self
+            .web
+            .get(&repository.address.file(&entry.file), entry.bytes, cancel)
+            .map_err(|error| match error {
+                web::Error::TooLarge => PieceError::NotTheOne,
+                error => PieceError::Web(error),
+            })?;
+        if bytes.len() as u64 != entry.bytes || library::sum(&bytes) != entry.sha256 {
+            return Err(PieceError::NotTheOne);
+        }
+        let (found, score) = piece_file::read_untrusted(&entry.file, &bytes)
+            .map_err(|why| PieceError::NotAScore(message(&why)))?;
+        let _turn = turn();
+        // Its repository removed meanwhile, the piece does not come after it.
+        let gone = !repository.own() && self.read(&repository.id).is_none();
+        if gone || cancel.cancelled() {
+            return Err(PieceError::Web(web::Error::Cancelled));
+        }
+        let source = source_of(repository, entry);
+        self.library
+            .place(
+                &self.id_for(repository, entry),
+                &entry.title,
+                entry.composer.as_deref(),
+                source,
+                &found,
+                &score,
+            )
+            .map_err(|error| PieceError::Disk(error.to_string()))
+    }
+
+    /// The id of a piece in the library: the one it has there, else one made of its repository and
+    /// its name in it, which a new file does not change. A file the player had imported and played
+    /// before keeps the id its progress is under.
+    fn id_for(&self, repository: &Repository, entry: &Entry) -> String {
+        let pieces = self.library.list();
+        let there = pieces.iter().find(|piece| {
+            piece
+                .source
+                .as_ref()
+                .is_some_and(|source| source.repository == repository.id && source.key == entry.key)
+        });
+        if let Some(piece) = there {
+            return piece.id.clone();
+        }
+        let named = library::sum(format!("{}\n{}", repository.id, entry.key).as_bytes());
+        let named = library::id_of(&named);
+        let imported = library::id_of(&entry.sha256);
+        match &self.store {
+            Some(store)
+                if !store.has(&named)
+                    && store.has(&imported)
+                    && self.library.piece(&imported).is_none() =>
+            {
+                imported
+            }
+            _ => named,
+        }
+    }
+
+    /// Downloads those of `wanted` (names of its list) that are missing or changed, one after the
+    /// other, and says each step. One that fails does not stop the others, unless nobody answers
+    /// any more; a stop leaves what arrived.
+    pub fn download_all(
+        &self,
+        repository: &Repository,
+        wanted: &[String],
+        cancel: &Cancel,
+        mut said: impl FnMut(Step),
+    ) {
+        let pieces = self.library.list();
+        let entries: Vec<_> = repository
+            .standings(&pieces)
+            .into_iter()
+            .filter(|(entry, standing)| {
+                !matches!(standing, Standing::Here(_)) && wanted.contains(&entry.key)
+            })
+            .map(|(entry, _)| entry)
+            .collect();
+        let mut unanswered = 0;
+        for entry in entries {
+            if cancel.cancelled() {
+                return;
+            }
+            if unanswered >= GIVE_UP {
+                let nobody = web::Error::NoAnswer("the others found nobody".into());
+                said(Step::Failed(entry.key.clone(), PieceError::Web(nobody)));
+                continue;
+            }
+            said(Step::Started(entry.key.clone()));
+            match self.download(repository, entry, cancel) {
+                Ok(piece) => {
+                    unanswered = 0;
+                    said(Step::Arrived(entry.key.clone(), Box::new(piece)));
+                }
+                Err(PieceError::Web(web::Error::Cancelled)) => return,
+                Err(error) => {
+                    unanswered = match error {
+                        PieceError::Web(web::Error::NoAnswer(_)) => unanswered + 1,
+                        _ => 0,
+                    };
+                    said(Step::Failed(entry.key.clone(), error));
+                }
+            }
+        }
+    }
+}
+
+/// What is kept with a piece of where it came from.
+fn source_of(repository: &Repository, entry: &Entry) -> Source {
+    Source {
+        repository: repository.id.clone(),
+        repository_name: repository.name().to_owned(),
+        key: entry.key.clone(),
+        level: entry.level,
+        origin: entry.source.clone(),
+        licence: entry.licence.clone(),
+        credit: repository
+            .list
+            .as_ref()
+            .and_then(|list| list.credit.clone()),
+        sha256: entry.sha256.clone(),
+    }
+}
+
+/// A home of its own and a web in memory, for the tests of what uses the repositories.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use serde_json::{Value, json};
+    use url::Url;
+
+    use super::*;
+
+    pub const ADDRESS: &str = "https://example.org/etudes/";
+
+    /// The web, in memory: what each address gives, and what was asked of it, in order.
+    #[derive(Default)]
+    pub struct Fake {
+        pub files: Mutex<HashMap<String, Result<Vec<u8>, web::Error>>>,
+        asked: Mutex<Vec<String>>,
+        /// Stops the download once this many files were given.
+        pub stop_after: Mutex<Option<(usize, Cancel)>>,
+    }
+
+    impl Web for Fake {
+        fn get(&self, url: &Url, most: u64, cancel: &Cancel) -> Result<Vec<u8>, web::Error> {
+            let mut asked = self.asked.lock().unwrap();
+            asked.push(url.to_string());
+            if let Some((count, stop)) = &*self.stop_after.lock().unwrap()
+                && asked.len() > *count
+            {
+                stop.cancel();
+            }
+            if cancel.cancelled() {
+                return Err(web::Error::Cancelled);
+            }
+            let nobody = Err(web::Error::NoAnswer("nobody".into()));
+            let files = self.files.lock().unwrap();
+            let bytes = files.get(url.as_str()).cloned().unwrap_or(nobody)?;
+            match bytes.len() as u64 > most {
+                true => Err(web::Error::TooLarge),
+                false => Ok(bytes),
+            }
+        }
+    }
+
+    /// A score that reads, unlike any other of another `name`.
+    pub fn score(name: &str) -> Vec<u8> {
+        format!(
+            "<score-partwise version=\"4.0\"><work><work-title>{name}</work-title></work>\
+             <part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list>\
+             <part id=\"P1\"><measure number=\"1\"><note><pitch><step>C</step><octave>4</octave>\
+             </pitch><duration>4</duration></note></measure></part></score-partwise>"
+        )
+        .into_bytes()
+    }
+
+    pub struct World {
+        pub home: tempfile::TempDir,
+        pub web: Arc<Fake>,
+        pub repositories: Repositories,
+    }
+
+    impl World {
+        pub fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let web = Arc::new(Fake::default());
+            let repositories = Repositories::at(
+                home.path().join("data/gamme/repositories"),
+                Library::at(home.path().join("data/gamme/library")),
+                Some(Store::at(&home.path().join("state/gamme"))),
+                web.clone(),
+            );
+            Self {
+                home,
+                web,
+                repositories,
+            }
+        }
+
+        pub fn store(&self) -> &Store {
+            self.repositories.store.as_ref().unwrap()
+        }
+
+        pub fn library(&self) -> &Library {
+            &self.repositories.library
+        }
+
+        pub fn give(&self, url: &str, answer: Result<Vec<u8>, web::Error>) {
+            self.web.files.lock().unwrap().insert(url.into(), answer);
+        }
+
+        /// `address` publishes these pieces: their names, and what is in their files.
+        pub fn publish(&self, address: &str, pieces: &[(&str, &[u8])]) {
+            let entries: Vec<Value> = pieces
+                .iter()
+                .map(|(key, bytes)| {
+                    let file = format!("scores/{key}.musicxml");
+                    self.give(&format!("{address}{file}"), Ok(bytes.to_vec()));
+                    json!({
+                        "id": key, "title": format!("Study {key}"), "composer": "A. Writer",
+                        "level": 1, "source": "Written for this list", "licence": "CC0 1.0",
+                        "file": file, "bytes": bytes.len(), "sha256": library::sum(bytes),
+                    })
+                })
+                .collect();
+            let list = json!({"format": 1, "name": "Example Études", "pieces": entries});
+            self.give(
+                &format!("{address}{LIST}"),
+                Ok(list.to_string().into_bytes()),
+            );
+        }
+
+        pub fn add(&self) -> Repository {
+            let found = self.repositories.check(ADDRESS, &Cancel::default());
+            self.repositories.add(&found.unwrap()).unwrap()
+        }
+
+        pub fn all(&self, repository: &Repository) -> Vec<Step> {
+            self.some(repository, &Cancel::default())
+        }
+
+        pub fn some(&self, repository: &Repository, cancel: &Cancel) -> Vec<Step> {
+            let wanted: Vec<_> = repository
+                .entries()
+                .iter()
+                .map(|entry| entry.key.clone())
+                .collect();
+            let mut steps = Vec::new();
+            self.repositories
+                .download_all(repository, &wanted, cancel, |step| steps.push(step));
+            steps
+        }
+
+        pub fn titles(&self) -> BTreeSet<String> {
+            let pieces = self.library().list();
+            pieces.into_iter().map(|piece| piece.title).collect()
+        }
+
+        /// Every file under the temporary home, with what it holds.
+        pub fn files(&self) -> HashMap<PathBuf, Vec<u8>> {
+            fn walk(folder: &Path, into: &mut HashMap<PathBuf, Vec<u8>>) {
+                for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+                    match entry.file_type().unwrap().is_dir() {
+                        true => walk(&entry.path(), into),
+                        false => {
+                            into.insert(entry.path(), fs::read(entry.path()).unwrap());
+                        }
+                    }
+                }
+            }
+            let mut files = HashMap::new();
+            walk(self.home.path(), &mut files);
+            files
+        }
+
+        /// Nobody answers any more.
+        pub fn lose_network(&self) {
+            self.web.files.lock().unwrap().clear();
+        }
+
+        pub fn forget_asked(&self) {
+            self.web.asked.lock().unwrap().clear();
+        }
+
+        pub fn asked(&self) -> Vec<String> {
+            self.web.asked.lock().unwrap().clone()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use serde_json::Value;
+
+    use super::testing::{ADDRESS, World, score};
+    use super::*;
+    use crate::practice::Choice;
+    use crate::progress::Run;
+
+    fn arrived(steps: &[Step]) -> Vec<&str> {
+        steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Arrived(key, _) => Some(key.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn failed(steps: &[Step]) -> Vec<&str> {
+        steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Failed(key, _) => Some(key.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn run(score: u64) -> Run {
+        Run {
+            at: 1_700_000_000,
+            speed: 75,
+            score,
+            accuracy: Some(95),
+            best_combo: 12,
+            stars: 2,
+            waited: false,
+            aided: true,
+            whole: true,
+        }
+    }
+
+    #[test]
+    fn a_repository_is_added_one_piece_then_all_are_downloaded_and_open_with_no_network() {
+        let world = World::new();
+        let (one, two, three) = (score("1"), score("2"), score("3"));
+        world.publish(ADDRESS, &[("1", &one), ("2", &two), ("3", &three)]);
+        let found = world
+            .repositories
+            .check("example.org/etudes", &Cancel::default())
+            .unwrap();
+        // Looking keeps nothing.
+        assert!(world.files().is_empty());
+        let repository = world.repositories.add(&found).unwrap();
+        assert!(
+            world.library().list().is_empty(),
+            "nothing is downloaded yet"
+        );
+
+        let entry = &repository.entries()[1];
+        world
+            .repositories
+            .download(&repository, entry, &Cancel::default())
+            .unwrap();
+        assert_eq!(world.titles(), ["Study 2".to_owned()].into());
+        assert_eq!(arrived(&world.all(&repository)), ["1", "3"]);
+
+        // The network goes, and Gamme starts again.
+        world.web.files.lock().unwrap().clear();
+        world.forget_asked();
+        let list = world.repositories.list();
+        assert_eq!(list.len(), 2);
+        assert!(list[0].own());
+        assert_eq!(list[1].name(), "Example Études");
+        let pieces = world.library().list();
+        assert_eq!(pieces.len(), 3);
+        for (entry, standing) in list[1].standings(&pieces) {
+            let Standing::Here(piece) = standing else {
+                panic!("{} is not here", entry.key);
+            };
+            let bytes = fs::read(world.library().file(piece)).unwrap();
+            assert_eq!(library::sum(&bytes), entry.sha256);
+        }
+        assert!(world.asked().is_empty());
+        for path in world.files().keys() {
+            let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            if path.starts_with(&world.repositories.root) {
+                assert_eq!(mode, 0o600, "{}", path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn an_address_that_does_not_answer_or_a_broken_list_changes_nothing() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        world.all(&repository);
+        let before = world.files();
+        let check = |typed: &str| {
+            let error = world.repositories.check(typed, &Cancel::default());
+            error.unwrap_err()
+        };
+        let nobody = check("https://nowhere.example.org/");
+        assert!(nobody.to_string().contains("does not answer"), "{nobody}");
+        world.give(
+            "https://example.org/broken/pieces-1.json",
+            Ok(b"<html></html>".to_vec()),
+        );
+        let broken = check("https://example.org/broken/");
+        assert!(broken.to_string().contains("not with a list"), "{broken}");
+        assert!(broken.for_publisher().is_some());
+        world.give(
+            "https://example.org/huge/pieces-1.json",
+            Ok(vec![b' '; MAX_LIST as usize + 1]),
+        );
+        check("https://example.org/huge/");
+        assert_eq!(check(ADDRESS), ListError::Already);
+        assert_eq!(check(OWN), ListError::Already);
+        assert_eq!(
+            check("http://example.org/"),
+            ListError::Address(AddressError::NotHttps)
+        );
+        assert_eq!(world.files(), before);
+    }
+
+    #[test]
+    fn a_list_that_breaks_or_goes_away_later_leaves_the_last_one() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        for answer in [
+            Err(web::Error::NoAnswer("nobody".into())),
+            Ok(b"{}".to_vec()),
+        ] {
+            world.give(&format!("{ADDRESS}{LIST}"), answer);
+            let refreshed = world.repositories.refresh(&repository, &Cancel::default());
+            assert!(refreshed.is_err());
+            let kept = world.repositories.list().remove(1);
+            assert_eq!(kept.list, repository.list);
+            assert!(kept.failed_at.is_some());
+        }
+        // Gamme's own, never read yet, does not get a folder for having failed.
+        let own = world.repositories.list().remove(0);
+        assert!(
+            world
+                .repositories
+                .refresh(&own, &Cancel::default())
+                .is_err()
+        );
+        assert!(!world.repositories.root.join(&own.id).exists());
+        // It answers again.
+        world.publish(ADDRESS, &[("1", &score("1")), ("2", &score("2"))]);
+        let kept = world.repositories.list().remove(1);
+        let kept = world
+            .repositories
+            .refresh(&kept, &Cancel::default())
+            .unwrap();
+        assert_eq!((kept.entries().len(), kept.failed_at), (2, None));
+    }
+
+    #[test]
+    fn a_download_interrupted_or_not_the_file_announced_leaves_the_library_as_it_was() {
+        let world = World::new();
+        let (one, two) = (score("1"), score("2"));
+        world.publish(ADDRESS, &[("1", &one), ("2", &two)]);
+        let repository = world.add();
+        world
+            .repositories
+            .download(&repository, &repository.entries()[0], &Cancel::default())
+            .unwrap();
+        let before = world.files();
+        let entry = &repository.entries()[1];
+        let url = format!("{ADDRESS}{}", entry.file);
+        let mut other = two.clone();
+        *other.last_mut().unwrap() = b' ';
+        for (answer, why) in [
+            (Err(web::Error::NoAnswer("cut".into())), "does not answer"),
+            (Ok(two[..20].to_vec()), "announces"),
+            (Ok(other), "announces"),
+            (Ok([two.clone(), two].concat()), "announces"),
+        ] {
+            world.give(&url, answer);
+            let error = world
+                .repositories
+                .download(&repository, entry, &Cancel::default())
+                .unwrap_err();
+            assert!(error.to_string().contains(why), "{error}");
+            assert_eq!(world.files(), before);
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_no_score_is_refused_though_its_sum_is_right() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", b"#!/bin/sh\necho no\n")]);
+        let repository = world.add();
+        let before = world.files();
+        let steps = world.all(&repository);
+        assert!(
+            matches!(&steps[1], Step::Failed(_, PieceError::NotAScore(_))),
+            "{steps:?}"
+        );
+        assert_eq!(world.files(), before);
+    }
+
+    #[test]
+    fn downloading_all_again_fetches_only_what_is_missing_or_changed() {
+        let world = World::new();
+        let (one, two, three) = (score("1"), score("2"), score("3"));
+        world.publish(ADDRESS, &[("1", &one), ("2", &two), ("3", &three)]);
+        let repository = world.add();
+        world.all(&repository);
+        world.forget_asked();
+        assert!(world.all(&repository).is_empty());
+        assert!(world.asked().is_empty());
+
+        // One changes there, one is removed here.
+        world.publish(
+            ADDRESS,
+            &[("1", &one), ("2", &score("2 again")), ("3", &three)],
+        );
+        let repository = world
+            .repositories
+            .refresh(&repository, &Cancel::default())
+            .unwrap();
+        let third = world.library().with_file(&library::sum(&three)).unwrap();
+        world.library().remove(&third.id).unwrap();
+        world.forget_asked();
+        assert_eq!(arrived(&world.all(&repository)), ["2", "3"]);
+        assert_eq!(
+            world.asked(),
+            ["2", "3"].map(|key| format!("{ADDRESS}scores/{key}.musicxml"))
+        );
+    }
+
+    #[test]
+    fn a_piece_whose_file_changes_keeps_its_stars_scores_ladder_and_choices() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        world.all(&repository);
+        let piece = world.library().list().remove(0);
+        world.store().record(&piece.id, run(4_200)).unwrap();
+        world.store().pass_step(&piece.id, "1-4", 0).unwrap();
+        world
+            .library()
+            .set_practice(&piece.id, Choice::default())
+            .unwrap();
+        world
+            .library()
+            .mark_played(&piece.id, 1_700_000_000)
+            .unwrap();
+        let progress = world.store().load(&piece.id);
+
+        let new = score("1, corrected");
+        world.publish(ADDRESS, &[("1", &new)]);
+        let repository = world
+            .repositories
+            .refresh(&repository, &Cancel::default())
+            .unwrap();
+        let pieces = world.library().list();
+        assert!(matches!(
+            repository.standings(&pieces)[0].1,
+            Standing::Changed(_)
+        ));
+        assert_eq!(arrived(&world.all(&repository)), ["1"]);
+        let after = world.library().list();
+        assert_eq!(after.len(), 1, "one piece, not two");
+        let after = &after[0];
+        assert_eq!(after.id, piece.id);
+        assert_eq!(after.practice, Some(Choice::default()));
+        assert_eq!(after.last_played, Some(1_700_000_000));
+        assert_eq!(fs::read(world.library().file(after)).unwrap(), new);
+        assert_eq!(world.store().load(&after.id), progress);
+        assert_eq!((progress.stars, progress.best[&75]), (2, 4_200));
+        // The old file is gone: the metadata and the new one.
+        let folder = world.library().file(after);
+        let folder = folder.parent().unwrap();
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+
+        // Removed, changed once more and downloaded again, it is still the same piece.
+        world.library().remove(&after.id).unwrap();
+        world.publish(ADDRESS, &[("1", &score("1, once more"))]);
+        let repository = world
+            .repositories
+            .refresh(&repository, &Cancel::default())
+            .unwrap();
+        world.all(&repository);
+        assert_eq!(world.library().list()[0].id, piece.id);
+    }
+
+    #[test]
+    fn a_failure_among_others_is_said_and_only_it_is_tried_again() {
+        let world = World::new();
+        let (one, two, three) = (score("1"), score("2"), score("3"));
+        world.publish(ADDRESS, &[("1", &one), ("2", &two), ("3", &three)]);
+        let repository = world.add();
+        let url = format!("{ADDRESS}scores/2.musicxml");
+        world.give(&url, Err(web::Error::Refused(500)));
+        let steps = world.all(&repository);
+        assert_eq!(arrived(&steps), ["1", "3"]);
+        assert_eq!(failed(&steps), ["2"]);
+        world.give(&url, Ok(two));
+        world.forget_asked();
+        assert_eq!(arrived(&world.all(&repository)), ["2"]);
+        assert_eq!(world.asked(), [url]);
+    }
+
+    #[test]
+    fn a_stop_keeps_what_arrived_and_a_lost_network_is_not_waited_for_at_each_piece() {
+        let world = World::new();
+        let scores: Vec<_> = (0..9).map(|index| score(&index.to_string())).collect();
+        let keys: Vec<_> = (0..9).map(|index| index.to_string()).collect();
+        let pieces: Vec<_> = keys
+            .iter()
+            .zip(&scores)
+            .map(|(key, bytes)| (key.as_str(), bytes.as_slice()))
+            .collect();
+        world.publish(ADDRESS, &pieces);
+        let repository = world.add();
+        world.forget_asked();
+        let cancel = Cancel::default();
+        *world.web.stop_after.lock().unwrap() = Some((2, cancel.clone()));
+        let steps = world.some(&repository, &cancel);
+        assert_eq!(arrived(&steps), ["0", "1"]);
+        assert!(failed(&steps).is_empty());
+        assert_eq!(world.library().list().len(), 2);
+
+        *world.web.stop_after.lock().unwrap() = None;
+        world.web.files.lock().unwrap().clear();
+        world.forget_asked();
+        let steps = world.all(&repository);
+        assert_eq!(failed(&steps).len(), 7);
+        assert_eq!(world.asked().len(), GIVE_UP);
+    }
+
+    #[test]
+    fn a_repository_removed_leaves_its_pieces_and_their_progress_unless_asked() {
+        for leaving in [Leaving::All, Leaving::Progress, Leaving::Nothing] {
+            let world = World::new();
+            world.publish(ADDRESS, &[("1", &score("1"))]);
+            let repository = world.add();
+            world.all(&repository);
+            let piece = world.library().list().remove(0);
+            world.store().record(&piece.id, run(4_200)).unwrap();
+            // One of the player's own, with its progress too.
+            let own = world.home.path().join("mine.musicxml");
+            fs::write(&own, score("mine")).unwrap();
+            let own = world.library().import(&own).unwrap();
+            world.store().record(&own.id, run(100)).unwrap();
+
+            world.repositories.remove(&repository, leaving).unwrap();
+            assert_eq!(world.repositories.list().len(), 1);
+            let kept = world.library().piece(&piece.id);
+            assert_eq!(kept.is_some(), leaving == Leaving::All);
+            if let Some(kept) = kept {
+                assert_eq!(kept.source.unwrap().repository_name, "Example Études");
+            }
+            assert_eq!(world.store().has(&piece.id), leaving != Leaving::Nothing);
+            assert_eq!(world.library().piece(&own.id), Some(own.clone()));
+            assert!(world.store().has(&own.id));
+
+            // Added again and downloaded again, the piece has the progress that was kept.
+            let repository = world.add();
+            world.all(&repository);
+            let stars = world.store().load(&piece.id).stars;
+            assert_eq!(stars, if leaving == Leaving::Nothing { 0 } else { 2 });
+            assert!(world.library().piece(&piece.id).is_some());
+        }
+    }
+
+    #[test]
+    fn a_download_that_ends_after_its_repository_was_removed_keeps_nothing() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        world
+            .repositories
+            .remove(&repository, Leaving::Progress)
+            .unwrap();
+        assert!(world.all(&repository).len() == 1, "started, and no more");
+        assert!(world.library().list().is_empty());
+    }
+
+    #[test]
+    fn gammes_own_repository_is_there_from_the_start_and_stays() {
+        let world = World::new();
+        let own = world.repositories.list().remove(0);
+        assert!(own.own());
+        assert!(own.due(now()));
+        assert!(world.repositories.remove(&own, Leaving::All).is_err());
+        world.publish(OWN, &[("1", &score("1"))]);
+        let own = world
+            .repositories
+            .refresh(&own, &Cancel::default())
+            .unwrap();
+        assert_eq!(world.repositories.list().len(), 1);
+        assert!(world.repositories.remove(&own, Leaving::Nothing).is_err());
+        assert_eq!(world.repositories.list(), [own]);
+    }
+
+    #[test]
+    fn a_list_is_read_again_after_a_day() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        let read = repository.read_at.unwrap();
+        assert!(!repository.due(read));
+        assert!(!repository.due(read + FRESH - 1));
+        assert!(repository.due(read + FRESH));
+        assert!(repository.due(read - 1), "a clock set back");
+    }
+
+    #[test]
+    fn a_file_the_player_already_imported_is_not_downloaded_twice() {
+        let world = World::new();
+        let one = score("1");
+        let file = world.home.path().join("one.musicxml");
+        fs::write(&file, &one).unwrap();
+        let imported = world.library().import(&file).unwrap();
+        world.publish(ADDRESS, &[("1", &one), ("2", &score("2"))]);
+        let repository = world.add();
+        assert_eq!(arrived(&world.all(&repository)), ["2"]);
+        // And the other way: a downloaded piece's file is not imported over it.
+        let two = world.home.path().join("two.musicxml");
+        fs::write(&two, score("2")).unwrap();
+        let refused = world.library().import(&two).unwrap_err();
+        assert!(refused.to_string().contains("already in the library"));
+
+        // His own, removed once played, comes back with its progress.
+        world.store().record(&imported.id, run(900)).unwrap();
+        world.library().remove(&imported.id).unwrap();
+        world.all(&repository);
+        assert!(world.library().piece(&imported.id).is_some());
+    }
+
+    #[test]
+    fn a_download_never_takes_the_place_of_another_piece() {
+        let world = World::new();
+        let one = score("1");
+        // Imported, played and removed: its progress is under the id of its file, which the first
+        // repository's piece then has.
+        let file = world.home.path().join("one.musicxml");
+        fs::write(&file, &one).unwrap();
+        let imported = world.library().import(&file).unwrap();
+        world.store().record(&imported.id, run(900)).unwrap();
+        world.library().remove(&imported.id).unwrap();
+        world.publish(ADDRESS, &[("1", &one)]);
+        let first = world.add();
+        world.all(&first);
+        world.publish(ADDRESS, &[("1", &score("1, corrected"))]);
+        let first = world
+            .repositories
+            .refresh(&first, &Cancel::default())
+            .unwrap();
+        world.all(&first);
+        // Another repository still has the old file.
+        let address = "https://other.example.org/";
+        world.publish(address, &[("x", &one)]);
+        let found = world.repositories.check(address, &Cancel::default());
+        let second = world.repositories.add(&found.unwrap()).unwrap();
+        assert_eq!(arrived(&world.all(&second)), ["x"]);
+        assert_eq!(world.library().list().len(), 2);
+        let kept = world.library().piece(&imported.id).unwrap();
+        assert_eq!(kept.source.unwrap().repository, first.id);
+    }
+
+    #[test]
+    fn a_new_file_that_cannot_be_written_leaves_the_piece_as_it_was() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        world.all(&repository);
+        let new = score("1, corrected");
+        world.publish(ADDRESS, &[("1", &new)]);
+        let repository = world
+            .repositories
+            .refresh(&repository, &Cancel::default())
+            .unwrap();
+        // A folder has the name the new file would take.
+        let piece = world.library().list().remove(0);
+        let folder = world.library().file(&piece).parent().unwrap().to_owned();
+        let taken = library::id_of(&library::sum(&new));
+        fs::create_dir(folder.join(format!("score-{taken}.musicxml"))).unwrap();
+        let before = world.files();
+        assert_eq!(failed(&world.all(&repository)), ["1"]);
+        assert_eq!(world.files(), before);
+        assert_eq!(world.library().list(), [piece]);
+    }
+
+    #[test]
+    fn a_new_title_or_level_in_the_list_reaches_the_piece_with_no_download() {
+        let world = World::new();
+        let one = score("1");
+        world.publish(ADDRESS, &[("1", &one)]);
+        let repository = world.add();
+        world.all(&repository);
+        let list = world.web.files.lock().unwrap()[&format!("{ADDRESS}{LIST}")].clone();
+        let mut list: Value = serde_json::from_slice(&list.unwrap()).unwrap();
+        list["pieces"][0]["title"] = "A better title".into();
+        list["pieces"][0]["level"] = 3.into();
+        world.give(
+            &format!("{ADDRESS}{LIST}"),
+            Ok(list.to_string().into_bytes()),
+        );
+        world.forget_asked();
+        world
+            .repositories
+            .refresh(&repository, &Cancel::default())
+            .unwrap();
+        let piece = world.library().list().remove(0);
+        assert_eq!(piece.title, "A better title");
+        assert_eq!(piece.source.unwrap().level, Some(3));
+        assert_eq!(world.asked().len(), 1);
+    }
+}

@@ -9,8 +9,8 @@ use gpui_design_system::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::home::ago;
 use crate::progress_bar::ProgressBar;
+use crate::shelf_view::ago;
 use crate::updates::{State, Updates, mib};
 
 type OnToggle = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;

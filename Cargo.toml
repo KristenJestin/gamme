@@ -39,6 +39,8 @@ serde_json = "1.0.154"
 # the user's `tar`). Pure Rust.
 sevenz-rust2 = { version = "0.25.0", default-features = false, features = ["bzip2", "util"] }
 sha2 = "0.11.1"
+# Reads the addresses of the repositories of pieces as `curl` will; already built for GPUI.
+url = "2.5.8"
 # Engraves the score. Its C++ (`verovio-sys`) takes ~35 min to compile once: CI caches it
 # (docs/releases.md). `verovio::Toolkit::new` unpacks its resources into a new temporary folder
 # it never deletes, and nothing lets them be put elsewhere: `src/engraver.rs` drives the bridge

@@ -10,12 +10,11 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use semver::Version;
@@ -23,7 +22,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::{config, desktop, paths, soundfont};
+use crate::curl::{HTTPS, Stop};
+use crate::{config, desktop, paths};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -137,7 +137,7 @@ impl Api {
         if self.0.starts_with("http://") {
             "=http,https"
         } else {
-            "=https"
+            HTTPS
         }
     }
 }
@@ -916,73 +916,26 @@ fn curl(api: &Api, url: &str, options: &[&str], most: u64, watch: &Watch) -> Res
     if watch.cancelled() {
         return Err(Cancelled.into());
     }
-    let mut command = Command::new("curl");
+    let mut command = crate::curl::command(options, api.protocols());
     command
-        .args(options)
-        .args(["--silent", "--show-error", "--location"])
-        .args(["--proto", api.protocols(), "--proto-redir", api.protocols()])
-        .args(["--connect-timeout", "20"])
+        .args(["--location", "--connect-timeout", "20"])
         .args(["--speed-limit", "1", "--speed-time", "60"])
-        .args(["--", url])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    soundfont::die_with_parent(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("cannot run curl: {e}"))?;
-    let mut out = child.stdout.take().ok_or("curl has no output")?;
-    // Read on a thread of its own: a link that stalls does not hold a cancel back.
-    let (send, chunks) = mpsc::sync_channel::<Vec<u8>>(16);
-    std::thread::spawn(move || {
-        let mut buffer = vec![0; 64 << 10];
-        loop {
-            match out.read(&mut buffer) {
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if send.send(buffer[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    let mut body = Vec::new();
-    let stopped: Option<Box<dyn std::error::Error>> = loop {
-        if watch.cancelled() {
-            break Some(Cancelled.into());
-        }
-        match chunks.recv_timeout(Duration::from_millis(50)) {
-            Ok(chunk) => {
-                body.extend_from_slice(&chunk);
-                if body.len() as u64 > most {
-                    break Some(format!("{url} is larger than it should be").into());
-                }
-                watch.received.store(body.len() as u64, Relaxed);
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
-        }
+        .args(["--", url]);
+    let received = |bytes| watch.received.store(bytes, Relaxed);
+    let reply = match crate::curl::read(command, most, || watch.cancelled(), received) {
+        Ok(reply) => reply,
+        Err(Stop::Cancelled) => return Err(Cancelled.into()),
+        Err(Stop::TooLarge) => return Err(format!("{url} is larger than it should be").into()),
+        Err(Stop::Failed(why)) => return Err(why.into()),
     };
-    drop(chunks);
-    if let Some(why) = stopped {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(why);
-    }
-    let output = child.wait_with_output()?;
-    if !output.status.success() {
-        let said = format!(
-            "cannot read {url}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-        return Err(match output.status.code() {
+    if !reply.status.success() {
+        let said = format!("cannot read {url}: {}", reply.said.trim());
+        return Err(match reply.status.code() {
             Some(code) if NETWORK.contains(&code) => Offline(said).into(),
             _ => said.into(),
         });
     }
-    Ok(body)
+    Ok(reply.body)
 }
 
 /// Unpacks the archive beside the binary and renames its `gamme` over it, once it has said its

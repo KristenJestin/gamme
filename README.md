@@ -7,7 +7,7 @@ score stays at the centre; falling notes over a keyboard are an aid that goes aw
 piece, because apps that only show falling notes teach to follow, not to read.
 
 **Status: first notes.** What exists today is one window with the shared design system's look
-(it follows the Omarchy theme), a home screen that lists your pieces, a play screen that shows a
+(it follows the Omarchy theme), a home screen that lists your pieces and downloads others by level, a play screen that shows a
 piece engraved and falling over a keyboard and plays it with a built-in piano or a MIDI output,
 your MIDI keyboard lighting and sounding its keys, practice with one hand or both (the piece
 waiting for you, or looping over a few measures), every note you play judged as you play it, with a
@@ -25,6 +25,18 @@ by default). The home screen lists the pieces, the last played first; a click on
 play, and a piece is removed from the "⋯" menu of its row, which leaves the original file alone.
 A file that is not a score is refused with a sentence that says why. A piece that was played
 shows its stars and its best score (at the fastest speed that has one) on its row.
+
+**By level**, under your pieces, are those of your **repositories**, from level 1 (first pieces) to 5
+(advanced). A click on one downloads it and opens it; its button, or "Download all", only downloads.
+Once here, a piece needs no network. "About this piece…", in its menu, says its source, its
+licence and whom it is owed to.
+
+**Repositories** lists where pieces come from: Gamme's own, there from the start, and those you add
+by their `https` address, which Gamme reads and shows you before you say yes. Removing one keeps
+its downloaded pieces and their progress, unless you choose otherwise. A piece whose file changes
+in its repository keeps its stars, its scores and its ladder. Gamme has not checked the pieces
+of the repositories you add: it takes score files only, each held to the sum its list gives.
+[`docs/repositories.md`](docs/repositories.md) says how to publish one.
 
 What a piece's runs earned is kept in `$XDG_STATE_HOME/gamme/progress` (`~/.local/state/gamme/progress`
 by default), one private file per piece, never sent anywhere: the stars (the best a run ever
