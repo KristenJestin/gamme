@@ -360,12 +360,13 @@ impl Library {
     }
 
     /// Writes the hands given last to a piece, unless a write before took them already. They are
-    /// forgotten once they are on the disk, or cannot be: the disk says then what is kept.
-    pub fn keep_hands(&self, id: &str) -> io::Result<()> {
+    /// forgotten once they are on the disk, or cannot be: the disk says then what is kept. Whether
+    /// there were any left to write.
+    pub fn keep_hands(&self, id: &str) -> io::Result<bool> {
         let folder = self.root.join(id);
         let mut written = given().get(&folder).cloned();
         if written.is_none() {
-            return Ok(());
+            return Ok(false);
         }
         let kept = self.change(id, |piece| {
             // Read again in the write's turn: an earlier choice never lands after a later one.
@@ -379,14 +380,14 @@ impl Library {
         if given.get(&folder) == written.as_ref() {
             given.remove(&folder);
         }
-        kept
+        kept.map(|()| written.is_some())
     }
 
     /// [`Library::give_hands`] then [`Library::keep_hands`].
     #[cfg(test)]
     pub fn set_hands(&self, id: &str, hands: &[PartHand]) -> io::Result<()> {
         self.give_hands(id, hands.to_vec());
-        self.keep_hands(id)
+        self.keep_hands(id).map(|_| ())
     }
 
     /// Keeps the hands the player plays a piece with, and the wait.

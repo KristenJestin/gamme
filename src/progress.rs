@@ -30,8 +30,8 @@
 //! - **What cannot be read** never loses the piece nor stops a run: a file that is not JSON, or
 //!   whose parts are not what they should be, shows what could be read and nothing more. Before
 //!   the next change replaces it, its content is kept beside it as
-//!   `<id>.json.unreadable-<seconds>`. Keys this version does not know are written back as they
-//!   were. A file of a newer format (`version` above [`FORMAT`], or not written as a whole number)
+//!   `<id>.json.unreadable-<seconds>` (then `-2`, `-3`… for others of the same second). Keys
+//!   this version does not know are written back as they were. A file of a newer format (`version` above [`FORMAT`], or not written as a whole number)
 //!   is read the same way for what is shown, but never written nor copied aside: another version's
 //!   meanings are not ours to change. A key written twice in one object, which Gamme never does,
 //!   is read as the last one says, unnoticed.
@@ -324,6 +324,8 @@ pub struct Store {
     folder: PathBuf,
     /// [`WAIT`], but in the tests.
     wait: Duration,
+    /// [`fs::File::try_lock`], but in the tests: no file system there refuses a lock.
+    lock: fn(&fs::File) -> Result<(), fs::TryLockError>,
 }
 
 /// The changes of progress files take turns in the process, before the folder's lock is asked for
@@ -364,6 +366,7 @@ impl Store {
         Self {
             folder: state.join("progress"),
             wait: WAIT,
+            lock: fs::File::try_lock,
         }
     }
 
@@ -400,14 +403,25 @@ impl Store {
             .collect()
     }
 
-    /// Adds a run to a piece's progress and keeps it. Blocking.
+    /// Adds a run to a piece's progress and keeps it: what it did to the progress as the file had
+    /// it then, whichever process wrote it. Blocking.
     pub fn record(&self, id: &str, run: Run) -> io::Result<Outcome> {
         self.change(id, |progress| progress.add(run))
     }
 
-    /// Keeps that `step` of `passage` is passed, with those kept before. Blocking.
+    /// Keeps that these steps, each of its passage, are passed, with those kept before. Blocking.
+    pub fn pass_steps(&self, id: &str, steps: &BTreeSet<(String, u32)>) -> io::Result<()> {
+        self.change(id, |progress| {
+            for (passage, step) in steps {
+                progress.pass_step(passage, *step);
+            }
+        })
+    }
+
+    /// [`Store::pass_steps`], of one.
+    #[cfg(test)]
     pub fn pass_step(&self, id: &str, passage: &str, step: u32) -> io::Result<()> {
-        self.change(id, |progress| progress.pass_step(passage, step))
+        self.pass_steps(id, &BTreeSet::from([(passage.to_owned(), step)]))
     }
 
     /// Whether something is kept of this piece.
@@ -453,7 +467,7 @@ impl Store {
             config::private_folder(&self.folder)?;
             // Opened again at each look: a lock on a folder since replaced keeps no one out.
             let folder = fs::File::open(&self.folder)?;
-            match folder.try_lock() {
+            match (self.lock)(&folder) {
                 Ok(()) if is_at(&folder, &self.folder)? => return Ok(Some(folder)),
                 Ok(()) | Err(fs::TryLockError::WouldBlock) => {}
                 // Not a lock held but a folder that cannot have one: the progress is kept all
@@ -479,6 +493,21 @@ impl Store {
         }
     }
 
+    /// The name of a copy of `name` put aside now: one no other copy has.
+    fn free_aside(&self, name: &str) -> String {
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let first = format!("{name}.unreadable-{at}");
+        let mut aside = first.clone();
+        let mut copy = 1;
+        while fs::symlink_metadata(self.folder.join(&aside)).is_ok() {
+            copy += 1;
+            aside = format!("{first}-{copy}");
+        }
+        aside
+    }
+
     /// Changes a piece's progress and keeps it: one change at a time ([`Store::turn`]), the file
     /// read again each time. A file that was not read whole is kept aside first, and one of a
     /// newer format is refused (see the module).
@@ -492,16 +521,16 @@ impl Store {
             Err(error) => return Err(error),
         };
         if progress.newer() {
-            return Err(io::Error::other(format!(
-                "{name} is of a format newer than this version's ({FORMAT}), or unknown to it: \
-                 left as it is"
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "{name} is of a format newer than this version's ({FORMAT}), or unknown to it: \
+                     left as it is"
+                ),
+            ));
         }
         if let Some(bytes) = original.filter(|_| progress.held.lossy) {
-            let at = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs());
-            config::write_private(&self.folder, &format!("{name}.unreadable-{at}"), &bytes)?;
+            config::write_private(&self.folder, &self.free_aside(&name), &bytes)?;
         }
         let outcome = change(&mut progress);
         let json = progress.to_json().map_err(io::Error::other)?;
@@ -1170,6 +1199,55 @@ mod tests {
         store.wait = WAIT;
         store.record(ID, run(50, 2, 1)).unwrap();
         assert_eq!(store.load(ID).history.len(), 2);
+    }
+
+    #[test]
+    fn where_the_folder_cannot_be_locked_the_changes_take_turns_in_the_process() {
+        let (_home, mut store) = state();
+        store.lock = |_| Err(fs::TryLockError::Error(io::ErrorKind::Unsupported.into()));
+        store.record(ID, run(50, 1, 1)).unwrap();
+        assert!(store.turn().unwrap().folder.is_none(), "no lock");
+        let threads: Vec<_> = (0..8)
+            .map(|step| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    store.record(ID, run(100, 10, 0)).unwrap();
+                    store.pass_step(ID, "1-4", step).unwrap();
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let progress = store.load(ID);
+        assert_eq!((progress.stars, progress.history.len()), (1, 9));
+        assert_eq!(progress.ladder["1-4"], (0..8).collect::<BTreeSet<_>>());
+        store.forget(ID).unwrap();
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn copies_put_aside_in_the_same_second_are_all_kept() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        // More of them than the seconds they take.
+        let mut texts: Vec<String> = (0..8).map(|n| format!("not json {n}")).collect();
+        for text in &texts {
+            fs::write(file(&store, ID), text).unwrap();
+            store.record(ID, run(50, 1, 1)).unwrap();
+        }
+        let mut aside: Vec<String> = fs::read_dir(&store.folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains(".unreadable-"))
+            .map(|path| fs::read_to_string(path).unwrap())
+            .collect();
+        aside.sort();
+        texts.sort();
+        assert_eq!(aside, texts);
+        // Forgotten with the piece.
+        store.forget(ID).unwrap();
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
     }
 
     #[test]
