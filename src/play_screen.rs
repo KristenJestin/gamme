@@ -2140,7 +2140,7 @@ mod tests {
         let passed = [("1-4", all), ("5-8", all), ("1-8", &all[..7])];
         let table = Table::open_fixture(cx, "three-staves.musicxml", &passed);
         assert!(table.cx.update(|window, _| {
-            let where_he_stands = "Measures 1\u{2013}8, both hands, 100 %";
+            let where_he_stands = "The whole piece, both hands, 100 %";
             window.try_find_by_label(where_he_stands).is_some()
         }));
         table

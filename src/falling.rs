@@ -1360,9 +1360,15 @@ mod tests {
             .sum();
         let piece = Timeline::new(notes, vec![0.], 4_000.);
         let [whole, gone] = at_strengths(cx, piece, 500., true, [1., 0.]);
-        let mut all = whole.iter();
-        assert!(gone.iter().all(|quad| all.any(|other| other == quad)));
-        assert_eq!(whole.len() - gone.len(), cells, "only the notes are gone");
+        // One for one, in any order: a window sorts its quads by what they lie over.
+        let mut left = whole;
+        for quad in &gone {
+            let same = left.iter().position(|other| other == quad);
+            left.swap_remove(
+                same.unwrap_or_else(|| panic!("{quad:?} is not there with the notes")),
+            );
+        }
+        assert_eq!(left.len(), cells, "only the notes are gone");
         // The key the piece plays is still in its hand's colour.
         assert!(gone.iter().any(|quad| quad.1 == hex(theme::ACCENT)));
     }
