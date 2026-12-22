@@ -810,7 +810,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         Bounds, Context, Hsla, IntoElement, ParentElement as _, Render, ScaledPixels, Styled as _,
-        TestAppContext, VisualTestContext, Window, div, px, size,
+        TestAppContext, VisualTestContext, Window, div, point, px, size,
     };
 
     use super::{
@@ -1343,6 +1343,40 @@ mod tests {
         let faint = body(&weak, mix(ground, accent, 0.6));
         assert!(faint.is_some());
         assert_eq!(faint, body(&whole, accent));
+    }
+
+    /// A black key's note over a white one's and over a measure's line: seen through as it comes
+    /// in, it hides them once it is there.
+    #[gpui_kit::test]
+    fn a_note_coming_in_hides_neither_the_line_nor_the_note_behind_it(cx: &mut TestAppContext) {
+        let (behind, over) = (note(60, 300., 2_300.), note(61, 1_700., 2_600.));
+        let layout = roomy();
+        let place = |note: &Note| layout.note(note.key, note.on_ms, note.off_ms, 0.).unwrap();
+        let (under, rect) = (place(&behind), place(&over));
+        let (left, right) = (rect.x, rect.x + rect.w - 1.);
+        assert!(under.x + under.w > left && under.x + under.w <= right);
+        let row = |ms: f64| layout.row(ms, 0.);
+        let piece = Timeline::new(vec![behind, over], vec![0., 2_000.], 4_000.);
+        // Weaker, it is still coming at this moment; a little less so, it is there.
+        for (quads, there) in at_strengths(cx, piece, 0., false, [0.6, 0.8])
+            .iter()
+            .zip([false, true])
+        {
+            let scale = f32::from(quads[0].0.size.width) / 560.;
+            // The colour of a cell once everything is painted over it.
+            let seen = |x: f32, y: f32| {
+                let at = |cell: f32| ScaledPixels::from((cell + 0.5) * CELL * scale);
+                let at = point(at(x), at(y));
+                quads
+                    .iter()
+                    .filter(|quad| quad.0.contains(&at))
+                    .fold(quads[0].1, |under, quad| under.blend(quad.1))
+            };
+            // Its outline, down each side: over the other note and above it, on the line and off it.
+            let hides_note = seen(left, row(2_100.)) == seen(left, row(2_450.));
+            let hides_line = seen(right, row(2_000.)) == seen(right, row(1_900.));
+            assert_eq!((hides_note, hides_line), (there, there));
+        }
     }
 
     #[gpui_kit::test]

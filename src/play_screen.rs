@@ -2269,6 +2269,100 @@ mod tests {
         assert!(table.playing() && table.aided());
     }
 
+    /// The score alone, off the ladder, then the piece from its start to its end without a fault,
+    /// both hands at full speed; `midway` is what the player does halfway. The stars it leaves in
+    /// the piece's progress.
+    fn stars_of_a_whole_run(cx: &mut TestAppContext, midway: impl FnOnce(&mut Table<'_>)) -> u8 {
+        let mut table = at_the_last_step(cx);
+        table.click("rail-leave");
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
+        // The notes, seen whole before the run starts, are no aid to it.
+        assert_eq!(table.strength(), aid::FULL);
+        table.tick();
+        table.press("v");
+        table.press("v");
+        table.press("space");
+        table.tick();
+        let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
+        let mut due: Vec<(f64, u8)> = timeline.notes().iter().map(|n| (n.on_ms, n.key)).collect();
+        // Two staves in unison are one key.
+        due.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        due.dedup();
+        let half = due.len() / 2;
+        let mut midway = Some(midway);
+        for (at, (ms, key)) in due.into_iter().enumerate() {
+            table.go_to(ms);
+            table.strike(key);
+            if at == half {
+                midway.take().unwrap()(&mut table);
+            }
+        }
+        table.go_to(timeline.duration_ms() + 1.);
+        table.tick();
+        assert!(!table.playing(), "the piece is over");
+        transport.read_with(table.cx, |t, _| {
+            let (summary, _) = t.end().expect("the run has its end");
+            assert_eq!(summary.feat.speed, 100);
+            assert!(summary.feat.whole && !summary.feat.waited);
+        });
+        let kept = table.store.load(&table.id);
+        assert_eq!(kept.history.len(), 1);
+        kept.stars
+    }
+
+    #[gpui_kit::test]
+    fn a_whole_run_on_the_score_alone_earns_the_third_star(cx: &mut TestAppContext) {
+        assert_eq!(stars_of_a_whole_run(cx, |_| {}), 3);
+    }
+
+    #[gpui_kit::test]
+    fn the_notes_seen_while_it_plays_cost_a_whole_run_its_third_star(cx: &mut TestAppContext) {
+        let stars = stars_of_a_whole_run(cx, |table| {
+            for _ in 0..3 {
+                table.press("v");
+            }
+        });
+        assert_eq!(stars, 2);
+    }
+
+    #[gpui_kit::test]
+    fn the_notes_seen_on_a_pause_cost_a_whole_run_its_third_star_too(cx: &mut TestAppContext) {
+        let stars = stars_of_a_whole_run(cx, |table| {
+            table.press("space");
+            assert!(!table.playing());
+            for _ in 0..3 {
+                table.press("v");
+            }
+            table.press("space");
+            assert!(table.playing());
+        });
+        assert_eq!(stars, 2);
+    }
+
+    /// What a piece wholly learnt says of its notes before it is played whole.
+    const BACK_WHOLE: &str =
+        "The falling notes come back whole; the Score view plays without them.";
+
+    #[gpui_kit::test]
+    fn a_learnt_piece_says_its_notes_come_back_before_it_is_played_whole(cx: &mut TestAppContext) {
+        let all: &[u32] = &[0, 1, 2, 3, 4, 5, 6, 7];
+        let passed = [("1-4", all), ("5-8", all), ("1-8", all)];
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &passed);
+        assert_eq!(table.strength(), 0.);
+        assert!(table.says(BACK_WHOLE));
+        table.click("rail-whole");
+        assert!(table.playing());
+        assert_eq!(table.strength(), aid::FULL);
+    }
+
+    #[gpui_kit::test]
+    fn a_learnt_midi_piece_has_no_notes_to_bring_back(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[("1-4", 8), ("5-8", 8), ("1-8", 8)], true);
+        assert!(table.says("Every passage is learnt"));
+        assert!(!table.says(BACK_WHOLE));
+    }
+
     #[gpui_kit::test]
     fn a_midi_piece_never_fades(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[("1-4", 8), ("5-8", 7)], true);
