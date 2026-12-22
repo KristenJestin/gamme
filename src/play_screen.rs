@@ -37,7 +37,7 @@
 //! - The aid that fades (design §4.2, `aid.rs`): on the ladder, the falling notes under a score
 //!   are as strong as the step played says, none at the last. "Bring the notes back" has them whole
 //!   again, until it is turned off or the piece is left; it is offered where they are weaker than
-//!   whole. Alone, with no score to read, they never fade.
+//!   whole, and not while the parts' hands hide them in a low window. Alone, with no score to read, they never fade.
 //!
 //! Keys: Space plays and pauses, `v` changes the view, Left and Right move by measure, `+`, `-`
 //! and `0` zoom the score, `h` changes the hands played, `w` waits or not, `a` and `b` set the
@@ -859,14 +859,21 @@ impl PlayScreen {
         self.strength(ready, View::Both, false, cx) < aid::FULL
     }
 
-    /// Whether the notes can be brought back: they fade, in the view that has them and the score.
-    fn offers_back(&self, ready: &Ready, cx: &App) -> bool {
-        self.view == View::Both && self.fades(ready, cx)
+    /// Whether the notes can be brought back: they fade, in the view that has them and the score, and
+    /// have the room to be seen.
+    fn offers_back(&self, ready: &Ready, window: &Window, cx: &App) -> bool {
+        self.view == View::Both && !self.crowded(ready, window) && self.fades(ready, cx)
     }
 
     /// Whether the window is too low for a whole system over the falling notes and the parts' hands.
     fn low(ready: &Ready, window: &Window) -> bool {
         ready.score.is_some() && window.viewport_size().height < LOW
+    }
+
+    /// Whether the falling notes under the score leave it their room: the parts' hands are shown in a
+    /// low window.
+    fn crowded(&self, ready: &Ready, window: &Window) -> bool {
+        self.hands_open && Self::low(ready, window)
     }
 
     /// The transport hears whether any falling note is shown. Those hidden while the parts' hands are
@@ -884,11 +891,11 @@ impl PlayScreen {
     }
 
     /// Brings the falling notes back whole, or gives their fading back.
-    fn bring_back(&mut self, cx: &mut Context<Self>) {
+    fn bring_back(&mut self, window: &Window, cx: &mut Context<Self>) {
         let State::Ready(ready) = &self.state else {
             return;
         };
-        if !self.offers_back(ready, cx) {
+        if !self.offers_back(ready, window, cx) {
             return;
         }
         self.brought_back = !self.brought_back;
@@ -1177,7 +1184,7 @@ impl PlayScreen {
             .detach();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
             cx.emit(Back);
@@ -1203,7 +1210,7 @@ impl PlayScreen {
             }
             // A letter with Ctrl, Alt or Super is another shortcut's (the desktop's), not ours.
             "v" if !chorded => self.set_view(self.view.next(), cx),
-            "n" if !chorded => self.bring_back(cx),
+            "n" if !chorded => self.bring_back(window, cx),
             // The ladder leads them.
             "h" | "w" | "a" | "b" | "l" if self.laddered(cx) => {}
             "h" | "w" | "a" | "b" | "l" if !chorded => {
@@ -1231,7 +1238,7 @@ impl PlayScreen {
         }
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> PageHeader {
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> PageHeader {
         let p = palette(cx);
         let this = cx.entity().downgrade();
         let back = {
@@ -1303,12 +1310,13 @@ impl PlayScreen {
                             .ok();
                     })
                 };
-                let back = self.offers_back(ready, cx).then(|| {
+                let back = self.offers_back(ready, window, cx).then(|| {
                     let this = this.clone();
                     let label = aid::BRING_BACK;
                     Switch::new("play-notes-back", self.brought_back, label).on_click(
-                        move |_, _, cx| {
-                            this.update(cx, |screen, cx| screen.bring_back(cx)).ok();
+                        move |_, window, cx| {
+                            this.update(cx, |screen, cx| screen.bring_back(window, cx))
+                                .ok();
                         },
                     )
                 });
@@ -1468,7 +1476,7 @@ impl Render for PlayScreen {
                 self.mark_played(cx);
             }
         }
-        let header = self.header(cx);
+        let header = self.header(window, cx);
         let low = matches!(&self.state, State::Ready(ready) if Self::low(ready, window));
         let mut hands = None;
         let body = match &self.state {
@@ -1504,7 +1512,7 @@ impl Render for PlayScreen {
                 let body = div().flex_1().min_h_0().flex().flex_col();
                 match (self.view, score) {
                     (View::Both, Some(score)) => {
-                        let room = !(low && self.hands_open);
+                        let room = !self.crowded(ready, window);
                         body.child(div().flex_1().min_h_0().child(score))
                             .children(room.then(|| {
                                 div()
