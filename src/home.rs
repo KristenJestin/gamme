@@ -21,6 +21,7 @@ use gpui_kit::*;
 
 use crate::icons;
 use crate::library::{ImportError, Piece};
+use crate::meter;
 use crate::repository::LEVELS;
 use crate::shelf::{Fetch, Shelf};
 use crate::shelf_view::{
@@ -407,6 +408,7 @@ fn announce(results: Vec<Result<Piece, ImportError>>, cx: &mut App) {
 
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let drawn = meter::page("the home screen");
         let p = palette(cx);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -502,6 +504,7 @@ impl Render for Home {
             )
             .child(update)
             .child(self.dialogs.clone())
+            .children(drawn)
     }
 }
 
