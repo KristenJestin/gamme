@@ -79,6 +79,9 @@ pub struct ScoreView {
     retired: Vec<Arc<RenderImage>>,
     /// Whether the cursor was brought into view since the score was shown.
     shown: bool,
+    /// What stands around the score changed: the room it has is known once it is laid out, a frame
+    /// later, and the cursor is brought into view again then.
+    settling: bool,
     /// The measure (its number in the order of play) the view was last at: a still cursor that
     /// moves to another one (a seek) is brought into view.
     followed: Option<usize>,
@@ -99,6 +102,7 @@ impl ScoreView {
             drawing: None,
             retired: Vec::new(),
             shown: false,
+            settling: false,
             followed: None,
             scroll: ScrollHandle::new(),
         }
@@ -147,6 +151,7 @@ impl ScoreView {
     /// score comes back from another view, or the cursor jumped while it was still.
     pub fn reveal(&mut self, cx: &mut Context<Self>) {
         self.shown = false;
+        self.settling = true;
         cx.notify();
     }
 
@@ -259,6 +264,9 @@ impl ScoreView {
             // room they take grows, and an offset beyond it is cut short.
             let there = self.follow(cursor, page_width, !self.shown);
             self.shown |= there;
+            if std::mem::take(&mut self.settling) {
+                self.shown = false;
+            }
             if !self.shown {
                 window.request_animation_frame();
             }

@@ -46,7 +46,7 @@ piece plays and pauses, moves by measure and slows the piece down to 75, 50 or 2
 piano is ready (its first download), or with no audio output, the piece goes on in silence.
 
 Hands come from the score's staves: the upper staff is the right hand, the lower the left (of three
-or more, the upper half is the right hand, the middle one included). A MIDI
+or more, the upper half is the right hand, the middle one included; a lone staff goes by its average pitch). A MIDI
 file has no staves: its tracks (or the channels of a track) are given a hand by their names, or
 else by their pitch, the higher ones the right hand. **Hands** corrects them, staff by staff or
 track by track (right, left, or both split at the middle C). The piece pauses where it is, its score

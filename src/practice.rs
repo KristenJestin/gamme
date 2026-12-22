@@ -292,7 +292,8 @@ impl Practice {
     }
 
     /// The same choice, loop and keyboard, for the player that takes `player`'s place (the hands
-    /// of the piece's parts changed). The ladder leads no more: its passages may be others.
+    /// of the piece's parts changed). The ladder leads no more: it opens
+    /// again where the player now stands. The speed is the clock's ([`Practice::own_speed`]).
     pub fn carried(&self, chords: Arc<Chords>) -> Self {
         Self {
             a: self.a,
@@ -306,6 +307,14 @@ impl Practice {
     /// The player's own choice, whatever the ladder plays.
     pub fn choice(&self) -> Choice {
         self.choice
+    }
+
+    /// The player's own speed, in percent, whatever the ladder plays on `player`.
+    pub fn own_speed(&self, player: &Player) -> u32 {
+        match &self.led {
+            Some(led) => led.own_speed,
+            None => player.clock.speed().percent(),
+        }
     }
 
     /// The hands played now: the ladder's while it leads.
@@ -325,10 +334,7 @@ impl Practice {
     /// The ladder leads: `drive`'s hands, wait and speed, its measures looped. The clock is not
     /// moved.
     pub fn lead(&mut self, drive: &Drive, player: &Player) {
-        let own_speed = match &self.led {
-            Some(led) => led.own_speed,
-            None => player.clock.speed().percent(),
-        };
+        let own_speed = self.own_speed(player);
         self.led = Some(Led {
             choice: Choice {
                 playing: drive.step.playing,

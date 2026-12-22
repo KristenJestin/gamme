@@ -205,6 +205,11 @@ impl Library {
         self.change(id, |piece| piece.practice = Some(choice))
     }
 
+    /// A piece's metadata as it is now; none when it is not there.
+    pub fn piece(&self, id: &str) -> Option<Piece> {
+        is_id(id).then(|| read_piece(&self.root.join(id)))?
+    }
+
     /// The score's file of a piece.
     pub fn file(&self, piece: &Piece) -> PathBuf {
         self.root.join(&piece.id).join(&piece.file)
