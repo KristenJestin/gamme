@@ -121,6 +121,11 @@ impl Score {
     pub fn place(engraved: Engraved) -> Result<Self> {
         let options = usvg::Options {
             fontdb: fonts(),
+            // A score may name a picture: any file of the machine, which would be read.
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_data: Box::new(|_, _, _| None),
+                resolve_string: Box::new(|_, _| None),
+            },
             ..usvg::Options::default()
         };
         let mut pages = Vec::with_capacity(engraved.pages.len());
