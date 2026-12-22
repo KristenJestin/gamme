@@ -37,7 +37,7 @@ Linux only, on GPUI through `gpui-kit` and the shared `gpui-design-system`.
 | Word | Meaning |
 |---|---|
 | Piece | A score imported into the library: MusicXML or MEI (engraved), or MIDI (falling notes only). |
-| Part | The notes of one hand: the right hand is the upper staff, the left hand the lower one. A MIDI file has no staves: its tracks and channels are given a hand, which the player can correct. |
+| Part | The notes of one hand: the right hand is the upper staff, the left hand the lower one. A MIDI file has no staves: its tracks and channels are given a hand. The player can correct the hand of each staff or track. |
 | Passage | A few consecutive measures of a piece, the unit of practice (§4.1). |
 | Run | One play of a piece or a passage, from start to stop, at one speed, with one setting of the aid. |
 | Wait | A setting of a run: the clock stops at each note or chord until the player strikes it. |
@@ -129,9 +129,9 @@ step. Then passages are joined two by two, and so on up to the whole piece.
   back to where the player stood.
 - **Passed over**: a step whose hand has no note in the passage, and a step that only repeats an
   earlier one of the passage (both hands, slow, wait on, when one hand has no note). It is not kept
-  as passed: if the player corrects the hands of a MIDI file and there is now something to play in
-  it, the step opens again and comes first. The steps really passed stay passed, later ones
-  included.
+  as passed: if the player corrects the hands of a piece, engraved or MIDI, and there is now
+  something to play in it, the step opens again and comes first. The steps really passed stay
+  passed, later ones included.
 - **Leaving** the ladder to play freely is always possible. Stars are earned on the whole piece only
   (§5.3).
 
@@ -196,7 +196,8 @@ locally, never sent anywhere.
 
 - **Views**: score and falling notes together (the default), falling notes only, score only.
 - **Hands**: listen (the computer plays all), right hand, left hand, both. The computer plays the
-  part the player does not.
+  part the player does not. Which hand plays each staff (or each track of a MIDI file) is guessed,
+  and corrected with "Hands": right, left, or both split at the middle C, kept with the piece.
 - **Wait**, **speed** (25, 50, 75 or 100 %), **loop** A–B on measures, seek by measure.
 - **Sound**: the built-in piano, a SoundFont downloaded on first use into the data folder, with
   its progress shown (a small piano by default; a large concert grand as an option); or MIDI out

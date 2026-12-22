@@ -45,10 +45,14 @@ Repeats are played through, and the score's cursor goes back with them. The tran
 piece plays and pauses, moves by measure and slows the piece down to 75, 50 or 25 %. Until the
 piano is ready (its first download), or with no audio output, the piece goes on in silence.
 
-Hands come from the score's staves: the upper staff is the right hand, the lower the left. A MIDI
+Hands come from the score's staves: the upper staff is the right hand, the lower the left (of three
+or more, the upper half is the right hand, the middle one included; a lone staff goes by its average pitch). A MIDI
 file has no staves: its tracks (or the channels of a track) are given a hand by their names, or
-else by their pitch, the higher ones the right hand. **Hands** corrects them, part by part (right,
-left, or both split at the middle C), and the choice is kept with the piece.
+else by their pitch, the higher ones the right hand. **Hands** corrects them, staff by staff or
+track by track (right, left, or both split at the middle C). The piece pauses where it is, its score
+stays in place, and the choice is kept with a piece of the library. On the practice ladder, a step
+that was not needed because its hand had no note opens again if it now has some; the steps you
+passed stay passed.
 
 Keys: `Space` plays and pauses, `v` changes the view, `←` and `→` move by measure, `+`, `-` and
 `0` zoom the score, `h`, `w`, `a`, `b` and `l` practise (Practice, below), `Escape` goes back to the pieces.
