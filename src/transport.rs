@@ -228,8 +228,8 @@ impl Transport {
         self.look_for_the_end(cx) || judged
     }
 
-    /// [`Transport::look`], before the clock is sent elsewhere or another judge made: the piece may
-    /// have ended since the last tick, and that run is over. While it plays, the next tick is soon
+    /// [`Transport::look`], before the clock is sent elsewhere, what it plays by is changed or another
+    /// judge is made: the piece may have ended since the last tick, and that run is over. While it plays, the next tick is soon
     /// enough.
     fn look_if_stopped(&mut self, cx: &mut Context<Self>) {
         if !self.player.clock.playing() {
@@ -485,6 +485,8 @@ impl Transport {
         self.aided_run = 0;
         self.aided = false;
         self.begun = false;
+        // Made while the piece plays, its run starts with what is shown now.
+        self.follow_aid();
         if let Some(end) = &mut self.end {
             // The new judge counts its runs from 0: the end shown is no run of it.
             end.run = u64::MAX;
@@ -494,6 +496,7 @@ impl Transport {
 
     /// A wait that cannot be had (listening, no keyboard) is not turned on.
     pub fn set_wait(&mut self, wait: bool, cx: &mut Context<Self>) {
+        self.look_if_stopped(cx);
         if self.practice.set_wait(wait, &self.player) {
             cx.emit(self.practice.choice());
             cx.notify();
@@ -502,16 +505,19 @@ impl Transport {
 
     /// `a` and `b`: the loop starts, or ends, with the measure the piece is in.
     pub fn set_a(&mut self, cx: &mut Context<Self>) {
+        self.look_if_stopped(cx);
         self.practice.set_a(&self.player);
         cx.notify();
     }
 
     pub fn set_b(&mut self, cx: &mut Context<Self>) {
+        self.look_if_stopped(cx);
         self.practice.set_b(&self.player);
         cx.notify();
     }
 
     pub fn clear_loop(&mut self, cx: &mut Context<Self>) {
+        self.look_if_stopped(cx);
         self.practice.clear_loop(&self.player);
         cx.notify();
     }
@@ -855,6 +861,7 @@ impl Render for Transport {
             .width(px(104.))
             .on_choose(move |index, _, cx| {
                 this.update(cx, |t, cx| {
+                    t.look_if_stopped(cx);
                     t.player.set_speed(SPEEDS[index]);
                     cx.notify();
                 })
