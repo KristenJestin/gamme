@@ -424,10 +424,39 @@ impl Timeline {
             }
         }
 
+        // Verovio cuts the times of its MIDI to the tick before, but not those of its timemap. A
+        // barline may fall between two ticks, past a repeat sign inside a measure (on a 64th note,
+        // say): its notes are then up to a tick early, which in a slow piece is more than
+        // `BARLINE_MS`. They are put back on it.
+        let barlines: Vec<(f64, f64)> = events
+            .iter()
+            .filter(|event| event.measure_on.is_some())
+            .map(|event| (event.qstamp * read.ticks_per_beat as f64, event.tstamp))
+            .collect();
+        let struck_at = |note: &Raw| {
+            let tick = note.start;
+            let on = read.tempo.ms(tick);
+            let next = barlines.partition_point(|&(at, _)| at < tick as f64);
+            let Some(&(at, barline)) = barlines.get(next) else {
+                return on;
+            };
+            // A whole tick before is another moment: a grace note, in the slowest pieces.
+            let cut = at - (tick as f64) < 1. - 1e-6;
+            let early = barline - on;
+            // Where the two do not tell the same time (the tempo changed on such a barline, and is
+            // cut with it), no more than a tick and the timemap's rounding is made up for.
+            let most = read.tempo.ms(tick + 1) - on + 1.;
+            // The shortest notes may be over by then.
+            let sounds = barline < read.tempo.ms(note.end);
+            match cut && early > BARLINE_MS && early <= most && sounds {
+                true => barline,
+                false => on,
+            }
+        };
         let times: Vec<(f64, f64)> = read
             .notes
             .iter()
-            .map(|note| (read.tempo.ms(note.start), read.tempo.ms(note.end)))
+            .map(|note| (struck_at(note), read.tempo.ms(note.end)))
             .collect();
         let struck = |onset: &Onset, key: Option<u8>| {
             read.notes.iter().zip(&times).any(|(note, &(on, _))| {
@@ -807,6 +836,17 @@ pub mod testing {
         std::fs::write(&piece, slower).unwrap();
         let engraver = Engraver::start(Some(folder.path().join("gamme")));
         engraver.engrave(&piece).unwrap()
+    }
+
+    /// `slow-upbeat.musicxml`: a repeat sign inside a measure, on a very short note of a slow piece.
+    pub fn cut_inside_a_measure() -> Timeline {
+        let folder = tempfile::tempdir().unwrap();
+        let piece = folder.path().join("slow-upbeat.musicxml");
+        let score = include_str!("../tests/fixtures/slow-upbeat.musicxml");
+        std::fs::write(&piece, score).unwrap();
+        let engraver = Engraver::start(Some(folder.path().join("gamme")));
+        let engraved = engraver.engrave(&piece).unwrap();
+        Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap()
     }
 
     pub fn rounded_apart() -> Timeline {
@@ -1302,6 +1342,55 @@ mod tests {
             })
             .collect();
         assert_eq!(counts, [6, 4, 6, 4, 2]);
+    }
+
+    /// The sign falls inside measure 2 of `slow-upbeat.musicxml`: measures 1 and 2 as far as the
+    /// sign, both again, the upbeat after the sign, then 3. Each plays the notes written in it.
+    #[test]
+    fn a_repeat_sign_inside_a_measure_leaves_each_note_in_its_measure() {
+        let timeline = testing::cut_inside_a_measure();
+        let played: Vec<Vec<u8>> = (0..timeline.measure_count())
+            .map(|measure| {
+                let of = |note: &&Note| note.measure as usize == measure;
+                let mut keys: Vec<u8> = timeline.notes().iter().filter(of).map(|n| n.key).collect();
+                keys.sort_unstable();
+                keys
+            })
+            .collect();
+        let (first, second) = (vec![48, 72, 74], vec![50, 52, 76, 77]);
+        let wanted = [
+            first.clone(),
+            second.clone(),
+            first,
+            second,
+            vec![79],
+            vec![53, 81],
+        ];
+        assert_eq!(played, wanted);
+    }
+
+    /// At 10 quarters a minute a tick lasts 12.5 ms: a note of one tick, cut from a barline almost a
+    /// tick later, is over when the barline comes.
+    #[test]
+    fn a_note_put_back_on_its_barline_still_ends_after_it_starts() {
+        let beat = u32::from(PPQ);
+        let upper = vec![
+            note(0, 72, true),
+            note(beat, 72, false),
+            note(0, 74, true),
+            note(1, 74, false),
+        ];
+        let midi = smf(vec![vec![meta(0, tempo(6_000_000))], upper]);
+        let barline = Event {
+            qstamp: 1. + 0.99 / f64::from(PPQ),
+            ..event(6013., &[], Some("m2"))
+        };
+        let events = [event(0., &[], Some("m1")), barline];
+        let timeline = Timeline::from_engraved(&midi, &events, &HashMap::new()).unwrap();
+        assert_eq!(timeline.notes().len(), 2);
+        for note in timeline.notes() {
+            assert!(note.off_ms > note.on_ms, "{note:?}");
+        }
     }
 
     #[test]
