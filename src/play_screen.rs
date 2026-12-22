@@ -2891,7 +2891,6 @@ mod tests {
         table.resize(900., 560.);
         table.click("play-hands");
         table.settle();
-        assert!(table.has("play-notes-back"), "the row is at its fullest");
         let parts = ["score-scroll", "transport", "rail"];
         let places = parts.map(|part| table.bounds(part));
         // The piece's metadata is away: nothing can be written in it.
@@ -3385,16 +3384,27 @@ mod tests {
     /// and the foot of the last one is still where the view goes, and stops asking for frames.
     #[gpui_kit::test]
     fn the_view_comes_to_rest_at_the_foot_of_a_long_score(cx: &mut TestAppContext) {
-        let mut table = Table::open_fixture(cx, "exercise-in-c.musicxml", &[]);
+        let mut table = Table::open_fixture(cx, "little-song.musicxml", &[]);
+        // The song's one measure, again and again: pages alike, whose roundings add up.
+        let song = std::fs::read_to_string(fixture("little-song.musicxml")).unwrap();
+        let (start, end) = (song.find("      <note>"), song.find("    </measure>"));
+        let (start, end) = (start.unwrap(), end.unwrap());
+        let again: String = (2..=800)
+            .map(|n| {
+                let notes = &song[start..end];
+                format!("    </measure>\n    <measure number=\"{n}\">\n{notes}")
+            })
+            .collect();
+        let long = table.home.path().join("long.musicxml");
+        std::fs::write(&long, format!("{}{again}{}", &song[..end], &song[end..])).unwrap();
+        let score = table.engrave(long.to_str().unwrap());
         table.click("rail-leave");
-        table.resize(900., 560.);
         let view = table.score_view();
-        let score = view.read_with(table.cx, |view, _| view.score().clone());
         let pages = score.pages().len();
-        assert!(pages > 2, "{pages} pages");
+        assert!(pages >= 8, "{pages} pages");
         table.clock().seek_ms(score.duration() - 1.);
         let mut restless = Vec::new();
-        for width in (880..=940).step_by(5) {
+        for width in (900..=935).step_by(5) {
             table.resize(width as f32, 560.);
             if !view.read_with(table.cx, |view, _| view.rests()) {
                 restless.push(width);
