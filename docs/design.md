@@ -10,8 +10,8 @@ issues; an issue that needs more than its own text gets a document of its own in
 from here.
 
 It describes the whole of Gamme, built or not. v0.1 is released; the game of v0.2 (§5) is built, in
-the betas; of the method of v0.3 (§4), the ladder and the fingerings are built, the rest is not, nor
-are the pieces by level of v0.4 (§7). What is built is described in the [README](../README.md).
+the betas; of the method of v0.3 (§4), all is built but the help, and the pieces by level of v0.4
+(§7) are not. What is built is described in the [README](../README.md).
 
 ## 1. What Gamme is, and what it is not
 
@@ -95,8 +95,8 @@ teachers, and what a Royal College of Music study of an AR piano app measured (i
 pieces without staff notation, and their sight-reading developed more slowly). Gamme keeps their
 pull (the game, the immediate answer) and works against their flaw.
 
-This section is v0.3's (§10): the ladder and the fingerings on the falling notes are built; the
-fading aid and the help are not yet.
+This section is v0.3's (§10): the ladder, the aid that fades and the fingerings on the falling notes
+are built; the help is not yet.
 
 ### 4.1 The practice ladder
 
@@ -145,8 +145,28 @@ Its progress is kept with a piece of the library: a file opened without importin
 ### 4.2 The aid that fades
 
 The score is always on screen. The falling notes are an aid whose strength follows the mastery of
-the passage: full on the first steps, fainter and shorter as steps are passed, gone at the last.
+the passage: full on the first steps, fainter and later as steps are passed, gone at the last.
 The player can bring it back at any time; the third star is only earned without it (§5.3).
+
+- **The strength** is the played step's (§4.1), an earlier step played again included:
+
+  | Step | 1, 2, 3 | 4 | 5 | 6 | 7 | 8 |
+  |---|---|---|---|---|---|---|
+  | Strength | 100 % | 80 % | 60 % | 45 % | 30 % | none |
+
+  A joined passage starts at step 4, so at 80 %.
+- **What it does**: a note takes that share of its colour, its finger with it, and is seen that share
+  of the three seconds ahead. It is never shorter: its length says how long to hold the key.
+- **What stays**: the keyboard, the keys that sound and those struck, the judgements. A faint note is
+  whole again while its judgement flashes on it.
+- **"Bring the notes back"**, beside the views, has them whole at once, and gives the fading back. It
+  is there when the step fades them under the score, and is not kept once the piece is left.
+- **Never faded**: the falling notes with no score on screen, as nothing would be left to read (a MIDI
+  piece, and the "Falling notes" view at every step), and any piece out of the ladder.
+- **The third star**: a run in which the notes of a step that fades them were seen whole, brought back
+  or in the "Falling notes" view, even for a moment or on a pause, is played with the aid: no third
+  star. The step itself is passed all the same. Today a run on the ladder earns no star at all
+  (§4.1): this holds whatever becomes of that.
 
 ### 4.3 Fingerings
 

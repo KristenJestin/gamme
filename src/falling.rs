@@ -20,6 +20,11 @@
 //! is near the keys, and on its key, and its word rises over the key and fades, a cell at a time:
 //! one word for the notes of a chord judged alike.
 //!
+//! The notes may be weaker than whole ([`faded`], from the ladder's step: `aid.rs`), down to none:
+//! fainter, their fingers with them, and shown later, never shorter. A note judged is whole again as
+//! its judgement flashes. The rest is as it is with whole notes: the keyboard, the keys that
+//! sound, the lines of the measures, the judgements.
+//!
 //! The hit effects (`effects.rs`) are drawn over them when they are chosen; off, as they are by
 //! default, nothing here changes.
 
@@ -30,6 +35,7 @@ use gpui_design_system::Palette;
 use gpui_design_system::color::{contrast, hex, mix};
 use gpui_kit::*;
 
+use crate::aid;
 use crate::effects::{self, Effects};
 use crate::flash::{self, Flashes, Inks};
 use crate::keyboard::{Keyboard, Lights, is_black};
@@ -425,11 +431,39 @@ pub fn falling(
     now: Instant,
     p: &Palette,
 ) -> impl IntoElement {
+    faded(
+        timeline,
+        keyboard,
+        position,
+        aid::FULL,
+        lights,
+        flashes,
+        now,
+        p,
+    )
+}
+
+/// [`falling`], its notes at `strength` (`aid.rs`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one canvas: what it draws, and how strong"
+)]
+pub fn faded(
+    timeline: Arc<Timeline>,
+    keyboard: Keyboard,
+    position: f64,
+    strength: f32,
+    lights: Lights,
+    flashes: Flashes,
+    now: Instant,
+    p: &Palette,
+) -> impl IntoElement {
     let look = Look::of(p);
     let notes = canvas(
         |_, _, _| {},
         move |bounds, (), window, cx| {
             let shown = Shown {
+                strength,
                 lights: &lights,
                 flashes: &flashes,
                 now,
@@ -457,8 +491,10 @@ pub fn falling(
         .child(notes)
 }
 
-/// What is lit and judged from outside the piece, at the frame's moment.
+/// How strong the notes are, and what is lit and judged from outside the piece, at the frame's
+/// moment.
 struct Shown<'a> {
+    strength: f32,
     lights: &'a Lights,
     flashes: &'a Flashes,
     now: Instant,
@@ -526,6 +562,20 @@ fn paint(
             _ => color,
         }
     };
+    // How much of its colours a note shows over the ground: whole as its judgement flashes on it.
+    let shows = |index: usize, note: &Note| {
+        let due = note.on_ms - position;
+        let shows = aid::shows(shown.strength, due, LOOKAHEAD_MS);
+        match shown.flashes.on_note(index, now) {
+            Some(f) if shows > 0. && due.abs() <= flash::NEAR_MS => shows.max(f.strength(now)),
+            _ => shows,
+        }
+    };
+    // Opaque, so that a note still hides what it lies over.
+    let faint = |color: Hsla, shows: f32| match shows < aid::FULL {
+        true => mix(look.ground, color, shows),
+        false => color,
+    };
     let mut sounding: [Option<Hand>; 128] = [None; 128];
     for black in [false, true] {
         for (index, note) in coming
@@ -537,8 +587,12 @@ fn paint(
                 sounding[usize::from(note.key)] = Some(note.hand);
             }
             if let Some(rect) = layout.note(note.key, note.on_ms, note.off_ms, position) {
+                let shows = shows(index, note);
+                if shows <= 0. {
+                    continue;
+                }
                 for (cell, color) in note_cells(rect, color_of(index, note)) {
-                    quad(cell, color);
+                    quad(cell, faint(color, shows));
                 }
             }
         }
@@ -558,7 +612,8 @@ fn paint(
         let Some(figure) = timeline.finger(note) else {
             continue;
         };
-        if note.off_ms <= position {
+        let shows = shows(index, note);
+        if note.off_ms <= position || shows <= 0. {
             continue;
         }
         let Some(finger) = layout.finger(own, &near) else {
@@ -570,12 +625,12 @@ fn paint(
         let ink = match finger.above {
             true => look.text,
             false => {
-                quad(plate, Look::outline(color_of(index, note)));
+                quad(plate, faint(Look::outline(color_of(index, note)), shows));
                 hex(theme::PAPER)
             }
         };
         for run in figure_cells(figure, plate, finger.plate.times) {
-            quad(run, ink);
+            quad(run, faint(ink, shows));
         }
     }
     // Now: a dashed line across, where the notes meet the keys.
@@ -748,7 +803,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gpui_design_system::appearance::{Appearance, Source, appear};
-    use gpui_design_system::color::{contrast, hex};
+    use gpui_design_system::color::{contrast, hex, mix};
     use gpui_design_system::omarchy::palette_from_toml;
     use gpui_design_system::theme::Shade;
     use gpui_design_system::{Identity, Theme, palette};
@@ -759,7 +814,7 @@ mod tests {
     };
 
     use super::{
-        CELL, KEY_CONTRAST, LOOKAHEAD_MS, Layout, Look, PLATES, Rect, falling, figure_cells,
+        CELL, KEY_CONTRAST, LOOKAHEAD_MS, Layout, Look, PLATES, Rect, faded, falling, figure_cells,
         note_cells, on_grid, word_place, word_tall,
     };
     use crate::effects::{Effects, Strength};
@@ -1188,6 +1243,168 @@ mod tests {
             .iter()
             .filter_map(|quad| Some((quad.bounds, quad.background.as_solid()?)))
             .collect()
+    }
+
+    /// A piece held at a moment, its notes at a strength of their own.
+    struct Weaker {
+        piece: Arc<Timeline>,
+        position: f64,
+        strength: f32,
+        lights: Lights,
+        flashes: Flashes,
+        now: Instant,
+    }
+
+    impl Render for Weaker {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = palette(cx);
+            div().size_full().child(faded(
+                self.piece.clone(),
+                Keyboard::fit(48, 71),
+                self.position,
+                self.strength,
+                self.lights.clone(),
+                self.flashes.clone(),
+                self.now,
+                &p,
+            ))
+        }
+    }
+
+    /// What is painted of `piece` at `position` for each of `strengths`, in the window of [`roomy`];
+    /// `judged`: its first note struck there, perfect.
+    fn at_strengths<const N: usize>(
+        cx: &mut TestAppContext,
+        piece: Timeline,
+        position: f64,
+        judged: bool,
+        strengths: [f32; N],
+    ) -> [Vec<(Bounds<ScaledPixels>, Hsla)>; N] {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let (lights, mut flashes, now) = (Lights::default(), Flashes::default(), Instant::now());
+        if judged {
+            let key = piece.notes()[0].key;
+            lights.press_at(key, now);
+            let judgement = Judgement {
+                grade: Grade::Perfect,
+                key,
+                note: Some(0),
+                measure: 0,
+                pass: 0,
+                offset_ms: Some(0.),
+                timed: true,
+                speed: 1.,
+                at_ms: position,
+            };
+            flashes.add(&judgement, now);
+        }
+        let (view, cx) = cx.add_window_view(|_, _| Weaker {
+            piece: Arc::new(piece),
+            position,
+            strength: 1.,
+            lights,
+            flashes,
+            now,
+        });
+        cx.simulate_resize(size(px(560.), px(500.)));
+        strengths.map(|strength| {
+            view.update(cx, |view, cx| {
+                view.strength = strength;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            painted(cx)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn weaker_notes_are_fainter_and_come_later_never_shorter(cx: &mut TestAppContext) {
+        let (near, far) = (note(60, 500., 1_700.), note(64, 2_500., 2_900.));
+        let piece = Timeline::new(vec![near, far], vec![0.], 4_000.);
+        let [whole, weak] = at_strengths(cx, piece, 0., false, [1., 0.6]);
+        let cells = |note: &Note| {
+            let rect = roomy().note(note.key, note.on_ms, note.off_ms, 0.).unwrap();
+            note_cells(rect, hex(theme::ACCENT)).len()
+        };
+        // The note three seconds ahead is still to come; everything else is where it was.
+        assert_eq!(whole.len() - weak.len(), cells(&far));
+        let mut places = whole.iter().map(|quad| quad.0);
+        assert!(weak.iter().all(|quad| places.any(|place| place == quad.0)));
+        // The one near the keys is as long as before, in less of its colour.
+        let ground = Look::of(&theme::nocturne(Shade::Dark)).ground;
+        let body = |quads: &[(Bounds<ScaledPixels>, Hsla)], color: Hsla| {
+            quads.iter().find(|quad| quad.1 == color).map(|quad| quad.0)
+        };
+        let accent = hex(theme::ACCENT);
+        assert_eq!(body(&weak, accent), None);
+        let faint = body(&weak, mix(ground, accent, 0.6));
+        assert!(faint.is_some());
+        assert_eq!(faint, body(&whole, accent));
+    }
+
+    #[gpui_kit::test]
+    fn without_its_notes_the_keyboard_its_lit_keys_and_the_judgements_stay(
+        cx: &mut TestAppContext,
+    ) {
+        // The first sounds, struck and judged; the piece plays the second.
+        let notes = vec![note(64, 400., 1_400.), note(60, 500., 1_700.)];
+        let cells: usize = notes
+            .iter()
+            .map(|note| {
+                let rect = roomy().note(note.key, note.on_ms, note.off_ms, 500.);
+                note_cells(rect.unwrap(), hex(theme::ACCENT)).len()
+            })
+            .sum();
+        let piece = Timeline::new(notes, vec![0.], 4_000.);
+        let [whole, gone] = at_strengths(cx, piece, 500., true, [1., 0.]);
+        // One for one, in any order: a window sorts its quads by what they lie over.
+        let mut left = whole;
+        for quad in &gone {
+            let same = left.iter().position(|other| other == quad);
+            left.swap_remove(
+                same.unwrap_or_else(|| panic!("{quad:?} is not there with the notes")),
+            );
+        }
+        assert_eq!(left.len(), cells, "only the notes are gone");
+        // The key the piece plays is still in its hand's colour.
+        assert!(gone.iter().any(|quad| quad.1 == hex(theme::ACCENT)));
+    }
+
+    #[gpui_kit::test]
+    fn a_weaker_note_is_whole_as_it_is_judged(cx: &mut TestAppContext) {
+        let piece = Timeline::new(vec![note(60, 500., 1_700.)], vec![0.], 4_000.);
+        let [whole, weak] = at_strengths(cx, piece, 500., true, [1., 0.3]);
+        assert!(weak == whole);
+    }
+
+    #[gpui_kit::test]
+    fn the_fingers_fade_with_their_notes(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let engraver = crate::engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/five-fingers.musicxml");
+        let engraved = engraver.engrave(&file).unwrap();
+        let piece = Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+            .unwrap()
+            .with_fingers(&engraved.fingers);
+        let drawn = at_strengths(cx, piece, 0., false, [1., 0.6, 0.]);
+        // The figures alone are drawn in rows thinner than a cell, which the line above a C is wide.
+        let paper = hex(theme::PAPER);
+        let thin = |quads: &[(Bounds<ScaledPixels>, Hsla)], color: Hsla| {
+            let figures = quads.iter().filter(|quad| quad.1 == color);
+            let low = figures.map(|quad| quad.0.size.height);
+            low.filter(|&height| height < drawn[0][1].0.size.width)
+                .count()
+        };
+        let ground = Look::of(&theme::nocturne(Shade::Dark)).ground;
+        let faint = mix(ground, paper, 0.6);
+        assert!(thin(&drawn[0], paper) > 0);
+        assert_eq!(thin(&drawn[1], paper), 0);
+        assert!(thin(&drawn[1], faint) > 0);
+        assert_eq!((thin(&drawn[2], paper), thin(&drawn[2], faint)), (0, 0));
     }
 
     /// Two keys struck and judged, seen at a moment of its own.

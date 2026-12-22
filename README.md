@@ -12,9 +12,9 @@ piece engraved and falling over a keyboard and plays it with a built-in piano or
 your MIDI keyboard lighting and sounding its keys, practice with one hand or both (the piece
 waiting for you, or looping over a few measures), every note you play judged as you play it, with a
 combo and a score, the end of a run with its stars and the measures to rework, and the machinery to
-publish, install and update the app, the stars and best scores kept per piece, and the practice
-ladder, which teaches a piece a few measures at a time, and the fingerings of the score on the falling
-notes. The aid that fades comes next.
+publish, install and update the app, the stars and best scores kept per piece, the practice ladder,
+which teaches a piece a few measures at a time, its falling notes fading as you master them, and the
+fingerings of the score on the falling notes.
 
 ## The library
 
@@ -61,7 +61,8 @@ that was not needed because its hand had no note opens again if it now has some;
 passed stay passed.
 
 Keys: `Space` plays and pauses, `v` changes the view, `←` and `→` move by measure, `+`, `-` and
-`0` zoom the score, `h`, `w`, `a`, `b` and `l` practise (Practice, below), `Escape` goes back to the pieces.
+`0` zoom the score, `h`, `w`, `a`, `b` and `l` practise (Practice, below), `n` brings the notes back
+(The practice ladder, below), `Escape` goes back to the pieces.
 
 ## The practice ladder
 
@@ -78,6 +79,13 @@ waiting for you; both hands without the wait; then 60, 75, 90 and 100 %.
   measure) counts for nothing and takes nothing away; a pause changes nothing.
 - **A step passed** pauses the piece until you go on, and is kept with the piece; the count of
   clean runs is not.
+- **The falling notes fade** as you climb, so that you come to read the score: whole for the first
+  three steps, then fainter and seen less far ahead at each step, their fingers with them, and gone at
+  the last. A note is never shorter: its length says how long to hold the key. The keyboard, its lit
+  keys and the judgements stay. **Bring the notes back** (`n`), beside the views, shows them whole
+  whenever you need them, and turned off gives the fading back. With no score on screen there is
+  nothing to read instead, so the notes never fade in the **Falling notes** view, nor in a MIDI piece.
+  Seeing them whole takes nothing from the step: it is passed all the same.
 - The passages come in order, the later ones locked. Once learnt they are joined two by two, from
   “both hands” without the wait, up to the whole piece. The map at the foot of the column shows
   them all: click one to see its steps, and a step you passed to practise it again.
