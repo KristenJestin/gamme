@@ -2208,8 +2208,6 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "url",
- "verovio",
- "verovio-data",
  "verovio-sys",
  "zip",
 ]
@@ -4535,9 +4533,6 @@ name = "midly"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "207d755f4cb882d20c4da58d707ca9130a0c9bc5061f657a4f299b8e36362b7a"
-dependencies = [
- "rayon",
-]
 
 [[package]]
 name = "mime"
@@ -7944,40 +7939,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "verovio"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13ccde4a41b98601aa80615c198cf361fd2eff13c58b4c283976b15a95b44fc3"
-dependencies = [
- "base64 0.22.1",
- "cxx",
- "midly",
- "roxmltree 0.21.2",
- "serde",
- "serde_json",
- "tempfile",
- "verovio-data",
- "verovio-sys",
-]
-
-[[package]]
-name = "verovio-data"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ece06b81cc876a53b5b42dc5b3374478fa16f73a2c9409cf0f3b72ab7b3ebf22"
-dependencies = [
- "include_dir",
-]
-
-[[package]]
 name = "verovio-sys"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b57b6ae0a8f1008eba0c8766dd1437e1a7b380560ff2b9ad336634ee33c4a400"
+version = "6.5.0"
 dependencies = [
  "cc",
  "cxx",
  "cxx-build",
+ "include_dir",
 ]
 
 [[package]]
