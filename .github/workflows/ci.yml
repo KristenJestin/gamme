@@ -101,13 +101,7 @@ jobs:
         timeout-minutes: 5
         env:
           GAMME_BIN: ${{ runner.temp }}/gamme
-        run: |
-          touch "$RUNNER_TEMP/stamp" && sleep 1
-          tools/test-install.sh
-      # Temporary, with the broken update: every file written on the runner since the test began.
-      - name: What the test left outside its folder
-        if: always()
-        run: sudo find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run \) -prune -o -newer "$RUNNER_TEMP/stamp" -print
+        run: tools/test-install.sh
       # The margin left on the runner, read even when a step above failed.
       - name: Disk left
         if: always()
