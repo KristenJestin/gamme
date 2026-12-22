@@ -264,7 +264,7 @@ Known limits:
 - a keyboard unplugged is seen within about a fifth of a second, so its keys and pedal are let go
   up to that late; one that goes and comes back faster still (a loose cable) may stay silent, what
   was held on it still held, until it is unplugged longer or connected to again from the settings:
-  **Look again** does it for the input chosen; with every port listened to, choose the keyboard;
+  **Look again** does it, for the input chosen or for every port;
 - on a MIDI output your sustain pedal goes on the piece's channel, so while you hold it the
   piece's notes ring on too, as they would on the piano itself. On a pause, a seek or the end of
   the piece it is let up for you, which also ends the notes you hold by the pedal alone (a key you let
@@ -288,7 +288,7 @@ The **settings page** (the Settings button of the home screen) chooses:
 - **MIDI**: the output the piece sounds on (the built-in piano until a port is chosen) and the
   input the keys are read from (every port, or one; the change applies at once), as ALSA lists
   them, with **Look again** to list a piano plugged in meanwhile, and to connect again to the input
-  chosen. A port is kept by its name, not
+  chosen, or to every one. A port is kept by its name, not
   by the numbers ALSA changes at each start. Two identical devices (the same name once the numbers
   are gone) are both listed: the first by ALSA's numbers keeps the name, the next ones are
   *Name (2)*, *Name (3)*, and each can be chosen, for the output and the input alike. A name kept
