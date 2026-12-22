@@ -2769,7 +2769,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn each_kind_not_saved_is_said_until_it_is(cx: &mut TestAppContext) {
-        let mut table = Table::open(cx, &[], true);
+        let table = Table::open(cx, &[], true);
         table.screen.update(table.cx, |screen, _| {
             let said = |screen: &PlayScreen| screen.unsaved.last().map(|(what, _)| *what);
             for what in [Unsaved::Hands, Unsaved::Step] {
