@@ -1,7 +1,7 @@
 # PDMX: its licence, and a selection of piano pieces
 
-Research for the pieces by level of v0.4 ([`design.md`](design.md) §7, issue #25; issue #26 will use
-it). Read on 22 December 2026. **This is a reading of public sources, not legal advice.**
+Research for the pieces by level of v0.4 ([`design.md`](design.md) §7, issue #25), and what
+issue #26 made of it (section 5). Read on 22 December 2026. **This is a reading of public sources, not legal advice.**
 
 In short:
 
@@ -10,7 +10,7 @@ In short:
   copyright.
 - **Gamme may ship a chosen set of these files**, if each is CC0, its own text claims nothing else,
   and its composer has been dead for 100 years. A credit to PDMX is enough.
-- **254,077 scores leave 493 candidates**, from which 60 are proposed over 5 levels, about 1 MB in all.
+- **254,077 scores leave 493 candidates**, from which 60 were chosen over 5 levels, under 1 MB in all.
 - **PDMX's complexity score is too coarse to give the levels**: three useful values, and two uploads
   of one piece can differ. The levels come from measures of the score instead.
 
@@ -143,12 +143,11 @@ can come later under a looser rule, their dates of publication checked for the U
 [*Gnossiennes*](https://en.wikipedia.org/wiki/Gnossiennes) 4 to 6 were first published in 1968, so
 only the first three may be used. For the same
 reason Chopin's Waltz in A minor B. 150 and Nocturne in C minor B. 108 are left out until their
-first publication is checked. **The first publication of the 60 was not verified one by one.** Those to
-check first are those thought to have come out after their composer's death, among them Bach's
-preludes and his wife's notebook, Mozart K. 2 and K. 397, *Für Elise*, Scarlatti K. 32, Schubert
-D. 915 and Chopin Op. 72.
+first publication is checked. That of each piece that ships is in section 5.
 
 ### The proposed list
+
+**This is the list as proposed; section 5 says what replaced ten of its files.**
 
 The last step, from 493 candidates to 60, is a choice by hand: known works, varied composers, 12 per
 level, original piano or harpsichord music. All 60 are CC0, on two staves, and their file's composer
@@ -330,9 +329,172 @@ It is good for one thing: a first sort, 1 against 3.
 | 7 | Change the files or leave them as they are | **Change them**: remove the uploader's link, and keep title, composer, level and source in a list of Gamme's own. The files' titles are not reliable enough to show |
 | 8 | The credit | **The text of section 1**, in the README and in the app |
 
-## 5. Not verified
+## 5. The sixty that ship
 
-- The scores were read by a program, not played or proofread. Wrong notes are possible. None was
-  opened in Gamme: Verovio's engraving of them is to be tried in #26.
-- The first publication of each work, MuseScore's terms, and Mexico's term (sections 1 and 2).
+Issue #26 took the list of section 2, checked each piece, and put it in [`pieces/`](../pieces), where
+the app reads it ([`repositories.md`](repositories.md)). Its level comes from section 3.
+
+### What was replaced
+
+A file in which a note is wrong, or a measure missing, was replaced by another transcription of the
+same work when a good one exists, and otherwise by another work of the same level. Two transcriptions
+were compared note by note wherever PDMX holds a second one.
+
+| Proposed | Ships instead | Why |
+|---|---|---|
+| Czerny, Recreation No. 2 (4645281) | Duvernoy, Étude Op. 176 No. 3 (154426) | Measure 7 differs from its return at measure 23, under the same fingering |
+| Hook, Minuet in C (5872782) | Anonymous, Minuet Anh. 113 (5799384) | It is not in the collection it was thought to come from, and no first publication was found; of Anh. 113, two files have the same notes |
+| Petzold, Minuet Anh. 114 (6261339) | the same work (5653587) | A wrong note at measure 26, against four other files |
+| Bach, Invention BWV 773 (164278) | Diabelli, Sonatina Op. 168 No. 1 (6334153) | B flat for B natural at measure 2, against its own answer in canon; no second file |
+| *Für Elise* (4053926) | the same work (5938638) | A wrong note at measure 36 |
+| Schubert, D. 915 (4040956) | Beethoven, *Moonlight* Sonata: I (5313318) | A doubtful chord at measure 53, no second file; the *Moonlight* was looked at with three files, which agree |
+| Debussy, *Reflets dans l'eau* (4190771) | Debussy, Sarabande (6168143) | Bass notes read in the wrong clef at measures 27, 28, 31, 76 and 77 |
+| Chopin, Waltz Op. 64 No. 1 (5305991) | Joplin, *Magnetic Rag* (2582006) | Every one of the five files has more than three notes that the others contradict |
+| Chopin, Waltz Op. 64 No. 2 (6110150) | the same work (4914020) | More than three wrong notes against the other files |
+| Chopin, Polonaise Op. 53 (1800506) | Brahms, Waltz Op. 39 No. 15 (675591) | A measure missing; of the two other files, one has a measure too many and one more than three doubtful notes. The waltz has the notes of its first publisher's edition ([Rieter-Biedermann, plate 524](https://archive.org/details/31761040750861)), read measure by measure |
+
+### Notes corrected
+
+A single wrong note was corrected only where an independent transcription confirms the right one, three
+to a piece at most:
+
+| Piece | Measure | In the file | Corrected to | Confirmed by |
+|---|---|---|---|---|
+| Mozart, K. 545: I (539) | 27, left hand | G4 twice in one chord | G4 once | 6112246 |
+| | 41, left hand | G3 twice in one chord | G3 once | 6112246 |
+| | 68, left hand, last chord | E3 | F♯3 | 6112246 |
+| Chopin, Nocturne Op. 72 No. 1 (5037212) | 34, right hand | C5, A4 | C♯5, A♯4 | 3671966, 6115539 |
+| Debussy, Sarabande (6168143) | 34, left hand, second chord | E3 | F♯3 | 5451653 |
+
+Chopin's *Fantaisie-Impromptu* and Étude Op. 10 No. 3 were tried for the last place and set aside: old
+printed editions ([Peters](https://archive.org/details/balladenundimpro00chop),
+[Breitkopf & Härtel](https://archive.org/details/imslp-op10-chopin-frdric)) contradict more than three
+notes of every file tried. His Étude Op. 10 No. 12 has four accidentals missing and no second file.
+
+### What else was changed in the files
+
+- **Removed**: the uploader's name, link and page texts, the layout, chord symbols, stray numbers,
+  letters, brackets and lines, frames round words, three fingerings that were on the wrong note, a repeat that never
+  closed, an empty measure before the start, a tie from a small note to its main one (*Magnetic Rag*,
+  measure 62: the engraver took it to measure 94), the second of two 3s under one beam (Brahms's waltz).
+- **Set right**: misspelt words, clefs written away from the notes they are for (Debussy's Sarabande,
+  Brahms's Ballade, Field's Nocturne), an 8va line that ended in the wrong measure, hairpins drawn one on
+  the other (Brahms's waltz), rests drawn on another voice's note, accidentals written on a hidden
+  note only, slurs whose end the file gives before their start (*Clair de lune* had one 26 measures long),
+  and four measures where a second voice's notes, given after an 8va they sound before, were drawn an
+  octave low (Chopin's Op. 72 No. 1, 37; the *Consolation*, 56; the cadenza of *Liebestraum*; Scriabin's
+  Étude, 53): the same notes, in another order.
+- **Tempos**: an uploader's steps through a rubato were replaced by one mark for each section, the speed
+  the file holds longest there, or on average in Debussy's first Arabesque. *La fille aux cheveux de lin*
+  is played at the 66 it prints, not at 56. The words over them were compared with old printed editions
+  for [Kuhlau and Clementi](https://archive.org/details/sonatinaalbumcol00kh), [Mozart's
+  Fantasy](https://archive.org/details/twelvepiecesforp00moza) and the Arabesque
+  ([Durand](https://archive.org/details/premirearabesque01debu)): they agree, and none of the four gives a
+  metronome figure, so the speeds are the uploaders'.
+- **Not touched**: every other note and rest. A program compared each file with the original one: pitch,
+  length, voice, staff and place are the same, but for the corrections above and two measures of
+  Chopin's Op. 9 No. 1, whose left hand began 1/480 of a beat late.
+
+### Their rights
+
+All sixty are CC0, with no text of their own that says otherwise. Every composer known died in or before
+1925, and every work was first published before 1931. The unknown ones are those of a notebook begun in
+1725, and of the sonatina given to Beethoven, whose real author is not known. "At the latest" is the
+date of the earliest edition found, when that of the first is not known.
+
+**Level 1**
+
+| Piece | Composer | Died | First published | PDMX entry |
+|---|---|---|---|---:|
+| Progressive Recreation No. 1 | Carl Czerny | 1857 | [1839, Simrock, Bonn](https://imslp.org/wiki/100_Progressive_Recreations_%28Czerny,_Carl%29) | 4645051 |
+| Étude, Op. 176 No. 3 | Jean-Baptiste Duvernoy | 1880 | [1848 or before](https://imslp.org/wiki/Ecole_primaire,_Op.176_%28Duvernoy,_Jean-Baptiste%29) | 154426 |
+| Minuet in F major, BWV Anh. 113 | Anonymous (Anna Magdalena Bach's notebook) | unknown | [1894 at the latest, Bach-Gesellschaft Ausgabe 43.2, p. 25](https://en.wikipedia.org/wiki/List_of_compositions_by_Johann_Sebastian_Bach) | 5799384 |
+| Progressive Recreation No. 3 | Carl Czerny | 1857 | [1839, Simrock, Bonn](https://imslp.org/wiki/100_Progressive_Recreations_%28Czerny,_Carl%29) | 4687086 |
+| Étude, Op. 176 No. 2 | Jean-Baptiste Duvernoy | 1880 | [1848 or before](https://imslp.org/wiki/Ecole_primaire,_Op.176_%28Duvernoy,_Jean-Baptiste%29) | 149033 |
+| Menuett in A minor | Johann Krieger | 1735 | [1697, in Sechs musicalische Partien, Endter, Nuremberg](https://imslp.org/wiki/6_Musicalische_Partien_%28Krieger,_Johann%29) | 3430201 |
+| A Little Piece, Op. 68 No. 5 | Robert Schumann | 1856 | [1849, Schuberth, Hamburg](https://imslp.org/wiki/Album_für_die_Jugend,_Op.68_%28Schumann,_Robert%29) | 5872697 |
+| Minuet in F major, K. 2 | Wolfgang Amadeus Mozart | 1791 | [1878 at the latest](https://imslp.org/wiki/Minuet_in_F_major,_K.2_%28Mozart,_Wolfgang_Amadeus%29) | 2084571 |
+| Minuet in G major, BWV Anh. 114 | Christian Petzold | 1733 | [1894 at the latest, Bach-Gesellschaft Ausgabe 43.2, p. 26](https://en.wikipedia.org/wiki/List_of_compositions_by_Johann_Sebastian_Bach) | 5653587 |
+| Sonatina in G major, Anh. 5 No. 1: I | Ludwig van Beethoven (attributed) | 1827 (attributed) | [1888 at the latest, Breitkopf & Härtel, complete edition, series 16](https://imslp.org/wiki/2_Sonatinas_for_Piano,_Anh.5_%28Beethoven,_Ludwig_van%29) | 5907036 |
+| Melody, Op. 68 No. 1 | Robert Schumann | 1856 | [1849, Schuberth, Hamburg](https://imslp.org/wiki/Album_für_die_Jugend,_Op.68_%28Schumann,_Robert%29) | 5837129 |
+| Short Study, Op. 68 No. 14 | Robert Schumann | 1856 | [1849, Schuberth, Hamburg](https://imslp.org/wiki/Album_für_die_Jugend,_Op.68_%28Schumann,_Robert%29) | 5940010 |
+
+**Level 2**
+
+| Piece | Composer | Died | First published | PDMX entry |
+|---|---|---|---|---:|
+| Sonata (Aria) in D minor, K. 32 | Domenico Scarlatti | 1757 | [1739, XLII Suites de Pièces, Cooke, London](https://imslp.org/wiki/42_Suites_de_Pièces_pour_le_Clavecin,_K.1-42_%28Scarlatti,_Domenico%29) | 5351471 |
+| Minuet in D minor, BWV Anh. 132 | Anonymous (Anna Magdalena Bach's notebook) | unknown | [1894 at the latest, Bach-Gesellschaft Ausgabe 43.2, p. 48](https://en.wikipedia.org/wiki/List_of_compositions_by_Johann_Sebastian_Bach) | 2086036 |
+| Prelude in C major, BWV 846 | Johann Sebastian Bach | 1750 | [1801, Hoffmeister, Vienna](https://imslp.org/wiki/Das_wohltemperierte_Klavier_I,_BWV_846-869_%28Bach,_Johann_Sebastian%29) | 5650363 |
+| Étude, Op. 176 No. 1 | Jean-Baptiste Duvernoy | 1880 | [1848 or before](https://imslp.org/wiki/Ecole_primaire,_Op.176_%28Duvernoy,_Jean-Baptiste%29) | 144446 |
+| Prelude, Op. 40 No. 3 | Anatoly Lyadov | 1914 | [1897](https://imslp.org/wiki/Etude_et_3_Preludes,_Op.40_%28Lyadov,_Anatoly%29) | 5827322 |
+| Sonatina in A minor, Op. 136 No. 4: I | Carl Reinecke | 1910 | [1875, Breitkopf & Härtel, Leipzig](https://imslp.org/wiki/6_Sonatinas,_Op.136_%28Reinecke,_Carl%29) | 5332692 |
+| Les Tambourins | François Couperin | 1733 | [1730, in the fourth book of Pièces de clavecin, Paris](https://imslp.org/wiki/Pièces_de_clavecin,_Livre_4_%28Couperin,_François%29) | 6254817 |
+| Sarabande, HWV 437 | George Frideric Handel | 1759 | [1733, in Suites de Pièces, Walsh, London](https://imslp.org/wiki/Suites_de_Pièces,_HWV_434-442_%28Handel,_George_Frideric%29) | 6400891 |
+| Étude enfantine, Op. 37 No. 4 | Henry Lemoine | 1854 | [1841, Lemoine, Paris](https://imslp.org/wiki/Études_enfantines,_Op.37_%28Lemoine,_Henry%29) | 6187835 |
+| Musette in D major, BWV Anh. 126 | Anonymous (Anna Magdalena Bach's notebook) | unknown | [1894 at the latest, Bach-Gesellschaft Ausgabe 43.2, p. 35](https://en.wikipedia.org/wiki/List_of_compositions_by_Johann_Sebastian_Bach) | 2086211 |
+| The Wild Horseman, Op. 68 No. 8 | Robert Schumann | 1856 | [1849, Schuberth, Hamburg](https://imslp.org/wiki/Album_für_die_Jugend,_Op.68_%28Schumann,_Robert%29) | 2965526 |
+| The Merry Farmer, Op. 68 No. 10 | Robert Schumann | 1856 | [1849, Schuberth, Hamburg](https://imslp.org/wiki/Album_für_die_Jugend,_Op.68_%28Schumann,_Robert%29) | 2965546 |
+
+**Level 3**
+
+| Piece | Composer | Died | First published | PDMX entry |
+|---|---|---|---|---:|
+| Prelude in C minor, BWV 999 | Johann Sebastian Bach | 1750 | [1843](https://imslp.org/wiki/Prelude_in_C_minor,_BWV_999_%28Bach,_Johann_Sebastian%29) | 4526 |
+| Sonatina in F major, Op. 168 No. 1: I | Anton Diabelli | 1858 | [1839, Diabelli, Vienna](https://imslp.org/wiki/7_Piano_Sonatinas,_Op.168_%28Diabelli,_Anton%29) | 6334153 |
+| Elfin Dance, Op. 12 No. 4 | Edvard Grieg | 1907 | [1867, Horneman, Copenhagen](https://imslp.org/wiki/Lyric_Pieces,_Op.12_%28Grieg,_Edvard%29) | 5219569 |
+| Arabesque, Op. 100 No. 2 | Friedrich Burgmüller | 1874 | [1851, Benoît aîné, Paris](https://imslp.org/wiki/25_Études_faciles_et_progressives,_Op.100_%28Burgmüller,_Friedrich%29) | 5849868 |
+| Für Elise, WoO 59 | Ludwig van Beethoven | 1827 | [1867, in Nohl's Neue Briefe Beethovens, Cotta, Stuttgart](https://imslp.org/wiki/Für_Elise,_WoO_59_%28Beethoven,_Ludwig_van%29) | 5938638 |
+| Sonatina in C major, Op. 36 No. 1 | Muzio Clementi | 1832 | [1797, Longman & Broderip, London](https://imslp.org/wiki/6_Piano_Sonatinas,_Op.36_%28Clementi,_Muzio%29) | 2052071 |
+| Italian Song, Op. 39 No. 15 | Pyotr Ilyich Tchaikovsky | 1893 | [1878, Jurgenson, Moscow](https://imslp.org/wiki/Children's_Album,_Op.39_%28Tchaikovsky,_Pyotr%29) | 5400397 |
+| Gnossienne No. 3 | Erik Satie | 1925 | [1893](https://imslp.org/wiki/Gnossiennes_%28Satie,_Erik%29) | 3138556 |
+| Sonatina in C major, Op. 55 No. 1 | Friedrich Kuhlau | 1832 | [1823, Richter, Bechmann & Milde, Copenhagen](https://imslp.org/wiki/6_Sonatinas,_Op.55_%28Kuhlau,_Friedrich%29) | 5314825 |
+| Solfeggietto, H. 220 | Carl Philipp Emanuel Bach | 1788 | [1770, in Musikalisches Vielerley](https://imslp.org/wiki/Solfeggio_in_C_minor,_H.220_%28Bach,_Carl_Philipp_Emanuel%29) | 5856100 |
+| October, Op. 37a No. 10 | Pyotr Ilyich Tchaikovsky | 1893 | [1876, Bernard, St Petersburg](https://imslp.org/wiki/The_Seasons,_Op.37a_%28Tchaikovsky,_Pyotr%29) | 5333841 |
+| Prelude in E minor, Op. 28 No. 4 | Frédéric Chopin | 1849 | [1839](https://imslp.org/wiki/Preludes,_Op.28_%28Chopin,_Frédéric%29) | 1156331 |
+
+**Level 4**
+
+| Piece | Composer | Died | First published | PDMX entry |
+|---|---|---|---|---:|
+| Sonata in C major, K. 545: I | Wolfgang Amadeus Mozart | 1791 | [1805](https://imslp.org/wiki/Piano_Sonata_No.16_in_C_major,_K.545_%28Mozart,_Wolfgang_Amadeus%29) | 539 |
+| Première Arabesque | Claude Debussy | 1918 | [1891, Durand, Paris](https://imslp.org/wiki/2_Arabesques,_CD_74_%28Debussy,_Claude%29) | 5077352 |
+| Venetian Gondola Song, Op. 19 No. 6 | Felix Mendelssohn | 1847 | [1832, Novello, London](https://imslp.org/wiki/Lieder_ohne_Worte,_Op.19b_%28Mendelssohn,_Felix%29) | 5367027 |
+| Moonlight Sonata, Op. 27 No. 2: I | Ludwig van Beethoven | 1827 | [1802, Cappi, Vienna](https://imslp.org/wiki/Piano_Sonata_No.14,_Op.27_No.2_%28Beethoven,_Ludwig_van%29) | 5313318 |
+| Nocturne in E minor, Op. 72 No. 1 | Frédéric Chopin | 1849 | [1855](https://imslp.org/wiki/Nocturne_in_E_minor,_Op.72_No.1_%28Chopin,_Frédéric%29) | 5037212 |
+| Nocturne No. 1 in E-flat major, H. 24 | John Field | 1837 | [1859 at the latest, Schuberth, Leipzig](https://imslp.org/wiki/Nocturne_in_E-flat_major,_H_24_%28Field,_John%29) | 5685852 |
+| Fantasy in D minor, K. 397 | Wolfgang Amadeus Mozart | 1791 (ending attributed to A. E. Müller, d. 1817) | [1804](https://imslp.org/wiki/Fantasia_in_D_minor,_K.397/385g_%28Mozart,_Wolfgang_Amadeus%29) | 5962353 |
+| La fille aux cheveux de lin | Claude Debussy | 1918 | [1910, Durand, Paris](https://imslp.org/wiki/Préludes,_Livre_1,_CD_125_%28Debussy,_Claude%29) | 5125937 |
+| Nocturne in B-flat minor, Op. 9 No. 1 | Frédéric Chopin | 1849 | [1832–33](https://imslp.org/wiki/Nocturnes,_Op.9_%28Chopin,_Frédéric%29) | 6306868 |
+| Consolation No. 3, S. 172 | Franz Liszt | 1886 | [1850](https://imslp.org/wiki/Consolations,_S.172_%28Liszt,_Franz%29) | 1128841 |
+| Adagio, BWV 974 (after Marcello) | Johann Sebastian Bach | 1750 | [1894 at the latest, Bach-Gesellschaft Ausgabe 42 (Marcello, d. 1747: 1716)](https://imslp.org/wiki/Oboe_Concerto_in_D_minor,_S.Z799_%28Marcello,_Alessandro%29) | 53267 |
+| The Entertainer | Scott Joplin | 1917 | [1902, Stark, St. Louis](https://imslp.org/wiki/The_Entertainer_%28Joplin,_Scott%29) | 529126 |
+
+**Level 5**
+
+| Piece | Composer | Died | First published | PDMX entry |
+|---|---|---|---|---:|
+| Clair de lune | Claude Debussy | 1918 | [1905, Fromont, Paris](https://imslp.org/wiki/Suite_bergamasque,_CD_82_%28Debussy,_Claude%29) | 4794868 |
+| Sarabande, from Pour le piano | Claude Debussy | 1918 | [1901, Fromont, Paris](https://imslp.org/wiki/Pour_le_piano,_CD_95_%28Debussy,_Claude%29) | 6168143 |
+| Puck, Op. 71 No. 3 | Edvard Grieg | 1907 | [1901, Peters, Leipzig](https://imslp.org/wiki/Lyric_Pieces,_Op.71_%28Grieg,_Edvard%29) | 5233397 |
+| Liebestraum No. 3, S. 541 | Franz Liszt | 1886 | [1850, Kistner, Leipzig](https://imslp.org/wiki/Liebesträume,_S.541_%28Liszt,_Franz%29) | 6282292 |
+| Magnetic Rag | Scott Joplin | 1917 | [1914, Joplin, New York](https://imslp.org/wiki/Magnetic_Rag_%28Joplin,_Scott%29) | 2582006 |
+| Waltz in C-sharp minor, Op. 64 No. 2 | Frédéric Chopin | 1849 | [1847, Brandus, Paris](https://imslp.org/wiki/Waltzes,_Op.64_%28Chopin,_Frédéric%29) | 4914020 |
+| Song Without Words, Op. 19 No. 3 | Felix Mendelssohn | 1847 | [1832, Novello, London](https://imslp.org/wiki/Lieder_ohne_Worte,_Op.19b_%28Mendelssohn,_Felix%29) | 5361920 |
+| Nocturne in D-flat major, Op. 27 No. 2 | Frédéric Chopin | 1849 | [1837](https://imslp.org/wiki/Nocturnes,_Op.27_%28Chopin,_Frédéric%29) | 4910730 |
+| Maple Leaf Rag | Scott Joplin | 1917 | [1899, Stark, Sedalia](https://imslp.org/wiki/Maple_Leaf_Rag_%28Joplin,_Scott%29) | 529121 |
+| Ballade in D minor, Op. 10 No. 1 | Johannes Brahms | 1897 | [1856, Breitkopf & Härtel, Leipzig](https://imslp.org/wiki/4_Ballades,_Op.10_%28Brahms,_Johannes%29) | 6348501 |
+| Étude in D-sharp minor, Op. 8 No. 12 | Alexander Scriabin | 1915 | [1895](https://imslp.org/wiki/12_Etudes,_Op.8_%28Scriabin,_Aleksandr%29) | 6325171 |
+| Waltz in A-flat major, Op. 39 No. 15 | Johannes Brahms | 1897 | [1866, Rieter-Biedermann, Leipzig and Winterthur](https://imslp.org/wiki/16_Waltzes,_Op.39_%28Brahms,_Johannes%29) | 675591 |
+
+## 6. Not verified
+
+- **Wrong notes are still possible.** Every page of the sixty was looked at as Gamme engraves it, and
+  each file with a second transcription in PDMX was compared with it, but only Brahms's waltz was proofread
+  against a printed edition, and none was played by a person. Where two transcriptions disagree and nothing says which is right, the
+  file was left as it is: single measures of Scarlatti's K. 32, Mozart's
+  K. 545, Mendelssohn's Op. 19 No. 6, *Liebestraum* and *October*.
+- **The file of BWV 999 (4526) may copy another upload**: it names score 96880 as its source, which is
+  neither in PDMX nor online any more.
+- MuseScore's terms, and Mexico's term (sections 1 and 2).
 - The levels, by a teacher or a graded syllabus.
