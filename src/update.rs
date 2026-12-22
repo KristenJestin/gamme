@@ -1027,14 +1027,13 @@ fn replace(
         version_said(&new).map_err(|why| DoesNotStart(why.to_string()))?;
         // A rename can reach the disk before what the file holds: a power cut would leave the name on
         // a damaged binary.
-        flush(&new).map_err(|why| {
-            format!("the new version cannot be written to the disk ({why}): nothing was replaced")
-        })?;
+        let there = kept();
         let _placing = hold(dir)?;
-        if let Some(version) = kept() {
+        if let Some(version) = there {
             return Ok(version);
         }
         std::fs::rename(new, binary)?;
+        let _ = flush(binary);
         // Whichever build a power cut leaves now is whole: this is said, not undone.
         if let Err(error) = flush(dir) {
             eprintln!("gamme: a power cut now could bring the former version back: {error}");
