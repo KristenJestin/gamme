@@ -15,7 +15,8 @@
 //!   run stopped midway has notes never judged: it counts for nothing, and takes nothing away.
 //! - **A miss is said late**, some 350 ms after its note, when the next pass may have begun: the
 //!   runs are told apart by the pass of each judgement, and a pass that is over waits for the
-//!   notes it still owes.
+//!   notes it still owes. The count is read from the runs in the order they were played, not in
+//!   the order they were judged: a fault takes nothing from the run before it.
 //! - **A step passed** stops the climb ([`Ladder::waiting`]) until the player goes on
 //!   ([`Ladder::go_on`]).
 //! - **An earlier step** ([`Ladder::practise`]) can be played again, of any passage up to where the
@@ -86,16 +87,6 @@ impl Step {
             Grade::Perfect | Grade::Good => false,
         }
     }
-
-    /// "both hands, 75 %".
-    fn words(&self) -> String {
-        let hands = match self.playing {
-            Playing::Right => "right hand",
-            Playing::Left => "left hand",
-            Playing::Both | Playing::Listen => "both hands",
-        };
-        format!("{hands}, {} %", self.speed)
-    }
 }
 
 /// A passage as it is climbed.
@@ -105,6 +96,8 @@ pub struct Climb {
     pub id: String,
     /// In the order of play, the first time it is played.
     pub measures: Range<usize>,
+    /// The first of its steps: [`JOINED`] for a joined passage, which has none before it.
+    pub first: usize,
     /// How many of its steps are passed, up to all of [`STEPS`].
     pub passed: usize,
     /// The notes of each hand in it: right, left.
@@ -125,6 +118,16 @@ impl Climb {
             Playing::Both => right + left,
             Playing::Listen => 0,
         }
+    }
+
+    /// "both hands, 75 %": the hands that have notes in it.
+    fn words(&self, step: usize) -> String {
+        let hands = match (STEPS[step].playing, self.notes) {
+            (Playing::Right, _) | (_, [_, 0]) => "right hand",
+            (Playing::Left, _) | (_, [0, _]) => "left hand",
+            _ => "both hands",
+        };
+        format!("{hands}, {} %", STEPS[step].speed)
     }
 
     /// Passes the steps that have nothing to play.
@@ -156,6 +159,13 @@ struct Run {
     over: bool,
 }
 
+impl Run {
+    /// Whether it counts, when it owes `owed` notes: played to its end without a fault.
+    fn clean(&self, owed: usize) -> bool {
+        self.over && !self.faulted && self.judged >= owed
+    }
+}
+
 /// Where the player stands in a piece, and the step he practises.
 #[derive(Clone, Debug)]
 pub struct Ladder {
@@ -166,10 +176,11 @@ pub struct Ladder {
     /// The passage and the step practised.
     passage: usize,
     step: usize,
-    clean: u32,
     waiting: bool,
-    /// By pass.
-    runs: BTreeMap<u32, Run>,
+    /// The runs of the step practised, in the order they were played: by judge, then pass.
+    runs: BTreeMap<(u32, u32), Run>,
+    /// How many times the judge's passes started again from 0.
+    judge: u32,
 }
 
 impl Ladder {
@@ -195,6 +206,7 @@ impl Ladder {
                         let mut climb = Climb {
                             id,
                             measures: passage.measures.clone(),
+                            first,
                             passed: kept.clamp(first, STEPS.len()),
                             notes: notes(timeline, &passage.measures),
                         };
@@ -214,9 +226,9 @@ impl Ladder {
             levels,
             passage: 0,
             step: 0,
-            clean: 0,
             waiting: false,
             runs: BTreeMap::new(),
+            judge: 0,
         };
         ladder.go_on();
         Some(ladder)
@@ -248,7 +260,25 @@ impl Ladder {
 
     /// The clean runs in a row, up to [`CLEAN_RUNS`].
     pub fn clean(&self) -> u32 {
-        self.clean
+        let owed = self.owed();
+        let mut clean = 0;
+        for run in self.runs.values() {
+            if run.faulted {
+                clean = 0;
+            } else if run.clean(owed) {
+                clean += 1;
+            }
+            // The step was passed there: what was played after it takes nothing away.
+            if clean == CLEAN_RUNS {
+                break;
+            }
+        }
+        clean
+    }
+
+    /// How many notes a run of the step practised owes.
+    fn owed(&self) -> usize {
+        self.climbs[self.passage].owed(self.step)
     }
 
     /// Whether the step practised was just passed: nothing counts until the player goes on.
@@ -275,6 +305,7 @@ impl Ladder {
             return false;
         };
         ((passage, step) == standing || (passage <= standing.0 && step < climb.passed))
+            && step >= climb.first
             && climb.owed(step) > 0
     }
 
@@ -290,9 +321,14 @@ impl Ladder {
 
     fn start(&mut self, passage: usize, step: usize) {
         (self.passage, self.step) = (passage, step);
-        self.clean = 0;
         self.waiting = false;
         self.runs.clear();
+    }
+
+    /// The judge counts its passes from 0 again (another judge, or another of its runs): those
+    /// to come are not those it said before. The count stays.
+    pub fn judged_anew(&mut self) {
+        self.judge += 1;
     }
 
     /// A judgement of the step practised.
@@ -300,51 +336,46 @@ impl Ladder {
         if self.waiting {
             return None;
         }
-        let run = self.runs.entry(judgement.pass).or_default();
+        let owed = self.owed();
+        let run = self.runs.entry((self.judge, judgement.pass)).or_default();
+        let counted = run.clean(owed);
         run.judged += usize::from(judgement.note.is_some());
-        let fault = STEPS[self.step].faults(judgement.grade);
-        let first = fault && !run.faulted;
-        if fault {
+        if STEPS[self.step].faults(judgement.grade) {
+            let first = !run.faulted;
             run.faulted = true;
-            self.clean = 0;
-        }
-        let settled = self.settle(judgement.pass);
-        match first {
-            true => Some(News::Fault {
+            return first.then_some(News::Fault {
                 grade: judgement.grade,
                 measure: judgement.measure,
-            }),
-            false => settled,
+            });
+        }
+        match !counted && run.clean(owed) {
+            true => self.count(),
+            false => None,
         }
     }
 
-    /// The clock played `pass` to the end of the passage.
+    /// The clock played `pass` to the end of the passage, and no key struck in it is still to be
+    /// read (`Judge::played`). Told again, it changes nothing.
     pub fn over(&mut self, pass: u32) -> Option<News> {
         if self.waiting {
             return None;
         }
-        self.runs.entry(pass).or_default().over = true;
-        self.settle(pass)
+        let owed = self.owed();
+        let run = self.runs.entry((self.judge, pass)).or_default();
+        let told = std::mem::replace(&mut run.over, true);
+        match !told && run.clean(owed) {
+            true => self.count(),
+            false => None,
+        }
     }
 
-    /// Counts `pass` once it is over and all it owes is judged.
-    fn settle(&mut self, pass: u32) -> Option<News> {
-        let owed = self.climbs[self.passage].owed(self.step);
-        let run = *self.runs.get(&pass)?;
-        if !run.over || run.judged < owed {
-            return None;
+    /// What comes of one more clean run: nothing to say when a fault was made since.
+    fn count(&mut self) -> Option<News> {
+        match self.clean() {
+            0 => return None,
+            clean if clean < CLEAN_RUNS => return Some(News::Clean(clean)),
+            _ => self.waiting = true,
         }
-        self.runs.remove(&pass);
-        if run.faulted {
-            self.clean = 0;
-            return None;
-        }
-        self.clean += 1;
-        if self.clean < CLEAN_RUNS {
-            return Some(News::Clean(self.clean));
-        }
-        self.waiting = true;
-        self.runs.clear();
         let climb = &mut self.climbs[self.passage];
         let again = self.step < climb.passed;
         if !again {
@@ -361,7 +392,8 @@ impl Ladder {
     /// 75 %". `names` are the measures' as the score prints them, in the order of play.
     pub fn sentence(&self, names: &[impl AsRef<str>]) -> String {
         let (passage, step) = self.standing();
-        format!("{}, {}", self.name(passage, names), STEPS[step].words())
+        let words = self.climbs[passage].words(step);
+        format!("{}, {words}", self.name(passage, names))
     }
 
     /// "measures 9–12", "measure 9", "the whole piece".
@@ -396,7 +428,7 @@ fn notes(timeline: &Timeline, measures: &Range<usize>) -> [usize; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::judge::{Expected, Judge, Moment, Windows, expected};
+    use crate::judge::{Expected, GRACE_MS, Judge, Moment, Windows, expected};
     use crate::passages;
     use crate::progress::Store;
     use crate::timeline::Note;
@@ -458,6 +490,8 @@ mod tests {
         missed: Option<usize>,
         late: Option<usize>,
         wrong: Option<usize>,
+        /// A key for no note, struck just before the loop comes round and read just after.
+        seam: bool,
         /// Stopped after this many notes.
         stopped: Option<usize>,
     }
@@ -466,8 +500,32 @@ mod tests {
         missed: None,
         late: None,
         wrong: None,
+        seam: false,
         stopped: None,
     };
+
+    fn judgement(note: Option<usize>, pass: u32, grade: Grade) -> Judgement {
+        Judgement {
+            grade,
+            key: 60,
+            note,
+            measure: 3,
+            pass,
+            offset_ms: None,
+            timed: true,
+            speed: 1.,
+            at_ms: 0.,
+        }
+    }
+
+    /// The notes `notes` of `pass`, all good: what came of the last one.
+    fn good(ladder: &mut Ladder, pass: u32, notes: Range<usize>) -> Option<News> {
+        let mut news = None;
+        for note in notes {
+            news = ladder.judged(&judgement(Some(note), pass, Grade::Good));
+        }
+        news
+    }
 
     /// A scripted player: the real judge, fed the keys he strikes as the clock loops the passage.
     struct Player {
@@ -477,13 +535,19 @@ mod tests {
         start: f64,
         end: f64,
         seeks: u32,
-        pass: u32,
         heard: usize,
+        /// In ms of real time.
+        latency: f64,
     }
 
     impl Player {
         /// Sits down at the step `ladder` practises.
         fn at(ladder: &Ladder, timeline: &Timeline) -> Self {
+            Self::with_latency(ladder, timeline, 0.)
+        }
+
+        /// The same, each key arriving `latency` ms after it was struck.
+        fn with_latency(ladder: &Ladder, timeline: &Timeline, latency: f64) -> Self {
             let (passage, step) = ladder.practised();
             let (step, measures) = (STEPS[step], ladder.climbs()[passage].measures.clone());
             let start = measures.start as f64 * MEASURE_MS;
@@ -497,7 +561,7 @@ mod tests {
                 starts,
                 timeline.duration_ms(),
                 Windows::DEFAULT,
-                0.,
+                latency,
             );
             judge.set_loop([(start, end)]);
             let mut player = Self {
@@ -510,8 +574,8 @@ mod tests {
                 start,
                 end,
                 seeks: 0,
-                pass: 0,
                 heard: 0,
+                latency,
             };
             player.judge.at(player.moment(start));
             player
@@ -528,32 +592,38 @@ mod tests {
             }
         }
 
-        /// What the ladder makes of what the judge said since it was last heard.
+        /// What the ladder makes of what the judge said since it was last heard, and of the pass
+        /// it last said over.
         fn hear(&mut self, ladder: &mut Ladder) -> Vec<News> {
             let new = &self.judge.run().judgements()[self.heard..];
-            let news = new.iter().filter_map(|j| ladder.judged(j)).collect();
+            let mut news: Vec<News> = new.iter().filter_map(|j| ladder.judged(j)).collect();
             self.heard += new.len();
+            news.extend(self.judge.played().and_then(|pass| ladder.over(pass)));
             news
         }
 
-        /// One pass, then the first half second of the next: a miss of the last note is said by
-        /// then.
+        /// One pass, then the next one's start, until the judge says this one over. The keys of
+        /// the next are read after that, from its start: a key is always read a little late.
         fn run(&mut self, ladder: &mut Ladder, play: Play) -> Vec<News> {
             let mut news = Vec::new();
             let speed = f64::from(self.step.speed) / 100.;
+            let latency = match self.step.wait {
+                true => 0.,
+                false => self.latency * speed,
+            };
             for (rank, note) in self.owed.clone().into_iter().enumerate() {
                 if play.stopped == Some(rank) {
                     // A seek back to the start: neither a wrap nor the end of the pass.
                     self.seeks += 2;
-                    self.pass += 1;
                     self.judge.at(self.moment(self.start));
                     news.extend(self.hear(ladder));
                     return news;
                 }
-                let after = match play.late == Some(rank) {
-                    true => 200. * speed,
-                    false => 0.,
-                };
+                let after = latency
+                    + match play.late == Some(rank) {
+                        true => 200. * speed,
+                        false => 0.,
+                    };
                 if play.missed != Some(rank) {
                     self.judge.strike(note.key, self.moment(note.on_ms + after));
                 }
@@ -567,8 +637,14 @@ mod tests {
             self.seeks += 1;
             self.judge.at(self.moment(self.start));
             news.extend(self.hear(ladder));
-            news.extend(ladder.over(self.pass));
-            self.pass += 1;
+            if play.seam {
+                self.judge
+                    .strike(100, self.moment(self.start + latency - 20. * speed));
+                news.extend(self.hear(ladder));
+            }
+            let closed = self.start + latency + (GRACE_MS + 1.) * speed;
+            self.judge.at(self.moment(closed));
+            news.extend(self.hear(ladder));
             news
         }
     }
@@ -710,20 +786,28 @@ mod tests {
 
     #[test]
     fn a_miss_of_the_last_note_said_after_the_loop_came_round_is_of_its_own_run() {
-        let timeline = full(8);
+        // A note 60 ms before the end of measure 4: its miss is said 290 ms into the next pass.
+        let mut notes = full(8).notes().to_vec();
+        let first = notes[0];
+        notes.push(Note {
+            key: 80,
+            on_ms: 7_940.,
+            off_ms: 7_990.,
+            ..first
+        });
+        let starts = (0..8).map(|m| f64::from(m) * MEASURE_MS).collect();
+        let timeline = Timeline::new(notes, starts, 8. * MEASURE_MS);
         let mut ladder = ladder(&timeline, &[("1-4", 7)]);
         let mut player = Player::at(&ladder, &timeline);
-        let last = player.owed.len() - 1;
+        let last = player.owed.iter().position(|note| note.key == 80).unwrap();
         assert_eq!(player.run(&mut ladder, CLEAN), [News::Clean(1)]);
         let missed = Play {
             missed: Some(last),
             ..CLEAN
         };
-        // On a last beat, its late window closes with the measure: it may be said on either side.
-        let mut news = player.run(&mut ladder, missed);
-        news.extend(player.run(&mut ladder, CLEAN));
+        assert!(player.run(&mut ladder, missed).is_empty(), "not said yet");
         assert_eq!(
-            news,
+            player.run(&mut ladder, CLEAN),
             [
                 News::Fault {
                     grade: Grade::Missed,
@@ -739,20 +823,7 @@ mod tests {
     fn a_pass_that_is_over_waits_for_the_notes_it_still_owes() {
         let timeline = full(8);
         let mut ladder = ladder(&timeline, &[("1-4", 7)]);
-        let judgement = |note, pass, grade| Judgement {
-            grade,
-            key: 60,
-            note,
-            measure: 3,
-            pass,
-            offset_ms: None,
-            timed: true,
-            speed: 1.,
-            at_ms: 0.,
-        };
-        for note in 0..31 {
-            ladder.judged(&judgement(Some(note), 0, Grade::Good));
-        }
+        good(&mut ladder, 0, 0..31);
         assert_eq!(ladder.over(0), None, "a note is still owed");
         // The next pass's first note comes before the miss of the last one's.
         ladder.judged(&judgement(Some(0), 1, Grade::Good));
@@ -763,14 +834,89 @@ mod tests {
                 measure: 3
             })
         );
-        for note in 1..32 {
-            ladder.judged(&judgement(Some(note), 1, Grade::Good));
-        }
+        good(&mut ladder, 1, 1..32);
         // A wrong key after the last note is still in the run.
         assert_eq!(ladder.clean(), 0);
         ladder.judged(&judgement(None, 1, Grade::Wrong));
         assert_eq!(ladder.over(1), None);
         assert_eq!(ladder.clean(), 0);
+    }
+
+    #[test]
+    fn a_fault_takes_nothing_from_the_run_before_it_judged_after() {
+        let timeline = full(8);
+        let passed = Some(News::Passed {
+            again: false,
+            learnt: true,
+        });
+        // The third run still owes its last note, or is not said over yet, when the fourth has
+        // a wrong key.
+        for owes in [true, false] {
+            let mut ladder = ladder(&timeline, &[("1-4", 7)]);
+            for pass in 0..2 {
+                good(&mut ladder, pass, 0..32);
+                assert_eq!(ladder.over(pass), Some(News::Clean(pass + 1)));
+            }
+            good(&mut ladder, 2, 0..31);
+            match owes {
+                true => assert_eq!(ladder.over(2), None),
+                false => assert_eq!(good(&mut ladder, 2, 31..32), None),
+            }
+            assert!(ladder.judged(&judgement(None, 3, Grade::Wrong)).is_some());
+            assert_eq!(ladder.clean(), 0, "at once");
+            let news = match owes {
+                true => good(&mut ladder, 2, 31..32),
+                false => ladder.over(2),
+            };
+            assert_eq!(news, passed, "owes {owes}");
+            assert_eq!(ladder.clean(), 3);
+        }
+        // Short of the third, the fault is the last word.
+        let mut ladder = ladder(&timeline, &[("1-4", 7)]);
+        good(&mut ladder, 0, 0..31);
+        ladder.over(0);
+        ladder.judged(&judgement(None, 1, Grade::Wrong));
+        assert_eq!(good(&mut ladder, 0, 31..32), None);
+        assert_eq!(ladder.clean(), 0);
+    }
+
+    #[test]
+    fn a_wrong_key_struck_before_the_seam_and_read_after_it_is_of_the_run_it_was_struck_in() {
+        let timeline = full(8);
+        let mut ladder = ladder(&timeline, &[("1-4", 7)]);
+        let mut player = Player::with_latency(&ladder, &timeline, 80.);
+        player.run(&mut ladder, CLEAN);
+        assert_eq!(player.run(&mut ladder, CLEAN), [News::Clean(2)]);
+        let seam = Play {
+            seam: true,
+            ..CLEAN
+        };
+        assert_eq!(
+            player.run(&mut ladder, seam),
+            [News::Fault {
+                grade: Grade::Wrong,
+                measure: 3
+            }]
+        );
+        assert_eq!((ladder.clean(), ladder.waiting()), (0, false), "not passed");
+        assert_eq!(player.run(&mut ladder, CLEAN), [News::Clean(1)]);
+    }
+
+    #[test]
+    fn halves_of_two_runs_of_the_judge_do_not_make_one() {
+        let timeline = full(8);
+        let mut ladder = ladder(&timeline, &[("1-4", 7)]);
+        good(&mut ladder, 0, 0..32);
+        assert_eq!(ladder.over(0), Some(News::Clean(1)));
+        good(&mut ladder, 1, 0..16);
+        ladder.judged_anew();
+        good(&mut ladder, 1, 16..32);
+        assert_eq!(ladder.over(1), None);
+        assert_eq!(ladder.clean(), 1, "and nothing taken away");
+        good(&mut ladder, 2, 0..32);
+        assert_eq!(ladder.over(2), Some(News::Clean(2)));
+        assert_eq!(ladder.over(2), None, "told again");
+        assert_eq!(ladder.clean(), 2);
     }
 
     #[test]
@@ -833,6 +979,17 @@ mod tests {
         for (passage, step) in [(0, 0), (0, 7), (1, 0), (1, 5)] {
             assert!(ladder.open(passage, step), "{passage}, {step}");
         }
+    }
+
+    #[test]
+    fn a_joined_passage_has_no_step_before_its_first() {
+        let timeline = full(8);
+        let mut ladder = ladder(&timeline, &[("1-4", 8), ("5-8", 8), ("1-8", 5)]);
+        assert_eq!(ladder.practised(), (2, 5));
+        for step in 0..JOINED {
+            assert!(!ladder.practise(2, step), "{step}");
+        }
+        assert!(ladder.practise(2, JOINED));
     }
 
     #[test]
@@ -900,6 +1057,20 @@ mod tests {
             climb(&mut ladder, &timeline);
         }
         assert_eq!(ladder.practised(), (1, 0));
+    }
+
+    #[test]
+    fn a_piece_for_one_hand_never_says_both() {
+        for (silent, hand) in [(Hand::Left, "right hand"), (Hand::Right, "left hand")] {
+            let timeline = piece(8, |_, hand| hand == silent);
+            for (passed, speed) in [(0, 50), (2, 50), (5, 75)] {
+                let ladder = ladder(&timeline, &[("1-4", passed)]);
+                assert_eq!(
+                    ladder.sentence(&NONE),
+                    format!("measures 1\u{2013}4, {hand}, {speed} %")
+                );
+            }
+        }
     }
 
     #[test]
