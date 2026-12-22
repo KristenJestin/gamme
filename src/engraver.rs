@@ -232,7 +232,8 @@ fn document(mei: &str) -> Result<roxmltree::Document<'_>> {
         .map_err(|error| format!("Verovio's MEI cannot be read: {error}"))
 }
 
-/// Each note of an MEI document, by its id: the `@n` of its staff, and its `@pname` and `@oct`.
+/// Each note of an MEI document, by its id: the `@n` of its staff, and the key it is played on, as
+/// Verovio's MIDI has it.
 fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
     let mut written = HashMap::new();
     for note in document
@@ -251,11 +252,29 @@ fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
         };
         let key = note
             .attribute("pname")
-            .zip(note.attribute("oct"))
-            .and_then(|(pname, oct)| Written::key(pname, oct));
+            .zip(note.attribute("oct.ges").or(note.attribute("oct")))
+            .and_then(|(pname, oct)| Written::key(pname, oct))
+            .and_then(|key| key.checked_add_signed(alteration(&note)));
         written.insert(id.to_owned(), Written { staff, key });
     }
     written
+}
+
+/// How many keys the accidental of an MEI note moves it, by its sound (`@accid.ges`: a key
+/// signature's, or one before it in the measure) or else as written on it.
+fn alteration(note: &roxmltree::Node) -> i8 {
+    let said = |name: &str| {
+        note.descendants()
+            .filter(|node| matches!(node.tag_name().name(), "note" | "accid"))
+            .find_map(|node| node.attribute(name))
+    };
+    match said("accid.ges").or(said("accid")) {
+        Some("s") => 1,
+        Some("ss" | "x") => 2,
+        Some("f") => -1,
+        Some("ff") => -2,
+        _ => 0,
+    }
 }
 
 /// The finger written on each note of an MEI document, by the note's id. Verovio puts each
@@ -392,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn the_notes_of_an_mei_say_their_staff_and_written_pitch() {
+    fn the_notes_of_an_mei_say_their_staff_and_key() {
         let mei = r#"<mei xmlns="http://www.music-encoding.org/ns/mei"><music><body><mdiv><score><section>
             <measure xml:id="m1"><staff n="1"><layer n="1">
               <chord><note xml:id="n1" pname="e" oct="5"/><note xml:id="n2" pname="g" oct="5"><accid accid="s"/></note></chord>
@@ -409,8 +428,8 @@ mod tests {
         );
         assert_eq!(
             found["n2"].key,
-            Some(79),
-            "the written pitch, without its sharp"
+            Some(80),
+            "the key played, its sharp counted"
         );
         assert_eq!(
             found["n3"],
