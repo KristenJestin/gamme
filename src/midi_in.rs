@@ -644,6 +644,25 @@ mod tests {
         assert_eq!(pedal[1].1, KEYSTATION, "from the port that went");
     }
 
+    /// At the pace the app looks, not the tests'.
+    #[test]
+    fn a_keyboard_plugged_back_within_a_second_lets_its_pedal_up_and_is_listened_to_again() {
+        let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
+        let midi = MidiIn::start(ports.clone(), || None);
+        let keys = Arc::new(Recorder::default());
+        let _attached = midi.attach(keys.clone());
+        listening(&midi, &[KEYSTATION]);
+        ports.send_from(KEYSTATION, &[0xB0, 64, 127]);
+        // Right after a look, so that one a second later would find it back.
+        looked(&ports, 1);
+        ports.unplug_input(KEYSTATION);
+        std::thread::sleep(Duration::from_millis(600));
+        ports.plug_input(KEYSTATION, "40:0");
+        looked(&ports, 2);
+        assert_eq!(keys.pedals(), [127, 0]);
+        assert_eq!(ports.input_connections(), 2, "connected to again");
+    }
+
     #[test]
     fn every_port_is_listened_to_as_it_appears_and_again_after_it_was_unplugged() {
         let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));

@@ -1086,6 +1086,81 @@ mod tests {
         assert_eq!(live.pop(), None);
     }
 
+    /// Keys that no output reads, until the ring takes no more.
+    fn fill(live: &LiveKeys) {
+        while live.push(60, 90) {}
+    }
+
+    #[test]
+    fn a_pedal_moved_with_the_ring_full_is_not_lost_as_the_output_opens() {
+        for (before, moved) in [(0, 127), (127, 0)] {
+            // Just before it opens: the ring drops the move, the output starts with it.
+            let live = LiveKeys::default();
+            live.push_pedal(before);
+            fill(&live);
+            assert!(!live.push_pedal(moved), "full");
+            let (renderer, _, _) = rig(vec![]);
+            let mut renderer = renderer.with_live(live);
+            run(&mut renderer, 1, 100);
+            let start: &[Call] = if moved > 0 {
+                &[Call::Pedal(127, 0)]
+            } else {
+                &[]
+            };
+            assert_eq!(renderer.sink.calls, start);
+
+            // Just after: the ring has room again.
+            let live = LiveKeys::default();
+            live.push_pedal(before);
+            fill(&live);
+            let (renderer, _, _) = rig(vec![]);
+            let mut renderer = renderer.with_live(live.clone());
+            assert!(live.push_pedal(moved));
+            run(&mut renderer, 1, 100);
+            assert_eq!(renderer.sink.calls.last(), Some(&Call::Pedal(moved, 0)));
+        }
+    }
+
+    /// The same at the very moment it opens, the two threads let go together many times over.
+    #[test]
+    fn a_pedal_moved_while_the_output_opens_with_the_ring_full_is_not_lost() {
+        const ROUNDS: usize = 50_000;
+        let live = LiveKeys::default();
+        let (go, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let wait = |count: &AtomicUsize, round: usize| {
+            while count.load(Acquire) < round {
+                std::hint::spin_loop();
+            }
+        };
+        let mut lost = 0;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for round in 1..=ROUNDS {
+                    wait(&go, round);
+                    live.push_pedal(127);
+                    done.store(round, Release);
+                }
+            });
+            for round in 1..=ROUNDS {
+                live.discard();
+                live.push_pedal(0);
+                fill(&live);
+                let (renderer, _, _) = rig(vec![]);
+                go.store(round, Release);
+                // A little later each time, to meet the other thread at each of its steps.
+                for _ in 0..round % 64 {
+                    std::hint::spin_loop();
+                }
+                let mut renderer = renderer.with_live(live.clone());
+                wait(&done, round);
+                run(&mut renderer, 1, 1);
+                let pedal = renderer.sink.calls.last();
+                lost += usize::from(!matches!(pedal, Some(Call::Pedal(127, _))));
+            }
+        });
+        assert_eq!(lost, 0, "of {ROUNDS}");
+    }
+
     #[test]
     fn the_buffer_asked_for_is_small_within_what_the_device_takes() {
         use cpal::{BufferSize, SupportedBufferSize};
