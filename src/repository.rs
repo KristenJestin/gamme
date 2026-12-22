@@ -219,7 +219,7 @@ const SAYS_NOTHING: [&str; 27] = [
 ];
 
 /// How the words start that say a thing is Gamme's own, in a few languages.
-const CLAIMS: [&str; 6] = ["offici", "ofici", "offizi", "uffici", "verifi", "certifi"];
+const CLAIMS: [&str; 6] = ["offici", "ofici", "offizi", "uffici", "verifi", "certifie"];
 
 /// Whether `text` is made of [`SAYS_NOTHING`]'s words only, one after the other.
 fn says_nothing(text: &str) -> bool {
@@ -252,10 +252,15 @@ pub fn is_gammes(name: &str) -> bool {
     if matches!(whole.replace('\'', "").as_str(), "gamme" | "gammespieces") {
         return true;
     }
+    let claims = |word: &str| CLAIMS.iter().any(|claim| word.starts_with(claim));
     let named = words.contains(&"gamme");
-    let claims = |word: &&str| CLAIMS.iter().any(|claim| word.starts_with(claim));
+    // “GammeOfficial”, “OfficialGamme”, whatever comes beside.
+    let glued = |word: &&str| {
+        word.strip_prefix("gamme").is_some_and(claims) || (word.ends_with("gamme") && claims(word))
+    };
     words.contains(&"gamme's")
-        || (named && words.iter().any(claims))
+        || words.iter().any(glued)
+        || (named && words.iter().any(|word| claims(word)))
         || (whole.contains("gamme") && says_nothing(&whole))
 }
 
@@ -264,8 +269,16 @@ fn as_read(name: &str) -> String {
     name.chars()
         .filter(|c| !matches!(c, '\u{300}'..='\u{36f}'))
         .map(|c| match c {
-            '\'' | '\u{2019}' | '\u{2018}' | '\u{2bc}' | '\u{2b9}' | '\u{2032}' | '\u{ff07}'
-            | '`' | '\u{b4}' => '\'',
+            '\''
+            | '\u{2019}'
+            | '\u{2018}'
+            | '\u{2b9}'..='\u{2bd}'
+            | '\u{2c8}'
+            | '\u{a78c}'
+            | '\u{2032}'
+            | '\u{ff07}'
+            | '`'
+            | '\u{b4}' => '\'',
             c if c.is_alphanumeric() => c,
             _ => ' ',
         })
@@ -275,19 +288,36 @@ fn as_read(name: &str) -> String {
             '\u{ff41}'..='\u{ff5a}' => char::from(b'a' + (c as u32 - 0xff41) as u8),
             // The letters of formulas: bold, italic, script..., 26 capitals then 26 small each.
             '\u{1d400}'..='\u{1d6a3}' => char::from(b'a' + ((c as u32 - 0x1d400) % 26) as u8),
+            // With an accent, the vowels and what else “Gamme” has.
+            '\u{e0}'..='\u{e5}'
+            | '\u{101}'
+            | '\u{103}'
+            | '\u{105}'
+            | '\u{1ce}'
+            | '\u{1ea1}'
+            | '\u{1ea3}' => 'a',
+            '\u{e8}'..='\u{eb}'
+            | '\u{113}'
+            | '\u{115}'
+            | '\u{117}'
+            | '\u{119}'
+            | '\u{11b}'
+            | '\u{1eb9}'
+            | '\u{1ebb}'
+            | '\u{1ebd}' => 'e',
+            '\u{11d}' | '\u{11f}' | '\u{121}' | '\u{123}' | '\u{1e7}' | '\u{1f5}' | '\u{1e21}' => {
+                'g'
+            }
+            '\u{ec}'..='\u{ef}' | '\u{129}' | '\u{12b}' | '\u{12d}' | '\u{12f}' => 'i',
+            '\u{1e3f}' | '\u{1e41}' | '\u{1e43}' => 'm',
+            '\u{f2}'..='\u{f6}' | '\u{14d}' | '\u{14f}' | '\u{151}' => 'o',
             // Cyrillic, Greek and phonetic letters, in small as their capitals come here too, and
             // small capitals.
-            '\u{430}' | '\u{3b1}' | '\u{251}' | '\u{1d00}' | '\u{e0}'..='\u{e5}' => 'a',
+            '\u{430}' | '\u{3b1}' | '\u{251}' | '\u{1d00}' => 'a',
             '\u{441}' | '\u{3f2}' | '\u{1d04}' => 'c',
-            '\u{435}'
-            | '\u{3b5}'
-            | '\u{1d07}'
-            | '\u{e8}'..='\u{eb}'
-            | '\u{113}'
-            | '\u{117}'
-            | '\u{119}' => 'e',
+            '\u{435}' | '\u{3b5}' | '\u{1d07}' => 'e',
             '\u{50d}' | '\u{261}' | '\u{262}' => 'g',
-            '\u{456}' | '\u{3b9}' | '\u{26a}' | '\u{ec}'..='\u{ef}' => 'i',
+            '\u{456}' | '\u{3b9}' | '\u{26a}' => 'i',
             '\u{43c}' | '\u{3bc}' | '\u{b5}' | '\u{1d0d}' => 'm',
             '\u{43e}' | '\u{3bf}' | '\u{1d0f}' => 'o',
             '\u{440}' | '\u{3c1}' | '\u{1d18}' => 'p',
