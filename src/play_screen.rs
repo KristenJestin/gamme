@@ -2720,7 +2720,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_piece_opened_again_before_its_hands_are_written_has_the_new_ones(cx: &mut TestAppContext) {
         use PartHand::{Left, Right};
-        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        let table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
         let again = table.screen.update(table.cx, |screen, cx| {
             screen.set_hand(1, Left, cx);
             screen.opening.clone()
