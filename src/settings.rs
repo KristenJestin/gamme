@@ -318,10 +318,8 @@ impl SettingsPage {
             )
             .on_choose(move |index, _, cx| {
                 this.update(cx, |this, cx| {
-                    let effects = Effects {
-                        strength: Strength::ALL[index],
-                        ..this.settings.effects
-                    };
+                    let mut effects = this.settings.effects;
+                    effects.strength = Strength::ALL[index];
                     this.choose_effects(effects, cx);
                 })
                 .ok();
