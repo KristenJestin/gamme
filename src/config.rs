@@ -1,18 +1,18 @@
 //! What the player chose in the settings page, kept in `$XDG_CONFIG_HOME/gamme/settings.json`:
 //! which piano the built-in synthesizer plays (its SoundFont), whether the piece goes to a MIDI
 //! output instead, which MIDI input the keys come from, the touch of the player's keys on the
-//! built-in piano, and the latency of his keys (`latency.rs`).
+//! built-in piano, the latency of his keys (`latency.rs`), and the hit effects (`effects.rs`).
 //!
 //! The colours are the kit's appearance state and stay in the state folder (`appearance.rs`).
 //!
 //! The file is written beside and renamed over the old one, the folder `0700` and the file `0600`.
 //! Absent, or a key missing: the defaults (the small piano, no MIDI out, every input port, a light
-//! touch, no latency).
+//! touch, no latency, no effects).
 //!
 //! What this version does not understand is not lost by saving:
 //! - a key it does not know (written by a newer Gamme, or by hand) is kept as it is, in
 //!   [`Settings::extra`];
-//! - a `touch` or a `latency_ms` it cannot read is the default for what Gamme does, but its value
+//! - a `touch`, a `latency_ms` or `effects` it cannot read is the default for what Gamme does, but its value
 //!   in the file is written back as it was until the player changes that setting;
 //! - a file it cannot read at all (not JSON, or a `piano`, `midi_out` or `midi_in` of the wrong
 //!   type) is put aside as `settings.json.unreadable` before the first save replaces it.
@@ -25,6 +25,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::effects::Effects;
 use crate::latency;
 use crate::midi_out::{MidiOut, Ports};
 use crate::paths;
@@ -54,6 +55,8 @@ pub struct Settings {
     /// ±[`latency::LIMIT_MS`], it is 0.
     #[serde(default, deserialize_with = "latency_or_none")]
     pub latency_ms: i32,
+    /// The hit effects of the judgements, a prototype (#48): off until they are chosen.
+    pub effects: Effects,
     /// The keys of the file this version does not know, as they were read: they are written
     /// back unchanged, so that an older Gamme does not undo what a newer one kept.
     #[serde(flatten)]
@@ -71,6 +74,7 @@ impl Default for Settings {
             midi_in: None,
             touch: Touch::default(),
             latency_ms: 0,
+            effects: Effects::default(),
             extra: Map::new(),
             unread: Vec::new(),
         }
@@ -78,7 +82,7 @@ impl Default for Settings {
 }
 
 /// The keys read as a default when their value cannot be read.
-const TOLERANT: [&str; 2] = ["touch", "latency_ms"];
+const TOLERANT: [&str; 3] = ["touch", "latency_ms", "effects"];
 
 /// A value in the file that was read as something else: `raw` as the file had it, `read_as` what
 /// it came to. The file keeps `raw` for as long as the setting is still `read_as`: the player
@@ -106,6 +110,7 @@ impl Settings {
         match key {
             "touch" => Some(Value::from(self.touch.id())),
             "latency_ms" => Some(Value::from(self.latency_ms)),
+            "effects" => serde_json::to_value(self.effects).ok(),
             _ => None,
         }
     }
@@ -246,6 +251,7 @@ pub fn write_private(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effects::{Effect, Strength};
     use crate::midi_out::testing::FakePorts;
 
     /// A folder of its own in the temporary one, removed on drop: never the real config.
@@ -519,6 +525,29 @@ mod tests {
         // A value that is read as it is, is not held back.
         std::fs::write(file(&config.0), r#"{"touch":"heavy","latency_ms":-17}"#).unwrap();
         assert!(read(&config.0).unwrap().unread.is_empty());
+    }
+
+    #[test]
+    fn the_effects_are_off_until_chosen_and_a_later_one_is_kept() {
+        let config = Temp::new("effects");
+        std::fs::create_dir_all(&config.0).unwrap();
+        std::fs::write(file(&config.0), r#"{"piano":"grand"}"#).unwrap();
+        assert_eq!(read(&config.0).unwrap().effects.strength, Strength::Off);
+        std::fs::write(
+            file(&config.0),
+            r#"{"piano":"grand","effects":{"strength":"huge","without":["confetti"]}}"#,
+        )
+        .unwrap();
+        let mut settings = read(&config.0).unwrap();
+        assert_eq!(settings.effects, Effects::default());
+        assert_eq!(settings.piano, "grand");
+        settings.touch = Touch::Heavy;
+        save(&config.0, &settings).unwrap();
+        assert_eq!(kept_file(&config.0)["effects"]["strength"], "huge");
+        // Chosen here, they are this version's.
+        settings.effects = Effects::new(Strength::Medium).toggled(Effect::Shake);
+        save(&config.0, &settings).unwrap();
+        assert_eq!(read(&config.0).unwrap().effects, settings.effects);
     }
 
     #[test]

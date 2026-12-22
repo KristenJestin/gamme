@@ -3,6 +3,8 @@ mod clock;
 mod coach;
 mod config;
 mod desktop;
+mod effects;
+mod effects_preview;
 mod engraver;
 mod falling;
 mod flash;
@@ -13,6 +15,7 @@ mod keyboard;
 mod ladder;
 mod latency;
 mod library;
+mod meter;
 mod midi_in;
 mod midi_out;
 mod passages;
@@ -46,6 +49,7 @@ use gpui_kit::*;
 const USAGE: &str = "usage: gamme
        gamme <piece> [--at <seconds>] [--play] [--view both|falling|score]
        gamme play <piece> [--piano small|grand]
+       gamme effects [--show <what>] [--strength off|light|medium|strong] [--only <effect>] [--at <ms>]
        gamme update [--channel stable|beta|alpha] [--branch <name>] [--version X.Y.Z[-pre]] [--force]
        gamme --version
 
@@ -56,6 +60,9 @@ falling notes, or the view --view names, at --at, playing with --play.
 time (`--piano grand` is the concert grand, 296 MiB; the default is the settings' choice, a small
 upright of 6 MiB at first). Either way the piece sounds on the MIDI output the settings choose,
 if they choose one.
+`gamme effects` shows the hit effects, a prototype, on fake judgements: perfect, good, late, missed,
+wrong, combo, key or run, at a strength (the settings' choice), one effect only or all of them, one
+moment held still with --at.
 `gamme update` replaces this binary with the channel's latest build (`gamme update --help`).";
 
 /// What `--version` prints: the version, the channel and the commit (`build.rs`).
@@ -79,6 +86,7 @@ fn main() -> std::process::ExitCode {
         Some("update") => return update_command(args.collect()),
         // Before a piece: `play` is a command, as `update` is.
         Some("play") => return play_command(args.collect()),
+        Some("effects") => return effects_command(args),
         Some(piece) if !piece.starts_with('-') => {
             match play_screen::Opening::parse(piece.to_owned(), args) {
                 Ok(piece) => opening = Some(piece),
@@ -93,7 +101,7 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     }
-    window(opening);
+    play(opening);
     std::process::ExitCode::SUCCESS
 }
 
@@ -119,11 +127,26 @@ fn play_command(args: Vec<String>) -> std::process::ExitCode {
     let Some(file) = file else {
         return fail("gamme play needs a piece (see gamme --help)".into());
     };
-    window(Some(play_screen::Opening {
+    play(Some(play_screen::Opening {
         font,
         ..play_screen::Opening::file(file)
     }));
     std::process::ExitCode::SUCCESS
+}
+
+fn effects_command(args: impl Iterator<Item = String>) -> std::process::ExitCode {
+    match effects_preview::Asked::parse(args) {
+        Ok(asked) => {
+            window(asked.effects, move |_, cx| {
+                cx.new(|_| effects_preview::Preview::alone(asked))
+            });
+            std::process::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("gamme: {error}");
+            std::process::ExitCode::from(2)
+        }
+    }
 }
 
 fn update_command(args: Vec<String>) -> std::process::ExitCode {
@@ -145,10 +168,20 @@ fn update_command(args: Vec<String>) -> std::process::ExitCode {
 }
 
 /// Opens the window on the home screen, or on `opening` played.
-fn window(opening: Option<play_screen::Opening>) {
+fn play(opening: Option<play_screen::Opening>) {
+    window(None, |window, cx| {
+        cx.new(|cx| screens::Screens::new(opening, window, cx))
+    });
+}
+
+/// Opens the window on what `build` makes, with the hit effects `effects`, or the settings'.
+fn window<V: Render>(
+    effects: Option<effects::Effects>,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) {
     gpui_kit::application()
         .with_assets(icons::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             let desktop = gpui_design_system::omarchy::Omarchy::from_system();
             let identity = gpui_design_system::Identity::new("Gamme")
                 .themes([gpui_design_system::Theme::new(
@@ -160,6 +193,10 @@ fn window(opening: Option<play_screen::Opening>) {
             gpui_design_system::init(identity, cx);
             pixel::register(cx);
             appearance::restore(cx);
+            match effects {
+                Some(effects) => cx.set_global(effects),
+                None => effects::restore(cx),
+            }
             let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -167,9 +204,7 @@ fn window(opening: Option<play_screen::Opening>) {
                 icon: Some(desktop::window_icon()),
                 ..Default::default()
             };
-            let opened = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| screens::Screens::new(opening, window, cx))
-            });
+            let opened = gpui_kit::open_window(options, cx, build);
             if let Err(error) = opened {
                 eprintln!("gamme: the window cannot open: {error}");
                 cx.quit();

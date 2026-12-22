@@ -1,6 +1,7 @@
 //! The settings page: MIDI (the output the piece sounds on, the input the keys come from), sound
-//! (which piano the built-in one plays, and the touch of your keys on it), the latency of your keys
-//! and colours (Omarchy's or Gamme's), from the kit's
+//! (which piano the built-in one plays, and the touch of your keys on it), the latency of your keys,
+//! the hit effects (a prototype, off by default, with their preview: `effects_preview.rs`) and
+//! colours (Omarchy's or Gamme's), from the kit's
 //! components. Opened from the home screen's header (`screens.rs`), which it replaces until "Back"
 //! (or Escape).
 //!
@@ -19,13 +20,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_design_system::{
-    Button, Field, Icon, PageHeader, Section, Select, SelectOption, Toast, Type as _, palette,
-    space, toast,
+    Button, Field, Icon, PageHeader, Section, Select, SelectOption, Switch, Toast, Type as _,
+    palette, space, toast,
 };
 use gpui_kit::*;
 
 use crate::clock::Clock;
 use crate::config::{self, Settings};
+use crate::effects::{Effect, Effects, Strength};
+use crate::effects_preview::Preview;
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{self, PortInfo, Ports};
 use crate::player::{Player, Sound};
@@ -128,6 +131,8 @@ pub struct SettingsPage {
     /// Told at once of the input chosen.
     midi_in: MidiIn,
     config: Option<PathBuf>,
+    /// Where the pianos are kept.
+    data: Option<PathBuf>,
     settings: Settings,
     /// Whether the kept settings were read: nothing is chosen before, or the defaults shown
     /// meanwhile would be kept over them.
@@ -143,6 +148,7 @@ pub struct SettingsPage {
     calibrations: u64,
     /// What the last calibration came to.
     calibrated: Option<String>,
+    preview: Entity<Preview>,
 }
 
 impl EventEmitter<Back> for SettingsPage {}
@@ -154,15 +160,26 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::kept_in((paths::config(), paths::data()), ports, midi_in, window, cx)
+    }
+
+    /// The page of the settings and the pianos kept in these folders.
+    fn kept_in(
+        (config, data): (Option<PathBuf>, Option<PathBuf>),
+        ports: Arc<dyn Ports>,
+        midi_in: MidiIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // For Escape.
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let config = paths::config();
         let mut page = Self {
             focus,
             ports,
             midi_in,
             config,
+            data,
             settings: Settings::default(),
             read: false,
             outputs: Vec::new(),
@@ -173,6 +190,7 @@ impl SettingsPage {
             calibration: None,
             calibrations: 0,
             calibrated: None,
+            preview: cx.new(|_| Preview::new()),
         };
         page.read_kept(cx);
         page.look(cx);
@@ -216,7 +234,7 @@ impl SettingsPage {
         self.looking = true;
         cx.notify();
         let ports = self.ports.clone();
-        let data = paths::data();
+        let data = self.data.clone();
         cx.spawn(async move |this, cx| {
             let (outputs, inputs, downloaded) = cx
                 .background_executor()
@@ -280,6 +298,67 @@ impl SettingsPage {
         }
     }
 
+    /// The effects are used at once, by the preview as by the next piece played.
+    fn choose_effects(&mut self, effects: Effects, cx: &mut Context<Self>) {
+        if self.read && self.settings.effects != effects {
+            self.settings.effects = effects;
+            cx.set_global(effects);
+            self.preview.update(cx, |_, cx| cx.notify());
+            self.keep(cx);
+        }
+    }
+
+    /// The hit effects: how strong, which of them, and their preview.
+    fn effects(&self, cx: &mut Context<Self>) -> Div {
+        let effects = self.settings.effects;
+        let this = cx.entity().downgrade();
+        let strength = {
+            let this = this.clone();
+            let chosen = Strength::ALL
+                .iter()
+                .position(|strength| *strength == effects.strength)
+                .unwrap_or(0);
+            let options =
+                Strength::ALL.map(|strength| SelectOption::new(strength.id(), strength.name()));
+            Select::new("settings-effects-strength", options, chosen).on_choose(
+                move |index, _, cx| {
+                    this.update(cx, |this, cx| {
+                        let mut effects = this.settings.effects;
+                        effects.strength = Strength::ALL[index];
+                        this.choose_effects(effects, cx);
+                    })
+                    .ok();
+                },
+            )
+        };
+        let switches = Effect::ALL.map(|effect| {
+            let this = this.clone();
+            Switch::new(
+                ElementId::Name(format!("settings-effect-{}", effect.id()).into()),
+                effects.chosen(effect),
+                effect.name(),
+            )
+            .disabled(effects.strength == Strength::Off)
+            .on_click(move |_, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.choose_effects(this.settings.effects.toggled(effect), cx);
+                })
+                .ok();
+            })
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::LG)
+            .child(Field::new(
+                "settings-effects-strength-field",
+                "Strength",
+                strength,
+            ))
+            .child(div().flex().flex_wrap().gap(space::LG).children(switches))
+            .child(self.preview.clone())
+    }
+
     /// Starts a calibration of the latency, or stops the one playing (nothing is kept then).
     fn calibrate(&mut self, cx: &mut Context<Self>) {
         cx.notify();
@@ -290,7 +369,7 @@ impl SettingsPage {
         if !self.read {
             return;
         }
-        let Some(data) = paths::data() else {
+        let Some(data) = self.data.clone() else {
             toast(
                 Toast::failure("Nowhere to keep the piano")
                     .detail("Gamme found no home folder to keep its piano in."),
@@ -579,6 +658,7 @@ impl Render for SettingsPage {
         .disabled(!self.read || (self.calibration.is_none() && !self.midi_in.listening_to_any()))
         .on_click(cx.listener(|this, _, _, cx| this.calibrate(cx)));
         let latency_hint = self.latency_hint();
+        let effects = self.effects(cx);
 
         let back = {
             let this = cx.entity().downgrade();
@@ -675,6 +755,14 @@ impl Render for SettingsPage {
                             ),
                     )
                     .child(
+                        Section::new("settings-effects", "Hit effects")
+                            .sentence(
+                                "A prototype, to try: what a judgement does on the falling notes and \
+                                 the keys. The buttons show each kind on fake judgements.",
+                            )
+                            .child(effects),
+                    )
+                    .child(
                         Section::new("settings-colours", "Colours")
                             .sentence("Gamme's own colours, or your desktop's theme as it changes.")
                             .child(appearance::control(cx)),
@@ -686,8 +774,43 @@ impl Render for SettingsPage {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
-    use super::{PortInfo, latency_text, mib, port_choice};
-    use crate::soundfont;
+    use std::sync::Arc;
+
+    use gpui_design_system::{Identity, Theme};
+    use gpui_kit::{TestAppContext, px, size};
+
+    use super::{PortInfo, SettingsPage, latency_text, mib, port_choice};
+    use crate::effects::{self, Effects, Strength};
+    use crate::midi_in::MidiIn;
+    use crate::midi_out::testing::FakePorts;
+    use crate::{config, soundfont, theme};
+
+    #[gpui_kit::test]
+    fn the_page_is_drawn_and_the_effects_chosen_on_it_are_used_and_kept(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        // Folders of its own: never the real ones.
+        let folder = tempfile::tempdir().unwrap();
+        let (kept, data) = (folder.path().join("config"), folder.path().join("data"));
+        let ports = Arc::new(FakePorts::new(&[], &[]));
+        let midi_in = MidiIn::start(ports.clone(), || None);
+        let folders = (Some(kept.clone()), Some(data));
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            SettingsPage::kept_in(folders, ports, midi_in, window, cx)
+        });
+        cx.simulate_resize(size(px(900.), px(2_400.)));
+        cx.run_until_parked();
+        assert!(page.read_with(cx, |page, _| page.read));
+        assert_eq!(cx.update(|_, cx| effects::current(cx)), Effects::default());
+
+        let strong = Effects::new(Strength::Strong);
+        page.update(cx, |page, cx| page.choose_effects(strong, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| effects::current(cx)), strong);
+        assert_eq!(config::read(&kept).unwrap().effects, strong);
+    }
 
     fn port(id: &str, name: &str) -> PortInfo {
         PortInfo {

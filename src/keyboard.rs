@@ -3,11 +3,12 @@
 //!
 //! [`Lights`] are atomics, so that a thread reading a MIDI keyboard can light and put out keys
 //! without waiting for the window; the falling notes (`falling.rs`) draw the keyboard with them
-//! at every frame.
+//! at every frame. When each was struck last is kept with it, for the hit effects (`effects.rs`).
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::Instant;
 
 use crate::timeline::Timeline;
 
@@ -89,31 +90,66 @@ impl Keyboard {
 
 /// The keys lit from outside the piece; clones share them.
 #[derive(Clone)]
-pub struct Lights(Arc<[AtomicBool; 128]>);
+pub struct Lights(Arc<Lit>);
+
+struct Lit {
+    /// What the keys' moments are counted from: an atomic holds no `Instant`.
+    since: Instant,
+    keys: [Light; 128],
+}
+
+#[derive(Default)]
+struct Light {
+    lit: AtomicBool,
+    /// When it was struck last, in µs from [`Lit::since`], and one more; 0: never.
+    struck: AtomicU64,
+}
 
 impl Default for Lights {
     fn default() -> Self {
-        Self(Arc::new(std::array::from_fn(|_| AtomicBool::new(false))))
+        Self(Arc::new(Lit {
+            since: Instant::now(),
+            keys: std::array::from_fn(|_| Light::default()),
+        }))
     }
 }
 
 impl Lights {
     pub fn press(&self, key: u8) {
-        if let Some(light) = self.0.get(usize::from(key)) {
-            light.store(true, Relaxed);
+        self.press_at(key, Instant::now());
+    }
+
+    /// `key` struck at `at`, which may be to come (a moment the preview of the effects draws).
+    pub fn press_at(&self, key: u8, at: Instant) {
+        if let Some(light) = self.0.keys.get(usize::from(key)) {
+            let since = at.saturating_duration_since(self.0.since).as_micros();
+            let struck = u64::try_from(since).unwrap_or(u64::MAX - 1) + 1;
+            light.struck.store(struck, Relaxed);
+            light.lit.store(true, Relaxed);
         }
     }
 
     pub fn release(&self, key: u8) {
-        if let Some(light) = self.0.get(usize::from(key)) {
-            light.store(false, Relaxed);
+        if let Some(light) = self.0.keys.get(usize::from(key)) {
+            light.lit.store(false, Relaxed);
         }
     }
 
     pub fn lit(&self, key: u8) -> bool {
         self.0
+            .keys
             .get(usize::from(key))
-            .is_some_and(|light| light.load(Relaxed))
+            .is_some_and(|light| light.lit.load(Relaxed))
+    }
+
+    /// How long before `now` `key` was struck last, held still or not, in ms; none when it never
+    /// was.
+    pub fn struck_ms(&self, key: u8, now: Instant) -> Option<f32> {
+        let struck = self.0.keys.get(usize::from(key))?.struck.load(Relaxed);
+        let at = struck.checked_sub(1)?;
+        let now = now.saturating_duration_since(self.0.since).as_micros();
+        let now = u64::try_from(now).unwrap_or(u64::MAX);
+        Some(now.saturating_sub(at) as f32 / 1e3)
     }
 }
 
@@ -155,5 +191,24 @@ mod tests {
         // Out of MIDI's range: nothing to light.
         lights.press(200);
         assert!(!lights.lit(200));
+    }
+
+    #[test]
+    fn a_key_says_how_long_ago_it_was_struck_last() {
+        let lights = Lights::default();
+        let start = Instant::now();
+        let after = |ms| start + std::time::Duration::from_millis(ms);
+        assert_eq!(lights.struck_ms(60, after(5)), None);
+        lights.press_at(60, start);
+        let ms = lights.struck_ms(60, after(40)).unwrap();
+        assert!((ms - 40.).abs() < 0.01, "{ms}");
+        // Let go, it was struck all the same; struck again, from then.
+        lights.release(60);
+        lights.press_at(60, after(100));
+        let ms = lights.struck_ms(60, after(130)).unwrap();
+        assert!((ms - 30.).abs() < 0.01, "{ms}");
+        // A frame begun before the key came.
+        assert_eq!(lights.struck_ms(60, start), Some(0.));
+        assert_eq!(lights.struck_ms(200, after(1)), None);
     }
 }
