@@ -12,8 +12,9 @@
 //!   `midi_values_for_element` would say it directly, but renders the whole timemap at each call.
 //! - A MIDI file's ([`Timeline::from_smf`]) has its tracks, and the channels of a track, as parts.
 //!
-//! Hands are given by parts: one staff, one hand, the upper staves the right; for a MIDI file a
-//! guess the player can correct ([`Timeline::with_hands`]), kept with the piece in the library.
+//! Hands are given by parts: one staff, one hand, the upper staves the right; for a MIDI file, by
+//! the names of its parts or their pitch. It is a guess the player can correct
+//! ([`Timeline::with_hands`]), kept with the piece in the library.
 
 use std::collections::HashMap;
 

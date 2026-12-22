@@ -9,7 +9,7 @@
 //! - **The steps** are [`STEPS`]. A joined passage starts at [`JOINED`], both hands without the
 //!   wait: its hands were learnt apart already. A step whose hand has no note in the passage is
 //!   passed over: there is nothing to play in it. It is not one passed: once the hand has notes
-//!   (the player corrected the hands of a MIDI file), it is the next to play, and the steps
+//!   (the player corrected the hands of the piece), it is the next to play, and the steps
 //!   passed after it still are. So is a step that only plays again what an earlier one did: both
 //!   hands, when one of them has no note, are the other alone.
 //! - **A run** is one pass over the passage, every note it owes judged. It is clean without a note

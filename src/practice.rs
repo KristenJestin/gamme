@@ -292,7 +292,7 @@ impl Practice {
     }
 
     /// The same choice, loop and keyboard, for the player that takes `player`'s place (the hands
-    /// of a MIDI file's parts changed). The ladder leads no more: its passages may be others.
+    /// of the piece's parts changed). The ladder leads no more: its passages may be others.
     pub fn carried(&self, chords: Arc<Chords>) -> Self {
         Self {
             a: self.a,

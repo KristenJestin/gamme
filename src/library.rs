@@ -37,8 +37,8 @@ pub struct Piece {
     pub imported_at: u64,
     /// When it was last played: `None` for a piece never played.
     pub last_played: Option<u64>,
-    /// The hand of each part of a MIDI file (`timeline.rs`), in order, as the player corrected
-    /// them: `None` until they do, and the timeline's guess holds.
+    /// The hand of each part of the piece (`timeline.rs`: a staff, a MIDI file's track), in order,
+    /// as the player corrected them: `None` until they do, and the timeline's guess holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hands: Option<Vec<PartHand>>,
     /// The hands the player plays and whether the clock waits for them (`practice.rs`), as he

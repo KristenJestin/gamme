@@ -111,6 +111,25 @@ impl ScoreView {
         self
     }
 
+    /// The score it shows.
+    pub fn score(&self) -> &Arc<Score> {
+        &self.score
+    }
+
+    /// Another player takes over the same score (the hands of its staves changed): its playhead and
+    /// its judgements are followed from now on, and the pages, the zoom and the place in them stay.
+    pub fn taken_over(
+        &mut self,
+        playhead: Box<dyn Playhead>,
+        flashes: flash::Shared,
+        heads: Vec<Option<Placed>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.playhead = playhead;
+        self.judged = Some(Judged { flashes, heads });
+        cx.notify();
+    }
+
     /// The judgements showing at `now`, each with the head of its note.
     fn marks(&self, now: Instant) -> Vec<(Flash, Placed)> {
         let Some(judged) = &self.judged else {

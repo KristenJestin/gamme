@@ -89,7 +89,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `coach.rs` | What leads the player up the ladder while a piece is played, pure: what the judge says handed to `ladder.rs` (its new runs, its passes over), and what to play, keep or pause of it |
 | `rail.rs` | The rail beside the piece: the ladder's steps, the three boxes of the clean runs, the map of the passages, the way out; what it asks of the play screen is an event |
 | `ladder.rs` | The practice ladder (design §4.1), pure: the steps, the 3 clean runs in a row that pass one, the order the passages are climbed in, going back to an earlier step, the sentence that says where the player stands |
-| `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of a MIDI piece's parts, the keys played (lit, sounded, kept, handed to the wait), and the ladder's rail beside a piece of the library: what it asks is played, paused or kept from here |
+| `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of the piece's parts (staves, or a MIDI file's tracks), the keys played (lit, sounded, kept, handed to the wait), and the ladder's rail beside a piece of the library: what it asks is played, paused or kept from here |
 | `practice.rs` | Practice: the hands the player plays (the computer plays the others), the player's chords, the judge of the wait (`Waiter`), the A–B loop chosen, or Rework in its place; the ladder's step in the place of all of them while it leads |
 | `judge.rs` | The judge of every note (perfect, good, late, missed, wrong), pure, on the piece's time laid end to end across the loop's passes; `Live` feeds it from the clock, the run's judgements kept in order |
 | `latency.rs` | The latency calibration's clicks and its pure measure, the offset the judge takes away |
@@ -116,8 +116,8 @@ tools/commit-message.sh --range origin/dev..HEAD
 Besides `src/`:
 
 - `tests/fixtures/`: the small scores the library's tests import (written by hand, free to
-  redistribute): one of each kind, and broken ones; and the pieces the score's and the timeline's tests read (a
-  piece with repeats, a MIDI file of three tracks), written for them (CC0).
+  redistribute): one of each kind, and broken ones; and the pieces the score's, the timeline's and the play screen's tests read (a
+  piece with repeats, one on three staves, a MIDI file of three tracks), written for them (CC0).
 - `build.rs`: the version `gamme --version` prints (`docs/releases.md`, "The version").
 - `assets/brand/`: the mark (the pixel note), alone, in one colour and in the accent.
 - `packaging/linux/`: the desktop entry and the icon (the pixel note on a violet tile, an SVG and
