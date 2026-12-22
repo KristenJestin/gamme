@@ -137,6 +137,11 @@ step. Then passages are joined two by two, and so on up to the whole piece.
 
 Opening a piece says where the player stands: "measures 9–12, both hands, 75 %".
 
+The ladder stands in a column beside the piece, never over the notes nor the keyboard: the passage
+and its eight steps, the three clean runs, the map of the passages, and the way out. While it is
+there it leads the hands, the wait, the speed and the loop; out of it, the player's own are back.
+Its progress is kept with a piece of the library: a file opened without importing it has no ladder.
+
 ### 4.2 The aid that fades
 
 The score is always on screen. The falling notes are an aid whose strength follows the mastery of

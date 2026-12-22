@@ -82,12 +82,12 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `raster.rs` | The pages rasterized (resvg), off the main thread |
 | `score_view.rs` | The score as the play screen holds it, the cursor, the sounding notes and the judgements on their notes drawn over it every frame; the `Playhead` the clock feeds |
 | `timeline.rs` | The notes of a piece in time, each with its hand, its measure and its engraved note (from Verovio's MIDI, or a MIDI file's tracks), and where its measures start |
-| `passages.rs` | A piece cut into passages of about 4 measures, along its phrases, then joined two by two (design §4.1), pure: for the practice ladder (`ladder.rs`), nothing calls it yet |
+| `passages.rs` | A piece cut into passages of about 4 measures, along its phrases, then joined two by two (design §4.1), pure: for the practice ladder (`ladder.rs`) |
 | `coach.rs` | What leads the player up the ladder while a piece is played, pure: what the judge says handed to `ladder.rs` (its new runs, its passes over), and what to play, keep or pause of it |
-| `rail.rs` | The rail beside the piece: the ladder's steps, the three boxes of the clean runs, the map of the passages, the way out; what it asks of the play screen is an event (no screen shows it yet) |
+| `rail.rs` | The rail beside the piece: the ladder's steps, the three boxes of the clean runs, the map of the passages, the way out; what it asks of the play screen is an event |
 | `ladder.rs` | The practice ladder (design §4.1), pure: the steps, the 3 clean runs in a row that pass one, the order the passages are climbed in, going back to an earlier step, the sentence that says where the player stands |
-| `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of a MIDI piece's parts, the keys played (lit, sounded, kept, handed to the wait) |
-| `practice.rs` | Practice: the hands the player plays (the computer plays the others), the player's chords, the judge of the wait (`Waiter`), the A–B loop chosen, or Rework in its place |
+| `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of a MIDI piece's parts, the keys played (lit, sounded, kept, handed to the wait), and the ladder's rail beside a piece of the library: what it asks is played, paused or kept from here |
+| `practice.rs` | Practice: the hands the player plays (the computer plays the others), the player's chords, the judge of the wait (`Waiter`), the A–B loop chosen, or Rework in its place; the ladder's step in the place of all of them while it leads |
 | `judge.rs` | The judge of every note (perfect, good, late, missed, wrong), pure, on the piece's time laid end to end across the loop's passes; `Live` feeds it from the clock, the run's judgements kept in order |
 | `latency.rs` | The latency calibration's clicks and its pure measure, the offset the judge takes away |
 | `tally.rs` | The run's score, combo and accuracy (design §5.2), pure, counted in the piece's order (a miss is said late); what the transport says of them |

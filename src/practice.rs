@@ -16,6 +16,8 @@
 //! - **Rework** (`run_end.rs`): the end of a run loops its measures most missed, apart ones one
 //!   after the other (the clock's spans), slowed. It takes the A–B loop's place; setting A, B or
 //!   clearing the loop ends it.
+//! - **The ladder** (`ladder.rs`) leads: its step's hands, wait and speed, and its passage looped,
+//!   take the place of the player's own ([`Practice::lead`]) until he leaves it, and his come back.
 //!
 //! The choice of hands and the wait are kept with a piece of the library; the loop is not.
 
@@ -25,6 +27,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::clock::{Clock, Marks, Spans, Wait};
+use crate::coach::Drive;
 use crate::player::Player;
 use crate::run_end::Plan;
 use crate::timeline::{Hand, Timeline};
@@ -249,9 +252,20 @@ impl Waiter {
     }
 }
 
+/// What the ladder plays in the place of the player's own choice and loop.
+struct Led {
+    choice: Choice,
+    /// The passage's first and last measures.
+    measures: (usize, usize),
+    /// The player's own speed, in percent.
+    own_speed: u32,
+}
+
 /// The practice of a piece being played: the choice, the loop, and the judge of the wait.
 pub struct Practice {
+    /// The player's own.
     choice: Choice,
+    led: Option<Led>,
     /// The loop's ends as chosen, measures in the order of play; it plays once both are.
     a: Option<usize>,
     b: Option<usize>,
@@ -268,6 +282,7 @@ impl Practice {
     pub fn new(choice: Choice, chords: Arc<Chords>) -> Self {
         Self {
             choice,
+            led: None,
             a: None,
             b: None,
             rework: None,
@@ -277,7 +292,7 @@ impl Practice {
     }
 
     /// The same choice, loop and keyboard, for the player that takes `player`'s place (the hands
-    /// of a MIDI file's parts changed).
+    /// of a MIDI file's parts changed). The ladder leads no more: its passages may be others.
     pub fn carried(&self, chords: Arc<Chords>) -> Self {
         Self {
             a: self.a,
@@ -288,8 +303,57 @@ impl Practice {
         }
     }
 
+    /// The player's own choice, whatever the ladder plays.
     pub fn choice(&self) -> Choice {
         self.choice
+    }
+
+    /// The hands played now: the ladder's while it leads.
+    pub fn playing(&self) -> Playing {
+        self.now().playing
+    }
+
+    fn now(&self) -> Choice {
+        self.led.as_ref().map_or(self.choice, |led| led.choice)
+    }
+
+    /// The measures the ladder plays, first and last, while it leads.
+    pub fn led(&self) -> Option<(usize, usize)> {
+        self.led.as_ref().map(|led| led.measures)
+    }
+
+    /// The ladder leads: `drive`'s hands, wait and speed, its measures looped. The clock is not
+    /// moved.
+    pub fn lead(&mut self, drive: &Drive, player: &Player) {
+        let own_speed = match &self.led {
+            Some(led) => led.own_speed,
+            None => player.clock.speed().percent(),
+        };
+        self.led = Some(Led {
+            choice: Choice {
+                playing: drive.step.playing,
+                wait: drive.step.wait,
+            },
+            measures: (
+                drive.measures.start,
+                drive
+                    .measures
+                    .end
+                    .saturating_sub(1)
+                    .max(drive.measures.start),
+            ),
+            own_speed,
+        });
+        player.set_speed(drive.step.speed);
+        self.apply(player);
+    }
+
+    /// The ladder leads no more: the player's own hands, wait, speed and loop are back.
+    pub fn unlead(&mut self, player: &Player) {
+        if let Some(led) = self.led.take() {
+            player.set_speed(led.own_speed);
+            self.loop_changed(player);
+        }
     }
 
     /// Whether the wait can be had: the player plays a hand, on a keyboard listened to.
@@ -305,7 +369,7 @@ impl Practice {
     /// What the clock waits for: the choice, while there is a keyboard to release it.
     fn wait_now(&self) -> Wait {
         if self.keyboard {
-            self.choice.wait_for()
+            self.now().wait_for()
         } else {
             Wait::Off
         }
@@ -332,11 +396,12 @@ impl Practice {
         self.rework.as_ref()
     }
 
-    /// What the clock loops: Rework's spans, or the A–B loop.
+    /// What the clock loops: the ladder's passage, Rework's spans, or the A–B loop.
     pub fn spans(&self) -> Spans {
-        match &self.rework {
-            Some(plan) => plan.spans,
-            None => Spans::of(self.looped()),
+        match (&self.led, &self.rework) {
+            (Some(led), _) => Spans::of([led.measures]),
+            (None, Some(plan)) => plan.spans,
+            (None, None) => Spans::of(self.looped()),
         }
     }
 
@@ -350,7 +415,7 @@ impl Practice {
 
     /// Puts the choice and the loop on `player`'s output and clock.
     pub fn apply(&self, player: &Player) {
-        let (right, left) = self.choice.playing.computer();
+        let (right, left) = self.now().playing.computer();
         player.hands.set(right, left);
         player.clock.set_wait(self.wait_now());
         player.clock.set_spans(self.spans());

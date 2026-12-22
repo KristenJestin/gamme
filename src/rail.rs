@@ -15,11 +15,6 @@
 //!
 //! The rungs and the map's cells are not in the kit yet: they are waiting here to be.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the play screen shows it next (#22)")
-)]
-
 use gpui_design_system::{
     Button, Icon, Palette, Type as _, hoverable, icon, palette, space, tipped,
 };
@@ -115,11 +110,6 @@ impl Rail {
         if heard.changed {
             cx.notify();
         }
-    }
-
-    /// The judge is another one, for the same step (see [`Coach::judge_replaced`]).
-    pub fn judge_replaced(&mut self) {
-        self.coach.judge_replaced();
     }
 
     /// What play does when it is asked for while the rail waits for the player: starts the step,
@@ -614,7 +604,7 @@ impl Render for Rail {
             .flex()
             .flex_col();
         if !self.shown() {
-            return rail;
+            return rail.test_support();
         }
         let leave = Button::quiet("rail-leave", "Leave the ladder")
             .tooltip("Play freely, with your own settings")
@@ -642,6 +632,7 @@ impl Render for Rail {
             )
             .child(self.map(&p, window, cx))
             .child(div().flex_none().flex().child(leave))
+            .test_support()
     }
 }
 
@@ -836,18 +827,6 @@ mod tests {
             !rail.update(cx, |rail, cx| rail.play(cx)),
             "play is the transport's"
         );
-    }
-
-    #[gpui_kit::test]
-    fn another_judge_is_heard_from_its_start_and_the_count_stays(cx: &mut TestAppContext) {
-        let (rail, _, cx) = rail(cx, 8, &[]);
-        click(cx, "rail-go-on");
-        judged(&rail, cx, 1, false);
-        assert!(says(cx, "1 of 3 clean runs in a row"));
-        // The same words from another judge are another run, not the one already heard.
-        rail.update(cx, |rail, _| rail.judge_replaced());
-        judged(&rail, cx, 1, false);
-        assert!(says(cx, "2 of 3 clean runs in a row"));
     }
 
     #[gpui_kit::test]

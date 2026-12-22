@@ -16,6 +16,7 @@ pub const TROPHY: Icon = Icon::Lucide("trophy");
 pub const TARGET: Icon = Icon::Lucide("target");
 pub const FLAME: Icon = Icon::Lucide("flame");
 pub const REPEAT: Icon = Icon::Lucide("repeat");
+pub const LADDER: Icon = Icon::Lucide("list-ordered");
 
 gpui_kit::assets::icon_assets!(
     Lucide,
@@ -29,7 +30,8 @@ gpui_kit::assets::icon_assets!(
         Trophy,
         Target,
         Flame,
-        Repeat
+        Repeat,
+        ListOrdered
     ]
 );
 

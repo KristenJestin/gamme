@@ -7,15 +7,10 @@
 //! - **What is played**: a [`Drive`], the measures looped and the step's hands, speed and wait. It
 //!   is played from its first measure, by a new judge: each start of a step begins with one.
 //! - **What the judge says** comes at each tick ([`Coach::follow`]), whole: only what is new since
-//!   the last time is heard. When the judge starts another run, or is another judge
-//!   ([`Coach::judge_replaced`]), its passes count from 0 again and the ladder is told so; when it
+//!   the last time is heard. When the judge starts another run, or is another judge (one is made
+//!   for each [`Drive`]), its passes count from 0 again and the ladder is told so; when it
 //!   says a pass over (`Judge::played`), so is the ladder. A pass left by a seek is never said
 //!   over: it does not count.
-
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the play screen is led by it next (#22)")
-)]
 
 use std::ops::Range;
 
@@ -184,7 +179,7 @@ impl Coach {
     }
 
     /// The judge that will be heard from now on is another one.
-    pub fn judge_replaced(&mut self) {
+    fn judge_replaced(&mut self) {
         self.ladder.judged_anew();
         self.run = 0;
         self.heard = 0;

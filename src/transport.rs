@@ -18,6 +18,10 @@
 //! Rework. Whether the falling notes
 //! were shown while the run played (the aid, which the third star asks to be gone) is followed
 //! here too, the play screen saying what it shows.
+//!
+//! While the practice ladder (`rail.rs`) is on screen, what it leads is not offered here: the hands,
+//! the wait, the speed and the loop. A run it leads has no end and earns no star. Play is asked of
+//! the play screen ([`Asked`]): the ladder may have something to start.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -26,9 +30,10 @@ use std::time::{Duration, Instant};
 use gpui_design_system::{Button, Icon, Select, SelectOption, Switch, Type as _, palette, space};
 use gpui_kit::*;
 
+use crate::coach::Drive;
 use crate::flash::{self, Flashes};
 use crate::icons;
-use crate::judge::Live;
+use crate::judge::{Judgement, Live};
 use crate::midi_in::{MidiIn, Played};
 use crate::pixel;
 use crate::player::{Player, Sound};
@@ -85,7 +90,29 @@ pub struct Transport {
     aided: bool,
     aided_run: u64,
     end: Option<End>,
+    ladder: LadderAt,
     _refresh: Task<()>,
+}
+
+/// Where the piece's practice ladder is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LadderAt {
+    /// The piece has none.
+    #[default]
+    Absent,
+    /// On screen, beside the piece.
+    Shown,
+    /// Left, to play freely.
+    Left,
+}
+
+/// What the bar's buttons ask of the play screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// Play, or pause.
+    Play,
+    /// Back to the ladder.
+    Ladder,
 }
 
 /// A run ended and its end was made: said once, for the play screen to keep it with the piece
@@ -94,6 +121,7 @@ pub struct Ended(pub Summary);
 
 impl EventEmitter<Choice> for Transport {}
 impl EventEmitter<Ended> for Transport {}
+impl EventEmitter<Asked> for Transport {}
 
 impl Transport {
     /// `practice` is put on the player at once; `latency_ms` is the settings'; `engraved` whether
@@ -177,6 +205,7 @@ impl Transport {
             aided: false,
             aided_run: 0,
             end: None,
+            ladder: LadderAt::Absent,
             _refresh: refresh,
         }
     }
@@ -202,6 +231,10 @@ impl Transport {
     /// Makes the end of a run that just ended, and shows it; hides the one shown once another
     /// run started. Whether anything changed.
     fn look_for_the_end(&mut self, cx: &mut Context<Self>) -> bool {
+        // The ladder's runs are its own (design §5.3): paused at the piece's very end, none is one.
+        if self.practice.led().is_some() {
+            return false;
+        }
         let Some(judge) = &self.judge else {
             return false;
         };
@@ -334,12 +367,64 @@ impl Transport {
         }
     }
 
+    /// What the judge said, for the ladder: its run, all of that run's judgements, and the pass it
+    /// last said over. None while the player listens.
+    pub fn judged(&self) -> Option<(u64, &[Judgement], Option<u32>)> {
+        let judge = self.judge.as_ref()?;
+        Some((judge.runs(), judge.run().judgements(), judge.played()))
+    }
+
+    pub fn set_ladder(&mut self, ladder: LadderAt, cx: &mut Context<Self>) {
+        if self.ladder != ladder {
+            self.ladder = ladder;
+            cx.notify();
+        }
+    }
+
+    /// Plays what the ladder asks, from its first measure, with a judge of its own.
+    pub fn drive(&mut self, drive: &Drive, cx: &mut Context<Self>) {
+        self.player.pause();
+        self.practice.lead(drive, &self.player);
+        self.player.seek_measure(drive.measures.start);
+        self.judge_anew();
+        self.toggle(cx);
+    }
+
+    /// Out of the ladder: paused where the piece stands, the player's own settings back.
+    pub fn leave_ladder(&mut self, cx: &mut Context<Self>) {
+        self.player.pause();
+        self.practice.unlead(&self.player);
+        self.judge_anew();
+        cx.notify();
+    }
+
+    /// Out of the ladder: the piece from its start, whole, with the player's own settings.
+    pub fn play_whole(&mut self, cx: &mut Context<Self>) {
+        self.player.pause();
+        self.practice.unlead(&self.player);
+        self.practice.clear_loop(&self.player);
+        self.player.clock.seek_ms(0.);
+        self.judge_anew();
+        self.toggle(cx);
+    }
+
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        self.player.pause();
+        cx.notify();
+    }
+
     pub fn set_playing(&mut self, playing: Playing, cx: &mut Context<Self>) {
         self.practice.set_playing(playing, &self.player);
-        // Other notes owed: another run, from where the piece stands.
+        self.judge_anew();
+        cx.emit(self.practice.choice());
+        cx.notify();
+    }
+
+    /// Other notes owed: another run, from where the piece stands.
+    fn judge_anew(&mut self) {
         self.judge = Live::new(
             &self.player.timeline,
-            playing,
+            self.practice.playing(),
             self.latency_ms,
             &self.player.clock,
         );
@@ -351,8 +436,6 @@ impl Transport {
             end.run = u64::MAX;
             end.shown = false;
         }
-        cx.emit(self.practice.choice());
-        cx.notify();
     }
 
     /// A wait that cannot be had (listening, no keyboard) is not turned on.
@@ -400,7 +483,8 @@ impl Transport {
         }
     }
 
-    /// Back to the start of the measure, or to the one before when already there.
+    /// Back to the start of the measure, or to the one before when already there; never out of the
+    /// passage the ladder plays.
     pub fn previous_measure(&mut self) {
         let clock = &self.player.clock;
         let measure = clock.measure(&self.player.timeline);
@@ -410,16 +494,70 @@ impl Transport {
         } else {
             measure.saturating_sub(1)
         };
-        self.player.seek_measure(target);
+        let first = self.practice.led().map_or(0, |(first, _)| first);
+        self.player.seek_measure(target.max(first));
     }
 
     pub fn next_measure(&mut self) {
-        let measure = self.player.clock.measure(&self.player.timeline);
-        self.player.seek_measure(measure + 1);
+        let next = self.player.clock.measure(&self.player.timeline) + 1;
+        if self.practice.led().is_none_or(|(_, last)| next <= last) {
+            self.player.seek_measure(next);
+        }
     }
 }
 
 impl Transport {
+    /// Whose chord the clock waits for, while it does.
+    fn waiting(&self, cx: &App) -> Option<Stateful<Div>> {
+        self.player.clock.held().then(|| {
+            div()
+                .id("transport-waiting")
+                .flex_none()
+                .ui_text()
+                .text_color(palette(cx).acc)
+                .whitespace_nowrap()
+                .child(format!("Waiting for {}…", self.practice.playing().words()))
+        })
+    }
+
+    /// The run as it stands: score, combo, accuracy, once something was judged.
+    fn tally_text(&self, cx: &App) -> Option<Stateful<Div>> {
+        let p = palette(cx);
+        let said = self
+            .judge
+            .as_ref()
+            .map(|_| tally::readout(&self.tally.standing()))
+            .unwrap_or_default();
+        (!said.is_empty()).then(|| {
+            div()
+                .id("transport-judged")
+                .flex()
+                .items_center()
+                .gap(space::MD)
+                .children(said.into_iter().map(|(what, value)| {
+                    // The game's own figures are in pixel art, what else is said is text.
+                    let value = match what {
+                        "Score" | "Combo" | "Accuracy" => {
+                            pixel::figure(&value, p.text).into_any_element()
+                        }
+                        _ => div()
+                            .text_color(p.text)
+                            .semibold()
+                            .child(value)
+                            .into_any_element(),
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .ui_text()
+                        .whitespace_nowrap()
+                        .child(div().text_color(p.mute).child(what))
+                        .child(value)
+                }))
+        })
+    }
+
     /// The hands the player plays, the wait, and the loop, from the kit's components.
     fn practice_row(&self, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
@@ -459,14 +597,7 @@ impl Transport {
                 })
             })
         };
-        let waiting = self.player.clock.held().then(|| {
-            div()
-                .id("transport-waiting")
-                .ui_text()
-                .text_color(p.acc)
-                .whitespace_nowrap()
-                .child(format!("Waiting for {}…", choice.playing.words()))
-        });
+        let waiting = self.waiting(cx);
         // Names that do not fit the measures played are not used (as `measure_text`).
         let names = self.names();
         let (looped, half) = (self.practice.looped(), self.practice.half_loop());
@@ -476,39 +607,12 @@ impl Transport {
             None => practice::loop_text(looped, half, names),
         };
         let looped = looped.is_some() || reworking.is_some();
-        // The run as it stands: score, combo, accuracy, once something was judged.
-        let said = self
-            .judge
-            .as_ref()
-            .map(|_| tally::readout(&self.tally.standing()))
-            .unwrap_or_default();
-        let tally = (!said.is_empty()).then(|| {
-            div()
-                .id("transport-judged")
-                .flex()
-                .items_center()
-                .gap(space::MD)
-                .children(said.into_iter().map(|(what, value)| {
-                    // The game's own figures are in pixel art, what else is said is text.
-                    let value = match what {
-                        "Score" | "Combo" | "Accuracy" => {
-                            pixel::figure(&value, p.text).into_any_element()
-                        }
-                        _ => div()
-                            .text_color(p.text)
-                            .semibold()
-                            .child(value)
-                            .into_any_element(),
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::XS)
-                        .ui_text()
-                        .whitespace_nowrap()
-                        .child(div().text_color(p.mute).child(what))
-                        .child(value)
-                }))
+        let tally = self.tally_text(cx);
+        let ladder = (self.ladder == LadderAt::Left).then(|| {
+            Button::secondary("transport-ladder", "Back to the ladder")
+                .leading(icons::LADDER)
+                .tooltip("Practise the piece step by step")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Asked::Ladder)))
         });
         let rework = self.rework_at_hand().map(|plan| {
             let this = this.clone();
@@ -544,6 +648,7 @@ impl Transport {
             .items_center()
             .gap(space::MD)
             .ml_auto()
+            .children(ladder)
             .child(
                 div()
                     .id("transport-loop")
@@ -651,7 +756,7 @@ impl Render for Transport {
                     "Play (Space)"
                 },
             )
-            .on_click(move |_, _, cx| this.update(cx, |t, cx| t.toggle(cx)))
+            .on_click(move |_, _, cx| this.update(cx, |_, cx| cx.emit(Asked::Play)))
         };
         let previous = {
             let this = this.clone();
@@ -718,7 +823,32 @@ impl Render for Transport {
             time_text(position),
             time_text(timeline.duration_ms()),
         );
-        let practice = self.practice_row(cx);
+        // The ladder leads: its rail says the hands, the wait and the speed, and the run's figures
+        // take the speed's place. What the piece waits for goes under them, where it moves nothing
+        // as it comes and goes.
+        let led = self.ladder == LadderAt::Shown;
+        let practice = (!led).then(|| self.practice_row(cx));
+        let beside = div().flex().flex_none().items_center().gap(space::MD);
+        let beside = match led {
+            true => beside.children(self.tally_text(cx)),
+            false => beside
+                .child(
+                    div()
+                        .ui_text()
+                        .text_color(p.mute)
+                        .whitespace_nowrap()
+                        .child("Speed"),
+                )
+                .child(speeds),
+        };
+        let waiting = led.then(|| self.waiting(cx)).flatten();
+        let keyboard = (led && !self.practice.keyboard()).then(|| {
+            div()
+                .id("transport-keyboard")
+                .ui_text()
+                .text_color(p.text)
+                .child("Plug in a MIDI keyboard: the ladder listens to it.")
+        });
 
         div()
             .id("transport")
@@ -749,16 +879,10 @@ impl Render for Transport {
                             .child(place),
                     )
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .ui_text()
-                            .text_color(p.mute)
-                            .whitespace_nowrap()
-                            .child("Speed"),
-                    )
-                    .child(speeds),
+                    .child(beside),
             )
-            .child(practice)
+            .children(practice)
+            .children(keyboard)
             .child(
                 div()
                     .flex()
@@ -774,6 +898,7 @@ impl Render for Transport {
                             .text_color(p.mute)
                             .child(sound),
                     )
+                    .children(waiting)
                     .children(cancel),
             )
             .children(
@@ -781,6 +906,7 @@ impl Render for Transport {
                     .clone()
                     .map(|notice| div().id("transport-notice").ui_text().child(notice)),
             )
+            .test_support()
     }
 }
 

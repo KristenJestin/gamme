@@ -21,10 +21,17 @@
 //!   transport is told whether the falling notes are shown: the third star is earned without.
 //! - A run that ended is kept with the piece of the library, in its progress (`progress.rs`: the
 //!   stars, the best scores, the history), and the end says when the run beat what was kept.
+//! - The practice ladder (design §4.1) stands beside a piece of the library, in its rail (`rail.rs`):
+//!   the piece opens on where the player stands, nothing playing. The rail is told what the judge
+//!   says; what it asks is done here ([`Ask`]): a step played by the transport, a step passed kept
+//!   in the piece's progress, the piece paused, the ladder left. A file that is not in the library
+//!   keeps no progress, so it has no ladder.
 //!
 //! Keys: Space plays and pauses, `v` changes the view, Left and Right move by measure, `+`, `-`
 //! and `0` zoom the score, `h` changes the hands played, `w` waits or not, `a` and `b` set the
-//! loop's first and last measures where the piece is, `l` ends the loop, Escape goes back.
+//! loop's first and last measures where the piece is, `l` ends the loop, Escape goes back. While the
+//! ladder is shown it leads the hands, the wait and the loop: `h`, `w`, `a`, `b` and `l` do nothing,
+//! and Space starts what it waits to start.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -38,24 +45,28 @@ use gpui_design_system::{
 use gpui_kit::*;
 
 use crate::clock::Clock;
+use crate::coach::{Coach, Mode};
 use crate::config::{self, Settings};
 use crate::engraver;
 use crate::falling::falling;
 use crate::icons;
 use crate::keyboard::{Keyboard, Lights};
+use crate::ladder::Ladder;
 use crate::library::{Library, Piece};
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{PortInfo, Ports};
+use crate::passages::{self, Passage};
 use crate::paths;
 use crate::player::{self, Player};
 use crate::practice::{Choice, Practice};
 use crate::progress::{Outcome, Progress, Run, Store};
+use crate::rail::{Ask, Rail};
 use crate::run_end::{self, Summary};
 use crate::score::Score;
 use crate::score_view::{Playhead, ScoreView, timing};
 use crate::soundfont::{self, Font};
 use crate::timeline::{PartHand, Timeline};
-use crate::transport::{Ended, Transport};
+use crate::transport::{Asked, Ended, LadderAt, Transport};
 
 /// What the play screen shows of a piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,6 +272,8 @@ impl Playhead for ClockHead {
 struct Loaded {
     score: Option<Arc<Score>>,
     timeline: Timeline,
+    /// What the ladder climbs, level by level.
+    passages: Vec<Vec<Passage>>,
 }
 
 /// Engraves the piece and reads its timeline, or reads a MIDI file with the hands kept for it.
@@ -269,10 +282,12 @@ fn load(piece: &Path, engraved: bool, hands: Option<&[PartHand]>) -> Result<Load
         let engraved = engraver::shared().engrave(piece)?;
         let timeline =
             Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)?;
+        let passages = passages::of_engraved(&engraved);
         let score = Score::place(engraved)?;
         return Ok(Loaded {
             score: Some(Arc::new(score)),
             timeline,
+            passages,
         });
     }
     let bytes =
@@ -280,6 +295,7 @@ fn load(piece: &Path, engraved: bool, hands: Option<&[PartHand]>) -> Result<Load
     let timeline = Timeline::from_smf(&bytes)?;
     Ok(Loaded {
         score: None,
+        passages: passages::of_midi(&timeline),
         timeline: match hands {
             Some(hands) => timeline.with_hands(hands),
             None => timeline,
@@ -293,6 +309,11 @@ struct Ready {
     timeline: Arc<Timeline>,
     score: Option<Entity<ScoreView>>,
     keyboard: Keyboard,
+    /// The practice ladder; none for a file that is not a piece of the library, or with no note.
+    rail: Option<Entity<Rail>>,
+    _rail: Vec<Subscription>,
+    /// What the transport's buttons ask.
+    _asked: Subscription,
     _observe: Subscription,
     /// The practice chosen, kept with the piece.
     _keep: Subscription,
@@ -332,6 +353,8 @@ pub struct PlayScreen {
     hands_open: bool,
     /// The practice on its way to the library.
     kept: Arc<Kept>,
+    /// Where the piece's progress is kept; none without a home.
+    store: Option<Store>,
     /// What was kept of the piece's runs, read with it and brought up to date as they end: what
     /// a run is compared with (empty for a piece that is not of the library).
     progress: Progress,
@@ -376,8 +399,6 @@ impl PlayScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
         let (piece, engraved) = (opening.piece.clone(), opening.engraved());
         let hands = opening
             .library
@@ -385,6 +406,8 @@ impl PlayScreen {
             .and_then(|(_, piece)| piece.hands.clone());
         let asked = opening.font;
         let id = opening.library.as_ref().map(|(_, piece)| piece.id.clone());
+        let screen = Self::loading(opening, Store::open(), ports, midi_in, window, cx);
+        let store = screen.store.clone();
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
             // The kept settings and the piano's file are a read: with the piece, off the main
@@ -397,7 +420,7 @@ impl PlayScreen {
                     let font = asked.unwrap_or_else(|| settings.font());
                     let installed = paths::data().is_some_and(|data| font.installed(&data));
                     // What the piece's runs kept: what the first run to end is compared with.
-                    let progress = id.and_then(|id| Some(Store::open()?.load(&id)));
+                    let progress = id.and_then(|id| Some(store?.load(&id)));
                     (loaded, (settings, unreadable), installed, progress)
                 })
                 .await;
@@ -424,6 +447,21 @@ impl PlayScreen {
             })
         })
         .detach();
+        screen
+    }
+
+    /// The screen before its piece is read: the keys are heard already. `store` keeps the piece's
+    /// progress.
+    fn loading(
+        opening: Opening,
+        store: Option<Store>,
+        ports: Arc<dyn Ports>,
+        midi_in: &MidiIn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let lights = Lights::default();
         let (arrived, arrivals) = async_channel::unbounded();
         let struck = Arc::new(Struck {
@@ -445,7 +483,7 @@ impl PlayScreen {
         });
         Self {
             title: opening.title().into(),
-            view: if engraved {
+            view: if opening.engraved() {
                 opening.view
             } else {
                 View::Falling
@@ -464,6 +502,7 @@ impl PlayScreen {
             marked: false,
             hands_open: false,
             kept: Arc::default(),
+            store,
             progress: Progress::default(),
             outcome: None,
             midi_in: midi_in.clone(),
@@ -521,14 +560,6 @@ impl PlayScreen {
             self.state = State::Failed("Gamme found no home folder to keep its piano in.".into());
             return;
         };
-        let names: Vec<SharedString> = loaded.score.as_ref().map_or_else(Vec::new, |score| {
-            score
-                .measures()
-                .iter()
-                .map(|m| SharedString::from(m.name.clone()))
-                .collect()
-        });
-        let keyboard = Keyboard::for_timeline(&loaded.timeline);
         // What the settings choose: the MIDI output if there is one, else the built-in piano.
         let (audio, font) = self.settings.audio(self.ports.clone());
         let player = Player::new(
@@ -538,6 +569,28 @@ impl PlayScreen {
             Arc::new(soundfont::Curl::new()),
             audio,
         );
+        self.put(player, loaded.score, &loaded.passages, at, play, cx);
+    }
+
+    /// Puts `player` on the screen, with its score and its ladder.
+    fn put(
+        &mut self,
+        player: Player,
+        score: Option<Arc<Score>>,
+        passages: &[Vec<Passage>],
+        at: f64,
+        play: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let names: Vec<SharedString> = score.as_ref().map_or_else(Vec::new, |score| {
+            score
+                .measures()
+                .iter()
+                .map(|m| SharedString::from(m.name.clone()))
+                .collect()
+        });
+        let keyboard = Keyboard::for_timeline(&player.timeline);
+        let rail = self.make_rail(passages, &player.timeline, &names, cx);
         let (clock, timeline) = (player.clock.clone(), player.timeline.clone());
         clock.seek_ms(at);
         // The keys struck sound on this player's output from now on; the last one's is closed.
@@ -571,9 +624,30 @@ impl PlayScreen {
             transport.set_aid(aid);
             transport
         });
+        let asked = cx.subscribe(&transport, |this, _, asked: &Asked, cx| match asked {
+            Asked::Play => this.play_or_pause(cx),
+            Asked::Ladder => {
+                if let State::Ready(Ready {
+                    rail: Some(rail), ..
+                }) = &this.state
+                {
+                    rail.update(cx, |rail, cx| rail.come_back(cx));
+                }
+            }
+        });
+        let rail_heard = rail.as_ref().map_or_else(Vec::new, |rail| {
+            vec![
+                cx.subscribe(rail, |this, _, ask: &Ask, cx| this.on_ask(ask, cx)),
+                cx.observe(rail, |this, _, cx| {
+                    this.place_ladder(cx);
+                    cx.notify();
+                }),
+            ]
+        });
         // The score is drawn again with the screen: a view is drawn only when told to, and it
         // asks for its own frames only once it sees the clock move or a judgement fade.
         let observe = cx.observe(&transport, |this, _, cx| {
+            this.tell_rail(cx);
             if let State::Ready(Ready {
                 score: Some(score), ..
             }) = &this.state
@@ -589,7 +663,7 @@ impl PlayScreen {
             this.keep_run(&ended.0, cx);
         });
         let flashes = transport.read(cx).flashes().clone();
-        let score = loaded.score.map(|score| {
+        let score = score.map(|score| {
             let head = Box::new(ClockHead(clock.clone()));
             // Each note's engraved head, for its judgement.
             let heads = timeline
@@ -608,10 +682,125 @@ impl PlayScreen {
             timeline,
             score,
             keyboard,
+            rail,
+            _rail: rail_heard,
+            _asked: asked,
             _observe: observe,
             _keep: keep,
             _ended: ended,
         });
+        self.place_ladder(cx);
+    }
+
+    /// The ladder of a piece of the library, where its progress says the player stands; left, when
+    /// it was on the player this one replaces (a MIDI file's hands changed).
+    fn make_rail(
+        &self,
+        passages: &[Vec<Passage>],
+        timeline: &Timeline,
+        names: &[SharedString],
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Rail>> {
+        self.opening.library.as_ref()?;
+        let ladder = Ladder::new(passages, timeline, &self.progress.ladder)?;
+        let mut coach = Coach::new(ladder);
+        if let State::Ready(Ready {
+            rail: Some(rail), ..
+        }) = &self.state
+            && rail.read(cx).coach().mode() == Mode::Free
+        {
+            coach.leave();
+        }
+        // Names that do not fit the measures played are not used (as `Transport::names`).
+        let fit = names.len() == timeline.measure_count();
+        let names = if fit { names.to_vec() } else { Vec::new() };
+        Some(cx.new(|_| Rail::new(coach, names)))
+    }
+
+    /// Whether the ladder is on screen: it leads what is played.
+    fn laddered(&self, cx: &App) -> bool {
+        matches!(&self.state, State::Ready(Ready { rail: Some(rail), .. }) if rail.read(cx).shown())
+    }
+
+    /// The transport shows what the ladder leaves to it.
+    fn place_ladder(&self, cx: &mut Context<Self>) {
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        let at = match &ready.rail {
+            None => LadderAt::Absent,
+            Some(rail) if rail.read(cx).shown() => LadderAt::Shown,
+            Some(_) => LadderAt::Left,
+        };
+        ready
+            .transport
+            .update(cx, |transport, cx| transport.set_ladder(at, cx));
+    }
+
+    /// What the judge said so far, to the rail: it hears what is new.
+    fn tell_rail(&self, cx: &mut Context<Self>) {
+        let State::Ready(Ready {
+            rail: Some(rail),
+            transport,
+            ..
+        }) = &self.state
+        else {
+            return;
+        };
+        let rail = rail.clone();
+        transport.update(cx, |transport, cx| {
+            if let Some((run, judgements, over)) = transport.judged() {
+                rail.update(cx, |rail, cx| rail.follow(run, judgements, over, cx));
+            }
+        });
+    }
+
+    fn on_ask(&mut self, ask: &Ask, cx: &mut Context<Self>) {
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        let transport = ready.transport.clone();
+        match ask {
+            Ask::Drive(drive) => transport.update(cx, |transport, cx| transport.drive(drive, cx)),
+            Ask::Pause => transport.update(cx, Transport::pause),
+            Ask::Keep { passage, step } => self.keep_step(passage, *step, cx),
+            Ask::Whole => transport.update(cx, Transport::play_whole),
+            Ask::Leave => transport.update(cx, Transport::leave_ladder),
+        }
+    }
+
+    /// Space, or the play button: what the ladder waits to start, else play or pause.
+    fn play_or_pause(&mut self, cx: &mut Context<Self>) {
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        let transport = ready.transport.clone();
+        let started = ready
+            .rail
+            .clone()
+            .is_some_and(|rail| rail.update(cx, |rail, cx| rail.play(cx)));
+        if !started {
+            transport.update(cx, |transport, cx| transport.toggle(cx));
+        }
+    }
+
+    /// A step passed: in the piece's progress, and kept off the main thread.
+    fn keep_step(&mut self, passage: &str, step: u32, cx: &mut Context<Self>) {
+        let Some((_, piece)) = &self.opening.library else {
+            return;
+        };
+        self.progress.pass_step(passage, step);
+        let (id, passage) = (piece.id.clone(), passage.to_owned());
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = store.pass_step(&id, &passage, step) {
+                    eprintln!("gamme: the step passed was not kept: {error}");
+                }
+            })
+            .detach();
     }
 
     /// A run ended: added to the piece's progress, and kept off the main thread. What it did to
@@ -628,11 +817,11 @@ impl PlayScreen {
             .map_or(0, |since| since.as_secs());
         let run = Run::of(summary, at);
         self.outcome = Some(self.progress.add(run.clone()));
+        let Some(store) = self.store.clone() else {
+            return;
+        };
         cx.background_executor()
             .spawn(async move {
-                let Some(store) = Store::open() else {
-                    return;
-                };
                 if let Err(error) = store.record(&id, run) {
                     eprintln!("gamme: the run was not kept: {error}");
                 }
@@ -697,6 +886,7 @@ impl PlayScreen {
             .update(cx, |transport, _| transport.player().clock.pause());
         let loaded = Loaded {
             score: None,
+            passages: passages::of_midi(&timeline),
             timeline,
         };
         self.ready(loaded, at, false, cx);
@@ -746,7 +936,7 @@ impl PlayScreen {
         let held = &event.keystroke.modifiers;
         let chorded = held.control || held.alt || held.platform;
         match key {
-            "space" => transport.update(cx, |transport, cx| transport.toggle(cx)),
+            "space" => self.play_or_pause(cx),
             "left" | "right" => {
                 transport.update(cx, |transport, cx| {
                     match key {
@@ -758,6 +948,8 @@ impl PlayScreen {
             }
             // A letter with Ctrl, Alt or Super is another shortcut's (the desktop's), not ours.
             "v" if !chorded => self.set_view(self.view.next(), cx),
+            // The ladder leads them.
+            "h" | "w" | "a" | "b" | "l" if self.laddered(cx) => {}
             "h" | "w" | "a" | "b" | "l" if !chorded => {
                 transport.update(cx, |transport, cx| match key {
                     "h" => {
@@ -977,9 +1169,9 @@ impl Render for PlayScreen {
                 .into_any_element()
             }
         };
-        let transport = match &self.state {
-            State::Ready(ready) => Some(ready.transport.clone()),
-            _ => None,
+        let (transport, rail) = match &self.state {
+            State::Ready(ready) => (Some(ready.transport.clone()), ready.rail.clone()),
+            _ => (None, None),
         };
         let end = transport.as_ref().and_then(|transport| {
             let (summary, shown) = transport.read(cx).end()?;
@@ -1022,8 +1214,25 @@ impl Render for PlayScreen {
                     .child(header),
             )
             .children(hands)
-            .child(body)
-            .children(transport)
+            // The rail stands beside the piece and its transport: it covers neither the notes nor
+            // the keyboard.
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(body)
+                            .children(transport),
+                    )
+                    .children(rail),
+            )
             .children(end)
     }
 }
@@ -1031,8 +1240,416 @@ impl Render for PlayScreen {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
-    use super::{Kept, Opening, View};
+    use std::any::Any;
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    use gpui_design_system::{Identity, Theme};
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+
+    use super::{Kept, Opening, PlayScreen, State, View};
+    use crate::clock::Clock;
+    use crate::coach::Mode;
+    use crate::library::Library;
+    use crate::midi_in::{MidiIn, Played};
+    use crate::midi_out::testing::FakePorts;
+    use crate::piano::Hands;
+    use crate::player::{Audio, Player};
     use crate::practice::{Choice, Playing};
+    use crate::progress::Store;
+    use crate::rail::Rail;
+    use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
+    use crate::timeline::{Hand, Note, Timeline};
+    use crate::transport::Transport;
+    use crate::{passages, pixel, theme};
+
+    /// No sound and no download: the tests move the clock themselves.
+    struct Nothing;
+
+    impl Audio for Nothing {
+        fn open(
+            &self,
+            _: &Path,
+            _: &Timeline,
+            _: &Clock,
+            _: &Hands,
+            _: &Arc<AtomicBool>,
+        ) -> Result<Box<dyn Any>, String> {
+            Err("no output".into())
+        }
+    }
+
+    impl Fetcher for Nothing {
+        fn fetch(&self, _: &str, _: &Path, _: &Progress) -> Result<(), Error> {
+            Err(Error::Cancelled)
+        }
+    }
+
+    /// How long a measure of [`piece`] lasts, in ms.
+    const MEASURE: f64 = 2000.;
+
+    /// `measures` measures, each hand a note on their second, third and fourth beats.
+    fn piece(measures: usize) -> Timeline {
+        let notes = (0..measures * 4)
+            .filter(|beat| beat % 4 != 0)
+            .flat_map(|beat| [(Hand::Right, 72), (Hand::Left, 48)].map(|hand| (beat, hand)))
+            .map(|(beat, (hand, key))| Note {
+                key: key + (beat % 4) as u8,
+                velocity: 90,
+                on_ms: beat as f64 * 500.,
+                off_ms: beat as f64 * 500. + 400.,
+                hand,
+                part: 0,
+                measure: 0,
+                element: None,
+            })
+            .collect();
+        let starts = (0..measures).map(|m| m as f64 * MEASURE).collect();
+        Timeline::new(notes, starts, measures as f64 * MEASURE)
+    }
+
+    /// A piece of 8 measures opened on the play screen, and the one who plays it.
+    struct Table<'a> {
+        screen: Entity<PlayScreen>,
+        store: Store,
+        id: String,
+        cx: &'a mut VisualTestContext,
+        _home: tempfile::TempDir,
+    }
+
+    impl<'a> Table<'a> {
+        /// The first steps of each passage passed as `passed` says; `listed` whether the piece is
+        /// one of the library.
+        fn open(cx: &'a mut TestAppContext, passed: &[(&str, u32)], listed: bool) -> Self {
+            cx.update(|cx| {
+                let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+                gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+                pixel::register(cx);
+            });
+            let home = tempfile::tempdir().unwrap();
+            let library = Library::at(home.path().join("library"));
+            let tune = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/a-tune.mid");
+            let mut listing = library.import(&tune).unwrap();
+            // What the player chose for himself.
+            listing.practice = Some(Choice {
+                playing: Playing::Left,
+                wait: false,
+            });
+            let id = listing.id.clone();
+            let store = Store::at(&home.path().join("state"));
+            for &(passage, steps) in passed {
+                for step in 0..steps {
+                    store.pass_step(&id, passage, step).unwrap();
+                }
+            }
+            let opening = match listed {
+                true => Opening::piece(library, listing),
+                false => Opening::file(tune),
+            };
+            let (kept, data) = (store.clone(), home.path().join("data"));
+            let progress = store.load(&id);
+            let (screen, cx) = cx.add_window_view(move |window, cx| {
+                let ports = Arc::new(FakePorts::new(&[], &[]));
+                let midi_in = MidiIn::start(ports.clone(), || None);
+                let mut screen =
+                    PlayScreen::loading(opening, Some(kept), ports, &midi_in, window, cx);
+                screen.progress = progress;
+                let timeline = piece(8);
+                let passages = passages::of_midi(&timeline);
+                let player = Player::new(
+                    timeline,
+                    data,
+                    SMALL_PIANO,
+                    Arc::new(Nothing),
+                    Arc::new(Nothing),
+                );
+                screen.put(player, None, &passages, 0., false, cx);
+                screen
+            });
+            cx.simulate_resize(size(px(1100.), px(760.)));
+            cx.run_until_parked();
+            Self {
+                screen,
+                store,
+                id,
+                cx,
+                _home: home,
+            }
+        }
+
+        fn transport(&mut self) -> Entity<Transport> {
+            self.screen.read_with(self.cx, |screen, _| {
+                let State::Ready(ready) = &screen.state else {
+                    panic!("the piece is there");
+                };
+                ready.transport.clone()
+            })
+        }
+
+        fn rail(&mut self) -> Option<Entity<Rail>> {
+            self.screen.read_with(self.cx, |screen, _| {
+                let State::Ready(ready) = &screen.state else {
+                    panic!("the piece is there");
+                };
+                ready.rail.clone()
+            })
+        }
+
+        fn clock(&mut self) -> Clock {
+            let transport = self.transport();
+            transport.read_with(self.cx, |t, _| t.player().clock.clone())
+        }
+
+        /// What is played now: the hands, the speed, the measures the ladder loops.
+        fn played(&mut self) -> (Playing, u32, Option<(usize, usize)>) {
+            let transport = self.transport();
+            transport.read_with(self.cx, |t, _| {
+                let practice = t.practice();
+                let speed = t.player().clock.speed().percent();
+                (practice.playing(), speed, practice.led())
+            })
+        }
+
+        /// The clean runs in a row.
+        fn clean(&mut self) -> u32 {
+            let rail = self.rail().unwrap();
+            rail.read_with(self.cx, |rail, _| rail.coach().ladder().clean())
+        }
+
+        fn says(&mut self, words: &str) -> bool {
+            self.cx
+                .update(|window, _| window.try_find_by_label(words).is_some())
+        }
+
+        fn has(&mut self, id: &'static str) -> bool {
+            self.cx.update(|window, _| window.try_find(id).is_some())
+        }
+
+        fn click(&mut self, id: &'static str) {
+            self.cx.update(|window, cx| window.click(id, cx));
+            self.cx.run_until_parked();
+        }
+
+        fn press(&mut self, key: &str) {
+            self.cx.simulate_keystrokes(key);
+            self.cx.run_until_parked();
+        }
+
+        /// The transport's tick comes: the judge looks at the clock, and the rail hears it.
+        fn tick(&mut self) {
+            self.cx.executor().advance_clock(Duration::from_millis(34));
+            self.cx.run_until_parked();
+        }
+
+        /// The piece plays on to `ms`.
+        fn go_to(&mut self, ms: f64) {
+            let clock = self.clock();
+            let from = clock.snapshot();
+            let us = ((ms * 1e3) as u64).saturating_sub(from.position_us);
+            assert!(clock.advance(&from, us));
+        }
+
+        fn strike(&mut self, key: u8) {
+            let played = Played {
+                key,
+                velocity: 90,
+                at: Instant::now(),
+            };
+            self.screen
+                .update(self.cx, |screen, cx| screen.on_played(played, cx));
+        }
+
+        /// The passage the ladder plays, once: each note as it comes, with a wrong key first when
+        /// `wrong`, then the loop comes round and the judge says the run over.
+        fn run(&mut self, wrong: bool) {
+            let (playing, _, led) = self.played();
+            let (first, last) = led.expect("the ladder leads");
+            for beat in (first * 4..(last + 1) * 4).filter(|beat| beat % 4 != 0) {
+                self.go_to(beat as f64 * 500.);
+                if wrong && beat == first * 4 + 1 {
+                    self.strike(100);
+                }
+                for (hand, key) in [(Playing::Right, 72), (Playing::Left, 48)] {
+                    if playing == Playing::Both || playing == hand {
+                        self.strike(key + (beat % 4) as u8);
+                    }
+                }
+            }
+            self.tick();
+            let end = (last + 1) as f64 * MEASURE;
+            self.go_to(end + 200.);
+            self.tick();
+        }
+
+        fn playing(&mut self) -> bool {
+            self.clock().playing()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_opens_on_the_step_its_progress_says_and_space_plays_it(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[("1-4", 8), ("5-8", 5)], true);
+        assert!(table.says("Measures 5\u{2013}8, both hands, 75 %"));
+        assert!(!table.playing(), "nothing plays by itself");
+        // The ladder leads: its settings are not the player's to change.
+        assert!(!table.has("transport-hands") && !table.has("transport-speed"));
+        table.press("space");
+        assert!(table.playing());
+        assert_eq!(table.played(), (Playing::Both, 75, Some((4, 7))));
+        assert!((table.clock().position_ms() - 4. * MEASURE).abs() < MEASURE);
+        for key in ["h", "w", "a", "b", "l"] {
+            table.press(key);
+        }
+        assert_eq!(table.played(), (Playing::Both, 75, Some((4, 7))));
+        // Then it is the transport's play and pause.
+        table.press("space");
+        assert!(!table.playing());
+    }
+
+    #[gpui_kit::test]
+    fn a_new_piece_starts_at_its_first_step(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        assert!(table.says("Measures 1\u{2013}4, right hand, 50 %"));
+        table.click("rail-go-on");
+        assert!(table.playing());
+        assert_eq!(table.played(), (Playing::Right, 50, Some((0, 3))));
+    }
+
+    #[gpui_kit::test]
+    fn three_clean_runs_in_a_row_pass_the_step_and_a_fault_starts_again(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        table.run(false);
+        table.run(false);
+        assert_eq!(table.clean(), 2);
+        table.run(true);
+        assert_eq!(table.clean(), 0);
+        assert!(table.says("Wrong key in measure 1. The count starts again."));
+        for _ in 0..3 {
+            assert!(table.playing());
+            assert!(table.store.load(&table.id).ladder.is_empty());
+            table.run(false);
+        }
+        // Passed: kept, and paused until he goes on.
+        assert!(!table.playing());
+        assert!(table.says("Step passed!"));
+        let kept = table.store.load(&table.id).ladder;
+        assert_eq!(kept["1-4"].iter().copied().collect::<Vec<_>>(), [0]);
+        table.press("space");
+        assert!(table.playing());
+        assert_eq!(table.played(), (Playing::Left, 50, Some((0, 3))));
+        assert_eq!(table.clean(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_passage_learnt_leads_to_the_next_and_earns_no_star(cx: &mut TestAppContext) {
+        // The last passage of the first cut: it ends with the piece.
+        let mut table = Table::open(cx, &[("1-4", 8), ("5-8", 7)], true);
+        table.press("space");
+        assert_eq!(table.played(), (Playing::Both, 100, Some((4, 7))));
+        for _ in 0..3 {
+            table.run(false);
+        }
+        assert!(table.says("Passage learnt!"));
+        assert!(!table.playing());
+        // The two joined, both hands and the wait off.
+        table.click("rail-go-on");
+        assert_eq!(table.played(), (Playing::Both, 50, Some((0, 7))));
+        let transport = table.transport();
+        transport.read_with(table.cx, |t, _| assert!(t.end().is_none()));
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.stars, kept.history.len()), (0, 0));
+    }
+
+    #[gpui_kit::test]
+    fn a_run_left_by_a_seek_does_not_count_and_a_pause_changes_nothing(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        table.run(false);
+        // Half a run, then back a measure: left. It stays in the passage.
+        table.go_to(2.5 * MEASURE);
+        table.press("left");
+        table.press("left");
+        table.press("left");
+        table.press("left");
+        assert!(table.clock().position_ms() < MEASURE);
+        assert_eq!(table.clean(), 1);
+        // Paused and played again where it stood: the run is the same.
+        table.go_to(300.);
+        table.press("space");
+        assert!(!table.playing());
+        table.press("space");
+        table.run(false);
+        assert_eq!(table.clean(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn he_leaves_the_ladder_for_his_own_settings_and_comes_back(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[("1-4", 4)], true);
+        table.press("space");
+        table.run(false);
+        table.click("rail-leave");
+        assert!(!table.playing());
+        assert_eq!(table.played(), (Playing::Left, 100, None));
+        assert!(!table.has("rail-title"));
+        assert!(table.has("transport-hands") && table.has("transport-speed"));
+        // What he plays freely is his.
+        table.press("h");
+        assert_eq!(table.played().0, Playing::Both);
+        table.click("transport-ladder");
+        let rail = table.rail().unwrap();
+        rail.read_with(table.cx, |rail, _| {
+            assert_eq!(rail.coach().mode(), Mode::Opening);
+        });
+        assert!(table.says("Measures 1\u{2013}4, both hands, 60 %"));
+        assert_eq!(table.clean(), 0);
+        // The whole piece, from its start, with his settings.
+        table.click("rail-whole");
+        assert!(table.playing());
+        assert_eq!(table.played(), (Playing::Both, 100, None));
+        assert!(table.clock().position_ms() < MEASURE);
+    }
+
+    #[gpui_kit::test]
+    fn an_earlier_step_is_played_again(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[("1-4", 4)], true);
+        table.press("space");
+        table.click("rail-step-1");
+        table.click("rail-practise");
+        assert_eq!(table.played(), (Playing::Right, 50, Some((0, 3))));
+        assert!(table.playing());
+        table.click("rail-go-on");
+        assert_eq!(table.played(), (Playing::Both, 60, Some((0, 3))));
+    }
+
+    #[gpui_kit::test]
+    fn a_file_out_of_the_library_has_no_ladder(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], false);
+        assert!(table.rail().is_none());
+        assert!(table.has("transport-hands") && !table.has("transport-ladder"));
+        table.press("space");
+        assert!(table.playing());
+        assert_eq!(table.played().2, None);
+    }
+
+    #[gpui_kit::test]
+    fn the_rail_covers_neither_the_notes_nor_the_transport(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        for (width, height) in [(1100., 760.), (900., 560.)] {
+            table.cx.simulate_resize(size(px(width), px(height)));
+            table.cx.run_until_parked();
+            let (rail, transport) = table.cx.update(|window, _| {
+                let bounds = |id: &'static str| window.try_find(id).unwrap().bounds();
+                (bounds("rail"), bounds("transport"))
+            });
+            assert!(transport.right() <= rail.left(), "{width}");
+            assert!(rail.right() <= px(width) && rail.bottom() <= px(height));
+            assert!(transport.bottom() <= px(height), "{height}");
+        }
+    }
 
     fn parse(line: &str) -> Result<Opening, String> {
         let mut words = line.split_whitespace().map(str::to_owned);

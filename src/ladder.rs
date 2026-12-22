@@ -29,11 +29,6 @@
 //!   of clean runs is not: they are in a row in one sitting. An id no passage has any more (the
 //!   cutting changed) is not looked at.
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the play screen climbs it next (#22)")
-)]
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 

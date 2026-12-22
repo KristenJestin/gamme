@@ -85,10 +85,6 @@ impl Passage {
 
 /// The passages of an engraved piece, then each level that joins them, up to the whole piece; no
 /// level for a piece without a note.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the practice ladder climbs them (#22)")
-)]
 pub fn of_engraved(engraved: &Engraved) -> Vec<Vec<Passage>> {
     let played = Played::of(engraved);
     if played.notes.is_empty() {
@@ -103,10 +99,6 @@ pub fn of_engraved(engraved: &Engraved) -> Vec<Vec<Passage>> {
 }
 
 /// [`of_engraved`], for a MIDI piece: its measures are counted, nothing marks them.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the practice ladder climbs them (#22)")
-)]
 pub fn of_midi(timeline: &Timeline) -> Vec<Vec<Passage>> {
     if timeline.notes().is_empty() {
         return Vec::new();

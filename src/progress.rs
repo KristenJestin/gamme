@@ -261,7 +261,7 @@ impl Progress {
     }
 
     /// `step` of `passage` is passed, with those that were.
-    fn pass_step(&mut self, passage: &str, step: u32) {
+    pub fn pass_step(&mut self, passage: &str, step: u32) {
         self.ladder
             .entry(passage.to_owned())
             .or_default()
@@ -368,10 +368,6 @@ impl Store {
     }
 
     /// Keeps that `step` of `passage` is passed, with those kept before. Blocking.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the play screen climbs the ladder next (#22)")
-    )]
     pub fn pass_step(&self, id: &str, passage: &str, step: u32) -> io::Result<()> {
         self.change(id, |progress| progress.pass_step(passage, step))
     }
