@@ -41,6 +41,7 @@ use crate::practice::{self, Choice, Playing, Practice};
 use crate::run_end::{self, Summary};
 use crate::soundfont::Stage;
 use crate::tally::{self, Tally};
+use crate::timeline::PartHand;
 use crate::wall_clock::WallClock;
 
 /// How often the view looks at the clock while something moves.
@@ -435,6 +436,17 @@ impl Transport {
         self.practice.set_playing(playing, &self.player);
         self.judge_anew();
         cx.emit(self.practice.choice());
+        cx.notify();
+    }
+
+    /// The piece's parts given to `hands`: paused where it stands, on the same output, its run and
+    /// what was said of it over.
+    pub fn give_hands(&mut self, hands: &[PartHand], cx: &mut Context<Self>) {
+        self.player.give_hands(hands);
+        self.practice.hands_given(&self.player);
+        self.judge_anew();
+        self.end = None;
+        *self.flashes.borrow_mut() = Flashes::default();
         cx.notify();
     }
 

@@ -178,6 +178,7 @@ impl Chords {
             gates_ms: std::array::from_fn(|list| {
                 self.0[list].iter().map(|chord| chord.on_ms).collect()
             }),
+            onsets_ms: timeline.notes().iter().map(|note| note.on_ms).collect(),
         }
     }
 }
@@ -291,17 +292,15 @@ impl Practice {
         }
     }
 
-    /// The same choice, loop and keyboard, for the player that takes `player`'s place (the hands
-    /// of the piece's parts changed). The ladder leads no more: it opens
-    /// again where the player now stands. The speed is the clock's ([`Practice::own_speed`]).
-    pub fn carried(&self, chords: Arc<Chords>) -> Self {
-        Self {
-            a: self.a,
-            b: self.b,
-            rework: self.rework.clone(),
-            keyboard: self.keyboard,
-            ..Self::new(self.choice, chords)
+    /// The parts of `player`'s piece were given to other hands: its chords are others, the choice,
+    /// the loop and the keyboard the same. The ladder leads no more, the player's own speed is
+    /// back: it opens again where the player now stands.
+    pub fn hands_given(&mut self, player: &Player) {
+        if let Some(led) = self.led.take() {
+            player.set_speed(led.own_speed);
         }
+        self.waiter = Waiter::new(player.chords.clone());
+        self.apply(player);
     }
 
     /// The player's own choice, whatever the ladder plays.
@@ -310,7 +309,7 @@ impl Practice {
     }
 
     /// The player's own speed, in percent, whatever the ladder plays on `player`.
-    pub fn own_speed(&self, player: &Player) -> u32 {
+    fn own_speed(&self, player: &Player) -> u32 {
         match &self.led {
             Some(led) => led.own_speed,
             None => player.clock.speed().percent(),
@@ -354,12 +353,14 @@ impl Practice {
         self.apply(player);
     }
 
-    /// The ladder leads no more: the player's own hands, wait, speed and loop are back.
+    /// The ladder is left: the player's own hands, wait, speed and loop are back, the piece inside
+    /// that loop. Also when it led nothing any more (a hand changed): the piece may stand where it
+    /// had led it.
     pub fn unlead(&mut self, player: &Player) {
         if let Some(led) = self.led.take() {
             player.set_speed(led.own_speed);
-            self.loop_changed(player);
         }
+        self.loop_changed(player);
     }
 
     /// Whether the wait can be had: the player plays a hand, on a keyboard listened to.
@@ -1045,9 +1046,8 @@ mod tests {
         practice.choice.playing = Playing::Listen;
         assert!(!practice.can_wait());
         assert_eq!(practice.wait_now(), Wait::Off);
-        // Carried to the next player, the keyboard is still known.
         practice.choice.playing = Playing::Left;
-        assert_eq!(practice.carried(Arc::default()).wait_now(), Wait::Left);
+        assert_eq!(practice.wait_now(), Wait::Left);
     }
 
     #[test]
