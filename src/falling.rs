@@ -21,8 +21,9 @@
 //! one word for the notes of a chord judged alike.
 //!
 //! The notes may be weaker than whole ([`faded`], from the ladder's step: `aid.rs`), down to none:
-//! fainter, their fingers with them, and shown later, never shorter. A note judged is whole again as
-//! its judgement flashes. The rest is as it is with whole notes: the keyboard, the keys that
+//! fainter, their fingers with them, and shown later, never shorter. One that comes in is seen
+//! through until it is there: it hides neither the line nor the note behind it. A note judged is
+//! whole again as its judgement flashes. The rest is as it is with whole notes: the keyboard, the keys that
 //! sound, the lines of the measures, the judgements.
 //!
 //! The hit effects (`effects.rs`) are drawn over them when they are chosen; off, as they are by
@@ -35,7 +36,7 @@ use gpui_design_system::Palette;
 use gpui_design_system::color::{contrast, hex, mix};
 use gpui_kit::*;
 
-use crate::aid;
+use crate::aid::{self, Shows};
 use crate::effects::{self, Effects};
 use crate::flash::{self, Flashes, Inks};
 use crate::keyboard::{Keyboard, Lights, is_black};
@@ -377,6 +378,36 @@ fn note_cells(rect: Rect, color: Hsla) -> Vec<(Rect, Hsla)> {
     cells
 }
 
+/// `rect` without what `hole` covers of it, in pieces that lie apart.
+fn without(rect: Rect, hole: Rect) -> impl Iterator<Item = Rect> {
+    let (right, bottom) = (rect.x + rect.w, rect.y + rect.h);
+    let (left, top) = (hole.x.clamp(rect.x, right), hole.y.clamp(rect.y, bottom));
+    let end = (hole.x + hole.w).clamp(left, right);
+    let foot = (hole.y + hole.h).clamp(top, bottom);
+    [
+        Rect::new(rect.x, rect.y, rect.w, top - rect.y),
+        Rect::new(rect.x, foot, rect.w, bottom - foot),
+        Rect::new(rect.x, top, left - rect.x, foot - top),
+        Rect::new(end, top, right - end, foot - top),
+    ]
+    .into_iter()
+    .filter(|piece| piece.w > 0. && piece.h > 0.)
+}
+
+/// `cells`, painted one over the other, as what is seen of each: none lies over another, so that
+/// they can be seen through evenly.
+fn apart(cells: Vec<(Rect, Hsla)>) -> Vec<(Rect, Hsla)> {
+    let mut seen: Vec<(Rect, Hsla)> = Vec::new();
+    for (cell, color) in cells {
+        seen = seen
+            .into_iter()
+            .flat_map(|(rect, color)| without(rect, cell).map(move |piece| (piece, color)))
+            .collect();
+        seen.push((cell, color));
+    }
+    seen
+}
+
 /// The pixels of the figure of `finger` in the middle of `plate`, in cells: a pixel of the face is a
 /// quarter of one, so these alone are not whole cells, but whole pixels of the window.
 fn figure_cells(finger: u8, plate: Rect, times: f32) -> Vec<Rect> {
@@ -562,19 +593,27 @@ fn paint(
             _ => color,
         }
     };
-    // How much of its colours a note shows over the ground: whole as its judgement flashes on it.
+    // How a note shows: whole as its judgement flashes on it.
     let shows = |index: usize, note: &Note| {
         let due = note.on_ms - position;
-        let shows = aid::shows(shown.strength, due, LOOKAHEAD_MS);
-        match shown.flashes.on_note(index, now) {
-            Some(f) if shows > 0. && due.abs() <= flash::NEAR_MS => shows.max(f.strength(now)),
-            _ => shows,
+        let mut shows = aid::shows(shown.strength, due, LOOKAHEAD_MS);
+        if shows.cover > 0.
+            && due.abs() <= flash::NEAR_MS
+            && let Some(f) = shown.flashes.on_note(index, now)
+        {
+            shows.color = shows.color.max(f.strength(now));
+            shows.cover = shows.cover.max(f.strength(now));
         }
+        shows
     };
-    // Opaque, so that a note still hides what it lies over.
-    let faint = |color: Hsla, shows: f32| match shows < aid::FULL {
-        true => mix(look.ground, color, shows),
-        false => color,
+    // Mixed with the ground rather than seen through, so that a note that is there still hides what
+    // it lies over; one coming in does not yet.
+    let faint = |color: Hsla, shows: Shows| {
+        let color = match shows.color < aid::FULL {
+            true => mix(look.ground, color, shows.color),
+            false => color,
+        };
+        color.opacity(shows.cover)
     };
     let mut sounding: [Option<Hand>; 128] = [None; 128];
     for black in [false, true] {
@@ -588,10 +627,15 @@ fn paint(
             }
             if let Some(rect) = layout.note(note.key, note.on_ms, note.off_ms, position) {
                 let shows = shows(index, note);
-                if shows <= 0. {
+                if shows.cover <= 0. {
                     continue;
                 }
-                for (cell, color) in note_cells(rect, color_of(index, note)) {
+                let cells = note_cells(rect, color_of(index, note));
+                let cells = match shows.cover < 1. {
+                    true => apart(cells),
+                    false => cells,
+                };
+                for (cell, color) in cells {
                     quad(cell, faint(color, shows));
                 }
             }
@@ -613,7 +657,7 @@ fn paint(
             continue;
         };
         let shows = shows(index, note);
-        if note.off_ms <= position || shows <= 0. {
+        if note.off_ms <= position || shows.cover <= 0. {
             continue;
         }
         let Some(finger) = layout.finger(own, &near) else {
@@ -814,8 +858,8 @@ mod tests {
     };
 
     use super::{
-        CELL, KEY_CONTRAST, LOOKAHEAD_MS, Layout, Look, PLATES, Rect, faded, falling, figure_cells,
-        note_cells, on_grid, word_place, word_tall,
+        CELL, KEY_CONTRAST, LOOKAHEAD_MS, Layout, Look, PLATES, Rect, apart, faded, falling,
+        figure_cells, note_cells, on_grid, word_place, word_tall,
     };
     use crate::effects::{Effects, Strength};
     use crate::flash::{self, FLASH, Flashes};
@@ -1343,6 +1387,25 @@ mod tests {
         let faint = body(&weak, mix(ground, accent, 0.6));
         assert!(faint.is_some());
         assert_eq!(faint, body(&whole, accent));
+    }
+
+    #[test]
+    fn a_note_seen_through_is_the_same_note_in_pieces_that_lie_apart() {
+        let rect = Rect::new(3., 5., 7., 12.);
+        let cells = note_cells(rect, hex(theme::ACCENT));
+        let pieces = apart(cells.clone());
+        let on = |cells: &[(Rect, Hsla)], x: f32, y: f32| -> Vec<Hsla> {
+            let on = |r: &Rect| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+            let on = cells.iter().filter(|cell| on(&cell.0));
+            on.map(|cell| cell.1).collect()
+        };
+        for x in 0..15 {
+            for y in 0..20 {
+                let (x, y) = (x as f32, y as f32);
+                let seen: Vec<Hsla> = on(&cells, x, y).pop().into_iter().collect();
+                assert_eq!(on(&pieces, x, y), seen, "{x} {y}");
+            }
+        }
     }
 
     /// A black key's note over a white one's and over a measure's line: seen through as it comes

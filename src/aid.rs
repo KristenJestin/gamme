@@ -4,7 +4,8 @@
 //! - **The steps with the wait** have the notes whole: they are where the keys are learnt. Each
 //!   step after them is weaker, and the last has none: the score alone is played.
 //! - **Weaker** is fainter and later: a note takes less of its colour, and shows when it is nearer
-//!   the keys. Its length never changes, as it says how long the key is held.
+//!   the keys. Its length never changes, as it says how long the key is held. As it comes in it is
+//!   seen through, so that it takes nothing away from what is behind it before it is there.
 //! - **Out of the ladder**, or with no score on screen to read instead, the notes are whole.
 
 /// The notes as they are without a ladder.
@@ -31,20 +32,34 @@ pub fn strength(score: bool, step: Option<usize>, back: bool) -> f32 {
     }
 }
 
-/// How much of its colour a note due in `due_ms` shows at `strength`, where whole notes are seen
-/// `ahead_ms` before they are due: 0 before it comes.
-pub fn shows(strength: f32, due_ms: f64, ahead_ms: f64) -> f32 {
-    if strength >= FULL {
-        return FULL;
-    }
+/// How a note is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shows {
+    /// How much of its colours it has, over the ground's.
+    pub color: f32,
+    /// How much it covers what is behind it: 0 before it comes, 1 once it is there.
+    pub cover: f32,
+}
+
+/// How a note due in `due_ms` shows at `strength`, where whole notes are seen `ahead_ms` before
+/// they are due.
+pub fn shows(strength: f32, due_ms: f64, ahead_ms: f64) -> Shows {
     let ahead_ms = ahead_ms * f64::from(strength);
     let coming = (ahead_ms - due_ms) / (ahead_ms * COMING).max(1.);
-    strength * coming.clamp(0., 1.) as f32
+    let cover = match () {
+        () if strength >= FULL => 1.,
+        () if strength <= 0. => 0.,
+        () => coming.clamp(0., 1.) as f32,
+    };
+    Shows {
+        color: strength,
+        cover,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FULL, of_step, shows, strength};
+    use super::{FULL, Shows, of_step, shows, strength};
     use crate::ladder::STEPS;
 
     #[test]
@@ -74,16 +89,21 @@ mod tests {
     #[test]
     fn a_weaker_note_comes_later_and_fainter() {
         // Whole: as soon as it is in the area, and at once.
-        assert_eq!(shows(FULL, 3_000., 3_000.), FULL);
-        // At 0.5: not before half the time, then more and more, up to half its colour.
-        assert_eq!(shows(0.5, 1_501., 3_000.), 0.);
+        let whole = Shows {
+            color: FULL,
+            cover: 1.,
+        };
+        assert_eq!(shows(FULL, 3_000., 3_000.), whole);
+        // At 0.5: not before half the time, then more and more, in half its colour.
+        assert_eq!(shows(0.5, 1_501., 3_000.).cover, 0.);
         let coming = shows(0.5, 1_400., 3_000.);
-        assert!(coming > 0. && coming < 0.5, "{coming}");
+        assert!(coming.cover > 0. && coming.cover < 1., "{coming:?}");
+        assert_eq!(coming.color, 0.5);
         for due in [1_200., 0., -800.] {
-            assert_eq!(shows(0.5, due, 3_000.), 0.5, "{due}");
+            assert_eq!(shows(0.5, due, 3_000.).cover, 1., "{due}");
         }
         for due in [3_000., 1., 0., -500.] {
-            assert_eq!(shows(0., due, 3_000.), 0., "{due}");
+            assert_eq!(shows(0., due, 3_000.).cover, 0., "{due}");
         }
     }
 }
