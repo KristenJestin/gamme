@@ -947,6 +947,40 @@ mod tests {
         }
     }
 
+    /// TEMPORARY, for the measure of #122: removed before the merge. What Gamme gets of each piece.
+    #[test]
+    fn dump_pieces() {
+        let (Some(from), Some(to)) = (std::env::var_os("DUMP_FROM"), std::env::var_os("DUMP_TO"))
+        else {
+            return;
+        };
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = engraver::Engraver::start(Some(cache.path().join("gamme")));
+        for entry in std::fs::read_dir(from).unwrap() {
+            let piece = entry.unwrap().path();
+            let engraved = engraver.engrave(&piece).unwrap();
+            let out = Path::new(&to).join(piece.file_stem().unwrap());
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(out.join("midi.mid"), &engraved.midi).unwrap();
+            for (page, svg) in engraved.pages.iter().enumerate() {
+                std::fs::write(out.join(format!("{page:02}.svg")), svg).unwrap();
+            }
+            let mut said = String::new();
+            for (id, written) in &engraved.written {
+                said.push_str(&format!("note\t{id}\t{}\n", written.key.unwrap_or(0)));
+            }
+            for (id, number) in &engraved.numbers {
+                said.push_str(&format!("number\t{id}\t{number}\n"));
+            }
+            for event in &engraved.events {
+                if let Some(measure) = &event.measure_on {
+                    said.push_str(&format!("start\t{measure}\t{}\n", event.qstamp));
+                }
+            }
+            std::fs::write(out.join("said.tsv"), said).unwrap();
+        }
+    }
+
     /// The exercise engraved under `title`: the pages as Verovio drew them, and the score.
     fn titled(title: &str) -> (Vec<String>, Score) {
         let folder = tempfile::tempdir().unwrap();
