@@ -79,7 +79,14 @@ pub struct Job {
     cancel: Cancel,
 }
 
-/// The shelf asks for a piece to be played: one just downloaded by a click on its row.
+impl Job {
+    /// Whether it was asked to stop, and has not yet.
+    pub fn stopping(&self) -> bool {
+        self.cancel.cancelled()
+    }
+}
+
+/// The shelf asks for a piece to be played: a click on its row, once it is downloaded.
 pub struct Play(pub Piece);
 
 /// What the library and the repositories hold, read together.
@@ -377,18 +384,20 @@ impl Shelf {
         }
     }
 
+    /// Asks for a piece of the library to be played.
+    pub fn play(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(piece) = self.pieces.iter().find(|piece| piece.id == id) {
+            cx.emit(Play(piece.clone()));
+        }
+    }
+
     /// The piece of a row, played when it is here, else downloaded then played.
     pub fn open(&mut self, place: &Place, cx: &mut Context<Self>) {
         let Some(row) = self.rows.iter().find(|row| &row.place == place) else {
             return;
         };
-        match row.stand.piece() {
-            Some(id) => {
-                let piece = self.pieces.iter().find(|piece| piece.id == id);
-                if let Some(piece) = piece.cloned() {
-                    cx.emit(Play(piece));
-                }
-            }
+        match row.stand.piece().map(str::to_owned) {
+            Some(id) => self.play(&id, cx),
             None => self.download(place, true, cx),
         }
     }

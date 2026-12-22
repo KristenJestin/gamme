@@ -18,7 +18,8 @@ use crate::repositories::{Found, Leaving, ListError, Repository};
 use crate::repository::LEVELS;
 use crate::shelf::{Row, Shelf, pieces};
 use crate::shelf_view::{
-    LEVEL_NAMES, PieceDialogs, ago, credit_line, facts, is_narrow, level_row, summary,
+    LEVEL_NAMES, PieceDialogs, ago, credit_line, facts, is_narrow, job_card, level_row, megabytes,
+    summary,
 };
 use crate::web::Cancel;
 
@@ -71,10 +72,6 @@ pub struct RepositoriesPage {
 impl EventEmitter<Back> for RepositoriesPage {}
 
 const LEAVINGS: [Leaving; 3] = [Leaving::All, Leaving::Progress, Leaving::Nothing];
-
-fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", (bytes as f64 / 1e6).max(0.1))
-}
 
 /// The tabs of a repository's page: its levels that have a piece, then the pieces with none.
 fn tabs_of(source: &Repository) -> Vec<Option<u8>> {
@@ -374,6 +371,7 @@ impl RepositoriesPage {
                 PageHeader::new("repositories-header", "Repositories")
                     .crumb(div().flex().child(back)),
             )
+            .children(job_card(&self.shelf, cx))
             .child(
                 Section::new("repositories", "Where pieces come from")
                     .count(sources.len().to_string())
@@ -490,7 +488,7 @@ impl RepositoriesPage {
                     ..row.clone()
                 })
                 .collect();
-            let said = summary(rows.iter(), self.shelf.read(cx));
+            let said = summary(rows.iter(), self.shelf.read(cx), false);
             let (name, asks) = match level {
                 Some(level) => LEVEL_NAMES[usize::from(level) - 1],
                 None => ("No level", "Its repository gives none."),
@@ -525,7 +523,11 @@ impl RepositoriesPage {
                 )
                 .child(card);
         }
-        column().child(header).child(origin).child(section)
+        column()
+            .child(header)
+            .children(job_card(&self.shelf, cx))
+            .child(origin)
+            .child(section)
     }
 
     fn adding(&self, cx: &mut Context<Self>) -> Modal {

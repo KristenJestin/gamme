@@ -1,11 +1,12 @@
 //! What the pieces of the shelf (`shelf.rs`) look like, on the home screen and on a repository's
-//! page: their rows, here or not, with what is under way for each; their "⋯" menus; and the two
-//! dialogs these open, about a piece and to remove one.
+//! page: their rows, here or not, with what is under way for each; their "⋯" menus; the two
+//! dialogs these open, about a piece and to remove one; and the card of a whole repository's
+//! download.
 
 use std::collections::HashMap;
 
 use gpui_design_system::{
-    Button, Confirm, Icon, ListRow, Menu, Modal, Type as _, icon, palette, space,
+    Button, Card, Confirm, Icon, ListRow, Menu, Modal, Type as _, icon, palette, space,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -13,8 +14,9 @@ use gpui_kit::*;
 use crate::icons;
 use crate::library::Piece;
 use crate::progress::Glance;
+use crate::progress_bar::ProgressBar;
 use crate::run_end::star_icons;
-use crate::shelf::{Fetch, Place, Row, Shelf, Stand};
+use crate::shelf::{Fetch, Place, Row, Shelf, Stand, pieces};
 use crate::tally::grouped;
 
 /// Under this width a row has no room beside its title: what stood there goes under it.
@@ -47,8 +49,13 @@ pub fn ago(now: u64, then: u64) -> String {
     }
 }
 
-/// How many of `rows` are here, and the stars they have, when there is one.
-pub fn summary<'a>(rows: impl Iterator<Item = &'a Row>, shelf: &Shelf) -> String {
+pub fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", (bytes as f64 / 1e6).max(0.1))
+}
+
+/// How many of `rows` are here, and the stars they have, when there is one and the window is not
+/// `narrow`.
+pub fn summary<'a>(rows: impl Iterator<Item = &'a Row>, shelf: &Shelf, narrow: bool) -> String {
     let (mut here, mut all, mut stars) = (0, 0, 0);
     for row in rows {
         all += 1;
@@ -59,6 +66,9 @@ pub fn summary<'a>(rows: impl Iterator<Item = &'a Row>, shelf: &Shelf) -> String
                 .get(id)
                 .map_or(0, |glance| glance.stars.into());
         }
+    }
+    if narrow {
+        return format!("{here} of {all}");
     }
     let downloaded = format!("{here} of {all} downloaded");
     match stars {
@@ -418,6 +428,95 @@ pub fn credit_line(id: &'static str, credit: &str, cx: &App) -> impl IntoElement
                 .on_click(found, move |index, _, cx| cx.open_url(&links[index])),
         )
         .test_support()
+}
+
+/// The inside of a card that says something and offers what to do about it; the buttons go under
+/// the words when there is no room beside them.
+pub fn notice(
+    id: &'static str,
+    glyph: Option<Icon>,
+    title: impl Into<SharedString>,
+    words: String,
+    actions: Vec<Button>,
+    cx: &App,
+) -> impl IntoElement {
+    let p = palette(cx);
+    let title = title.into();
+    div()
+        .id(id)
+        .aria_label(title.clone())
+        .p(space::LG)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(space::MD)
+        .children(glyph.map(|glyph| icon(glyph).text_color(p.fail)))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(220.))
+                .flex()
+                .flex_col()
+                .gap(space::XS)
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .child(div().text_size(px(13.)).text_color(p.mute).child(words)),
+        )
+        .child(div().flex_none().flex().gap(space::SM).children(actions))
+        .test_support()
+}
+
+/// How far the download of a whole repository is, or what it did not bring; none without one.
+pub fn job_card(shelf: &Entity<Shelf>, cx: &App) -> Option<Card> {
+    let it = shelf.read(cx);
+    let job = it.job.as_ref()?;
+    let act = |act: fn(&mut Shelf, &mut Context<Shelf>)| {
+        let shelf = shelf.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| shelf.update(cx, act)
+    };
+    if job.running {
+        let stopping = job.stopping();
+        let stop = Button::secondary("job-stop", if stopping { "Stopping…" } else { "Stop" })
+            .disabled(stopping)
+            .on_click(act(Shelf::stop));
+        let title = format!("Downloading {} from {}", pieces(job.total), job.name);
+        let done = job.arrived + job.failed.len();
+        let share = done as f32 / job.total.max(1) as f32;
+        let words = format!(
+            "{} of {} downloaded. You can go on playing.",
+            job.arrived, job.total
+        );
+        let bar = ProgressBar::new("job-bar", title.clone(), share);
+        return Some(
+            Card::new()
+                .child(notice("job", None, title, words, vec![stop], cx))
+                .child(div().px(space::LG).pb(space::LG).child(bar)),
+        );
+    }
+    let (here, all) = it.count(&job.repository);
+    let mut words = job
+        .failed
+        .iter()
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if job.failed.len() > 3 {
+        words = format!("{words}; and {} more", job.failed.len() - 3);
+    }
+    words.push('.');
+    if here > 0 {
+        words = format!("{words} {here} of {all} are here and work.");
+    }
+    let later = Button::quiet("job-dismiss", "Not now").on_click(act(Shelf::dismiss));
+    let again = Button::primary("job-again", "Try again").on_click(act(Shelf::retry));
+    Some(Card::new().child(notice(
+        "job-failed",
+        Some(Icon::Warning),
+        format!("{} did not arrive", pieces(job.failed.len())),
+        words,
+        vec![later, again],
+        cx,
+    )))
 }
 
 /// The end of a row that was played: its stars.

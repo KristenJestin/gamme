@@ -1,21 +1,28 @@
-//! The window's screens and the way between them: the home screen, a piece played, and the
-//! settings. A row of the home screen opens its piece, its header's Settings button the settings;
-//! the way back of either (or Escape) comes home, whose list is read again (the piece played is
-//! now first).
+//! The window's screens and the way between them: the home screen, a piece played, the
+//! repositories' pages and the settings. A row opens its piece, the home screen's buttons the
+//! repositories and the settings; the way back of each (or Escape) comes home, whose list is read
+//! again (the piece played is now first).
+//!
+//! The library and the repositories (`shelf.rs`) are one for the window: a download goes on
+//! whichever screen shows. A piece downloaded to be played opens only from the screens that list
+//! pieces: it never takes the place of the one being played.
 //!
 //! The toasts are the window's: one stack above whichever screen shows; MIDI in (`midi_in.rs`)
 //! too, which listens to the keyboards for as long as the window is open, whichever screen shows.
 
 use std::sync::Arc;
 
-use gpui_design_system::ToastStack;
+use gpui_design_system::{Toast, ToastStack, toast};
 use gpui_kit::*;
 
 use crate::home::{self, Home};
+use crate::library::Piece;
 use crate::midi_in::MidiIn;
 use crate::midi_out::{Alsa, Ports};
 use crate::play_screen::{self, Opening, PlayScreen};
+use crate::repositories_page::{self, RepositoriesPage};
 use crate::settings::{self, SettingsPage};
+use crate::shelf::{Play, Shelf};
 use crate::update::Here;
 use crate::updates::Updates;
 use crate::{config, paths};
@@ -26,6 +33,10 @@ enum Screen {
         screen: Entity<PlayScreen>,
         _back: Subscription,
     },
+    Repositories {
+        screen: Entity<RepositoriesPage>,
+        _back: Subscription,
+    },
     Settings {
         screen: Entity<SettingsPage>,
         _back: Subscription,
@@ -34,6 +45,7 @@ enum Screen {
 
 pub struct Screens {
     home: Entity<Home>,
+    shelf: Entity<Shelf>,
     screen: Screen,
     /// The machine's MIDI ports, one client for the screens that list or use them.
     ports: Arc<dyn Ports>,
@@ -42,8 +54,7 @@ pub struct Screens {
     toasts: Entity<ToastStack>,
     /// A newer build looked for, said and installed; told when a piece is open.
     updates: Entity<Updates>,
-    _open: Subscription,
-    _open_settings: Subscription,
+    _asked: [Subscription; 3],
 }
 
 impl Screens {
@@ -57,13 +68,15 @@ impl Screens {
         let toasts = cx.new(ToastStack::new);
         let playing = opening.is_some();
         let updates = cx.new(|cx| Updates::new(here, paths::config(), playing, cx));
-        let home = cx.new(|cx| Home::new(updates.clone(), cx));
-        let open = cx.subscribe_in(
+        let shelf = cx.new(Shelf::new);
+        let home = cx.new(|cx| Home::new(shelf.clone(), updates.clone(), cx));
+        let play = cx.subscribe_in(&shelf, window, |this, _, Play(piece), window, cx| {
+            this.play_piece(piece, window, cx);
+        });
+        let open_repositories = cx.subscribe_in(
             &home,
             window,
-            |this, _, home::Open(library, piece), window, cx| {
-                this.play(Opening::piece(library.clone(), piece.clone()), window, cx);
-            },
+            |this, _, home::OpenRepositories, window, cx| this.repositories(window, cx),
         );
         let open_settings =
             cx.subscribe_in(&home, window, |this, _, home::OpenSettings, window, cx| {
@@ -74,18 +87,41 @@ impl Screens {
         let midi_in = MidiIn::start(ports.clone(), || config::load().0.midi_in);
         let mut screens = Self {
             home,
+            shelf,
             screen: Screen::Home,
             ports,
             midi_in,
             toasts,
             updates,
-            _open: open,
-            _open_settings: open_settings,
+            _asked: [play, open_repositories, open_settings],
         };
         if let Some(opening) = opening {
             screens.play(opening, window, cx);
         }
         screens
+    }
+
+    fn play_piece(&mut self, piece: &Piece, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.screen, Screen::Home | Screen::Repositories { .. }) {
+            toast(Toast::success("Downloaded ").quoted_title(&piece.title), cx);
+            return;
+        }
+        if let Some(library) = self.shelf.read(cx).library().cloned() {
+            self.play(Opening::piece(library, piece.clone()), window, cx);
+        }
+    }
+
+    fn repositories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shelf = self.shelf.clone();
+        let screen = cx.new(|cx| RepositoriesPage::new(shelf, window, cx));
+        let back = cx.subscribe(&screen, |this, _, repositories_page::Back, cx| {
+            this.home(cx)
+        });
+        self.screen = Screen::Repositories {
+            screen,
+            _back: back,
+        };
+        cx.notify();
     }
 
     fn play(&mut self, opening: Opening, window: &mut Window, cx: &mut Context<Self>) {
@@ -119,7 +155,7 @@ impl Screens {
         self.screen = Screen::Home;
         self.updates
             .update(cx, |updates, cx| updates.set_playing(false, cx));
-        self.home.update(cx, |home, cx| home.refresh(cx));
+        self.shelf.update(cx, |shelf, cx| shelf.refresh(cx));
         cx.notify();
     }
 }
@@ -129,6 +165,7 @@ impl Render for Screens {
         let screen = match &self.screen {
             Screen::Home => self.home.clone().into_any_element(),
             Screen::Play { screen, .. } => screen.clone().into_any_element(),
+            Screen::Repositories { screen, .. } => screen.clone().into_any_element(),
             Screen::Settings { screen, .. } => screen.clone().into_any_element(),
         };
         div().size_full().child(screen).child(self.toasts.clone())
