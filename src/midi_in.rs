@@ -944,6 +944,49 @@ mod tests {
         assert_eq!(ports.input_connections(), 3);
     }
 
+    /// One keyboard is plugged back and cannot be connected to at first; the other is held all
+    /// along.
+    #[test]
+    fn a_keyboard_that_fails_to_reconnect_leaves_the_other_as_it_is() {
+        let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION, VMPK]));
+        let keys = Arc::new(Recorder::default());
+        let mut watcher = by_hand(&ports, &keys);
+        watcher.look(None);
+        // A key of its own, and one the other holds too.
+        assert!(ports.send_from(KEYSTATION, &[0x90, 60, 100]));
+        assert!(ports.send_from(KEYSTATION, &[0x90, 64, 100]));
+        assert!(ports.send_from(VMPK, &[0x90, 64, 80]));
+        assert!(ports.send_from(VMPK, &[0xB0, 64, 127]));
+
+        ports.unplug_input(KEYSTATION);
+        watcher.look(None);
+        ports.plug_input(KEYSTATION, "40:0");
+        ports.refuse_input(Some(KEYSTATION));
+        // Two tries, both failed.
+        watcher.look(None);
+        watcher.look(None);
+        assert_eq!(ports.input_connections(), 4);
+        assert_eq!(ports.listened(), [VMPK]);
+        let before = [(60, 100), (64, 100), (64, 80), (60, 0)];
+        assert_eq!(keys.keys(), before, "only the key no one holds is let go");
+        assert_eq!(keys.pedals(), [127]);
+        // The other is heard, and what it held is still its own to let go.
+        assert!(ports.send_from(VMPK, &[0x90, 67, 90]));
+        assert!(ports.send_from(VMPK, &[0x80, 64, 0]));
+        assert_eq!(keys.keys()[4..], [(67, 90), (64, 0)]);
+
+        ports.refuse_input(None);
+        for _ in 0..2 {
+            watcher.look(None);
+        }
+        assert!(ports.send_from(KEYSTATION, &[0x90, 62, 100]), "it is back");
+        assert_eq!(keys.keys()[6..], [(62, 100)]);
+        assert_eq!(ports.input_connections(), 5, "the other's was kept");
+        assert_eq!(keys.pedals(), [127]);
+        assert!(ports.send_from(VMPK, &[0xB0, 64, 0]));
+        assert_eq!(keys.pedals(), [127, 0]);
+    }
+
     #[test]
     fn a_try_that_panics_is_a_failed_try_and_lets_go_what_was_held() {
         let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
