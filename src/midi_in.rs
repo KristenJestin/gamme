@@ -917,12 +917,12 @@ mod tests {
         assert_eq!(second.keys().len(), 1);
     }
 
-    /// Temporary: what the looks cost, on the machine's own sequencer.
+    /// Temporary: what the looks cost, on simulated ports.
     #[test]
-    #[ignore = "opens the machine's sequencer"]
+    #[ignore = "a measure, alone in its process"]
     fn measure_the_looks() {
         use crate::clock::Clock;
-        use crate::midi_out::{Alsa, MidiOut, key};
+        use crate::midi_out::{MidiOut, key};
         use crate::piano::Hands;
         use crate::player::{Audio, Builtin};
         use crate::timeline::Timeline;
@@ -955,7 +955,9 @@ mod tests {
             println!("MEASURE {what}: {cpu} ns of CPU in {wall:?}, {percent:.4} % of a core");
         }
 
-        let alsa = Arc::new(Alsa::default());
+        let names: Vec<String> = (0..5).map(|n| format!("Keys {n} {}:0", 40 + n)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let alsa = Arc::new(FakePorts::new(&names, &names));
         let inputs = alsa.input_list().expect("a sequencer");
         let outputs = alsa.outputs();
         println!("MEASURE {} inputs, {} outputs", inputs.len(), outputs.len());
