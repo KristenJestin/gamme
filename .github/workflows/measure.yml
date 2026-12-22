@@ -1,0 +1,42 @@
+# Temporary, removed before the merge: what listing the MIDI ports costs, on the runner's own ALSA
+# sequencer with virtual ports.
+name: measure
+
+on:
+  pull_request:
+
+env:
+  RUST_TOOLCHAIN: "1.95"
+
+jobs:
+  # Named as ci.yml's job, to restore its cache.
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Virtual MIDI ports
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+          sudo modprobe snd-virmidi midi_devs=4
+          sudo chmod a+rw /dev/snd/seq
+          cat /proc/asound/seq/clients
+          uname -r
+          nproc
+      - name: The toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          save-if: false
+      - name: Have the window's system libraries
+        run: sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libasound2-dev
+      - run: cargo test --locked measure_the_looks -- --ignored --nocapture
