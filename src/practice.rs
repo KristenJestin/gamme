@@ -924,27 +924,24 @@ mod tests {
         assert!(rig.clock.held());
     }
 
-    /// On a score whose barlines and notes Verovio rounds apart, an A–B loop with the wait comes
-    /// round once its own notes are struck: it owes none of the measure after it, and all of the
-    /// one it starts with.
-    #[test]
-    fn a_loop_with_the_wait_finishes_with_the_notes_of_its_own_measures() {
-        let timeline = crate::timeline::testing::rounded_apart();
-        // The notes of each measure, as written.
-        let written = [6, 4, 6, 4, 2];
+    /// Every A–B loop of `timeline` with the wait comes round once its own notes are struck: it owes
+    /// none of the measure after it, and all of the one it starts with. `written` is how many notes
+    /// are written in each measure, as played.
+    fn every_loop_owes_its_own_notes(timeline: &Timeline, written: &[usize]) {
+        assert_eq!(timeline.measure_count(), written.len());
         for a in 0..written.len() {
             for b in a..written.len() {
-                let mut rig = rig_of(&timeline);
+                let mut rig = rig_of(timeline);
                 rig.hands.set(false, false);
                 rig.clock.set_wait(Wait::Both);
                 rig.clock.set_loop(Some((a, b)));
-                rig.clock.seek_measure(&timeline, a);
+                rig.clock.seek_measure(timeline, a);
                 rig.clock.play();
                 let mut waiter = Waiter::new(rig.chords.clone());
                 let pass = rig.clock.snapshot().seeks;
                 let mut struck = 0;
                 // Twice the time the whole piece lasts, at most.
-                for _ in 0..2 * 11_000 / 50 {
+                for _ in 0..2 * timeline.duration_ms() as usize / 50 {
                     rig.run(1, 50);
                     if rig.clock.snapshot().seeks != pass {
                         break;
@@ -966,6 +963,19 @@ mod tests {
                 assert_eq!(struck, written[a..=b].iter().sum::<usize>(), "{a} to {b}");
             }
         }
+    }
+
+    /// On a score whose barlines and notes Verovio rounds apart.
+    #[test]
+    fn a_loop_with_the_wait_finishes_with_the_notes_of_its_own_measures() {
+        let timeline = crate::timeline::testing::rounded_apart();
+        every_loop_owes_its_own_notes(&timeline, &[6, 4, 6, 4, 2]);
+    }
+
+    #[test]
+    fn a_loop_with_the_wait_comes_round_after_a_repeat_sign_inside_a_measure() {
+        let timeline = crate::timeline::testing::cut_inside_a_measure();
+        every_loop_owes_its_own_notes(&timeline, &[3, 4, 3, 4, 1, 2]);
     }
 
     #[test]
