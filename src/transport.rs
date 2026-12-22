@@ -155,14 +155,7 @@ impl Transport {
                         // piece would move there by what the machine took.
                         let now = cx.background_executor().now();
                         this.wall.tick_at(&this.player.clock, now);
-                        if let Some(judge) = &mut this.judge {
-                            judge.tick(&this.player.clock);
-                        }
-                        if this.catch_up() {
-                            cx.notify();
-                        }
-                        this.follow_aid();
-                        if this.look_for_the_end(cx) {
+                        if this.look(cx) {
                             cx.notify();
                         }
                         // A keyboard plugged in or out: the wait can be had, or not.
@@ -221,6 +214,27 @@ impl Transport {
     #[cfg(test)]
     pub fn listen_to(&mut self, midi_in: MidiIn) {
         self.midi_in = midi_in;
+    }
+
+    /// Looks at where the clock stands: what the judge says of it, whether the run is aided, its end.
+    /// At each tick, and wherever a run may end or start between two: what is there for less than a
+    /// tick counts. Whether anything changed.
+    fn look(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(judge) = &mut self.judge {
+            judge.tick(&self.player.clock);
+        }
+        let judged = self.catch_up();
+        self.follow_aid();
+        self.look_for_the_end(cx) || judged
+    }
+
+    /// [`Transport::look`], before the clock is sent elsewhere or another judge made: the piece may
+    /// have ended since the last tick, and that run is over. While it plays, the next tick is soon
+    /// enough.
+    fn look_if_stopped(&mut self, cx: &mut Context<Self>) {
+        if !self.player.clock.playing() {
+            self.look(cx);
+        }
     }
 
     /// Whether the play screen shows the falling notes from now on.
@@ -328,6 +342,7 @@ impl Transport {
 
     /// The piece again from its start, as it was played: Rework ends.
     pub fn play_again(&mut self, cx: &mut Context<Self>) {
+        self.look_if_stopped(cx);
         self.close_end(cx);
         if self.practice.reworking().is_some() {
             self.practice.clear_loop(&self.player);
@@ -439,6 +454,7 @@ impl Transport {
     }
 
     pub fn set_playing(&mut self, playing: Playing, cx: &mut Context<Self>) {
+        self.look_if_stopped(cx);
         self.practice.set_playing(playing, &self.player);
         self.judge_anew();
         cx.emit(self.practice.choice());
@@ -448,6 +464,7 @@ impl Transport {
     /// The piece's parts given to `hands`: paused where it stands, on the same output, its run and
     /// what was said of it over.
     pub fn give_hands(&mut self, hands: &[PartHand], cx: &mut Context<Self>) {
+        self.look_if_stopped(cx);
         self.player.give_hands(hands);
         self.practice.hands_given(&self.player);
         self.judge_anew();
@@ -502,6 +519,8 @@ impl Transport {
     /// Plays, or pauses. Until the piano is ready the clock starts at once and the wall clock
     /// moves it: the piece is seen going on, and heard from when the piano can.
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        // The run that just ended is over before another starts.
+        self.look_if_stopped(cx);
         // Asked before: an output that fails at once takes the wish to play away with it, and the
         // piece still goes on in silence.
         let plays = !self.player.wants_to_play();
@@ -509,6 +528,8 @@ impl Transport {
         if plays && self.player.sound() != Sound::Ready {
             self.player.clock.play();
         }
+        // The run starts with what is shown now.
+        self.look(cx);
         cx.notify();
     }
 
@@ -525,7 +546,8 @@ impl Transport {
 
     /// Back to the start of the measure, or to the one before when already there; never out of the
     /// passage the ladder plays.
-    pub fn previous_measure(&mut self) {
+    pub fn previous_measure(&mut self, cx: &mut Context<Self>) {
+        self.look_if_stopped(cx);
         let clock = &self.player.clock;
         let measure = clock.measure(&self.player.timeline);
         let start = self.player.timeline.measure_start_ms(measure).unwrap_or(0.);
@@ -538,7 +560,8 @@ impl Transport {
         self.player.seek_measure(target.max(first));
     }
 
-    pub fn next_measure(&mut self) {
+    pub fn next_measure(&mut self, cx: &mut Context<Self>) {
+        self.look_if_stopped(cx);
         let next = self.player.clock.measure(&self.player.timeline) + 1;
         if self.practice.led().is_none_or(|(_, last)| next <= last) {
             self.player.seek_measure(next);
@@ -804,7 +827,7 @@ impl Render for Transport {
             Button::icon("transport-previous", icons::SKIP_BACK, "Previous measure").on_click(
                 move |_, _, cx| {
                     this.update(cx, |t, cx| {
-                        t.previous_measure();
+                        t.previous_measure(cx);
                         cx.notify();
                     })
                 },
@@ -815,7 +838,7 @@ impl Render for Transport {
             Button::icon("transport-next", icons::SKIP_FORWARD, "Next measure").on_click(
                 move |_, _, cx| {
                     this.update(cx, |t, cx| {
-                        t.next_measure();
+                        t.next_measure(cx);
                         cx.notify();
                     })
                 },

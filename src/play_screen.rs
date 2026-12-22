@@ -975,6 +975,10 @@ impl PlayScreen {
     }
 
     fn on_ask(&mut self, ask: &Ask, cx: &mut Context<Self>) {
+        if matches!(ask, Ask::Drive(_) | Ask::Whole) {
+            // The run starts with the notes of its own step, not with those of the step before.
+            self.tell_aid(cx);
+        }
         let State::Ready(ready) = &self.state else {
             return;
         };
@@ -1232,8 +1236,8 @@ impl PlayScreen {
             "left" | "right" => {
                 transport.update(cx, |transport, cx| {
                     match key {
-                        "left" => transport.previous_measure(),
-                        _ => transport.next_measure(),
+                        "left" => transport.previous_measure(cx),
+                        _ => transport.next_measure(cx),
                     }
                     cx.notify();
                 });
