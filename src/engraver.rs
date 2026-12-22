@@ -265,8 +265,8 @@ fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
 /// How many keys an 8va (8vb, 15ma) may move each note that does not say it itself (`@oct.ges`), by
 /// the note's id. Verovio plays such a line, but writes it on the notes of a MusicXML file only.
 ///
-/// As Verovio, it moves one layer of its staff: the first when it is above, the last when below. One
-/// placed on beats (`@tstamp`) rather than on notes may move any note of its measures:
+/// As Verovio, it moves one layer of its staff, throughout: in the measure it starts in, the first
+/// when it is above, the last when below. Of a chord it moves all the notes. One placed on beats (`@tstamp`) rather than on notes may move any note of its measures:
 /// `timeline.rs` tells which it does by what is played.
 fn octaves<'a>(document: &'a roxmltree::Document) -> HashMap<&'a str, i8> {
     fn named(name: &'static str) -> impl Fn(&roxmltree::Node) -> bool {
@@ -278,6 +278,10 @@ fn octaves<'a>(document: &'a roxmltree::Document) -> HashMap<&'a str, i8> {
     /// Its place in the document's order.
     fn place(node: roxmltree::Node) -> usize {
         node.id().get_usize()
+    }
+    /// The chord of a note in one, or itself.
+    fn whole<'a, 'input>(node: roxmltree::Node<'a, 'input>) -> roxmltree::Node<'a, 'input> {
+        node.ancestors().find(named("chord")).unwrap_or(node)
     }
     let measures: Vec<_> = document.descendants().filter(named("measure")).collect();
     let measure_of = |node: roxmltree::Node| {
@@ -294,7 +298,7 @@ fn octaves<'a>(document: &'a roxmltree::Document) -> HashMap<&'a str, i8> {
                 .descendants()
                 .find(|&node| id(node) == Some(wanted))
         };
-        let (start, end) = (end_on("startid"), end_on("endid"));
+        let (start, end) = (end_on("startid").map(whole), end_on("endid").map(whole));
         let staff = line.attribute("staff").or_else(|| {
             let staff = start?.ancestors().find(named("staff"))?;
             staff.attribute("n")
@@ -317,22 +321,26 @@ fn octaves<'a>(document: &'a roxmltree::Document) -> HashMap<&'a str, i8> {
         let last = end
             .and_then(measure_of)
             .unwrap_or_else(|| first.saturating_add(after().unwrap_or(0)));
+        // The `@n` of its layer, once found.
+        let mut voice: Option<Option<&str>> = None;
         for measure in measures.iter().take(last.saturating_add(1)).skip(first) {
-            let layer = measure
+            let layers: Vec<_> = measure
                 .descendants()
-                .filter(named("staff"))
-                .find(|node| node.attribute("n") == Some(staff))
-                .and_then(|staff| {
-                    let mut layers = staff.descendants().filter(named("layer"));
-                    if below {
-                        layers.next_back()
-                    } else {
-                        layers.next()
-                    }
-                });
-            let Some(layer) = layer else {
+                .filter(named("layer"))
+                .filter(|layer| {
+                    let staff_of = layer.ancestors().find(named("staff"));
+                    staff_of.and_then(|above| above.attribute("n")) == Some(staff)
+                })
+                .collect();
+            let layer = match voice {
+                None if below => layers.last(),
+                None => layers.first(),
+                Some(n) => layers.iter().find(|layer| layer.attribute("n") == n),
+            };
+            let Some(&layer) = layer else {
                 continue;
             };
+            voice = Some(layer.attribute("n"));
             // A line that starts or ends on a note of another layer is held to its measures.
             let here =
                 |node: &roxmltree::Node| node.ancestors().any(|above| place(above) == place(layer));

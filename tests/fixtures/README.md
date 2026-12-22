@@ -4,7 +4,7 @@ voices on one key, a tie), written by hand for the timeline's tests (`src/timeli
 `stacked-fingers.musicxml`: two measures with fingers in brackets and several fingers on one note,
 alone or in a chord, written by hand for the timeline's tests (`src/timeline.rs`). CC0.
 
-`octave-lines.mei`: two measures under an 8va and an 8vb that the notes themselves do not say, written
+`octave-lines.mei`: four measures under an 8va and 8vb that the notes themselves do not say, written
 by hand for the timeline's tests (`src/timeline.rs`). CC0.
 
 `fake.7z`: a 7z of one file, `fake/fake.sf2` ("RIFF 7z stand-in"), compressed with BZip2 as the

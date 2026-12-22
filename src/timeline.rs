@@ -437,16 +437,18 @@ impl Timeline {
             })
         };
         // Whether an 8va moves its notes is read from what is struck: those of a moment move
-        // together, unless more of them are struck as written.
-        let mut votes: HashMap<(u64, usize), i32> = HashMap::new();
+        // together when some are struck where it puts them, and no fewer than are as written.
+        let mut votes: HashMap<(u64, usize), (u32, u32)> = HashMap::new();
         for &(index, moved) in &movable {
             let onset = &onsets[index];
-            *votes.entry((onset.at.to_bits(), onset.staff)).or_default() +=
-                i32::from(struck(onset, moved)) - i32::from(struck(onset, onset.key));
+            let vote = votes.entry((onset.at.to_bits(), onset.staff)).or_default();
+            vote.0 += u32::from(struck(onset, moved));
+            vote.1 += u32::from(struck(onset, onset.key));
         }
         for (index, moved) in movable {
             let onset = &mut onsets[index];
-            if votes[&(onset.at.to_bits(), onset.staff)] >= 0 {
+            let (there, written) = votes[&(onset.at.to_bits(), onset.staff)];
+            if there > 0 && there >= written {
                 onset.key = moved;
             }
         }
@@ -1211,6 +1213,39 @@ mod tests {
         assert_eq!(timeline.duration_ms(), 2000.);
     }
 
+    /// Notes played neither as written nor where an 8va would put them (a part that sounds a tone
+    /// higher, say) stay as written: nothing says the line is theirs.
+    #[test]
+    fn an_8va_moves_no_note_when_nothing_struck_says_so() {
+        let beat = u32::from(PPQ);
+        let upper = vec![
+            note(0, 74, true),
+            note(0, 78, true),
+            note(beat, 74, false),
+            note(0, 78, false),
+        ];
+        let midi = smf(vec![vec![meta(0, tempo(500_000))], upper]);
+        let events = vec![event(0., &["c", "e"], Some("m1")), event(500., &[], None)];
+        let written = [("c", 72), ("e", 76)]
+            .map(|(id, key)| {
+                let written = Written {
+                    staff: 1,
+                    key: Some(key),
+                    octave: 12,
+                };
+                (id.to_owned(), written)
+            })
+            .into_iter()
+            .collect();
+        let timeline = Timeline::from_engraved(&midi, &events, &written).unwrap();
+        let found: Vec<_> = timeline
+            .notes()
+            .iter()
+            .map(|n| (n.key, timeline.element(n)))
+            .collect();
+        assert_eq!(found, [(74, Some("c")), (78, Some("e"))]);
+    }
+
     /// Under an 8va a grace note before a barline may take the engraved note of the barline, whose
     /// written pitch is nearer: the measure still starts on the barline, and the grace note is of
     /// the measure before.
@@ -1559,6 +1594,11 @@ mod tests {
         let wanted = [(48, Some(1)), (52, Some(2)), (55, Some(4))];
         assert_eq!(struck_on(&timeline, 4.), wanted);
         assert_eq!(struck_on(&timeline, 6.), [(60, Some(2)), (64, Some(3))]);
+        // An 8vb over two measures keeps to its voice, though a lower one comes in the second.
+        let wanted = [(48, Some(1)), (52, Some(2)), (55, Some(4))];
+        assert_eq!(struck_on(&timeline, 8.), wanted);
+        assert_eq!(struck_on(&timeline, 12.)[0], (43, None));
+        assert_eq!(struck_on(&timeline, 12.)[1..], wanted);
     }
 
     #[test]
