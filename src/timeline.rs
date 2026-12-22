@@ -1717,6 +1717,64 @@ mod tests {
         assert_eq!(struck_on(&timeline, 12.)[1..], wanted);
     }
 
+    /// Temporary (#112): how many notes of Gamme's own pieces an 8va may move without saying so on
+    /// them, the only ones either case can touch. It always fails, to be read in CI's log.
+    #[test]
+    fn count_the_notes_only_a_line_moves() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = crate::engraver::Engraver::start(Some(cache.path().join("gamme")));
+        let scores = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let mut scores: Vec<_> = std::fs::read_dir(scores)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        scores.sort();
+        let (mut notes, mut bare, mut fingers) = (0, 0, 0);
+        for score in &scores {
+            let name = score.file_name().unwrap().to_string_lossy();
+            let bytes = std::fs::read(score).unwrap();
+            let (read, text) = crate::piece_file::read_untrusted(&name, &bytes).unwrap();
+            let text = String::from_utf8(text).unwrap();
+            let engraved = engraver.engrave_score(read.kind, text).unwrap();
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                    .unwrap()
+                    .with_fingers(&engraved.fingers);
+            let here = engraved.written.values().filter(|w| w.octave != 0).count();
+            notes += engraved.written.len();
+            bare += here;
+            fingers += engraved.fingers.len();
+            if here > 0 {
+                println!("COUNT {name}: {here} of {}", engraved.written.len());
+            }
+            for note in timeline.notes() {
+                let written = timeline.element(note).map(|id| engraved.written[id]);
+                let Some(written) = written.filter(|written| written.octave != 0) else {
+                    continue;
+                };
+                let with: Vec<u8> = timeline
+                    .notes()
+                    .iter()
+                    .filter(|other| other.part == note.part)
+                    .filter(|other| (other.on_ms - note.on_ms).abs() <= SAME_MOMENT_MS)
+                    .map(|other| other.key)
+                    .collect();
+                println!(
+                    "COUNT   measure {} played {} written {:?} may move {} finger {:?} among {with:?}",
+                    note.measure + 1,
+                    note.key,
+                    written.key,
+                    written.octave,
+                    timeline.finger(note),
+                );
+            }
+        }
+        panic!(
+            "COUNT {} scores, {notes} notes, {fingers} fingers, {bare} notes only a line moves",
+            scores.len()
+        );
+    }
+
     /// `two-octave-lines.mei`: an 8va and an 8vb by beats in one measure, in either order.
     #[test]
     fn under_two_8va_of_one_measure_each_note_of_a_chord_keeps_its_finger() {
