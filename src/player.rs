@@ -324,8 +324,10 @@ impl Player {
     /// sounds of it let go; the output stays open, or goes on being made ready, and reads the new
     /// hands from the same atomics as before.
     pub fn give_hands(&mut self, hands: &[PartHand]) {
-        let at = self.clock.position_ms();
         self.pause();
+        // Paused, it is what was played: the window's is ahead of it while the piece plays, and the
+        // notes in between would never be struck.
+        let at = self.clock.position_ms();
         let timeline = self.timeline.with_hands(hands);
         let chords = Chords::of(&timeline);
         self.hands.give(&timeline);
