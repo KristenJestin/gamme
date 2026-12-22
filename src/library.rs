@@ -120,11 +120,20 @@ fn read_file(file: &Path) -> Result<Vec<u8>, String> {
         io::ErrorKind::NotFound => "does not exist".to_owned(),
         _ => format!("cannot be read ({error})"),
     };
-    let file = fs::File::open(file).map_err(unread)?;
-    if file.metadata().map_err(unread)?.is_dir() {
+    // A named pipe would be waited for until something writes in it.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(file)
+        .map_err(unread)?;
+    let kind = file.metadata().map_err(unread)?.file_type();
+    if kind.is_dir() {
         return Err("is a folder: import the score files in it one by one".into());
     }
-    // Bounded as it is read: what is not a plain file does not say its size.
+    if !kind.is_file() {
+        return Err("is not a file".into());
+    }
+    // Bounded as it is read: it may grow meanwhile.
     let mut bytes = Vec::new();
     file.take(piece_file::MAX_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -247,7 +256,7 @@ impl Library {
         let (Spot::At(id) | Spot::Of(id)) = spot;
         check_id(id)?;
         // A removal takes its turn too: none comes between this look and the writing.
-        let _turn = turn();
+        let _turn = turn(&self.root);
         let folder = self.root.join(id);
         let existing = read_piece(&folder);
         if existing.is_none() && matches!(spot, Spot::Of(_)) {
@@ -379,7 +388,7 @@ impl Library {
     pub fn remove(&self, id: &str) -> io::Result<()> {
         static REMOVED: AtomicU64 = AtomicU64::new(0);
         check_id(id)?;
-        let _turn = turn();
+        let _turn = turn(&self.root);
         let folder = self.root.join(id);
         let aside = self.root.join(format!(
             ".removed-{id}-{}-{}",
@@ -477,12 +486,11 @@ impl Library {
         self.root.join(&piece.id).join(&piece.file)
     }
 
-    /// Reads a piece's metadata, changes it and writes it again. One change at a time in the
-    /// process: two at once (the hands and the practice kept off the main thread, a piece marked
+    /// Reads a piece's metadata, changes it and writes it again. One change at a time: two at once (the hands and the practice kept off the main thread, a piece marked
     /// played) would each write what it read, and the one written last lose the other's.
     fn change(&self, id: &str, change: impl FnOnce(&mut Piece)) -> io::Result<()> {
         check_id(id)?;
-        let _turn = turn();
+        let _turn = turn(&self.root);
         let folder = self.root.join(id);
         let mut piece = read_piece(&folder)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such piece"))?;
@@ -511,11 +519,15 @@ fn check_id(id: &str) -> io::Result<()> {
     ))
 }
 
-/// The turn of one change ([`CHANGES`]).
-fn turn() -> MutexGuard<'static, ()> {
-    CHANGES
+/// The turn of one change of the library in `root`: in this process ([`CHANGES`]), then among all the
+/// Gammes open, by a lock on the folder, which goes with the process that has it. Without that
+/// one (no folder yet, a file system that has none), the change is made all the same.
+fn turn(root: &Path) -> (MutexGuard<'static, ()>, Option<fs::File>) {
+    let here = CHANGES
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let folder = fs::File::open(root).ok();
+    (here, folder.filter(|folder| folder.lock().is_ok()))
 }
 
 /// The process that made the folder `name`, as [`Library::keep`] and [`Library::remove`] name
@@ -1015,7 +1027,7 @@ mod tests {
     fn a_piece_is_not_removed_in_the_middle_of_a_change() {
         let (_home, library) = library();
         let id = library.import(&fixture("a-tune.mid")).unwrap().id;
-        let change = turn();
+        let change = turn(&library.root);
         std::thread::scope(|scope| {
             let removing = scope.spawn(|| library.remove(&id));
             std::thread::sleep(std::time::Duration::from_millis(200));
