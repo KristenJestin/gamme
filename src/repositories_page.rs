@@ -425,7 +425,8 @@ impl RepositoriesPage {
             .into_iter()
             .chain(standing)
             .collect();
-        let header = header.below(div().ui_text().text_color(p.mute).child(
+        // As wide as the page: it wraps in a narrow window.
+        let header = header.below(div().w_full().ui_text().text_color(p.mute).child(
             match words.is_empty() {
                 true => "Its list was not read yet.".to_owned(),
                 false => words.join(" "),
@@ -575,7 +576,7 @@ impl RepositoriesPage {
                 .ui_text()
                 .text_size(px(13.))
                 .text_color(p.mute)
-                .child(icon(Icon::Warning).mt(px(3.)))
+                .child(icon(Icon::Warning).mt(px(3.)).text_color(p.mute))
                 .child(div().flex_1().min_w_0().child(
                     "Gamme has not checked these pieces. It only takes score files from a \
                      repository, never a program.",
@@ -650,17 +651,30 @@ impl RepositoriesPage {
                     1 => "Keep its downloaded piece".to_owned(),
                     count => format!("Keep its {count} downloaded pieces"),
                 },
-                "They stay in your pieces, with their stars and progress.",
+                match count {
+                    1 => "It stays in your pieces, with its stars and progress.",
+                    _ => "They stay in your pieces, with their stars and progress.",
+                },
             )
             .choice(
                 "pieces",
-                "Remove the pieces, keep their progress",
-                "Their stars come back if you download them again.",
+                match count {
+                    1 => "Remove the piece, keep its progress",
+                    _ => "Remove the pieces, keep their progress",
+                },
+                match count {
+                    1 => "Its stars come back if you download it again.",
+                    _ => "Their stars come back if you download them again.",
+                },
             )
             .choice(
                 "all",
-                "Remove the pieces and their progress",
-                "Stars, best scores and practice steps are lost. This cannot be undone.",
+                match count {
+                    1 => "Remove the piece and its progress",
+                    _ => "Remove the pieces and their progress",
+                },
+                // Short: the kit does not wrap it in a narrow window.
+                "Stars, best scores and practice are lost for good.",
             )
             .chosen(
                 LEAVINGS
