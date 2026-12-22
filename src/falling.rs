@@ -1362,7 +1362,7 @@ mod tests {
             .iter()
             .zip([false, true])
         {
-            let scale = f32::from(quads[0].0.size.width) / 560.;
+            let scale = quads[0].0.size.width.0 / 560.;
             // The colour of a cell once everything is painted over it.
             let seen = |x: f32, y: f32| {
                 let at = |cell: f32| ScaledPixels::from((cell + 0.5) * CELL * scale);
