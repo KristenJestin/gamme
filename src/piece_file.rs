@@ -4,6 +4,7 @@
 //! reads after the file's name ("is not a MIDI file: ..."), which the library turns into the
 //! sentence the player sees.
 
+use std::collections::HashMap;
 use std::io::{Cursor, Read as _};
 
 use midly::{MetaMessage, MidiMessage, Smf, TrackEventKind};
@@ -86,6 +87,24 @@ const MAX_ALIKE: usize = 1_000;
 /// memory. An hour of dense playing is under 1 MiB.
 const MAX_MIDI: usize = 8 * 1024 * 1024;
 
+/// The most parts a MIDI file may have, the channels of its tracks that hold notes: the timeline
+/// goes through all the notes for each. An orchestra has under a hundred.
+const MAX_PARTS: usize = 256;
+
+/// The most notes a MIDI file may strike: over an hour of a dense piece.
+const MAX_NOTES: usize = 200_000;
+
+/// The most notes a track of a MIDI file may hold at once: the timeline looks through them at each
+/// note that ends. Far over the keys of a piano, for files that leave notes held to their end.
+const MAX_HELD: usize = 4_096;
+
+/// The most octave lines (8va, 15ma) a score may have: each may go through all of it.
+const MAX_OCTAVES: usize = 1_000;
+
+/// The most characters in a row without a letter, in an attribute or a text of a score: Verovio reads
+/// numbers with regular expressions that go one call deeper at each, up to the end of the stack.
+const MAX_RUN: usize = 1_000;
+
 /// The most characters kept of a title or a composer, as in a repository's list: they are drawn
 /// whole.
 const MAX_NAME: usize = 200;
@@ -151,6 +170,40 @@ fn is_deeper(document: &Document, most: u16) -> bool {
     false
 }
 
+/// Whether a text goes on for more than [`MAX_RUN`] characters with no `letter`.
+fn runs_on(text: &str, letter: fn(char) -> bool) -> bool {
+    text.len() > MAX_RUN && text.split(letter).any(|run| run.chars().count() > MAX_RUN)
+}
+
+/// What a document holds that would end or hold up what engraves it, as a refusal.
+fn too_much(document: &Document) -> Option<&'static str> {
+    let octave = match is(&document.root_element(), "mei") {
+        true => "octave",
+        false => "octave-shift",
+    };
+    let octaves = document.descendants().filter(|node| is(node, octave));
+    if octaves.count() > MAX_OCTAVES {
+        return Some("holds too many octave lines to be a score");
+    }
+    let endless = document.descendants().any(|node| {
+        // Those of the lyrics are read byte by byte, for ASCII's letters only.
+        let lyric = node.parent().is_some_and(|parent| is(&parent, "text"));
+        let letter: fn(char) -> bool = match lyric {
+            true => |c| c.is_ascii_alphabetic(),
+            false => char::is_alphabetic,
+        };
+        // Blanks alone are the layout of the file, which no one reads.
+        let text = node
+            .text()
+            .filter(|text| node.is_text() && text.len() > MAX_RUN && !text.trim().is_empty());
+        text.is_some_and(|text| runs_on(text, letter))
+            || node
+                .attributes()
+                .any(|attribute| runs_on(attribute.value(), char::is_alphabetic))
+    });
+    endless.then_some("holds a number too long to be a score's")
+}
+
 fn read_midi(bytes: &[u8]) -> Result<Read, String> {
     if !bytes.starts_with(b"MThd") {
         return Err("is not a MIDI file: it does not start with a MIDI header".into());
@@ -159,23 +212,53 @@ fn read_midi(bytes: &[u8]) -> Result<Read, String> {
         return Err("is too large to be a MIDI file".into());
     }
     let smf = Smf::parse(bytes).map_err(|error| format!("is not a valid MIDI file ({error})"))?;
-    let mut notes = false;
+    let (mut notes, mut parts) = (0, 0);
     let mut title = None;
     for track in &smf.tracks {
+        let mut channels = 0u16;
+        // How many notes sound, in all and on each key of each channel.
+        let mut held = 0;
+        let mut on_key: HashMap<(u8, u8), usize> = HashMap::new();
         for event in track {
             match &event.kind {
                 TrackEventKind::Midi {
-                    message: MidiMessage::NoteOn { vel, .. },
-                    ..
-                } if vel.as_int() > 0 => notes = true,
+                    channel,
+                    message: MidiMessage::NoteOn { key, vel },
+                } if vel.as_int() > 0 => {
+                    notes += 1;
+                    held += 1;
+                    channels |= 1 << channel.as_int();
+                    *on_key.entry((channel.as_int(), key.as_int())).or_default() += 1;
+                    if notes > MAX_NOTES {
+                        return Err("is a MIDI file of too many notes to be a piece".into());
+                    }
+                    if held > MAX_HELD {
+                        return Err("is a MIDI file that holds too many notes at once".into());
+                    }
+                }
+                TrackEventKind::Midi {
+                    channel,
+                    message: MidiMessage::NoteOff { key, .. } | MidiMessage::NoteOn { key, .. },
+                } => {
+                    if let Some(sounding) = on_key.get_mut(&(channel.as_int(), key.as_int()))
+                        && *sounding > 0
+                    {
+                        *sounding -= 1;
+                        held -= 1;
+                    }
+                }
                 TrackEventKind::Meta(MetaMessage::TrackName(name)) if title.is_none() => {
                     title = clean(&String::from_utf8_lossy(name));
                 }
                 _ => {}
             }
         }
+        parts += channels.count_ones() as usize;
+        if parts > MAX_PARTS {
+            return Err("is a MIDI file of too many tracks to be a piece".into());
+        }
     }
-    if !notes {
+    if notes == 0 {
         return Err("is a MIDI file with no notes in it".into());
     }
     Ok(Read {
@@ -315,6 +398,9 @@ fn read_xml(bytes: &[u8], bounds: &Bounds) -> Result<Read, String> {
     if is_deeper(&document, MAX_DEPTH) {
         return Err("is nested too deep to be a score".into());
     }
+    if let Some(why) = too_much(&document) {
+        return Err(why.into());
+    }
     let root = document.root_element();
     match root.tag_name().name() {
         "score-partwise" | "score-timewise" => musicxml(&document),
@@ -331,6 +417,15 @@ fn musicxml(document: &Document) -> Result<Read, String> {
         .any(|node| is(&node, "note") && !node.children().any(|child| is(&child, "rest")));
     if !sounding {
         return Err("is MusicXML with no notes in it".into());
+    }
+    // Verovio puts the parts together measure by measure, whatever each lasts.
+    let root = document.root_element();
+    let parts = || root.children().filter(|node| is(node, "part"));
+    let apart = |measure: Node| measure.attribute("non-controlling") == Some("yes");
+    if parts().count() > 1 && parts().any(|part| part.children().any(apart)) {
+        return Err(
+            "is MusicXML whose parts have barlines of their own, which Gamme cannot draw".into(),
+        );
     }
     let title = first_text(document, "work-title")
         .or_else(|| first_text(document, "movement-title"))
