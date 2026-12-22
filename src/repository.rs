@@ -186,6 +186,33 @@ fn words(text: &str, most: usize) -> Result<String, &'static str> {
     }
 }
 
+/// Whether `name` reads as one of Gamme's own names, which no other repository may take: whatever
+/// its case, its spaces, its punctuation and what does not show in it, and with the letters of
+/// other alphabets that look like those.
+pub fn is_gammes(name: &str) -> bool {
+    let read: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            // Full width.
+            '\u{ff41}'..='\u{ff5a}' => char::from(b'a' + (c as u32 - 0xff41) as u8),
+            // Cyrillic, Greek and phonetic letters, in small as their capitals come here too.
+            '\u{430}' | '\u{3b1}' | '\u{251}' => 'a',
+            '\u{441}' | '\u{3f2}' => 'c',
+            '\u{435}' | '\u{3b5}' => 'e',
+            '\u{50d}' | '\u{261}' | '\u{262}' => 'g',
+            '\u{456}' | '\u{3b9}' => 'i',
+            '\u{43c}' | '\u{3bc}' | '\u{b5}' => 'm',
+            '\u{440}' | '\u{3c1}' => 'p',
+            '\u{455}' => 's',
+            c => c,
+        })
+        .collect();
+    // The app's, and the one its own repository has.
+    matches!(read.as_str(), "gamme" | "gammespieces")
+}
+
 /// The start of a message that may quote what is outside, as it can be shown.
 pub fn message(text: &str) -> String {
     let start: String = text.chars().take(200).collect();

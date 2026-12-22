@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::library::{self, Library, Piece, Source};
 use crate::progress::Store;
-use crate::repository::{Address, AddressError, Entry, LIST, List, MAX_LIST, message};
+use crate::repository::{Address, AddressError, Entry, LIST, List, MAX_LIST, is_gammes, message};
 use crate::web::{self, Cancel, Web};
 use crate::{config, paths, piece_file};
 
@@ -87,9 +87,15 @@ impl Repository {
         self.id == own_id()
     }
 
+    /// Whether its list gives it Gamme's name, which it does not get.
+    pub fn takes_gammes_name(&self) -> bool {
+        !self.own() && self.list.as_ref().is_some_and(|it| is_gammes(&it.name))
+    }
+
     pub fn name(&self) -> &str {
         match &self.list {
-            Some(list) => &list.name,
+            Some(list) if self.own() => &list.name,
+            Some(list) => name_of(list, &self.address),
             None if self.own() => "Gamme's pieces",
             None => self.address.short(),
         }
@@ -180,7 +186,16 @@ pub struct Found {
 impl Found {
     /// The name it will have once added.
     pub fn name(&self) -> &str {
-        &self.list.name
+        name_of(&self.list, &self.address)
+    }
+}
+
+/// The name of a repository that is not Gamme's own: the one its list gives, or its address when
+/// that name is Gamme's, for its pieces not to pass for Gamme's.
+fn name_of<'a>(list: &'a List, address: &'a Address) -> &'a str {
+    match is_gammes(&list.name) {
+        true => address.short(),
+        false => &list.name,
     }
 }
 
