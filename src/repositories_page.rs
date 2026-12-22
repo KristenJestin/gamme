@@ -14,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::icons;
+use crate::meter;
 use crate::repositories::{Found, Leaving, ListError, Repository};
 use crate::repository::LEVELS;
 use crate::shelf::{Row, Shelf, pieces};
@@ -352,6 +353,10 @@ impl RepositoriesPage {
                 }
                 _ if source.list.is_none() => row.line("Its list was not read yet."),
                 _ if source.own() => row.line("Comes with Gamme"),
+                // Its address is its name already.
+                _ if source.takes_gammes_name() => {
+                    row.line("Shown by its address: it takes Gamme's name")
+                }
                 _ => row.line(source.address.short().to_owned()),
             };
             card = card.row(row.more(menu).on_click(move |_, _, cx| {
@@ -581,7 +586,7 @@ impl RepositoriesPage {
                     "Gamme has not checked these pieces. It only takes score files from a \
                      repository, never a program.",
                 ));
-            let mut dialog = dialog(format!("Add “{}”?", list.name))
+            let mut dialog = dialog(format!("Add “{}”?", found.name()))
                 .takes_focus()
                 .child(facts("adding", &lines, cx))
                 .child(warning)
@@ -726,6 +731,7 @@ fn column() -> Div {
 
 impl Render for RepositoriesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let drawn = meter::page("the repositories' page");
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
@@ -754,6 +760,7 @@ impl Render for RepositoriesPage {
             .child(adding)
             .child(removal)
             .child(self.dialogs.clone())
+            .children(drawn)
     }
 }
 
