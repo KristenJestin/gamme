@@ -87,6 +87,17 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+      # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
+      # dependencies already compiled for the tests above.
+      - name: Build gamme for the installer's test
+        run: cargo build --locked
+      # install.sh and `gamme update` against fake releases served on 127.0.0.1, in a temporary
+      # folder. With GAMME_BIN set, the update's part is never skipped.
+      - name: Test the installer and gamme update
+        timeout-minutes: 5
+        env:
+          GAMME_BIN: target/debug/gamme
+        run: tools/test-install.sh
       # The margin left on the runner, read even when a step above failed.
       - name: Disk left
         if: always()

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Runs install.sh, then `gamme update` (the real binary, built beforehand), against fake
+# Runs install.sh, then `gamme update` (the real binary, which CI's `verify` builds), against fake
 # releases, never GitHub's: a small local server on 127.0.0.1 (python3) answers the API and serves
 # fake archives, named to both by GAMME_RELEASES. HOME, XDG_DATA_HOME, XDG_STATE_HOME and TMPDIR
 # are temporary folders, never yours. A fake archive holds a `gamme` script that answers
 # --version: no build.
-#   tools/test-install.sh          GAMME_BIN names another binary than target/{debug,release}/gamme
+#   tools/test-install.sh          GAMME_BIN names another binary than target/{debug,release}/gamme:
+#                                  a `local` build, which the published ones are not
 # TEST_SH is the shell install.sh runs under: dash when it is installed, sh otherwise.
 set -euo pipefail
 
@@ -75,6 +76,9 @@ done
   exit 1
 }
 base="http://127.0.0.1:$(cat "$tmp/port")"
+# Whatever `curl` asks of another address than the server's goes to a proxy that is not there: a
+# test that forgot GAMME_RELEASES fails rather than reach a real release.
+export http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 no_proxy=127.0.0.1
 download="$base/dl/releases/download"
 
 # --- Fake releases ---------------------------------------------------------------------------
@@ -390,13 +394,18 @@ api_root=api
 # scripts above, so what it was replaced by answers --version with the release's.
 
 real_binary=${GAMME_BIN:-}
+# A binary named and not there is a mistake, never a reason to skip.
+if [ -n "$real_binary" ] && [ ! -x "$real_binary" ]; then
+  echo "test-install.sh: GAMME_BIN names $real_binary, which is not there or cannot run" >&2
+  exit 1
+fi
 if [ -z "$real_binary" ]; then
   for candidate in "$root/target/debug/gamme" "$root/target/release/gamme"; do
     if [ -x "$candidate" ]; then real_binary=$candidate; break; fi
   done
 fi
-if [ -z "$real_binary" ] || [ ! -x "$real_binary" ]; then
-  echo "# gamme update: SKIPPED, no binary (cargo build, or GAMME_BIN)"
+if [ -z "$real_binary" ]; then
+  echo "# gamme update: SKIPPED, no binary: CI's verify job runs this part, with a build made for it"
 else
   echo "# gamme update, the real binary $real_binary, against $base"
   # A local build is the crate's version, which the "already" checks below rely on.

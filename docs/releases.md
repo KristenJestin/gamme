@@ -101,7 +101,10 @@ whose runs publish, a run that started is never cancelled, but one still waiting
 when a newer one is queued: its commit gets no build, and the newer run publishes the tip.
 
 - **`verify`**: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and
-  `cargo test --locked`, on Rust 1.95. No test opens a window.
+  `cargo test --locked`, on Rust 1.95. No test opens a window. Then `cargo build --locked` makes
+  a `local` `gamme`, never published, and `tools/test-install.sh` runs with it: `install.sh` and
+  `gamme update` against fake releases. `publish` waits for `verify`, so a build whose update is
+  broken is not published.
 - **`build`**, on a push (and on `main` when the `release` workflow starts it): with a token that
   can only read, on Ubuntu 22.04, old enough a C library (glibc 2.35) that the binary runs on
   current Arch and Debian stable. It computes the channel (`main` stable, `dev` beta, any other
@@ -239,7 +242,7 @@ former binary until it is closed.
 - A wrong use of the options exits 2, a failure 1.
 
 `GAMME_RELEASES`, as for `install.sh`, names the API's root for tests; `tools/test-install.sh`
-runs the real binary's `update` against the same fake server.
+runs the real binary's `update` against the same fake server, in CI's `verify` job.
 
 ## What only a real push proves
 
