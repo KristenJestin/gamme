@@ -940,6 +940,20 @@ impl PlayScreen {
             score.update(cx, |score, cx| score.set_beside(beside, cx));
         }
         self.tell_aid(cx);
+        self.tell_notes(cx);
+    }
+
+    /// The rail hears where the falling notes show under the score, as [`PlayScreen::crowded`] has it.
+    fn tell_notes(&self, cx: &mut Context<Self>) {
+        let State::Ready(Ready {
+            rail: Some(rail), ..
+        }) = &self.state
+        else {
+            return;
+        };
+        let from = if self.hands_open { LOW } else { px(0.) };
+        let from = (self.view == View::Both).then_some(from);
+        rail.update(cx, |rail, cx| rail.set_notes_from(from, cx));
     }
 
     /// What the judge said so far, to the rail: it hears what is new.
@@ -1125,6 +1139,7 @@ impl PlayScreen {
             score.update(cx, |score, cx| score.reveal(cx));
         }
         self.tell_aid(cx);
+        self.tell_notes(cx);
         cx.notify();
     }
 
@@ -1377,6 +1392,7 @@ impl PlayScreen {
                                     rail.update(cx, |rail, cx| rail.reveal(cx));
                                 }
                             }
+                            screen.tell_notes(cx);
                             cx.notify();
                         })
                         .ok();
