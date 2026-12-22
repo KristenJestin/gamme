@@ -215,7 +215,7 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
 - **What a killed update left** beside the binary is removed ("Updating", "Leftovers").
 - **`--uninstall`** needs no clone, no archive and no network: it removes `gamme`,
   `applications/gamme.desktop` and the icon (`icons/hicolor/*/apps/gamme.svg` and `.png`), and
-  what a killed update left, and keeps the config and the state.
+  what a killed update or install left (`.gamme.new`), and keeps the config and the state.
 
 `GAMME_RELEASES` names another root of the API than
 `https://api.github.com/repos/KristenJestin/gamme`, for tests: `tools/test-install.sh` serves
@@ -292,7 +292,9 @@ former binary until it is closed.
   `.gamme-update-<pid>-<n>`, the user's own and no link, whose process is gone and which no
   running update holds locked. An install killed midway leaves `.gamme.new`: the next install
   writes over it, and `gamme update` removes it once it is an hour old, as its name says no
-  process. In doubt a leftover stays (`install.sh` needs `flock` to tell).
+  process. In doubt a leftover stays (`install.sh` needs `flock` to tell). A home
+  shared with another machine whose locks are not is the one case it cannot see: an update running
+  there can fail, its binary unchanged.
 - A wrong use of the options exits 2, `--channel alpha` when no branch is known among them (none
   given, remembered or built from); a failure exits 1.
 

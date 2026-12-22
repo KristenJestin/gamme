@@ -220,7 +220,8 @@ clear_leftovers() {
     rest=${left##*/.gamme-update-}
     case "$rest" in *-[0-9] | *-[1-9][0-9]) ;; *) continue ;; esac
     pid=${rest%-*}
-    case "$pid" in '' | 0* | *[!0-9]*) continue ;; esac
+    # Linux gives no id of more than seven digits.
+    case "$pid" in '' | 0* | *[!0-9]* | ????????*) continue ;; esac
     if [ -L "$left" ] || [ ! -d "$left" ] || [ ! -O "$left" ] || [ -e "/proc/$pid" ]; then
       continue
     fi

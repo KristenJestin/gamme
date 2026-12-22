@@ -487,7 +487,7 @@ leftovers=(".gamme-update-$gone-0" ".gamme-update-$gone-12")
 # Close names, and what has the very name of a leftover without being one for certain: a file, a link,
 # the folder of a process that runs (this script), one that an update holds locked.
 others=(".gamme-update-$gone" ".gamme-update-$gone-0.bak" ".gamme-update-$gone-100" \
-  ".gamme-update-$gone-0-1" ".gamme-update-0$gone-0" ".gamme-update--0" .gamme-update-12 \
+  ".gamme-update-$gone-0-1" ".gamme-update-0$gone-0" ".gamme-update-9$gone-0" ".gamme-update--0" .gamme-update-12 \
   .gamme-update-mine-0 "gamme-update-$gone-0" .gamme.new.bak \
   ".gamme-update-$gone-1" ".gamme-update-$gone-2" ".gamme-update-$$-0" ".gamme-update-$gone-3")
 leave_behind() {
@@ -718,17 +718,18 @@ else
   check "update: --force installs the same version again" \
     eval 'exited 0 && installed "gamme $this (stable, 0123456789ab)"'
 
-  # What it downloads is its owner's alone, seen by the `tar` it calls.
+  # What it downloads is its owner's alone, in a folder it holds locked, seen by the `tar` it calls.
   fresh_binary update-private
   mkdir "$tmp/tar"
-  printf '#!/bin/sh\nstat -c %%a "$2" "${2%%/*}" >"%s"\nexec "%s" "$@"\n' \
-    "$tmp/modes" "$(command -v tar)" >"$tmp/tar/tar"
+  printf '#!/bin/sh\nstat -c %%a "$2" "${2%%/*}" >"%s"\nflock -n -E 75 "${2%%/*}" true\necho $? >"%s"\nexec "%s" "$@"\n' \
+    "$tmp/modes" "$tmp/locked" "$(command -v tar)" >"$tmp/tar/tar"
   chmod 0755 "$tmp/tar/tar"
   tar_folder="$tmp/tar"
   update_sh --channel stable
   tar_folder=
   check "update: the archive downloaded and its folder are private (600, 700)" \
     eval 'exited 0 && [ "$(tr "\n" " " <"$tmp/modes")" = "600 700 " ]'
+  check "update: the folder it unpacks in is locked meanwhile" [ "$(cat "$tmp/locked")" = 75 ]
 
   # What an update or an install killed midway left beside the binary goes, and nothing else: first
   # one really killed, by the `tar` it calls.

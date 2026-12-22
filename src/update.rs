@@ -25,7 +25,8 @@ fn api() -> String {
 
 /// The channel this binary was built on (`build.rs`); a local build updates from stable.
 const CHANNEL: &str = env!("GAMME_CHANNEL");
-/// The branch an alpha was built from, empty for any other build.
+/// The branch this was built from, which CI gives to every build (`dev` to a beta); empty for a
+/// local one. `alpha_branch` says whether it names alphas.
 const BRANCH: &str = env!("GAMME_BRANCH");
 const NEEDS_BRANCH: &str = "the alpha channel needs --branch <name>";
 /// This build's version alone, `0.3.0-beta.12`.
@@ -131,7 +132,8 @@ pub fn run(request: Request) -> Result<ExitCode> {
             .filter(|_| kept.channel.as_deref() == Some(&channel))
     });
     // A wrong use that `parse` cannot see: only the memory and the build know a branch.
-    if chosen && channel == "alpha" && branch.is_none() && BRANCH.is_empty() {
+    let known = branch.as_deref().or(alpha_branch(CHANNEL, BRANCH));
+    if chosen && channel == "alpha" && known.is_none() {
         eprintln!("gamme: {NEEDS_BRANCH}");
         return Ok(ExitCode::from(2));
     }
@@ -207,6 +209,12 @@ fn sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// The branch whose alphas a build follows by itself, from its channel and the branch it was built
+/// from: an alpha's own, none for any other build (no alpha is made of `dev` or `main`).
+fn alpha_branch<'a>(channel: &str, branch: &'a str) -> Option<&'a str> {
+    (channel == "alpha" && !branch.is_empty()).then_some(branch)
 }
 
 /// Whether the beta channel gives a stable release, whose binary no longer says beta: the channel
@@ -384,7 +392,7 @@ fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
         }
         "alpha" => {
             let branch = branch
-                .or(Some(BRANCH).filter(|b| !b.is_empty()))
+                .or(alpha_branch(CHANNEL, BRANCH))
                 .ok_or(NEEDS_BRANCH)?;
             let Some(url) = highest_alpha(&releases()?, &slug(branch)) else {
                 return Err(format!(
@@ -522,11 +530,12 @@ fn work_name(pid: u32, n: u32) -> String {
     format!(".gamme-update-{pid}-{n}")
 }
 
-/// The process that made the folder of this name, when `work_name` made it, to the letter.
+/// The process that made the folder of this name, when `work_name` made it, to the letter. Linux
+/// gives no id of more than seven digits.
 fn made_by(name: &str) -> Option<u32> {
     let (pid, n) = name.strip_prefix(".gamme-update-")?.split_once('-')?;
     let (pid, n) = (pid.parse().ok()?, n.parse().ok()?);
-    (pid > 0 && n < 100 && work_name(pid, n) == name).then_some(pid)
+    ((1..10_000_000).contains(&pid) && n < 100 && work_name(pid, n) == name).then_some(pid)
 }
 
 /// Whether no process has this id, for certain: false when `/proc` cannot say.
@@ -668,6 +677,15 @@ mod tests {
     }
 
     #[test]
+    fn only_an_alpha_s_build_knows_a_branch_of_alphas() {
+        assert_eq!(alpha_branch("alpha", "feat/x"), Some("feat/x"));
+        assert_eq!(alpha_branch("alpha", ""), None);
+        assert_eq!(alpha_branch("beta", "dev"), None);
+        assert_eq!(alpha_branch("stable", "main"), None);
+        assert_eq!(alpha_branch("local", ""), None);
+    }
+
+    #[test]
     fn a_stable_release_taken_on_beta_keeps_the_channel() {
         let stable = Version::parse("0.2.0").unwrap();
         let beta = Version::parse("0.2.0-beta.12").unwrap();
@@ -721,6 +739,7 @@ mod tests {
             ".gamme-update-04321-0",
             ".gamme-update-+4321-0",
             ".gamme-update-0-0",
+            ".gamme-update-49999999-0",
             ".gamme-update--0",
             ".gamme-update-mine-0",
             "gamme-update-4321-0",
