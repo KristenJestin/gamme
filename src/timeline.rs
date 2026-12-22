@@ -15,8 +15,9 @@
 //! A note's finger is its engraved note's ([`Timeline::finger`]): written by the score, never
 //! computed. A MIDI file writes none.
 //!
-//! Hands are given by parts: one staff, one hand, the upper staves the right; for a MIDI file a
-//! guess the player can correct ([`Timeline::with_hands`]), kept with the piece in the library.
+//! Hands are given by parts: one staff, one hand, the upper staves the right; for a MIDI file, by
+//! the names of its parts or their pitch. It is a guess the player can correct
+//! ([`Timeline::with_hands`]), kept with the piece in the library.
 
 use std::collections::HashMap;
 

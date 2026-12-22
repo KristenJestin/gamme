@@ -49,10 +49,14 @@ Repeats are played through, and the score's cursor goes back with them. The tran
 piece plays and pauses, moves by measure and slows the piece down to 75, 50 or 25 %. Until the
 piano is ready (its first download), or with no audio output, the piece goes on in silence.
 
-Hands come from the score's staves: the upper staff is the right hand, the lower the left. A MIDI
+Hands come from the score's staves: the upper staff is the right hand, the lower the left (of three
+or more, the upper half is the right hand, the middle one included; a lone staff goes by its average pitch). A MIDI
 file has no staves: its tracks (or the channels of a track) are given a hand by their names, or
-else by their pitch, the higher ones the right hand. **Hands** corrects them, part by part (right,
-left, or both split at the middle C), and the choice is kept with the piece.
+else by their pitch, the higher ones the right hand. **Hands** corrects them, staff by staff or
+track by track (right, left, or both split at the middle C). The piece pauses where it is, its score
+stays in place, and the choice is kept with a piece of the library. On the practice ladder, a step
+that was not needed because its hand had no note opens again if it now has some; the steps you
+passed stay passed.
 
 Keys: `Space` plays and pauses, `v` changes the view, `←` and `→` move by measure, `+`, `-` and
 `0` zoom the score, `h`, `w`, `a`, `b` and `l` practise (Practice, below), `Escape` goes back to the pieces.
@@ -243,8 +247,8 @@ Known limits:
 
 - a keyboard unplugged is seen within about a fifth of a second, so its keys and pedal are let go
   up to that late; one that goes and comes back faster still (a loose cable) may stay silent, what
-  was held on it still held, until it is unplugged longer (or another input is chosen in the
-  settings, then this one again);
+  was held on it still held, until it is unplugged longer or connected to again from the settings:
+  **Look again** does it for the input chosen; with every port listened to, choose the keyboard;
 - on a MIDI output your sustain pedal goes on the piece's channel, so while you hold it the
   piece's notes ring on too, as they would on the piano itself. On a pause, a seek or the end of
   the piece it is let up for you, which also ends the notes you hold by the pedal alone (a key you let
@@ -260,12 +264,15 @@ piano: the notes the computer plays go to the port, timed by the piece's clock. 
 let go on a pause, a seek, the end of the piece and when the port is changed (a note-off for each
 key, then All Notes Off). If the port is not there when the piece starts, or goes while it plays
 (a USB piano unplugged), the built-in piano takes over where the piece stood and the window says so.
+The port is looked for five times a second: a piano that goes and comes back faster than that may
+stay silent, until the piece is opened again.
 
 The **settings page** (the Settings button of the home screen) chooses:
 
 - **MIDI**: the output the piece sounds on (the built-in piano until a port is chosen) and the
   input the keys are read from (every port, or one; the change applies at once), as ALSA lists
-  them, with **Look again** to list a piano plugged in meanwhile. A port is kept by its name, not
+  them, with **Look again** to list a piano plugged in meanwhile, and to connect again to the input
+  chosen. A port is kept by its name, not
   by the numbers ALSA changes at each start. Two identical devices (the same name once the numbers
   are gone) are both listed: the first by ALSA's numbers keeps the name, the next ones are
   *Name (2)*, *Name (3)*, and each can be chosen, for the output and the input alike. A name kept

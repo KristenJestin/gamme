@@ -15,8 +15,10 @@
 //! the piece's: a pause or a seek does not cut a key the player holds.
 //!
 //! A port that disappears is told by a failed send, or by the port missing from the list (an
-//! unplugged USB piano does not always fail a send), which a thread of its own looks at: `lost` is
-//! set, nothing is sent any more, and the player goes on with the built-in piano and says so.
+//! unplugged USB piano does not always fail a send), which a thread of its own looks at five times a
+//! second: `lost` is set, nothing is sent any more, and the player goes on with the built-in piano
+//! and says so. A piano plugged back at the same address between two looks is not seen: what is sent
+//! goes nowhere and does not fail.
 //! Each output has its own `lost` flag (`player.rs`), so that one that is closing cannot say the
 //! output that took its place is lost.
 //!
@@ -74,8 +76,9 @@ const MAX_CATCH_UP: usize = 50;
 const PEDAL_UP: Duration = Duration::from_millis(50);
 /// The sustain pedal is down from this value on.
 pub const PEDAL_DOWN: u8 = 64;
-/// How often the thread looks for its port in the list.
-const WATCH_EVERY: Duration = Duration::from_secs(1);
+/// How often the ports are listed, the output's by its thread and the inputs by MIDI in's: less
+/// than it takes to unplug a piano and plug it back, which nothing tells but a look in between.
+pub const WATCH_EVERY: Duration = Duration::from_millis(200);
 
 /// A MIDI port, as the system lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -933,6 +936,7 @@ pub mod testing {
         /// Whether connecting to an input fails.
         refuse_inputs: AtomicBool,
         looks: AtomicU32,
+        output_looks: AtomicU32,
         sent: Arc<Mutex<Vec<Vec<u8>>>>,
         /// Whether the wires refuse what they are sent, as a port that went does.
         broken: Arc<AtomicBool>,
@@ -960,6 +964,7 @@ pub mod testing {
                 input_connections: Mutex::new(0),
                 refuse_inputs: AtomicBool::new(false),
                 looks: AtomicU32::new(0),
+                output_looks: AtomicU32::new(0),
                 sent: Arc::default(),
                 broken: Arc::default(),
                 connections: Mutex::new(0),
@@ -988,6 +993,16 @@ pub mod testing {
         /// The input port named so is unplugged: not listed any more, and silent.
         pub fn unplug_input(&self, name: &str) {
             self.inputs.lock().unwrap().retain(|port| port.name != name);
+        }
+
+        /// The input port named so is unplugged and plugged back at the same address between two
+        /// looks: it is listed as before, but what was connected to it hears nothing any more.
+        pub fn replug_input_unseen(&self, name: &str) {
+            for input in self.listening.lock().unwrap().iter() {
+                if input.port.name == name {
+                    input.open.store(false, Relaxed);
+                }
+            }
         }
 
         /// Connecting to an input fails from now on, or works again.
@@ -1066,6 +1081,16 @@ pub mod testing {
             self.outputs.lock().unwrap().clear();
         }
 
+        /// An output port appears, after those there already.
+        pub fn plug_output(&self, name: &str) {
+            self.outputs.lock().unwrap().push(name.to_owned());
+        }
+
+        /// How many times an output was looked for in the list, each look over.
+        pub fn output_looks(&self) -> u32 {
+            self.output_looks.load(Relaxed)
+        }
+
         /// The wires fail from now on.
         pub fn break_wires(&self) {
             self.broken.store(true, Relaxed);
@@ -1133,7 +1158,9 @@ pub mod testing {
             if self.unknown.load(Relaxed) {
                 return None;
             }
-            Some(self.outputs().contains(port))
+            let present = self.outputs().contains(port);
+            self.output_looks.fetch_add(1, Relaxed);
+            Some(present)
         }
 
         fn connect_output(&self, port: &PortInfo) -> Result<Box<dyn Wire>, String> {
@@ -2082,6 +2109,18 @@ mod tests {
         let opened = opened();
         opened.ports.unplug();
         until("the output to be lost", || opened.lost.load(Relaxed));
+    }
+
+    /// At the same address, and no send fails: only a look while it is away can tell.
+    #[test]
+    fn an_output_plugged_back_within_a_second_is_a_lost_output() {
+        let opened = opened();
+        // Right after a look, so that one a second later would find it back.
+        until("a look", || opened.ports.output_looks() > 0);
+        opened.ports.unplug();
+        std::thread::sleep(Duration::from_millis(600));
+        opened.ports.plug_output("Digital Piano MIDI 1 20:0");
+        assert!(opened.lost.load(Relaxed));
     }
 
     #[test]

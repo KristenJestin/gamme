@@ -27,7 +27,7 @@
 
 use std::sync::atomic::Ordering::{Acquire, Release};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
@@ -49,6 +49,12 @@ const PEDAL: i32 = 64;
 const LIVE_FRAMES: u32 = 256;
 /// How many keys struck and let go can wait for the callback: hundreds of buffers' worth.
 const LIVE_SLOTS: usize = 256;
+/// The ring's own size: past [`LIVE_SLOTS`], a callback that stalled still finds the end of what it
+/// sounds, which is at most the release of each key and the pedal's (see [`LiveKeys::write`]).
+const RING_SLOTS: usize = 512;
+const _: () = assert!(RING_SLOTS > LIVE_SLOTS + 128);
+/// The sustain pedal is down from this value on.
+const PEDAL_DOWN: u8 = 64;
 
 /// The keys the player strikes and his pedal, on their way to the audio callback: a ring of
 /// atomics, written on MIDI's threads and read by the callback, which neither locks nor waits.
@@ -88,17 +94,26 @@ impl Live {
 
 struct Ring {
     /// Each a [`Live`], packed.
-    slots: [AtomicU16; LIVE_SLOTS],
+    slots: [AtomicU16; RING_SLOTS],
     /// How many were ever written, and read: a slot is free once read.
     written: AtomicUsize,
     read: AtomicUsize,
-    /// The pedal as the player left it last: an output that opens later starts with it.
-    pedal: AtomicU8,
     /// The writers take turns: the ring has one writer's index, and two writing at once would
     /// claim the same slot. MIDI in hands the keys of every keyboard on one at a time already,
-    /// but `push` is open to any thread, and a lock is cheap there. Only writers take it; the
-    /// reader (the callback) never does, so the callback stays lock-free.
-    writing: Mutex<()>,
+    /// but `push` is open to any thread, and a lock is cheap there. Only writers take it, and an
+    /// output as it opens; the reader (the callback) never does, so the callback stays lock-free.
+    writing: Mutex<Written>,
+}
+
+/// What the writers know of what they wrote.
+struct Written {
+    /// The pedal as the player left it last, in the ring or not: an output that opens later starts
+    /// with it.
+    pedal: u8,
+    /// What the callback has down once it read all that waits: the keys struck and not let go, and
+    /// the pedal. A key struck that was dropped is not.
+    keys: [bool; 128],
+    pedal_down: bool,
 }
 
 impl Default for LiveKeys {
@@ -107,35 +122,65 @@ impl Default for LiveKeys {
             slots: std::array::from_fn(|_| AtomicU16::new(0)),
             written: AtomicUsize::new(0),
             read: AtomicUsize::new(0),
-            pedal: AtomicU8::new(0),
-            writing: Mutex::new(()),
+            writing: Mutex::new(Written {
+                pedal: 0,
+                keys: [false; 128],
+                pedal_down: false,
+            }),
         }))
     }
 }
 
 impl LiveKeys {
     /// A key struck (`velocity` above 0) or let go. Not for the audio callback. A ring that is
-    /// full (no output reads it) drops it: what is not heard now is not to be heard later.
+    /// full (no output reads it, or its callback stalled), which false says, drops a key struck:
+    /// what is not heard now is not to be heard later. The end of what sounds is kept all the
+    /// same: dropped, the note would ring on.
     pub fn push(&self, key: u8, velocity: u8) -> bool {
-        self.write(Live::Key(key, velocity))
+        let mut writing = self.writing();
+        // The pedal went down while the ring was full: he may hold it still, and says so no more.
+        if writing.pedal >= PEDAL_DOWN && !writing.pedal_down {
+            let pedal = Live::Pedal(writing.pedal);
+            self.write(&mut writing, pedal);
+        }
+        self.write(&mut writing, Live::Key(key & 127, velocity & 127))
     }
 
-    /// The sustain pedal moved to `value`; as [`LiveKeys::push`].
+    /// The sustain pedal moved to `value`; as [`LiveKeys::push`], let up being what is kept. Down
+    /// and dropped, it goes with the next key there is room for.
     pub fn push_pedal(&self, value: u8) -> bool {
-        self.0.pedal.store(value & 127, Relaxed);
-        self.write(Live::Pedal(value))
+        let value = value & 127;
+        // The value and the ring under one turn: an output that opens is before both or after.
+        let mut writing = self.writing();
+        writing.pedal = value;
+        self.write(&mut writing, Live::Pedal(value))
     }
 
-    fn write(&self, live: Live) -> bool {
+    /// The writers' turn. Never for the audio callback.
+    fn writing(&self) -> MutexGuard<'_, Written> {
+        self.0.writing.lock().expect("the live keys' lock")
+    }
+
+    /// Whether there was room among the [`LIVE_SLOTS`]. Without, only what ends something the
+    /// callback has down is written, in the slots past them. Those cannot run out: each such end
+    /// leaves one thing less down, 128 keys and the pedal at most, and nothing goes down again
+    /// before there is room.
+    fn write(&self, writing: &mut Written, live: Live) -> bool {
         let ring = &*self.0;
-        let _turn = ring.writing.lock().expect("the live keys' lock");
         let written = ring.written.load(Relaxed);
-        if written.wrapping_sub(ring.read.load(Acquire)) >= LIVE_SLOTS {
+        let room = written.wrapping_sub(ring.read.load(Acquire)) < LIVE_SLOTS;
+        let (down, was_down) = match live {
+            Live::Key(key, velocity) => (velocity > 0, &mut writing.keys[usize::from(key)]),
+            Live::Pedal(value) => (value >= PEDAL_DOWN, &mut writing.pedal_down),
+        };
+        let ends = *was_down && !down;
+        if !room && !ends {
             return false;
         }
-        ring.slots[written % LIVE_SLOTS].store(live.pack(), Relaxed);
+        *was_down = down;
+        ring.slots[written % RING_SLOTS].store(live.pack(), Relaxed);
         ring.written.store(written.wrapping_add(1), Release);
-        true
+        room
     }
 
     /// The next thing waiting, for the callback: no lock, no allocation.
@@ -145,7 +190,7 @@ impl LiveKeys {
         if read == ring.written.load(Acquire) {
             return None;
         }
-        let packed = ring.slots[read % LIVE_SLOTS].load(Relaxed);
+        let packed = ring.slots[read % RING_SLOTS].load(Relaxed);
         ring.read.store(read.wrapping_add(1), Release);
         Some(Live::unpack(packed))
     }
@@ -351,8 +396,14 @@ impl<S: Sink> Renderer<S> {
 
     /// Sounds the keys the player strikes too, from now on, his pedal as he holds it now.
     pub fn with_live(mut self, live: LiveKeys) -> Self {
-        live.discard();
-        let pedal = live.0.pedal.load(Relaxed);
+        let pedal = {
+            // A writer's turn: the pedal moved meanwhile is either read here or in the ring after
+            // what is discarded.
+            let mut writing = live.writing();
+            live.discard();
+            writing.pedal_down = writing.pedal >= PEDAL_DOWN;
+            writing.pedal
+        };
         if pedal > 0 {
             self.sink.live_pedal(pedal);
         }
@@ -1119,6 +1170,73 @@ mod tests {
             run(&mut renderer, 1, 100);
             assert_eq!(renderer.sink.calls.last(), Some(&Call::Pedal(moved, 0)));
         }
+    }
+
+    /// The callback stalls with everything held: the most releases there can be.
+    #[test]
+    fn with_the_ring_full_the_releases_and_the_pedal_up_still_arrive() {
+        let (mut renderer, _, live) = live_rig(vec![]);
+        // Twice, so that the second stall is elsewhere in the ring.
+        for stall in 0..2 {
+            for key in 0..128 {
+                assert!(live.push(key, 90));
+            }
+            assert!(live.push_pedal(127));
+            run(&mut renderer, 1, 100);
+            renderer.sink.calls.clear();
+
+            fill(&live);
+            for key in 0..128 {
+                live.push(key, 0);
+            }
+            live.push_pedal(0);
+            // A key struck is lost, and its release with it.
+            assert!(!live.push(61, 90));
+            live.push(61, 0);
+            run(&mut renderer, 1, 100);
+
+            let at = stall * 200 + 100;
+            let mut expected: Vec<_> = (0..LIVE_SLOTS).map(|_| Call::LiveOn(60, at)).collect();
+            expected.extend((0..128).map(|key| Call::LiveOff(key, at)));
+            expected.push(Call::Pedal(0, at));
+            assert_eq!(renderer.sink.calls, expected);
+        }
+    }
+
+    #[test]
+    fn a_pedal_put_down_with_the_ring_full_goes_with_the_next_key() {
+        let (mut renderer, _, live) = live_rig(vec![]);
+        fill(&live);
+        assert!(!live.push_pedal(127));
+        run(&mut renderer, 1, 100);
+        renderer.sink.calls.clear();
+        live.push(62, 90);
+        live.push(62, 0);
+        run(&mut renderer, 1, 100);
+        assert_eq!(
+            renderer.sink.calls,
+            [
+                Call::Pedal(127, 100),
+                Call::LiveOn(62, 100),
+                Call::LiveOff(62, 100)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pedal_the_output_opened_with_goes_up_with_the_ring_full() {
+        let live = LiveKeys::default();
+        fill(&live);
+        // Only the output that opens is told of it, not the ring.
+        assert!(!live.push_pedal(127));
+        let (renderer, _, _) = rig(vec![]);
+        let mut renderer = renderer.with_live(live.clone());
+        fill(&live);
+        // Below 64 is up, for a pedal that does not rest at 0.
+        live.push_pedal(30);
+        run(&mut renderer, 1, 100);
+        assert_eq!(renderer.sink.calls.first(), Some(&Call::Pedal(127, 0)));
+        assert_eq!(renderer.sink.calls.last(), Some(&Call::Pedal(30, 0)));
     }
 
     #[test]
