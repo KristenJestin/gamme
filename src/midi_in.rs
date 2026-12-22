@@ -9,8 +9,8 @@
 //! through the one listing client [`Ports`] keeps (a client made for each look is one that other
 //! MIDI software sees come and go), connects what is new and lets go of what is gone. A list that
 //! cannot be read changes nothing: not knowing is not a port gone. A port that cannot be
-//! connected to is not tried again until it is unplugged or the choice changes: trying at each
-//! look would make a client at each look.
+//! connected to is tried again at the next look, then less and less often ([`Refused`]): each
+//! try makes a client, and one at each look would never end.
 //!
 //! Identical keyboards (the same name past ALSA's numbers) are each listened to, and the one
 //! chosen is kept as `midi_out::keys` names it: the first by ALSA's numbers by its plain name, the
@@ -25,6 +25,11 @@
 //! there calls GPUI. A key held on two keyboards is let go when the last one lets go of it, and
 //! the keys held on a port that goes, and its pedal, are let go then.
 //!
+//! A port connected to afresh starts with no key held and its pedal up, whatever they were before.
+//! A pedal the player holds all along therefore counts as up until it next moves: a port cannot be
+//! asked where its pedal is, and the value known last is the one thing not to trust there, since a
+//! dead connection is what loses the pedal going up. Kept, it would hold every note after it.
+//!
 //! Known limits, both from looking at the list rather than being told:
 //! - a port unplugged is seen at the next look, so its keys and its pedal are let go up to a
 //!   fifth of a second late;
@@ -32,8 +37,9 @@
 //!   gives it the same "client:port" again) and so the same name, looks as if it never went: the
 //!   connection kept is the old one, whose subscription went with the old port. The keyboard stays
 //!   silent, and its keys and pedal held if they were down, until it is unplugged for longer than a
-//!   look or a port is chosen, the same one included ([`MidiIn::choose`]). The looks are close
-//!   enough together that a replug by hand should not be that quick.
+//!   look or a port is chosen, the same one included ([`MidiIn::choose`], which the settings'
+//!   "Look again" calls). The looks are close enough together that a replug by hand should not be
+//!   that quick.
 //!
 //! ALSA announces the ports that come and go (its System Announce port); listening to it would
 //! end both, but `midir` does not expose it.
@@ -41,6 +47,7 @@
 //! Gamme's own ports (its MIDI out) are never listened to, and "Midi Through" only when it is
 //! chosen: it echoes what other software sends it, and the piece itself when it is the output.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -51,6 +58,8 @@ use crate::midi_out::{self, OnMessage, PEDAL_DOWN, PortInfo, Ports, WATCH_EVERY}
 
 /// The client ALSA's loopback port belongs to.
 const THROUGH: &str = "Midi Through";
+/// The most looks between two tries of a port that cannot be connected to: about a minute.
+const MOST_LOOKS: u32 = 256;
 
 /// A key struck (`velocity` above 0) or let go, and the instant it arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +133,8 @@ fn wanted<'a>(list: &'a [PortInfo], choice: Option<&str>) -> Vec<&'a PortInfo> {
 struct Listened {
     serial: u64,
     port: PortInfo,
+    /// Whether it is connected to, not only being tried.
+    connected: bool,
     /// The keys held on it, and its pedal.
     held: [bool; 128],
     pedal: u8,
@@ -168,9 +179,22 @@ impl Hub {
         self.connections.push(Listened {
             serial,
             port,
+            connected: false,
             held: [false; 128],
             pedal: 0,
         });
+    }
+
+    /// The try of `serial` worked.
+    fn connected(&mut self, serial: u64) {
+        if let Some(connection) = self.connections.iter_mut().find(|c| c.serial == serial) {
+            connection.connected = true;
+        }
+    }
+
+    /// Whether a port is listened to: one that is only tried, again and again, is not.
+    fn listening(&self) -> bool {
+        self.connections.iter().any(|c| c.connected)
     }
 
     fn message(&mut self, serial: u64, message: &[u8], at: Instant) {
@@ -311,19 +335,9 @@ impl MidiIn {
     ) -> Self {
         let hub = Arc::new(Mutex::new(Hub::default()));
         let (wake, woken) = mpsc::channel();
+        let watcher = Watcher::new(ports, hub.clone(), every);
         #[cfg(test)]
-        let listening = Arc::new(Mutex::new(Vec::new()));
-        let watcher = Watcher {
-            ports,
-            hub: hub.clone(),
-            every,
-            connections: Vec::new(),
-            refused: Vec::new(),
-            afresh: false,
-            serials: 0,
-            #[cfg(test)]
-            listening: listening.clone(),
-        };
+        let listening = watcher.listening.clone();
         let thread = std::thread::Builder::new()
             .name("gamme-midi-in".into())
             .spawn(move || watcher.run(choice(), &woken));
@@ -376,7 +390,7 @@ impl MidiIn {
 
     /// Whether a keyboard is listened to now: the wait has someone to wait for.
     pub fn listening_to_any(&self) -> bool {
-        !lock(&self.0.hub).connections.is_empty()
+        lock(&self.0.hub).listening()
     }
 
     /// The ports listened to now.
@@ -409,14 +423,46 @@ struct Connection {
     link: Box<dyn Send>,
 }
 
+/// A port that could not be connected to. It is tried again at the next look, then after twice as
+/// many looks each time, up to [`MOST_LOOKS`]: what fails for a moment (a port listed before it can
+/// be opened) is soon listened to, and what always fails costs little.
+struct Refused {
+    port: PortInfo,
+    /// The looks from the last try to the next one, and those still to come.
+    wait: u32,
+    left: u32,
+}
+
+impl Refused {
+    fn new(port: PortInfo) -> Self {
+        Self {
+            port,
+            wait: 1,
+            left: 1,
+        }
+    }
+
+    /// One more look: whether the port is tried at it.
+    fn due(&mut self) -> bool {
+        self.left = self.left.saturating_sub(1);
+        self.left == 0
+    }
+
+    /// It failed again.
+    fn again(&mut self) {
+        self.wait = (self.wait * 2).min(MOST_LOOKS);
+        self.left = self.wait;
+    }
+}
+
 /// The thread that watches the ports.
 struct Watcher {
     ports: Arc<dyn Ports>,
     hub: Arc<Mutex<Hub>>,
     every: Duration,
     connections: Vec<Connection>,
-    /// The ports that could not be connected to, not tried again while they are listed.
-    refused: Vec<PortInfo>,
+    /// The ports that could not be connected to, for as long as they are listed.
+    refused: Vec<Refused>,
     /// A port was just chosen: the next list that can be read keeps no connection.
     afresh: bool,
     serials: u64,
@@ -425,15 +471,27 @@ struct Watcher {
 }
 
 impl Watcher {
+    fn new(ports: Arc<dyn Ports>, hub: Arc<Mutex<Hub>>, every: Duration) -> Self {
+        Self {
+            ports,
+            hub,
+            every,
+            connections: Vec::new(),
+            refused: Vec::new(),
+            afresh: false,
+            serials: 0,
+            #[cfg(test)]
+            listening: Arc::default(),
+        }
+    }
+
     fn run(mut self, mut choice: Option<String>, woken: &Receiver<Wake>) {
         loop {
             self.look(choice.as_deref());
             match woken.recv_timeout(self.every) {
                 Ok(Wake::Choose(chosen)) => {
                     choice = chosen;
-                    // A new choice tries every port again.
-                    self.refused.clear();
-                    self.afresh = true;
+                    self.start_afresh();
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 // MIDI in is gone: the app is.
@@ -445,12 +503,19 @@ impl Watcher {
         }
     }
 
+    /// A choice was made: the next look connects to every port wanted again, those that could not
+    /// be connected to included.
+    fn start_afresh(&mut self) {
+        self.refused.clear();
+        self.afresh = true;
+    }
+
     /// Lists the ports, lets go of those gone or not wanted, connects those new.
     fn look(&mut self, choice: Option<&str>) {
         let Some(list) = self.ports.input_list() else {
             return;
         };
-        self.refused.retain(|port| list.contains(port));
+        self.refused.retain(|refused| list.contains(&refused.port));
         let wanted = wanted(&list, choice);
         let afresh = std::mem::take(&mut self.afresh);
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.connections)
@@ -461,15 +526,25 @@ impl Watcher {
             self.close(connection);
         }
         for port in wanted {
-            let known = self.connections.iter().any(|c| &c.port == port);
-            if known || self.refused.contains(port) {
+            if self.connections.iter().any(|c| &c.port == port) {
                 continue;
             }
-            match self.connect(port) {
-                Ok(connection) => self.connections.push(connection),
-                Err(error) => {
+            let refused = self.refused.iter().position(|r| &r.port == port);
+            if refused.is_some_and(|at| !self.refused[at].due()) {
+                continue;
+            }
+            match (self.connect(port), refused) {
+                (Ok(connection), refused) => {
+                    if let Some(at) = refused {
+                        self.refused.remove(at);
+                    }
+                    self.connections.push(connection);
+                }
+                // Said once, not at each try.
+                (Err(_), Some(at)) => self.refused[at].again(),
+                (Err(error), None) => {
                     eprintln!("gamme: MIDI in: {error}");
-                    self.refused.push(port.clone());
+                    self.refused.push(Refused::new(port.clone()));
                 }
             }
         }
@@ -491,12 +566,24 @@ impl Watcher {
             let at = Instant::now();
             lock(&hub).message(serial, message, at);
         });
-        match self.ports.connect_input(port, on_message) {
-            Ok(link) => Ok(Connection {
-                port: port.clone(),
-                serial,
-                link,
-            }),
+        // The library panics when ALSA has no queue left: one more failed try, not the end of the
+        // thread, which would leave the keys held and no port watched.
+        let tried = catch_unwind(AssertUnwindSafe(|| {
+            self.ports.connect_input(port, on_message)
+        }));
+        let tried = tried.unwrap_or_else(|_| {
+            let name = &port.name;
+            Err(format!("connecting to “{name}” failed unexpectedly"))
+        });
+        match tried {
+            Ok(link) => {
+                lock(&self.hub).connected(serial);
+                Ok(Connection {
+                    port: port.clone(),
+                    serial,
+                    link,
+                })
+            }
             Err(error) => {
                 lock(&self.hub).close(serial, Instant::now());
                 Err(error)
@@ -571,6 +658,14 @@ mod tests {
     fn looked(ports: &FakePorts, looks: u32) {
         let from = ports.looks();
         until(&format!("{looks} looks"), || ports.looks() >= from + looks);
+    }
+
+    /// The watcher without its thread, its keys going to `keys`: each look is the test's own, so
+    /// that nothing depends on how fast the machine is.
+    fn by_hand(ports: &Arc<FakePorts>, keys: &Arc<Recorder>) -> Watcher {
+        let hub = Arc::new(Mutex::new(Hub::default()));
+        lock(&hub).keys = Some((1, keys.clone()));
+        Watcher::new(ports.clone(), hub, WATCH_EVERY)
     }
 
     fn listening(midi: &MidiIn, names: &[&str]) {
@@ -650,21 +745,22 @@ mod tests {
         assert_eq!(pedal[1].1, KEYSTATION, "from the port that went");
     }
 
-    /// At the pace the app looks, not the tests'.
+    /// At the pace the app looks, counted rather than waited for.
     #[test]
     fn a_keyboard_plugged_back_within_a_second_lets_its_pedal_up_and_is_listened_to_again() {
         let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
-        let midi = MidiIn::start(ports.clone(), || None);
         let keys = Arc::new(Recorder::default());
-        let _attached = midi.attach(keys.clone());
-        listening(&midi, &[KEYSTATION]);
-        ports.send_from(KEYSTATION, &[0xB0, 64, 127]);
+        let mut watcher = by_hand(&ports, &keys);
+        watcher.look(None);
+        assert!(ports.send_from(KEYSTATION, &[0xB0, 64, 127]));
         // Right after a look, so that one a second later would find it back.
-        looked(&ports, 1);
         ports.unplug_input(KEYSTATION);
-        std::thread::sleep(Duration::from_millis(600));
+        let away = Duration::from_millis(600);
+        for _ in 0..away.as_millis() / WATCH_EVERY.as_millis() {
+            watcher.look(None);
+        }
         ports.plug_input(KEYSTATION, "40:0");
-        looked(&ports, 2);
+        watcher.look(None);
         assert_eq!(keys.pedals(), [127, 0]);
         assert_eq!(ports.input_connections(), 2, "connected to again");
     }
@@ -821,6 +917,73 @@ mod tests {
         until("connected to afresh", || ports.input_connections() == 2);
     }
 
+    /// The port is listed all along and the player does nothing more.
+    #[test]
+    fn a_reconnection_that_fails_once_succeeds_at_a_later_look() {
+        let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
+        let keys = Arc::new(Recorder::default());
+        let mut watcher = by_hand(&ports, &keys);
+        watcher.look(None);
+        assert!(ports.send_from(KEYSTATION, &[0x90, 60, 100]));
+        ports.replug_input_unseen(KEYSTATION);
+        ports.refuse_inputs(true);
+        watcher.start_afresh();
+        watcher.look(None);
+        assert_eq!(ports.input_connections(), 2);
+        assert!(ports.listened().is_empty(), "the try failed");
+        assert_eq!(keys.keys(), [(60, 100), (60, 0)]);
+
+        ports.refuse_inputs(false);
+        watcher.look(None);
+        assert!(ports.send_from(KEYSTATION, &[0x90, 62, 100]));
+        assert_eq!(keys.keys()[2..], [(62, 100)]);
+        // Connected to, it is not tried any more.
+        for _ in 0..10 {
+            watcher.look(None);
+        }
+        assert_eq!(ports.input_connections(), 3);
+    }
+
+    #[test]
+    fn a_try_that_panics_is_a_failed_try_and_lets_go_what_was_held() {
+        let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
+        let keys = Arc::new(Recorder::default());
+        let mut watcher = by_hand(&ports, &keys);
+        watcher.look(None);
+        assert!(ports.send_from(KEYSTATION, &[0x90, 60, 100]));
+        ports.panic_inputs(true);
+        watcher.start_afresh();
+        watcher.look(None);
+        assert_eq!(keys.keys(), [(60, 100), (60, 0)]);
+        assert!(!lock(&watcher.hub).listening());
+        ports.panic_inputs(false);
+        watcher.look(None);
+        assert!(ports.send_from(KEYSTATION, &[0x90, 62, 100]));
+    }
+
+    /// The pedal may have gone up on the dead connection: kept down, it would hold every note.
+    #[test]
+    fn a_pedal_held_through_a_reconnection_counts_as_up_until_it_moves() {
+        let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
+        let keys = Arc::new(Recorder::default());
+        let mut watcher = by_hand(&ports, &keys);
+        watcher.look(None);
+        ports.send_from(KEYSTATION, &[0xB0, 64, 127]);
+        ports.send_from(KEYSTATION, &[0x90, 60, 100]);
+        ports.replug_input_unseen(KEYSTATION);
+        watcher.start_afresh();
+        watcher.look(None);
+        assert!(ports.send_from(KEYSTATION, &[0x90, 62, 100]));
+        assert!(ports.send_from(KEYSTATION, &[0x80, 62, 0]));
+        watcher.look(None);
+        assert_eq!(keys.pedals(), [127, 0], "up, and not down again by itself");
+        assert_eq!(keys.keys(), [(60, 100), (60, 0), (62, 100), (62, 0)]);
+        // It moves: known again.
+        assert!(ports.send_from(KEYSTATION, &[0xB0, 64, 90]));
+        assert!(ports.send_from(KEYSTATION, &[0xB0, 64, 0]));
+        assert_eq!(keys.pedals(), [127, 0, 90, 0]);
+    }
+
     /// The ids of the inputs listened to, in order of id.
     fn listening_ids(ports: &FakePorts, ids: &[&str]) {
         until(&format!("listening to {ids:?}"), || {
@@ -880,21 +1043,42 @@ mod tests {
     }
 
     #[test]
-    fn a_port_that_cannot_be_connected_to_is_not_tried_at_each_look() {
+    fn a_port_that_cannot_be_connected_to_is_tried_less_and_less_often() {
         let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
         ports.refuse_inputs(true);
-        let midi = start(&ports, None);
-        until("a try", || ports.input_connections() == 1);
-        looked(&ports, 3);
-        assert_eq!(ports.input_connections(), 1);
-        // Plugged again, it is tried again.
+        let mut watcher = by_hand(&ports, &Arc::default());
+        let mut tried = Vec::new();
+        for look in 1..=800 {
+            let before = ports.input_connections();
+            watcher.look(None);
+            if ports.input_connections() > before {
+                tried.push(look);
+            }
+        }
+        assert_eq!(tried, [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 768]);
+        // Plugged again, it is tried at once.
         ports.refuse_inputs(false);
         ports.unplug_input(KEYSTATION);
-        // A whole look sees it gone.
-        looked(&ports, 2);
+        watcher.look(None);
         ports.plug_input(KEYSTATION, "40:0");
-        listening(&midi, &[KEYSTATION]);
-        assert_eq!(ports.input_connections(), 2);
+        watcher.look(None);
+        assert_eq!(ports.listened(), [KEYSTATION]);
+    }
+
+    /// Else the wait would be had for a moment at each try.
+    #[test]
+    fn a_port_being_tried_is_not_a_keyboard_listened_to() {
+        let mut hub = Hub::default();
+        let port = PortInfo {
+            id: "40:0".into(),
+            name: KEYSTATION.into(),
+        };
+        hub.opened(1, port);
+        assert!(!hub.listening());
+        hub.connected(1);
+        assert!(hub.listening());
+        hub.close(1, Instant::now());
+        assert!(!hub.listening());
     }
 
     #[test]
