@@ -340,11 +340,12 @@ fn levels(cuts: Vec<Range<usize>>, written: &[usize]) -> Vec<Vec<Passage>> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::path::Path;
 
     use super::*;
     use crate::engraver::{Engraver, Event};
+    use crate::ladder::Ladder;
     use crate::timeline::{Hand, Note, Written};
 
     /// A score of two staves with a quarter note on each beat of each: `r3.1` is the right hand's
@@ -492,6 +493,52 @@ mod tests {
         // A second ending: measure 8 the first time, 9 the second.
         let endings = once.play(&[(1, 8), (1, 7), (9, 12)]);
         assert_eq!(endings.passages(), ["1-4", "5-8", "1-4", "5-7,9", "10-12"]);
+    }
+
+    #[test]
+    fn passages_share_an_id_only_when_they_play_the_same_measures() {
+        let parts: [&[(usize, usize)]; 5] = [
+            &[(1, 6), (1, 6), (7, 10)],
+            &[(1, 8), (1, 7), (9, 12)],
+            &[(1, 8), (1, 5)],
+            &[(1, 4), (1, 8)],
+            &[(1, 4), (1, 4), (1, 4), (5, 12), (5, 12)],
+        ];
+        for parts in parts {
+            let piece = piece(12).play(parts);
+            let passages: Vec<Passage> = piece.levels().into_iter().flatten().collect();
+            for a in &passages {
+                for b in &passages {
+                    let same = piece.play[a.measures.clone()] == piece.play[b.measures.clone()];
+                    assert_eq!(a.id() == b.id(), same, "{parts:?}: {} {}", a.id(), b.id());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_played_twice_is_climbed_once_at_each_level() {
+        let levels = piece(8).play(&[(1, 8), (1, 8)]).levels();
+        let note = |measure: u32| Note {
+            key: 60,
+            velocity: 80,
+            on_ms: f64::from(measure) * 2000.,
+            off_ms: f64::from(measure) * 2000. + 500.,
+            hand: Hand::Right,
+            part: 0,
+            measure,
+            element: None,
+        };
+        let starts = (0..16).map(|measure| f64::from(measure) * 2000.).collect();
+        let timeline = Timeline::new((0..16).map(note).collect(), starts, 32_000.);
+        let ladder = Ladder::new(&levels, &timeline, &BTreeMap::new()).unwrap();
+        let climbed: Vec<&str> = ladder.climbs().iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(climbed, ["1-4", "5-8", "1-8", "1-8,1-8"]);
+        assert_eq!(
+            ladder.levels(),
+            [vec![0, 1, 0, 1], vec![2, 2], vec![3]],
+            "shown each time"
+        );
     }
 
     #[test]
