@@ -478,7 +478,12 @@ pub fn job_card(shelf: &Entity<Shelf>, cx: &App) -> Option<Card> {
         let stop = Button::secondary("job-stop", if stopping { "Stopping…" } else { "Stop" })
             .disabled(stopping)
             .on_click(act(Shelf::stop));
-        let title = format!("Downloading {} from {}", pieces(job.total), job.name);
+        // Gamme's own go without saying.
+        let own = it.source(&job.repository).is_some_and(|it| it.own());
+        let title = match own {
+            true => format!("Downloading {}", pieces(job.total)),
+            false => format!("Downloading {} from {}", pieces(job.total), job.name),
+        };
         let done = job.arrived + job.failed.len();
         let share = done as f32 / job.total.max(1) as f32;
         let words = format!(
