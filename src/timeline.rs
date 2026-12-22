@@ -1500,6 +1500,190 @@ mod tests {
         }
     }
 
+    /// The measure each note is drawn in, by the notes' ids, read from the engraved pages.
+    fn drawn_in(pages: &[String]) -> HashMap<String, String> {
+        use resvg::usvg::roxmltree::{Document, Node};
+        let is = |node: &Node, class: &str| {
+            node.attribute("class")
+                .is_some_and(|all| all.split(' ').any(|one| one == class))
+        };
+        let mut found = HashMap::new();
+        for page in pages {
+            let page = Document::parse(page).unwrap();
+            for note in page.descendants().filter(|node| is(node, "note")) {
+                let measure = note.ancestors().find(|node| is(node, "measure"));
+                if let (Some(note), Some(measure)) = (
+                    note.attribute("id"),
+                    measure.and_then(|m| m.attribute("id")),
+                ) {
+                    found.insert(note.to_owned(), measure.to_owned());
+                }
+            }
+        }
+        found
+    }
+
+    /// Temporary (#140): how many notes count in another measure than the one they are played in,
+    /// told in three ways, on the pieces of `pieces/`. Removed before the end.
+    #[test]
+    fn count_the_misplaced_notes() {
+        use std::fmt::Write as _;
+        use std::io::Write as _;
+        use std::process::Command;
+
+        let folder = tempfile::tempdir().unwrap();
+        let root = env!("CARGO_MANIFEST_DIR");
+        let tar = folder.path().join("pieces.tar");
+        let run = |command: &mut Command| assert!(command.status().unwrap().success());
+        run(Command::new("git").current_dir(root).args([
+            "fetch",
+            "--depth",
+            "1",
+            "https://github.com/KristenJestin/gamme",
+            "feat/26-pieces-by-level",
+        ]));
+        run(Command::new("git")
+            .current_dir(root)
+            .args(["archive", "-o"])
+            .arg(&tar)
+            .args(["FETCH_HEAD", "pieces/scores"]));
+        run(Command::new("tar")
+            .arg("-xf")
+            .arg(&tar)
+            .arg("-C")
+            .arg(folder.path()));
+        let scores = folder.path().join("pieces/scores");
+        // A control the count must find something in: the tempo changes between two ticks.
+        let slow = include_str!("../tests/fixtures/slow-upbeat.musicxml");
+        let at = |tempo: u32| {
+            format!(
+                "<direction><direction-type><metronome><beat-unit>quarter</beat-unit>\
+                 <per-minute>{tempo}</per-minute></metronome></direction-type>\
+                 <sound tempo=\"{tempo}\"/></direction>"
+            )
+        };
+        let control = slow
+            .replace("<per-minute>20<", "<per-minute>60<")
+            .replace("tempo=\"20\"", "tempo=\"60\"")
+            .replace(
+                "<measure number=\"2\">",
+                &format!("<measure number=\"2\">{}", at(20)),
+            )
+            .replace(
+                "<measure number=\"3\">",
+                &format!("<measure number=\"3\">{}", at(90)),
+            );
+        std::fs::write(scores.join("0-control.musicxml"), control).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(&scores)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        files.sort();
+
+        let engraver = crate::engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let mut said = String::from(
+            "\nCOUNT piece | notes | measures | tempi | barlines between ticks | drift ms | \
+             wrong by tick | wrong by timemap | graces before | unfound\n",
+        );
+        for file in files {
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            let engraved = match engraver.engrave(&file) {
+                Ok(engraved) => engraved,
+                Err(error) => {
+                    writeln!(said, "COUNT {name}: {error}").unwrap();
+                    continue;
+                }
+            };
+            let events = &engraved.events;
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, events, &engraved.written).unwrap();
+            let read = Read::parse(&engraved.midi).unwrap();
+            let bars: Vec<(usize, f64, f64, &str)> = events
+                .iter()
+                .enumerate()
+                .filter_map(|(index, event)| {
+                    let id = event.measure_on.as_deref()?;
+                    let tick = event.qstamp * read.ticks_per_beat as f64;
+                    Some((index, tick, event.tstamp, id))
+                })
+                .collect();
+            let between = bars
+                .iter()
+                .filter(|bar| (bar.1 - bar.1.round()).abs() > 1e-3)
+                .count();
+            let drift = bars
+                .iter()
+                .map(|bar| (read.tempo.ms((bar.1 + 1e-3).floor() as u64) - bar.2).abs())
+                .fold(0., f64::max);
+
+            // By tick: each note of the MIDI is of the last measure whose barline, cut to its tick,
+            // is not after it.
+            let mut by_tick: HashMap<(u8, u32), i32> = HashMap::new();
+            for note in &read.notes {
+                let bar = bars
+                    .partition_point(|bar| (bar.1 + 1e-3).floor() as u64 <= note.start)
+                    .saturating_sub(1);
+                *by_tick.entry((note.key, bar as u32)).or_default() += 1;
+            }
+            for note in timeline.notes() {
+                *by_tick.entry((note.key, note.measure)).or_default() -= 1;
+            }
+            let wrong_by_tick = by_tick.values().map(|n| n.abs()).sum::<i32>() / 2;
+
+            // By the timemap: the measure begun when the engraved note starts there.
+            let drawn = drawn_in(&engraved.pages);
+            let mut starts: HashMap<&str, Vec<usize>> = HashMap::new();
+            for (index, event) in events.iter().enumerate() {
+                for id in &event.on {
+                    starts.entry(id).or_default().push(index);
+                }
+            }
+            let (mut wrong, mut graces, mut unfound) = (0, 0, 0);
+            let mut examples = String::new();
+            for note in timeline.notes() {
+                let Some(id) = timeline.element(note) else {
+                    unfound += 1;
+                    continue;
+                };
+                let start = starts[id]
+                    .iter()
+                    .copied()
+                    .min_by(|&a, &b| {
+                        let apart = |index: usize| (events[index].tstamp - note.on_ms).abs();
+                        apart(a).total_cmp(&apart(b))
+                    })
+                    .unwrap();
+                let bar = bars.partition_point(|bar| bar.0 <= start).saturating_sub(1);
+                if drawn.get(id).map(String::as_str) != Some(bars[bar].3) {
+                    graces += 1;
+                }
+                if bar != note.measure as usize {
+                    wrong += 1;
+                    if wrong <= 6 {
+                        writeln!(
+                            examples,
+                            "COUNT     key {} at {:.1} ms (timemap {:.1}), in {} for {}, barline {:.1}",
+                            note.key, note.on_ms, events[start].tstamp, note.measure, bar, bars[bar].2
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            writeln!(
+                said,
+                "COUNT {name} | {} | {} | {} | {between} | {drift:.1} | {wrong_by_tick} | {wrong} | \
+                 {graces} | {unfound}",
+                timeline.notes().len(),
+                timeline.measure_count(),
+                read.tempo.segments.len(),
+            )
+            .unwrap();
+            said.push_str(&examples);
+        }
+        // Past the test harness, which keeps what a passing test prints.
+        std::io::stderr().write_all(said.as_bytes()).unwrap();
+    }
+
     /// `five-fingers.musicxml` as Verovio engraves it: measures 1 and 2 repeated, then 3.
     fn five_fingers() -> &'static Timeline {
         static PIECE: std::sync::OnceLock<Timeline> = std::sync::OnceLock::new();
