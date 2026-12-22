@@ -1,3 +1,4 @@
+mod aid;
 mod appearance;
 mod clock;
 mod coach;

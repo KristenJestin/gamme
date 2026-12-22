@@ -84,7 +84,7 @@ pub struct Transport {
     latency_ms: f64,
     /// Whether the piece has a score: a MIDI file has none.
     engraved: bool,
-    /// Whether the play screen shows the falling notes.
+    /// Whether the play screen shows the falling notes, whatever their strength.
     aid: bool,
     /// Whether they were shown while the judge's run [`Transport::aided_run`] played.
     aided: bool,
@@ -214,6 +214,19 @@ impl Transport {
     pub fn set_aid(&mut self, aid: bool) {
         self.aid = aid;
         self.follow_aid();
+    }
+
+    /// The player brought the notes back: the run being played was aided, though it is paused and
+    /// they go before it plays on.
+    pub fn aid_brought_back(&mut self) {
+        self.follow_aid();
+        self.aided = true;
+    }
+
+    /// Whether the run being played was aided so far.
+    #[cfg(test)]
+    pub fn aided(&self) -> bool {
+        self.aided
     }
 
     /// The run being played was aided once the falling notes were shown while it played.
@@ -1100,6 +1113,64 @@ mod tests {
             assert!(summary.feat.whole && !summary.feat.waited && !summary.feat.aided);
             assert_eq!(summary.stars, 2);
         });
+    }
+
+    /// A run without a fault, at full speed, the falling notes gone; `midway` is what happens
+    /// halfway. The stars it earns.
+    fn stars_without_the_notes(
+        cx: &mut TestAppContext,
+        midway: impl FnOnce(&mut Transport, &Clock),
+    ) -> u8 {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.set_aid(false);
+            let clock = t.player.clock.clone();
+            let go_to = |ms: usize| {
+                let from = clock.snapshot();
+                assert!(clock.advance(&from, ms as u64 * 1000 - from.position_us));
+            };
+            clock.play();
+            let mut midway = Some(midway);
+            for n in 0..NOTES {
+                go_to(n * 500);
+                t.key(struck(60 + n as u8), cx);
+                if n == NOTES / 2 {
+                    midway.take().unwrap()(t, &clock);
+                }
+            }
+            go_to(NOTES * 500);
+            t.judge.as_mut().unwrap().tick(&clock);
+            t.follow_aid();
+            assert!(t.look_for_the_end(cx));
+            t.end().unwrap().0.stars
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_run_without_the_notes_earns_the_third_star(cx: &mut TestAppContext) {
+        assert_eq!(stars_without_the_notes(cx, |_, _| {}), 3);
+    }
+
+    #[gpui_kit::test]
+    fn the_notes_brought_back_for_a_moment_cost_the_run_its_third_star(cx: &mut TestAppContext) {
+        let stars = stars_without_the_notes(cx, |t, _| {
+            t.set_aid(true);
+            t.aid_brought_back();
+            t.set_aid(false);
+        });
+        assert_eq!(stars, 2);
+    }
+
+    #[gpui_kit::test]
+    fn the_notes_brought_back_on_a_pause_cost_it_too(cx: &mut TestAppContext) {
+        let stars = stars_without_the_notes(cx, |t, clock| {
+            clock.pause();
+            t.set_aid(true);
+            t.aid_brought_back();
+            t.set_aid(false);
+            clock.play();
+        });
+        assert_eq!(stars, 2);
     }
 
     #[test]
