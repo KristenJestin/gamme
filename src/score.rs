@@ -818,8 +818,9 @@ mod tests {
     }
 
     /// The key a reader finds for each note of a page, by its id: its height on its staff, under the
-    /// last clef drawn before it there. Neither accidentals nor octave lines are read.
-    fn as_read(svg: &str) -> HashMap<String, u8> {
+    /// last clef drawn before it there. Neither accidentals nor octave lines are read. One
+    /// key for each staff, from the top: a note may be drawn on another than its voice's.
+    fn as_read(svg: &str) -> HashMap<String, Vec<u8>> {
         type Node<'a, 'input> = roxmltree::Node<'a, 'input>;
         fn all<'a, 'input>(within: Node<'a, 'input>, class: &str) -> Vec<Node<'a, 'input>> {
             let is = |node: &Node| {
@@ -870,18 +871,24 @@ mod tests {
                         clefs.entry(staff).or_default().push((x, y, key));
                     }
                     for note in all(group, "note") {
-                        let (_, x, y) = symbol(all(note, "notehead")[0]).unwrap();
-                        notes.push((note.attribute("id").unwrap(), staff, x, y, step));
+                        // A hidden one has no head.
+                        let head = all(note, "notehead").into_iter().find_map(symbol);
+                        let Some((_, x, y)) = head else {
+                            continue;
+                        };
+                        notes.push((note.attribute("id").unwrap(), x, y, step));
                     }
                 }
             }
-            for (id, staff, x, y, step) in notes {
-                let before = clefs[&staff].iter().filter(|clef| clef.0 < x);
-                let clef = before.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
-                let white = clef.2 + ((clef.1 - y) / step).round() as i32;
-                let within = [0, 2, 4, 5, 7, 9, 11][white.rem_euclid(7) as usize];
-                let key = 12 * (white.div_euclid(7) + 1) + within;
-                read.insert(id.to_owned(), key as u8);
+            for (id, x, y, step) in notes {
+                let on = |staff: usize| {
+                    let before = clefs[&staff].iter().filter(|clef| clef.0 < x);
+                    let clef = before.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+                    let white = clef.2 + ((clef.1 - y) / step).round() as i32;
+                    let within = [0, 2, 4, 5, 7, 9, 11][white.rem_euclid(7) as usize];
+                    (12 * (white.div_euclid(7) + 1) + within) as u8
+                };
+                read.insert(id.to_owned(), (0..clefs.len()).map(on).collect());
             }
         }
         read
@@ -894,12 +901,15 @@ mod tests {
         let piece =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/changing-clefs.musicxml");
         let engraved = engraver.engrave(&piece).unwrap();
-        let read: HashMap<String, u8> =
+        let read: HashMap<String, Vec<u8>> =
             engraved.pages.iter().flat_map(|svg| as_read(svg)).collect();
         assert_eq!(read.len(), 30, "every note of the file");
         let mut misread: Vec<_> = read
             .iter()
-            .map(|(id, &read)| (engraved.written[id].key.unwrap(), read))
+            .map(|(id, read)| {
+                let note = &engraved.written[id];
+                (note.key.unwrap(), read[usize::from(note.staff) - 1])
+            })
             .filter(|(written, read)| written != read)
             .collect();
         misread.sort();
@@ -912,6 +922,73 @@ mod tests {
             .map(|event| event.qstamp)
             .collect();
         assert_eq!(starts, [0., 4., 8., 12., 16., 20., 24., 28., 30.]);
+    }
+
+    /// Gamme's own pieces (`pieces/`), each note against its file: the line it is drawn on, under
+    /// the clef before it, and the key it is played on.
+    #[test]
+    fn the_published_pieces_are_read_and_played_as_their_files_say() {
+        let folder = tempfile::tempdir().unwrap();
+        let engraver = engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let mut pieces: Vec<_> = std::fs::read_dir(scores)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        pieces.sort();
+        let mut wrong = Vec::new();
+        for piece in pieces {
+            let name = piece.file_name().unwrap().to_str().unwrap();
+            let bytes = std::fs::read(&piece).unwrap();
+            let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+            // Each note is given an id, which Verovio keeps.
+            let score = String::from_utf8(score).unwrap();
+            let mut parts = score.split("<note");
+            let mut named = parts.next().unwrap().to_owned();
+            for (place, part) in parts.enumerate() {
+                named += "<note";
+                if part.starts_with(['>', ' ']) {
+                    named += &format!(" id=\"n{place}\"");
+                }
+                named += part;
+            }
+            let file = folder.path().join("piece.musicxml");
+            std::fs::write(&file, &named).unwrap();
+            let engraved = engraver.engrave(&file).unwrap();
+            let read: HashMap<String, Vec<u8>> =
+                engraved.pages.iter().flat_map(|svg| as_read(svg)).collect();
+
+            let options = roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..roxmltree::ParsingOptions::default()
+            };
+            let document = roxmltree::Document::parse_with_options(&named, options).unwrap();
+            for note in document.descendants().filter(|n| n.has_tag_name("note")) {
+                let said = |name: &str| note.descendants().find(|n| n.has_tag_name(name))?.text();
+                let Some(step) = said("step") else {
+                    continue;
+                };
+                let id = note.attribute("id").unwrap();
+                let within = [9, 11, 0, 2, 4, 5, 7][usize::from(step.as_bytes()[0] - b'A')];
+                let octave: i32 = said("octave").unwrap().parse().unwrap();
+                let alter: i32 = said("alter").map_or(0, |alter| alter.parse().unwrap());
+                let measure = note.parent_element().unwrap().attribute("number").unwrap();
+                let at = format!("{name}, measure {measure}, {step}{octave}");
+                let played = engraved.written.get(id).and_then(|written| written.key);
+                if played.map(i32::from) != Some(12 * (octave + 1) + within + alter) {
+                    wrong.push(format!("{at} altered by {alter}: played {played:?}"));
+                }
+                // An octave line moves it by octaves, a wrong clef never does.
+                let staff: usize = said("staff").map_or(1, |staff| staff.parse().unwrap());
+                let hidden = note.attribute("print-object") == Some("no");
+                match read.get(id).map(|keys| keys[staff - 1]) {
+                    Some(key) if i32::from(key % 12) == within => {}
+                    None if hidden => {}
+                    key => wrong.push(format!("{at}: read {key:?}")),
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
     }
 
     /// The exercise engraved under `title`: the pages as Verovio drew them, and the score.
