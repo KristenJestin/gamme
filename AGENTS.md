@@ -33,8 +33,8 @@ tools/commit-message.sh --range origin/dev..HEAD
   `cargo build`, `test`, `clippy`, `check` or `run`. Of the checks, only the two above run there.
 - **The build, clippy and the tests are CI's** (`.github/workflows/ci.yml`): push the branch, and
   `verify` runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and
-  `cargo test --locked` on Rust 1.95, the crate's `rust-version`, while `build` makes the release
-  binary. `gh run list --branch <branch>` finds the run, `gh run view <run> --log-failed` says
+  `cargo test --locked` on Rust 1.95, the crate's `rust-version`, then `tools/test-install.sh`,
+  while `build` makes the release binary. `gh run list --branch <branch>` finds the run, `gh run view <run> --log-failed` says
   what failed.
 - **A capture uses the binary CI published for the branch**, its alpha, there once `verify` and
   `build` passed. Take the branch's newest from `gh release list`, download it out of the
@@ -124,7 +124,7 @@ Besides `src/`:
     build (`docs/releases.md`);
   - `test-install.sh`: `install.sh` and `gamme update` run against fake releases from a local
     server, in temporary `HOME` and XDG folders; the `gamme update` part needs a `local` build,
-    which CI's are not, and is skipped without one;
+    which the published ones are not: `verify` makes one and runs it whole;
   - `commit-message.sh`, `branch-guard.sh`: the checks of `.githooks/` (see Git and pull
     requests).
 - `.github/workflows/`: `ci.yml`, `release.yml`, `alpha-cleanup.yml` (`docs/releases.md`) and
