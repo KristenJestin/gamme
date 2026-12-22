@@ -37,7 +37,7 @@
 //! - The aid that fades (design §4.2, `aid.rs`): on the ladder, the falling notes under a score
 //!   are as strong as the step played says, none at the last. "Bring the notes back" has them whole
 //!   again, until it is turned off or the piece is left; it is offered where they are weaker than
-//!   whole. Alone, with no score to read, they never fade.
+//!   whole, and not while the parts' hands hide them in a low window. Alone, with no score to read, they never fade.
 //!
 //! Keys: Space plays and pauses, `v` changes the view, Left and Right move by measure, `+`, `-`
 //! and `0` zoom the score, `h` changes the hands played, `w` waits or not, `a` and `b` set the
@@ -874,14 +874,21 @@ impl PlayScreen {
         self.strength(ready, View::Both, false, cx) < aid::FULL
     }
 
-    /// Whether the notes can be brought back: they fade, in the view that has them and the score.
-    fn offers_back(&self, ready: &Ready, cx: &App) -> bool {
-        self.view == View::Both && self.fades(ready, cx)
+    /// Whether the notes can be brought back: they fade, in the view that has them and the score, and
+    /// have the room to be seen.
+    fn offers_back(&self, ready: &Ready, window: &Window, cx: &App) -> bool {
+        self.view == View::Both && !self.crowded(ready, window) && self.fades(ready, cx)
     }
 
     /// Whether the window is too low for a whole system over the falling notes and the parts' hands.
     fn low(ready: &Ready, window: &Window) -> bool {
         ready.score.is_some() && window.viewport_size().height < LOW
+    }
+
+    /// Whether the falling notes under the score leave it their room: the parts' hands are shown in a
+    /// low window.
+    fn crowded(&self, ready: &Ready, window: &Window) -> bool {
+        self.hands_open && Self::low(ready, window)
     }
 
     /// The transport hears whether any falling note is shown. Those hidden while the parts' hands are
@@ -899,11 +906,11 @@ impl PlayScreen {
     }
 
     /// Brings the falling notes back whole, or gives their fading back.
-    fn bring_back(&mut self, cx: &mut Context<Self>) {
+    fn bring_back(&mut self, window: &Window, cx: &mut Context<Self>) {
         let State::Ready(ready) = &self.state else {
             return;
         };
-        if !self.offers_back(ready, cx) {
+        if !self.offers_back(ready, window, cx) {
             return;
         }
         self.brought_back = !self.brought_back;
@@ -1192,7 +1199,7 @@ impl PlayScreen {
             .detach();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
             cx.emit(Back);
@@ -1218,7 +1225,7 @@ impl PlayScreen {
             }
             // A letter with Ctrl, Alt or Super is another shortcut's (the desktop's), not ours.
             "v" if !chorded => self.set_view(self.view.next(), cx),
-            "n" if !chorded => self.bring_back(cx),
+            "n" if !chorded => self.bring_back(window, cx),
             // The ladder leads them.
             "h" | "w" | "a" | "b" | "l" if self.laddered(cx) => {}
             "h" | "w" | "a" | "b" | "l" if !chorded => {
@@ -1246,7 +1253,7 @@ impl PlayScreen {
         }
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> PageHeader {
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> PageHeader {
         let p = palette(cx);
         let this = cx.entity().downgrade();
         let back = {
@@ -1318,12 +1325,13 @@ impl PlayScreen {
                             .ok();
                     })
                 };
-                let back = self.offers_back(ready, cx).then(|| {
+                let back = self.offers_back(ready, window, cx).then(|| {
                     let this = this.clone();
                     let label = aid::BRING_BACK;
                     Switch::new("play-notes-back", self.brought_back, label).on_click(
-                        move |_, _, cx| {
-                            this.update(cx, |screen, cx| screen.bring_back(cx)).ok();
+                        move |_, window, cx| {
+                            this.update(cx, |screen, cx| screen.bring_back(window, cx))
+                                .ok();
                         },
                     )
                 });
@@ -1483,7 +1491,7 @@ impl Render for PlayScreen {
                 self.mark_played(cx);
             }
         }
-        let header = self.header(cx);
+        let header = self.header(window, cx);
         let low = matches!(&self.state, State::Ready(ready) if Self::low(ready, window));
         let mut hands = None;
         let body = match &self.state {
@@ -1519,7 +1527,7 @@ impl Render for PlayScreen {
                 let body = div().flex_1().min_h_0().flex().flex_col();
                 match (self.view, score) {
                     (View::Both, Some(score)) => {
-                        let room = !(low && self.hands_open);
+                        let room = !self.crowded(ready, window);
                         body.child(div().flex_1().min_h_0().child(score))
                             .children(room.then(|| {
                                 div()
@@ -2883,7 +2891,6 @@ mod tests {
         table.resize(900., 560.);
         table.click("play-hands");
         table.settle();
-        assert!(table.has("play-notes-back"), "the row is at its fullest");
         let parts = ["score-scroll", "transport", "rail"];
         let places = parts.map(|part| table.bounds(part));
         // The piece's metadata is away: nothing can be written in it.
@@ -3371,6 +3378,98 @@ mod tests {
         table.press("space");
         table.tick();
         assert!(table.playing() && table.aided());
+    }
+
+    /// The pages are laid out on whole pixels: what they lose or gain there adds up from page to page,
+    /// and the foot of the last one is still where the view goes, and stops asking for frames.
+    #[gpui_kit::test]
+    fn the_view_comes_to_rest_at_the_foot_of_a_long_score(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "little-song.musicxml", &[]);
+        // The song's one measure, again and again: pages alike, whose roundings add up.
+        let song = std::fs::read_to_string(fixture("little-song.musicxml")).unwrap();
+        let (start, end) = (song.find("      <note>"), song.find("    </measure>"));
+        let (start, end) = (start.unwrap(), end.unwrap());
+        let again: String = (2..=800)
+            .map(|n| {
+                let notes = &song[start..end];
+                format!("    </measure>\n    <measure number=\"{n}\">\n{notes}")
+            })
+            .collect();
+        let long = table.home.path().join("long.musicxml");
+        std::fs::write(&long, format!("{}{again}{}", &song[..end], &song[end..])).unwrap();
+        let score = table.engrave(long.to_str().unwrap());
+        table.click("rail-leave");
+        let view = table.score_view();
+        let pages = score.pages().len();
+        assert!(pages >= 8, "{pages} pages");
+        table.clock().seek_ms(score.duration() - 1.);
+        let mut restless = Vec::new();
+        for width in (900..=935).step_by(5) {
+            table.resize(width as f32, 1200.);
+            let last = table.bounds(("score-page", pages - 1));
+            let foot = table.bounds("score-scroll").bottom();
+            assert!(last.bottom() < foot, "{width}: {last:?} over {foot:?}");
+            if !view.read_with(table.cx, |view, _| view.rests()) {
+                restless.push(width);
+            }
+        }
+        assert!(restless.is_empty(), "{pages} pages, {restless:?}");
+    }
+
+    /// The pages already smaller for a system to be whole, the zoom goes on from there.
+    #[gpui_kit::test]
+    fn the_score_zooms_out_over_the_hands_in_a_low_window(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        table.click("rail-leave");
+        table.click("play-hands");
+        table.resize(1100., 480.);
+        let wide = |table: &mut Table<'_>| table.bounds(("score-page", 0usize)).size.width;
+        let whole = wide(&mut table);
+        assert!(whole < px(1000.), "{whole:?}: smaller already");
+        table.press("-");
+        table.settle();
+        assert!(wide(&mut table) < whole - px(1.));
+        table.press("0");
+        table.settle();
+        assert_eq!(wide(&mut table), whole);
+    }
+
+    /// Hidden for want of room, the notes are not offered back, by the switch or its key; they are as
+    /// soon as they show, as the player left them.
+    #[gpui_kit::test]
+    fn the_notes_hidden_by_the_hands_are_not_offered_back(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.resize(1100., 560.);
+        assert!(table.has("play-notes-back"), "the hands are not shown");
+        table.press("space");
+        table.tick();
+        let views = table.bounds("play-view");
+
+        table.click("play-hands");
+        assert!(!table.has("play-notes-back"));
+        assert_eq!(table.bounds("play-view"), views, "nothing else moves");
+        table.press("n");
+        table.tick();
+        assert_eq!(table.strength(), 0., "the key does nothing");
+        assert!(table.playing() && !table.aided());
+
+        // The hands put away, then room for both.
+        table.click("play-hands");
+        assert!(table.has("play-notes-back"));
+        table.click("play-hands");
+        table.resize(1100., 760.);
+        assert!(table.has("play-notes-back"));
+        table.press("n");
+        assert!(table.notes_painted() > 0, "brought back");
+
+        // Brought back, they are still so once hidden and shown again.
+        table.resize(1100., 560.);
+        assert!(!table.has("play-notes-back"));
+        table.press("n");
+        assert_eq!(table.notes_painted(), 0);
+        table.click("play-hands");
+        assert!(table.has("play-notes-back"));
+        assert!(table.notes_painted() > 0);
     }
 
     #[gpui_kit::test]

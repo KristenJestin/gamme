@@ -324,8 +324,10 @@ impl Player {
     /// sounds of it let go; the output stays open, or goes on being made ready, and reads the new
     /// hands from the same atomics as before.
     pub fn give_hands(&mut self, hands: &[PartHand]) {
-        let at = self.clock.position_ms();
         self.pause();
+        // Paused, it is what was played: the window's is ahead of it while the piece plays, and the
+        // notes in between would never be struck.
+        let at = self.clock.position_ms();
         let timeline = self.timeline.with_hands(hands);
         let chords = Chords::of(&timeline);
         self.hands.give(&timeline);
@@ -889,18 +891,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(data);
     }
 
-    /// The player's keys as a synthesizer sounds them: a key let go rings on under the pedal.
+    /// The player's keys as a synthesizer sounds them: a key let go rings on under the pedal. The
+    /// piece's apart: those that sound, and all those struck.
     #[derive(Default)]
     struct Heard {
         down: Vec<u8>,
         ringing: Vec<u8>,
         pedal: bool,
+        piece: Vec<u8>,
+        struck: Vec<u8>,
     }
 
     impl Sink for Heard {
-        fn note_on(&mut self, _: u8, _: u8) {}
-        fn note_off(&mut self, _: u8) {}
-        fn release_all(&mut self) {}
+        fn note_on(&mut self, key: u8, _: u8) {
+            self.piece.push(key);
+            self.struck.push(key);
+        }
+        fn note_off(&mut self, key: u8) {
+            self.piece.retain(|sounds| *sounds != key);
+        }
+        fn release_all(&mut self) {
+            self.piece.clear();
+        }
         fn live_on(&mut self, key: u8, _: u8) {
             self.down.push(key);
             self.ringing.push(key);
@@ -921,14 +933,46 @@ mod tests {
     }
 
     /// The built-in piano without its device: its keys and the callback's logic, each buffer
-    /// rendered when the test asks for one.
+    /// rendered when the test asks for one. With another that stands by, a MIDI output: it plays no
+    /// SoundFont.
     #[derive(Default)]
     struct Deviceless {
         piano: Builtin,
-        renderer: Mutex<Option<Renderer<Heard>>>,
+        /// None once the output is closed.
+        renderer: Arc<Mutex<Option<Renderer<Heard>>>>,
+        /// The flag its device would set as it is lost.
+        lost: Mutex<Arc<AtomicBool>>,
+        stands_by: Option<Arc<Deviceless>>,
+    }
+
+    /// An open [`Deviceless`]: dropped, it renders no more.
+    struct Open(Arc<Mutex<Option<Renderer<Heard>>>>);
+
+    impl Drop for Open {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().take();
+        }
     }
 
     impl Deviceless {
+        fn unplug(&self) {
+            self.lost.lock().unwrap().store(true, Relaxed);
+        }
+
+        fn is_open(&self) -> bool {
+            self.renderer.lock().unwrap().is_some()
+        }
+
+        /// The piece's keys that sound once `ms` milliseconds more are rendered, and all those
+        /// struck since it opened.
+        fn piece(&self, ms: usize) -> (Vec<u8>, Vec<u8>) {
+            let mut renderer = self.renderer.lock().unwrap();
+            let renderer = renderer.as_mut().expect("the output is open");
+            renderer.render(&mut vec![0.; ms], &mut vec![0.; ms]);
+            let heard = renderer.sink();
+            (heard.piece.clone(), heard.struck.clone())
+        }
+
         /// The player's keys that ring once a buffer more is rendered.
         fn ringing(&self) -> Vec<u8> {
             let mut renderer = self.renderer.lock().unwrap();
@@ -945,8 +989,13 @@ mod tests {
             timeline: &Timeline,
             clock: &Clock,
             hands: &Hands,
-            _: &Arc<AtomicBool>,
+            lost: &Arc<AtomicBool>,
         ) -> Result<Box<dyn Any>, String> {
+            assert!(
+                !self.is_open(),
+                "what sounded on the last one ended with it"
+            );
+            *self.lost.lock().unwrap() = lost.clone();
             let renderer = Renderer::new(
                 Heard::default(),
                 piano::events(timeline),
@@ -956,7 +1005,16 @@ mod tests {
             )
             .with_live(self.piano.keys.clone());
             *self.renderer.lock().unwrap() = Some(renderer);
-            Ok(Box::new(()))
+            Ok(Box::new(Open(self.renderer.clone())))
+        }
+
+        fn needs_soundfont(&self) -> bool {
+            self.stands_by.is_none()
+        }
+
+        fn fallback(&self) -> Option<Arc<dyn Audio>> {
+            let piano = self.stands_by.clone()?;
+            Some(piano)
         }
 
         fn live(&self, key: u8, velocity: u8, from: &str) {
@@ -1164,6 +1222,148 @@ mod tests {
         assert_eq!(player.sound(), Sound::Ready);
         drop(player);
         let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// `three-voices.mid` on `output`: the bass, 2 s from the start, is the left hand's, the two
+    /// other voices the right's. The built-in piano has its SoundFont once `gate` is open.
+    fn three_voices(data: &Path, gate: &Arc<AtomicBool>, output: &Arc<Deviceless>) -> Player {
+        let bytes = include_bytes!("../tests/fixtures/three-voices.mid");
+        Player::new(
+            Timeline::from_smf(bytes).unwrap(),
+            data.to_owned(),
+            font(),
+            Arc::new(Serves(gate.clone())),
+            output.clone(),
+        )
+    }
+
+    /// The voices of [`three_voices`] given to the other hand, each.
+    const SWAPPED: [PartHand; 3] = [PartHand::Right, PartHand::Left, PartHand::Left];
+
+    /// How far the piece is when its hands change, in ms: the bass sounds, and the melody's next note
+    /// comes 1 ms later.
+    const CHANGED_AT: usize = 499;
+
+    /// The window shows the piece past that next note, ahead of what plays it: nothing is late but the
+    /// next buffer.
+    fn is_shown_further_on(player: &Player) {
+        until("the window", || player.clock.position_ms() > 500.);
+    }
+
+    /// The piece is at [`CHANGED_AT`] still, plays, and nothing sounds yet on `output`. To its end,
+    /// the computer plays the left hand as it is now, each of its notes once, and none rings on.
+    fn goes_on_with_the_hands_swapped(player: &Player, output: &Deviceless) {
+        assert!(player.clock.playing());
+        assert_eq!(
+            player.clock.snapshot().position_us,
+            CHANGED_AT as u64 * 1_000
+        );
+        player.hands.set(false, true);
+        let (sounding, before) = output.piece(1);
+        assert!(sounding.is_empty(), "{sounding:?}");
+        assert!(before.is_empty(), "{before:?}");
+        let notes = player.timeline.notes().iter();
+        let left: Vec<u8> = notes
+            .filter(|note| note.part > 0 && note.on_ms > CHANGED_AT as f64)
+            .map(|note| note.key)
+            .collect();
+        assert!(!left.is_empty());
+        let (_, struck) = output.piece(player.timeline.duration_ms() as usize);
+        assert_eq!(struck, left);
+        assert!(output.piece(1).0.is_empty());
+        assert!(!player.clock.playing(), "the piece is over");
+    }
+
+    #[test]
+    fn hands_given_while_the_output_is_made_ready_are_those_it_plays() {
+        for played_before_it_is in [true, false] {
+            let data = temp("player-hands-preparing");
+            let gate = Arc::new(AtomicBool::new(false));
+            let output = Arc::new(Deviceless::default());
+            let mut player = three_voices(&data, &gate, &output);
+            player.play();
+            assert_eq!(player.sound(), Sound::Preparing);
+            // The window has the piece go on meanwhile, in silence.
+            player.clock.play();
+            let from = player.clock.snapshot();
+            let us = CHANGED_AT as u64 * 1_000;
+            assert!(player.clock.advance_unclaimed(&from, us));
+            is_shown_further_on(&player);
+
+            player.give_hands(&SWAPPED);
+            assert!(!player.wants_to_play());
+            if played_before_it_is {
+                player.play();
+            }
+            gate.store(true, Relaxed);
+            until("the piano", || player.sound() == Sound::Ready);
+            assert_eq!(player.clock.playing(), played_before_it_is);
+            player.play();
+            goes_on_with_the_hands_swapped(&player, &output);
+            drop(player);
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// The window has seen the loss already, or not yet.
+    #[test]
+    fn hands_given_as_the_output_is_lost_are_those_the_next_one_plays() {
+        for seen in [true, false] {
+            let data = temp("player-hands-lost");
+            let gate = Arc::new(AtomicBool::new(true));
+            let output = Arc::new(Deviceless::default());
+            let mut player = three_voices(&data, &gate, &output);
+            player.play();
+            until("the piano", || player.sound() == Sound::Ready);
+            assert!(!output.piece(CHANGED_AT).0.is_empty(), "the piece sounds");
+            is_shown_further_on(&player);
+
+            output.unplug();
+            let failed = |player: &Player| matches!(player.sound(), Sound::Failed(_));
+            assert!(!seen || failed(&player));
+            player.give_hands(&SWAPPED);
+            assert!(failed(&player) && !player.wants_to_play());
+            player.play();
+            until("the piano again", || player.sound() == Sound::Ready);
+            goes_on_with_the_hands_swapped(&player, &output);
+            drop(player);
+            let _ = std::fs::remove_dir_all(data);
+        }
+    }
+
+    /// As the MIDI output is lost, or while the built-in piano is made ready in its place.
+    #[test]
+    fn hands_given_as_the_built_in_piano_takes_over_are_those_it_plays() {
+        for taking_over in [true, false] {
+            let data = temp("player-hands-fallback");
+            let gate = Arc::new(AtomicBool::new(false));
+            let piano = Arc::new(Deviceless::default());
+            let midi = Arc::new(Deviceless {
+                stands_by: Some(piano.clone()),
+                ..Deviceless::default()
+            });
+            let mut player = three_voices(&data, &gate, &midi);
+            player.play();
+            until("the MIDI output", || player.sound() == Sound::Ready);
+            assert!(!midi.piece(CHANGED_AT).0.is_empty(), "the piece sounds");
+            is_shown_further_on(&player);
+
+            midi.unplug();
+            if taking_over {
+                assert_eq!(player.sound(), Sound::Preparing);
+                assert!(player.wants_to_play(), "it goes on by itself");
+            }
+            player.give_hands(&SWAPPED);
+            assert_eq!(player.sound(), Sound::Preparing);
+            assert!(!player.wants_to_play());
+            player.play();
+            gate.store(true, Relaxed);
+            until("the built-in piano", || player.sound() == Sound::Ready);
+            assert!(!midi.is_open(), "what it sounded ended with it");
+            goes_on_with_the_hands_swapped(&player, &piano);
+            drop(player);
+            let _ = std::fs::remove_dir_all(data);
+        }
     }
 
     #[test]

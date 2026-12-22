@@ -1228,8 +1228,9 @@ mod tests {
     use super::*;
     use crate::clock::Speed;
     use crate::midi_in::{Attached, Keys, MidiIn, Pedal, Played};
-    use crate::player::Builtin;
-    use crate::timeline::{Hand, Note};
+    use crate::player::{Builtin, Player};
+    use crate::soundfont::{Curl, SMALL_PIANO};
+    use crate::timeline::{Hand, Note, PartHand};
 
     const NOTE_ON: u8 = 0x90;
     const NOTE_OFF: u8 = 0x80;
@@ -1307,6 +1308,21 @@ mod tests {
     }
 
     impl Time {
+        /// The time of `midi`, connected to its port without its threads.
+        fn of(
+            midi: &MidiOut,
+            timeline: &Timeline,
+            clock: &Clock,
+            hands: &Hands,
+            lost: &Arc<AtomicBool>,
+        ) -> Self {
+            let (driver, _) = midi.connect(timeline, clock, hands, lost).unwrap();
+            let now = Instant::now();
+            *driver.link.at.lock().unwrap() = Some(now);
+            midi.live.set(Some(driver.link.clone()));
+            Self { driver, now }
+        }
+
         /// Moves on by `time` at least, looking as often as the thread does; false once the output
         /// has ended.
         fn pass(&mut self, time: Duration) -> bool {
@@ -1333,12 +1349,7 @@ mod tests {
         let timeline = timeline();
         let clock = Clock::new(timeline.duration_ms());
         let lost = Arc::new(AtomicBool::new(false));
-        let (driver, _) = midi
-            .connect(&timeline, &clock, &Hands::both(), &lost)
-            .unwrap();
-        let now = Instant::now();
-        *driver.link.at.lock().unwrap() = Some(now);
-        midi.live.set(Some(driver.link.clone()));
+        let time = Time::of(&midi, &timeline, &clock, &Hands::both(), &lost);
         let opened = Opened {
             ports,
             clock,
@@ -1346,7 +1357,7 @@ mod tests {
             output: Box::new(()),
             midi,
         };
-        (opened, Time { driver, now })
+        (opened, time)
     }
 
     /// As [`by_hand`], playing, the piece's note struck.
@@ -1909,6 +1920,68 @@ mod tests {
         let sent = opened.sent();
         let let_go = [vec![NOTE_OFF, 60, 0], vec![0xB0, 64, 0]];
         assert!(sent.windows(2).any(|pair| pair == let_go), "{sent:?}");
+    }
+
+    /// The keys sent down and not up again.
+    fn down(sent: &[Vec<u8>]) -> Vec<u8> {
+        let mut down = Vec::new();
+        for message in sent {
+            match message[0] {
+                NOTE_ON => down.push(message[1]),
+                NOTE_OFF => down.retain(|key| *key != message[1]),
+                _ => {}
+            }
+        }
+        down
+    }
+
+    /// Played again after a pause, or before the output looked at the clock.
+    #[test]
+    fn hands_given_with_the_pedal_held_end_the_pieces_notes_and_the_piece_goes_on() {
+        for paused in [IDLE_TICK * 4, Duration::ZERO] {
+            let ports = Arc::new(FakePorts::new(&["Digital Piano MIDI 1 20:0"], &[]));
+            let midi = Arc::new(MidiOut::new(
+                ports.clone(),
+                "Digital Piano MIDI 1".into(),
+                Arc::new(Builtin::default()),
+            ));
+            let bytes = include_bytes!("../tests/fixtures/three-voices.mid");
+            // Its output is the test's own: it opens none, and downloads nothing.
+            let mut player = Player::new(
+                Timeline::from_smf(bytes).unwrap(),
+                std::path::PathBuf::new(),
+                SMALL_PIANO,
+                Arc::new(Curl::new()),
+                midi.clone(),
+            );
+            let (clock, lost) = (player.clock.clone(), Arc::default());
+            let mut time = Time::of(&midi, &player.timeline, &clock, &player.hands, &lost);
+            clock.play();
+            time.pass(Duration::from_millis(20));
+            assert!(!down(&ports.sent()).is_empty(), "the piece sounds");
+            midi.live_pedal(100, "40:0");
+
+            player.give_hands(&[PartHand::Right; 3]);
+            assert!(!clock.playing());
+            time.pass(paused);
+            clock.play();
+            time.pass(PLAYING_TICK * 2 + PEDAL_UP);
+            assert_eq!(pedals(&ports), [100, 0, 100], "{paused:?}");
+            // Every key is up before the pedal is: nothing of what sounded rings on.
+            let sent = ports.sent();
+            let up = sent.iter().position(|m| m == &[0xB0, 64, 0]).unwrap();
+            assert!(down(&sent[..up]).is_empty(), "{sent:?}");
+
+            // To its end, each note struck once.
+            let duration = player.timeline.duration_ms() as u64;
+            time.pass(Duration::from_millis(duration) + IDLE_TICK);
+            assert!(!clock.playing(), "the piece is over");
+            let sent = ports.sent();
+            let struck = sent.iter().filter(|m| m[0] == NOTE_ON).count();
+            assert_eq!(struck, player.timeline.notes().len());
+            assert!(down(&sent).is_empty(), "{sent:?}");
+            assert_eq!(pedals(&ports), [100, 0, 100, 0]);
+        }
     }
 
     #[test]

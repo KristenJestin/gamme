@@ -137,6 +137,12 @@ impl ScoreView {
         &self.score
     }
 
+    /// Whether the cursor is in view for good: no frame is asked for to bring it there.
+    #[cfg(test)]
+    pub fn rests(&self) -> bool {
+        self.shown && !self.settling
+    }
+
     /// The judgements showing at `now`, each with the head of its note.
     fn marks(&self, now: Instant) -> Vec<(Flash, Placed)> {
         let Some(judged) = &self.judged else {
@@ -199,7 +205,8 @@ impl ScoreView {
             true => self.whole_width().max(width * ZOOM_MIN),
             false => f32::INFINITY,
         };
-        (width * self.zoom).min(whole)
+        // Zoomed out from there, so that each step is seen.
+        (width.min(whole) * self.zoom).max(width * ZOOM_MIN)
     }
 
     /// The width of a page at which the tallest system fits in the view, the cursor with it.
@@ -246,12 +253,14 @@ impl ScoreView {
     /// Scrolls toward the cursor's system, a third of the way down the view, or higher for the whole
     /// of it to be seen in a low one: at once with `jump`, a step of the way otherwise. Whether the
     /// view is there.
-    fn follow(&mut self, cursor: Cursor, page_width: f32, jump: bool) -> bool {
+    fn follow(&mut self, cursor: Cursor, page_width: f32, scale: f32, jump: bool) -> bool {
         let score = &self.score;
         let gap = f32::from(PAGE_GAP);
         let height = |page: usize| {
             let (width, height) = score.page_size(page);
-            height * page_width / width
+            // As it is laid out, on whole device pixels: over many pages, a foot of the score counted
+            // otherwise is never reached.
+            (height * page_width / width * scale).round() / scale
         };
         let top: f32 = gap + (0..cursor.page).map(|page| height(page) + gap).sum::<f32>();
         let bottom: f32 = gap
@@ -297,7 +306,7 @@ impl ScoreView {
         {
             // The first jump is tried again until it lands: while the pages fade in, the
             // room they take grows, and an offset beyond it is cut short.
-            let there = self.follow(cursor, page_width, !self.shown);
+            let there = self.follow(cursor, page_width, window.scale_factor(), !self.shown);
             self.shown |= there;
             if std::mem::take(&mut self.settling) {
                 self.shown = false;
@@ -441,6 +450,8 @@ impl Render for ScoreView {
         let size = window.viewport_size();
         if self.window != size {
             self.window = size;
+            // The room left is known once this frame is laid out: the next one fits the pages to it.
+            window.request_animation_frame();
             if (f32::from(self.scroll.offset().y) + self.placed).abs() < 1. {
                 self.shown = false;
                 self.settling = true;
