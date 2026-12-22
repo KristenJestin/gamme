@@ -933,9 +933,9 @@ mod tests {
             .collect();
         let timeline = Timeline::new(Vec::new(), starts.clone(), 100_000.);
         let clock = Clock::new(timeline.duration_ms());
-        for index in 0..starts.len() {
+        for (index, start) in starts.iter().enumerate() {
             assert!(clock.seek_measure(&timeline, index));
-            assert_eq!(clock.measure(&timeline), index, "{}", starts[index]);
+            assert_eq!(clock.measure(&timeline), index, "{start}");
             assert_eq!(Some(clock.position_ms()), timeline.measure_start_ms(index));
         }
     }
