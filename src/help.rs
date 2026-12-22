@@ -679,7 +679,7 @@ mod tests {
         let seen = SHOWN.map(|(step, _)| {
             let shows = |on_ms| aid::shows(aid::of_step(step), on_ms, LOOKAHEAD_MS);
             let notes = tune.notes().iter();
-            notes.filter(|note| shows(note.on_ms) > 0.).count()
+            notes.filter(|note| shows(note.on_ms).cover > 0.).count()
         });
         assert_eq!(seen, [4, 2, 0]);
     }
