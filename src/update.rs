@@ -346,6 +346,7 @@ pub fn run(request: Request) -> Result<ExitCode> {
     if let (Some(new), Ok(this)) = (&new, &Version::parse(VERSION)) {
         if new == this && !force {
             let held = hold(dir, &Watch::default())?;
+            still_there(&binary)?;
             // Another build may have taken this one's place: the channel asked for puts it back, below.
             if !chosen || file_id(&binary) == running {
                 println!("Gamme is already {this}: nothing to update (--force installs it again).");
@@ -585,7 +586,8 @@ impl Here {
         }
         let folder = self.binary.parent().ok_or("the binary has no folder")?;
         clear_leftovers(folder);
-        // Said before the download rather than after it.
+        // Both said before the download rather than after it.
+        still_there(&self.binary)?;
         let probe = tempfile_dir(folder).map_err(|error| {
             format!("Gamme cannot write in the folder it is installed in: {error}")
         })?;
@@ -1074,6 +1076,7 @@ type Held = Option<std::fs::File>;
 /// and nothing is left beside it. The launcher's files of the archive are written too. `kept` says
 /// what stays instead, if anything: it is asked last, while no other update can put a build in place
 /// nor choose a channel. The folder is given back still held, for the channel to be kept meanwhile.
+/// A binary uninstalled meanwhile is not put back.
 /// `flush` is [`flush`], but in tests.
 fn replace(
     data_home: &Path,
@@ -1123,6 +1126,7 @@ fn replace(
             format!("the new version cannot be written to the disk ({why}): nothing was replaced")
         })?;
         let held = hold(dir, watch)?;
+        still_there(binary)?;
         if let Some(stays) = kept() {
             return Ok((stays, held));
         }
@@ -1169,6 +1173,15 @@ fn hold(dir: &Path, watch: &Watch) -> Result<Held> {
             Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+}
+
+/// Fails when the binary to replace is gone, for certain: asked while its folder is held, as
+/// `install.sh --uninstall` removes it in its turn.
+fn still_there(binary: &Path) -> Result<()> {
+    if matches!(binary.try_exists(), Ok(false)) {
+        return Err("Gamme was uninstalled meanwhile, so it was not put back".into());
+    }
+    Ok(())
 }
 
 /// A folder of its own beside the binary, so that the rename stays on one file system. Its owner's
@@ -1685,6 +1698,33 @@ mod tests {
         assert_eq!(taken.unwrap().0, Placed::Other("0.5.0".to_owned()));
         assert_eq!(fake.installed(), "0.3.0");
         assert!(fake.nothing_left());
+    }
+
+    #[test]
+    fn a_build_uninstalled_meanwhile_is_not_put_back() {
+        let fake = Fake::new("0.3.0", "stable", "main");
+        // Asked for its version once it is unpacked, before the update has its turn.
+        let script = format!(
+            "rm '{}'; echo 'gamme 0.4.0 (stable, 0123456789ab)'",
+            fake.binary().display()
+        );
+        fake.release_of("0.4.0", "", archive("0.4.0", &script));
+        let offer = newer(check(&fake));
+        let error = fake.here().install(&offer, &Watch::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("was uninstalled meanwhile"),
+            "{error}"
+        );
+        let folder = fake.binary().parent().unwrap().to_owned();
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+        // Gone before the download, nothing is asked for.
+        let before = fake.requests();
+        let error = fake.here().install(&offer, &Watch::default()).unwrap_err();
+        assert!(
+            error.to_string().contains("was uninstalled meanwhile"),
+            "{error}"
+        );
+        assert_eq!(fake.requests(), before);
     }
 
     /// Puts 0.4.0 in the place of `fake`'s build, as `gamme update` does.

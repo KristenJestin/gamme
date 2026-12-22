@@ -254,6 +254,9 @@ uninstall() {
   # version wrote. A pattern that matches nothing stays as it is, which `rm -f` ignores.
   rm -f "$2/applications/gamme.desktop" "$2"/icons/hicolor/*/apps/gamme.svg \
     "$2"/icons/hicolor/*/apps/gamme.png
+  # What an install or an update killed while it wrote them left. One that runs writes them in its turn.
+  rm -f "$2/applications/.gamme.desktop.new" "$2"/icons/hicolor/*/apps/.gamme.svg.new \
+    "$2"/icons/hicolor/*/apps/.gamme.png.new
   if [ -d "$2/icons/hicolor" ]; then touch "$2/icons/hicolor"; fi
   if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$2/applications" ]; then
     update-desktop-database "$2/applications" 2>/dev/null || true
@@ -332,6 +335,8 @@ main() {
     fail "a sort that compares versions (GNU sort, sort -V) is needed"
   [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || fail "there are packages for Linux x86_64 only"
 
+  updating=no
+  if [ -e "$bin/gamme" ]; then updating=yes; fi
   work=$(mktemp -d)
   beside=
   trap 'rm -rf "$work" ${beside:+"$beside"}' EXIT
@@ -403,8 +408,6 @@ main() {
   tar -xzf "$work/$name" -C "$work/unpacked" || fail "cannot unpack $name"
   [ -f "$work/unpacked/$folder/gamme" ] || fail "$name holds no $folder/gamme: nothing was installed"
 
-  updating=no
-  if [ -e "$bin/gamme" ]; then updating=yes; fi
   mkdir -p "$bin"
   clear_leftovers "$bin"
   # Beside it, then renamed over it: a running Gamme keeps its own file. In a folder of its own,
@@ -416,6 +419,12 @@ main() {
   # damaged binary. A `sync` that takes no file flushes everything, which does as well.
   sync "$beside/gamme" || fail "the new binary cannot be written to the disk: nothing was installed"
   hold "$bin"
+  # Uninstalled since this began: it is not put back. A first install had nothing to replace.
+  if [ -e "$bin/gamme" ]; then
+    updating=yes
+  elif [ "$updating" = yes ]; then
+    fail "Gamme was uninstalled meanwhile, so it was not put back: run this again to install it"
+  fi
   mv -f "$beside/gamme" "$bin/gamme"
   # In the same turn, so that the channel followed is that of the build in place. A channel installed
   # is chosen: what `gamme update` remembered of another is forgotten, as the binary says its own. But
@@ -439,6 +448,9 @@ main() {
   # not undone.
   if said=$("$bin/gamme" --version 2>&1); then
     say "$said"
+  elif [ ! -e "$bin/gamme" ]; then
+    say "install.sh: Gamme was uninstalled meanwhile." >&2
+    exit 0
   else
     say "install.sh: $bin/gamme --version did not answer: $said" >&2
     echo "install.sh: it stays installed; see the release's notes for the system libraries it needs." >&2
