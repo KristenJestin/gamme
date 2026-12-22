@@ -13,6 +13,7 @@ mod latency;
 mod library;
 mod midi_in;
 mod midi_out;
+mod passages;
 mod paths;
 mod piano;
 mod piece_file;
