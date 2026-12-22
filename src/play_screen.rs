@@ -3357,6 +3357,44 @@ mod tests {
         assert!(table.playing() && table.aided());
     }
 
+    /// Hidden for want of room, the notes are not offered back, by the switch or its key; they are as
+    /// soon as they show, as the player left them.
+    #[gpui_kit::test]
+    fn the_notes_hidden_by_the_hands_are_not_offered_back(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.resize(1100., 560.);
+        assert!(table.has("play-notes-back"), "the hands are not shown");
+        table.press("space");
+        table.tick();
+        let views = table.bounds("play-view");
+
+        table.click("play-hands");
+        assert!(!table.has("play-notes-back"));
+        assert_eq!(table.bounds("play-view"), views, "nothing else moves");
+        table.press("n");
+        table.tick();
+        assert_eq!(table.strength(), 0., "the key does nothing");
+        assert!(table.playing() && !table.aided());
+
+        // The hands put away, then room for both.
+        table.click("play-hands");
+        assert!(table.has("play-notes-back"));
+        table.click("play-hands");
+        table.resize(1100., 760.);
+        assert!(table.has("play-notes-back"));
+        table.press("n");
+        assert!(table.notes_painted() > 0, "brought back");
+
+        // Brought back, they are still so once hidden and shown again.
+        table.resize(1100., 560.);
+        assert!(!table.has("play-notes-back"));
+        table.press("n");
+        assert_eq!(table.notes_painted(), 0);
+        table.click("play-hands");
+        assert!(table.has("play-notes-back"));
+        assert!(table.notes_painted() > 0);
+    }
+
     #[gpui_kit::test]
     fn the_hands_shown_in_a_low_window_cost_the_score_alone_no_star(cx: &mut TestAppContext) {
         let stars = stars_of_a_whole_run(cx, |table| {
