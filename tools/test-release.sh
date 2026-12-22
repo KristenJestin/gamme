@@ -153,7 +153,8 @@ check "changelog: a note is text, printed as it is" has "- ${hostile#Note: } (#3
 check "changelog: nothing of a note is run" [ ! -e "$tmp/run" ]
 rm "$FAKE/pulls/3"
 changelog
-check "changelog: a number that is no pull request's has no note" eval '[ "$status" -eq 0 ] && has "let the pedal up (#3)"'
+check "changelog: a number that is no pull request's has no note, said" \
+  eval '[ "$status" -eq 0 ] && has "let the pedal up (#3)" && has "#3 is no pull request to the API"'
 : >"$FAKE/pulls/3.down"
 changelog
 check "changelog: a pull request that cannot be read fails it" eval '[ "$status" -ne 0 ] && has "#3 could not be read"'

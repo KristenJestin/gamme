@@ -29,7 +29,12 @@ note_of() { # <number>
   local answer line error
   error=$(mktemp)
   if ! answer=$(gh api "repos/{owner}/{repo}/pulls/$1" --jq '.author_association + "\n" + (.body // "")' 2>"$error"); then
-    if grep -q 'HTTP 404' "$error"; then rm -f "$error"; return 0; fi
+    if grep -q 'HTTP 404' "$error"; then
+      # Said: a token that cannot see the pull requests would look the same.
+      echo "changelog.sh: #$1 is no pull request to the API: no note read." >&2
+      rm -f "$error"
+      return 0
+    fi
     echo "changelog.sh: the pull request #$1 could not be read: $(cat "$error")" >&2
     rm -f "$error"
     return 1
