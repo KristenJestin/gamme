@@ -55,9 +55,9 @@ tools/commit-message.sh --range origin/dev..HEAD
   profile.** CI keeps it (`docs/releases.md`, "What CI does"); a run that finds none is that much
   longer, and any change in that folder makes one. `git submodule update --init --depth 1` fetches
   the sources, which `cargo` needs, and `tools/package.sh`; `cargo fmt --check` does not.
-- **Verovio finds its elements' classes by name only on the main thread** (its registry is
-  `thread_local`, filled at start-up), and Gamme's toolkit lives on the engraver's thread
-  (`engraver.rs`). An option that names classes, such as `svgAdditionalAttribute`, fails there
+- **Verovio 6.2.1 found its elements' classes by name only on the main thread** (its registry was
+  `thread_local`, filled at start-up; not tried again since), and Gamme's toolkit lives on the engraver's thread
+  (`engraver.rs`). An option that names classes, such as `svgAdditionalAttribute`, failed there
   ("ClassId for 'note' not found"): read what a note is from `get_mei` instead.
 - **Keep `gpui-fast` at 0.1.10 in `Cargo.lock`** (`cargo update -p gpui-fast --precise 0.1.10`
   after any update): 0.1.11 breaks `gpui-base` 0.8.
