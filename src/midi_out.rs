@@ -33,8 +33,9 @@
 //!
 //! Known limits: what the player himself holds by the pedal alone, his keys let go, ends with the
 //! piece's notes (they share the channel), and so does a key he lets go in a pause before the
-//! pedal is down again; and the pedal of the very piano the piece goes to is
-//! its own: Gamme never sends it, and does not let it up.
+//! pedal is down again; the pedal of the very piano the piece goes to is
+//! its own: Gamme never sends it, and does not let it up; and another keyboard's pedal that goes
+//! down while the piano's own is down is sent only once the piano's own goes up.
 //!
 //! The MIDI library (`midir`, on ALSA) is behind [`Ports`] and [`Wire`], so that the tests open
 //! no real port. [`Ports`] connects the input ports too, for MIDI in.
@@ -453,17 +454,30 @@ impl Link {
     /// The player's sustain pedal; the close lets it up.
     fn live_pedal(&self, value: u8) {
         let mut state = self.state.lock().expect("the MIDI port's lock");
+        self.pedal_to(&mut state, value);
+    }
+
+    /// The pedal is held on the device itself, or was let up there: what was sent of another
+    /// keyboard's is let up. Nothing goes out when none was, so as not to undo the device's own.
+    fn own_pedal(&self) {
+        let mut state = self.state.lock().expect("the MIDI port's lock");
+        if state.pedal > 0 {
+            self.pedal_to(&mut state, 0);
+        }
+    }
+
+    fn pedal_to(&self, state: &mut State, value: u8) {
         state.pedal = value & 127;
         if state.pedal > 0 && state.pedal_up.is_some() {
             state.pedal_wanted = true;
-            self.pedal_down_when_due(&mut state, Instant::now());
+            self.pedal_down_when_due(state, Instant::now());
             return;
         }
         if state.pedal == 0 {
             state.pedal_up = None;
             state.sustained = false;
         }
-        self.send(&mut state, &[0xB0 | CHANNEL, 64, value & 127]);
+        self.send(state, &[0xB0 | CHANNEL, 64, value & 127]);
     }
 
     /// Each look of the clock's thread: the pedal let up by [`Link::release_piece`] goes down
@@ -636,8 +650,9 @@ impl Live {
         }
     }
 
-    /// The player's pedal moved, on the input port `from`: sent, unless the port is of the
-    /// output's own device (its pedal is its own already).
+    /// The player's pedal moved, held on the input port `from`: sent, unless the port is of the
+    /// output's own device (its pedal is its own already); then a pedal sent before, from another
+    /// keyboard, is let up.
     fn pedal(&self, value: u8, from: &str) {
         let link = {
             let mut state = self.0.lock().expect("the live keys' lock");
@@ -645,9 +660,12 @@ impl Live {
             client(from).clone_into(&mut state.pedal_from);
             state.link.clone()
         };
-        if let Some(link) = link
-            && link.device != client(from)
-        {
+        let Some(link) = link else {
+            return;
+        };
+        if link.device == client(from) {
+            link.own_pedal();
+        } else {
             link.live_pedal(value);
         }
     }
@@ -1911,6 +1929,18 @@ mod tests {
         move_pedal(&opened, PIANO, 100);
         move_pedal(&opened, KEYBOARD, 0);
         move_pedal(&opened, PIANO, 0);
+        assert_eq!(pedals(&opened.ports), [100, 0]);
+    }
+
+    #[test]
+    fn the_keyboards_pedal_still_down_when_the_pianos_own_goes_up_is_sent() {
+        let (opened, _midi_in, _attached) = with_two_pedals();
+        move_pedal(&opened, PIANO, 100);
+        move_pedal(&opened, KEYBOARD, 100);
+        assert!(opened.sent().is_empty(), "the piano's own pedal holds");
+        move_pedal(&opened, PIANO, 0);
+        assert_eq!(pedals(&opened.ports), [100]);
+        move_pedal(&opened, KEYBOARD, 0);
         assert_eq!(pedals(&opened.ports), [100, 0]);
     }
 
