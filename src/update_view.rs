@@ -278,7 +278,7 @@ pub fn section(
 
     let follow = |id: &'static str, label: &'static str, channel: &'static str| {
         Button::secondary(id, label)
-            .disabled(it.is_busy())
+            .disabled(!it.can_choose())
             .on_click(on(updates, move |updates, cx| updates.follow(channel, cx)))
     };
     let followed = it
@@ -303,7 +303,7 @@ pub fn section(
                 [("stable", "Stable"), ("beta", "Beta")],
                 usize::from(followed == "beta"),
             )
-            .disabled(it.is_busy())
+            .disabled(!it.can_choose())
             .on_choose(move |index, _, cx| {
                 let channel = if index == 0 { "stable" } else { "beta" };
                 updates.update(cx, |updates, cx| updates.follow(channel, cx));
@@ -366,6 +366,7 @@ pub fn section(
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use gpui_design_system::Identity;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
         TestAppContext, VisualTestContext, Window, div, px, size,

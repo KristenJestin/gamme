@@ -19,7 +19,9 @@ use gpui_kit::{App, Context};
 use serde::{Deserialize, Serialize};
 
 use crate::config;
-use crate::update::{Cancelled, Checked, Following, Here, Offer, Offline, Watch, WrongSum};
+use crate::update::{
+    Cancelled, Checked, DoesNotStart, Following, Here, Offer, Offline, Watch, WrongSum,
+};
 
 /// How often a newer build is looked for while the window stays open.
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -31,6 +33,7 @@ const REDRAW: Duration = Duration::from_millis(100);
 pub enum Trouble {
     Offline,
     WrongSum,
+    DoesNotStart(String),
     Cancelled,
     Other(String),
 }
@@ -41,6 +44,8 @@ impl Trouble {
             Self::Offline
         } else if error.is::<WrongSum>() {
             Self::WrongSum
+        } else if let Some(DoesNotStart(why)) = error.downcast_ref() {
+            Self::DoesNotStart(why.clone())
         } else if error.is::<Cancelled>() {
             Self::Cancelled
         } else {
@@ -50,7 +55,7 @@ impl Trouble {
 
     fn why(&self) -> &str {
         match self {
-            Self::Other(why) => why,
+            Self::Other(why) | Self::DoesNotStart(why) => why,
             _ => "no connection",
         }
     }
@@ -121,6 +126,10 @@ pub struct Updates {
     /// Whether it looks for a newer build by itself: the settings', once they are read.
     checks: bool,
     checking: bool,
+    /// Stops the check under way.
+    looking: Arc<Watch>,
+    /// A channel chosen is being kept: nothing else is chosen or downloaded until it is.
+    choosing: bool,
     /// Told apart from a check whose channel is no longer the one followed.
     turn: u64,
     /// When the channel was last read, and whether it was since the window opened.
@@ -154,6 +163,8 @@ impl Updates {
             following: None,
             checks: false,
             checking: false,
+            looking: Arc::default(),
+            choosing: false,
             turn: 0,
             checked: None,
             fresh: false,
@@ -224,6 +235,21 @@ impl Updates {
         matches!(self.state, State::Downloading(_) | State::Ready { .. })
     }
 
+    /// Whether another channel can be chosen now.
+    pub fn can_choose(&self) -> bool {
+        !self.is_busy() && !self.choosing
+    }
+
+    /// Stops the check under way, if there is one, and forgets it: whether there was.
+    fn stop_check(&mut self) -> bool {
+        let was = std::mem::take(&mut self.checking);
+        if was {
+            self.looking.cancel();
+            self.turn += 1;
+        }
+        was
+    }
+
     fn check_by_itself(&mut self, cx: &mut Context<Self>) {
         if !self.checks {
             return;
@@ -235,11 +261,13 @@ impl Updates {
         }
     }
 
-    /// A piece is open, or no longer: what came due meanwhile is done then.
+    /// A piece is open, or no longer: a check it stopped, or that came due meanwhile, is made then.
     pub fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
         self.playing = playing;
-        if !playing && std::mem::take(&mut self.due) {
-            self.check_by_itself(cx);
+        if playing {
+            self.due |= self.stop_check();
+        } else if std::mem::take(&mut self.due) {
+            self.check(cx);
         }
         cx.notify();
     }
@@ -250,11 +278,13 @@ impl Updates {
         cx.notify();
     }
 
-    /// Whether it looks for a newer build by itself, from now on; turned on, it does at once.
+    /// Whether it looks for a newer build by itself, from now on; turned on, it does at once, and
+    /// turned off, it stops.
     pub fn set_checks(&mut self, checks: bool, cx: &mut Context<Self>) {
         if self.checks != checks {
             self.checks = checks;
             self.due = false;
+            self.stop_check();
             self.check_by_itself(cx);
             cx.notify();
         }
@@ -269,13 +299,15 @@ impl Updates {
             return;
         }
         self.checking = true;
+        self.looking = Arc::default();
         cx.notify();
         let turn = self.turn;
+        let looking = self.looking.clone();
         cx.spawn(async move |this, cx| {
             let (found, at) = cx
                 .background_executor()
                 .spawn(async move {
-                    let found = here.check().map_err(Trouble::of);
+                    let found = here.check(&looking).map_err(Trouble::of);
                     let at = now();
                     if found.is_ok() {
                         keep_check(here.state(), at);
@@ -324,9 +356,11 @@ impl Updates {
         let Some(here) = self.here.clone() else {
             return;
         };
-        if self.is_busy() || here.is_local() {
+        if !self.can_choose() || here.is_local() {
             return;
         }
+        self.choosing = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let (kept, following) = cx
                 .background_executor()
@@ -336,10 +370,10 @@ impl Updates {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                this.choosing = false;
                 match kept {
                     Ok(()) if !this.is_busy() => {
-                        this.turn += 1;
-                        this.checking = false;
+                        this.stop_check();
                         this.fresh = false;
                         this.checked = None;
                         this.check_failed = None;
@@ -363,6 +397,9 @@ impl Updates {
         let (Some(here), State::Available(offer)) = (self.here.clone(), self.state.clone()) else {
             return;
         };
+        if self.choosing {
+            return;
+        }
         self.state = State::Downloading(offer.clone());
         self.download_failed = None;
         self.watch = Arc::default();
@@ -501,6 +538,9 @@ impl Updates {
             Trouble::WrongSum => "The file received is not the one published, so it was not kept. \
                                   Nothing was changed."
                 .to_owned(),
+            Trouble::DoesNotStart(why) => {
+                format!("The new version does not start: {why}. Nothing was changed.")
+            }
             why => format!("The download stopped: {}. Nothing was changed.", why.why()),
         })
     }
@@ -716,14 +756,11 @@ mod tests {
     #[gpui_kit::test]
     fn a_version_that_does_not_start_is_not_restarted_into(cx: &mut TestAppContext) {
         let fake = Fake::new("0.3.0", "stable", "");
-        fake.release_of(
-            "0.4.0",
-            "",
-            archive("0.4.0", "echo 'a library is missing' >&2; exit 127"),
-        );
+        fake.release("0.4.0", "");
         let updates = updates(&fake, false, cx);
         updates.update(cx, |updates, cx| updates.download(cx));
         cx.run_until_parked();
+        fake.break_installed("a library is missing");
         updates.update(cx, |updates, cx| updates.restart(cx));
         cx.run_until_parked();
         cx.update(|cx| assert!(!cx.has_global::<Left>()));
@@ -731,6 +768,51 @@ mod tests {
             failure(&updates, cx).as_deref(),
             Some("The new version does not start: a library is missing.")
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_version_that_does_not_start_is_not_put_in_place(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        let broken = archive("0.4.0", "echo 'a library is missing' >&2; exit 127");
+        fake.release_of("0.4.0", "", broken);
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            failure(&updates, cx).as_deref(),
+            Some("The new version does not start: a library is missing. Nothing was changed.")
+        );
+        assert_eq!(fake.installed(), "0.3.0");
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_opened_or_the_check_turned_off_stops_the_one_under_way(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.3.0", "");
+        let updates = updates(&fake, false, cx);
+        let before = fake.requests();
+        fake.release("0.4.0", "");
+        updates.update(cx, |updates, cx| {
+            updates.check(cx);
+            updates.set_playing(true, cx);
+            assert!(!updates.checking());
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.requests(), before);
+        // Made on the way back to the pieces, unless it is turned off there.
+        updates.update(cx, |updates, cx| {
+            updates.set_playing(false, cx);
+            assert!(updates.checking());
+            updates.set_checks(false, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.requests(), before);
+        assert_eq!(button(&updates, cx), None);
+
+        updates.update(cx, |updates, cx| updates.set_checks(true, cx));
+        cx.run_until_parked();
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
     }
 
     #[gpui_kit::test]
@@ -799,6 +881,23 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(fake.here().following().channel, "beta");
         assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
+    }
+
+    #[gpui_kit::test]
+    fn nothing_else_is_chosen_or_downloaded_while_a_channel_is_kept(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| {
+            updates.follow("stable", cx);
+            assert!(!updates.can_choose());
+            updates.follow("beta", cx);
+            updates.download(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.here().following().channel, "stable");
+        assert!(!fake.asked("tar.gz"));
+        updates.read_with(cx, |updates, _| assert!(updates.can_choose()));
     }
 
     #[gpui_kit::test]

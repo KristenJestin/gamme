@@ -266,7 +266,7 @@ by CI). It reads the releases as `install.sh` does (stable: the latest release; 
 of the `-beta.` pre-release published last and the latest release; alpha: the highest version of the branch's alphas), with the
 user's own `curl` spawned without a shell, checks the archive's SHA-256 sum (a wrong one replaces
 nothing), unpacks it with `tar` in a folder beside the binary, its owner's alone (`0700`, the
-archive `0600`), and renames the new binary over the
+archive `0600`), and, once the new binary has answered `--version`, renames it over the
 old one: the file is the old one or the new one, never half of one. A window open keeps the
 former binary until it is closed.
 
@@ -316,13 +316,14 @@ sum checked before anything is replaced, no downgrade. `src/updates.rs` says whe
   installed build's release), and **Download**. Settings, Version, offers the same.
 - **Nothing is downloaded without a click.** The archive is read in memory, no larger than its
   release says, with its progress; **Cancel** stops it, and nothing was written. Its sum checked, it
-  is unpacked beside the binary and renamed over it, as `gamme update` does.
+  is unpacked beside the binary and renamed over it once it has answered `--version`, as
+  `gamme update` does: a build that does not start here replaces nothing.
 - **Applied at the next start**: an open window goes on from the file it was started from, and the
   next start is the new one. **Restart now** closes the window and starts it again, on the main
   screen, once the new binary has answered `--version`; when it does not, the window stays and says
   why. It waits for an import to end.
-- **While a piece is open**, nothing is looked for, said or restarted: a check that comes due is made
-  on the way back to the pieces. A download already asked for goes on, silently.
+- **While a piece is open**, nothing is looked for, said or restarted: a check under way stops, and
+  is made, as one that comes due, on the way back to the pieces. A download already asked for goes on, silently.
 - **A failure is said where it is looked at**, never in a toast: a check's in Settings, a download's
   in the dialog and in Settings.
 - **The channel** is chosen in Settings, Stable or Beta, and remembered as `--channel` does. A build

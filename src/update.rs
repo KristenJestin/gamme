@@ -15,8 +15,8 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -27,10 +27,14 @@ use crate::{config, desktop, paths, soundfont};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// The most an archive may weigh when the release does not say its size.
+/// The most an archive may weigh, whatever its release says: it is read in memory.
 const MOST: u64 = 512 << 20;
 /// The most an answer of the API, or a `.sha256`, may weigh.
 const MOST_TEXT: u64 = 64 << 20;
+/// The seconds such an answer may take, however slowly it comes.
+const TEXT_TIME: &str = "300";
+/// How long a build may take to say its version.
+const STARTS_WITHIN: Duration = Duration::from_secs(20);
 
 /// The network did not answer: what a player offline sees. It says what `curl` said.
 #[derive(Debug)]
@@ -40,7 +44,11 @@ pub struct Offline(String);
 #[derive(Debug)]
 pub struct WrongSum(String);
 
-/// The download was cancelled.
+/// The build received does not run on this machine; it says why.
+#[derive(Debug)]
+pub struct DoesNotStart(pub String);
+
+/// The download, or the check, was cancelled.
 #[derive(Debug)]
 pub struct Cancelled;
 
@@ -60,6 +68,16 @@ impl fmt::Display for WrongSum {
     }
 }
 
+impl fmt::Display for DoesNotStart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the new version does not start ({}): nothing was replaced",
+            self.0
+        )
+    }
+}
+
 impl fmt::Display for Cancelled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("cancelled")
@@ -68,13 +86,14 @@ impl fmt::Display for Cancelled {
 
 impl std::error::Error for Offline {}
 impl std::error::Error for WrongSum {}
+impl std::error::Error for DoesNotStart {}
 impl std::error::Error for Cancelled {}
 
-/// A download, seen and cancelled from another thread.
+/// A download or a check, seen and cancelled from another thread.
 #[derive(Debug, Default)]
 pub struct Watch {
     received: AtomicU64,
-    cancelled: AtomicBool,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Watch {
@@ -85,6 +104,14 @@ impl Watch {
 
     pub fn cancel(&self) {
         self.cancelled.store(true, Relaxed);
+    }
+
+    /// For what is read beside the download: cancelled with it, its bytes counted apart.
+    fn beside(&self) -> Self {
+        Self {
+            received: AtomicU64::new(0),
+            cancelled: self.cancelled.clone(),
+        }
     }
 
     fn cancelled(&self) -> bool {
@@ -268,7 +295,7 @@ pub fn run(request: Request) -> Result<ExitCode> {
     let (url, size) = match &wanted {
         Some(version) => (exact_url(api, version)?, None),
         None => {
-            let found = look(api, &channel, branch.as_deref())?;
+            let found = look(api, &channel, branch.as_deref(), &Watch::default())?;
             (found.url, found.size)
         }
     };
@@ -307,7 +334,8 @@ pub fn run(request: Request) -> Result<ExitCode> {
         }
     }
     let archive = verified(api, &url, size, &Watch::default())?;
-    let version = replace(&data_home, &binary, &name, &archive)?;
+    // Asked by hand, it has the last word over another update meanwhile.
+    let version = replace(&data_home, &binary, &name, &archive, || None)?;
     println!("{} is now {version}.", binary.display());
     if chosen {
         remember_choice(&state, &channel, branch.as_deref());
@@ -425,24 +453,11 @@ impl Here {
 
     /// The version the binary in place says it is: whether the next start works.
     pub fn answers(&self) -> Result<String> {
-        let output = Command::new(&self.binary)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .output()?;
-        let said = String::from_utf8_lossy(&output.stdout);
-        match said.split_whitespace().nth(1) {
-            Some(version) if output.status.success() => Ok(version.to_owned()),
-            _ => Err(String::from_utf8_lossy(&output.stderr)
-                .lines()
-                .next()
-                .unwrap_or("it does not say its version")
-                .to_owned()
-                .into()),
-        }
+        version_said(&self.binary)
     }
 
     /// Looks for a newer build where a plain `gamme update` would. Nothing is downloaded.
-    pub fn check(&self) -> Result<Checked> {
+    pub fn check(&self, watch: &Watch) -> Result<Checked> {
         if self.is_local() {
             return Err("a local build is not updated from its window".into());
         }
@@ -450,7 +465,7 @@ impl Here {
             return Ok(Checked::Installed(version));
         }
         let Following { channel, branch } = self.following();
-        let mut found = look(&self.api, &channel, branch.as_deref())?;
+        let mut found = look(&self.api, &channel, branch.as_deref(), watch)?;
         let version = version_of(found.url.rsplit('/').next().unwrap_or_default())
             .ok_or("the latest release has no version")?;
         if version == self.version {
@@ -462,7 +477,7 @@ impl Here {
         // The stable channel reads one release: those between, for their notes. Without them, the
         // latest's own are shown.
         if channel == "stable"
-            && let Ok(all) = releases(&self.api)
+            && let Ok(all) = releases(&self.api, watch)
         {
             found.releases.extend(all);
         }
@@ -495,29 +510,59 @@ impl Here {
         if watch.cancelled() {
             return Err(Cancelled.into());
         }
-        // `gamme update` may have run meanwhile: what it put there is not undone.
-        if let Some(version) = self.installed() {
-            return Ok(version);
-        }
         let name = offer.url.rsplit('/').next().unwrap_or_default();
-        let version = replace(&self.data_home, &self.binary, name, &archive)?;
-        if leaves_beta(&offer.channel, Some(&offer.version)) {
+        // `gamme update` may have run meanwhile: what it put there is not undone.
+        let version = replace(&self.data_home, &self.binary, name, &archive, || {
+            self.installed()
+        })?;
+        if version == offer.version.to_string() && leaves_beta(&offer.channel, Some(&offer.version))
+        {
             remember_choice(&self.state, &offer.channel, None);
         }
         Ok(version)
     }
 }
 
+/// The version the program at `binary` says it is; why it does not, when it does not start.
+fn version_said(binary: &Path) -> Result<String> {
+    let mut child = Command::new(binary)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let until = Instant::now() + STARTS_WITHIN;
+    while child.try_wait()?.is_none() {
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("it does not answer".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output()?;
+    let said = String::from_utf8_lossy(&output.stdout);
+    match said.split_whitespace().nth(1) {
+        Some(version) if output.status.success() => Ok(version.to_owned()),
+        _ => Err(String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .next()
+            .unwrap_or("it does not say its version")
+            .to_owned()
+            .into()),
+    }
+}
+
 /// The archive at `url`, once its sum is the one published beside it.
 fn verified(api: &Api, url: &str, size: Option<u64>, watch: &Watch) -> Result<Vec<u8>> {
-    let archive = curl(api, url, &["--fail"], size.unwrap_or(MOST), watch)?;
+    let most = size.unwrap_or(MOST).min(MOST);
+    let archive = curl(api, url, &["--fail"], most, watch)?;
     let published = curl(
         api,
         &format!("{url}.sha256"),
-        &["--fail"],
+        &["--fail", "--max-time", TEXT_TIME],
         MOST_TEXT,
-        // The archive's own progress stays.
-        &Watch::default(),
+        &watch.beside(),
     )?;
     let published = String::from_utf8(published)?;
     let sum = published.split_whitespace().next().unwrap_or_default();
@@ -636,7 +681,8 @@ fn exact(text: &str) -> std::result::Result<Version, String> {
 /// published nearest to it.
 fn exact_url(api: &Api, version: &Version) -> Result<String> {
     let name = format!("gamme-{version}-x86_64-linux.tar.gz");
-    let tagged = json(api, &format!("{}/releases/tags/v{version}", api.0))?;
+    let watch = &Watch::default();
+    let tagged = json(api, &format!("{}/releases/tags/v{version}", api.0), watch)?;
     let found = tagged
         .iter()
         .flat_map(archives)
@@ -644,7 +690,7 @@ fn exact_url(api: &Api, version: &Version) -> Result<String> {
     if let Some(url) = found {
         return Ok(url);
     }
-    let mut known: Vec<Version> = releases(api)?
+    let mut known: Vec<Version> = releases(api, watch)?
         .iter()
         .flat_map(archives)
         .filter_map(|url| version_of(url.rsplit('/').next()?))
@@ -781,28 +827,28 @@ fn size_of(releases: &[Value], url: &str) -> Option<u64> {
 }
 
 /// The channel's latest archive for this machine.
-fn look(api: &Api, channel: &str, branch: Option<&str>) -> Result<Found> {
+fn look(api: &Api, channel: &str, branch: Option<&str>, watch: &Watch) -> Result<Found> {
     let (found, releases) = match channel {
         "stable" => {
-            let release = latest_stable(api)?.ok_or("there is no stable release yet")?;
+            let release = latest_stable(api, watch)?.ok_or("there is no stable release yet")?;
             (archives(&release).into_iter().next(), vec![release])
         }
         "beta" => {
-            let mut all = releases(api)?;
+            let mut all = releases(api, watch)?;
             let betas: Vec<Value> = all
                 .iter()
                 .filter(|r| r["tag_name"].as_str().is_some_and(is_beta))
                 .cloned()
                 .collect();
             // GitHub's own choice of the latest, the one the stable channel takes.
-            let latest = latest_stable(api)?;
+            let latest = latest_stable(api, watch)?;
             let stable = latest.as_ref().and_then(|r| archives(r).into_iter().next());
             all.extend(latest);
             (highest(latest_published(&betas), stable), all)
         }
         "alpha" => {
             let branch = branch.ok_or(NEEDS_BRANCH)?;
-            let all = releases(api)?;
+            let all = releases(api, watch)?;
             let Some(url) = highest_alpha(&all, &slug(branch)) else {
                 return Err(format!(
                     "there is no alpha release for {branch}: --channel beta (or another --branch) \
@@ -825,11 +871,11 @@ fn look(api: &Api, channel: &str, branch: Option<&str>) -> Result<Found> {
 /// Every release, read page after page up to an empty one: the alphas and betas published since can
 /// put the one looked for behind any number of others. A page that fails fails the whole, rather
 /// than let an older build pass for the latest. GitHub lists 10,000 releases at most, 100 pages.
-fn releases(api: &Api) -> Result<Vec<Value>> {
+fn releases(api: &Api, watch: &Watch) -> Result<Vec<Value>> {
     let mut all = Vec::new();
     for page in 1..=100 {
         let url = format!("{}/releases?per_page=100&page={page}", api.0);
-        match json(api, &url)? {
+        match json(api, &url, watch)? {
             Some(Value::Array(read)) if read.is_empty() => break,
             Some(Value::Array(read)) => all.extend(read),
             None if page == 1 => break,
@@ -840,16 +886,16 @@ fn releases(api: &Api) -> Result<Vec<Value>> {
 }
 
 /// GitHub's latest release; none when there is no stable release yet.
-fn latest_stable(api: &Api) -> Result<Option<Value>> {
-    json(api, &format!("{}/releases/latest", api.0))
+fn latest_stable(api: &Api, watch: &Watch) -> Result<Option<Value>> {
+    json(api, &format!("{}/releases/latest", api.0), watch)
 }
 
 /// The API's answer at `url`; none when it is not there (404), which is not the failure of the
 /// network or of GitHub.
-fn json(api: &Api, url: &str) -> Result<Option<Value>> {
+fn json(api: &Api, url: &str, watch: &Watch) -> Result<Option<Value>> {
     // The status follows the body, on a line of its own.
-    let status = ["--write-out", "\n%{http_code}"];
-    let body = curl(api, url, &status, MOST_TEXT, &Watch::default())?;
+    let options = ["--write-out", "\n%{http_code}", "--max-time", TEXT_TIME];
+    let body = curl(api, url, &options, MOST_TEXT, watch)?;
     let text = String::from_utf8(body)?;
     let (body, code) = text.rsplit_once('\n').unwrap_or(("", &text));
     match code {
@@ -867,6 +913,9 @@ const NETWORK: [i32; 10] = [5, 6, 7, 16, 18, 28, 35, 52, 55, 56];
 /// before it is checked. A link that gives nothing for a minute is given up, and `curl` is killed
 /// when `watch` is cancelled, or with this process.
 fn curl(api: &Api, url: &str, options: &[&str], most: u64, watch: &Watch) -> Result<Vec<u8>> {
+    if watch.cancelled() {
+        return Err(Cancelled.into());
+    }
     let mut command = Command::new("curl");
     command
         .args(options)
@@ -936,10 +985,17 @@ fn curl(api: &Api, url: &str, options: &[&str], most: u64, watch: &Watch) -> Res
     Ok(body)
 }
 
-/// Unpacks the archive beside the binary and renames its `gamme` over it: the binary is the old
-/// one or the new one, never half of one, and nothing is left beside it. The launcher's files of
-/// the archive are written too. The version the archive is of.
-fn replace(data_home: &Path, binary: &Path, name: &str, archive: &[u8]) -> Result<String> {
+/// Unpacks the archive beside the binary and renames its `gamme` over it, once it has said its
+/// version: the binary is the old one or the new one, never half of one nor one that does not start,
+/// and nothing is left beside it. The launcher's files of the archive are written too. The version
+/// the archive is of; or, with nothing replaced, the one `taken` gives, asked last.
+fn replace(
+    data_home: &Path,
+    binary: &Path,
+    name: &str,
+    archive: &[u8],
+    taken: impl Fn() -> Option<String>,
+) -> Result<String> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     let dir = binary.parent().ok_or("the binary has no folder")?;
@@ -971,6 +1027,10 @@ fn replace(data_home: &Path, binary: &Path, name: &str, archive: &[u8]) -> Resul
         let new = work.join(folder).join("gamme");
         if !std::fs::symlink_metadata(&new)?.is_file() {
             return Err(format!("{name} holds no gamme").into());
+        }
+        version_said(&new).map_err(|why| DoesNotStart(why.to_string()))?;
+        if let Some(version) = taken() {
+            return Ok(version);
         }
         std::fs::rename(new, binary)?;
         // The binary is replaced: failing to write the launcher's files is said, not undone.
@@ -1074,9 +1134,10 @@ pub mod testing {
         releases: Vec<Value>,
         files: HashMap<String, Vec<u8>>,
         asked: Vec<String>,
-        /// The archives stop halfway: closed there, or left hanging.
+        /// The archives stop halfway, closed there.
         cut: bool,
-        stall: bool,
+        /// What ends with this stops halfway, left hanging.
+        stall: Option<&'static str>,
     }
 
     pub struct Fake {
@@ -1144,8 +1205,8 @@ pub mod testing {
             } else {
                 served.files.get(&path).cloned()
             };
-            let archive = path.ends_with(".tar.gz");
-            (body, served.cut && archive, served.stall && archive)
+            let stall = served.stall.is_some_and(|end| path.ends_with(end));
+            (body, served.cut && path.ends_with(".tar.gz"), stall)
         };
         let status = if body.is_some() {
             "200 OK"
@@ -1265,8 +1326,20 @@ pub mod testing {
             self.served.lock().unwrap().cut = cut;
         }
 
-        pub fn stall_archives(&self) {
-            self.served.lock().unwrap().stall = true;
+        pub fn stall(&self, end: &'static str) {
+            self.served.lock().unwrap().stall = Some(end);
+        }
+
+        /// The binary in place no longer starts, and says `why`.
+        pub fn break_installed(&self, why: &str) {
+            let broken = self.folder.path().join("broken");
+            write_program(&broken, &format!("echo '{why}' >&2; exit 127"));
+            // Written by another process: a file this one has open for writing cannot be run.
+            let copied = Command::new("cp")
+                .arg(&broken)
+                .arg(&self.here.binary)
+                .status();
+            assert!(copied.unwrap().success());
         }
 
         pub fn requests(&self) -> usize {
@@ -1298,8 +1371,12 @@ pub mod testing {
 mod tests {
     use serde_json::json;
 
-    use super::testing::Fake;
+    use super::testing::{Fake, archive};
     use super::*;
+
+    fn check(fake: &Fake) -> Checked {
+        fake.here().check(&Watch::default()).unwrap()
+    }
 
     fn newer(checked: Checked) -> Offer {
         match checked {
@@ -1359,7 +1436,7 @@ mod tests {
             "0.4.0-beta.4",
             "- One. (#2)\n- Two, said again. (#3)\n- Three. (#4)\n- Four, (as it was)",
         );
-        let offer = newer(fake.here().check().unwrap());
+        let offer = newer(check(&fake));
         assert_eq!(offer.version.to_string(), "0.4.0-beta.4");
         assert_eq!(offer.notes, ["Three.", "Four, (as it was)"]);
     }
@@ -1372,7 +1449,7 @@ mod tests {
         fake.release("0.4.0-beta.1", "- Four, in a beta. (#3)");
         fake.release("0.4.0", "- Four. (#3)");
         fake.release("0.5.0-beta.1", "- Not yet. (#4)");
-        let offer = newer(fake.here().check().unwrap());
+        let offer = newer(check(&fake));
         assert_eq!(offer.version.to_string(), "0.4.0");
         assert_eq!(offer.notes, ["Three.", "Four."]);
     }
@@ -1382,7 +1459,7 @@ mod tests {
         let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
         fake.release("0.4.0-beta.1", "- One. (#2)");
         fake.release("0.4.0", "- One. (#2)\n- Two. (#3)");
-        let offer = newer(fake.here().check().unwrap());
+        let offer = newer(check(&fake));
         assert_eq!(offer.notes, ["Two."]);
     }
 
@@ -1390,12 +1467,12 @@ mod tests {
     fn a_check_downloads_nothing_and_says_the_same_and_the_older() {
         let fake = Fake::new("0.4.0", "stable", "main");
         fake.release("0.4.0", "");
-        assert_eq!(fake.here().check().unwrap(), Checked::UpToDate);
+        assert_eq!(check(&fake), Checked::UpToDate);
         let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
         fake.release("0.3.0", "");
         fake.here().follow("stable").unwrap();
         let older = Version::parse("0.3.0").unwrap();
-        assert_eq!(fake.here().check().unwrap(), Checked::Older(older));
+        assert_eq!(check(&fake), Checked::Older(older));
         assert!(!fake.asked("tar.gz"));
     }
 
@@ -1405,7 +1482,7 @@ mod tests {
         fake.release("0.4.0-alpha.feat-x.2", "");
         fake.release("0.4.0-alpha.feat-y.9", "");
         fake.release("0.4.0-beta.9", "");
-        let offer = newer(fake.here().check().unwrap());
+        let offer = newer(check(&fake));
         assert_eq!(offer.version.to_string(), "0.4.0-alpha.feat-x.2");
     }
 
@@ -1414,7 +1491,7 @@ mod tests {
         let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
         fake.release("0.4.0", "");
         let here = fake.here();
-        let offer = newer(here.check().unwrap());
+        let offer = newer(check(&fake));
         let watch = Watch::default();
         assert_eq!(here.install(&offer, &watch).unwrap(), "0.4.0");
         assert_eq!(watch.received(), offer.size.unwrap());
@@ -1427,10 +1504,7 @@ mod tests {
         );
         // The window that did it, or another one, now finds it there and downloads no more.
         let before = fake.requests();
-        assert_eq!(
-            here.check().unwrap(),
-            Checked::Installed("0.4.0".to_owned())
-        );
+        assert_eq!(check(&fake), Checked::Installed("0.4.0".to_owned()));
         assert_eq!(here.install(&offer, &watch).unwrap(), "0.4.0");
         assert_eq!(fake.requests(), before);
     }
@@ -1441,7 +1515,7 @@ mod tests {
         fake.release("0.4.0", "");
         fake.wrong_sum("0.4.0");
         let here = fake.here();
-        let offer = newer(here.check().unwrap());
+        let offer = newer(check(&fake));
         let error = here.install(&offer, &Watch::default()).unwrap_err();
         assert!(error.is::<WrongSum>(), "{error}");
         assert_eq!(fake.installed(), "0.3.0");
@@ -1449,12 +1523,75 @@ mod tests {
     }
 
     #[test]
+    fn a_build_that_does_not_start_replaces_nothing() {
+        let fake = Fake::new("0.3.0", "stable", "main");
+        let broken = archive("0.4.0", "echo 'a library is missing' >&2; exit 127");
+        fake.release_of("0.4.0", "", broken);
+        let offer = newer(check(&fake));
+        let error = fake.here().install(&offer, &Watch::default()).unwrap_err();
+        assert!(error.is::<DoesNotStart>(), "{error}");
+        assert!(error.to_string().contains("a library is missing"));
+        assert_eq!(fake.installed(), "0.3.0");
+        assert!(fake.nothing_left());
+    }
+
+    #[test]
+    fn a_build_put_there_meanwhile_is_not_undone() {
+        let fake = Fake::new("0.3.0", "stable", "main");
+        let bytes = archive("0.4.0", "echo 'gamme 0.4.0 (stable, 0123456789ab)'");
+        let taken = replace(
+            &fake.here().data_home,
+            &fake.binary(),
+            "gamme-0.4.0-x86_64-linux.tar.gz",
+            &bytes,
+            || Some("0.5.0".to_owned()),
+        );
+        assert_eq!(taken.unwrap(), "0.5.0");
+        assert_eq!(fake.installed(), "0.3.0");
+        assert!(fake.nothing_left());
+    }
+
+    /// Cancels `watch` once an address ending with `end` was asked for.
+    fn cancel_at(fake: &Fake, end: &str, watch: &Watch) {
+        while !fake.asked(end) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        watch.cancel();
+    }
+
+    #[test]
+    fn a_cancel_stops_a_sum_or_a_check_that_hangs() {
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.4.0", "");
+        let here = fake.here();
+        let offer = newer(check(&fake));
+        fake.stall(".sha256");
+        let watch = Watch::default();
+        let error = std::thread::scope(|scope| {
+            scope.spawn(|| cancel_at(&fake, ".sha256", &watch));
+            here.install(&offer, &watch).unwrap_err().to_string()
+        });
+        assert_eq!(error, Cancelled.to_string());
+        assert_eq!(fake.installed(), "0.3.0");
+
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.4.0", "");
+        fake.stall("/latest");
+        let watch = Watch::default();
+        let error = std::thread::scope(|scope| {
+            scope.spawn(|| cancel_at(&fake, "/latest", &watch));
+            fake.here().check(&watch).unwrap_err().to_string()
+        });
+        assert_eq!(error, Cancelled.to_string());
+    }
+
+    #[test]
     fn a_download_that_hangs_is_cancelled_and_leaves_nothing() {
         let fake = Fake::new("0.3.0", "stable", "main");
         fake.release("0.4.0", "");
-        fake.stall_archives();
+        fake.stall(".tar.gz");
         let here = fake.here();
-        let offer = newer(here.check().unwrap());
+        let offer = newer(check(&fake));
         let watch = Watch::default();
         let error = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -1475,7 +1612,7 @@ mod tests {
         let fake = Fake::new("0.3.0", "stable", "main");
         fake.release("0.4.0", "");
         let here = fake.here();
-        let mut offer = newer(here.check().unwrap());
+        let mut offer = newer(check(&fake));
         offer.size = Some(10);
         let error = here.install(&offer, &Watch::default()).unwrap_err();
         assert!(error.to_string().contains("larger than it should be"));
@@ -1486,7 +1623,7 @@ mod tests {
     fn an_older_build_is_never_installed_from_the_window() {
         let fake = Fake::new("0.3.0", "stable", "main");
         fake.release("0.4.0", "");
-        let mut offer = newer(fake.here().check().unwrap());
+        let mut offer = newer(check(&fake));
         offer.version = Version::parse("0.2.0").unwrap();
         assert!(fake.here().install(&offer, &Watch::default()).is_err());
         assert!(!fake.asked("tar.gz"));
@@ -1505,7 +1642,7 @@ mod tests {
             .unwrap();
         let fake = Fake::new("0.3.0", "stable", "main");
         fake.release_of("0.4.0", "", packed.stdout);
-        let offer = newer(fake.here().check().unwrap());
+        let offer = newer(check(&fake));
         assert!(fake.here().install(&offer, &Watch::default()).is_err());
         assert_eq!(fake.installed(), "0.3.0");
         assert!(fake.nothing_left());
@@ -1515,6 +1652,11 @@ mod tests {
     fn github_is_read_over_https_alone() {
         let github = Api("https://api.github.com/repos/a/b".into());
         assert_eq!(github.protocols(), "=https");
+        // And `curl` is held to it.
+        let fake = Fake::new("0.3.0", "stable", "main");
+        let plain = format!("{}/releases/latest", fake.here().api.0);
+        assert!(curl(&github, &plain, &[], MOST_TEXT, &Watch::default()).is_err());
+        assert_eq!(fake.requests(), 0);
     }
 
     /// A release of `version`, published at `at` (UTC, one shape; none for a draft).

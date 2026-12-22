@@ -815,6 +815,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gpui_design_system::{Identity, Theme};
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext, px, size};
 
     use super::{PortInfo, SettingsPage, latency_text, mib, port_choice};
