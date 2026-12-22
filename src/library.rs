@@ -5,7 +5,7 @@
 //! the same score imported twice is the same piece; one downloaded from a repository
 //! (`repositories.rs`) by the repository and the piece's name in it, so that it stays the same
 //! piece, with its progress, when its file changes there. `<id>/score.<ext>` is the file as it came,
-//! `<id>/piece.json` its metadata. A piece is put in place whole (written aside, then renamed), so
+//! or the score out of its archive for a compressed one, `<id>/piece.json` its metadata. A piece is put in place whole (written aside, then renamed), so
 //! that a crash leaves no half piece. Everything here is blocking work: the window runs it off its
 //! main thread.
 
@@ -159,8 +159,9 @@ impl Library {
         }
         let bytes =
             fs::read(source).map_err(|error| refuse(format!("cannot be read ({error})")))?;
-        let found = piece_file::read(&name, &bytes).map_err(refuse)?;
+        let (found, score) = piece_file::read_imported(&name, &bytes).map_err(refuse)?;
 
+        // Of the file as it came, for the same one to be known again.
         let sum = sum(&bytes);
         let id = id_of(&sum);
         if let Some(already) = self.with_file(&sum).or_else(|| self.piece(&id)) {
@@ -182,7 +183,7 @@ impl Library {
             practice: None,
             source: None,
         };
-        self.keep(&piece, &bytes)
+        self.keep(&piece, &score)
             .map_err(|error| refuse(format!("could not be kept in the library ({error})")))?;
         Ok(piece)
     }

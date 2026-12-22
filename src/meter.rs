@@ -6,10 +6,15 @@
 //! from the start of the screen's render to the end of that paint, and the time from one frame to
 //! the next, each as its median, its 95th percentile and its worst. The GPU's own work is in the
 //! last one only, and only when it is what holds the frames back.
+//!
+//! And each time a page of pieces is drawn, what it cost ([`page`]): a long list is all drawn, what
+//! is out of view too.
 
 use std::cell::RefCell;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+
+use gpui_kit::{IntoElement, Styled as _, canvas};
 
 const FRAMES: usize = 300;
 
@@ -59,6 +64,21 @@ pub fn painted(started: Option<Instant>, rendered: Instant) {
             );
         }
     });
+}
+
+/// Says what drawing the page `name` cost, from this call, at the start of its render, to the paint
+/// of the element it gives, which the page has as its last: its elements made, laid out and painted.
+/// None when nothing is measured.
+pub fn page(name: &'static str) -> Option<impl IntoElement> {
+    let started = start()?;
+    let said = canvas(
+        |_, _, _| {},
+        move |_, (), _, _| {
+            let spent = started.elapsed().as_secs_f64() * 1e3;
+            eprintln!("gamme: {name} drawn in {spent:.2} ms");
+        },
+    );
+    Some(said.absolute().size_0())
 }
 
 /// The median, the 95th percentile and the worst of `times`, in ms; they are let go.

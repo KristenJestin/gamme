@@ -52,57 +52,85 @@ pub struct Read {
 /// The most a score may weigh, plain or inflated: an archive that unpacks to more is refused.
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+/// How large a score may be: what it weighs once unpacked, and how many elements, texts and
+/// attributes its XML may have. Each of these costs some 70 bytes in memory and as few as 4 in the
+/// file, and a few KiB of archive hold a million of them: the weight alone bounds little.
+struct Bounds {
+    bytes: u64,
+    nodes: u32,
+}
+
+/// A file the player imports: 4 million nodes are some 100,000 notes, far over any piano piece.
+/// With as many attributes, 600 MB in memory at most.
+const IMPORTED: Bounds = Bounds {
+    bytes: MAX_BYTES,
+    nodes: 4_000_000,
+};
+
+/// A file nobody vouches for: half of it.
+const DOWNLOADED: Bounds = Bounds {
+    bytes: 32 * 1024 * 1024,
+    nodes: 2_000_000,
+};
+
+/// How deep the elements may be nested: what engraves the score goes down them one call inside
+/// another. A score has some twenty levels.
+const MAX_DEPTH: u16 = 100;
+
+/// The most attributes of one element, and the most namespaces declared in a file: the parser
+/// compares the first two by two, and copies the second into each element that declares one more. A
+/// score has ten or so of either; an “=” in a comment counts too.
+const MAX_ALIKE: usize = 1_000;
+
+/// The most a MIDI file may weigh, as a repository's: its events, two bytes at least, cost 32 in
+/// memory. An hour of dense playing is under 1 MiB.
+const MAX_MIDI: usize = 8 * 1024 * 1024;
+
+/// The most characters kept of a title or a composer, as in a repository's list: they are drawn
+/// whole.
+const MAX_NAME: usize = 200;
+
+/// The most an archive may weigh: scores pack ten times and more, and each file an archive says it
+/// has, 46 bytes at least there, costs hundreds in memory.
+const MAX_ARCHIVE: u64 = 16 * 1024 * 1024;
+
+/// The most `META-INF/container.xml` may weigh unpacked: it names a file or two.
+const MAX_CONTAINER: u64 = 64 * 1024;
+
 /// The sentence that ends a refusal for a file with no known extension.
 const KNOWN: &str = "Gamme reads .mxl, .musicxml, .mei, .mid and .midi files";
 
-/// Reads a file given its name (for its extension) and its content. The error says why it is
-/// refused, as a phrase that goes after the file's name.
-pub fn read(name: &str, bytes: &[u8]) -> Result<Read, String> {
-    let extension = name
-        .rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase());
-    match extension.as_deref() {
-        Some("mxl") => read_compressed(bytes),
-        Some("musicxml" | "xml" | "mei") => read_xml(bytes, u32::MAX, u16::MAX),
-        Some("mid" | "midi") => read_midi(bytes),
-        Some(other) => Err(format!("is not a score Gamme reads (.{other}): {KNOWN}")),
-        None => Err(format!("has no extension to tell what it is: {KNOWN}")),
-    }
+/// Reads a file the player imports, given its name (for its extension) and its content, and gives
+/// back the bytes to keep: the score itself, out of its archive when it came in one, so that nothing
+/// else ever opens that archive. The error says why it is refused, as a phrase that goes after the
+/// file's name.
+pub fn read_imported(name: &str, bytes: &[u8]) -> Result<(Read, Vec<u8>), String> {
+    read_within(name, bytes, &IMPORTED)
 }
 
-/// The most the score of a file from outside may weigh unpacked, the most nodes its XML may have
-/// (each costs far more in memory than in the file), and how deep they may be nested: what engraves
-/// it goes down them one call inside another.
-const MAX_UNTRUSTED: u64 = 32 * 1024 * 1024;
-const MAX_NODES: u32 = 2_000_000;
-const MAX_DEPTH: u16 = 100;
-
-/// Reads a file nobody vouches for (one a repository gives), within tighter bounds than [`read`],
-/// and gives back the bytes to keep: the score itself, out of its archive when it came in one, so
-/// that nothing else ever opens that archive.
+/// The same for a file nobody vouches for (one a repository gives), within tighter bounds.
 pub fn read_untrusted(name: &str, bytes: &[u8]) -> Result<(Read, Vec<u8>), String> {
+    read_within(name, bytes, &DOWNLOADED)
+}
+
+/// What a file is, for the tests that do not keep it.
+#[cfg(test)]
+pub fn read(name: &str, bytes: &[u8]) -> Result<Read, String> {
+    read_imported(name, bytes).map(|(read, _)| read)
+}
+
+fn read_within(name: &str, bytes: &[u8], bounds: &Bounds) -> Result<(Read, Vec<u8>), String> {
     let extension = name
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase());
-    let compressed = extension.as_deref() == Some("mxl");
-    let score = match extension.as_deref() {
-        Some("mxl") => score_in(bytes, MAX_UNTRUSTED)?,
-        Some("musicxml" | "xml" | "mei") => bytes.to_vec(),
-        _ => return read(name, bytes).map(|read| (read, bytes.to_vec())),
+    let read = match extension.as_deref() {
+        Some("mxl") => return read_compressed(bytes, bounds),
+        Some("musicxml" | "xml" | "mei") => read_xml(bytes, bounds)?,
+        Some("mid" | "midi") => read_midi(bytes)?,
+        Some(other) => return Err(format!("is not a score Gamme reads (.{other}): {KNOWN}")),
+        None => return Err(format!("has no extension to tell what it is: {KNOWN}")),
     };
-    if score.len() as u64 > MAX_UNTRUSTED {
-        return Err("is too large to be a score".into());
-    }
-    // No score declares an entity; one that is long and named a million times would fill the
-    // memory, which the parser does not guard against.
-    if score.windows(8).any(|bytes| bytes == b"<!ENTITY") {
-        return Err("declares XML entities, which no score needs".into());
-    }
-    let read = read_xml(&score, MAX_NODES, MAX_DEPTH)?;
-    if compressed && read.kind != Kind::MusicXml {
-        return Err("is a zip archive whose score is not MusicXML".into());
-    }
-    Ok((read, score))
+    Ok((read, bytes.to_vec()))
 }
 
 /// Whether the elements of a document are nested deeper than `most`.
@@ -126,6 +154,9 @@ fn is_deeper(document: &Document, most: u16) -> bool {
 fn read_midi(bytes: &[u8]) -> Result<Read, String> {
     if !bytes.starts_with(b"MThd") {
         return Err("is not a MIDI file: it does not start with a MIDI header".into());
+    }
+    if bytes.len() > MAX_MIDI {
+        return Err("is too large to be a MIDI file".into());
     }
     let smf = Smf::parse(bytes).map_err(|error| format!("is not a valid MIDI file ({error})"))?;
     let mut notes = false;
@@ -155,15 +186,12 @@ fn read_midi(bytes: &[u8]) -> Result<Read, String> {
     })
 }
 
-/// A compressed MusicXML, by the score in it.
-fn read_compressed(bytes: &[u8]) -> Result<Read, String> {
-    let score = score_in(bytes, MAX_BYTES)?;
-    let read = read_xml(&score, u32::MAX, u16::MAX)?;
+/// A compressed MusicXML, by the score in it, and that score.
+fn read_compressed(bytes: &[u8], bounds: &Bounds) -> Result<(Read, Vec<u8>), String> {
+    let score = score_in(bytes, bounds.bytes)?;
+    let read = read_xml(&score, bounds)?;
     match read.kind {
-        Kind::MusicXml => Ok(Read {
-            extension: "mxl",
-            ..read
-        }),
+        Kind::MusicXml => Ok((read, score)),
         _ => Err("is a zip archive whose score is not MusicXML".into()),
     }
 }
@@ -171,10 +199,13 @@ fn read_compressed(bytes: &[u8]) -> Result<Read, String> {
 /// The score in a compressed MusicXML, of `most` bytes at most: it is a zip, whose
 /// `META-INF/container.xml` names the score inside.
 fn score_in(bytes: &[u8], most: u64) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > MAX_ARCHIVE {
+        return Err("is too large to be a compressed score".into());
+    }
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|error| {
         format!("is not a compressed MusicXML file: it is not a zip archive ({error})")
     })?;
-    let named = match inflate(&mut archive, "META-INF/container.xml", most)? {
+    let named = match inflate(&mut archive, "META-INF/container.xml", MAX_CONTAINER)? {
         Some(container) => root_file(&container),
         None => None,
     };
@@ -239,20 +270,49 @@ fn inflate(
 }
 
 /// An XML file: its root says whether it is MusicXML or MEI, whatever its extension.
-/// One of more than `nodes` nodes, or nested deeper than `depth`, is refused.
-fn read_xml(bytes: &[u8], nodes: u32, depth: u16) -> Result<Read, String> {
+/// One past the `bounds`, or nested too deep, is refused.
+fn read_xml(bytes: &[u8], bounds: &Bounds) -> Result<Read, String> {
+    const TOO_MANY: &str = "holds too many elements to be a score";
+    if bytes.len() as u64 > bounds.bytes {
+        return Err("is too large to be a score".into());
+    }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| "is not a UTF-8 text file: Gamme reads XML scores in UTF-8".to_owned())?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // No score declares an entity; one that is long and named a million times would fill the
+    // memory, which the parser does not guard against.
+    if text.contains("<!ENTITY") {
+        return Err("declares XML entities, which no score needs".into());
+    }
+    // Counted before the parser, which makes room for as many elements as there are “<” and as
+    // many attributes as there are “=” before it looks at any limit.
+    let (mut elements, mut attributes, mut of_one, mut most_of_one) = (0, 0, 0, 0);
+    for byte in bytes {
+        match byte {
+            b'<' => (elements, of_one) = (elements + 1, 0),
+            b'=' => {
+                (attributes, of_one) = (attributes + 1, of_one + 1);
+                most_of_one = most_of_one.max(of_one);
+            }
+            _ => {}
+        }
+    }
+    if elements.max(attributes) > bounds.nodes as usize
+        || most_of_one.max(text.matches("xmlns").count()) > MAX_ALIKE
+    {
+        return Err(TOO_MANY.into());
+    }
     // A MusicXML file opens with a DOCTYPE; the parser does not fetch what it names.
     let options = ParsingOptions {
         allow_dtd: true,
-        nodes_limit: nodes,
+        nodes_limit: bounds.nodes,
         ..ParsingOptions::default()
     };
-    let document = Document::parse_with_options(text, options)
-        .map_err(|error| format!("is not well-formed XML ({error})"))?;
-    if depth < u16::MAX && is_deeper(&document, depth) {
+    let document = Document::parse_with_options(text, options).map_err(|error| match error {
+        roxmltree::Error::NodesLimitReached => TOO_MANY.to_owned(),
+        error => format!("is not well-formed XML ({error})"),
+    })?;
+    if is_deeper(&document, MAX_DEPTH) {
         return Err("is nested too deep to be a score".into());
     }
     let root = document.root_element();
@@ -360,14 +420,15 @@ fn text(node: &Node) -> Option<String> {
     clean(&all)
 }
 
-/// A name a file gave itself, on one line and without control characters; `None` when nothing
-/// of it is left.
+/// A name a file gave itself, on one line, without control characters and cut at [`MAX_NAME`];
+/// `None` when nothing of it is left.
 fn clean(name: &str) -> Option<String> {
     let name: String = name
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = name.chars().take(MAX_NAME).collect();
     (!name.is_empty()).then_some(name)
 }
 
@@ -429,6 +490,13 @@ mod tests {
         );
         let found = read("a.musicxml", credit.as_bytes()).unwrap();
         assert_eq!(found.title.as_deref(), Some("From a credit"));
+    }
+
+    #[test]
+    fn a_title_that_never_ends_is_cut() {
+        let long = MUSICXML.replace("Little   Song", &"a".repeat(1_000_000));
+        let found = read("a.musicxml", long.as_bytes()).unwrap();
+        assert_eq!(found.title, Some("a".repeat(200)));
     }
 
     #[test]
@@ -496,6 +564,10 @@ mod tests {
         assert!(why.contains("no notes"), "{why}");
         let why = read("tune.mid", b"not midi at all").unwrap_err();
         assert!(why.contains("MIDI header"), "{why}");
+        let mut large = midi(None, true);
+        large.resize(MAX_MIDI + 1, 0);
+        let why = read("tune.mid", &large).unwrap_err();
+        assert!(why.contains("too large"), "{why}");
     }
 
     #[test]
@@ -517,20 +589,21 @@ mod tests {
         let read = read("song.mxl", &bytes).unwrap();
         assert_eq!(read.kind, Kind::MusicXml);
         assert_eq!(read.title.as_deref(), Some("Little Song"));
-        assert_eq!(read.extension, "mxl");
+        assert_eq!(read.extension, "musicxml");
     }
 
     /// A compressed MusicXML of this score, with its container.
     fn mxl(score: &[u8]) -> Vec<u8> {
+        let container =
+            br#"<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>"#;
+        mxl_of(container, score)
+    }
+
+    fn mxl_of(container: &[u8], score: &[u8]) -> Vec<u8> {
         use std::io::Write as _;
         let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
-        let container =
-            br#"<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>"#;
-        for (name, content) in [
-            ("META-INF/container.xml", &container[..]),
-            ("score.xml", score),
-        ] {
+        for (name, content) in [("META-INF/container.xml", container), ("score.xml", score)] {
             archive.start_file(name, options).unwrap();
             archive.write_all(content).unwrap();
         }
@@ -549,7 +622,7 @@ mod tests {
     #[test]
     fn an_untrusted_score_is_bounded_once_unpacked() {
         // Blanks, which weigh next to nothing packed.
-        let blanks = " ".repeat(MAX_UNTRUSTED as usize);
+        let blanks = " ".repeat(DOWNLOADED.bytes as usize);
         let bomb = mxl(MUSICXML
             .replace("<part-list>", &format!("{blanks}<part-list>"))
             .as_bytes());
@@ -575,11 +648,77 @@ mod tests {
             read_untrusted("a.musicxml", text.as_bytes())
         };
         assert!(with("<a/>".repeat(1_000)).is_ok());
-        assert!(with("<a/>".repeat(MAX_NODES as usize)).is_err());
+        assert!(with("<a/>".repeat(DOWNLOADED.nodes as usize)).is_err());
         let deep = |depth: usize| with("<a>".repeat(depth) + &"</a>".repeat(depth));
         assert!(deep(90).is_ok());
         let why = deep(200).unwrap_err();
         assert!(why.contains("too deep"), "{why}");
+    }
+
+    #[test]
+    fn an_imported_archive_that_unpacks_to_too_much_leaves_the_library_as_it_was() {
+        let home = tempfile::tempdir().unwrap();
+        let library = crate::library::Library::at(home.path().join("library"));
+        let import = |name: &str, bytes: &[u8]| {
+            let file = home.path().join(name);
+            std::fs::write(&file, bytes).unwrap();
+            library.import(&file).map_err(|error| error.to_string())
+        };
+        let piece = import("ordinary.mxl", &mxl(MUSICXML.as_bytes())).unwrap();
+        let kept = std::fs::read(library.file(&piece)).unwrap();
+        assert_eq!(kept, MUSICXML.as_bytes(), "out of its archive");
+        let again = import("again.mxl", &mxl(MUSICXML.as_bytes())).unwrap_err();
+        assert!(again.contains("already in the library"), "{again}");
+        let before = library.list();
+        assert_eq!(before.len(), 1);
+
+        let with = |inside: String| {
+            let score = MUSICXML.replace("<part-list>", &format!("{inside}<part-list>"));
+            mxl(score.as_bytes())
+        };
+        let ten: String = (0..10).map(|n| format!(" a{n}=''")).collect();
+        let entity = MUSICXML.replace("partwise.dtd\">", "partwise.dtd\" [<!ENTITY a \"aaaa\">]>");
+        let many: String = (0..1_001).map(|n| format!(" a{n}=''")).collect();
+        let container = format!(
+            "<container><rootfiles>{}<rootfile full-path=\"score.xml\"/></rootfiles></container>",
+            "<a/>".repeat(100_000)
+        );
+        let refused = [
+            ("blanks", with(" ".repeat(MAX_BYTES as usize)), "too large"),
+            ("elements", with("<a/>".repeat(4_000_000)), "too many"),
+            (
+                "attributes",
+                with(format!("<a{ten}/>").repeat(400_000)),
+                "too many",
+            ),
+            ("one element", with(format!("<a{many}/>")), "too many"),
+            (
+                "namespaces",
+                with("<a xmlns:z=''/>".repeat(1_001)),
+                "too many",
+            ),
+            (
+                "depth",
+                with("<a>".repeat(200) + &"</a>".repeat(200)),
+                "too deep",
+            ),
+            ("entity", mxl(entity.as_bytes()), "entities"),
+            (
+                "container",
+                mxl_of(container.as_bytes(), MUSICXML.as_bytes()),
+                "too large",
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, bytes, why) in refused {
+            assert!(bytes.len() < 1024 * 1024, "{name}: {}", bytes.len());
+            match import(&format!("{name}.mxl"), &bytes) {
+                Err(said) if said.contains(why) => {}
+                other => wrong.push((name, other)),
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert_eq!(library.list(), before);
     }
 
     #[test]
