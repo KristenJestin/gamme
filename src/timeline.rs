@@ -12,6 +12,9 @@
 //!   `midi_values_for_element` would say it directly, but renders the whole timemap at each call.
 //! - A MIDI file's ([`Timeline::from_smf`]) has its tracks, and the channels of a track, as parts.
 //!
+//! A note's finger is its engraved note's ([`Timeline::finger`]): written by the score, never
+//! computed. A MIDI file writes none.
+//!
 //! Hands are given by parts: one staff, one hand, the upper staves the right; for a MIDI file a
 //! guess the player can correct ([`Timeline::with_hands`]), kept with the piece in the library.
 
@@ -131,6 +134,8 @@ pub struct Timeline {
     parts: Vec<Part>,
     /// The engraved notes' ids, by [`Note::element`].
     elements: Vec<String>,
+    /// The engraved notes' fingers, by [`Note::element`]; empty when the score writes none.
+    fingers: Vec<Option<u8>>,
 }
 
 impl Timeline {
@@ -167,6 +172,7 @@ impl Timeline {
             duration_ms: on_the_clock(duration_ms).max(last),
             parts,
             elements,
+            fingers: Vec::new(),
         };
         for index in 0..timeline.notes.len() {
             let measure = timeline.measure_at(timeline.notes[index].on_ms);
@@ -209,6 +215,23 @@ impl Timeline {
         self.elements
             .get(note.element? as usize)
             .map(String::as_str)
+    }
+
+    /// The same piece with the fingers its score writes (`Engraved::fingers`), by the ids of its
+    /// engraved notes.
+    pub fn with_fingers(mut self, fingers: &HashMap<String, u8>) -> Self {
+        self.fingers = self
+            .elements
+            .iter()
+            .map(|id| fingers.get(id).copied())
+            .collect();
+        self
+    }
+
+    /// The finger the score writes on `note`, 1 (the thumb) to 5, if it writes one. A note played
+    /// again by a repeat has the same; notes tied are one, with the finger of the first.
+    pub fn finger(&self, note: &Note) -> Option<u8> {
+        *self.fingers.get(note.element? as usize)?
     }
 
     /// Each part's hand, in the order of [`Timeline::parts`].
@@ -1297,5 +1320,101 @@ mod tests {
             };
             assert_eq!(note.hand, wanted, "{note:?}");
         }
+    }
+
+    /// `five-fingers.musicxml` as Verovio engraves it: measures 1 and 2 repeated, then 3.
+    fn five_fingers() -> &'static Timeline {
+        static PIECE: std::sync::OnceLock<Timeline> = std::sync::OnceLock::new();
+        PIECE.get_or_init(|| {
+            let cache = tempfile::tempdir().unwrap();
+            let engraver = crate::engraver::Engraver::start(Some(cache.path().join("gamme")));
+            let engraved = engraver.engrave(&fixture("five-fingers.musicxml")).unwrap();
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                .unwrap()
+                .with_fingers(&engraved.fingers)
+        })
+    }
+
+    /// The keys `hand` plays in `measure` between two of its beats (from 0), with their fingers.
+    fn fingers(measure: u32, hand: Hand, beats: std::ops::Range<f64>) -> Vec<(u8, Option<u8>)> {
+        let timeline = five_fingers();
+        let start = timeline.measure_start_ms(measure as usize).unwrap();
+        // 500 ms to a beat; Verovio rounds its notes, never by a tenth of one.
+        let beat = |note: &Note| (note.on_ms - start) / 500. + 0.1;
+        timeline
+            .notes()
+            .iter()
+            .filter(|note| note.measure == measure && note.hand == hand)
+            .filter(|note| beats.contains(&beat(note)))
+            .map(|note| (note.key, timeline.finger(note)))
+            .collect()
+    }
+
+    #[test]
+    fn a_note_has_the_finger_its_score_writes() {
+        let wanted = [(72, Some(1)), (75, Some(2)), (76, Some(3))];
+        assert_eq!(fingers(0, Hand::Right, 0. ..2.), wanted);
+        // A change of finger on the note ("3-2"): the one that strikes it.
+        assert_eq!(fingers(1, Hand::Left, 3. ..4.), [(45, Some(3))]);
+    }
+
+    #[test]
+    fn each_note_of_a_chord_has_its_own_finger() {
+        let wanted = [(72, Some(1)), (76, Some(3)), (79, Some(5))];
+        assert_eq!(fingers(0, Hand::Right, 2. ..4.), wanted);
+        let wanted = [(74, Some(1)), (78, Some(2)), (81, Some(4))];
+        assert_eq!(fingers(1, Hand::Right, 2. ..4.), wanted);
+    }
+
+    #[test]
+    fn a_note_without_a_finger_has_none() {
+        assert_eq!(fingers(1, Hand::Right, 1. ..2.), [(76, None)]);
+        assert_eq!(fingers(0, Hand::Left, 3. ..4.), [(55, None)]);
+        // Nor has any note of a score that writes none, or of a MIDI file.
+        let plain = rounded_apart();
+        assert!(
+            plain
+                .notes()
+                .iter()
+                .all(|note| plain.finger(note).is_none())
+        );
+        let midi = std::fs::read(fixture("three-voices.mid")).unwrap();
+        let midi = Timeline::from_smf(&midi).unwrap();
+        assert!(midi.notes().iter().all(|note| midi.finger(note).is_none()));
+    }
+
+    #[test]
+    fn each_staff_has_its_own_fingers() {
+        // On the first beat of measure 2, a finger to each hand at once.
+        assert_eq!(fingers(1, Hand::Right, 0. ..0.2), [(78, Some(2))]);
+        let wanted = [(48, Some(5)), (55, Some(1))];
+        assert_eq!(fingers(1, Hand::Left, 0. ..0.2), wanted);
+        // The hands given to other parts change no finger.
+        let timeline = five_fingers();
+        let swapped = timeline.with_hands(&[PartHand::Left, PartHand::Right]);
+        for (note, other) in timeline.notes().iter().zip(swapped.notes()) {
+            assert_ne!(note.hand, other.hand);
+            assert_eq!(timeline.finger(note), swapped.finger(other));
+        }
+    }
+
+    #[test]
+    fn a_passage_repeated_has_the_same_fingers_again() {
+        for hand in [Hand::Right, Hand::Left] {
+            for measure in [0, 1] {
+                let once = fingers(measure, hand, 0. ..4.);
+                assert!(once.iter().any(|(_, finger)| finger.is_some()));
+                assert_eq!(once, fingers(measure + 2, hand, 0. ..4.));
+            }
+        }
+        assert_eq!(fingers(4, Hand::Left, 0. ..4.), [(48, Some(5))]);
+    }
+
+    #[test]
+    fn notes_tied_are_one_with_the_finger_of_the_first() {
+        assert_eq!(fingers(0, Hand::Left, 0. ..3.), [(48, Some(5))]);
+        let timeline = five_fingers();
+        let tied = timeline.notes().iter().find(|note| note.key == 48).unwrap();
+        assert!((tied.off_ms - tied.on_ms - 1_500.).abs() < 10., "{tied:?}");
     }
 }

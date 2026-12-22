@@ -10,7 +10,7 @@ issues; an issue that needs more than its own text gets a document of its own in
 from here.
 
 It describes the whole of Gamme, built or not. v0.1 is released; the game of v0.2 (§5) is built, in
-the betas; the method of v0.3 (§4) and the pieces by level of v0.4 (§7) are not built yet. What is
+the betas; of the method of v0.3 (§4), the ladder and the fingerings are built, and the rest and the pieces by level of v0.4 (§7) are not built yet. What is
 built is described in the [README](../README.md).
 
 ## 1. What Gamme is, and what it is not
@@ -95,8 +95,8 @@ teachers, and what a Royal College of Music study of an AR piano app measured (i
 pieces without staff notation, and their sight-reading developed more slowly). Gamme keeps their
 pull (the game, the immediate answer) and works against their flaw.
 
-This section is v0.3's (§10): the ladder, the fading aid, the fingerings on the falling notes and
-the help are not built yet.
+This section is v0.3's (§10): the ladder and the fingerings on the falling notes are built; the
+fading aid and the help are not yet.
 
 ### 4.1 The practice ladder
 
@@ -152,6 +152,16 @@ The player can bring it back at any time; the third star is only earned without 
 
 MusicXML carries fingerings; Verovio engraves them. Gamme also writes them on the falling notes,
 so that the hand learns them from the start.
+
+- **Only what the score writes**: each note of a chord has its own finger, a passage played again by
+  a repeat has the same ones, and notes tied are one, with the finger of the first. A note without a
+  finger has none: Gamme computes and guesses nothing. Of a change of finger on a held note ("3-2"),
+  the falling note says the first, which strikes it; the score says both.
+- **At the foot of the note**, the end that reaches the key, in the game's figures, on a plate of the
+  note's outline, so that it reads the same on both hands' colours. It is as large as the note allows.
+- **A note too short** has the figure just above it, bare, in the text's ink: without a plate it
+  cannot be taken for a note. Where it would touch another note, it is not drawn: a finger never
+  hides a note, and is never half hidden by one. The score still has it.
 
 ### 4.4 What Gamme does not teach
 

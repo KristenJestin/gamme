@@ -19,7 +19,7 @@ Today it is one window, the design system's identity and theme (Omarchy's, follo
 screen and its library, the play screen (the score, the falling notes and the built-in piano), MIDI
 out and in, practice (hands, wait, A–B loop), the judge of every note with its latency calibration,
 its judgements shown live with a combo and a score, the end of a run (its stars, the measures most
-missed and Rework), the stars and best scores kept per piece, and the machinery above. The rest of the game layer, the method, the fingering and the pieces come
+missed and Rework), the stars and best scores kept per piece, and the machinery above. The rest of the game layer, the method and the pieces come
 as issues of their own.
 
 ## Commands
@@ -80,11 +80,11 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `touch.rs` | The touch of the player's keys on the built-in piano: the pure velocity curve (light, normal, heavy, fixed), applied before the keys enter `piano.rs`'s ring |
 | `theme.rs` | Gamme's palette, "Nocturne", light and dark, on the kit's tokens |
 | `appearance.rs` | Omarchy's colours or Gamme's: the choice, kept in the state folder, and its control |
-| `engraver.rs` | The one Verovio toolkit of the process, on its own thread; its resources unpacked once into the cache; a piece's pages, timemap, MIDI, written notes and slurs |
+| `engraver.rs` | The one Verovio toolkit of the process, on its own thread; its resources unpacked once into the cache; a piece's pages, timemap, MIDI, written notes, fingerings and slurs |
 | `score.rs` | A piece engraved: its pages, where its measures and notes sit, the cursor at each moment |
 | `raster.rs` | The pages rasterized (resvg), off the main thread |
 | `score_view.rs` | The score as the play screen holds it, the cursor, the sounding notes and the judgements on their notes drawn over it every frame; the `Playhead` the clock feeds |
-| `timeline.rs` | The notes of a piece in time, each with its hand, its measure and its engraved note (from Verovio's MIDI, or a MIDI file's tracks), and where its measures start |
+| `timeline.rs` | The notes of a piece in time, each with its hand, its measure, its engraved note and the finger written on it (from Verovio's MIDI, or a MIDI file's tracks), and where its measures start |
 | `passages.rs` | A piece cut into passages of about 4 measures, along its phrases, then joined two by two (design §4.1), pure: for the practice ladder (`ladder.rs`) |
 | `coach.rs` | What leads the player up the ladder while a piece is played, pure: what the judge says handed to `ladder.rs` (its new runs, its passes over), and what to play, keep or pause of it |
 | `rail.rs` | The rail beside the piece: the ladder's steps, the three boxes of the clean runs, the map of the passages, the way out; what it asks of the play screen is an event |
@@ -101,8 +101,8 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `effects.rs` | The hit effects of the judgements (#48), a prototype off by default: each a pure function of a flash's or a key's age, drawn over the falling notes in at most `MOST` quads, nothing kept or allocated from one frame to the next; the choice, kept in the settings and held as a GPUI global |
 | `effects_preview.rs` | The hit effects on fake judgements, without a keyboard: on the settings page, and alone with `gamme effects`, which can hold one moment still for a capture |
 | `meter.rs` | What painting the falling notes costs, said every 300 frames with `GAMME_TIMING` |
-| `pixel.rs` | The game's pixel art: its grid of 4-pixel `CELL`s, its bundled face (Jersey 10, painted in greyscale), the run's figures and the stars of its end; what is read or set stays the kit's |
-| `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in pixel art on the grid of `CELL`s, the judgements flashing on the notes and keys, their words over them |
+| `pixel.rs` | The game's pixel art: its grid of 4-pixel `CELL`s, its bundled face (Jersey 10, painted in greyscale), the run's figures, the fingers' and the stars of its end; what is read or set stays the kit's |
+| `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in pixel art on the grid of `CELL`s, the fingers written on the notes, the judgements flashing on the notes and keys, their words over them |
 | `keyboard.rs` | The on-screen keyboard's keys and places, and the keys lit from outside (MIDI in) |
 | `wall_clock.rs` | The clock moved by the wall clock while no sound moves it (the piano not ready, no output) |
 | `clock.rs` | The play position shared with the audio thread (atomics): play, pause, seek, speed; the chords it waits at and the loop it goes round (spans of measures, apart or not), obeyed by whoever steps it (`step`, `commit`); where the piece stood at a key's instant (`position_at`) |

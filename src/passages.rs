@@ -407,6 +407,7 @@ mod tests {
                 numbers: HashMap::new(),
                 midi: Vec::new(),
                 written,
+                fingers: HashMap::new(),
                 slurs: self.slurs.clone(),
             })
         }

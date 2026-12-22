@@ -13,8 +13,8 @@ your MIDI keyboard lighting and sounding its keys, practice with one hand or bot
 waiting for you, or looping over a few measures), every note you play judged as you play it, with a
 combo and a score, the end of a run with its stars and the measures to rework, and the machinery to
 publish, install and update the app, the stars and best scores kept per piece, and the practice
-ladder, which teaches a piece a few measures at a time. The aid that fades and the fingering come
-next.
+ladder, which teaches a piece a few measures at a time, and the fingerings of the score on the falling
+notes. The aid that fades comes next.
 
 ## The library
 
@@ -41,6 +41,10 @@ score, so it shows the falling notes only.
 
 The notes fall toward the keys that play them, three seconds of the piece ahead, the right hand
 in violet and the left in cyan; a key lights in its hand's colour while the piece plays it.
+Where the score writes a **fingering**, the falling note carries it too, 1 (the thumb) to 5, at the
+end that reaches the key. A note too short for its figure has it just above; when that would touch
+another note, as on a key struck again at once, the finger is on the score only. Gamme never makes
+up a finger: a note without one shows none, and a MIDI piece has none.
 Repeats are played through, and the score's cursor goes back with them. The transport under the
 piece plays and pauses, moves by measure and slows the piece down to 75, 50 or 25 %. Until the
 piano is ready (its first download), or with no audio output, the piece goes on in silence.

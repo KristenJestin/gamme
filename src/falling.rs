@@ -10,6 +10,12 @@
 //! sounds is pressed: it sinks into its front edge. The black keys are the night's colour, or a
 //! slate where the night would melt into the ground above them.
 //!
+//! The finger the score writes on a note (§4.3 of `docs/design.md`) is a figure at its foot, the end
+//! that reaches the key, on a plate of the note's outline: twice the face's size where the note has
+//! room, once where it has less. A note too short for it has it bare, in the text's ink, just above
+//! itself in its own column; where even that would touch another note, the finger is left to the
+//! score ([`Layout::finger`]).
+//!
 //! A judgement (`flash.rs`) flashes in its grade's colour on the note it judged, while that note
 //! is near the keys, and on its key, and its word rises over the key and fades, a cell at a time:
 //! one word for the notes of a chord judged alike.
@@ -30,10 +36,14 @@ use crate::keyboard::{Keyboard, Lights, is_black};
 use crate::meter;
 use crate::pixel::{self, CELL};
 use crate::theme;
-use crate::timeline::{Hand, Timeline};
+use crate::timeline::{Hand, Note, Timeline};
 
 /// How much of the piece the falling area shows ahead of now, in ms at its own tempo.
 pub const LOOKAHEAD_MS: f64 = 3_000.;
+
+/// How many cells of the piece around the falling area count for where the fingers go: more than
+/// a finger's plate and what is kept free around it.
+const FINGER_REACH: f32 = 12.;
 
 /// How many cells a key's front edge is high; a pressed key sinks by as much.
 pub const LIP: f32 = 2.;
@@ -49,6 +59,8 @@ struct Look {
     /// Around a black key.
     rim: Hsla,
     gap: Hsla,
+    /// A finger written on the ground.
+    text: Hsla,
     inks: Inks,
 }
 
@@ -73,6 +85,7 @@ impl Look {
             black,
             rim,
             gap,
+            text: p.text,
             inks: Inks::of(p),
         }
     }
@@ -112,6 +125,44 @@ impl Rect {
     pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
     }
+}
+
+/// The room a finger's figure takes, in cells, and how many times the face's size it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Plate {
+    w: f32,
+    h: f32,
+    times: f32,
+}
+
+/// The plates, the most readable first: the face's figures are 7 pixels wide at most, 10 high.
+const PLATES: [Plate; 3] = [
+    Plate {
+        w: 4.,
+        h: 6.,
+        times: 2.,
+    },
+    Plate {
+        w: 3.,
+        h: 3.,
+        times: 1.,
+    },
+    Plate {
+        w: 2.,
+        h: 3.,
+        times: 1.,
+    },
+];
+
+/// Where a note's finger is written, in whole cells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Finger {
+    x: f32,
+    plate: Plate,
+    /// Bare, just above the note, which is too short to hold it.
+    above: bool,
+    /// How many cells of the note show under it.
+    lift: f32,
 }
 
 /// Where things go in a canvas of `width` by `height` pixels, in cells.
@@ -175,23 +226,121 @@ impl Layout {
         self.area / LOOKAHEAD_MS as f32
     }
 
+    /// The left edge and the width of the notes on `key`: a cell apart from their neighbours.
+    fn column(&self, key: u8) -> (f32, f32) {
+        let (x, w) = self.key(key);
+        (x + 1., (w - 2.).max(1.))
+    }
+
+    /// The row `ms` is at when the piece is at `position`, which may be out of the area.
+    fn row(&self, ms: f64, position: f64) -> f32 {
+        (self.area - (ms - position) as f32 * self.per_ms()).round()
+    }
+
+    /// Where the finger of `notes[own]` is written, among the `notes` around it, in the piece's
+    /// order. It hides no part of another note, and no other note hides a part of it: none when
+    /// there is no such place. It does not depend on the moment, so it never jumps as it falls.
+    fn finger(&self, own: usize, notes: &[&Note]) -> Option<Finger> {
+        let note = notes[own];
+        let (x, w) = self.column(note.key);
+        let per_ms = self.per_ms();
+        if per_ms <= 0. {
+            return None;
+        }
+        let ms = |cells: f32| f64::from(cells / per_ms);
+        // The fewest rows it is drawn on; the hair is for the division above.
+        let tall = ((note.off_ms - note.on_ms) as f32 * per_ms + 1e-3).floor() - 1.;
+        // The columns to try for a plate `wide`: the middle, then either side.
+        let columns = |wide: f32| {
+            let slack = w - wide;
+            [(slack / 2.).floor(), 0., slack].map(|aside| x + aside)
+        };
+        // Free of the others from `from` to `to`: of those drawn over the note only when the plate
+        // lies on the note itself, of all of them when it does not.
+        let free = |left: f32, wide: f32, from: f64, to: f64, on_note: bool| {
+            notes.iter().enumerate().all(|(other, near)| {
+                let over = (is_black(near.key), other) > (is_black(note.key), own);
+                if other == own || (on_note && !over) {
+                    return true;
+                }
+                let (mut x, mut w) = self.column(near.key);
+                // The shortest is still two cells high, from its end down.
+                let start = near.on_ms.min(near.off_ms - ms(2.));
+                let mut end = near.off_ms;
+                if !on_note {
+                    // The other's finger may be out of it too: above it, or wider than it.
+                    if near.key != note.key {
+                        end += ms(PLATES[2].h);
+                    }
+                    if w < PLATES[2].w {
+                        (x, w) = (x - 1., w + 2.);
+                    }
+                }
+                x >= left + wide || x + w <= left || start >= to || end <= from
+            })
+        };
+        for plate in PLATES.into_iter().filter(|plate| plate.h <= tall) {
+            // A note one cell wide may be hidden behind its finger, never two cells to a side.
+            let on_note = plate.w <= w;
+            if !on_note && (plate != PLATES[2] || w + 1. < plate.w) {
+                continue;
+            }
+            let lift = if tall >= plate.h + 2. { 1. } else { 0. };
+            // Two rows more: the one between two notes, and one for the rounding.
+            let to = note.on_ms + ms(plate.h + lift + 2.);
+            let found = columns(plate.w)
+                .into_iter()
+                .find(|&x| free(x, plate.w, note.on_ms, to, on_note));
+            if let Some(x) = found {
+                return Some(Finger {
+                    x,
+                    plate,
+                    above: false,
+                    lift,
+                });
+            }
+        }
+        if tall >= PLATES[2].h {
+            // It has the room, but others lie over its foot: above it, the figure would be far
+            // from where it is played.
+            return None;
+        }
+        let plate = PLATES[2];
+        let to = note.off_ms + ms(plate.h + 1.);
+        columns(plate.w)
+            .into_iter()
+            .find(|&x| free(x, plate.w, note.off_ms, to, false))
+            .map(|x| Finger {
+                x,
+                plate,
+                above: true,
+                lift: 0.,
+            })
+    }
+
+    /// The plate of `finger`, of `note`, at `position`; none while a part of it is still to come or
+    /// once the keys hide it whole.
+    fn plate(&self, finger: &Finger, note: &Note, position: f64) -> Option<Rect> {
+        let bottom = match finger.above {
+            true => self.row(note.off_ms, position),
+            false => self.row(note.on_ms, position) - 1. - finger.lift,
+        };
+        let top = bottom - finger.plate.h;
+        (top >= 0. && top < self.area)
+            .then(|| Rect::new(finger.x, top, finger.plate.w, finger.plate.h))
+    }
+
     /// Where a note from `on_ms` to `off_ms` is drawn at `position`, cut to the falling area;
     /// none when it is not in it.
     fn note(&self, key: u8, on_ms: f64, off_ms: f64, position: f64) -> Option<Rect> {
         if off_ms <= position || on_ms > position + LOOKAHEAD_MS || !self.keyboard.shows(key) {
             return None;
         }
-        let y = |ms: f64| (self.area - (ms - position) as f32 * self.per_ms()).round();
-        let bottom = y(on_ms).min(self.area);
-        let top = y(off_ms).max(0.);
-        let (x, w) = self.key(key);
-        // A cell apart from its neighbours, and from the note after it on the same key.
-        Some(Rect::new(
-            x + 1.,
-            top,
-            (w - 2.).max(1.),
-            (bottom - top - 1.).max(2.),
-        ))
+        let bottom = self.row(on_ms, position).min(self.area);
+        let top = self.row(off_ms, position).max(0.);
+        let (x, w) = self.column(key);
+        // A cell apart from the note after it on the same key.
+        Some(Rect::new(x, top, w, (bottom - top - 1.).max(2.)))
     }
 }
 
@@ -219,6 +368,27 @@ fn note_cells(rect: Rect, color: Hsla) -> Vec<(Rect, Hsla)> {
         }
     }
     cells
+}
+
+/// The pixels of the figure of `finger` in the middle of `plate`, in cells: a pixel of the face is a
+/// quarter of one, so these alone are not whole cells, but whole pixels of the window.
+fn figure_cells(finger: u8, plate: Rect, times: f32) -> Vec<Rect> {
+    let Some((wide, high, runs)) = pixel::finger(finger) else {
+        return Vec::new();
+    };
+    let cells = |pixels: f32| pixels / CELL;
+    let middle =
+        |room: f32, pixels: usize| cells(((room * CELL - pixels as f32 * times) / 2.).floor());
+    let (left, top) = (
+        plate.x + middle(plate.w, wide),
+        plate.y + middle(plate.h, high),
+    );
+    runs.into_iter()
+        .map(|(x, y, run)| {
+            let of = |n: usize| cells(n as f32 * times);
+            Rect::new(left + of(x), top + of(y), of(run), cells(times))
+        })
+        .collect()
 }
 
 /// `pixels` on the grid: the nearest whole number of cells.
@@ -345,6 +515,16 @@ fn paint(
     let coming = &timeline.notes()[..timeline
         .notes()
         .partition_point(|note| note.on_ms <= position + LOOKAHEAD_MS)];
+    // A note's colour, its judgement flashing on it while it is near the keys.
+    let color_of = |index: usize, note: &Note| {
+        let color = Look::hand(note.hand, is_black(note.key));
+        match shown.flashes.on_note(index, now) {
+            Some(f) if (note.on_ms - position).abs() <= flash::NEAR_MS => {
+                mix(color, look.inks.get(f.grade), flash::TINT * f.strength(now))
+            }
+            _ => color,
+        }
+    };
     let mut sounding: [Option<Hand>; 128] = [None; 128];
     for black in [false, true] {
         for (index, note) in coming
@@ -356,17 +536,45 @@ fn paint(
                 sounding[usize::from(note.key)] = Some(note.hand);
             }
             if let Some(rect) = layout.note(note.key, note.on_ms, note.off_ms, position) {
-                let color = Look::hand(note.hand, black);
-                let color = match shown.flashes.on_note(index, now) {
-                    Some(f) if (note.on_ms - position).abs() <= flash::NEAR_MS => {
-                        mix(color, look.inks.get(f.grade), flash::TINT * f.strength(now))
-                    }
-                    _ => color,
-                };
-                for (cell, color) in note_cells(rect, color) {
+                for (cell, color) in note_cells(rect, color_of(index, note)) {
                     quad(cell, color);
                 }
             }
+        }
+    }
+    // Their fingers, over them all; the keys, drawn next, hide them as they hide the notes. The
+    // notes around the area count too: one just gone or just to come leaves the places as they are.
+    let around = f64::from(FINGER_REACH / layout.per_ms());
+    let end = timeline
+        .notes()
+        .partition_point(|note| note.on_ms <= position + LOOKAHEAD_MS + around);
+    let (indices, near): (Vec<usize>, Vec<&Note>) = timeline.notes()[..end]
+        .iter()
+        .enumerate()
+        .filter(|(_, note)| note.off_ms > position - around && keyboard.shows(note.key))
+        .unzip();
+    for (own, (&index, &note)) in indices.iter().zip(&near).enumerate() {
+        let Some(figure) = timeline.finger(note) else {
+            continue;
+        };
+        if note.off_ms <= position {
+            continue;
+        }
+        let Some(finger) = layout.finger(own, &near) else {
+            continue;
+        };
+        let Some(plate) = layout.plate(&finger, note, position) else {
+            continue;
+        };
+        let ink = match finger.above {
+            true => look.text,
+            false => {
+                quad(plate, Look::outline(color_of(index, note)));
+                hex(theme::PAPER)
+            }
+        };
+        for run in figure_cells(figure, plate, finger.plate.times) {
+            quad(run, ink);
         }
     }
     // Now: a dashed line across, where the notes meet the keys.
@@ -549,13 +757,13 @@ mod tests {
     };
 
     use super::{
-        CELL, KEY_CONTRAST, LOOKAHEAD_MS, Layout, Look, Rect, falling, note_cells, on_grid,
-        word_place, word_tall,
+        CELL, KEY_CONTRAST, LOOKAHEAD_MS, Layout, Look, PLATES, Rect, falling, figure_cells,
+        note_cells, on_grid, word_place, word_tall,
     };
     use crate::effects::{Effects, Strength};
     use crate::flash::{self, FLASH, Flashes};
     use crate::judge::{Grade, Judgement};
-    use crate::keyboard::{Keyboard, Lights};
+    use crate::keyboard::{Keyboard, Lights, is_black};
     use crate::theme;
     use crate::timeline::{Hand, Note, Timeline};
 
@@ -685,6 +893,194 @@ mod tests {
                 assert!(ratio >= KEY_CONTRAST, "{name}: {ratio:.2} with {what}");
             }
         }
+    }
+
+    /// Two octaves from C3 with room: white keys of 10 cells, over 125 cells of height.
+    fn roomy() -> Layout {
+        Layout::new(Keyboard::fit(48, 71), 560., 500.)
+    }
+
+    fn note(key: u8, on_ms: f64, off_ms: f64) -> Note {
+        Note {
+            key,
+            velocity: 80,
+            on_ms,
+            off_ms,
+            hand: Hand::Right,
+            part: 0,
+            measure: 0,
+            element: None,
+        }
+    }
+
+    /// Where the finger of the first of `notes` goes: how many times the face's size, and whether
+    /// it is above the note.
+    fn first(layout: Layout, notes: &[Note]) -> Option<(f32, bool)> {
+        let notes: Vec<&Note> = notes.iter().collect();
+        layout.finger(0, &notes).map(|f| (f.plate.times, f.above))
+    }
+
+    #[test]
+    fn a_finger_is_at_the_foot_of_its_note_as_large_as_it_can_be() {
+        // A cell is 30 ms here.
+        let layout = roomy();
+        assert_eq!(first(layout, &[note(60, 0., 900.)]), Some((2., false)));
+        let (long, position) = (note(60, 900., 1_800.), 300.);
+        let finger = layout.finger(0, &[&long]).unwrap();
+        let plate = layout.plate(&finger, &long, position).unwrap();
+        let rect = layout.note(60, 900., 1_800., position).unwrap();
+        // In its middle, its outline showing under it.
+        assert_eq!(plate, Rect::new(rect.x + 2., rect.y + rect.h - 7., 4., 6.));
+        // Less room, a smaller figure; a black key's note has enough for the large one.
+        assert_eq!(first(layout, &[note(60, 0., 150.)]), Some((1., false)));
+        assert_eq!(first(layout, &[note(61, 0., 900.)]), Some((2., false)));
+        // A keyboard of narrow keys: 3 cells to a white key's note, 1 to a black one's.
+        for key in [60, 61] {
+            let narrow = first(self::layout(), &[note(key, 0., 900.)]);
+            assert_eq!(narrow, Some((1., false)), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_note_too_short_has_its_finger_above_it_where_nothing_else_is() {
+        let layout = roomy();
+        let short = note(60, 0., 60.);
+        assert_eq!(first(layout, &[short]), Some((1., true)));
+        // Struck again at once: the figure would be on the next note. Later, there is room.
+        assert_eq!(first(layout, &[short, note(60, 70., 900.)]), None);
+        let later = [short, note(60, 210., 900.)];
+        assert_eq!(first(layout, &later), Some((1., true)));
+        // The keys around it do not count but where they reach into its column.
+        let around = [short, note(59, 0., 900.), note(61, 0., 900.)];
+        assert_eq!(first(layout, &around), Some((1., true)));
+    }
+
+    #[test]
+    fn no_finger_hides_a_note_nor_is_hidden() {
+        // Clusters of every length on neighbouring keys, black and white, against each other.
+        let mut notes: Vec<Note> = (0..240u32)
+            .map(|n| {
+                let key = 54 + (n * 7 % 12) as u8;
+                let on = f64::from(n / 3) * 90.;
+                note(key, on, on + f64::from(40 + n * 53 % 400))
+            })
+            .collect();
+        notes.sort_by(|a, b| a.on_ms.total_cmp(&b.on_ms).then(a.key.cmp(&b.key)));
+        let notes: Vec<&Note> = notes.iter().collect();
+        let apart = |a: Rect, b: Rect| {
+            a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+        };
+        for layout in [layout(), roomy()] {
+            let places: Vec<_> = (0..notes.len())
+                .map(|own| layout.finger(own, &notes))
+                .collect();
+            assert!(places.iter().flatten().any(|f| f.above));
+            assert!(places.iter().flatten().any(|f| !f.above));
+            assert!(places.iter().any(Option::is_none));
+            for step in 0..60 {
+                let position = f64::from(step) * 47.3;
+                let drawn: Vec<(usize, bool, Rect)> = places
+                    .iter()
+                    .enumerate()
+                    .filter(|&(own, _)| notes[own].off_ms > position)
+                    .filter_map(|(own, finger)| {
+                        let finger = (*finger)?;
+                        let plate = layout.plate(&finger, notes[own], position)?;
+                        let rect = layout.column(notes[own].key);
+                        let on_note = !finger.above && plate.w <= rect.1;
+                        Some((own, on_note, plate))
+                    })
+                    .collect();
+                for (at, &(own, on_note, plate)) in drawn.iter().enumerate() {
+                    for (other, near) in notes.iter().enumerate() {
+                        let over = (is_black(near.key), other) > (is_black(notes[own].key), own);
+                        if other == own || (on_note && !over) {
+                            continue;
+                        }
+                        let rect = layout.note(near.key, near.on_ms, near.off_ms, position);
+                        assert!(
+                            rect.is_none_or(|rect| apart(plate, rect)),
+                            "{:?} has its finger on {near:?}",
+                            notes[own]
+                        );
+                    }
+                    for &(other, _, second) in &drawn[at + 1..] {
+                        assert!(apart(plate, second), "{own} and {other} at {position}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_figure_is_inside_its_plate_on_whole_pixels() {
+        for plate in PLATES {
+            for finger in 1..=5 {
+                let room = Rect::new(10., 20., plate.w, plate.h);
+                let runs = figure_cells(finger, room, plate.times);
+                assert!(!runs.is_empty());
+                for run in runs {
+                    assert!(
+                        run.x >= room.x && run.x + run.w <= room.x + room.w,
+                        "{run:?}"
+                    );
+                    assert!(
+                        run.y >= room.y && run.y + run.h <= room.y + room.h,
+                        "{run:?}"
+                    );
+                    for value in [run.x, run.y, run.w, run.h] {
+                        assert_eq!((value * CELL).fract(), 0., "{run:?}");
+                    }
+                }
+            }
+        }
+        assert!(figure_cells(6, Rect::new(0., 0., 4., 6.), 2.).is_empty());
+    }
+
+    #[test]
+    fn a_finger_reads_on_both_hands_and_on_the_ground_in_both_shades() {
+        for hand in [Hand::Right, Hand::Left] {
+            for black in [false, true] {
+                let ratio = contrast(hex(theme::PAPER), Look::outline(Look::hand(hand, black)));
+                assert!(ratio >= 4.5, "{hand:?}, black key {black}: {ratio:.2}");
+            }
+        }
+        for shade in [Shade::Dark, Shade::Light] {
+            let look = Look::of(&theme::nocturne(shade));
+            let ratio = contrast(look.text, look.ground);
+            assert!(ratio >= 4.5, "{shade:?}: {ratio:.2}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_fingers_of_a_score_are_drawn_and_nothing_else_changes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let folder = tempfile::tempdir().unwrap();
+        let engraver = crate::engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let piece = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/five-fingers.musicxml");
+        let engraved = engraver.engrave(&piece).unwrap();
+        let plain =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let fingered = plain.clone().with_fingers(&engraved.fingers);
+        let mut draw = |timeline: Timeline| {
+            let (_, cx) = cx.add_window_view(|_, _| Paused(Arc::new(timeline)));
+            cx.simulate_resize(size(px(1_200.), px(600.)));
+            cx.run_until_parked();
+            painted(cx)
+        };
+        let (without, with) = (draw(plain), draw(fingered));
+        // The same quads in the same order, with the figures among them.
+        let mut all = with.iter();
+        assert!(without.iter().all(|quad| all.any(|other| other == quad)));
+        let added = |color: Hsla| {
+            let count = |quads: &[(_, Hsla)]| quads.iter().filter(|q| q.1 == color).count();
+            count(&with) - count(&without)
+        };
+        assert!(added(hex(theme::PAPER)) > 0, "on their notes");
     }
 
     /// A piece paused at its start, drawn as the play screen draws it: nothing asks for a frame.
