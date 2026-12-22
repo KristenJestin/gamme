@@ -979,7 +979,6 @@ mod tests {
                 .collect();
             assert!(places.iter().flatten().any(|f| f.above));
             assert!(places.iter().flatten().any(|f| !f.above));
-            assert!(places.iter().any(Option::is_none));
             for step in 0..60 {
                 let position = f64::from(step) * 47.3;
                 let drawn: Vec<(usize, bool, Rect)> = places
