@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{
-    Button, Card, EmptyLine, Icon, ListCard, Listing, Menu, PageHeader, Section, Toast, TreeRow,
-    Type as _, meta, palette, space, toast,
+    Button, Card, EmptyLine, Icon, ListCard, ListRow, Listing, Menu, PageHeader, Section, Toast,
+    Type as _, icon, palette, space, toast,
 };
 use gpui_kit::*;
 
@@ -337,26 +337,27 @@ impl Home {
             let at = usize::from(level) - 1;
             let open = self.unfolded[at];
             let said = summary(rows.iter(), self.shelf.read(cx), narrow);
-            let head = TreeRow::new(
+            // The level leads its own card, which folds down to it.
+            let glyph = if open { Icon::Chevron } else { Icon::Next };
+            let head = ListRow::new(
                 ElementId::Name(format!("level-{level}").into()),
                 format!("Level {level} \u{b7} {}", LEVEL_NAMES[at].0),
             )
-            .top()
-            .expanded(open)
-            .trailing(meta(said, cx))
+            .leading(icon(glyph).text_color(palette(cx).faint))
+            .meta(said)
+            .decorate(move |row| row.aria_expanded(open))
             .on_click(cx.listener(move |this, _, _, cx| this.fold(at, cx)));
-            let mut group = div().flex().flex_col().gap(space::SM).child(head);
+            let mut card =
+                ListCard::new(ElementId::Name(format!("level-{level}-list").into())).row(head);
             if open {
-                let mut card = ListCard::new(ElementId::Name(format!("level-{level}-list").into()));
                 for row in &rows {
                     let menu = self
                         .dialogs
                         .update(cx, |dialogs, cx| dialogs.row_menu(row, cx));
                     card = card.row(level_row(row, &self.shelf, menu, now, narrow, cx));
                 }
-                group = group.child(card);
             }
-            section = section.child(group);
+            section = section.child(card);
         }
         Some(section)
     }
@@ -477,12 +478,15 @@ mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{
+        AppContext as _, ElementId, Entity, TestAppContext, VisualTestContext, px, size,
+    };
 
     use super::Home;
     use crate::repositories::OWN;
     use crate::repositories::testing::{World, score};
     use crate::shelf::Shelf;
+    use crate::shelf_view::id_of;
     use crate::theme;
     use crate::update::testing::Fake;
     use crate::updates::Updates;
@@ -496,7 +500,7 @@ mod tests {
     }
 
     impl Shown<'_> {
-        fn has(&mut self, id: &'static str) -> bool {
+        fn has(&mut self, id: impl Into<ElementId>) -> bool {
             self.cx.run_until_parked();
             self.cx.update(|window, _| window.try_find(id).is_some())
         }
@@ -542,9 +546,13 @@ mod tests {
         assert!(shown.has("start"));
         assert!(shown.has("pieces-empty"));
         // The first level is unfolded, and folds.
-        assert!(shown.has("level-1-list"));
+        let row = shown.shelf.read_with(shown.cx, |shelf, _| {
+            ElementId::Name(format!("row-{}", id_of(&shelf.first().unwrap().place)).into())
+        });
+        assert!(shown.has(row.clone()));
         shown.home.update(shown.cx, |home, cx| home.fold(0, cx));
-        assert!(!shown.has("level-1-list"));
+        assert!(shown.has("level-1"));
+        assert!(!shown.has(row));
 
         shown.shelf.update(shown.cx, |shelf, cx| {
             let place = shelf.first().unwrap().place.clone();
