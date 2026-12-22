@@ -713,6 +713,19 @@ mod tests {
                 ),
             ),
             (
+                "a score written measure by measure",
+                "a.musicxml",
+                song("", "")
+                    .replace("score-partwise", "score-timewise")
+                    .replace("<part id=\"P1\">", "")
+                    .replace("</part>", "")
+                    .replace(
+                        "<measure number=\"1\">",
+                        "<measure number=\"1\"><part id=\"P1\">",
+                    )
+                    .replace("</measure>", "</part></measure>"),
+            ),
+            (
                 "a group that ends before it starts",
                 "a.musicxml",
                 song(
