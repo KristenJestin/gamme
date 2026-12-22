@@ -283,12 +283,14 @@ fresh_home() {
 # Runs install.sh as `curl … | sh -s -- <args>` does, from a folder that is not the clone, with
 # the API $api_root (a folder of the server, or an address with ://).
 api_root=api
+# The folder of a `sync` put before the system's, when a test needs one.
+sync_folder=
 install_sh() {
   local api=$api_root
   case "$api" in *://*) ;; *) api="$base/$api" ;; esac
   status=0
   (cd "$tmp/cwd" && env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" \
-    TMPDIR="$home/tmp" GAMME_RELEASES="$api" "${shell[@]}" -s -- "$@" <"$script" >"$tmp/out" 2>"$tmp/err") ||
+    TMPDIR="$home/tmp" PATH="${sync_folder:+$sync_folder:}$PATH" GAMME_RELEASES="$api" "${shell[@]}" -s -- "$@" <"$script" >"$tmp/out" 2>"$tmp/err") ||
     status=$?
 }
 installed() { [ -x "$bin/gamme" ] && [ "$("$bin/gamme" --version)" = "$1" ]; }
@@ -480,6 +482,51 @@ install_sh --version 0.6.2
 check "an archive that cannot be unpacked: exit 1, said, nothing replaced nor left" \
   eval 'exited 1 && said "cannot unpack gamme-0.6.2" && kept'
 
+# The new binary is on the disk before it is renamed over the former one, its folder after: a `sync`
+# that writes what it was given and the build in place then, and fails for the one $fails names.
+fresh_home flushed
+install_sh --version 0.1.0
+mkdir "$tmp/sync"
+printf '#!/bin/sh\necho "${1##*/} $("$HOME/.local/bin/gamme" --version)" >>"%s"\n[ "${1##*/}" != "$(cat "%s")" ]\n' \
+  "$tmp/synced" "$tmp/fails" >"$tmp/sync/sync"
+chmod 0755 "$tmp/sync/sync"
+sync_folder="$tmp/sync"
+: >"$tmp/synced"
+echo gamme >"$tmp/fails"
+install_sh --version 0.1.1
+check "a new binary that cannot be flushed: exit 1, said, nothing replaced nor left" \
+  eval 'exited 1 && said "cannot be written to the disk: nothing was installed" && kept'
+: >"$tmp/synced"
+echo none >"$tmp/fails"
+install_sh --version 0.1.1
+printf '%s\n' "gamme gamme 0.1.0 (stable, 0123456789ab)" "bin gamme 0.1.1 (stable, 0123456789ab)" >"$tmp/expected"
+check "the new binary is flushed before the rename, its folder after" \
+  eval 'exited 0 && cmp -s "$tmp/synced" "$tmp/expected"'
+echo bin >"$tmp/fails"
+install_sh --version 0.1.0
+check "a folder that cannot be flushed is said, not undone" \
+  eval 'exited 0 && said "a power cut now could bring the former version back" && kept'
+
+# While an update holds the folder, between reading which build is in place and replacing it, an
+# install waits: its new binary flushed, the former one still there.
+echo none >"$tmp/fails"
+: >"$tmp/synced"
+exec 8<"$bin"
+flock 8
+install_sh --version 0.1.1 8<&- &
+for _ in $(seq 100); do
+  [ -s "$tmp/synced" ] && break
+  sleep 0.05
+done
+sleep 0.5
+check "an install waits for the update that is replacing the binary" \
+  eval '[ -s "$tmp/synced" ] && installed "gamme 0.1.0 (stable, 0123456789ab)"'
+exec 8<&-
+wait "$!"
+check "an install that waited is done once the update ends" \
+  eval 'installed "gamme 0.1.1 (stable, 0123456789ab)" && nothing_beside'
+sync_folder=
+
 # What an update killed midway left beside the binary goes, and nothing else. No process has the id
 # $gone: Linux gives none above 4194304.
 gone=4999999
@@ -623,6 +670,7 @@ else
   make_archive "$n.6.0" stable no-archive
   make_archive "$n.6.1" stable no-sum
   make_archive "$n.6.2" stable cut
+  make_archive "$n.9.0" stable
   # What a plain update of this build takes: its own channel's, and for an alpha its branch's.
   own=
   case "$built" in
@@ -644,7 +692,7 @@ else
     releases | raised
     if [ -n "$own" ]; then echo "$own 2026-11-08T10:00:00Z"; fi
   } | make_api up "$n.1.1"
-  for version in "$this" 0.0.0 "$n.6.0" "$n.6.1" "$n.6.2"; do tag_only up "$version"; done
+  for version in "$this" 0.0.0 "$n.6.0" "$n.6.1" "$n.6.2" "$n.9.0"; do tag_only up "$version"; done
   released | raised | make_api up-released "$n.1.2"
   echo "$n.1.1 2026-11-05T09:00:00Z" | make_api up-only-stable "$n.1.1"
   echo "$this 2026-11-05T09:00:00Z" | make_api up-same "$this"
@@ -772,7 +820,8 @@ else
   touch -h -d '2 hours ago' "$bin/.gamme.new"
   update_sh --version "$this"
   check "update: a link named as an install's file stays" eval 'exited 0 && [ -L "$bin/.gamme.new" ]'
-  # An update and an install that run while another update unpacks: it ends as if it were alone.
+  # An update and an install that run while another update unpacks: it ends as if it were alone. The
+  # install leaves a newer beta, but the channel was changed on purpose, so it goes back to stable.
   fresh_binary update-meets
   {
     printf '#!/bin/sh\nPATH=%q\nexport PATH\n' "$PATH"
@@ -788,6 +837,41 @@ else
   check "update: another update and an install meanwhile leave a running one's files" \
     eval 'exited 0 && installed "gamme $n.1.1 (stable, 0123456789ab)" && nothing_beside &&
       grep -qF "already $this" "$tmp/met" && grep -qF "Installed $n.1.2-beta.3" "$tmp/met"'
+
+  # A newer build that another update puts in place while this one unpacks is still there at the end.
+  mkdir "$tmp/tar-newer"
+  {
+    printf '#!/bin/sh\nPATH=%q\nexport PATH\n' "$PATH"
+    printf '"$HOME/.local/bin/gamme" update --version "%s" >>"%s" 2>&1\n' "$n.9.0" "$tmp/met"
+    printf 'exec tar "$@"\n'
+  } >"$tmp/tar-newer/tar"
+  chmod 0755 "$tmp/tar-newer/tar"
+  newer_kept() {
+    exited 0 && installed "gamme $n.9.0 (stable, 0123456789ab)" && nothing_beside &&
+      said "Gamme $n.9.0, newer than $1, was installed meanwhile: nothing was replaced" &&
+      grep -qF "is now $n.9.0" "$tmp/met"
+  }
+  update_meeting_newer() {
+    : >"$tmp/met"
+    tar_folder="$tmp/tar-newer"
+    update_sh "$@"
+    tar_folder=
+  }
+  fresh_binary update-newer
+  update_meeting_newer
+  check "update: a newer build put in place meanwhile stays, said, exit 0" \
+    eval 'newer_kept "${own_taken%% *}" && nothing_chosen'
+  fresh_binary update-newer-chosen
+  update_meeting_newer --channel stable
+  check "update: it stays when the channel asked for is its own, which is remembered" \
+    eval 'newer_kept "$n.1.1" && chosen "\"channel\":\"stable\""'
+  fresh_binary update-newer-version
+  update_meeting_newer --version "$n.1.1"
+  check "update: it stays when an older version was asked for" newer_kept "$n.1.1"
+  fresh_binary update-newer-forced
+  update_meeting_newer --version "$n.1.1" --force
+  check "update: --force replaces it" \
+    eval 'exited 0 && installed "gamme $n.1.1 (stable, 0123456789ab)" && grep -qF "is now $n.9.0" "$tmp/met"'
 
   # Channels, remembered between updates.
   fresh_binary update-beta
