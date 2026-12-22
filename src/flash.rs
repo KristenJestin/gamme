@@ -65,8 +65,12 @@ const STEPS: [(u32, &str); 10] = [
     (1000, "combo 1000"),
 ];
 /// A judgement comes at most this long after those that follow it in the piece (a miss is said
-/// late): one further behind is another run's.
+/// late), or, when the clock stopped between the two (a pause, the wait), this close before them
+/// in it, in ms: one further behind on both counts is another run's.
 const BEHIND: Duration = Duration::from_secs(1);
+const BEHIND_MS: f64 = 1_000.;
+/// A key lights up again for a perfect no sooner than this: fewer than three times a second.
+const CALM: Duration = Duration::from_millis(350);
 /// The notes struck last that are kept, to count again those that follow a miss said late.
 const RECENT: usize = 32;
 
@@ -115,6 +119,8 @@ pub struct Flash {
     pub at: Instant,
     /// One more at each judgement: two flashes of one key do not throw the same particles.
     pub seed: u32,
+    /// Whether a perfect lights its key up (`effects.rs`): not when it did a moment before.
+    pub light: bool,
 }
 
 impl Flash {
@@ -199,12 +205,10 @@ impl Combo {
             at_ms: judgement.at_ms,
             at,
         };
-        let another_run = self
-            .hits
-            .iter()
-            .flatten()
-            .chain(&self.broken)
-            .any(|old| said.before(old) && at.saturating_duration_since(old.at) > BEHIND);
+        let another_run = self.hits.iter().flatten().chain(&self.broken).any(|old| {
+            let far = said.pass < old.pass || old.at_ms - said.at_ms > BEHIND_MS;
+            said.before(old) && far && at.saturating_duration_since(old.at) > BEHIND
+        });
         if another_run {
             *self = Self::default();
         }
@@ -248,15 +252,27 @@ impl Flashes {
         {
             self.shown.pop_front();
         }
+        let light = judgement.grade == Grade::Perfect
+            && !self.shown.iter().any(|flash| {
+                let lately = at.saturating_duration_since(flash.at) < CALM;
+                flash.light && flash.key == judgement.key && lately
+            });
         self.shown.push_back(Flash {
             grade: judgement.grade,
             key: judgement.key,
             note: judgement.note,
             at,
             seed: self.seeds,
+            light,
         });
         self.seeds = self.seeds.wrapping_add(1);
-        if let Some(count) = self.combo.add(judgement, at)
+        let before = self.combo.count;
+        let count = self.combo.add(judgement, at);
+        if self.combo.count < before {
+            // Broken: its last step is said no more.
+            self.step = None;
+        }
+        if let Some(count) = count
             && let Some((_, text)) = STEPS.iter().find(|(step, _)| *step == count)
         {
             self.step = Some(Step { text, at });
@@ -432,6 +448,7 @@ mod tests {
             note: Some(0),
             at: start,
             seed: 0,
+            light: false,
         };
         assert_eq!(flash.strength(start), 1.);
         assert_eq!(flash.rise(start), 0.);
@@ -536,6 +553,53 @@ mod tests {
         run.push((Grade::Missed, 0, 900., 1_250));
         run.extend((13..20).map(hit));
         assert_eq!(steps(&run), ["combo 10", "combo 10"]);
+    }
+
+    #[test]
+    fn a_combo_goes_on_after_the_clock_stopped() {
+        // Two notes 20 ms apart in the piece, the later one struck two seconds before the other: a
+        // chord spread under the wait, or a pause between the two.
+        let mut run: Vec<_> = (0..8u32)
+            .map(|n| (Grade::Perfect, 0, f64::from(n) * 100., n * 100))
+            .collect();
+        run.push((Grade::Perfect, 0, 920., 900));
+        run.push((Grade::Perfect, 0, 900., 2_900));
+        assert_eq!(steps(&run), ["combo 10"]);
+    }
+
+    #[test]
+    fn a_step_is_said_no_more_once_the_combo_is_broken() {
+        let start = Instant::now();
+        let mut flashes = Flashes::default();
+        let at = |grade, n: u32| Judgement {
+            at_ms: f64::from(n) * 50.,
+            ..judged(grade, 60, None)
+        };
+        for n in 0..10 {
+            flashes.add(&at(Grade::Perfect, n), start + n * 50 * MS);
+        }
+        let now = start + 500 * MS;
+        assert!(flashes.step(now).is_some());
+        flashes.add(&at(Grade::Wrong, 10), now);
+        assert_eq!(flashes.step(now), None);
+    }
+
+    #[test]
+    fn a_key_repeated_fast_does_not_light_up_each_time() {
+        let start = Instant::now();
+        let mut flashes = Flashes::default();
+        let mut lights = 0;
+        for n in 0..20 {
+            let now = start + n * 100 * MS;
+            flashes.add(&judged(Grade::Perfect, 60, None), now);
+            lights += u32::from(flashes.newest(now).next().unwrap().light);
+        }
+        // Every 400 ms of two seconds.
+        assert_eq!(lights, 5);
+        // Another key has its own.
+        let now = start + 1_950 * MS;
+        flashes.add(&judged(Grade::Perfect, 62, None), now);
+        assert!(flashes.newest(now).next().unwrap().light);
     }
 
     #[test]

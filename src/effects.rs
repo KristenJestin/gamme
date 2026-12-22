@@ -6,7 +6,7 @@
 //!   and late, in their colour), its word pops up and falls back.
 //! - **Combo**: at each step (10, 25, 50...) the count pops over the keys, and a wave runs along
 //!   them from their middle.
-//! - **Wrong and missed**, kept light: the wrong key shakes once, under a low red mist; a missed
+//! - **Wrong and missed**, kept light: the wrong key shakes once, aside and back, under a low red mist; a missed
 //!   note leaves a little grey dust.
 //! - **Keys**: a key the player strikes springs back once before it settles, and puffs.
 //!
@@ -31,7 +31,8 @@ use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights};
 use crate::theme;
 
-/// The most quads the effects add to a frame.
+/// The most quads the effects add to a frame, but for the count of a combo's step (one word) and
+/// the keys' own.
 pub const MOST: usize = 400;
 
 /// How fast what is thrown up falls back, in cells per second, per second.
@@ -192,10 +193,10 @@ impl Effects {
     }
 
     /// How much of white the key of `flash` takes over its colour at `now`: a perfect's first
-    /// moment.
+    /// moment, unless the key lit up just before.
     pub fn heat(self, flash: &Flash, now: Instant) -> f32 {
         let ms = flash.ms(now);
-        if flash.grade != Grade::Perfect || ms >= 90. || !self.draws(Effect::Glow) {
+        if !flash.light || ms >= 90. || !self.draws(Effect::Glow) {
             return 0.;
         }
         self.level([0.25, 0.45, 0.65]) * (1. - ms / 90.)
@@ -206,8 +207,8 @@ impl Effects {
         if flash.grade != Grade::Wrong || !self.draws(Effect::Shake) {
             return 0.;
         }
-        let swings = self.level([[1., -1., 0., 0.], [1., -1., 1., -1.], [2., -2., 1., -1.]]);
-        let at = (flash.ms(now) / 45.) as usize;
+        let swings = self.level([[1., 0.], [1., -1.], [2., -2.]]);
+        let at = (flash.ms(now) / 60.) as usize;
         swings.get(at).copied().unwrap_or(0.)
     }
 
@@ -218,13 +219,7 @@ impl Effects {
             return 0.;
         };
         let (from, to, lift) = self.level([(40., 80., 1.), (40., 110., 1.), (35., 110., LIP)]);
-        if (from..to).contains(&ms) {
-            lift
-        } else if self.strength == Strength::Strong && (150. ..200.).contains(&ms) {
-            1.
-        } else {
-            0.
-        }
+        if (from..to).contains(&ms) { lift } else { 0. }
     }
 
     /// How far the word of `flash` has risen at `now`, in [`crate::flash::RISE`]s: a perfect's
@@ -314,7 +309,11 @@ pub fn restore(cx: &mut App) {
             .background_executor()
             .spawn(async { config::load().0.effects })
             .await;
-        cx.update(|cx| cx.set_global(kept));
+        cx.update(|cx| {
+            cx.set_global(kept);
+            // Nothing looks at the global but the next paint, which may be long to come.
+            cx.refresh_windows();
+        });
     })
     .detach();
 }
@@ -543,7 +542,7 @@ pub fn draw(
         let ms = flash.ms(now);
         match flash.grade {
             Grade::Perfect | Grade::Good | Grade::Late => {
-                if flash.grade == Grade::Perfect && effects.draws(Effect::Glow) {
+                if flash.light && effects.draws(Effect::Glow) {
                     let light = effects.level([(6, 0.25, 160.), (10, 0.4, 220.), (16, 0.55, 280.)]);
                     brush.column(flash.key, ms, light, inks.get(flash.grade));
                 }
@@ -643,13 +642,13 @@ mod tests {
         let lights = Lights::default();
         lights.press_at(60, start);
         let mut flashes = Flashes::default();
+        flashes.add(&judged(Grade::Wrong, 66, -10.), start);
         for n in 0..10u8 {
             flashes.add(
                 &judged(Grade::Perfect, 60 + n % 5, f64::from(n) * 10.),
                 start,
             );
         }
-        flashes.add(&judged(Grade::Wrong, 61, 200.), start);
         assert!(flashes.step(start).is_some());
         for ms in (0..700).step_by(10) {
             let now = start + ms * MS;
@@ -685,11 +684,11 @@ mod tests {
         let lights = Lights::default();
         lights.press_at(60, start);
         let mut flashes = Flashes::default();
+        flashes.add(&judged(Grade::Missed, 62, -2.), start);
+        flashes.add(&judged(Grade::Wrong, 64, -1.), start);
         for n in 0..10u8 {
             flashes.add(&judged(Grade::Perfect, 60, f64::from(n)), start);
         }
-        flashes.add(&judged(Grade::Missed, 62, 10.), start);
-        flashes.add(&judged(Grade::Wrong, 64, 11.), start);
         let does = |effects: Effects, now: Instant| {
             !drawn(effects, &flashes, &lights, now).is_empty()
                 || effects.counter(&flashes, now).is_some()

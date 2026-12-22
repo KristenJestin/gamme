@@ -162,6 +162,14 @@ impl Layout {
         )
     }
 
+    /// The left edge of a key `w` wide at `x` shaken `aside`, kept in the canvas.
+    fn shaken(&self, x: f32, w: f32, aside: f32) -> f32 {
+        if aside == 0. {
+            return x;
+        }
+        (x + aside).min(self.wide - w).max(0.)
+    }
+
     /// The height of `ms` of the piece in the falling area.
     fn per_ms(&self) -> f32 {
         self.area / LOOKAHEAD_MS as f32
@@ -262,8 +270,9 @@ pub fn falling(
             );
             meter::painted(started, now);
             // The judgements ask for their frames (the play screen); a key struck on a piece
-            // paused, for its own.
-            if effects::moving(shown.effects, keyboard, shown.lights, now) {
+            // paused, for its own. By the time it is, not the frame's: one moment held still (the
+            // effects' preview) asks for no more once it is past.
+            if effects::moving(shown.effects, keyboard, shown.lights, Instant::now()) {
                 window.request_animation_frame();
             }
         },
@@ -403,7 +412,7 @@ fn paint(
         let (fill, down, lip, aside) = pose(key, look.white);
         let sink = LIP - lip;
         quad(Rect::new(x, top, w, keys), look.gap);
-        let x = x + aside;
+        let x = layout.shaken(x, w, aside);
         quad(Rect::new(x + 1., top + sink, w - 1., keys - 1. - LIP), fill);
         quad(
             Rect::new(x + 1., top + keys - 1. - LIP + sink, w - 1., LIP - sink),
@@ -422,7 +431,7 @@ fn paint(
         let (x, w) = layout.key(key);
         let (fill, down, lip, aside) = pose(key, look.black);
         quad(Rect::new(x, top, w, black_height), look.rim);
-        let x = x + aside;
+        let x = layout.shaken(x, w, aside);
         quad(
             Rect::new(x + 1., top, (w - 2.).max(1.), black_height - 1.),
             fill,
