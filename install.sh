@@ -229,15 +229,18 @@ clear_leftovers() {
   done
 }
 
-# Renames the new binary $2 over the former one in the folder $1, while no `gamme update` is between
-# reading which build is in place and replacing it: it holds the folder locked then, a moment. Without
-# `flock`, or a lock that never comes, the install asked for goes on.
-place() {
-  if command -v flock >/dev/null 2>&1 &&
-    flock -w 60 "$1" mv -f "$2" "$1/gamme" 2>/dev/null; then
-    return 0
+# Holds the folder $1 locked until `release`, on the descriptor 9: no `gamme update`, nor another
+# install, is then between reading which build is in place and which channel is followed, and writing
+# them. Without `flock`, or a lock that never comes, the install asked for goes on.
+hold() {
+  if command -v flock >/dev/null 2>&1 && [ -r "$1" ]; then
+    exec 9<"$1"
+    flock -w 60 9 2>/dev/null || true
   fi
-  mv -f "$2" "$1/gamme"
+}
+
+release() {
+  exec 9<&-
 }
 
 # Removes what an install wrote, the files named here: no clone nor archive needed.
@@ -409,16 +412,11 @@ main() {
   # On the disk before the rename, which could reach it first: a power cut would leave the name on a
   # damaged binary. A `sync` that takes no file flushes everything, which does as well.
   sync "$beside/gamme" || fail "the new binary cannot be written to the disk: nothing was installed"
-  place "$bin" "$beside/gamme"
-  # Whichever build a power cut leaves now is whole: this is said, not undone.
-  sync "$bin" || say "install.sh: a power cut now could bring the former version back." >&2
-  # The binary is installed: the launcher's files failing (a folder that cannot be written) is
-  # said, not undone.
-  desktop_files "$work/unpacked/$folder" "$bin/gamme" "$data" ||
-    echo "install.sh: the launcher entry was not written: see above." >&2
-  say "Installed ${folder#gamme-} in $bin (gamme)."
-  # A channel installed is chosen: what `gamme update` remembered of another is forgotten, as the
-  # binary says its own. But a stable release the beta channel gave says stable: beta is kept.
+  hold "$bin"
+  mv -f "$beside/gamme" "$bin/gamme"
+  # In the same turn, so that the channel followed is that of the build in place. A channel installed
+  # is chosen: what `gamme update` remembered of another is forgotten, as the binary says its own. But
+  # a stable release the beta channel gave says stable: beta is kept.
   if [ -z "$version" ]; then
     case "$channel ${folder#gamme-}" in
       "beta "*-* | stable\ * | alpha\ *) rm -f "$state/gamme/update-channel.json" 2>/dev/null ;;
@@ -426,6 +424,14 @@ main() {
     esac ||
       say "install.sh: the $channel channel was not remembered: say \`gamme update --channel $channel\` once." >&2
   fi
+  # Whichever build a power cut leaves now is whole: this is said, not undone.
+  sync "$bin" || say "install.sh: a power cut now could bring the former version back." >&2
+  # The binary is installed: the launcher's files failing (a folder that cannot be written) is
+  # said, not undone. In the same turn too: two installs would write one temporary file.
+  desktop_files "$work/unpacked/$folder" "$bin/gamme" "$data" ||
+    echo "install.sh: the launcher entry was not written: see above." >&2
+  release
+  say "Installed ${folder#gamme-} in $bin (gamme)."
   # Installed is installed: a binary that cannot run here (a system library missing) is said,
   # not undone.
   if said=$("$bin/gamme" --version 2>&1); then
