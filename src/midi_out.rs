@@ -327,6 +327,9 @@ struct Link {
     lost: Arc<AtomicBool>,
     /// The device the port belongs to (`client`).
     device: String,
+    /// The instant it is, once a test moves the time itself.
+    #[cfg(test)]
+    at: Mutex<Option<Instant>>,
 }
 
 struct State {
@@ -377,7 +380,19 @@ impl Link {
             }),
             lost,
             device: client(&port.id).to_owned(),
+            #[cfg(test)]
+            at: Mutex::new(None),
         }
+    }
+
+    #[cfg(not(test))]
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    #[cfg(test)]
+    fn now(&self) -> Instant {
+        self.at.lock().unwrap().unwrap_or_else(Instant::now)
     }
 
     /// A port that is gone is not written to again.
@@ -413,7 +428,7 @@ impl Link {
         state.live[usize::from(key & 127)] = true;
         // His notes have his pedal, in a pause too: now, or as soon as the piece's are damped.
         state.pedal_wanted = state.pedal_up.is_some();
-        self.pedal_down_when_due(&mut state, Instant::now());
+        self.pedal_down_when_due(&mut state, self.now());
         if echo {
             self.send(
                 &mut state,
@@ -441,7 +456,7 @@ impl Link {
         state.pedal_up_owed = false;
         if state.pedal > 0 && state.pedal_up.is_some() {
             state.pedal_wanted = true;
-            self.pedal_down_when_due(&mut state, Instant::now());
+            self.pedal_down_when_due(&mut state, self.now());
             return;
         }
         if state.pedal == 0 {
@@ -507,7 +522,7 @@ impl Link {
         state.sustained |= state.sustains() && sounds;
         if sounds && state.pedal_up.is_some() {
             // Two seeks in a row: these notes need their moment too.
-            state.pedal_up = Some(Instant::now());
+            state.pedal_up = Some(self.now());
         }
         for key in 0..128u8 {
             let at = usize::from(key);
@@ -521,7 +536,7 @@ impl Link {
             }
         }
         if !seam && std::mem::take(&mut state.sustained) {
-            state.pedal_up = Some(Instant::now());
+            state.pedal_up = Some(self.now());
             state.pedal_wanted = false;
             self.send(&mut state, &[0xB0 | CHANNEL, 64, 0]);
         }
@@ -728,56 +743,83 @@ fn watch(
     }
 }
 
-fn drive(
-    mut renderer: Renderer<MidiSink>,
+/// What paces the clock and sends the notes, one look after the other: its thread's ([`drive`]),
+/// or a test's, which moves the time itself.
+struct Driver {
+    renderer: Renderer<MidiSink>,
     link: Arc<Link>,
     clock: Clock,
-    stopped: mpsc::Receiver<()>,
-) {
     // The sink renders nothing: these are only what the renderer is handed.
-    let mut left = [0f32; MAX_CATCH_UP];
-    let mut right = [0f32; MAX_CATCH_UP];
-    let mut pacer = Pacer::default();
-    let mut last = Instant::now();
-    let mut was_playing = false;
-    loop {
-        let tick = if clock.playing() {
+    left: [f32; MAX_CATCH_UP],
+    right: [f32; MAX_CATCH_UP],
+    pacer: Pacer,
+    last: Instant,
+    was_playing: bool,
+}
+
+impl Driver {
+    fn new(renderer: Renderer<MidiSink>, link: Arc<Link>, clock: Clock) -> Self {
+        Self {
+            renderer,
+            link,
+            clock,
+            left: [0.; MAX_CATCH_UP],
+            right: [0.; MAX_CATCH_UP],
+            pacer: Pacer::default(),
+            last: Instant::now(),
+            was_playing: false,
+        }
+    }
+
+    /// How long to wait before the next look.
+    fn tick(&self) -> Duration {
+        if self.clock.playing() {
             PLAYING_TICK
         } else {
             IDLE_TICK
-        };
-        match stopped.recv_timeout(tick) {
-            Err(RecvTimeoutError::Timeout) => {}
-            // Sent to, or dropped: either way it is over.
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
         }
+    }
+
+    /// One look, at `now`; false once the port is gone, which ends it.
+    fn look(&mut self, now: Instant) -> bool {
         // A port that is gone renders no more, and claims the clock no more: the output that
         // takes over is the one that drives it.
-        if link.is_lost() {
-            break;
+        if self.link.is_lost() {
+            return false;
         }
-        let now = Instant::now();
-        let playing = clock.playing();
-        link.look_at_pedal(now, playing);
+        let playing = self.clock.playing();
+        self.link.look_at_pedal(now, playing);
         // A play starts from now, not from the last look, which was a pause ago.
-        let elapsed = if was_playing {
-            now - last
+        let elapsed = if self.was_playing {
+            now - self.last
         } else {
             Duration::ZERO
         };
-        let frames = pacer.frames(elapsed, playing);
-        last = now;
-        was_playing = playing;
+        let frames = self.pacer.frames(elapsed, playing);
+        self.last = now;
+        self.was_playing = playing;
         if playing {
             if frames > 0 {
-                renderer.render(&mut left[..frames], &mut right[..frames]);
+                self.renderer
+                    .render(&mut self.left[..frames], &mut self.right[..frames]);
             }
         } else {
             // Not playing renders nothing, and tells the renderer to let go of what sounds.
-            renderer.render(&mut left[..1], &mut right[..1]);
+            self.renderer
+                .render(&mut self.left[..1], &mut self.right[..1]);
+        }
+        true
+    }
+}
+
+fn drive(mut driver: Driver, stopped: mpsc::Receiver<()>) {
+    // Sent to, or dropped: either way it is over.
+    while stopped.recv_timeout(driver.tick()) == Err(RecvTimeoutError::Timeout) {
+        if !driver.look(Instant::now()) {
+            break;
         }
     }
-    link.close();
+    driver.link.close();
 }
 
 /// MIDI out as the player's sound: the piece on the port the player chose.
@@ -805,17 +847,15 @@ impl MidiOut {
     pub fn live(&self) -> Live {
         self.live.clone()
     }
-}
 
-impl Audio for MidiOut {
-    fn open(
+    /// Connects to the port chosen: what drives it, which nothing does yet, and the port.
+    fn connect(
         &self,
-        _soundfont: &Path,
         timeline: &Timeline,
         clock: &Clock,
         hands: &Hands,
         lost: &Arc<AtomicBool>,
-    ) -> Result<Box<dyn Any>, String> {
+    ) -> Result<(Driver, PortInfo), String> {
         let all = self.ports.outputs();
         let port = find(&all, &self.port)
             .ok_or_else(|| "it is not connected".to_owned())?
@@ -829,11 +869,25 @@ impl Audio for MidiOut {
             hands.clone(),
             FRAME_RATE,
         );
+        Ok((Driver::new(renderer, link, clock.clone()), port))
+    }
+}
+
+impl Audio for MidiOut {
+    fn open(
+        &self,
+        _soundfont: &Path,
+        timeline: &Timeline,
+        clock: &Clock,
+        hands: &Hands,
+        lost: &Arc<AtomicBool>,
+    ) -> Result<Box<dyn Any>, String> {
+        let (driver, port) = self.connect(timeline, clock, hands, lost)?;
+        let link = driver.link.clone();
         let (stop, stopped) = mpsc::channel();
-        let (clock, thread_link) = (clock.clone(), link.clone());
         let thread = std::thread::Builder::new()
             .name("gamme-midi".into())
-            .spawn(move || drive(renderer, thread_link, clock, stopped))
+            .spawn(move || drive(driver, stopped))
             .map_err(|e| format!("cannot start the MIDI thread: {e}"))?;
         let (watch_stop, watch_stopped) = mpsc::channel();
         let (ports, flag) = (self.ports.clone(), lost.clone());
@@ -919,6 +973,8 @@ pub mod testing {
         input_connections: Mutex<u32>,
         /// Whether connecting to an input fails.
         refuse_inputs: AtomicBool,
+        /// The one input connecting to which fails, by its name.
+        refused_input: Mutex<Option<String>>,
         /// Whether connecting to an input panics, as `midir` does when ALSA has no queue left.
         panic_inputs: AtomicBool,
         looks: AtomicU32,
@@ -948,6 +1004,7 @@ pub mod testing {
                 listening: Mutex::new(Vec::new()),
                 input_connections: Mutex::new(0),
                 refuse_inputs: AtomicBool::new(false),
+                refused_input: Mutex::new(None),
                 panic_inputs: AtomicBool::new(false),
                 looks: AtomicU32::new(0),
                 sent: Arc::default(),
@@ -993,6 +1050,12 @@ pub mod testing {
         /// Connecting to an input fails from now on, or works again.
         pub fn refuse_inputs(&self, refuse: bool) {
             self.refuse_inputs.store(refuse, Relaxed);
+        }
+
+        /// Connecting to the input named so fails from now on, the others' work; none: it works
+        /// again.
+        pub fn refuse_input(&self, name: Option<&str>) {
+            *self.refused_input.lock().unwrap() = name.map(str::to_owned);
         }
 
         /// Connecting to an input panics from now on, or works again.
@@ -1128,7 +1191,8 @@ pub mod testing {
         ) -> Result<Box<dyn Send>, String> {
             *self.input_connections.lock().unwrap() += 1;
             assert!(!self.panic_inputs.load(Relaxed), "no queue left");
-            if self.refuse_inputs.load(Relaxed) {
+            let refused = self.refused_input.lock().unwrap().as_ref() == Some(&port.name);
+            if refused || self.refuse_inputs.load(Relaxed) {
                 return Err(format!("cannot connect to “{}”", port.name));
             }
             let open = Arc::new(AtomicBool::new(true));
@@ -1233,6 +1297,65 @@ mod tests {
         open_with(ports, "Digital Piano MIDI 1", Hands::both())
             .ok()
             .unwrap()
+    }
+
+    /// The time of an output without its threads: each look is the test's own, at an instant of its
+    /// own, so that nothing depends on how fast the machine is.
+    struct Time {
+        driver: Driver,
+        now: Instant,
+    }
+
+    impl Time {
+        /// Moves on by `time` at least, looking as often as the thread does; false once the output
+        /// has ended.
+        fn pass(&mut self, time: Duration) -> bool {
+            let end = self.now + time;
+            while self.now < end {
+                self.now += self.driver.tick();
+                *self.driver.link.at.lock().unwrap() = Some(self.now);
+                if !self.driver.look(self.now) {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+
+    /// As [`opened`], the time moved by the test.
+    fn by_hand() -> (Opened, Time) {
+        let ports = Arc::new(FakePorts::new(&["Digital Piano MIDI 1 20:0"], &[]));
+        let midi = MidiOut::new(
+            ports.clone(),
+            "Digital Piano MIDI 1".into(),
+            Arc::new(Builtin::default()),
+        );
+        let timeline = timeline();
+        let clock = Clock::new(timeline.duration_ms());
+        let lost = Arc::new(AtomicBool::new(false));
+        let (driver, _) = midi
+            .connect(&timeline, &clock, &Hands::both(), &lost)
+            .unwrap();
+        let now = Instant::now();
+        *driver.link.at.lock().unwrap() = Some(now);
+        midi.live.set(Some(driver.link.clone()));
+        let opened = Opened {
+            ports,
+            clock,
+            lost,
+            output: Box::new(()),
+            midi,
+        };
+        (opened, Time { driver, now })
+    }
+
+    /// As [`by_hand`], playing, the piece's note struck.
+    fn playing_by_hand() -> (Opened, Time) {
+        let (opened, mut time) = by_hand();
+        opened.clock.play();
+        time.pass(Duration::from_millis(20));
+        assert_eq!(opened.count(NOTE_ON, 60), 1);
+        (opened, time)
     }
 
     impl Opened {
@@ -1403,11 +1526,15 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_sent_before_play() {
+        let (opened, mut time) = by_hand();
+        time.pass(IDLE_TICK * 3);
+        assert!(opened.sent().is_empty(), "{:?}", opened.sent());
+    }
+
+    #[test]
     fn the_piece_is_sent_to_the_port_as_the_clock_reaches_it() {
         let opened = opened();
-        // Nothing before play.
-        std::thread::sleep(Duration::from_millis(40));
-        assert!(opened.sent().is_empty());
         opened.clock.play();
         until("the note on", || opened.count(NOTE_ON, 60) == 1);
         assert!(
@@ -1439,29 +1566,27 @@ mod tests {
 
     #[test]
     fn a_pause_lets_every_note_go() {
-        let opened = opened();
-        opened.clock.play();
-        until("the note on", || opened.count(NOTE_ON, 60) == 1);
+        let (opened, mut time) = playing_by_hand();
         assert!(!opened.silenced());
         opened.clock.pause();
-        until("All Notes Off", || opened.silenced());
+        time.pass(IDLE_TICK);
+        assert!(opened.silenced());
         assert_eq!(opened.count(NOTE_OFF, 60), 1, "the key itself is let go");
         // Nothing more is sent while it is paused.
         let sent = opened.sent().len();
-        std::thread::sleep(Duration::from_millis(60));
+        time.pass(IDLE_TICK * 3);
         assert_eq!(opened.sent().len(), sent);
     }
 
     #[test]
     fn a_seek_lets_every_note_go_and_plays_on_from_there() {
-        let opened = opened();
-        opened.clock.play();
-        until("the note on", || opened.count(NOTE_ON, 60) == 1);
+        let (opened, mut time) = playing_by_hand();
         opened.clock.seek_ms(12_000.);
-        until("All Notes Off", || opened.silenced());
+        time.pass(PLAYING_TICK);
+        assert!(opened.silenced());
         assert_eq!(opened.count(NOTE_OFF, 60), 1);
         // The note is behind the new position: it does not strike again.
-        std::thread::sleep(Duration::from_millis(60));
+        time.pass(Duration::from_millis(60));
         assert_eq!(opened.count(NOTE_ON, 60), 1);
     }
 
@@ -1602,19 +1727,17 @@ mod tests {
 
     #[test]
     fn a_key_the_player_holds_is_not_cut_by_a_pause_or_a_seek() {
-        let opened = opened();
+        let (opened, mut time) = playing_by_hand();
         let live = opened.midi.live();
-        opened.clock.play();
-        until("the note on", || opened.count(NOTE_ON, 60) == 1);
         live.note_on(72, 100);
         opened.clock.pause();
-        until("the piece's key to go", || opened.count(NOTE_OFF, 60) == 1);
-        std::thread::sleep(Duration::from_millis(120));
+        time.pass(IDLE_TICK * 3);
+        assert_eq!(opened.count(NOTE_OFF, 60), 1, "the piece's key goes");
         assert_eq!(opened.count(NOTE_OFF, 72), 0, "{:?}", opened.sent());
         // All Notes Off would cut it too: it is not sent while a key is held.
         assert!(!opened.silenced(), "{:?}", opened.sent());
         opened.clock.seek_ms(12_000.);
-        std::thread::sleep(Duration::from_millis(120));
+        time.pass(IDLE_TICK * 3);
         assert_eq!(opened.count(NOTE_OFF, 72), 0);
         // Letting it go is the player's.
         live.note_off(72);
@@ -1649,14 +1772,12 @@ mod tests {
 
     #[test]
     fn the_pianos_own_key_held_is_not_cut_by_the_piece_nor_a_pause() {
-        let opened = opened();
-        opened.clock.play();
-        until("the note on", || opened.count(NOTE_ON, 60) == 1);
+        let (opened, mut time) = playing_by_hand();
         // The player holds the piece's key on the piano itself (client 20, as the output).
         Audio::live(&opened.midi, 60, 100, "20:1");
         assert_eq!(opened.count(NOTE_ON, 60), 1, "not sent back");
         opened.clock.pause();
-        std::thread::sleep(Duration::from_millis(150));
+        time.pass(IDLE_TICK * 3);
         // Neither the piece's note-off nor All Notes Off: either would cut his key.
         assert_eq!(opened.count(NOTE_OFF, 60), 0, "{:?}", opened.sent());
         assert!(!opened.silenced(), "{:?}", opened.sent());
@@ -1719,51 +1840,54 @@ mod tests {
     }
 
     /// Plays, the piece's note struck, and the player's pedal down on a keyboard of his own.
-    fn playing_with_the_pedal_down() -> Opened {
-        let opened = opened();
-        opened.clock.play();
-        until("the note on", || opened.count(NOTE_ON, 60) == 1);
+    fn playing_with_the_pedal_down() -> (Opened, Time) {
+        let (opened, time) = playing_by_hand();
         opened.midi.live_pedal(100, "40:0");
-        opened
+        (opened, time)
     }
 
     #[test]
     fn a_pause_with_the_pedal_held_ends_the_pieces_notes() {
-        let opened = playing_with_the_pedal_down();
+        let (opened, mut time) = playing_with_the_pedal_down();
         opened.clock.pause();
-        until("All Notes Off", || opened.silenced());
+        time.pass(IDLE_TICK);
+        assert!(opened.silenced());
         let sent = opened.sent();
         let let_go = [vec![NOTE_OFF, 60, 0], vec![0xB0, 64, 0]];
         assert!(sent.windows(2).any(|pair| pair == let_go), "{sent:?}");
         // It stays up for as long as the pause lasts, longer than after a seek.
-        std::thread::sleep(PEDAL_UP * 4);
+        time.pass(PEDAL_UP * 4);
         assert_eq!(pedals(&opened.ports), [100, 0]);
     }
 
     #[test]
     fn the_pedal_still_held_when_playing_resumes_sustains_again() {
-        let opened = playing_with_the_pedal_down();
+        let (opened, mut time) = playing_with_the_pedal_down();
         opened.clock.pause();
-        until("the pedal up", || pedals(&opened.ports) == [100, 0]);
+        time.pass(IDLE_TICK);
+        assert_eq!(pedals(&opened.ports), [100, 0]);
         opened.clock.play();
-        until("the pedal down", || pedals(&opened.ports) == [100, 0, 100]);
+        time.pass(PEDAL_UP - PLAYING_TICK);
+        assert_eq!(pedals(&opened.ports), [100, 0], "not yet");
+        time.pass(PLAYING_TICK);
+        assert_eq!(pedals(&opened.ports), [100, 0, 100]);
         // Once.
-        std::thread::sleep(Duration::from_millis(60));
+        time.pass(PEDAL_UP * 3);
         assert_eq!(pedals(&opened.ports), [100, 0, 100]);
     }
 
     #[test]
     fn a_pause_without_the_pedal_sends_what_it_always_did() {
-        let opened = opened();
+        let (opened, mut time) = by_hand();
         // Pressed and let go before the pause: not held.
         opened.midi.live_pedal(100, "40:0");
         opened.midi.live_pedal(0, "40:0");
         opened.clock.play();
-        until("the note on", || opened.count(NOTE_ON, 60) == 1);
+        time.pass(Duration::from_millis(20));
         opened.clock.pause();
-        until("All Notes Off", || opened.silenced());
+        time.pass(IDLE_TICK);
         opened.clock.play();
-        std::thread::sleep(PEDAL_UP * 3);
+        time.pass(PEDAL_UP * 3);
         assert_eq!(
             opened.sent(),
             [
@@ -1778,9 +1902,10 @@ mod tests {
 
     #[test]
     fn a_seek_with_the_pedal_held_ends_the_pieces_notes_and_sustains_again() {
-        let opened = playing_with_the_pedal_down();
+        let (opened, mut time) = playing_with_the_pedal_down();
         opened.clock.seek_ms(12_000.);
-        until("the pedal down", || pedals(&opened.ports) == [100, 0, 100]);
+        time.pass(PLAYING_TICK + PEDAL_UP);
+        assert_eq!(pedals(&opened.ports), [100, 0, 100]);
         let sent = opened.sent();
         let let_go = [vec![NOTE_OFF, 60, 0], vec![0xB0, 64, 0]];
         assert!(sent.windows(2).any(|pair| pair == let_go), "{sent:?}");
@@ -1834,10 +1959,10 @@ mod tests {
 
     #[test]
     fn a_key_struck_in_the_pause_has_the_players_pedal() {
-        let opened = playing_with_the_pedal_down();
+        let (opened, mut time) = playing_with_the_pedal_down();
         opened.clock.pause();
-        until("All Notes Off", || opened.silenced());
-        std::thread::sleep(PEDAL_UP * 2);
+        time.pass(IDLE_TICK + PEDAL_UP * 2);
+        assert!(opened.silenced());
         let before = opened.sent().len();
         opened.midi.live().note_on(72, 100);
         assert_eq!(
@@ -1847,7 +1972,7 @@ mod tests {
         opened.midi.live().note_off(72);
         // A seek while paused: nothing of the piece sounds, his note is not cut.
         opened.clock.seek_ms(12_000.);
-        std::thread::sleep(IDLE_TICK * 3);
+        time.pass(IDLE_TICK * 3);
         assert_eq!(pedals(&opened.ports), [100, 0, 100]);
     }
 
@@ -1889,7 +2014,7 @@ mod tests {
         link.note_on(60, 90);
         link.release_piece(false);
         let first = link.state.lock().unwrap().pedal_up.unwrap();
-        std::thread::sleep(Duration::from_millis(5));
+        *link.at.lock().unwrap() = Some(first + Duration::from_millis(5));
         link.note_on(64, 90);
         link.release_piece(false);
         link.look_at_pedal(first + PEDAL_UP, true);
@@ -1902,12 +2027,13 @@ mod tests {
     #[test]
     fn the_pedal_let_go_in_the_pause_stays_up_when_playing_resumes() {
         // Let go by the player, or for him when his keyboard is unplugged (`midi_in.rs`).
-        let opened = playing_with_the_pedal_down();
+        let (opened, mut time) = playing_with_the_pedal_down();
         opened.clock.pause();
-        until("the pedal up", || pedals(&opened.ports) == [100, 0]);
+        time.pass(IDLE_TICK);
+        assert_eq!(pedals(&opened.ports), [100, 0]);
         opened.midi.live_pedal(0, "40:0");
         opened.clock.play();
-        std::thread::sleep(IDLE_TICK + PEDAL_UP * 3);
+        time.pass(PEDAL_UP * 3);
         assert_eq!(pedals(&opened.ports), [100, 0, 0]);
     }
 
@@ -1929,12 +2055,17 @@ mod tests {
     /// keyboard of its own.
     fn with_two_pedals() -> (Opened, MidiIn, Attached) {
         let opened = opened();
+        let (midi_in, attached) = listen_to_two_pedals(&opened);
+        (opened, midi_in, attached)
+    }
+
+    fn listen_to_two_pedals(opened: &Opened) -> (MidiIn, Attached) {
         opened.ports.plug_input(KEYBOARD, "40:0");
         opened.ports.plug_input(PIANO, "20:0");
         let midi_in = MidiIn::start(opened.ports.clone(), || None);
         until("both inputs", || opened.ports.listened().len() == 2);
         let attached = midi_in.attach(Arc::new(ToOutput(opened.midi.live())));
-        (opened, midi_in, attached)
+        (midi_in, attached)
     }
 
     fn move_pedal(opened: &Opened, name: &str, value: u8) {
@@ -1998,16 +2129,16 @@ mod tests {
 
     #[test]
     fn a_resume_does_not_send_the_pedal_let_up_while_the_pianos_own_was_down() {
-        let (opened, _midi_in, _attached) = with_two_pedals();
-        opened.clock.play();
-        until("the note on", || opened.count(NOTE_ON, 60) == 1);
+        let (opened, mut time) = playing_by_hand();
+        let (_midi_in, _attached) = listen_to_two_pedals(&opened);
         move_pedal(&opened, KEYBOARD, 100);
         move_pedal(&opened, PIANO, 100);
         opened.clock.pause();
-        until("the pedal up", || pedals(&opened.ports) == [100, 0]);
+        time.pass(IDLE_TICK);
+        assert_eq!(pedals(&opened.ports), [100, 0]);
         move_pedal(&opened, KEYBOARD, 0);
         opened.clock.play();
-        std::thread::sleep(IDLE_TICK + PEDAL_UP * 3);
+        time.pass(PEDAL_UP * 3);
         move_pedal(&opened, PIANO, 0);
         let sent = pedals(&opened.ports);
         assert!(sent[1..].iter().all(|value| *value == 0), "{sent:?}");
@@ -2069,23 +2200,43 @@ mod tests {
 
     #[test]
     fn a_lost_output_renders_and_claims_the_clock_no_more() {
+        let (opened, mut time) = by_hand();
+        assert!(time.pass(IDLE_TICK));
+        assert!(opened.clock.claimed());
+        opened.lost.store(true, Relaxed);
+        // What takes over is released the clock, and plays.
+        opened.clock.release();
+        opened.clock.play();
+        assert!(!time.pass(IDLE_TICK * 3), "it ends");
+        assert!(!opened.clock.claimed());
+        assert!(opened.sent().is_empty(), "{:?}", opened.sent());
+    }
+
+    #[test]
+    fn the_thread_of_a_lost_output_ends() {
         let opened = opened();
         opened.ports.unplug();
-        until("the output to be lost", || opened.lost.load(Relaxed));
-        // The thread ends at its next look; what takes over is released the clock.
-        std::thread::sleep(Duration::from_millis(150));
-        opened.clock.release();
-        std::thread::sleep(Duration::from_millis(150));
-        assert!(!opened.clock.claimed());
+        let output = opened.output.downcast_ref::<Output>().unwrap();
+        until("the thread to end", || {
+            output.thread.as_ref().unwrap().is_finished()
+        });
+        assert!(opened.lost.load(Relaxed));
     }
 
     #[test]
     fn a_port_list_that_cannot_be_read_is_not_a_port_that_is_gone() {
-        let opened = opened();
-        opened.ports.unplug();
-        opened.ports.cannot_look();
-        std::thread::sleep(WATCH_EVERY * 2 + Duration::from_millis(300));
-        assert!(!opened.lost.load(Relaxed));
+        let ports = FakePorts::new(&[PIANO], &[]);
+        let port = ports.outputs().remove(0);
+        ports.unplug();
+        ports.cannot_look();
+        let lost = AtomicBool::new(false);
+        let mut looks = 0;
+        watch(&ports, &port, &lost, |_| {
+            looks += 1;
+            looks <= 5
+        });
+        assert_eq!(looks, 6, "it looks on");
+        assert!(!lost.load(Relaxed));
     }
 
     #[test]
