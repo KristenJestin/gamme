@@ -87,7 +87,7 @@ mod tests {
             options.fontdb_mut().load_font_data(file.to_vec());
         }
         let svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="80"><text x="8" y="56" font-family="{family}" font-size="{size}">{text}</text></svg>"#
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="80"><text x="8" y="56" font-family="'{family}'" font-size="{size}">{text}</text></svg>"#
         );
         let tree = usvg::Tree::from_str(&svg, &options).unwrap();
         let mut pixmap = tiny_skia::Pixmap::new(400, 80).unwrap();
