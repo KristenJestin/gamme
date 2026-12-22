@@ -1083,16 +1083,18 @@ mod tests {
         // Right after a look, so that one a second later would find it back.
         let looks = ports.looks();
         until("a look", || ports.looks() > looks);
+        let unplugged = Instant::now();
         ports.unplug_input(PIANO);
         ports.break_wires();
         // What is sent to it fails: the output is lost.
         ports.send_from(KEYBOARD, &[0x90, 62, 90]);
         ports.send_from(KEYBOARD, &[0x80, 62, 0]);
-        std::thread::sleep(Duration::from_millis(600));
-        ports.plug_input(PIANO, "20:0");
+        // The built-in piano takes over, handed the pedal if it is still down.
         until("the built-in piano", || {
             player.sound() == Sound::Ready && player.output_label().is_none()
         });
+        std::thread::sleep(Duration::from_millis(600).saturating_sub(unplugged.elapsed()));
+        ports.plug_input(PIANO, "20:0");
 
         ports.send_from(KEYBOARD, &[0x90, 60, 90]);
         assert_eq!(piano.ringing(), [60]);

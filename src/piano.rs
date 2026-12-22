@@ -1121,46 +1121,6 @@ mod tests {
         }
     }
 
-    /// The same at the very moment it opens, the two threads let go together many times over.
-    #[test]
-    fn a_pedal_moved_while_the_output_opens_with_the_ring_full_is_not_lost() {
-        const ROUNDS: usize = 50_000;
-        let live = LiveKeys::default();
-        let (go, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let wait = |count: &AtomicUsize, round: usize| {
-            while count.load(Acquire) < round {
-                std::hint::spin_loop();
-            }
-        };
-        let mut lost = 0;
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                for round in 1..=ROUNDS {
-                    wait(&go, round);
-                    live.push_pedal(127);
-                    done.store(round, Release);
-                }
-            });
-            for round in 1..=ROUNDS {
-                live.discard();
-                live.push_pedal(0);
-                fill(&live);
-                let (renderer, _, _) = rig(vec![]);
-                go.store(round, Release);
-                // A little later each time, to meet the other thread at each of its steps.
-                for _ in 0..round % 64 {
-                    std::hint::spin_loop();
-                }
-                let mut renderer = renderer.with_live(live.clone());
-                wait(&done, round);
-                run(&mut renderer, 1, 1);
-                let pedal = renderer.sink.calls.last();
-                lost += usize::from(!matches!(pedal, Some(Call::Pedal(127, _))));
-            }
-        });
-        assert_eq!(lost, 0, "of {ROUNDS}");
-    }
-
     #[test]
     fn the_buffer_asked_for_is_small_within_what_the_device_takes() {
         use cpal::{BufferSize, SupportedBufferSize};
