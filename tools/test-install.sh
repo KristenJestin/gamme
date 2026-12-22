@@ -283,7 +283,7 @@ fresh_home() {
 # Runs install.sh as `curl … | sh -s -- <args>` does, from a folder that is not the clone, with
 # the API $api_root (a folder of the server, or an address with ://).
 api_root=api
-# The folder of a `sync` put before the system's, when a test needs one.
+# The folder of a `sync`, an `mv` or an `rm` put before the system's, when a test needs one.
 sync_folder=
 install_sh() {
   local api=$api_root
@@ -525,7 +525,93 @@ exec 8<&-
 wait "$!"
 check "an install that waited is done once the update ends" \
   eval 'installed "gamme 0.1.1 (stable, 0123456789ab)" && nothing_beside'
+
+# Runs install.sh with these arguments apart from this shell, so that two can run at once: what it
+# says is in the folder $1.
+install_apart() {
+  local apart=$1
+  shift
+  mkdir -p "$apart/cwd"
+  (
+    tmp=$apart
+    install_sh "$@"
+    exit "$status"
+  )
+}
+
+# Two installs at once, each with its new binary written before either renames it: a `sync` that waits
+# for the other's.
+fresh_home two-installs
+mkdir "$tmp/sync-meets" "$tmp/flushing"
+{
+  printf '#!/bin/sh\n[ "${1##*/}" = gamme ] || exit 0\n: >"%s/$$"\n' "$tmp/flushing"
+  printf 'for _ in $(seq 100); do\n  [ "$(ls "%s" | wc -l)" -lt 2 ] || exit 0\n  sleep 0.05\ndone\nexit 1\n' "$tmp/flushing"
+} >"$tmp/sync-meets/sync"
+chmod 0755 "$tmp/sync-meets/sync"
+sync_folder="$tmp/sync-meets"
+install_apart "$tmp/one" --version 0.1.0 &
+one=$!
+install_apart "$tmp/two" --version 0.1.1 &
+two=$!
+status=0
+wait "$one" || status=$?
+wait "$two" || status=$?
+cat "$tmp/one/out" "$tmp/two/out" >"$tmp/out"
+cat "$tmp/one/err" "$tmp/two/err" >"$tmp/err"
+check "two installs at once: both succeed, one of the two is in place, whole, nothing left" \
+  eval 'exited 0 && said "Installed 0.1.0" && said "Installed 0.1.1" && nothing_beside &&
+    ! said "was not written" && { installed "gamme 0.1.0 (stable, 0123456789ab)" || installed "gamme 0.1.1 (stable, 0123456789ab)"; }'
+
+# The binary and the channel followed are written in one turn: an `mv` and an `rm` that say whether the
+# folder was held when they were asked for either.
+mkdir "$tmp/watched"
+for tool in mv rm; do
+  {
+    printf '#!/bin/sh\nfor last; do :; done\ncase "$last" in */bin/gamme | */update-channel.json)\n'
+    printf '  held=held\n  if flock -n "$HOME/.local/bin" true; then held=free; fi\n'
+    printf '  echo "$held ${last##*/}" >>"%s" ;;\nesac\nexec "%s" "$@"\n' "$tmp/turn" "$(command -v "$tool")"
+  } >"$tmp/watched/$tool"
+done
+chmod 0755 "$tmp/watched/mv" "$tmp/watched/rm"
+printf 'held %s\n' gamme update-channel.json >"$tmp/expected"
+sync_folder="$tmp/watched"
+fresh_home one-turn
+api_root=released
+: >"$tmp/turn"
+install_sh --channel beta
+check "install: the channel is kept in the turn that replaces the binary" \
+  eval 'exited 0 && chosen "\"channel\":\"beta\"" && cmp -s "$tmp/turn" "$tmp/expected"'
+: >"$tmp/turn"
+install_sh
+check "install: the channel is forgotten in the turn that replaces the binary" \
+  eval 'exited 0 && nothing_chosen && cmp -s "$tmp/turn" "$tmp/expected"'
+
+# Two installs of two channels, the second one started when the first has just renamed its binary: an
+# `mv` that then leaves it two seconds to end, which it cannot while the first has its turn.
+fresh_home two-channels
+mkdir "$tmp/mv-pauses"
+{
+  printf '#!/bin/sh\n"%s" "$@" || exit\nfor last; do :; done\n' "$(command -v mv)"
+  printf 'case "$last" in */bin/gamme) ;; *) exit 0 ;; esac\n: >"%s"\n' "$tmp/renamed"
+  printf 'for _ in $(seq 20); do\n  [ ! -e "%s" ] || break\n  sleep 0.1\ndone\n' "$tmp/ended"
+} >"$tmp/mv-pauses/mv"
+chmod 0755 "$tmp/mv-pauses/mv"
+sync_folder="$tmp/mv-pauses"
+install_apart "$tmp/one" --channel beta &
+one=$!
+for _ in $(seq 200); do
+  [ ! -e "$tmp/renamed" ] || break
+  sleep 0.05
+done
 sync_folder=
+api_root=api
+install_sh --channel alpha --branch feat/a
+: >"$tmp/ended"
+wait "$one" || status=$?
+check "two installs of two channels at once: the channel followed is the binary's" \
+  eval 'exited 0 && installed "gamme 0.2.0-alpha.feat-a.30 (alpha, 0123456789ab)" && nothing_chosen && nothing_beside'
+check "two installs of two channels at once: neither fails to write the launcher entry" \
+  eval '! said "was not written" && ! grep -q "was not written" "$tmp/one/err"'
 
 # What an update killed midway left beside the binary goes, and nothing else. No process has the id
 # $gone: Linux gives none above 4194304.
@@ -872,6 +958,105 @@ else
   update_meeting_newer --version "$n.1.1" --force
   check "update: --force replaces it" \
     eval 'exited 0 && installed "gamme $n.1.1 (stable, 0123456789ab)" && grep -qF "is now $n.9.0" "$tmp/met"'
+
+  # A switch to another channel made while a plain update runs stays, although its build is below the
+  # one found: the `tar` it calls makes the switch, by `gamme update` or by install.sh.
+  low="$n.0.0-alpha.feat-low.5"
+  make_archive "$low" alpha
+  {
+    releases | raised
+    if [ -n "$own" ]; then echo "$own 2026-11-08T10:00:00Z"; fi
+    echo "$low 2026-11-08T11:00:00Z"
+  } | make_api up-switch "$n.1.1"
+  switched="gamme $low (alpha, 0123456789ab)"
+  # A program named $2 in the folder $1 that runs the command $3 once, then the system's $2.
+  runs_first() {
+    mkdir "$1"
+    {
+      printf '#!/bin/sh\nPATH=%q\nexport PATH\n' "$PATH"
+      printf 'if mkdir "$HOME/switched" 2>/dev/null; then\n  %s >>"%s" 2>&1\nfi\n' "$3" "$tmp/met"
+      printf 'exec %s "$@"\n' "$2"
+    } >"$1/$2"
+    chmod 0755 "$1/$2"
+  }
+  switch='GAMME_RELEASES="'"$base"'/up-switch" "$HOME/.local/bin/gamme" update --channel alpha --branch feat/low'
+  runs_first "$tmp/tar-switches" tar "$switch"
+  runs_first "$tmp/tar-installs" tar "${shell[*]} '$script' --channel alpha --branch feat/low"
+  api_root=up-switch
+  update_meeting() {
+    : >"$tmp/met"
+    tar_folder=$1
+    shift
+    update_sh "$@"
+    tar_folder=
+    cat "$tmp/met" >>"$tmp/err"
+  }
+  fresh_binary update-switched
+  update_meeting "$tmp/tar-switches"
+  check "update: a switch to another channel meanwhile stays, said, exit 0" \
+    eval 'exited 0 && installed "$switched" && chosen "\"branch\":\"feat/low\"" && nothing_beside &&
+      said "nothing was replaced"'
+  fresh_binary update-switched-forced
+  update_meeting "$tmp/tar-switches" --force
+  check "update: --force alone does not undo it either" \
+    eval 'exited 0 && installed "$switched" && chosen "\"branch\":\"feat/low\""'
+  fresh_binary update-switched-install
+  update_meeting "$tmp/tar-installs"
+  check "update: the build install.sh put in place for another channel meanwhile stays, said, exit 0" \
+    eval 'exited 0 && installed "$switched" && nothing_chosen && nothing_beside && said "nothing was replaced"'
+  fresh_binary update-switched-install-forced
+  update_meeting "$tmp/tar-installs" --force
+  check "update: --force alone does not undo a switch by install.sh, which keeps no channel" \
+    eval 'exited 0 && installed "$switched" && nothing_chosen'
+  fresh_binary update-switched-chosen
+  update_meeting "$tmp/tar-switches" --channel stable
+  check "update: --channel still goes where it was asked to, and is remembered" \
+    eval 'exited 0 && installed "gamme $n.1.1 (stable, 0123456789ab)" && chosen "\"channel\":\"stable\""'
+  # The channel asked for gives this very version, but another was put in its place meanwhile, by the
+  # `curl` that reads the releases.
+  runs_first "$tmp/curl-switches" curl "$switch"
+  api_root=up-same
+  fresh_binary update-switched-same
+  update_meeting "$tmp/curl-switches" --channel stable
+  check "update: --channel giving the version that ran puts it back when another took its place" \
+    eval 'exited 0 && installed "gamme $this (stable, 0123456789ab)" && chosen "\"channel\":\"stable\""'
+  api_root=up
+
+  # The channel is kept while the folder is held: the file written first is a pipe, where the update
+  # waits for whoever reads it. A pipe cannot be flushed, so the channel is then not kept, and said.
+  held_while_kept() {
+    local pid pipe=
+    mkdir -p "$state/gamme"
+    chmod 0700 "$state/gamme"
+    (cd "$tmp/cwd" && exec env HOME="$home" XDG_DATA_HOME="$data" XDG_STATE_HOME="$state" TMPDIR="$home/tmp" \
+      GAMME_RELEASES="$base/$api_root" sh -c 'mkfifo "$XDG_STATE_HOME/gamme/update-channel.json.$$.tmp" && exec "$@"' \
+      sh "$bin/gamme" update "$@" >"$tmp/out" 2>"$tmp/err") &
+    pid=$!
+    for _ in $(seq 100); do
+      pipe=$(find "$state/gamme" -name 'update-channel.json.*.tmp')
+      [ -z "$pipe" ] || break
+      sleep 0.05
+    done
+    # Before the pipe is opened: the update waits there, and still holds the folder a second later when
+    # it writes in its turn.
+    for _ in $(seq 200); do
+      flock -n "$bin" true || break
+      sleep 0.05
+    done
+    if flock -w 1 "$bin" true; then echo free; else echo held; fi >"$tmp/turn"
+    timeout 20 cat "$pipe" >/dev/null || true
+    status=0
+    wait "$pid" || status=$?
+    [ "$(cat "$tmp/turn")" = held ]
+  }
+  fresh_binary update-one-turn
+  check "update: the channel is kept in the turn that replaces the binary" \
+    eval 'held_while_kept --channel stable && exited 0 && installed "gamme $n.1.1 (stable, 0123456789ab)"'
+  api_root=up-same
+  fresh_binary update-one-turn-same
+  check "update: the channel is kept in a turn of its own when there is nothing to install" \
+    eval 'held_while_kept --channel stable && exited 0 && unchanged'
+  api_root=up
 
   # Channels, remembered between updates.
   fresh_binary update-beta

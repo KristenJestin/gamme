@@ -55,7 +55,7 @@ runs off it.
 | Part | What it does | Built on |
 |---|---|---|
 | Library | imports pieces, keeps their files and metadata in the data folder | the file system |
-| Engraving | the score as SVG pages, the timemap (when each note sounds), the notes per staff | Verovio (`verovio-sys`, the bridge under the `verovio` crate) |
+| Engraving | the score as SVG pages, the timemap (when each note sounds), the notes per staff | Verovio (`crates/verovio-sys`: its sources and the bridge to them) |
 | Rasterizing | SVG pages into images, once per size and zoom, off the main thread | `resvg` |
 | Timeline | the notes of a piece in time, per hand, with their measure and their engraved element | Verovio's MIDI output and timemap; a MIDI file's own tracks (`midly`) |
 | Clock | the play position, shared with the audio thread; stops in wait mode | atomics |
@@ -77,12 +77,12 @@ mind:
   and empty groups pull boxes to the origin. Compose the group transforms yourself to place a note.
 - **Verovio's timemap plays repeats through with copied ids**: map them back to the engraved notes
   (`notated_id_for_element`).
-- **`verovio` 0.3.6's `midi_values_for_element` re-renders the timemap at every call** (20 s for a
+- **Verovio's `midi_values_for_element` re-rendered the timemap at every call** (20 s for a
   rag): take the notes from Verovio's MIDI output instead (one track per staff, ties joined,
   ~135 ms).
-- **`verovio::Toolkit::new` unpacks its resources into a new temporary folder it never deletes**,
-  and takes no other place: never call it. Build one toolkit per process on `verovio-sys`, with its
-  resources in the cache folder.
+- Build one toolkit per process, with its resources in the cache folder, unpacked once.
+- **A new Verovio can move every clef, note and text of every score**: before taking one, engrave
+  pieces with clef changes, and read each note in the clef drawn before it (`score.rs`'s tests).
 - Rasterizing three pages takes 100–150 ms: fine on resize or zoom, never per frame. The cursor and
   the highlights are GPUI overlays drawn every frame.
 - Verovio's text font is embedded as woff2, which resvg cannot load: tempo marks lose their glyph.
@@ -231,7 +231,11 @@ locally, never sent anywhere.
 - **Views**: score and falling notes together (the default), falling notes only, score only.
 - **Hands**: listen (the computer plays all), right hand, left hand, both. The computer plays the
   part the player does not. Which hand plays each staff (or each track of a MIDI file) is guessed,
-  and corrected with "Hands": right, left, or both split at the middle C, kept with the piece.
+  and corrected with "Hands": right, left, or both split at the middle C, kept with the piece. Hands
+  kept for a score that has other staves now are not used: the panel says so, and they stay kept
+  until one is changed. In a low window, while the panel is shown, the falling notes under the score
+  leave it their room, for a whole system to be read, and it is drawn smaller if it must; for the
+  third star (§4.2) they count as shown.
 - **Wait**, **speed** (25, 50, 75 or 100 %), **loop** A–B on measures, seek by measure.
 - **Sound**: the built-in piano, a SoundFont downloaded on first use into the data folder, with
   its progress shown (a small piano by default; a large concert grand as an option); or MIDI out

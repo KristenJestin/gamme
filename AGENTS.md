@@ -51,11 +51,13 @@ tools/commit-message.sh --range origin/dev..HEAD
   ```
 
   An empty `<piece>` (`""`) opens the home screen; the script's header lists its other settings.
-- **Verovio's C++ (`verovio-sys`, through the `verovio` crate) takes ~35 minutes to compile, once
-  per profile.** CI caches it (`ci.yml`); a run that finds no cache is that much longer.
-- **Verovio finds its elements' classes by name only on the main thread** (its registry is
-  `thread_local`, filled at start-up), and Gamme's toolkit lives on the engraver's thread
-  (`engraver.rs`). An option that names classes, such as `svgAdditionalAttribute`, fails there
+- **Verovio's C++ (`crates/verovio-sys`, its sources a git submodule) is long to compile, once per
+  profile.** CI keeps it (`docs/releases.md`, "What CI does"); a run that finds none is that much
+  longer, and any change in that folder makes one. `git submodule update --init --depth 1` fetches
+  the sources, which `cargo` needs, and `tools/package.sh`; `cargo fmt --check` does not.
+- **Verovio 6.2.1 found its elements' classes by name only on the main thread** (its registry was
+  `thread_local`, filled at start-up; not tried again since), and Gamme's toolkit lives on the engraver's thread
+  (`engraver.rs`). An option that names classes, such as `svgAdditionalAttribute`, failed there
   ("ClassId for 'note' not found"): read what a note is from `get_mei` instead.
 - **Keep `gpui-fast` at 0.1.10 in `Cargo.lock`** (`cargo update -p gpui-fast --precise 0.1.10`
   after any update): 0.1.11 breaks `gpui-base` 0.8.
@@ -112,7 +114,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `flash.rs` | The judgements on screen, fading (pure), and every colour and size they are drawn with, from the palette |
 | `effects.rs` | The hit effects of the judgements (#48), a prototype off by default: each a pure function of a flash's or a key's age, drawn over the falling notes in at most `MOST` quads, nothing kept or allocated from one frame to the next; the choice, kept in the settings and held as a GPUI global |
 | `effects_preview.rs` | The hit effects on fake judgements, without a keyboard: on the settings page, and alone with `gamme effects`, which can hold one moment still for a capture |
-| `meter.rs` | What painting the falling notes costs, said every 300 frames with `GAMME_TIMING` |
+| `meter.rs` | What painting the falling notes costs, said every 300 frames with `GAMME_TIMING`, and what drawing a page of pieces does, said each time |
 | `pixel.rs` | The game's pixel art: its grid of 4-pixel `CELL`s, its bundled face (Jersey 10, painted in greyscale), the run's figures, the fingers' and the stars of its end; what is read or set stays the kit's |
 | `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in pixel art on the grid of `CELL`s, the fingers written on the notes, the judgements flashing on the notes and keys, their words over them |
 | `keyboard.rs` | The on-screen keyboard's keys and places, and the keys lit from outside (MIDI in) |
@@ -127,6 +129,9 @@ tools/commit-message.sh --range origin/dev..HEAD
 
 Besides `src/`:
 
+- `crates/verovio-sys/`: Verovio, compiled from its sources (`verovio/`, a git submodule never
+  changed here) with one correction, and the bridge to it; its README says what is whose and how to
+  move to another version.
 - `tests/fixtures/`: the small scores the library's tests import (written by hand, free to
   redistribute): one of each kind, and broken ones; and the pieces the score's, the timeline's and the play screen's tests read (a
   piece with repeats, one on three staves, a MIDI file of three tracks), written for them (CC0).

@@ -145,6 +145,15 @@ when a newer one is queued: its commit gets no build, and the newer run publishe
   or was deleted publishes nothing. A version already published stays as it is; a draft left by a
   failed upload is made again. Stable releases are marked latest, the others pre-releases.
 
+**Verovio's C++** (`crates/verovio-sys`, its sources a git submodule that `verify` and `build`
+fetch) is long to compile. Each job keeps its compiled archives in a cache of their own, named after
+the content of that folder, the submodule's commit included, and saves them as soon as they are
+made. A run compiles it only when that folder changed and neither its branch nor `dev` has it yet.
+`build` compiles with GCC 14, from Ubuntu's `ubuntu-toolchain-r/test`: Verovio needs GCC 13.3 or
+newer, and Ubuntu 22.04 stops at GCC 12. That GCC's C++ library goes into the binary, as Debian 12
+and Ubuntu 22.04 have an older one: `build` fails if the binary needs the system's, or a C library
+or a libgcc newer than Ubuntu 22.04's.
+
 `.github/workflows/alpha-cleanup.yml` deletes a branch's alphas, with their tags, when the branch
 is deleted.
 
@@ -159,7 +168,8 @@ only read. Turning it on is a change of that file, once the maintainer agrees: `
 ## The archive
 
 `tools/package.sh <version> <binary> <out folder>` makes `gamme-<version>-x86_64-linux.tar.gz`:
-one folder `gamme-<version>/` with `gamme`, `LICENSE`, `LICENSE-fonts.txt` and `share/` (the
+one folder `gamme-<version>/` with `gamme`, `LICENSE`, `LICENSE-fonts.txt`, `LICENSE-verovio.txt`
+(Verovio's, and those of what it holds) and `share/` (the
 desktop entry and the icons of `packaging/linux`), the same bytes from the same files. Its
 `.sha256` beside it is read by `sha256sum --check`. Linux x86_64 only.
 
@@ -289,15 +299,27 @@ former binary until it is closed.
 - **The same version is not installed again**: it says so and replaces nothing. **An older one
   is refused**, whether it is the latest of the channel (a numbering change left it below this
   build) or the version asked for. `--force` installs either.
-- **Two updates at once**: from the moment it reads which build is in place until it has replaced
-  it, an update holds the binary's folder locked, so another waits for its turn (a minute at most,
-  then it fails and replaces nothing). It reads that version again then: **a newer build put there
-  since it looked stays**, it says so in one sentence, and exits 0. It is replaced all the same when
-  the channel was changed on purpose, that is when `--channel` asks for one that does not give
-  such a build (`--channel stable` over a beta; the beta channel gives stable releases too), or
-  with `--force`. A build in place that does not say its version is replaced. From the window,
-  any build put there since it started stays. `install.sh` takes the same lock for its rename when
-  `flock` is there, and goes on without it after a minute. On a file system without locks, the version is read again all the same.
+- **Two updates at once**: from the moment it reads which build is in place and which channel is
+  followed until it has written both, an update holds the binary's folder locked, so another waits
+  for its turn (a minute at most, then it fails and changes nothing). **The channel followed is
+  so always that of the last build put in place.** What it does then:
+  - **a newer build put there since it looked stays**: it says so in one sentence, and exits 0. It
+    is replaced all the same when the channel was changed on purpose, that is when `--channel` asks
+    for one that does not give such a build (`--channel stable` over a beta; the beta channel gives
+    stable releases too), or with `--force`;
+  - **a plain update, without `--channel` nor `--version`, never undoes a switch to another channel**
+    made while it ran: any build put there meanwhile stays, an older one too, as an alpha can be
+    below the beta it was bringing; and when another channel was chosen it replaces nothing. It says
+    so and exits 0; the next one follows that channel. `--force` is about versions: it replaces the
+    build, not when another channel was chosen;
+  - a build in place that does not say its version is replaced.
+
+  From the window, any build put there since it started stays, and so does a channel chosen since
+  the build was found: the window then looks at that channel. A channel chosen in Settings waits for
+  its turn too. `install.sh` takes the same lock to rename its binary, keep its channel and write the
+  launcher's files, when `flock` is there, goes on without it after a minute, and installs what it
+  was asked for. On a file
+  system without locks, both are read again all the same.
 - **A power cut**: the new binary is flushed to the disk before it is renamed over the old one, and
   the folder after. A binary that cannot be flushed replaces nothing. A folder that cannot be is
   said, not undone: a power cut then leaves the old binary or the new one, whole.
@@ -329,7 +351,8 @@ sum checked before anything is replaced, no downgrade. `src/updates.rs` says whe
   ("What's new" of the stable releases passed on the way and of the build found, less those of the
   installed build's release), and **Download**. Settings, Version, offers the same.
 - **Nothing is downloaded without a click.** The archive is read in memory, no larger than its
-  release says, with its progress; **Cancel** stops it, and nothing was written. Its sum checked, it
+  release says, with its progress; **Cancel** stops it, while it waits for another update to end
+  too, and nothing was written. Its sum checked, it
   is unpacked beside the binary and renamed over it once it has answered `--version`, as
   `gamme update` does: a build that does not start here replaces nothing.
 - **Applied at the next start**: an open window goes on from the file it was started from, and the

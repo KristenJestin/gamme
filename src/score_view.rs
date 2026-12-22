@@ -26,6 +26,8 @@ const PAGE_GAP: Pixels = space::XL;
 const PAGE_MAX: f32 = 1600.;
 const ZOOM_STEP: f32 = 1.15;
 const ZOOM_MIN: f32 = 0.5;
+/// The least kept over the system followed: the cursor goes a little past it.
+const ABOVE_SYSTEM: f32 = 8.;
 /// How far the view goes toward the cursor at each frame while it follows it.
 const FOLLOW: f32 = 0.12;
 
@@ -85,6 +87,16 @@ pub struct ScoreView {
     /// The measure (its number in the order of play) the view was last at: a still cursor that
     /// moves to another one (a seek) is brought into view.
     followed: Option<usize>,
+    /// The window's size at the last frame: with another, the cursor is brought into view again,
+    /// unless the player scrolled away from it.
+    window: Size<Pixels>,
+    /// Where the view was last scrolled to for the cursor.
+    placed: f32,
+    /// In a window lower than this, the pages are drawn smaller if a whole system needs it.
+    whole_under: Option<Pixels>,
+    /// The height of the view the pages were last fitted to: known once what stands around the
+    /// score is laid out, and without a limit until then.
+    room: f32,
     scroll: ScrollHandle,
     judged: Option<Judged>,
 }
@@ -104,6 +116,10 @@ impl ScoreView {
             shown: false,
             settling: false,
             followed: None,
+            window: Size::default(),
+            placed: 0.,
+            whole_under: None,
+            room: f32::INFINITY,
             scroll: ScrollHandle::new(),
         }
     }
@@ -116,22 +132,9 @@ impl ScoreView {
     }
 
     /// The score it shows.
+    #[cfg(test)]
     pub fn score(&self) -> &Arc<Score> {
         &self.score
-    }
-
-    /// Another player takes over the same score (the hands of its staves changed): its playhead and
-    /// its judgements are followed from now on, and the pages, the zoom and the place in them stay.
-    pub fn taken_over(
-        &mut self,
-        playhead: Box<dyn Playhead>,
-        flashes: flash::Shared,
-        heads: Vec<Option<Placed>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.playhead = playhead;
-        self.judged = Some(Judged { flashes, heads });
-        cx.notify();
     }
 
     /// The judgements showing at `now`, each with the head of its note.
@@ -164,6 +167,14 @@ impl ScoreView {
         }
     }
 
+    /// Has every system seen whole in a window lower than `under`, the pages drawn smaller if they
+    /// must; none: at their own size, whatever the window's height.
+    pub fn set_whole_under(&mut self, under: Option<Pixels>, cx: &mut Context<Self>) {
+        self.whole_under = under;
+        self.room = f32::INFINITY;
+        self.reveal(cx);
+    }
+
     /// `+` or `=`, `-`, `0`: zooms, and says whether the key was one of them.
     pub fn zoom_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let zoom = match key {
@@ -181,7 +192,25 @@ impl ScoreView {
     fn page_width(&self, window: &Window) -> f32 {
         let width = window.viewport_size().width - self.beside;
         let room = f32::from(width) - 2. * f32::from(PAGE_GAP);
-        room.clamp(1., PAGE_MAX) * self.zoom
+        let width = room.clamp(1., PAGE_MAX);
+        let low = |under: Pixels| window.viewport_size().height < under;
+        let whole = match self.whole_under.is_some_and(low) {
+            // Never smaller than the zoom goes: a system is to be read, not only seen.
+            true => self.whole_width().max(width * ZOOM_MIN),
+            false => f32::INFINITY,
+        };
+        (width * self.zoom).min(whole)
+    }
+
+    /// The width of a page at which the tallest system fits in the view, the cursor with it.
+    fn whole_width(&self) -> f32 {
+        let tallest = self
+            .score
+            .measures()
+            .iter()
+            .map(|measure| measure.area.height() / self.score.page_size(measure.page).0)
+            .fold(0., f32::max);
+        (self.room - 2. * ABOVE_SYSTEM) / tallest
     }
 
     /// Rasterizes the pages for `look` unless they are, or are being: one at a time, the last
@@ -214,9 +243,10 @@ impl ScoreView {
         .detach();
     }
 
-    /// Scrolls toward the cursor's system, a third of the way down the view: at once with
-    /// `jump`, a step of the way otherwise. Whether the view is there.
-    fn follow(&self, cursor: Cursor, page_width: f32, jump: bool) -> bool {
+    /// Scrolls toward the cursor's system, a third of the way down the view, or higher for the whole
+    /// of it to be seen in a low one: at once with `jump`, a step of the way otherwise. Whether the
+    /// view is there.
+    fn follow(&mut self, cursor: Cursor, page_width: f32, jump: bool) -> bool {
         let score = &self.score;
         let gap = f32::from(PAGE_GAP);
         let height = |page: usize| {
@@ -229,11 +259,15 @@ impl ScoreView {
                 .map(|page| height(page) + gap)
                 .sum::<f32>();
         let (width, _) = score.page_size(cursor.page);
-        let y = top + cursor.top * page_width / width;
+        let k = page_width / width;
+        let y = top + cursor.top * k;
         let view = f32::from(self.scroll.bounds().size.height);
-        let target = (y - view / 3.).min(bottom - view).max(0.);
+        let spare = view - (cursor.bottom - cursor.top) * k;
+        let above = (spare / 2.).min(view / 3.).max(ABOVE_SYSTEM);
+        let target = (y - above).min(bottom - view).max(0.);
         let current = -f32::from(self.scroll.offset().y);
         if (target - current).abs() < 1. {
+            self.placed = current;
             return true;
         }
         let next = match jump {
@@ -241,6 +275,7 @@ impl ScoreView {
             false => current + (target - current) * FOLLOW,
         };
         self.scroll.set_offset(point(px(0.), px(-next)));
+        self.placed = next;
         false
     }
 
@@ -402,6 +437,19 @@ impl Render for ScoreView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for old in self.retired.drain(..) {
             cx.drop_image(old, Some(window));
+        }
+        let size = window.viewport_size();
+        if self.window != size {
+            self.window = size;
+            if (f32::from(self.scroll.offset().y) + self.placed).abs() < 1. {
+                self.shown = false;
+                self.settling = true;
+            }
+        }
+        // While it settles, the view still has the height it had before.
+        let laid_out = f32::from(self.scroll.bounds().size.height);
+        if !self.settling && laid_out > 0. {
+            self.room = laid_out;
         }
         let page_width = self.page_width(window);
         let look = Look {

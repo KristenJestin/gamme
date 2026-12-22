@@ -241,7 +241,7 @@ gamme update --channel beta
 gamme update --channel alpha --branch feat/2-play
 ```
 
-The first piece opened unpacks Verovio's music fonts (about 12 MB) into `$XDG_CACHE_HOME/gamme`
+The first piece opened unpacks Verovio's music fonts (about 1.3 MB) into `$XDG_CACHE_HOME/gamme`
 (`~/.cache/gamme`), once.
 
 The window does it too: when a newer version is out, an **Update** button comes on the main screen,
@@ -389,18 +389,20 @@ published, at its own pixel size (18.67 pixels to the em) and in greyscale, wher
 ## Building
 
 ```
+git submodule update --init --depth 1
 nice -n 19 cargo build --release
 ```
 
-Rust 1.95 or newer and a C++ compiler: Gamme engraves scores with [Verovio](https://www.verovio.org),
-whose C++ takes about 35 minutes to compile the first time. `AGENTS.md` says how to work on it.
+Rust 1.95 or newer and GCC 13.3 or newer: Gamme engraves scores with [Verovio](https://www.verovio.org),
+whose sources are that submodule and whose C++ is long to compile the first time. `AGENTS.md` says how to work on it.
 
 ## Licence
 
 AGPL-3.0-only (see `LICENSE`). The bundled Geist and Geist Mono fonts, from the design system,
 are under the SIL Open Font License (`assets/fonts/OFL.txt`), and so are Jersey 10
 (`assets/fonts/Jersey10-OFL.txt`) and Bravura, the score's music font
-(`assets/fonts/Bravura-OFL.txt`). Verovio is LGPL-3.0-or-later. The
+(`assets/fonts/Bravura-OFL.txt`). Verovio is LGPL-3.0-or-later
+(`crates/verovio-sys/LICENSE`; what it holds is in `NOTICES.txt` beside it). The
 SoundFonts are downloaded, not distributed with Gamme: the small upright is the FreePats project's
 *Upright Piano KW* (CC0 1.0), the concert grand is Alexander Holm's *Salamander Grand Piano*,
 packed by FreePats (CC BY 3.0: credit to Alexander Holm).

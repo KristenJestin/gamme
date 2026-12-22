@@ -1,9 +1,8 @@
 //! The engraver: the one Verovio toolkit of the process, on a thread of its own, with its
 //! resources unpacked once into the cache folder.
 //!
-//! `verovio::Toolkit::new` unpacks the resources into a new temporary folder it never deletes,
-//! once per process (12 MB a launch), and offers no other place: the toolkit is made here from
-//! the bridge the `verovio` crate is built on, pointed at `$XDG_CACHE_HOME/gamme/verovio-<version>`.
+//! The toolkit is made on Verovio's own bridge (`crates/verovio-sys`), pointed at
+//! `$XDG_CACHE_HOME/gamme/verovio-<version>`.
 //! The toolkit is not `Send`: it is made and used on the engraver's thread only, and a piece is
 //! asked of it through a channel.
 
@@ -488,7 +487,8 @@ fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
     let work = cache.join(format!(".verovio-{name}.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir(&work)?;
-    let unpacked = verovio_data::extract(&work)
+    let unpacked = verovio_sys::DATA
+        .extract(&work)
         .and_then(|()| std::fs::write(work.join(UNPACKED), version))
         .and_then(|()| {
             // A folder left half-made by a run that stopped is made again.
@@ -520,12 +520,13 @@ mod tests {
         let cache = cache.path().join("gamme");
         let folder = unpack(&cache, "5.0.0-dev+abc").unwrap();
         assert_eq!(folder, cache.join("verovio-5.0.0-dev_abc"));
-        assert!(folder.join("Bravura.xml").is_file(), "the default font");
+        let font = folder.join("fonts/Leipzig.woff2");
+        assert!(font.is_file(), "the default font");
 
         // Found, not unpacked again: a file taken away stays away.
-        std::fs::remove_file(folder.join("Bravura.xml")).unwrap();
+        std::fs::remove_file(&font).unwrap();
         assert_eq!(unpack(&cache, "5.0.0-dev+abc").unwrap(), folder);
-        assert!(!folder.join("Bravura.xml").exists());
+        assert!(!font.exists());
 
         // Nothing else is left in the cache.
         let entries: Vec<_> = std::fs::read_dir(&cache)
@@ -608,7 +609,7 @@ mod tests {
         std::fs::create_dir_all(&half).unwrap();
         std::fs::write(half.join("stray"), "").unwrap();
         let folder = unpack(cache.path(), "1.0").unwrap();
-        assert!(folder.join("Bravura.xml").is_file());
+        assert!(folder.join("fonts/Leipzig.woff2").is_file());
         assert!(!folder.join("stray").exists());
     }
 }
