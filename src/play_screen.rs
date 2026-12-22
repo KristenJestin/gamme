@@ -3405,7 +3405,10 @@ mod tests {
         table.clock().seek_ms(score.duration() - 1.);
         let mut restless = Vec::new();
         for width in (900..=935).step_by(5) {
-            table.resize(width as f32, 560.);
+            table.resize(width as f32, 1200.);
+            let last = table.bounds(("score-page", pages - 1));
+            let foot = table.bounds("score-scroll").bottom();
+            assert!(last.bottom() < foot, "{width}: {last:?} over {foot:?}");
             if !view.read_with(table.cx, |view, _| view.rests()) {
                 restless.push(width);
             }
