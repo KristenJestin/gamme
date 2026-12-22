@@ -560,7 +560,9 @@ mod tests {
 
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{
+        ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px, size,
+    };
 
     use super::{Back, HelpPage, SHOWN, inside, stage, tune};
     use crate::falling::LOOKAHEAD_MS;
@@ -598,12 +600,24 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_button_at_the_end_goes_back(cx: &mut TestAppContext) {
-        // The whole page in view.
-        let (backs, cx) = page(cx, 1_100., 3_000.);
-        cx.update(|window, cx| window.click("help-end", cx));
-        cx.run_until_parked();
-        assert_eq!(backs.get(), 1);
+    fn the_button_at_the_end_is_scrolled_to_and_goes_back(cx: &mut TestAppContext) {
+        for (width, height) in [(1_100., 760.), (1_100., 560.), (480., 760.)] {
+            let (backs, cx) = page(cx, width, height);
+            let bottom = |cx: &mut VisualTestContext| {
+                cx.update(|window, _| window.find("help-end").bounds().bottom())
+            };
+            assert!(bottom(cx) > px(height), "out of view at first");
+            cx.simulate_event(ScrollWheelEvent {
+                position: point(px(200.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-10_000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            assert!(bottom(cx) <= px(height), "{width} by {height}");
+            cx.update(|window, cx| window.click("help-end", cx));
+            cx.run_until_parked();
+            assert_eq!(backs.get(), 1);
+        }
     }
 
     #[gpui_kit::test]
