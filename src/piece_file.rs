@@ -404,8 +404,17 @@ fn mei_makes_sense(document: &Document) -> bool {
                 let held = node.descendants().filter(|node| is(node, "note"));
                 held.count() <= MAX_CROWD
             }
-            "meterSig" if node.parent().is_some_and(|it| is(&it, "meterSigGrp")) => {
-                node.attribute("unit").is_some_and(|unit| whole(unit) > 0)
+            // It takes them by turns, or divides by the unit of each.
+            "meterSigGrp" => {
+                let mut meters = node.descendants().filter(|node| is(node, "meterSig"));
+                match node.attribute("func") {
+                    Some("alternating") => meters.next().is_some(),
+                    Some("interchanging" | "mixed") => {
+                        let counts = |meter: Node| meter.attribute("unit").map_or(0, whole) > 0;
+                        meters.next().is_some_and(counts) && meters.all(counts)
+                    }
+                    _ => false,
+                }
             }
             "expansion" => {
                 let list = node.attribute("plist").unwrap_or_default();
