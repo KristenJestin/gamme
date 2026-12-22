@@ -40,8 +40,8 @@ score, so it shows the falling notes only.
 The notes fall toward the keys that play them, three seconds of the piece ahead, the right hand
 in violet and the left in cyan; a key lights in its hand's colour while the piece plays it.
 Repeats are played through, and the score's cursor goes back with them. The transport under the
-piece plays and pauses, moves by measure and slows the piece down to 25 %. Until the piano is
-ready (its first download), or with no audio output, the piece goes on in silence.
+piece plays and pauses, moves by measure and slows the piece down to 75, 50 or 25 %. Until the
+piano is ready (its first download), or with no audio output, the piece goes on in silence.
 
 Hands come from the score's staves: the upper staff is the right hand, the lower the left. A MIDI
 file has no staves: its tracks (or the channels of a track) are given a hand by their names, or
@@ -134,7 +134,7 @@ the stars it earned, and the measures to rework.
 - **The measures to rework**: the three that weigh most, a note missed or a wrong key weighing
   two and a late note one, every time through the loop counted. They are named as the score prints
   them; a measure played again by a repeat says which time (“3 (2nd time)”).
-- **Rework** loops those measures, slowed one step (100 % to 50 %, 50 % to 25 %): measures 3 and 7
+- **Rework** loops those measures, slowed (100 % and 75 % to 50 %, 50 % to 25 %): measures 3 and 7
   play 3, 7, 3, 7… with no gap between them, measures side by side as one. It takes the loop's
   place; **A**, **B** or **Clear** end it. Its slower speed stays when it ends, and when you play
   again: set the speed back yourself. Once the dialog is closed, **Rework** waits in the practice

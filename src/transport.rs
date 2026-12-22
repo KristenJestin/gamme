@@ -23,9 +23,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_design_system::{
-    Button, Icon, Segmented, Select, SelectOption, Switch, Type as _, palette, space,
-};
+use gpui_design_system::{Button, Icon, Select, SelectOption, Switch, Type as _, palette, space};
 use gpui_kit::*;
 
 use crate::flash::{self, Flashes};
@@ -46,8 +44,11 @@ const REFRESH: Duration = Duration::from_millis(33);
 /// How long the app waits for the output to close when it quits.
 const QUIT_WAIT: Duration = Duration::from_millis(500);
 
-/// The speeds offered, in percent: the clock takes any from 25 to 100. Rework slows to one of them.
-const SPEEDS: [u32; 3] = [25, 50, 100];
+/// The speeds offered, in percent: the clock takes any from 25 to 100.
+const SPEEDS: [u32; 4] = [25, 50, 75, 100];
+
+/// The speeds Rework slows to, among [`SPEEDS`]: from full speed it goes to half, not to 75 %.
+const REWORK_SPEEDS: [u32; 2] = [25, 50];
 
 /// The end of the run that ended last, and whether it is shown.
 struct End {
@@ -223,7 +224,7 @@ impl Transport {
             judge.owed(),
             self.aided,
             self.engraved,
-            &SPEEDS,
+            &REWORK_SPEEDS,
         );
         cx.emit(Ended(summary.clone()));
         self.end = Some(End {
@@ -674,14 +675,15 @@ impl Render for Transport {
                 },
             )
         };
+        // Four choices, as the hands: a Select.
         let speeds = {
             let this = this.clone();
-            Segmented::new(
+            Select::new(
                 "transport-speed",
-                "Speed",
-                [("25", "25 %"), ("50", "50 %"), ("100", "100 %")],
+                SPEEDS.map(|speed| SelectOption::new(speed.to_string(), format!("{speed} %"))),
                 chosen,
             )
+            .width(px(104.))
             .on_choose(move |index, _, cx| {
                 this.update(cx, |t, cx| {
                     t.player.set_speed(SPEEDS[index]);
@@ -747,6 +749,13 @@ impl Render for Transport {
                             .child(place),
                     )
                     .child(div().flex_1())
+                    .child(
+                        div()
+                            .ui_text()
+                            .text_color(p.mute)
+                            .whitespace_nowrap()
+                            .child("Speed"),
+                    )
                     .child(speeds),
             )
             .child(practice)
@@ -778,15 +787,204 @@ impl Render for Transport {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use std::any::Any;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
     use gpui_design_system::color::contrast;
+    use gpui_design_system::motion::{ENTER, HOVER};
     use gpui_design_system::omarchy::palette_from_toml;
     use gpui_design_system::{Button, Identity, Palette, Theme, palette};
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
+        Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+        VisualTestContext, Window, div, px, size,
     };
 
-    use super::{Sound, Stage, sound_text, time_text};
-    use crate::soundfont::SMALL_PIANO;
+    use super::{REWORK_SPEEDS, Sound, Stage, Transport, sound_text, time_text};
+    use crate::clock::Clock;
+    use crate::judge::Grade;
+    use crate::midi_in::{MidiIn, Played};
+    use crate::midi_out::testing::FakePorts;
+    use crate::piano::Hands;
+    use crate::player::{Audio, Player};
+    use crate::practice::{Choice, Playing, Practice};
+    use crate::run_end::{Faults, rework};
+    use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
+    use crate::timeline::{Hand, Note, Timeline};
+    use crate::wall_clock::WallClock;
+
+    /// No sound and no download: these tests move the clock themselves.
+    struct Nothing;
+
+    impl Audio for Nothing {
+        fn open(
+            &self,
+            _: &Path,
+            _: &Timeline,
+            _: &Clock,
+            _: &Hands,
+            _: &Arc<AtomicBool>,
+        ) -> Result<Box<dyn Any>, String> {
+            Err("no output".into())
+        }
+    }
+
+    impl Fetcher for Nothing {
+        fn fetch(&self, _: &str, _: &Path, _: &Progress) -> Result<(), Error> {
+            Err(Error::Cancelled)
+        }
+    }
+
+    /// How many notes the piece of [`transport`] has, one every 500 ms, the first at 0.
+    const NOTES: usize = 10;
+
+    /// The transport of a piece for the right hand, the wait off, in a window of GPUI's tests.
+    fn transport(cx: &mut TestAppContext) -> (Entity<Transport>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_design_system::init(Identity::new("Gamme"), cx);
+            crate::pixel::register(cx);
+        });
+        let notes = (0..NOTES)
+            .map(|n| Note {
+                key: 60 + n as u8,
+                velocity: 80,
+                on_ms: n as f64 * 500.,
+                off_ms: n as f64 * 500. + 400.,
+                hand: Hand::Right,
+                part: 0,
+                measure: 0,
+                element: None,
+            })
+            .collect();
+        let timeline = Timeline::new(notes, vec![0.], NOTES as f64 * 500.);
+        let player = Player::new(
+            timeline,
+            PathBuf::new(),
+            SMALL_PIANO,
+            Arc::new(Nothing),
+            Arc::new(Nothing),
+        );
+        let choice = Choice {
+            playing: Playing::Right,
+            wait: false,
+        };
+        let practice = Practice::new(choice, player.chords.clone());
+        let midi_in = MidiIn::start(Arc::new(FakePorts::new(&[], &[])), || None);
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            Transport::new(player, Vec::new(), practice, midi_in, 0, true, cx)
+        });
+        cx.simulate_resize(size(px(1100.), px(760.)));
+        cx.update(|window, cx| window.render_frame(cx));
+        (view, cx)
+    }
+
+    /// Lets `by` go in the window, frame by frame.
+    fn frames(cx: &mut VisualTestContext, by: Duration) {
+        let step = Duration::from_millis(16);
+        let mut gone = Duration::ZERO;
+        while gone < by {
+            cx.executor().advance_clock(step);
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            gone += step;
+        }
+    }
+
+    /// Chooses 75 % in the bar, as the player does.
+    fn choose_75(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.click("transport-speed", cx));
+        frames(cx, HOVER * 2);
+        cx.update(|window, cx| window.click("transport-speed-75", cx));
+        frames(cx, ENTER * 2);
+    }
+
+    fn struck(key: u8) -> Played {
+        Played {
+            key,
+            velocity: 90,
+            at: Instant::now(),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn three_quarters_speed_is_chosen_and_the_clock_and_the_judge_run_at_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        view.read_with(cx, |t, _| assert_eq!(t.player.clock.speed().percent(), 100));
+        choose_75(cx);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            assert_eq!(clock.speed().percent(), 75);
+            // 100 ms of real time are 75 of the piece.
+            clock.play();
+            let (mut wall, start) = (WallClock::default(), Instant::now());
+            wall.tick_at(&clock, start);
+            wall.tick_at(&clock, start + Duration::from_millis(100));
+            assert_eq!(clock.snapshot().position_us, 75_000);
+            // The first note, at 0, struck there: 100 ms late, not 75.
+            t.key(struck(60), cx);
+            let run = t.judge.as_ref().unwrap().run().judgements();
+            assert_eq!(run.len(), 1);
+            assert_eq!(run[0].note, Some(0));
+            assert_eq!(run[0].speed, 0.75);
+            let late = run[0].offset_ms.unwrap();
+            assert!(late >= 99.9, "{late}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_whole_run_at_three_quarters_speed_and_ninety_percent_earns_two_stars(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        choose_75(cx);
+        view.update(cx, |t, cx| {
+            // The score alone: two stars are the speed's, not the most a run with the aid earns.
+            t.set_aid(false);
+            let clock = t.player.clock.clone();
+            let go_to = |ms: usize| {
+                let from = clock.snapshot();
+                assert!(clock.advance(&from, ms as u64 * 1000 - from.position_us));
+            };
+            clock.play();
+            for n in 0..NOTES {
+                go_to(n * 500);
+                // One note of ten is missed.
+                if n != 5 {
+                    t.key(struck(60 + n as u8), cx);
+                }
+            }
+            go_to(NOTES * 500);
+            assert!(!clock.playing());
+            let judge = t.judge.as_mut().unwrap();
+            judge.tick(&clock);
+            assert_eq!(judge.run().count(Grade::Missed), 1);
+            assert!(t.look_for_the_end(cx));
+            let (summary, shown) = t.end().unwrap();
+            assert!(shown);
+            assert_eq!(summary.feat.speed, 75);
+            assert_eq!(summary.feat.accuracy, Some(90));
+            assert!(summary.feat.whole && !summary.feat.waited && !summary.feat.aided);
+            assert_eq!(summary.stars, 2);
+        });
+    }
+
+    #[test]
+    fn rework_goes_to_half_speed_from_full_and_three_quarters_and_to_a_quarter_from_half() {
+        let missed = [Faults {
+            measure: 2,
+            missed: 1,
+            ..Faults::default()
+        }];
+        let slowed = |run| rework(&missed, run, &REWORK_SPEEDS).unwrap().speed;
+        assert_eq!(slowed(100), 50);
+        assert_eq!(slowed(75), 50);
+        assert_eq!(slowed(50), 25);
+    }
 
     /// An invented light theme of the desktop.
     fn light_desktop() -> Palette {
