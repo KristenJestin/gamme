@@ -324,6 +324,8 @@ pub struct Store {
     folder: PathBuf,
     /// [`WAIT`], but in the tests.
     wait: Duration,
+    /// [`fs::File::try_lock`], but in the tests: no file system there refuses a lock.
+    lock: fn(&fs::File) -> Result<(), fs::TryLockError>,
 }
 
 /// The changes of progress files take turns in the process, before the folder's lock is asked for
@@ -364,6 +366,7 @@ impl Store {
         Self {
             folder: state.join("progress"),
             wait: WAIT,
+            lock: fs::File::try_lock,
         }
     }
 
@@ -453,7 +456,7 @@ impl Store {
             config::private_folder(&self.folder)?;
             // Opened again at each look: a lock on a folder since replaced keeps no one out.
             let folder = fs::File::open(&self.folder)?;
-            match folder.try_lock() {
+            match (self.lock)(&folder) {
                 Ok(()) if is_at(&folder, &self.folder)? => return Ok(Some(folder)),
                 Ok(()) | Err(fs::TryLockError::WouldBlock) => {}
                 // Not a lock held but a folder that cannot have one: the progress is kept all
@@ -1170,6 +1173,55 @@ mod tests {
         store.wait = WAIT;
         store.record(ID, run(50, 2, 1)).unwrap();
         assert_eq!(store.load(ID).history.len(), 2);
+    }
+
+    #[test]
+    fn where_the_folder_cannot_be_locked_the_changes_take_turns_in_the_process() {
+        let (_home, mut store) = state();
+        store.lock = |_| Err(fs::TryLockError::Error(io::ErrorKind::Unsupported.into()));
+        store.record(ID, run(50, 1, 1)).unwrap();
+        assert!(store.turn().unwrap().folder.is_none(), "no lock");
+        let threads: Vec<_> = (0..8)
+            .map(|step| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    store.record(ID, run(100, 10, 0)).unwrap();
+                    store.pass_step(ID, "1-4", step).unwrap();
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let progress = store.load(ID);
+        assert_eq!((progress.stars, progress.history.len()), (1, 9));
+        assert_eq!(progress.ladder["1-4"], (0..8).collect::<BTreeSet<_>>());
+        store.forget(ID).unwrap();
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn copies_put_aside_in_the_same_second_are_all_kept() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        // More of them than the seconds they take.
+        let mut texts: Vec<String> = (0..8).map(|n| format!("not json {n}")).collect();
+        for text in &texts {
+            fs::write(file(&store, ID), text).unwrap();
+            store.record(ID, run(50, 1, 1)).unwrap();
+        }
+        let mut aside: Vec<String> = fs::read_dir(&store.folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains(".unreadable-"))
+            .map(|path| fs::read_to_string(path).unwrap())
+            .collect();
+        aside.sort();
+        texts.sort();
+        assert_eq!(aside, texts);
+        // Forgotten with the piece.
+        store.forget(ID).unwrap();
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
     }
 
     #[test]

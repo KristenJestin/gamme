@@ -1483,7 +1483,7 @@ mod tests {
     use crate::piano::{self, Hands, Renderer, Sink};
     use crate::player::{Audio, Player, Sound};
     use crate::practice::{Choice, Playing};
-    use crate::progress::Store;
+    use crate::progress::{Run, Store};
     use crate::rail::{self, Rail};
     use crate::score::Score;
     use crate::score_view::ScoreView;
@@ -1939,6 +1939,38 @@ mod tests {
 
         fn playing(&mut self) -> bool {
             self.clock().playing()
+        }
+
+        /// The piece from where it stands to its end without a fault, both hands; `midway` is what
+        /// the player does halfway.
+        fn play_to_the_end(&mut self, midway: impl FnOnce(&mut Self)) {
+            self.press("space");
+            self.tick();
+            let transport = self.transport();
+            let timeline = transport.read_with(self.cx, |t, _| t.player().timeline.clone());
+            let mut due: Vec<(f64, u8)> =
+                timeline.notes().iter().map(|n| (n.on_ms, n.key)).collect();
+            // Two staves in unison are one key.
+            due.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            due.dedup();
+            let half = due.len() / 2;
+            let mut midway = Some(midway);
+            for (at, (ms, key)) in due.into_iter().enumerate() {
+                self.go_to(ms);
+                self.strike(key);
+                if at == half {
+                    midway.take().unwrap()(self);
+                }
+            }
+            self.go_to(timeline.duration_ms() + 1.);
+            self.tick();
+            assert!(!self.playing(), "the piece is over");
+        }
+
+        /// The piece's progress, as its file is named.
+        fn progress_file(&self) -> std::path::PathBuf {
+            let name = format!("{}.json", self.id);
+            self.home.path().join("state/progress").join(name)
         }
 
         /// The piece replaced by a fixture engraved, its score over the falling notes.
@@ -2424,25 +2456,7 @@ mod tests {
         table.tick();
         table.press("v");
         table.press("v");
-        table.press("space");
-        table.tick();
-        let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
-        let mut due: Vec<(f64, u8)> = timeline.notes().iter().map(|n| (n.on_ms, n.key)).collect();
-        // Two staves in unison are one key.
-        due.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        due.dedup();
-        let half = due.len() / 2;
-        let mut midway = Some(midway);
-        for (at, (ms, key)) in due.into_iter().enumerate() {
-            table.go_to(ms);
-            table.strike(key);
-            if at == half {
-                midway.take().unwrap()(&mut table);
-            }
-        }
-        table.go_to(timeline.duration_ms() + 1.);
-        table.tick();
-        assert!(!table.playing(), "the piece is over");
+        table.play_to_the_end(midway);
         transport.read_with(table.cx, |t, _| {
             let (summary, _) = t.end().expect("the run has its end");
             assert_eq!(summary.feat.speed, 100);
@@ -2480,6 +2494,149 @@ mod tests {
             assert!(table.playing());
         });
         assert_eq!(stars, 2);
+    }
+
+    /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
+    /// it was opened.
+    fn off_the_ladder(cx: &mut TestAppContext) -> Table<'_> {
+        let mut table = Table::open(cx, &[], true);
+        table.store.record(&table.id, scored(10)).unwrap();
+        let known = table.store.load(&table.id);
+        table
+            .screen
+            .update(table.cx, |screen, _| screen.progress = known);
+        table.click("rail-leave");
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
+        table
+    }
+
+    /// A whole run at full speed that scored `score`, and earned every star.
+    fn scored(score: u64) -> Run {
+        Run {
+            at: 1_700_000_000,
+            speed: 100,
+            score,
+            accuracy: Some(95),
+            best_combo: 12,
+            stars: 3,
+            waited: false,
+            aided: false,
+            whole: true,
+        }
+    }
+
+    /// Whether the run played says a new best score, another window having scored `other` since
+    /// the piece was opened; and the best score kept.
+    fn new_best_after(cx: &mut TestAppContext, other: u64) -> (bool, u64) {
+        let mut table = off_the_ladder(cx);
+        table.store.record(&table.id, scored(other)).unwrap();
+        table.play_to_the_end(|_| {});
+        let outcome = table.screen.read_with(table.cx, |screen, _| screen.outcome);
+        let kept = table.store.load(&table.id);
+        assert_eq!(kept.history.len(), 3);
+        (outcome.expect("the run is kept").new_best, kept.best[&100])
+    }
+
+    #[gpui_kit::test]
+    fn a_run_under_another_window_s_best_is_no_new_best(cx: &mut TestAppContext) {
+        assert_eq!(new_best_after(cx, 1_000_000), (false, 1_000_000));
+    }
+
+    #[gpui_kit::test]
+    fn a_run_over_another_window_s_best_is_a_new_best(cx: &mut TestAppContext) {
+        let (new_best, kept) = new_best_after(cx, 20);
+        assert!(new_best && kept > 20, "{kept}");
+    }
+
+    /// A progress file this version does not write.
+    const NEWER: &str = r#"{"version":2,"stars":1}"#;
+
+    #[gpui_kit::test]
+    fn a_run_not_saved_is_said_and_the_piece_is_played_again(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        let file = table.progress_file();
+        std::fs::write(&file, NEWER).unwrap();
+        table.play_to_the_end(|_| {});
+        assert!(table.says("This run was not saved: update Gamme, then play it again."));
+        let transport = table.transport();
+        assert!(transport.read_with(table.cx, |t, _| t.end().is_some_and(|(_, shown)| shown)));
+        let outcome = table.screen.read_with(table.cx, |screen, _| screen.outcome);
+        assert_eq!(outcome, None, "nothing is said of what was not saved");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), NEWER);
+
+        transport.update(table.cx, |t, cx| t.play_again(cx));
+        table.tick();
+        assert!(table.playing() && table.has("play-unsaved"));
+    }
+
+    #[gpui_kit::test]
+    fn a_step_not_saved_is_said_until_one_is_and_the_ladder_goes_on(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[("1-4", 8), ("5-8", 7)], true);
+        let file = table.progress_file();
+        let before = std::fs::read(&file).unwrap();
+        std::fs::write(&file, NEWER).unwrap();
+        table.press("space");
+        for _ in 0..3 {
+            assert!(!table.has("play-unsaved"));
+            table.run(false);
+        }
+        assert!(table.says("Passage learnt!"));
+        assert!(table.says(
+            "This step was not saved: update Gamme, then reopen this piece to pass it again."
+        ));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), NEWER);
+
+        // He goes on, and what comes next is saved again.
+        table.press("space");
+        table.run(false);
+        assert!(table.playing() && table.has("play-unsaved"));
+        assert_eq!(table.clean(), 1);
+        std::fs::write(&file, before).unwrap();
+        for _ in 0..2 {
+            table.run(false);
+        }
+        assert!(table.store.load(&table.id).ladder.contains_key("1-8"));
+        assert!(!table.has("play-unsaved"));
+    }
+
+    #[gpui_kit::test]
+    fn hands_not_saved_are_said_and_stay_in_use(cx: &mut TestAppContext) {
+        use PartHand::{Left, Right};
+        let mut table = at_the_last_step(cx);
+        table.resize(900., 560.);
+        table.click("play-hands");
+        table.settle();
+        assert!(table.has("play-notes-back"), "the row is at its fullest");
+        let parts = ["score-scroll", "transport", "rail"];
+        let places = parts.map(|part| table.bounds(part));
+        // The piece's metadata is away: nothing can be written in it.
+        let metadata = table.home.path().join("library").join(&table.id);
+        let (metadata, away) = (
+            metadata.join("piece.json"),
+            table.home.path().join("piece.json"),
+        );
+        std::fs::rename(&metadata, &away).unwrap();
+        table.click("play-hand-1-left");
+        assert!(table.says("These hands were not saved: import this piece again."));
+        assert_eq!(table.hands(), [Right, Left, Left], "in use");
+        table.settle();
+        assert_eq!(
+            parts.map(|part| table.bounds(part)),
+            places,
+            "nothing moves"
+        );
+        let said = table.bounds("play-unsaved");
+        assert!(said.bottom() <= places[0].top() && said.right() <= px(900.));
+        table.press("space");
+        table.tick();
+        assert!(table.playing());
+        assert_eq!(table.hands(), [Right, Left, Left]);
+
+        std::fs::rename(&away, &metadata).unwrap();
+        table.click("play-hand-1-right");
+        assert!(!table.has("play-unsaved"));
+        assert_eq!(table.hands_kept(), Some(vec![Right, Right, Left]));
     }
 
     /// What a piece wholly learnt says of its notes before it is played whole.

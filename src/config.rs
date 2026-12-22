@@ -462,6 +462,74 @@ mod tests {
         assert_eq!(names, ["settings.json"]);
     }
 
+    /// A process that lives until it goes.
+    struct Alive(std::process::Child);
+
+    impl Drop for Alive {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn a_temporary_file_left_by_a_crash_is_removed_and_one_being_written_is_not() {
+        let config = Temp::new("crashed");
+        save(&config.0, &Settings::default()).unwrap();
+        let alive = Alive(
+            std::process::Command::new("sleep")
+                .arg("600")
+                .spawn()
+                .unwrap(),
+        );
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let (alive, ended) = (alive.0.id(), ended.id());
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let leave = |name: &str, age| {
+            let path = config.0.join(name);
+            std::fs::write(&path, "half").unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+        };
+        // Left by a process that ended, whichever file it was writing.
+        leave(&format!("settings.json.{ended}.tmp"), day);
+        leave(&format!("other.json.{ended}.tmp"), day);
+        let kept = [
+            // Its process is still there, however long it takes.
+            format!("settings.json.{alive}.tmp"),
+            // Written a moment ago: its process may be one not seen from here.
+            format!("fresh.json.{ended}.tmp"),
+            // Not named as Gamme's are.
+            "notes.tmp".to_owned(),
+            "settings.json.old.tmp".to_owned(),
+            format!("settings.json.{ended}"),
+        ];
+        for name in &kept {
+            let fresh = name.starts_with("fresh");
+            leave(
+                name,
+                if fresh {
+                    std::time::Duration::ZERO
+                } else {
+                    day
+                },
+            );
+        }
+
+        save(&config.0, &Settings::default()).unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(&config.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut wanted = kept.to_vec();
+        wanted.push("settings.json".to_owned());
+        wanted.sort();
+        assert_eq!(names, wanted);
+    }
+
     #[test]
     fn a_key_missing_is_its_default_and_a_file_that_cannot_be_read_is_a_reason() {
         let config = Temp::new("unreadable");
