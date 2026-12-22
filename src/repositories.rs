@@ -481,6 +481,8 @@ impl Repositories {
         if repository.own() {
             return Err(io::Error::other("Gamme's own repository stays"));
         }
+        // From here on, a download that ends keeps nothing.
+        let _turn = turn();
         if leaving != Leaving::All {
             for piece in self.library.list() {
                 if piece
@@ -496,7 +498,6 @@ impl Repositories {
                 self.library.remove(&piece.id)?;
             }
         }
-        let _turn = turn();
         match fs::remove_dir_all(self.root.join(&repository.id)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -523,7 +524,10 @@ impl Repositories {
         }
         let (found, score) = piece_file::read_untrusted(&entry.file, &bytes)
             .map_err(|why| PieceError::NotAScore(message(&why)))?;
-        if cancel.cancelled() {
+        let _turn = turn();
+        // Its repository removed meanwhile, the piece does not come after it.
+        let gone = !repository.own() && self.read(&repository.id).is_none();
+        if gone || cancel.cancelled() {
             return Err(PieceError::Web(web::Error::Cancelled));
         }
         let source = source_of(repository, entry);
@@ -1176,6 +1180,19 @@ mod tests {
             assert_eq!(stars, if leaving == Leaving::Nothing { 0 } else { 2 });
             assert!(world.library().piece(&piece.id).is_some());
         }
+    }
+
+    #[test]
+    fn a_download_that_ends_after_its_repository_was_removed_keeps_nothing() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        world
+            .repositories
+            .remove(&repository, Leaving::Progress)
+            .unwrap();
+        assert!(world.all(&repository).len() == 1, "started, and no more");
+        assert!(world.library().list().is_empty());
     }
 
     #[test]
