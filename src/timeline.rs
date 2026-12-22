@@ -1565,6 +1565,33 @@ mod tests {
         assert_eq!(struck_on(&timeline, 4.), wanted);
     }
 
+    /// The keys are the file's, whatever accidental was last printed on a note of that name.
+    #[test]
+    fn a_note_without_a_printed_accidental_is_played_at_its_own_pitch() {
+        let timeline = fingered("silent-accidentals.musicxml");
+        let mut played: Vec<(f64, f64, u8)> = timeline
+            .notes()
+            .iter()
+            .map(|note| {
+                let beat = |ms: f64| (ms / 500.).round();
+                (beat(note.on_ms), beat(note.off_ms), note.key)
+            })
+            .collect();
+        played.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let wanted = [
+            // C sharp, with the C of the other staff, then the C an octave below.
+            (0., 1., 73),
+            (0., 2., 48),
+            (1., 2., 60),
+            (2., 4., 53),
+            // The F flat, one note over the bar line.
+            (2., 6., 76),
+            (4., 8., 48),
+            (6., 8., 65),
+        ];
+        assert_eq!(played, wanted);
+    }
+
     /// The rule of docs/design.md, §4.3.
     #[test]
     fn several_fingers_on_one_note_are_its_own_unless_they_may_be_the_chord_s() {
