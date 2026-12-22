@@ -424,10 +424,6 @@ impl Timeline {
             }
         }
 
-        // Every pairing of a MIDI note with an engraved note of its staff starting with it, the
-        // nearest in pitch first: a note tied from before starts in the timemap but not in the
-        // MIDI, and must not take a chord's other note. Two voices on one key are told apart by how
-        // long they hold it.
         let times: Vec<(f64, f64)> = read
             .notes
             .iter()
@@ -440,7 +436,8 @@ impl Timeline {
                     && (on - onset.at).abs() <= SAME_MOMENT_MS
             })
         };
-        // The notes of a moment move together, unless more of them are struck as written.
+        // Whether an 8va moves its notes is read from what is struck: those of a moment move
+        // together, unless more of them are struck as written.
         let mut votes: HashMap<(u64, usize), i32> = HashMap::new();
         for &(index, moved) in &movable {
             let onset = &onsets[index];
@@ -449,11 +446,16 @@ impl Timeline {
         }
         for (index, moved) in movable {
             let onset = &mut onsets[index];
-            if votes[&(onset.at.to_bits(), onset.staff)] >= 1_000 {
+            if votes[&(onset.at.to_bits(), onset.staff)] >= 0 {
                 onset.key = moved;
             }
         }
         onsets.sort_by(|a, b| a.at.total_cmp(&b.at));
+
+        // Every pairing of a MIDI note with an engraved note of its staff starting with it, the
+        // nearest in pitch first: a note tied from before starts in the timemap but not in the
+        // MIDI, and must not take a chord's other note. Two voices on one key are told apart by how
+        // long they hold it.
         let mut pairs: Vec<(u32, u64, u64, usize, usize)> = Vec::new();
         for (index, (note, &(on, off))) in read.notes.iter().zip(&times).enumerate() {
             let from = onsets.partition_point(|onset| onset.at < on - SAME_MOMENT_MS);
