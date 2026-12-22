@@ -13,7 +13,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -88,7 +88,7 @@ pub fn id_of(sum: &str) -> String {
     sum.chars().take(24).collect()
 }
 
-/// Why a file was not imported, as a sentence the player can read.
+/// Why a file was not imported, or not opened, as a sentence the player can read.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ImportError(String);
 
@@ -99,6 +99,51 @@ impl fmt::Display for ImportError {
 }
 
 impl std::error::Error for ImportError {}
+
+/// The name a file is told by.
+fn name_of(file: &Path) -> String {
+    file.file_name()
+        .unwrap_or(file.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Why the file `name` is refused: `why` is a phrase that goes after its name.
+fn refused(name: &str, why: &str) -> ImportError {
+    ImportError(format!("“{name}” {why}."))
+}
+
+/// A file whole, unless it is too large to be a score. The error is a phrase that goes after its
+/// name.
+fn read_file(file: &Path) -> Result<Vec<u8>, String> {
+    let unread = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound => "does not exist".to_owned(),
+        _ => format!("cannot be read ({error})"),
+    };
+    let file = fs::File::open(file).map_err(unread)?;
+    if file.metadata().map_err(unread)?.is_dir() {
+        return Err("is a folder: import the score files in it one by one".into());
+    }
+    // Bounded as it is read: what is not a plain file does not say its size.
+    let mut bytes = Vec::new();
+    file.take(piece_file::MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unread)?;
+    if bytes.len() as u64 > piece_file::MAX_BYTES {
+        return Err("is too large to be a score".into());
+    }
+    Ok(bytes)
+}
+
+/// The score in a file that is opened, out of its archive when it is in one, within the bounds of
+/// an import and refused in the same words. What is opened after is this, never the file again.
+pub fn open_score(file: &Path) -> Result<Vec<u8>, ImportError> {
+    let name = name_of(file);
+    read_file(file)
+        .and_then(|bytes| piece_file::read_imported(&name, &bytes))
+        .map(|(_, score)| score)
+        .map_err(|why| refused(&name, &why))
+}
 
 /// Where a downloaded file goes.
 #[derive(Clone, Copy, Debug)]
@@ -149,26 +194,10 @@ impl Library {
 
     /// Copies a file into the library, with its metadata. The error is the sentence to show.
     pub fn import(&self, source: &Path) -> Result<Piece, ImportError> {
-        let name = source
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| source.to_string_lossy().into_owned());
-        let refuse = |why: String| ImportError(format!("“{name}” {why}."));
+        let name = name_of(source);
+        let refuse = |why: String| refused(&name, &why);
 
-        let metadata = fs::metadata(source).map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => refuse("does not exist".into()),
-            _ => refuse(format!("cannot be read ({error})")),
-        })?;
-        if metadata.is_dir() {
-            return Err(refuse(
-                "is a folder: import the score files in it one by one".into(),
-            ));
-        }
-        if metadata.len() > piece_file::MAX_BYTES {
-            return Err(refuse("is too large to be a score".into()));
-        }
-        let bytes =
-            fs::read(source).map_err(|error| refuse(format!("cannot be read ({error})")))?;
+        let bytes = read_file(source).map_err(refuse)?;
         let (found, score) = piece_file::read_imported(&name, &bytes).map_err(refuse)?;
 
         // Of the file as it came, for the same one to be known again.

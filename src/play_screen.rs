@@ -67,7 +67,7 @@ use crate::falling::faded;
 use crate::icons;
 use crate::keyboard::{Keyboard, Lights};
 use crate::ladder::Ladder;
-use crate::library::{Library, Piece};
+use crate::library::{self, Library, Piece};
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{PortInfo, Ports};
 use crate::passages::{self, Passage};
@@ -373,7 +373,9 @@ fn given(timeline: Timeline, hands: Option<&[PartHand]>) -> Timeline {
     }
 }
 
-/// Engraves the piece and reads its timeline, or reads a MIDI file, with the hands kept for it.
+/// Engraves the piece and reads its timeline, or reads a MIDI file, with the hands kept for it. Its
+/// file is read once, within the bounds of an import (`library::open_score`): one of the library may
+/// date from before them.
 fn load(piece: &Path, engraved: bool, hands: Option<&[PartHand]>) -> Result<Loaded, String> {
     load_by(piece, engraved, hands, |score| {
         engraver::shared().engrave_score(score)
@@ -387,10 +389,9 @@ fn load_by(
     hands: Option<&[PartHand]>,
     engrave: impl FnOnce(String) -> Result<Engraved, String>,
 ) -> Result<Loaded, String> {
-    let score =
-        std::fs::read(piece).map_err(|e| format!("cannot read {}: {e}", piece.display()))?;
+    let score = library::open_score(piece).map_err(|error| error.to_string())?;
     if engraved {
-        let score = String::from_utf8_lossy(&score).into_owned();
+        let score = String::from_utf8(score).map_err(|error| error.to_string())?;
         return Loaded::engraved(engrave(score)?, hands);
     }
     let timeline = Timeline::from_smf(&score)?;
