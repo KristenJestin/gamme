@@ -109,9 +109,25 @@ score marks them). Each passage climbs the same ladder:
 4. both hands, slow, wait off;
 5. both hands, the tempo raised by steps (60 %, 75 %, 90 %, 100 %).
 
+That is eight steps, each speed of the last line being one. Slow is 50 %.
+
 A step is passed when the passage is played **3 times in a row without a fault** (no missed or
 wrong note; at step 4 and above, nothing late either). Below that, the passage loops at the same
 step. Then passages are joined two by two, and so on up to the whole piece.
+
+- **In order**: every short passage first, in the order of play, then the joined ones, level by
+  level. The later passages and steps are locked. A passage played again by a repeat is climbed
+  once.
+- **Joined**: a joined passage starts at step 4 (both hands, wait off), not at the first: its hands
+  were learnt apart already.
+- **The count**: a fault starts it again at once. A run stopped midway does not count, and does not
+  start it again. It is not kept: on reopening, the step is, and the count is at 0.
+- **A passed step** pauses the piece until the player goes on.
+- **An earlier step** can be played again, of any passage up to where the player stands: nothing is
+  lost, and going on comes back to where he stood.
+- **Nothing to play**: a step whose hand has no note in the passage is passed over.
+- **Leaving** the ladder to play freely is always possible. Stars are earned on the whole piece only
+  (§5.3).
 
 Opening a piece says where the player stands: "measures 9–12, both hands, 75 %".
 
@@ -228,7 +244,7 @@ and accepted when the maintainer does on his machine what its line below says.
 ## 11. Defaults taken, to confirm
 
 - Judgement windows ±50 / ±120 / 250 ms (§5.1), before latency calibration.
-- Passages of 4 measures, 3 clean runs to pass a step, the tempo steps of §4.1.
+- Passages of 4 measures, 3 clean runs to pass a step, the tempo steps of §4.1, 50 % for slow.
 - Stars at 50 / 75 / 100 % speed, 90 % accuracy, wait off; the third without the aid.
 - A small piano SoundFont by default, the large one as an option.
 - MIDI pieces stop at two stars.
