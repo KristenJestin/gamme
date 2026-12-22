@@ -839,6 +839,18 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn another_judge_is_heard_from_its_start_and_the_count_stays(cx: &mut TestAppContext) {
+        let (rail, _, cx) = rail(cx, 8, &[]);
+        click(cx, "rail-go-on");
+        judged(&rail, cx, 1, false);
+        assert!(says(cx, "1 of 3 clean runs in a row"));
+        // The same words from another judge are another run, not the one already heard.
+        rail.update(cx, |rail, _| rail.judge_replaced());
+        judged(&rail, cx, 1, false);
+        assert!(says(cx, "2 of 3 clean runs in a row"));
+    }
+
+    #[gpui_kit::test]
     fn a_step_passed_is_kept_and_pauses_until_he_goes_on(cx: &mut TestAppContext) {
         let (rail, asks, cx) = rail(cx, 8, &[]);
         click(cx, "rail-go-on");

@@ -358,7 +358,7 @@ mod tests {
             if wrong {
                 self.judge.strike(100, self.moment(self.keys[0].1));
             }
-            for (key, at) in self.keys[..self.keys.len() - left].to_vec() {
+            for (key, at) in self.keys[..self.keys.len() - left].iter().copied() {
                 self.judge.strike(key, self.moment(at));
             }
         }
