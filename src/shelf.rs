@@ -73,6 +73,10 @@ pub struct Job {
     pub arrived: usize,
     /// The titles of those that did not come.
     pub failed: Vec<String>,
+    /// Their names in its list.
+    missed: HashSet<String>,
+    /// The names of those that had an older file here when it started.
+    changed: HashSet<String>,
     pub running: bool,
     /// Tells it from another: the steps of one that was put away are not the next one's.
     number: usize,
@@ -245,14 +249,15 @@ impl Shelf {
             .sources
             .iter()
             .flat_map(|source| {
+                let from = (!source.own()).then(|| source.name().to_owned());
                 source
                     .standings(&self.pieces)
                     .into_iter()
-                    .map(|(entry, standing)| Row {
+                    .map(move |(entry, standing)| Row {
                         place: (source.id.clone(), entry.key.clone()),
                         title: entry.title.clone(),
                         composer: entry.composer.clone(),
-                        from: (!source.own()).then(|| source.name().to_owned()),
+                        from: from.clone(),
                         level: entry.level,
                         stand: match standing {
                             Standing::Missing => Stand::Missing,
@@ -513,6 +518,11 @@ impl Shelf {
 
     /// Downloads what is missing or changed of a repository.
     pub fn download_all(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.download_those(id, |_| true, cx);
+    }
+
+    /// Downloads what is missing or changed of a repository, of its rows that `asked` takes.
+    fn download_those(&mut self, id: &str, asked: impl Fn(&Row) -> bool, cx: &mut Context<Self>) {
         let (Some(repositories), Some(source)) =
             (self.repositories.clone(), self.source(id).cloned())
         else {
@@ -530,12 +540,19 @@ impl Shelf {
             .rows
             .iter()
             .filter(|row| row.place.0 == id && !matches!(row.stand, Stand::Here(_)))
+            .filter(|row| asked(row))
             .map(|row| row.place.clone())
             .filter(|place| !self.busy(place))
             .collect();
         if wanted.is_empty() {
             return;
         }
+        let changed = self
+            .rows
+            .iter()
+            .filter(|row| row.place.0 == id && matches!(row.stand, Stand::Changed(_)))
+            .map(|row| row.place.1.clone())
+            .collect();
         for place in &wanted {
             self.fetches.insert(place.clone(), Fetch::Waiting);
         }
@@ -548,6 +565,8 @@ impl Shelf {
             total: wanted.len(),
             arrived: 0,
             failed: Vec::new(),
+            missed: HashSet::new(),
+            changed,
             running: true,
             number,
             cancel: cancel.clone(),
@@ -598,6 +617,7 @@ impl Shelf {
             Step::Failed(key, error) => {
                 let place = (id, key);
                 let row = self.rows.iter().find(|row| row.place == place);
+                job.missed.insert(place.1.clone());
                 job.failed
                     .push(row.map_or_else(|| place.1.clone(), |row| row.title.clone()));
                 self.fetches.insert(place, Fetch::Failed(error.to_string()));
@@ -646,19 +666,28 @@ impl Shelf {
         }
     }
 
-    /// Downloads again what the last job did not get.
+    /// Downloads again what the last job did not get, but for a piece the player removed since.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = self.job.take_if(|job| !job.running) {
-            self.download_all(&job.repository, cx);
+            self.forget_failures(&job.repository);
+            let missed = |row: &Row| {
+                let removed = row.stand == Stand::Missing && job.changed.contains(&row.place.1);
+                job.missed.contains(&row.place.1) && !removed
+            };
+            self.download_those(&job.repository, missed, cx);
+            cx.notify();
         }
+    }
+
+    fn forget_failures(&mut self, repository: &str) {
+        self.fetches
+            .retain(|(id, _), fetch| id != repository || !matches!(fetch, Fetch::Failed(_)));
     }
 
     /// Puts away what the last job said of its failures.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = self.job.take_if(|job| !job.running) {
-            self.fetches.retain(|(id, _), fetch| {
-                *id != job.repository || !matches!(fetch, Fetch::Failed(_))
-            });
+            self.forget_failures(&job.repository);
             cx.notify();
         }
     }
