@@ -1464,6 +1464,65 @@ mod tests {
         assert_eq!(on(6.), [(76, 2, Some(3))]);
     }
 
+    /// A fixture at 120 quarters a minute as Verovio engraves it, with its fingers.
+    fn fingered(name: &str) -> Timeline {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = crate::engraver::Engraver::start(Some(cache.path().join("gamme")));
+        let engraved = engraver.engrave(&fixture(name)).unwrap();
+        Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+            .unwrap()
+            .with_fingers(&engraved.fingers)
+    }
+
+    /// The keys struck on `beat` (from 0, the whole piece through), with their fingers.
+    fn struck_on(timeline: &Timeline, beat: f64) -> Vec<(u8, Option<u8>)> {
+        timeline
+            .notes()
+            .iter()
+            .filter(|note| (note.on_ms / 500. - beat).abs() < 0.1)
+            .map(|note| (note.key, timeline.finger(note)))
+            .collect()
+    }
+
+    #[test]
+    fn a_finger_in_brackets_is_the_note_s() {
+        let timeline = fingered("stacked-fingers.musicxml");
+        assert_eq!(struck_on(&timeline, 0.), [(72, Some(3))]);
+        let wanted = [(72, Some(1)), (76, Some(3))];
+        assert_eq!(struck_on(&timeline, 4.), wanted);
+    }
+
+    /// The rule of docs/design.md, §4.3.
+    #[test]
+    fn several_fingers_on_one_note_are_its_own_unless_they_may_be_the_chord_s() {
+        let timeline = fingered("stacked-fingers.musicxml");
+        // All on the lowest note: the chord's, and nothing says whose each is.
+        let wanted = [(72, None), (76, None), (79, None)];
+        assert_eq!(struck_on(&timeline, 1.), wanted);
+        assert_eq!(struck_on(&timeline, 5.), [(72, None), (76, None)]);
+        // The other note has its own: a change of finger, the first strikes. So has a lone note.
+        let wanted = [(72, Some(1)), (79, Some(4))];
+        assert_eq!(struck_on(&timeline, 2.), wanted);
+        assert_eq!(struck_on(&timeline, 3.), [(76, Some(3))]);
+    }
+
+    /// `octave-lines.mei`: Verovio plays its notes an octave from where they are written, and
+    /// says so nowhere on them (no `@oct.ges`).
+    #[test]
+    fn under_an_8va_said_by_its_line_alone_each_note_keeps_its_finger() {
+        let timeline = fingered("octave-lines.mei");
+        // Written C5 E5 G5, then C5 C6: the C6 written is the key the C5 is played on.
+        let wanted = [(84, Some(1)), (88, Some(3)), (91, Some(5))];
+        assert_eq!(struck_on(&timeline, 0.), wanted);
+        assert_eq!(struck_on(&timeline, 1.), [(84, Some(1)), (96, Some(5))]);
+        // After the line, in the same measure: played as written.
+        assert_eq!(struck_on(&timeline, 2.), [(72, Some(1)), (84, Some(5))]);
+        // An 8vb placed by beats, then none.
+        let wanted = [(48, Some(1)), (52, Some(2)), (55, Some(4))];
+        assert_eq!(struck_on(&timeline, 4.), wanted);
+        assert_eq!(struck_on(&timeline, 6.), [(60, Some(2)), (64, Some(3))]);
+    }
+
     #[test]
     fn notes_tied_are_one_with_the_finger_of_the_first() {
         assert_eq!(fingers(0, Hand::Left, 0. ..3.), [(48, Some(5))]);
