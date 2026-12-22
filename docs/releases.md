@@ -177,15 +177,16 @@ versions) and `uname`, on Linux x86_64, all checked first. Its body is one funct
 last line, so a download cut short runs nothing. It follows Flottille's `install.sh`.
 
 - **Which release**, read from GitHub's API (`/releases/latest`, `/releases/tags/v<version>`,
-  `/releases?per_page=100`) with `curl`, `sed`, `awk`, `tr` and `sort`, no `jq`:
+  `/releases`) with `curl`, `sed`, `awk`, `tr` and `sort`, no `jq`. The list is read whole, a page
+  of 100 after another up to an empty one, so that a build is found however many were published
+  after it; a page that fails fails the install:
   - stable (the default): the latest release;
   - `--channel beta`: the higher version of two, so that beta never lags behind stable: the
-    latest beta, which is the `-beta.` pre-release **published last** of the 100 newest releases,
-    not the highest (a draft is never offered), and the latest stable release (`0.2.0` is above
+    latest beta, which is the `-beta.` pre-release **published last**, not the highest (a draft is never offered), and the latest stable release (`0.2.0` is above
     `0.2.0-beta.12`). When it is the stable release, the beta channel is kept for `gamme update`
     ("Updating"), as that binary says stable;
   - `--channel alpha --branch <name>`: the **highest version** among the branch's alphas,
-    `*-alpha.<slug>.<n>` of the 100 newest releases, the slug made as CI makes it and matched
+    `*-alpha.<slug>.<n>`, the slug made as CI makes it and matched
     whole, so `feat-a` never takes `feat-a-b`'s. A branch without one is said.
   - `--version X.Y.Z[-pre]`: that release exactly, of any channel, checked as a version before it
     goes into an address, and refused with `--channel` or `--branch`. One that is not there is
@@ -259,7 +260,8 @@ build takes stable) and, for an alpha, the branch it was built from (`GAMME_BUIL
 by CI). It reads the releases as `install.sh` does (stable: the latest release; beta: the higher
 of the `-beta.` pre-release published last and the latest release; alpha: the highest version of the branch's alphas), with the
 user's own `curl` spawned without a shell, checks the archive's SHA-256 sum (a wrong one replaces
-nothing), unpacks it with `tar` in a folder beside the binary and renames the new binary over the
+nothing), unpacks it with `tar` in a folder beside the binary, its owner's alone (`0700`, the
+archive `0600`), and renames the new binary over the
 old one: the file is the old one or the new one, never half of one. A window open keeps the
 former binary until it is closed.
 
