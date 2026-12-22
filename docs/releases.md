@@ -181,7 +181,9 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
 - **Which release**, read from GitHub's API (`/releases/latest`, `/releases/tags/v<version>`,
   `/releases`) with `curl`, `sed`, `awk`, `tr` and `sort`, no `jq`. The list is read whole, a page
   of 100 after another up to an empty one, so that a build is found however many were published
-  after it; a page that fails fails the install:
+  after it; a page that fails fails the install. A release deleted while the list is read moves the
+  next ones up, and one of them can fall between two pages, unseen: an older build may then be
+  taken, or none found. Running the command again, `install.sh` or `gamme update`, is enough:
   - stable (the default): the latest release;
   - `--channel beta`: the higher version of two, so that beta never lags behind stable: the
     latest beta, which is the `-beta.` pre-release **published last**, not the highest (a draft is never offered), and the latest stable release (`0.2.0` is above
@@ -210,9 +212,10 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
 - **Then** `~/.local/bin/gamme --version` is run and printed. A binary that does not answer (a
   system library missing) stays installed, and that is said. It also says when `~/.local/bin` is
   not in `PATH`.
+- **What a killed update left** beside the binary is removed ("Updating", "Leftovers").
 - **`--uninstall`** needs no clone, no archive and no network: it removes `gamme`,
   `applications/gamme.desktop` and the icon (`icons/hicolor/*/apps/gamme.svg` and `.png`), and
-  keeps the config and the state.
+  what a killed update or install left (`.gamme.new`), and keeps the config and the state.
 
 `GAMME_RELEASES` names another root of the API than
 `https://api.github.com/repos/KristenJestin/gamme`, for tests: `tools/test-install.sh` serves
@@ -236,10 +239,10 @@ data folder (`$XDG_DATA_HOME`, `~/.local/share` by default):
 The package holds them under `share/`, from `packaging/linux/`: every file of its `icons`
 folder, so a size added there is packaged, installed and updated with no other change. The entry of the package says `Exec=gamme`; `install.sh`
 and `gamme update` write it with the binary's real path (symbolic links resolved, so that the two
-write the same line whatever the way the home is reached). **Refusing some characters is Gamme's
-choice**: the format allows a `"`, a backtick, `$`, `\` or `%` in an `Exec` line, escaped, but
-Gamme writes none of them (nor a newline) rather than escape: a path that holds one gets no
-entry, and the install or the update goes on and says so. When the launcher's files cannot be
+write the same line whatever the way the home is reached). **A path that holds a `"`, a backtick,
+`$`, `\` or `%`** is written by `install.sh`, escaped as the format asks, and refused by `gamme
+update`, which leaves the entry as it is; both refuse a newline. The install or the update goes on
+and says that the entry was not written. When the launcher's files cannot be
 written (a data folder that is read-only, a full disk), the install and the update still
 succeed, since the binary is in place, and say that the entry was not written. After writing an
 icon, the `icons/hicolor` folder is dated now, so that a desktop's cache of the icon theme, stale
@@ -268,8 +271,8 @@ old one: the file is the old one or the new one, never half of one. A window ope
 former binary until it is closed.
 
 - **The channel is remembered.** `--channel` (with its branch for an alpha) is kept once the
-  update succeeds, in `$XDG_STATE_HOME/gamme/update-channel.json` (`~/.local/state/gamme/`): it is
-  Gamme's own memory, not a setting. A plain `gamme update` stays on it, so `--channel alpha
+  update succeeds, in `$XDG_STATE_HOME/gamme/update-channel.json` (`~/.local/state/gamme/`), a
+  file `0600` in a folder `0700`: it is Gamme's own memory, not a setting. A plain `gamme update` stays on it, so `--channel alpha
   --branch feat/specs` then `--channel beta` goes there and back. **A stable release taken on
   the beta channel leaves the player on beta**: the channel is kept then too, even when it came
   from the build and not from `--channel`. `install.sh` follows the same rule: the channel it
@@ -283,7 +286,17 @@ former binary until it is closed.
 - **The same version is not installed again**: it says so and replaces nothing. **An older one
   is refused**, whether it is the latest of the channel (a numbering change left it below this
   build) or the version asked for. `--force` installs either.
-- A wrong use of the options exits 2, a failure 1.
+- **Leftovers**: an update killed midway leaves its folder beside the binary. The next `gamme
+  update`, even one with nothing to install, `install.sh` once it has a build to install, or
+  `install.sh --uninstall` removes it, and only it: a folder named exactly
+  `.gamme-update-<pid>-<n>`, the user's own and no link, whose process is gone and which no
+  running update holds locked. An install killed midway leaves `.gamme.new`: the next install
+  writes over it, and `gamme update` removes it once it is an hour old, as its name says no
+  process. In doubt a leftover stays (`install.sh` needs `flock` to tell). A home
+  shared with another machine whose locks are not is the one case it cannot see: an update running
+  there can fail, its binary unchanged.
+- A wrong use of the options exits 2, `--channel alpha` when no branch is known among them (none
+  given, remembered or built from); a failure exits 1.
 
 `GAMME_RELEASES`, as for `install.sh`, names the API's root for tests; `tools/test-install.sh`
 runs the real binary's `update` against the same fake server, in CI's `verify` job (a `local`

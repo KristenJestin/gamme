@@ -480,6 +480,59 @@ install_sh --version 0.6.2
 check "an archive that cannot be unpacked: exit 1, said, nothing replaced nor left" \
   eval 'exited 1 && said "cannot unpack gamme-0.6.2" && kept'
 
+# What an update killed midway left beside the binary goes, and nothing else. No process has the id
+# $gone: Linux gives none above 4194304.
+gone=4999999
+leftovers=(".gamme-update-$gone-0" ".gamme-update-$gone-12")
+# Close names, and what has the very name of a leftover without being one for certain: a file, a link,
+# the folder of a process that runs (this script), one that an update holds locked.
+others=(".gamme-update-$gone" ".gamme-update-$gone-0.bak" ".gamme-update-$gone-100" \
+  ".gamme-update-$gone-0-1" ".gamme-update-0$gone-0" ".gamme-update-9$gone-0" ".gamme-update--0" .gamme-update-12 \
+  .gamme-update-mine-0 "gamme-update-$gone-0" .gamme.new.bak \
+  ".gamme-update-$gone-1" ".gamme-update-$gone-2" ".gamme-update-$$-0" ".gamme-update-$gone-3")
+leave_behind() {
+  local name
+  mkdir -p "$bin" "$home/linked"
+  : >"$home/linked/file"
+  for name in "${leftovers[@]}" "${others[@]}"; do
+    case "$name" in
+      *-"$gone"-1) echo mine >"$bin/$name" ;;
+      *-"$gone"-2) ln -sfn "$home/linked" "$bin/$name" ;;
+      *)
+        mkdir -p "$bin/$name/gamme-0.0.1"
+        : >"$bin/$name/gamme-0.0.1/gamme"
+        ;;
+    esac
+  done
+  exec 8<"$bin/.gamme-update-$gone-3"
+  flock -n 8
+}
+leftovers_gone() {
+  local name
+  for name in "${leftovers[@]}"; do [ ! -e "$bin/$name" ] || return 1; done
+}
+others_kept() {
+  local name
+  for name in "${others[@]}"; do
+    case "$name" in
+      *-"$gone"-1) [ "$(cat "$bin/$name")" = mine ] || return 1 ;;
+      *-"$gone"-2) [ -L "$bin/$name" ] && [ -e "$home/linked/file" ] || return 1 ;;
+      *) [ -e "$bin/$name/gamme-0.0.1/gamme" ] || return 1 ;;
+    esac
+  done
+}
+fresh_home leftovers
+leave_behind
+install_sh
+check "install: what a killed update left is removed" eval 'exited 0 && leftovers_gone'
+check "install: a close name, a file, a link and a running update's folder stay" others_kept
+exec 8<&-
+leave_behind
+install_sh --uninstall
+check "--uninstall: what a killed update left is removed" eval 'exited 0 && leftovers_gone'
+check "--uninstall: a close name, a file, a link and a running update's folder stay" others_kept
+exec 8<&-
+
 # The list of releases is read whole, not its first page alone.
 fresh_home paged
 api_root=paged
@@ -665,17 +718,68 @@ else
   check "update: --force installs the same version again" \
     eval 'exited 0 && installed "gamme $this (stable, 0123456789ab)"'
 
-  # What it downloads is its owner's alone, seen by the `tar` it calls.
+  # What it downloads is its owner's alone, in a folder it holds locked, seen by the `tar` it calls.
   fresh_binary update-private
   mkdir "$tmp/tar"
-  printf '#!/bin/sh\nstat -c %%a "$2" "${2%%/*}" >"%s"\nexec "%s" "$@"\n' \
-    "$tmp/modes" "$(command -v tar)" >"$tmp/tar/tar"
+  printf '#!/bin/sh\nstat -c %%a "$2" "${2%%/*}" >"%s"\nflock -n -E 75 "${2%%/*}" true\necho $? >"%s"\nexec "%s" "$@"\n' \
+    "$tmp/modes" "$tmp/locked" "$(command -v tar)" >"$tmp/tar/tar"
   chmod 0755 "$tmp/tar/tar"
   tar_folder="$tmp/tar"
   update_sh --channel stable
   tar_folder=
   check "update: the archive downloaded and its folder are private (600, 700)" \
     eval 'exited 0 && [ "$(tr "\n" " " <"$tmp/modes")" = "600 700 " ]'
+  check "update: the folder it unpacks in is locked meanwhile" [ "$(cat "$tmp/locked")" = 75 ]
+
+  # What an update or an install killed midway left beside the binary goes, and nothing else: first
+  # one really killed, by the `tar` it calls.
+  fresh_binary update-killed
+  mkdir "$tmp/tar-kills" "$tmp/tar-meets"
+  printf '#!/bin/sh\nkill -9 "$PPID"\n' >"$tmp/tar-kills/tar"
+  chmod 0755 "$tmp/tar-kills/tar"
+  tar_folder="$tmp/tar-kills"
+  update_sh --channel stable
+  tar_folder=
+  left=$(find "$bin" -name '.gamme-update-*-0' -type d)
+  check "update: one killed midway leaves its folder, the binary unchanged" \
+    eval 'exited 137 && unchanged && [ -n "$left" ]'
+  update_sh --version "$this"
+  check "update: the next one removes it, even with nothing to install" \
+    eval 'exited 0 && unchanged && nothing_beside'
+  fresh_binary update-leftovers
+  leave_behind
+  : >"$bin/.gamme.new"
+  touch -d '2 hours ago' "$bin/.gamme.new"
+  update_sh --version "$this"
+  check "update: what a killed update or install left is removed" \
+    eval 'exited 0 && leftovers_gone && [ ! -e "$bin/.gamme.new" ]'
+  check "update: a close name, a file, a link and a running update's folder stay" others_kept
+  exec 8<&-
+  : >"$bin/.gamme.new"
+  update_sh --version "$this"
+  check "update: the file of an install that may be running stays" \
+    eval 'exited 0 && [ -f "$bin/.gamme.new" ]'
+  rm "$bin/.gamme.new"
+  ln -s "$home/linked/file" "$bin/.gamme.new"
+  touch -h -d '2 hours ago' "$bin/.gamme.new"
+  update_sh --version "$this"
+  check "update: a link named as an install's file stays" eval 'exited 0 && [ -L "$bin/.gamme.new" ]'
+  # An update and an install that run while another update unpacks: it ends as if it were alone.
+  fresh_binary update-meets
+  {
+    printf '#!/bin/sh\nPATH=%q\nexport PATH\n' "$PATH"
+    printf '"$HOME/.local/bin/gamme" update --version "%s" >>"%s" 2>&1\n' "$this" "$tmp/met"
+    printf '%s "%s" --version "%s" >>"%s" 2>&1\n' "${shell[*]}" "$script" "$n.1.2-beta.3" "$tmp/met"
+    printf 'exec tar "$@"\n'
+  } >"$tmp/tar-meets/tar"
+  chmod 0755 "$tmp/tar-meets/tar"
+  : >"$tmp/met"
+  tar_folder="$tmp/tar-meets"
+  update_sh --channel stable
+  tar_folder=
+  check "update: another update and an install meanwhile leave a running one's files" \
+    eval 'exited 0 && installed "gamme $n.1.1 (stable, 0123456789ab)" && nothing_beside &&
+      grep -qF "already $this" "$tmp/met" && grep -qF "Installed $n.1.2-beta.3" "$tmp/met"'
 
   # Channels, remembered between updates.
   fresh_binary update-beta
@@ -683,6 +787,8 @@ else
   check "update: --channel beta takes the beta published last" \
     eval 'exited 0 && installed "gamme $n.1.2-beta.3 (beta, 0123456789ab)"'
   check "update: --channel is remembered" chosen '"channel":"beta"'
+  check "update: the channel is remembered in a private file and folder" \
+    eval '[ "$(stat -c %a "$state/gamme" "$state/gamme/update-channel.json" | tr "\n" " ")" = "700 600 " ]'
   cp "$real_binary" "$bin/gamme"
   update_sh
   check "update: a plain update follows the channel last chosen" \
@@ -790,6 +896,12 @@ else
     update_sh "${words[@]}"
     check "update '$args' is refused (exit 2) and nothing replaced" eval 'exited 2 && unchanged'
   done
+  # An alpha's build knows a branch, its own.
+  if [ "$built" != alpha ]; then
+    update_sh --channel alpha
+    check "update '--channel alpha' with no known branch is refused (exit 2), said, nothing replaced" \
+      eval 'exited 2 && unchanged && said "needs --branch"'
+  fi
   check "update: no wrong use reached the server" no_request_since "$before"
   update_sh --help
   check "update --help prints its usage" eval 'exited 0 && said "usage: gamme update"'
