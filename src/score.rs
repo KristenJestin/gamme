@@ -676,6 +676,104 @@ mod tests {
         );
     }
 
+    /// The exercise engraved under `title`: the pages as Verovio drew them, and the score.
+    fn titled(title: &str) -> (Vec<String>, Score) {
+        let folder = tempfile::tempdir().unwrap();
+        let exercise =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exercise-in-c.musicxml");
+        let exercise = std::fs::read_to_string(exercise).unwrap();
+        let named = "<work-title>Exercise in C</work-title>";
+        assert!(exercise.contains(named));
+        let piece = folder.path().join("titled.musicxml");
+        let title = format!("<work-title>{title}</work-title>");
+        std::fs::write(&piece, exercise.replace(named, &title)).unwrap();
+        let engraver = engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let engraved = engraver.engrave(&piece).unwrap();
+        let pages = engraved.pages.clone();
+        (pages, Score::place(engraved).unwrap())
+    }
+
+    /// The box of the text on the first page that says `what`, all of it.
+    fn text(score: &Score, what: &str) -> Area {
+        fn find(group: &usvg::Group, parent: usvg::Transform, what: &str) -> Option<Area> {
+            let transform = parent.pre_concat(group.transform());
+            group.children().iter().find_map(|node| match node {
+                usvg::Node::Group(child) => find(child, transform, what),
+                usvg::Node::Text(text) => {
+                    let said: String = text.chunks().iter().map(|chunk| chunk.text()).collect();
+                    (said.trim() == what).then(|| ink(node, transform))?
+                }
+                _ => None,
+            })
+        }
+        find(score.pages()[0].root(), usvg::Transform::default(), what)
+            .unwrap_or_else(|| panic!("{what:?} is not on the page"))
+    }
+
+    /// Whether `title` is whole on the first page, over its first system and in its middle.
+    fn assert_over_the_score(score: &Score, title: Area) {
+        let (width, _) = score.page_size(0);
+        assert!(
+            title.left >= 0. && title.right <= width && title.top >= 0.,
+            "{title:?} is cut by a page {width} wide"
+        );
+        let system = score.measures()[0].area;
+        assert!(title.bottom <= system.top, "{title:?} is on {system:?}");
+        let middle = (title.left + title.right) / 2.;
+        assert!(
+            (middle - width / 2.).abs() < width * 0.01,
+            "{title:?} is not in the middle of a page {width} wide"
+        );
+    }
+
+    /// Whether each system is where Verovio drew it on `pages`.
+    fn assert_systems_unmoved(pages: &[String], score: &Score) {
+        let mut parts = Parts::default();
+        for page in pages {
+            parts.read(page).unwrap();
+        }
+        let systems: HashSet<String> = parts.systems.into_values().collect();
+        let places = |trees: &[usvg::Tree]| {
+            let mut placed = HashMap::new();
+            for (page, tree) in trees.iter().enumerate() {
+                let parent = usvg::Transform::default();
+                collect(tree.root(), parent, page, &systems, &mut placed);
+            }
+            placed
+        };
+        let options = usvg::Options {
+            fontdb: fonts(),
+            ..usvg::Options::default()
+        };
+        let drawn: Vec<usvg::Tree> = pages
+            .iter()
+            .map(|page| usvg::Tree::from_str(page, &options).unwrap())
+            .collect();
+        let drawn = places(&drawn);
+        assert_eq!(drawn.len(), systems.len());
+        assert_eq!(places(score.pages()), drawn);
+    }
+
+    #[test]
+    fn a_short_title_is_whole_over_the_score() {
+        let (pages, score) = titled("Exercise in C");
+        assert_over_the_score(&score, text(&score, "Exercise in C"));
+        assert_systems_unmoved(&pages, &score);
+    }
+
+    #[test]
+    fn a_title_longer_than_the_first_system_is_whole_over_the_score() {
+        let title = "An Exercise in C, Written to Be Longer Than the First System of Its Own Score, \
+                     With Every One of Its Words Kept on the Page";
+        let (pages, score) = titled(title);
+        let area = text(&score, title);
+        assert_over_the_score(&score, area);
+        // It takes the room there is, no less.
+        let (width, _) = score.page_size(0);
+        assert!(area.width() > width * 0.9, "{area:?} of {width}");
+        assert_systems_unmoved(&pages, &score);
+    }
+
     #[test]
     fn the_notes_that_sound_are_those_started_and_not_stopped() {
         let score = score();
