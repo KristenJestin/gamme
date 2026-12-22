@@ -431,10 +431,26 @@ fn paint(
 
 #[cfg(test)]
 mod tests {
-    use super::{CELL, LOOKAHEAD_MS, Layout, Rect, note_cells, on_grid, word_place, word_tall};
-    use crate::flash;
-    use crate::keyboard::Keyboard;
+    // Not `gpui_kit::*`: its own `test` attribute would come with it.
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use gpui_design_system::appearance::{Appearance, Source, appear};
     use gpui_design_system::color::hex;
+    use gpui_design_system::theme::Shade;
+    use gpui_design_system::{Identity, Theme, palette};
+    use gpui_kit::{
+        Bounds, Context, Hsla, IntoElement, Render, ScaledPixels, TestAppContext,
+        VisualTestContext, Window, px, size,
+    };
+
+    use super::{
+        CELL, LOOKAHEAD_MS, Layout, Rect, falling, note_cells, on_grid, word_place, word_tall,
+    };
+    use crate::flash::{self, Flashes};
+    use crate::keyboard::{Keyboard, Lights};
+    use crate::timeline::{Hand, Note, Timeline};
+    use crate::{look, theme};
 
     /// Two octaves from C3, 14 white keys of 5 cells in 72 cells, over 125 cells of height.
     fn layout() -> Layout {
@@ -540,5 +556,87 @@ mod tests {
         assert_eq!(on_grid(13.9), 12.);
         assert_eq!(on_grid(14.1), 16.);
         assert_eq!(on_grid(-2.1), -4.);
+    }
+
+    /// A piece paused at its start, drawn as the play screen draws it: nothing asks for a frame.
+    struct Paused(Arc<Timeline>);
+
+    impl Render for Paused {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            falling(
+                self.0.clone(),
+                Keyboard::fit(48, 71),
+                0.,
+                Lights::default(),
+                Flashes::default(),
+                Instant::now(),
+                &palette(cx),
+            )
+        }
+    }
+
+    /// What the last frame painted, in order.
+    fn painted(cx: &mut VisualTestContext) -> Vec<(Bounds<ScaledPixels>, Hsla)> {
+        cx.update(|window, _| window.painted_quads())
+            .iter()
+            .filter_map(|quad| Some((quad.bounds, quad.background.as_solid()?)))
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_and_the_notes_stay_when_the_shade_changes_on_a_piece_paused(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            let identity = Identity::new("Gamme").themes([nocturne]);
+            gpui_design_system::init_with(identity, look::gamme(), cx);
+        });
+        let note = |key, hand| Note {
+            key,
+            velocity: 80,
+            on_ms: 500.,
+            off_ms: 1_500.,
+            hand,
+            part: 0,
+            measure: 0,
+            element: None,
+        };
+        let notes = vec![note(50, Hand::Left), note(64, Hand::Right)];
+        let piece = Arc::new(Timeline::new(notes, vec![0.], 2_000.));
+        let (_, cx) = cx.add_window_view(|_, _| Paused(piece));
+        cx.simulate_resize(size(px(580.), px(400.)));
+        cx.run_until_parked();
+
+        // The ground is the palette's; the keys and the notes keep their colours in both shades.
+        let ground = |shade| theme::nocturne(shade).card;
+        let kept = [theme::PAPER, theme::NIGHT, theme::ACCENT, theme::SECOND].map(hex);
+        let count = |quads: &[(Bounds<ScaledPixels>, Hsla)]| {
+            kept.map(|color| quads.iter().filter(|(_, c)| *c == color).count())
+        };
+        let dark = painted(cx);
+        assert_eq!(dark[0].1, ground(Shade::Dark));
+        // Two octaves at rest: 14 white keys and 10 black ones; a note in each hand.
+        assert_eq!(count(&dark), [14, 10, 1, 1]);
+
+        cx.update(|_, cx| {
+            let light = Appearance {
+                source: Source::Theme(theme::ID.into()),
+                shade: Shade::Light,
+            };
+            appear(light, cx);
+        });
+        // At every frame of the kit's cross-fade, and once it is over.
+        for frame in 0..60 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.run_until_parked();
+            let quads = painted(cx);
+            assert_eq!(count(&quads), count(&dark), "frame {frame}");
+            assert!(
+                quads.iter().map(|q| q.0).eq(dark.iter().map(|q| q.0)),
+                "frame {frame}: everything stays where it was"
+            );
+        }
+        assert_eq!(painted(cx)[0].1, ground(Shade::Light), "it was repainted");
     }
 }
