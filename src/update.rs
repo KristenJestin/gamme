@@ -411,9 +411,12 @@ fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
 fn releases() -> Result<Vec<Value>> {
     let mut all = Vec::new();
     for page in 1..=100 {
-        match json(&format!("{}/releases?per_page=100&page={page}", api()))? {
-            Some(Value::Array(read)) if !read.is_empty() => all.extend(read),
-            _ => break,
+        let url = format!("{}/releases?per_page=100&page={page}", api());
+        match json(&url)? {
+            Some(Value::Array(read)) if read.is_empty() => break,
+            Some(Value::Array(read)) => all.extend(read),
+            None if page == 1 => break,
+            _ => return Err(format!("cannot read {url}: it is not a list of releases").into()),
         }
     }
     Ok(all)

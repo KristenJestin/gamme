@@ -286,7 +286,8 @@ former binary until it is closed.
 - A wrong use of the options exits 2, a failure 1.
 
 `GAMME_RELEASES`, as for `install.sh`, names the API's root for tests; `tools/test-install.sh`
-runs the real binary's `update` against the same fake server, in CI's `verify` job.
+runs the real binary's `update` against the same fake server, in CI's `verify` job (a `local`
+build) and its `build` job (the build to publish).
 
 ## What only a real push proves
 

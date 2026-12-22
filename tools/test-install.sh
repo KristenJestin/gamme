@@ -105,7 +105,7 @@ download="$base/dl/releases/download"
 # A fake archive of the version $1, made by tools/package.sh, its `gamme` answering --version for
 # the channel $2. With $3 = broken, its `gamme` fails as a binary missing a library does; with
 # wrong-sum, the sum published is not its own; with no-archive or no-sum, that file is not there;
-# with cut, half of the archive is there, its `gamme` whole, and the sum is that half's.
+# with cut, the archive lacks its end, its `gamme` whole, and the sum is what is left's.
 make_archive() {
   local version=$1 channel=$2 how=${3:-}
   local fake="$tmp/build/gamme" out="$tmp/www/dl/releases/download/v$version"
@@ -123,7 +123,7 @@ make_archive() {
     no-archive) rm "$out/$name" ;;
     no-sum) rm "$out/$name.sha256" ;;
     cut)
-      truncate -s "$(($(stat -c %s "$out/$name") / 2))" "$out/$name"
+      truncate -s -1000 "$out/$name"
       (cd "$out" && sha256sum "$name" >"$name.sha256")
       ;;
   esac
@@ -491,6 +491,10 @@ api_root=paged-failing
 install_sh --channel beta
 check "beta: a page of the list failing is said, nothing installed from the others" \
   eval 'exited 1 && said "GitHub answered 502" && nothing_installed'
+echo 404 >"$tmp/www/paged-failing/releases.list.3.status"
+install_sh --channel beta
+check "beta: a page of the list not there is not taken for its end" \
+  eval 'exited 1 && said "it is not a list of releases" && nothing_installed'
 api_root=api
 
 # 404, network and GitHub failures.
@@ -570,7 +574,8 @@ else
     beta) own_taken="$n.1.2-beta.3 (beta" ;;
     alpha)
       slug=$(printf '%s' "${GAMME_BUILD_BRANCH:?the branch this alpha was built from}" | LC_ALL=C tr -c 'A-Za-z0-9-' '-')
-      own="$n.2.0-alpha.$slug.7"
+      # Above the other fake alphas, one of which may be of a branch named alike.
+      own="$n.2.0-alpha.$slug.99"
       own_taken="$own (alpha"
       make_archive "$own" alpha
       ;;
@@ -739,6 +744,10 @@ else
   update_sh --channel beta
   check "update: a page of the list failing is said, nothing taken from the others" \
     eval 'exited 1 && unchanged && said "GitHub answered 502" && nothing_beside && nothing_chosen'
+  echo 404 >"$tmp/www/up-paged-failing/releases.list.3.status"
+  update_sh --channel beta
+  check "update: a page of the list not there is not taken for its end" \
+    eval 'exited 1 && unchanged && said "it is not a list of releases" && nothing_beside && nothing_chosen'
   api_root=up
 
   # Failures replace nothing and leave nothing.

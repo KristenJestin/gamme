@@ -63,8 +63,13 @@ read_releases() {
   : >"$1"
   page=1
   while [ "$page" -le 100 ]; do
-    read_api "$api/releases?per_page=100&page=$page" "$1.page" || break
-    grep -q '"tag_name"' "$1.page" || break
+    list="$api/releases?per_page=100&page=$page"
+    if ! read_api "$list" "$1.page"; then
+      [ "$page" -ne 1 ] || break
+      fail "cannot read $list: it is not a list of releases"
+    fi
+    [ "$(head -c 100 "$1.page" | tr -d ' \r\n')" != '[]' ] || break
+    grep -q '"tag_name"' "$1.page" || fail "cannot read $list: it is not a list of releases"
     cat "$1.page" >>"$1"
     page=$((page + 1))
   done
