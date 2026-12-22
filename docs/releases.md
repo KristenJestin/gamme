@@ -123,15 +123,17 @@ when a newer one is queued: its commit gets no build, and the newer run publishe
   `gamme update` against fake releases. `tools/test-release.sh` tests the version, the notes, the
   scripts that make and publish an alpha and the choice of the old betas, on throwaway
   repositories. On a pull request, all of it runs on the merge with its base. `publish` waits for `verify`, so an update
-  broken there is not published. What only a published build has (its channel and branch, its
-  archive made by `tools/package.sh`) is not tested by it.
+  broken there is not published. The fake archives are made by `tools/package.sh`; what only a
+  published build has (its channel and branch) is tested in `build`.
 - **`build`**, on a push (and on `main` when the `release` workflow starts it), and on a pull
   request from a `feat/` or `fix/` branch of this repository, never of a fork: with a token that
   can only read, on Ubuntu 22.04, old enough a C library (glibc 2.35) that the binary runs on
   current Arch and Debian stable. It computes the channel (`main` stable, `dev` beta, any other
   branch alpha) and the version, builds with `cargo build --release --locked`, packages with
   `tools/package.sh` and writes the notes: the version, the channel, the commit, the install
-  line, the window's system libraries and the changelog. An alpha is built from the head of the
+  line, the window's system libraries and the changelog. Then `tools/test-install.sh` runs again,
+  with a copy of that very binary: its version, its default channel and, for an alpha, its branch.
+  An alpha is built from the head of the
   pull request's branch, not from its merge commit. A pull request that conflicts with its base
   has no run, so no alpha, until the conflict is solved. A branch whose name holds another
   character than ASCII letters, digits and `._/-` fails the run, and nothing is published: the
@@ -177,15 +179,16 @@ versions) and `uname`, on Linux x86_64, all checked first. Its body is one funct
 last line, so a download cut short runs nothing. It follows Flottille's `install.sh`.
 
 - **Which release**, read from GitHub's API (`/releases/latest`, `/releases/tags/v<version>`,
-  `/releases?per_page=100`) with `curl`, `sed`, `awk`, `tr` and `sort`, no `jq`:
+  `/releases`) with `curl`, `sed`, `awk`, `tr` and `sort`, no `jq`. The list is read whole, a page
+  of 100 after another up to an empty one, so that a build is found however many were published
+  after it; a page that fails fails the install:
   - stable (the default): the latest release;
   - `--channel beta`: the higher version of two, so that beta never lags behind stable: the
-    latest beta, which is the `-beta.` pre-release **published last** of the 100 newest releases,
-    not the highest (a draft is never offered), and the latest stable release (`0.2.0` is above
+    latest beta, which is the `-beta.` pre-release **published last**, not the highest (a draft is never offered), and the latest stable release (`0.2.0` is above
     `0.2.0-beta.12`). When it is the stable release, the beta channel is kept for `gamme update`
     ("Updating"), as that binary says stable;
   - `--channel alpha --branch <name>`: the **highest version** among the branch's alphas,
-    `*-alpha.<slug>.<n>` of the 100 newest releases, the slug made as CI makes it and matched
+    `*-alpha.<slug>.<n>`, the slug made as CI makes it and matched
     whole, so `feat-a` never takes `feat-a-b`'s. A branch without one is said.
   - `--version X.Y.Z[-pre]`: that release exactly, of any channel, checked as a version before it
     goes into an address, and refused with `--channel` or `--branch`. One that is not there is
@@ -259,7 +262,8 @@ build takes stable) and, for an alpha, the branch it was built from (`GAMME_BUIL
 by CI). It reads the releases as `install.sh` does (stable: the latest release; beta: the higher
 of the `-beta.` pre-release published last and the latest release; alpha: the highest version of the branch's alphas), with the
 user's own `curl` spawned without a shell, checks the archive's SHA-256 sum (a wrong one replaces
-nothing), unpacks it with `tar` in a folder beside the binary and renames the new binary over the
+nothing), unpacks it with `tar` in a folder beside the binary, its owner's alone (`0700`, the
+archive `0600`), and renames the new binary over the
 old one: the file is the old one or the new one, never half of one. A window open keeps the
 former binary until it is closed.
 
@@ -282,7 +286,8 @@ former binary until it is closed.
 - A wrong use of the options exits 2, a failure 1.
 
 `GAMME_RELEASES`, as for `install.sh`, names the API's root for tests; `tools/test-install.sh`
-runs the real binary's `update` against the same fake server, in CI's `verify` job.
+runs the real binary's `update` against the same fake server, in CI's `verify` job (a `local`
+build) and its `build` job (the build to publish).
 
 ## What only a real push proves
 

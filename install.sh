@@ -55,12 +55,32 @@ read_api() {
   esac
 }
 
+# Every release of the API, into the file $1: read page after page up to an empty one, as the alphas
+# and betas published since can put the one looked for behind any number of others. A page that
+# fails fails the install, rather than let an older build pass for the latest. GitHub lists 10,000
+# releases at most, 100 pages.
+read_releases() {
+  : >"$1"
+  page=1
+  while [ "$page" -le 100 ]; do
+    list="$api/releases?per_page=100&page=$page"
+    if ! read_api "$list" "$1.page"; then
+      [ "$page" -ne 1 ] || break
+      fail "cannot read $list: it is not a list of releases"
+    fi
+    [ "$(head -c 100 "$1.page" | tr -d ' \r\n')" != '[]' ] || break
+    grep -q '"tag_name"' "$1.page" || fail "cannot read $list: it is not a list of releases"
+    cat "$1.page" >>"$1"
+    page=$((page + 1))
+  done
+}
+
 # The archives' addresses in an answer of the API, one per line.
 archives() {
   tr ',' '\n' <"$1" | sed -n 's/.*"browser_download_url": *"\([^"]*-x86_64-linux\.tar\.gz\)".*/\1/p'
 }
 
-# The published releases' archives in a list of releases of the API, one line each: when its
+# The published releases' archives in what `read_releases` wrote, one line each: when its
 # release was published, the version and the address. A `tag_name` and `published_at` come
 # before a release's `assets` in GitHub's answer, so each address is read with the date of its
 # own release: reset at each tag, and empty for a draft (`published_at` null), which is never
@@ -287,10 +307,9 @@ main() {
     fi
     if [ -z "$url" ]; then
       say "install.sh: there is no release $version for Linux x86_64." >&2
-      if read_api "$api/releases?per_page=100" "$work/list.json"; then
-        close=$(close_versions "$work/list.json" "$version" | tr '\n' ' ' | sed 's/ $//')
-        [ -z "$close" ] || say "install.sh: close versions: $close" >&2
-      fi
+      read_releases "$work/list.json"
+      close=$(close_versions "$work/list.json" "$version" | tr '\n' ' ' | sed 's/ $//')
+      [ -z "$close" ] || say "install.sh: close versions: $close" >&2
       exit 1
     fi
   else
@@ -300,9 +319,9 @@ main() {
         url=$(archives "$answer" | head -n 1)
         ;;
       beta)
-        read_api "$api/releases?per_page=100" "$answer" || : >"$answer"
+        read_releases "$answer"
         url=$(latest_beta "$answer")
-        # Asked for apart: the newest betas and alphas can fill the list.
+        # GitHub's own choice of the latest, the one the stable channel takes.
         stable=
         if read_api "$api/releases/latest" "$work/stable.json"; then
           stable=$(archives "$work/stable.json" | head -n 1)
@@ -314,7 +333,7 @@ main() {
         # Each byte but ASCII letters, digits and dashes is a dash, as CI names the alpha.
         slug=$(printf '%s' "$branch" | LC_ALL=C tr -c 'A-Za-z0-9-' '-')
         # A branch whose alphas are all deleted has none, as one that never had any.
-        read_api "$api/releases?per_page=100" "$answer" || : >"$answer"
+        read_releases "$answer"
         url=$(highest_alpha "$answer" "$slug")
         [ -n "$url" ] || fail "there is no alpha release for $branch (alpha.$slug)"
         ;;

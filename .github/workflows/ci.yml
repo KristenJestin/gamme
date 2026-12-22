@@ -237,6 +237,16 @@ jobs:
             echo
             cat "$RUNNER_TEMP/changelog.md"
           } > "$out/notes.md"
+      # `verify` tests a local build: this one has the channel and the branch `gamme update` follows
+      # by default, and another version than the crate's. Against the same fake releases on
+      # 127.0.0.1, on copies of the binary. Failing, nothing is published.
+      - name: Test the installer and gamme update with this build
+        if: steps.version.outputs.skip != 'true'
+        timeout-minutes: 3
+        env:
+          GAMME_BIN: ${{ github.workspace }}/target/release/gamme
+          GAMME_BUILD_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: tools/test-install.sh
       - if: steps.version.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:

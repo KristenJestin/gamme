@@ -35,7 +35,7 @@ const VERSION: &str = env!("GAMME_VERSION_NUMBER");
 pub struct Request {
     pub channel: Option<String>,
     pub branch: Option<String>,
-    pub version: Option<String>,
+    pub version: Option<Version>,
     pub force: bool,
 }
 
@@ -61,7 +61,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Requ
         match arg.as_str() {
             "--channel" => request.channel = Some(value("--channel")?),
             "--branch" => request.branch = Some(value("--branch")?),
-            "--version" => request.version = Some(value("--version")?),
+            "--version" => request.version = Some(exact(&value("--version")?)?),
             "--force" => request.force = true,
             other => return Err(format!("unknown option {other} (see gamme update --help)")),
         }
@@ -122,12 +122,11 @@ pub fn run(request: Request) -> Result<ExitCode> {
     let Request {
         channel,
         branch,
-        version,
+        version: wanted,
         force,
     } = request;
     let state = paths::state().ok_or("neither XDG_STATE_HOME nor HOME is set")?;
     let data_home = paths::data_home().ok_or("neither XDG_DATA_HOME nor HOME is set")?;
-    let wanted = version.as_deref().map(exact).transpose()?;
     // A version says nothing of the channel: it is neither read from nor written to the memory.
     let chosen = channel.is_some();
     let kept = remembered(&state);
@@ -234,10 +233,10 @@ fn remember_choice(state: &Path, channel: &str, branch: Option<&str>) {
 
 /// `text` as the exact version of a release: a semantic version, nothing else (it is written
 /// into an address).
-fn exact(text: &str) -> Result<Version> {
+fn exact(text: &str) -> std::result::Result<Version, String> {
     match Version::parse(text) {
         Ok(version) if version.build.is_empty() && version.to_string() == text => Ok(version),
-        _ => Err(format!("{text} is not a version (X.Y.Z, or X.Y.Z-pre)").into()),
+        _ => Err(format!("{text} is not a version (X.Y.Z, or X.Y.Z-pre)")),
     }
 }
 
@@ -253,11 +252,8 @@ fn exact_url(version: &Version) -> Result<String> {
     if let Some(url) = found {
         return Ok(url);
     }
-    let mut known: Vec<Version> = json(&format!("{}/releases?per_page=100", api()))?
-        .unwrap_or_default()
-        .as_array()
-        .into_iter()
-        .flatten()
+    let mut known: Vec<Version> = releases()?
+        .iter()
         .flat_map(archives)
         .filter_map(|url| version_of(url.rsplit('/').next()?))
         .collect();
@@ -382,16 +378,12 @@ fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
         }
         "beta" => {
             let beta = latest_published(
-                &json(&format!("{}/releases?per_page=100", api()))?
-                    .unwrap_or_default()
-                    .as_array()
+                &releases()?
                     .into_iter()
-                    .flatten()
                     .filter(|r| r["tag_name"].as_str().is_some_and(is_beta))
-                    .cloned()
                     .collect::<Vec<_>>(),
             );
-            // Asked for apart: the newest betas and alphas can fill the list.
+            // GitHub's own choice of the latest, the one the stable channel takes.
             let stable = latest_stable()?.and_then(|r| archives(&r).into_iter().next());
             highest(beta, stable)
         }
@@ -399,11 +391,7 @@ fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
             let branch = branch
                 .or(Some(BRANCH).filter(|b| !b.is_empty()))
                 .ok_or("the alpha channel needs --branch <name>")?;
-            let releases = json(&format!("{}/releases?per_page=100", api()))?.unwrap_or_default();
-            let Some(url) = highest_alpha(
-                releases.as_array().map_or(&[], Vec::as_slice),
-                &slug(branch),
-            ) else {
+            let Some(url) = highest_alpha(&releases()?, &slug(branch)) else {
                 return Err(format!(
                     "there is no alpha release for {branch}: --channel beta (or another --branch) \
                      chooses another channel."
@@ -415,6 +403,23 @@ fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
         _ => return Err("the channel is stable, beta or alpha".into()),
     };
     found.ok_or_else(|| format!("there is no {channel} release for Linux x86_64").into())
+}
+
+/// Every release, read page after page up to an empty one: the alphas and betas published since can
+/// put the one looked for behind any number of others. A page that fails fails the whole, rather
+/// than let an older build pass for the latest. GitHub lists 10,000 releases at most, 100 pages.
+fn releases() -> Result<Vec<Value>> {
+    let mut all = Vec::new();
+    for page in 1..=100 {
+        let url = format!("{}/releases?per_page=100&page={page}", api());
+        match json(&url)? {
+            Some(Value::Array(read)) if read.is_empty() => break,
+            Some(Value::Array(read)) => all.extend(read),
+            None if page == 1 => break,
+            _ => return Err(format!("cannot read {url}: it is not a list of releases").into()),
+        }
+    }
+    Ok(all)
 }
 
 /// GitHub's latest release; none when there is no stable release yet.
@@ -463,11 +468,18 @@ fn curl(url: &str, options: &[&str]) -> Result<Vec<u8>> {
 /// one or the new one, never half of one, and nothing is left beside it. The launcher's files of
 /// the archive are written too. The version the archive is of.
 fn replace(data_home: &Path, binary: &Path, name: &str, archive: &[u8]) -> Result<String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
     let dir = binary.parent().ok_or("the binary has no folder")?;
     let work = tempfile_dir(dir)?;
     let unpacked = (|| -> Result<String> {
         let file = work.join(name);
-        std::fs::write(&file, archive)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&file)?
+            .write_all(archive)?;
         let status = Command::new("tar")
             .args(["-xzf"])
             .arg(&file)
@@ -490,11 +502,13 @@ fn replace(data_home: &Path, binary: &Path, name: &str, archive: &[u8]) -> Resul
     unpacked
 }
 
-/// A folder of its own beside the binary, so that the rename stays on one file system.
+/// A folder of its own beside the binary, so that the rename stays on one file system. Its owner's
+/// alone, whatever the umask: no one else can change what is unpacked there before it is renamed.
 fn tempfile_dir(dir: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt as _;
     for n in 0..100 {
         let path = dir.join(format!(".gamme-update-{}-{n}", std::process::id()));
-        match std::fs::create_dir(&path) {
+        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.into()),
@@ -660,6 +674,7 @@ mod tests {
             "--channel beta --branch feat/x",
             "--version 0.1.0 --channel beta",
             "--version 0.1.0 --branch feat/x",
+            "--version 1.2",
             "--bogus",
         ] {
             assert!(parse(args(bad)).is_err(), "{bad}");
