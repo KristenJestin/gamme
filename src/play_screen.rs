@@ -1637,7 +1637,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_rail_covers_neither_the_notes_nor_the_transport(cx: &mut TestAppContext) {
-        let mut table = Table::open(cx, &[], true);
+        let table = Table::open(cx, &[], true);
         for (width, height) in [(1100., 760.), (900., 560.)] {
             table.cx.simulate_resize(size(px(width), px(height)));
             table.cx.run_until_parked();
