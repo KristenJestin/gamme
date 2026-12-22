@@ -73,6 +73,10 @@ pub struct Job {
     pub arrived: usize,
     /// The titles of those that did not come.
     pub failed: Vec<String>,
+    /// Their names in its list.
+    missed: HashSet<String>,
+    /// The names of those that had an older file here when it started.
+    changed: HashSet<String>,
     pub running: bool,
     /// Tells it from another: the steps of one that was put away are not the next one's.
     number: usize,
@@ -176,6 +180,11 @@ impl Shelf {
             lists_due: true,
             jobs: 0,
         };
+        if let Some(library) = shelf.library.clone() {
+            cx.background_executor()
+                .spawn(async move { library.sweep() })
+                .detach();
+        }
         shelf.refresh(cx);
         shelf
     }
@@ -240,14 +249,15 @@ impl Shelf {
             .sources
             .iter()
             .flat_map(|source| {
+                let from = (!source.own()).then(|| source.name().to_owned());
                 source
                     .standings(&self.pieces)
                     .into_iter()
-                    .map(|(entry, standing)| Row {
+                    .map(move |(entry, standing)| Row {
                         place: (source.id.clone(), entry.key.clone()),
                         title: entry.title.clone(),
                         composer: entry.composer.clone(),
-                        from: (!source.own()).then(|| source.name().to_owned()),
+                        from: from.clone(),
                         level: entry.level,
                         stand: match standing {
                             Standing::Missing => Stand::Missing,
@@ -465,7 +475,7 @@ impl Shelf {
                             toast(Toast::success("Downloaded ").quoted_title(&title), cx);
                         }
                     }
-                    Err(PieceError::Web(web::Error::Cancelled)) => {}
+                    Err(PieceError::Web(web::Error::Cancelled) | PieceError::Removed) => {}
                     Err(error) => {
                         this.fetches.insert(place, Fetch::Failed(error.to_string()));
                         toast(
@@ -508,6 +518,11 @@ impl Shelf {
 
     /// Downloads what is missing or changed of a repository.
     pub fn download_all(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.download_those(id, |_| true, cx);
+    }
+
+    /// Downloads what is missing or changed of a repository, of its rows that `asked` takes.
+    fn download_those(&mut self, id: &str, asked: impl Fn(&Row) -> bool, cx: &mut Context<Self>) {
         let (Some(repositories), Some(source)) =
             (self.repositories.clone(), self.source(id).cloned())
         else {
@@ -525,12 +540,19 @@ impl Shelf {
             .rows
             .iter()
             .filter(|row| row.place.0 == id && !matches!(row.stand, Stand::Here(_)))
+            .filter(|row| asked(row))
             .map(|row| row.place.clone())
             .filter(|place| !self.busy(place))
             .collect();
         if wanted.is_empty() {
             return;
         }
+        let changed = self
+            .rows
+            .iter()
+            .filter(|row| row.place.0 == id && matches!(row.stand, Stand::Changed(_)))
+            .map(|row| row.place.1.clone())
+            .collect();
         for place in &wanted {
             self.fetches.insert(place.clone(), Fetch::Waiting);
         }
@@ -543,6 +565,8 @@ impl Shelf {
             total: wanted.len(),
             arrived: 0,
             failed: Vec::new(),
+            missed: HashSet::new(),
+            changed,
             running: true,
             number,
             cancel: cancel.clone(),
@@ -586,9 +610,14 @@ impl Shelf {
                 self.fetches.remove(&(id, key));
                 self.arrived(*piece);
             }
+            Step::Removed(key) => {
+                job.total -= 1;
+                self.fetches.remove(&(id, key));
+            }
             Step::Failed(key, error) => {
                 let place = (id, key);
                 let row = self.rows.iter().find(|row| row.place == place);
+                job.missed.insert(place.1.clone());
                 job.failed
                     .push(row.map_or_else(|| place.1.clone(), |row| row.title.clone()));
                 self.fetches.insert(place, Fetch::Failed(error.to_string()));
@@ -613,6 +642,8 @@ impl Shelf {
             let detail =
                 format!("{here} of {all} pieces are here. The others can be downloaded later.");
             toast(Toast::success("Download stopped").detail(detail), cx);
+        } else if job.total == 0 {
+            // Each was removed before its new file came: nothing to say of it.
         } else if job.failed.is_empty() {
             toast(
                 Toast::success(format!("Downloaded {}", pieces(job.arrived)))
@@ -635,19 +666,28 @@ impl Shelf {
         }
     }
 
-    /// Downloads again what the last job did not get.
+    /// Downloads again what the last job did not get, but for a piece the player removed since.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = self.job.take_if(|job| !job.running) {
-            self.download_all(&job.repository, cx);
+            self.forget_failures(&job.repository);
+            let missed = |row: &Row| {
+                let removed = row.stand == Stand::Missing && job.changed.contains(&row.place.1);
+                job.missed.contains(&row.place.1) && !removed
+            };
+            self.download_those(&job.repository, missed, cx);
+            cx.notify();
         }
+    }
+
+    fn forget_failures(&mut self, repository: &str) {
+        self.fetches
+            .retain(|(id, _), fetch| id != repository || !matches!(fetch, Fetch::Failed(_)));
     }
 
     /// Puts away what the last job said of its failures.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = self.job.take_if(|job| !job.running) {
-            self.fetches.retain(|(id, _), fetch| {
-                *id != job.repository || !matches!(fetch, Fetch::Failed(_))
-            });
+            self.forget_failures(&job.repository);
             cx.notify();
         }
     }
@@ -937,6 +977,50 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn what_failed_is_tried_again_and_not_what_was_removed_meanwhile(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2", "3"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        // Their files change, and two of the new ones do not come.
+        let scores = ["1 again", "2 again", "3 again"].map(score);
+        let [one, two, three] = &scores;
+        world.publish(
+            crate::repositories::OWN,
+            &[("1", one), ("2", two), ("3", three)],
+        );
+        shelf.update(cx, |shelf, cx| shelf.read_list(&id, true, cx));
+        cx.run_until_parked();
+        let url = |key: &str| format!("{}scores/{key}.musicxml", crate::repositories::OWN);
+        for key in ["2", "3"] {
+            world.give(&url(key), Err(web::Error::Refused(500)));
+        }
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        world.give(&url("2"), Ok(two.clone()));
+        world.give(&url("3"), Ok(three.clone()));
+        // The player removes one that came and one that did not.
+        for title in ["Study 1", "Study 3"] {
+            shelf.update(cx, |shelf, cx| {
+                let piece = shelf.pieces.iter().find(|piece| piece.title == title);
+                let piece = piece.unwrap().id.clone();
+                shelf.remove_piece(&piece, cx);
+            });
+            cx.run_until_parked();
+        }
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| shelf.retry(cx));
+        cx.run_until_parked();
+        assert_eq!(world.asked(), [url("2")]);
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert_eq!(shelf.pieces.len(), 1);
+        });
+    }
+
+    #[gpui_kit::test]
     fn a_stop_keeps_what_arrived_and_waits_for_nothing(cx: &mut TestAppContext) {
         let world = World::new();
         own(&world, &["1", "2", "3"]);
@@ -1007,6 +1091,97 @@ mod tests {
         });
         cx.run_until_parked();
         shelf.read_with(cx, |shelf, _| assert_eq!(shelf.pieces.len(), 2));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_that_arrives_while_the_library_is_read_hides_no_removal(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let source = shelf.read_with(cx, |shelf, _| shelf.source(&id).unwrap().clone());
+        let download = |index: usize| {
+            let entry = &source.entries()[index];
+            let got = world
+                .repositories
+                .download(&source, entry, &Cancel::default());
+            got.unwrap()
+        };
+        let (first, second) = (download(0), download(1));
+        shelf.update(cx, |shelf, cx| shelf.refresh(cx));
+        cx.run_until_parked();
+        world.library().remove(&first.id).unwrap();
+        shelf.update(cx, |shelf, cx| {
+            assert_eq!(shelf.pieces.len(), 2);
+            shelf.refresh(cx);
+            // Before the answer: a new file of the second.
+            shelf.arrived(second.clone());
+        });
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.pieces, [second]));
+    }
+
+    #[gpui_kit::test]
+    fn what_a_crash_left_in_the_library_goes_at_the_next_start(cx: &mut TestAppContext) {
+        use std::time::Duration;
+
+        let world = World::new();
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("mine")).unwrap();
+        let piece = world.library().import(&file).unwrap();
+        let folder = world.library().file(&piece);
+        let library = folder.parent().unwrap().parent().unwrap();
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let (ended, alive, id) = (ended.id(), std::process::id(), &piece.id);
+        let day = Duration::from_secs(24 * 60 * 60);
+        let old = |path: &std::path::Path, age| {
+            let at = SystemTime::now() - age;
+            std::fs::File::open(path).unwrap().set_modified(at).unwrap();
+        };
+        let leave = |name: String, age| {
+            let path = library.join(name);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("score.musicxml"), "half").unwrap();
+            old(&path, age);
+            path
+        };
+        let gone = [
+            leave(format!(".removed-{id}-{ended}-0"), day),
+            leave(format!(".import-{id}-{ended}-3"), day),
+        ];
+        let plain = library.join(format!(".import-{id}-{ended}-5"));
+        std::fs::write(&plain, "x").unwrap();
+        old(&plain, day);
+        let elsewhere = world.home.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("file"), "x").unwrap();
+        old(&elsewhere, day);
+        let link = library.join(format!(".removed-{id}-{ended}-6"));
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        let kept = [
+            // Another Gamme is still at it, however long it takes.
+            leave(format!(".import-{id}-{alive}-0"), day),
+            leave(format!(".removed-{id}-{alive}-0"), day),
+            // Made a moment ago: its process may be one not seen from here.
+            leave(format!(".import-{id}-{ended}-4"), Duration::ZERO),
+            // Not named as Gamme's are.
+            leave(".import-leftover".into(), day),
+            leave(format!(".removed-{id}-{ended}"), day),
+            leave(format!("removed-{id}-{ended}-0"), day),
+            plain,
+            link,
+            elsewhere.join("file"),
+        ];
+
+        let shelf = shelf(&world, cx);
+        for path in gone {
+            assert!(!path.exists(), "{}", path.display());
+        }
+        for path in kept {
+            assert!(path.exists(), "{}", path.display());
+        }
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.pieces, [piece]));
     }
 
     #[gpui_kit::test]

@@ -246,8 +246,8 @@ pub fn private_folder(folder: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
 }
 
-/// How old a temporary file is before it can be one a crash left: a write takes far less, that of
-/// a process not seen from here (another machine's, on a shared folder) too.
+/// How old a temporary file or folder is before it can be one a crash left: a write takes far less,
+/// that of a process not seen from here (another machine's, on a shared folder) too.
 const ABANDONED: Duration = Duration::from_secs(60 * 60);
 
 /// The process that writes the temporary file `name`, as [`write_private`] names it.
@@ -257,14 +257,24 @@ fn writer_of(name: &str) -> Option<u32> {
     digits.then(|| process.parse().ok())?
 }
 
-/// Removes the temporary files a crash left in `folder`: old, their process gone. Best effort, and
-/// what is not sure stays.
-fn remove_abandoned(folder: &Path) {
+/// Whether a crash left `entry`, which `process` was making: it is old ([`ABANDONED`]), and its
+/// process gone. What is not sure is not.
+pub(crate) fn is_abandoned(entry: &std::fs::DirEntry, process: u32) -> bool {
     let processes = Path::new("/proc");
     // Without it, every process would seem gone.
     if !processes.join("self").exists() {
-        return;
+        return false;
     }
+    let old = entry.metadata().is_ok_and(|entry| {
+        let age = entry.modified().ok().and_then(|at| at.elapsed().ok());
+        age.is_some_and(|age| age >= ABANDONED)
+    });
+    let alive = processes.join(process.to_string()).try_exists();
+    old && matches!(alive, Ok(false))
+}
+
+/// Removes the temporary files a crash left in `folder` ([`is_abandoned`]). Best effort.
+fn remove_abandoned(folder: &Path) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
@@ -272,12 +282,8 @@ fn remove_abandoned(folder: &Path) {
         let Some(writer) = entry.file_name().to_str().and_then(writer_of) else {
             continue;
         };
-        let old = entry.metadata().is_ok_and(|file| {
-            let age = file.modified().ok().and_then(|at| at.elapsed().ok());
-            file.is_file() && age.is_some_and(|age| age >= ABANDONED)
-        });
-        let alive = processes.join(writer.to_string()).try_exists();
-        if old && matches!(alive, Ok(false)) {
+        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+        if is_file && is_abandoned(&entry, writer) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
