@@ -9,6 +9,7 @@ mod effects_preview;
 mod engraver;
 mod falling;
 mod flash;
+mod help;
 mod home;
 mod icons;
 mod judge;
@@ -91,6 +92,13 @@ fn main() -> std::process::ExitCode {
         // Before a piece: `play` is a command, as `update` is.
         Some("play") => return play_command(args.collect()),
         Some("effects") => return effects_command(args),
+        // Until the home screen opens it (#24): to capture the page.
+        Some("help-page") => {
+            window(None, |window, cx| {
+                cx.new(|cx| help::HelpPage::new(window, cx))
+            });
+            return std::process::ExitCode::SUCCESS;
+        }
         Some(piece) if !piece.starts_with('-') => {
             match play_screen::Opening::parse(piece.to_owned(), args) {
                 Ok(piece) => opening = Some(piece),

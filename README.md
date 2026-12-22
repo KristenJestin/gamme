@@ -95,6 +95,13 @@ waiting for you; both hands without the wait; then 60, 75, 90 and 100 %.
 The ladder listens to a MIDI keyboard: with none plugged in, no step can be passed. A file opened
 without importing it has no ladder, as nothing is kept of it.
 
+## The help
+
+**Help**, on the home screen, is one page read in about two minutes: how the ladder works, why the
+falling notes fade and how to bring them back, and what Gamme does not teach (posture, technique,
+pedalling, expression), which needs a teacher or a good video course. **Pieces**, the button at its
+end and `Escape` go back.
+
 ## Practice
 
 Out of the ladder, the row under the transport chooses what you play:

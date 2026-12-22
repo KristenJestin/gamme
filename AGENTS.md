@@ -91,6 +91,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `passages.rs` | A piece cut into passages of about 4 measures, along its phrases, then joined two by two (design §4.1), pure: for the practice ladder (`ladder.rs`) |
 | `coach.rs` | What leads the player up the ladder while a piece is played, pure: what the judge says handed to `ladder.rs` (its new runs, its passes over), and what to play, keep or pause of it |
 | `rail.rs` | The rail beside the piece: the ladder's steps, the three boxes of the clean runs, the map of the passages, the way out; what it asks of the play screen is an event |
+| `help.rs` | The help page: how the ladder works, why the notes fade, what needs a teacher; its pictures are the app's own parts, still, and must change with them |
 | `ladder.rs` | The practice ladder (design §4.1), pure: the steps, the 3 clean runs in a row that pass one, the order the passages are climbed in, going back to an earlier step, the sentence that says where the player stands |
 | `aid.rs` | The aid that fades (design §4.2), pure: how strong the falling notes are at the ladder's step played, how faint and how late a note is at a strength |
 | `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of the piece's parts (staves, or a MIDI file's tracks), the keys played (lit, sounded, kept, handed to the wait), and the ladder's rail beside a piece of the library: what it asks is played, paused or kept from here |
@@ -123,6 +124,8 @@ Besides `src/`:
   redistribute): one of each kind, and broken ones; and the pieces the score's, the timeline's and the play screen's tests read (a
   piece with repeats, one on three staves, a MIDI file of three tracks), written for them (CC0).
 - `build.rs`: the version `gamme --version` prints (`docs/releases.md`, "The version").
+- `assets/help/`: the four notes engraved in the help's pictures, at two widths, their glyphs the
+  outlines of Bravura's.
 - `assets/brand/`: the mark (the pixel note), alone, in one colour and in the accent.
 - `packaging/linux/`: the desktop entry and the icon (the pixel note on a violet tile, an SVG and
   a PNG at each size), installed by `install.sh` and packaged by `tools/package.sh`. **The mark,

@@ -23,7 +23,7 @@ use gpui_kit::*;
 use crate::coach::{Coach, Drive, Mode, Said};
 use crate::icons;
 use crate::judge::Judgement;
-use crate::ladder::{CLEAN_RUNS, Climb, STEPS};
+use crate::ladder::{CLEAN_RUNS, Climb, STEPS, usual_words};
 use crate::pixel::{self, RunBox};
 use crate::run_end::capitalised;
 
@@ -296,7 +296,7 @@ impl Rail {
     /// The steps of the passage shown between two posts, the first at the bottom.
     fn ladder(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let shown = self.passage();
-        let post = || div().absolute().top_0().bottom_0().w(px(2.)).bg(p.line2);
+        let [left, right] = posts(p);
         let rungs: Vec<AnyElement> = (0..STEPS.len())
             .rev()
             .map(|step| self.rung(shown, step, p, cx))
@@ -307,8 +307,8 @@ impl Rail {
             .min_h(px(RUNG + 2. * RUNG_GAP))
             .flex()
             .flex_col()
-            .child(post().left_0())
-            .child(post().right_0())
+            .child(left)
+            .child(right)
             .child(
                 div()
                     .id("rail-steps")
@@ -349,49 +349,13 @@ impl Rail {
             () if climb.has(step) => p.mute,
             () => p.faint,
         };
-        let side = if now { p.acc } else { p.line2 };
-        let tick = || {
-            div()
-                .absolute()
-                .top(px(RUNG / 2. - 1.))
-                .w(px(POST))
-                .h(px(2.))
-                .bg(side)
-        };
-        let mark = div()
-            .flex_none()
-            .w(px(14.))
-            .children((passed && !now).then(|| {
-                icon(Icon::Check)
-                    .size(px(14.))
-                    .text_color(p.ok)
-                    .into_any_element()
-            }));
         let label = format!("Step {}: {words}{state}", step + 1);
         let hover = p.hover;
-        let mut rung = div()
-            .id(ElementId::Name(format!("rail-step-{}", step + 1).into()))
+        let id = ElementId::Name(format!("rail-step-{}", step + 1).into());
+        let rung = rung(id, step, &words, (now, passed), p)
             .aria_label(SharedString::from(label))
-            .relative()
-            .flex_none()
-            .h(px(RUNG))
-            .px(space::SM)
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .rounded(px(7.))
-            .border_1()
             .border_color(if picked { p.run } else { transparent_black() })
-            .ui_text()
-            .whitespace_nowrap()
-            .text_color(ink)
-            .child(tick().left(px(-POST - 1.)))
-            .child(tick().right(px(-POST - 1.)))
-            .child(mark)
-            .child(format!("{}  {}", step + 1, capitalised(&words)));
-        if now {
-            rung = rung.bg(p.acc);
-        }
+            .text_color(ink);
         if !open {
             return rung.test_support().into_any_element();
         }
@@ -574,21 +538,16 @@ impl Rail {
                     false => (passed as f32 / all.max(1) as f32, p.acc),
                 };
                 let text = format!("{}: {}", self.title(passage), self.state(passage));
-                let cell = div()
-                    .id(ElementId::Name(format!("rail-cell-{level}-{at}").into()))
+                let id = ElementId::Name(format!("rail-cell-{level}-{at}").into());
+                let cell = cell(share, ink, p)
+                    .id(id)
                     .aria_label(SharedString::from(text.clone()))
-                    .h(px(CELL))
-                    .min_w_0()
                     .w(relative(
                         climb.measures.len() as f32 / measures.max(1) as f32,
                     ))
-                    .rounded(px(3.))
-                    .border_1()
                     .border_color(if passage == shown { p.text } else { p.line2 })
-                    .bg(p.line2)
                     .cursor_pointer()
-                    .on_click(cx.listener(move |rail, _, _, cx| rail.look(passage, cx)))
-                    .child(div().h_full().w(relative(share)).rounded(px(2.)).bg(ink));
+                    .on_click(cx.listener(move |rail, _, _, cx| rail.look(passage, cx)));
                 row = row.child(tipped(cell, text, CELL, window, cx));
             }
             rows.push(row);
@@ -635,6 +594,100 @@ impl Rail {
             .children(steps)
             .children(rows)
     }
+}
+
+/// The two posts of the ladder, at the sides of what holds its rungs.
+fn posts(p: &Palette) -> [Div; 2] {
+    let post = || div().absolute().top_0().bottom_0().w(px(2.)).bg(p.line2);
+    [post().left_0(), post().right_0()]
+}
+
+/// A rung as it is drawn, `words` its step's: `now` where the player is, `passed` with its mark.
+fn rung(
+    id: ElementId,
+    step: usize,
+    words: &str,
+    (now, passed): (bool, bool),
+    p: &Palette,
+) -> Stateful<Div> {
+    let (side, ink) = match () {
+        () if now => (p.acc, p.on_acc),
+        () if passed => (p.line2, p.text),
+        () => (p.line2, p.mute),
+    };
+    let tick = || {
+        div()
+            .absolute()
+            .top(px(RUNG / 2. - 1.))
+            .w(px(POST))
+            .h(px(2.))
+            .bg(side)
+    };
+    let mark = div()
+        .flex_none()
+        .w(px(14.))
+        .children((passed && !now).then(|| {
+            icon(Icon::Check)
+                .size(px(14.))
+                .text_color(p.ok)
+                .into_any_element()
+        }));
+    let rung = div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .h(px(RUNG))
+        .px(space::SM)
+        .flex()
+        .items_center()
+        .gap(space::SM)
+        .rounded(px(7.))
+        .border_1()
+        .border_color(transparent_black())
+        .ui_text()
+        .whitespace_nowrap()
+        .text_color(ink)
+        .child(tick().left(px(-POST - 1.)))
+        .child(tick().right(px(-POST - 1.)))
+        .child(mark)
+        .child(format!("{}  {}", step + 1, capitalised(words)));
+    match now {
+        true => rung.bg(p.acc),
+        false => rung,
+    }
+}
+
+/// A cell of the map, `share` of it filled with `ink`.
+pub fn cell(share: f32, ink: Hsla, p: &Palette) -> Div {
+    div()
+        .h(px(CELL))
+        .min_w_0()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(p.line2)
+        .bg(p.line2)
+        .child(div().h_full().w(relative(share)).rounded(px(2.)).bg(ink))
+}
+
+/// The ladder as a picture, for the help (`help.rs`): the steps before `at` passed, `at` the one
+/// played.
+pub fn picture(at: usize, p: &Palette) -> Div {
+    let [left, right] = posts(p);
+    let rungs = (0..STEPS.len()).rev().map(|step| {
+        let id = ElementId::Name(format!("ladder-picture-{}", step + 1).into());
+        rung(id, step, &usual_words(step), (step == at, step < at), p).test_support()
+    });
+    div()
+        .relative()
+        .w(WIDTH - space::LG * 2.)
+        .flex()
+        .flex_col()
+        .gap(px(RUNG_GAP))
+        .py(px(RUNG_GAP))
+        .px(px(POST))
+        .child(left)
+        .child(right)
+        .children(rungs)
 }
 
 /// A text of the rail, found by its words.

@@ -1165,7 +1165,7 @@ impl PlayScreen {
                 };
                 let back = self.offers_back(ready, cx).then(|| {
                     let this = this.clone();
-                    let label = "Bring the notes back (n)";
+                    let label = aid::BRING_BACK;
                     Switch::new("play-notes-back", self.brought_back, label).on_click(
                         move |_, _, cx| {
                             this.update(cx, |screen, cx| screen.bring_back(cx)).ok();

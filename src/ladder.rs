@@ -88,6 +88,26 @@ impl Step {
     }
 }
 
+/// `step`, by its place in [`STEPS`], played with `hands`: "both hands, 75 %".
+fn step_words(hands: &str, step: usize) -> String {
+    let how = match STEPS[step] {
+        Step { wait: true, .. } => "wait".to_owned(),
+        Step { speed: SLOW, .. } => "slow".to_owned(),
+        Step { speed, .. } => format!("{speed} %"),
+    };
+    format!("{hands}, {how}")
+}
+
+/// The same, in a passage where each hand has notes.
+pub fn usual_words(step: usize) -> String {
+    let hands = match STEPS[step].playing {
+        Playing::Right => "right hand",
+        Playing::Left => "left hand",
+        _ => "both hands",
+    };
+    step_words(hands, step)
+}
+
 /// A passage as it is climbed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Climb {
@@ -164,12 +184,7 @@ impl Climb {
     /// A step told from the others in a few words: "left hand, wait", "both hands, slow", "both
     /// hands, 75 %".
     pub fn step_words(&self, step: usize) -> String {
-        let how = match STEPS[step] {
-            Step { wait: true, .. } => "wait".to_owned(),
-            Step { speed: SLOW, .. } => "slow".to_owned(),
-            Step { speed, .. } => format!("{speed} %"),
-        };
-        format!("{}, {how}", self.hands(step))
+        step_words(self.hands(step), step)
     }
 
     /// How many of its own steps are passed, and how many it has.

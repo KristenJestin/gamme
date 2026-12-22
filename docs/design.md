@@ -10,8 +10,7 @@ issues; an issue that needs more than its own text gets a document of its own in
 from here.
 
 It describes the whole of Gamme, built or not. v0.1 is released; the game of v0.2 (§5) is built, in
-the betas; of the method of v0.3 (§4), all is built but the help, and the pieces by level of v0.4
-(§7) are not. What is built is described in the [README](../README.md).
+the betas, and so is the method of v0.3 (§4); the pieces by level of v0.4 (§7) are not. What is built is described in the [README](../README.md).
 
 ## 1. What Gamme is, and what it is not
 
@@ -95,8 +94,8 @@ teachers, and what a Royal College of Music study of an AR piano app measured (i
 pieces without staff notation, and their sight-reading developed more slowly). Gamme keeps their
 pull (the game, the immediate answer) and works against their flaw.
 
-This section is v0.3's (§10): the ladder, the aid that fades and the fingerings on the falling notes
-are built; the help is not yet.
+This section is v0.3's (§10): the ladder, the aid that fades, the fingerings on the falling notes and
+the help are built.
 
 ### 4.1 The practice ladder
 
@@ -254,7 +253,7 @@ judgements, the run's figures and the stars of its end. Everything that moves is
 (Omarchy) unless the player chooses one.
 
 Screens: home (pieces), play, with the end of a run as a dialog over it, settings (MIDI in and out,
-sound and touch, latency, theme).
+sound and touch, latency, theme), help (§4.4).
 
 ## 9. Releases
 
