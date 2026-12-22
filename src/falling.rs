@@ -950,8 +950,8 @@ mod tests {
         let clock = Clock::with_marks(timeline.duration_ms(), &marks);
         clock.set_loop(Some((1, 2)));
         clock.seek_ms(f64::from(onsets[4]));
-        clock.play();
         let mut live = Live::new(&timeline, Playing::Both, 0., &clock).unwrap();
+        clock.play();
         for pass in 0..2 {
             for (index, ((note, &onset), &beat)) in written.clone().enumerate().skip(4).take(8) {
                 let snapshot = clock.snapshot();
