@@ -11,7 +11,11 @@ env:
 jobs:
   # Named as ci.yml's job, to restore its cache.
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     env:
@@ -23,11 +27,15 @@ jobs:
       - name: Virtual MIDI ports
         run: |
           sudo apt-get update
-          sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-          sudo modprobe snd-virmidi midi_devs=4
+          uname -r
+          find "/lib/modules/$(uname -r)" -name 'snd-*mid*' -o -name 'snd-seq*'
+          apt-cache search --names-only "linux-modules.*$(uname -r)"
+          sudo modprobe snd-virmidi midi_devs=4 || {
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe snd-virmidi midi_devs=4
+          }
           sudo chmod a+rw /dev/snd/seq
           cat /proc/asound/seq/clients
-          uname -r
           nproc
       - name: The toolchain
         run: |
