@@ -292,7 +292,8 @@ impl Loaded {
     /// An engraved piece, its staves given to `hands` when the player chose them.
     fn engraved(engraved: Engraved, hands: Option<&[PartHand]>) -> Result<Self, String> {
         let timeline =
-            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)?;
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)?
+                .with_fingers(&engraved.fingers);
         let passages = Arc::new(passages::of_engraved(&engraved));
         Ok(Self {
             score: Some(Arc::new(Score::place(engraved)?)),
