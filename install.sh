@@ -233,7 +233,7 @@ clear_leftovers() {
 # reading which build is in place and replacing it: it holds the folder locked then, a moment. Without
 # `flock`, or a lock that never comes, the install asked for goes on.
 place() {
-  if false && command -v flock >/dev/null 2>&1 &&
+  if command -v flock >/dev/null 2>&1 &&
     flock -w 60 "$1" mv -f "$2" "$1/gamme" 2>/dev/null; then
     return 0
   fi
