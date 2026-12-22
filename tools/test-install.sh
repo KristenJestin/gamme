@@ -867,6 +867,31 @@ fresh_home uninstall-nowhere
 install_sh --uninstall
 check "--uninstall: no folder at all: exit 0, none made" eval 'exited 0 && [ ! -e "$bin" ]'
 
+# `gamme` a link to a binary the player put elsewhere: the link goes, not what it leads to. In the same
+# folder, whose turn the uninstall has already, it does not wait for itself.
+fresh_home uninstall-link
+install_sh
+mkdir "$home/apps"
+mv "$bin/gamme" "$home/apps/gamme"
+ln -s ../../apps/gamme "$bin/gamme"
+install_sh --uninstall
+check "--uninstall: a link goes with the launcher's files, the binary it leads to stays" \
+  eval 'exited 0 && all_removed && [ -x "$home/apps/gamme" ]'
+ln -s ../../gone/gamme "$bin/gamme"
+install_sh --uninstall
+check "--uninstall: a link that leads nowhere goes" eval 'exited 0 && all_removed'
+fresh_home uninstall-link-beside
+install_sh
+mv "$bin/gamme" "$bin/gamme-mine"
+ln -s gamme-mine "$bin/gamme"
+no_meeting
+sync_folder="$tmp/flock-says"
+install_sh --uninstall
+sync_folder=
+check "--uninstall: a link to a binary beside it: no wait for its own turn, that binary stays" \
+  eval 'exited 0 && [ ! -e "$tmp/asked" ] && [ "$(ls -A "$bin")" = gamme-mine ] &&
+    [ -z "$(find "$data" -name "*gamme*")" ]'
+
 # --- gamme update ------------------------------------------------------------------------------
 # The real binary (GAMME_BIN, else the debug or release build), copied into a temporary
 # ~/.local/bin, updates itself from the same fake server; the archives hold the fake `gamme`
@@ -1253,6 +1278,45 @@ else
   tar_folder=
   check "--uninstall while an update replaces the binary: nothing is left once both are over" \
     eval 'uninstall_meeting "$!" "$tmp/updated" && exited 0 && [ "$other" -eq 0 ] && said "is now $n.1.1" && all_removed'
+
+  # The same with `gamme` a link to a binary the player put in a folder of their own, $home/apps, which is
+  # the one updated: it is, and stays, but the launcher's files do not come back.
+  fresh_link() {
+    fresh_home "$1"
+    install_sh --version "$n.1.1"
+    mkdir -p "$home/apps" "$state"
+    cp "$real_binary" "$home/apps/gamme"
+    ln -sf "$home/apps/gamme" "$bin/gamme"
+  }
+  linked_updated() {
+    [ "$(ls -A "$home/apps")" = gamme ] &&
+      [ "$("$home/apps/gamme" --version)" = "gamme $n.1.1 (stable, 0123456789ab)" ]
+  }
+  fresh_link update-link
+  update_sh --channel stable
+  check "update: through a link, the binary it leads to is replaced, the entry runs it" \
+    eval 'exited 0 && [ -L "$bin/gamme" ] && linked_updated && icon &&
+      grep -qxF "Exec=\"$(cd "$home/apps" && pwd -P)/gamme\"" "$data/applications/gamme.desktop"'
+  fresh_link update-link-uninstalled
+  update_meeting "$tmp/tar-uninstalls" --channel stable
+  check "update: the link uninstalled while it unpacks: the launcher's files do not come back" \
+    eval 'exited 0 && said "is now $n.1.1" && linked_updated && all_removed'
+  fresh_link uninstall-link-meets-update
+  mkdir "$tmp/tar-slows-link"
+  sed 's|\$HOME/\.local/bin/gamme|$HOME/apps/gamme|' "$tmp/tar-slows/tar" >"$tmp/tar-slows-link/tar"
+  chmod 0755 "$tmp/tar-slows-link/tar"
+  no_meeting
+  tar_folder="$tmp/tar-slows-link"
+  {
+    update_sh --channel stable
+    mkdir "$tmp/updated-link"
+    cp "$tmp/out" "$tmp/err" "$tmp/updated-link"
+    exit "$status"
+  } &
+  tar_folder=
+  check "--uninstall of a link while an update replaces the binary it leads to: no launcher file is left" \
+    eval 'uninstall_meeting "$!" "$tmp/updated-link" && exited 0 && [ "$other" -eq 0 ] &&
+      said "is now $n.1.1" && linked_updated && all_removed'
 
   # Channels, remembered between updates.
   fresh_binary update-beta
