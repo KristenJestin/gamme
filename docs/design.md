@@ -231,7 +231,10 @@ locally, never sent anywhere.
 - **Views**: score and falling notes together (the default), falling notes only, score only.
 - **Hands**: listen (the computer plays all), right hand, left hand, both. The computer plays the
   part the player does not. Which hand plays each staff (or each track of a MIDI file) is guessed,
-  and corrected with "Hands": right, left, or both split at the middle C, kept with the piece.
+  and corrected with "Hands": right, left, or both split at the middle C, kept with the piece. Hands
+  kept for a score that has other staves now are not used: the panel says so, and they stay kept
+  until one is changed. In a low window, while the panel is shown, the falling notes under the score
+  leave it their room, for a whole system to be read; for the third star (§4.2) they count as shown.
 - **Wait**, **speed** (25, 50, 75 or 100 %), **loop** A–B on measures, seek by measure.
 - **Sound**: the built-in piano, a SoundFont downloaded on first use into the data folder, with
   its progress shown (a small piano by default; a large concert grand as an option); or MIDI out

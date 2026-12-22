@@ -26,7 +26,9 @@
 //!   he may play ([`Marks`]). With a list chosen ([`Clock::set_wait`]) the position never goes
 //!   past the next chord the player owes: it stands there until the window says it was struck
 //!   ([`Clock::owed`], [`Clock::release_chord`]). A chord is released for one pass of the position
-//!   (one value of the counter of seeks), so that a seek or a loop owes it again.
+//!   (one value of the counter of seeks), so that a seek or a loop owes it again. The lists change
+//!   in place when the piece's parts change hands ([`Clock::set_gates`]): every moment a chord may
+//!   start at is there from the start, and what changes is which list has one there.
 //! - **Loop**: between measures A and B (one span of [`Clock::set_spans`]), the position reaching B's end goes
 //!   on from A's start in the same step, with what was left of it: no gap. The wrap counts as a
 //!   seek, which the one that steps the clock knows of ([`Step::seeks`]): the audio side lets the
@@ -208,42 +210,81 @@ impl Wait {
 pub struct Marks {
     pub measures_ms: Vec<f64>,
     pub gates_ms: [Vec<f64>; 3],
+    /// Where each note starts, whosever it is: where a chord may start once the notes are given to
+    /// other hands.
+    pub onsets_ms: Vec<f64>,
 }
 
-/// The chords of one list: where each starts, and the pass of the position each was released in
-/// (the counter of seeks plus one; 0 for none).
+/// The chords of the three lists. A list's own moments are those of `onsets` whose `starts` has its
+/// bit.
 struct Gates {
     onsets: Box<[u64]>,
-    released: Box<[AtomicU32]>,
+    starts: Box<[AtomicU8]>,
+    /// For each list, the pass of the position the chord at each onset was released in (the
+    /// counter of seeks plus one; 0 for none).
+    released: [Box<[AtomicU32]>; 3],
 }
 
 impl Gates {
-    fn new(onsets_ms: &[f64]) -> Self {
-        let mut onsets: Vec<u64> = onsets_ms.iter().map(|&ms| micros(ms)).collect();
+    fn new(marks: &Marks) -> Self {
+        let mut onsets: Vec<u64> = marks
+            .gates_ms
+            .iter()
+            .flatten()
+            .chain(&marks.onsets_ms)
+            .map(|&ms| micros(ms))
+            .collect();
         onsets.sort_unstable();
         onsets.dedup();
-        let released = onsets.iter().map(|_| AtomicU32::new(0)).collect();
-        Self {
+        let gates = Self {
+            starts: onsets.iter().map(|_| AtomicU8::new(0)).collect(),
+            released: std::array::from_fn(|_| onsets.iter().map(|_| AtomicU32::new(0)).collect()),
             onsets: onsets.into(),
-            released,
+        };
+        gates.set(&marks.gates_ms);
+        gates
+    }
+
+    /// The window's: it allocates.
+    fn set(&self, gates_ms: &[Vec<f64>; 3]) {
+        let mut starts = vec![0u8; self.onsets.len()];
+        for (list, gates) in gates_ms.iter().enumerate() {
+            for &ms in gates {
+                if let Ok(at) = self.onsets.binary_search(&micros(ms)) {
+                    starts[at] |= 1 << list;
+                }
+            }
+        }
+        for (slot, bits) in self.starts.iter().zip(starts) {
+            slot.store(bits, Release);
         }
     }
 
-    /// The first chord at or after `from` and before `below` not released in pass `pass`. No
-    /// lock, no allocation: the audio side asks it at each buffer.
-    fn owed(&self, from: u64, below: u64, pass: u32) -> Option<usize> {
+    /// Whether a chord of `list` starts at the onset `at`.
+    fn has(&self, list: usize, at: usize) -> bool {
+        self.starts[at].load(Acquire) & 1 << list != 0
+    }
+
+    /// The onset of the first chord of `list` at or after `from` and before `below` not released
+    /// in pass `pass`. No lock, no allocation: the audio side asks it at each buffer.
+    fn owed(&self, list: usize, from: u64, below: u64, pass: u32) -> Option<usize> {
         let mark = pass_mark(pass);
-        let mut index = self.onsets.partition_point(|&onset| onset < from);
-        while let Some(&onset) = self.onsets.get(index) {
-            if onset >= below {
-                return None;
-            }
-            if self.released[index].load(Acquire) != mark {
-                return Some(index);
-            }
-            index += 1;
-        }
-        None
+        let first = self.onsets.partition_point(|&onset| onset < from);
+        (first..self.onsets.len())
+            .take_while(|&at| self.onsets[at] < below)
+            .find(|&at| self.has(list, at) && self.released[list][at].load(Acquire) != mark)
+    }
+
+    /// The place in `list` of its chord at the onset `at`.
+    fn place(&self, list: usize, at: usize) -> usize {
+        (0..at).filter(|&before| self.has(list, before)).count()
+    }
+
+    /// The onset of the chord at `place` in `list`.
+    fn onset(&self, list: usize, place: usize) -> Option<usize> {
+        (0..self.onsets.len())
+            .filter(|&at| self.has(list, at))
+            .nth(place)
     }
 }
 
@@ -329,7 +370,7 @@ struct Shared {
     /// Where each measure starts, in µs, in the order of play; the first is 0.
     measures: Box<[u64]>,
     /// The player's chords, by [`Wait::list`].
-    gates: [Gates; 3],
+    gates: Gates,
     /// The [`Wait`] chosen, by its place in [`Wait::ALL`].
     wait: AtomicU8,
     /// The loop's spans, each as its first measure above and its last plus one below, in two
@@ -386,7 +427,7 @@ impl Clock {
             speed: AtomicU32::new(Speed::FULL.percent()),
             end_us,
             measures: measures.into(),
-            gates: std::array::from_fn(|list| Gates::new(&marks.gates_ms[list])),
+            gates: Gates::new(marks),
             wait: AtomicU8::new(0),
             banks: Default::default(),
             loop_state: AtomicU64::new(0),
@@ -473,6 +514,13 @@ impl Clock {
     pub fn set_wait(&self, wait: Wait) {
         let index = Wait::ALL.iter().position(|&w| w == wait).unwrap_or(0);
         self.0.wait.store(index as u8, Release);
+    }
+
+    /// The player's chords start there from now on, as [`Marks::gates_ms`] has them, among the
+    /// moments the clock was made with: the notes were given to other hands. The window pauses the
+    /// piece before and seeks after, so that a chord released before is owed again.
+    pub fn set_gates(&self, gates_ms: &[Vec<f64>; 3]) {
+        self.0.gates.set(gates_ms);
     }
 
     pub fn wait(&self) -> Wait {
@@ -597,16 +645,11 @@ impl Clock {
             .map_or(self.0.end_us, |(_, end)| end)
     }
 
-    /// The list of chords waited for now.
-    fn gates(&self) -> Option<&Gates> {
-        Some(&self.0.gates[self.wait().list()?])
-    }
-
     /// Where the chord owed next stands, from `position` and before `below`, in pass `pass`.
     fn hold_us(&self, position: u64, below: u64, pass: u32) -> Option<u64> {
-        let gates = self.gates()?;
-        let index = gates.owed(position, below, pass)?;
-        Some(gates.onsets[index])
+        let gates = &self.0.gates;
+        let at = gates.owed(self.wait().list()?, position, below, pass)?;
+        Some(gates.onsets[at])
     }
 
     /// The chord the player owes now: the one the clock stands on, or the next it will. Past the
@@ -625,7 +668,8 @@ impl Clock {
 
     fn owed_seen(&self, seen_ms: Option<f64>) -> Option<Owed> {
         let wait = self.wait();
-        let gates = self.gates()?;
+        let list = wait.list()?;
+        let gates = &self.0.gates;
         let snapshot = self.snapshot();
         let position = snapshot.position_us;
         let looped = self.loop_us();
@@ -635,23 +679,22 @@ impl Clock {
             Some(ms) => ms * 1e3,
             None => (self.position_ms() * 1e3).max(position as f64),
         };
-        if let Some(index) = gates.owed(position, limit, snapshot.seeks) {
+        if let Some(at) = gates.owed(list, position, limit, snapshot.seeks) {
             return Some(Owed {
                 wait,
-                index,
+                index: gates.place(list, at),
                 pass: snapshot.seeks,
-                ahead_ms: (gates.onsets[index] as f64 - seen_us).max(0.) / 1e3,
+                ahead_ms: (gates.onsets[at] as f64 - seen_us).max(0.) / 1e3,
             });
         }
         let (start, end) = looped.after(looped.span_of(position)?)?;
         let pass = snapshot.seeks.wrapping_add(1) & SEEKS_MASK as u32;
-        let index = gates.owed(start, end, pass)?;
+        let at = gates.owed(list, start, end, pass)?;
         Some(Owed {
             wait,
-            index,
+            index: gates.place(list, at),
             pass,
-            ahead_ms: ((limit as f64 - seen_us).max(0.) + (gates.onsets[index] - start) as f64)
-                / 1e3,
+            ahead_ms: ((limit as f64 - seen_us).max(0.) + (gates.onsets[at] - start) as f64) / 1e3,
         })
     }
 
@@ -660,8 +703,9 @@ impl Clock {
         let Some(list) = owed.wait.list() else {
             return;
         };
-        if let Some(released) = self.0.gates[list].released.get(owed.index) {
-            released.store(pass_mark(owed.pass), Release);
+        let gates = &self.0.gates;
+        if let Some(at) = gates.onset(list, owed.index) {
+            gates.released[list][at].store(pass_mark(owed.pass), Release);
         }
     }
 
@@ -972,8 +1016,8 @@ mod tests {
         near(clock.position_at(stamped(&clock, -100)).1, 2550.);
         // Never past a chord owed.
         let marks = Marks {
-            measures_ms: vec![],
             gates_ms: [vec![1000.], vec![], vec![1000.]],
+            ..Marks::default()
         };
         let held = Clock::with_marks(10_000., &marks);
         held.set_wait(Wait::Right);
@@ -1002,8 +1046,8 @@ mod tests {
     #[test]
     fn how_early_a_key_is_for_the_chord_owed_is_read_when_it_arrived() {
         let marks = Marks {
-            measures_ms: vec![],
             gates_ms: [vec![1000.], vec![], vec![1000.]],
+            ..Marks::default()
         };
         let clock = Clock::with_marks(10_000., &marks);
         std::thread::sleep(Duration::from_millis(150));
@@ -1187,6 +1231,7 @@ mod tests {
             &Marks {
                 measures_ms: vec![0., 1000., 2000., 3000.],
                 gates_ms: gates,
+                onsets_ms: vec![],
             },
         )
     }
@@ -1257,6 +1302,7 @@ mod tests {
             &Marks {
                 measures_ms: vec![0., 1000., 2000., 3000., 4000.],
                 gates_ms: gates,
+                onsets_ms: vec![],
             },
         );
         clock.set_spans(Spans::of([(3, 3), (1, 1)]));
@@ -1334,7 +1380,7 @@ mod tests {
             10_000.,
             &Marks {
                 measures_ms: (0..10).map(|m| f64::from(m) * 1000.).collect(),
-                gates_ms: Default::default(),
+                ..Marks::default()
             },
         );
         let a = Spans::of([(1, 1), (3, 4), (8, 8)]);
@@ -1460,6 +1506,38 @@ mod tests {
         assert_eq!(clock.snapshot().position_us, 1_500_000);
         clock.set_wait(Wait::Off);
         assert_eq!(clock.owed(), None);
+    }
+
+    /// The notes at 1 s and 3 s go to the right hand, the one at 2 s from the right to the left.
+    #[test]
+    fn the_chords_waited_for_change_in_place() {
+        let marks = Marks {
+            gates_ms: [vec![2000.], vec![1000., 3000.], vec![1000., 2000., 3000.]],
+            onsets_ms: vec![1000., 2000., 3000.],
+            ..Marks::default()
+        };
+        let clock = Clock::with_marks(4000., &marks);
+        clock.set_wait(Wait::Right);
+        clock.play();
+        clock.tick(seconds(2.5));
+        assert_eq!(clock.snapshot().position_us, 2_000_000);
+        clock.release_chord(&clock.owed().unwrap());
+
+        clock.pause();
+        clock.set_gates(&[vec![1000., 3000.], vec![2000.], vec![1000., 2000., 3000.]]);
+        clock.seek_ms(500.);
+        clock.play();
+        for (index, at) in [(0, 1_000_000), (1, 3_000_000)] {
+            clock.tick(seconds(3.));
+            assert_eq!(clock.snapshot().position_us, at);
+            let owed = clock.owed().unwrap();
+            assert_eq!((owed.wait, owed.index), (Wait::Right, index));
+            clock.release_chord(&owed);
+        }
+        clock.set_wait(Wait::Left);
+        clock.seek_ms(500.);
+        clock.tick(seconds(3.));
+        assert_eq!(clock.snapshot().position_us, 2_000_000);
     }
 
     #[test]

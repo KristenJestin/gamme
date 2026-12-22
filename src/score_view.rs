@@ -26,6 +26,8 @@ const PAGE_GAP: Pixels = space::XL;
 const PAGE_MAX: f32 = 1600.;
 const ZOOM_STEP: f32 = 1.15;
 const ZOOM_MIN: f32 = 0.5;
+/// The least kept over the system followed: the cursor goes a little past it.
+const ABOVE_SYSTEM: f32 = 8.;
 /// How far the view goes toward the cursor at each frame while it follows it.
 const FOLLOW: f32 = 0.12;
 
@@ -85,6 +87,8 @@ pub struct ScoreView {
     /// The measure (its number in the order of play) the view was last at: a still cursor that
     /// moves to another one (a seek) is brought into view.
     followed: Option<usize>,
+    /// The window's height at the last frame: with another, the cursor is brought into view again.
+    height: Pixels,
     scroll: ScrollHandle,
     judged: Option<Judged>,
 }
@@ -104,6 +108,7 @@ impl ScoreView {
             shown: false,
             settling: false,
             followed: None,
+            height: px(0.),
             scroll: ScrollHandle::new(),
         }
     }
@@ -118,20 +123,6 @@ impl ScoreView {
     /// The score it shows.
     pub fn score(&self) -> &Arc<Score> {
         &self.score
-    }
-
-    /// Another player takes over the same score (the hands of its staves changed): its playhead and
-    /// its judgements are followed from now on, and the pages, the zoom and the place in them stay.
-    pub fn taken_over(
-        &mut self,
-        playhead: Box<dyn Playhead>,
-        flashes: flash::Shared,
-        heads: Vec<Option<Placed>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.playhead = playhead;
-        self.judged = Some(Judged { flashes, heads });
-        cx.notify();
     }
 
     /// The judgements showing at `now`, each with the head of its note.
@@ -214,8 +205,9 @@ impl ScoreView {
         .detach();
     }
 
-    /// Scrolls toward the cursor's system, a third of the way down the view: at once with
-    /// `jump`, a step of the way otherwise. Whether the view is there.
+    /// Scrolls toward the cursor's system, a third of the way down the view, or higher for the whole
+    /// of it to be seen in a low one: at once with `jump`, a step of the way otherwise. Whether the
+    /// view is there.
     fn follow(&self, cursor: Cursor, page_width: f32, jump: bool) -> bool {
         let score = &self.score;
         let gap = f32::from(PAGE_GAP);
@@ -229,9 +221,12 @@ impl ScoreView {
                 .map(|page| height(page) + gap)
                 .sum::<f32>();
         let (width, _) = score.page_size(cursor.page);
-        let y = top + cursor.top * page_width / width;
+        let k = page_width / width;
+        let y = top + cursor.top * k;
         let view = f32::from(self.scroll.bounds().size.height);
-        let target = (y - view / 3.).min(bottom - view).max(0.);
+        let spare = view - (cursor.bottom - cursor.top) * k;
+        let above = (spare / 2.).min(view / 3.).max(ABOVE_SYSTEM);
+        let target = (y - above).min(bottom - view).max(0.);
         let current = -f32::from(self.scroll.offset().y);
         if (target - current).abs() < 1. {
             return true;
@@ -402,6 +397,12 @@ impl Render for ScoreView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for old in self.retired.drain(..) {
             cx.drop_image(old, Some(window));
+        }
+        let height = window.viewport_size().height;
+        if self.height != height {
+            self.height = height;
+            self.shown = false;
+            self.settling = true;
         }
         let page_width = self.page_width(window);
         let look = Look {

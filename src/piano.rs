@@ -214,30 +214,66 @@ impl LiveKeys {
     }
 }
 
-/// Which hands the computer plays: the other ones are the player's.
+/// Which hands the computer plays (the other ones are the player's), and which hand each note of
+/// the piece is given to. Both are atomics the callback reads as it strikes a note, so that either
+/// changes under an output that is open.
 #[derive(Clone)]
-pub struct Hands(Arc<AtomicU8>);
+pub struct Hands {
+    computer: Arc<AtomicU8>,
+    /// The hand of each note, by its place in the timeline; empty when they never change: each
+    /// event's own is played.
+    notes: Arc<[AtomicU8]>,
+}
 
 impl Hands {
     const RIGHT: u8 = 1;
     const LEFT: u8 = 2;
 
-    /// The computer plays both hands (listening to the piece).
+    /// The computer plays both hands (listening to the piece), of notes whose hands never change.
+    #[cfg(test)]
     pub fn both() -> Self {
-        Self(Arc::new(AtomicU8::new(Self::RIGHT | Self::LEFT)))
+        Self::listening(Arc::new([]))
+    }
+
+    /// The computer plays both hands of `timeline`.
+    pub fn of(timeline: &Timeline) -> Self {
+        let bits = timeline.notes().iter().map(|note| Self::bit(note.hand));
+        Self::listening(bits.map(AtomicU8::new).collect())
+    }
+
+    fn listening(notes: Arc<[AtomicU8]>) -> Self {
+        Self {
+            computer: Arc::new(AtomicU8::new(Self::RIGHT | Self::LEFT)),
+            notes,
+        }
     }
 
     pub fn set(&self, right: bool, left: bool) {
         let bits = (u8::from(right) * Self::RIGHT) | (u8::from(left) * Self::LEFT);
-        self.0.store(bits, Relaxed);
+        self.computer.store(bits, Relaxed);
     }
 
-    fn plays(&self, hand: Hand) -> bool {
-        let bit = match hand {
+    /// The notes have the hands they have in `timeline`: the same piece, its parts given to other
+    /// hands. A note that sounds is still ended by whoever struck it.
+    pub fn give(&self, timeline: &Timeline) {
+        for (hand, note) in self.notes.iter().zip(timeline.notes()) {
+            hand.store(Self::bit(note.hand), Relaxed);
+        }
+    }
+
+    fn bit(hand: Hand) -> u8 {
+        match hand {
             Hand::Right => Self::RIGHT,
             Hand::Left => Self::LEFT,
+        }
+    }
+
+    fn plays(&self, event: &Event) -> bool {
+        let hand = match self.notes.get(event.note as usize) {
+            Some(hand) => hand.load(Relaxed),
+            None => Self::bit(event.hand),
         };
-        self.0.load(Relaxed) & bit != 0
+        self.computer.load(Relaxed) & hand != 0
     }
 }
 
@@ -297,6 +333,7 @@ pub struct Event {
     note: u32,
     key: u8,
     velocity: u8,
+    /// As the timeline had it; [`Hands`] has the last word.
     hand: Hand,
 }
 
@@ -578,7 +615,7 @@ impl<S: Sink> Renderer<S> {
                     self.sink.note_off(event.key);
                 }
             }
-        } else if self.hands.plays(event.hand) {
+        } else if self.hands.plays(&event) {
             *struck = true;
             *held = held.saturating_add(1);
             self.sink.note_on(event.key, event.velocity);
@@ -908,6 +945,36 @@ mod tests {
             .filter(|call| matches!(call, Call::On(..)))
             .collect();
         assert_eq!(struck, [&Call::On(48, 0)]);
+    }
+
+    /// The parts given to other hands while a note sounds: it still ends, though it is no longer the
+    /// computer's, and the notes after it go by their new hands, on the same renderer.
+    #[test]
+    fn notes_given_to_the_other_hand_are_struck_by_it_and_those_that_sound_still_end() {
+        let of = |first, second| {
+            let notes = vec![note(72, 0., 300., first), note(48, 400., 600., second)];
+            Timeline::new(notes, vec![0.], 1000.)
+        };
+        let timeline = of(Hand::Left, Hand::Right);
+        let clock = Clock::new(timeline.duration_ms());
+        let hands = Hands::of(&timeline);
+        hands.set(false, true);
+        let mut renderer = Renderer::new(
+            Recorder::default(),
+            events(&timeline),
+            clock.clone(),
+            hands.clone(),
+            RATE,
+        );
+        clock.play();
+        run(&mut renderer, 1, 100);
+        assert_eq!(renderer.sink.calls, [Call::On(72, 0)]);
+        hands.give(&of(Hand::Right, Hand::Left));
+        run(&mut renderer, 7, 100);
+        assert_eq!(
+            renderer.sink.calls[1..],
+            [Call::Off(72, 300), Call::On(48, 400), Call::Off(48, 600)]
+        );
     }
 
     #[test]

@@ -7,8 +7,12 @@
 //! - The piece is engraved and its timeline read off the main thread; the clock (`clock.rs`)
 //!   drives the cursor and the falling notes, the transport (`transport.rs`) drives the clock.
 //! - A piece's parts (an engraved piece's staves, a MIDI file's tracks) can be given other hands
-//!   ("Hands"): the choice is kept with the piece in the library (`library.rs`), and the piece is
-//!   made again with it, at the same place, its score left as it is on screen.
+//!   ("Hands"): the choice is kept with the piece in the library (`library.rs`), and the player
+//!   goes on with it, paused at the same place, its output still open and its score as it is on
+//!   screen; the ladder is made again. Hands kept for other parts than the piece's (its score
+//!   changed since) are not used, which the panel says, and stay kept until one is changed. In a
+//!   low window, the panel takes a line, and the falling notes leave their room to the score while
+//!   it is shown.
 //! - The first play marks the piece played, so that the home screen lists it first.
 //! - The keys the player strikes on a MIDI keyboard (`midi_in.rs`) light on the keyboard and sound
 //!   on the piece's output, playing or not, his sustain pedal too: the output is opened with the
@@ -47,6 +51,7 @@ use gpui_design_system::{
     Button, EmptyLine, Icon, PageHeader, Segmented, Skeleton, Switch, Toast, Type as _, palette,
     space, toast,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::aid;
@@ -207,6 +212,14 @@ pub struct Back;
 /// The most of the window's height the parts' hands take, before they scroll.
 const HANDS_SHARE: f32 = 0.2;
 
+/// Under this height, a window has no room for a whole system, the falling notes and the parts'
+/// hands together.
+const LOW: Pixels = px(720.);
+
+/// What the panel says of hands kept that do not fit the piece.
+const HANDS_UNFIT: &str =
+    "The hands saved for this piece do not fit this score, so they were not used.";
+
 /// How many keys played, and pedal moves, are kept: the last ones.
 const PLAYED_KEPT: usize = 512;
 
@@ -291,6 +304,8 @@ struct Loaded {
     timeline: Timeline,
     /// What the ladder climbs, level by level.
     passages: Arc<Vec<Vec<Passage>>>,
+    /// Whether hands were kept for the piece that do not fit its parts: they are not used.
+    unfit: bool,
 }
 
 impl Loaded {
@@ -302,10 +317,16 @@ impl Loaded {
         let passages = Arc::new(passages::of_engraved(&engraved));
         Ok(Self {
             score: Some(Arc::new(Score::place(engraved)?)),
+            unfit: unfit(&timeline, hands),
             timeline: given(timeline, hands),
             passages,
         })
     }
+}
+
+/// Whether `hands`, kept for the piece, are not one for each of its parts.
+fn unfit(timeline: &Timeline, hands: Option<&[PartHand]>) -> bool {
+    hands.is_some_and(|hands| hands.len() != timeline.parts().len())
 }
 
 /// `timeline` with the hands kept for the piece, else as they were guessed.
@@ -327,6 +348,7 @@ fn load(piece: &Path, engraved: bool, hands: Option<&[PartHand]>) -> Result<Load
     Ok(Loaded {
         score: None,
         passages: Arc::new(passages::of_midi(&timeline)),
+        unfit: unfit(&timeline, hands),
         timeline: given(timeline, hands),
     })
 }
@@ -386,10 +408,10 @@ pub struct PlayScreen {
     marked: bool,
     /// Whether the hands of the parts are shown, to be changed.
     hands_open: bool,
+    /// Whether the hands kept with the piece do not fit it, and are not used.
+    hands_unfit: bool,
     /// The practice on its way to the library.
     kept: Arc<Kept<Choice>>,
-    /// The hands of the parts on their way there.
-    hands_kept: Arc<Kept<Vec<PartHand>>>,
     /// Where the piece's progress is kept; none without a home.
     store: Option<Store>,
     /// What was kept of the piece's runs, read with it and brought up to date as they end: what
@@ -555,8 +577,8 @@ impl PlayScreen {
             sound_wanted: false,
             marked: false,
             hands_open: false,
+            hands_unfit: false,
             kept: Arc::default(),
-            hands_kept: Arc::default(),
             store,
             progress: Progress::default(),
             outcome: None,
@@ -615,6 +637,7 @@ impl PlayScreen {
             self.state = State::Failed("Gamme found no home folder to keep its piano in.".into());
             return;
         };
+        self.hands_unfit = loaded.unfit;
         self.put(player, loaded.score, loaded.passages, at, play, cx);
     }
 
@@ -639,28 +662,19 @@ impl PlayScreen {
         let rail = self.make_rail(&passages, &player.timeline, &names, score.is_some(), cx);
         let (clock, timeline) = (player.clock.clone(), player.timeline.clone());
         clock.seek_ms(at);
-        // The keys struck sound on this player's output from now on; the last one's is closed.
+        // The keys struck sound on this player's output from now on.
         self.struck.hear_on(player.keys());
         if self.sound_wanted {
             player.warm();
         }
-        // The practice of the player this one replaces goes on; else the piece's own.
-        let practice = match &self.state {
-            State::Ready(ready) => {
-                let transport = ready.transport.read(cx);
-                let practice = transport.practice();
-                player.set_speed(practice.own_speed(transport.player()));
-                practice.carried(player.chords.clone())
-            }
-            _ => Practice::new(
-                self.opening
-                    .library
-                    .as_ref()
-                    .and_then(|(_, piece)| piece.practice)
-                    .unwrap_or_default(),
-                player.chords.clone(),
-            ),
-        };
+        let practice = Practice::new(
+            self.opening
+                .library
+                .as_ref()
+                .and_then(|(_, piece)| piece.practice)
+                .unwrap_or_default(),
+            player.chords.clone(),
+        );
         let midi_in = self.midi_in.clone();
         let latency_ms = self.settings.latency_ms;
         let engraved = self.opening.engraved();
@@ -682,15 +696,7 @@ impl PlayScreen {
                 }
             }
         });
-        let rail_heard = rail.as_ref().map_or_else(Vec::new, |rail| {
-            vec![
-                cx.subscribe(rail, |this, _, ask: &Ask, cx| this.on_ask(ask, cx)),
-                cx.observe(rail, |this, _, cx| {
-                    this.place_ladder(cx);
-                    cx.notify();
-                }),
-            ]
-        });
+        let rail_heard = Self::hear_rail(rail.as_ref(), cx);
         // The score is drawn again with the screen: a view is drawn only when told to, and it
         // asks for its own frames only once it sees the clock move or a judgement fade.
         let observe = cx.observe(&transport, |this, _, cx| {
@@ -718,20 +724,7 @@ impl PlayScreen {
                 .iter()
                 .map(|note| timeline.element(note).and_then(|id| score.head(id)))
                 .collect();
-            // The score on screen already (its hands changed) keeps its view: nothing of it blinks.
-            let shown = match &self.state {
-                State::Ready(Ready {
-                    score: Some(view), ..
-                }) if Arc::ptr_eq(view.read(cx).score(), &score) => Some(view.clone()),
-                _ => None,
-            };
-            match shown {
-                Some(view) => {
-                    view.update(cx, |view, cx| view.taken_over(head, flashes, heads, cx));
-                    view
-                }
-                None => cx.new(|_| ScoreView::new(score, head).judged(flashes, heads)),
-            }
+            cx.new(|_| ScoreView::new(score, head).judged(flashes, heads))
         });
         if play {
             transport.update(cx, |transport, cx| transport.toggle(cx));
@@ -753,8 +746,22 @@ impl PlayScreen {
         self.place_ladder(cx);
     }
 
+    /// What the rail asks is done here, and it takes or leaves its place beside the piece.
+    fn hear_rail(rail: Option<&Entity<Rail>>, cx: &mut Context<Self>) -> Vec<Subscription> {
+        let Some(rail) = rail else {
+            return Vec::new();
+        };
+        vec![
+            cx.subscribe(rail, |this, _, ask: &Ask, cx| this.on_ask(ask, cx)),
+            cx.observe(rail, |this, _, cx| {
+                this.place_ladder(cx);
+                cx.notify();
+            }),
+        ]
+    }
+
     /// The ladder of a piece of the library, where its progress says the player stands; left, when
-    /// it was on the player this one replaces (the hands of its parts changed).
+    /// the one it replaces was (the hands of the piece's parts changed).
     fn make_rail(
         &self,
         passages: &[Vec<Passage>],
@@ -805,7 +812,14 @@ impl PlayScreen {
         self.view == View::Both && self.fades(ready, cx)
     }
 
-    /// The transport hears whether any falling note is shown.
+    /// Whether the window is too low for a whole system over the falling notes and the parts' hands.
+    fn low(ready: &Ready, window: &Window) -> bool {
+        ready.score.is_some() && window.viewport_size().height < LOW
+    }
+
+    /// The transport hears whether any falling note is shown. Those hidden while the parts' hands are
+    /// shown in a low window count as shown: the player did not choose to play without them, and
+    /// nothing of his run changes as they go and come back.
     fn tell_aid(&self, cx: &mut Context<Self>) {
         let State::Ready(ready) = &self.state else {
             return;
@@ -983,42 +997,41 @@ impl PlayScreen {
         cx.notify();
     }
 
-    /// Gives part `part` to `hand`: the piece is made again at the same place, paused, its score
-    /// and its passages the same, and the choice kept with the piece.
+    /// Gives part `part` to `hand`, if it is another's: the piece is paused at the same place, on the
+    /// same output, its ladder made again, and the choice kept with the piece. Nothing here waits
+    /// for the disk nor for the sound.
     fn set_hand(&mut self, part: usize, hand: PartHand, cx: &mut Context<Self>) {
         let State::Ready(ready) = &self.state else {
             return;
         };
         let mut hands = ready.timeline.hands();
-        let Some(slot) = hands.get_mut(part) else {
-            return;
-        };
-        *slot = hand;
-        let timeline = ready.timeline.with_hands(&hands);
-        let at = ready.clock.position_ms();
-        ready
-            .transport
-            .update(cx, |transport, _| transport.player().clock.pause());
-        let loaded = Loaded {
-            score: ready
-                .score
-                .as_ref()
-                .map(|view| view.read(cx).score().clone()),
-            passages: ready.passages.clone(),
-            timeline,
-        };
-        self.ready(loaded, at, false, cx);
+        match hands.get_mut(part) {
+            Some(slot) if *slot != hand => *slot = hand,
+            _ => return,
+        }
+        let (timeline, names) = ready.transport.update(cx, |transport, cx| {
+            transport.give_hands(&hands, cx);
+            let timeline = transport.player().timeline.clone();
+            (timeline, transport.names().to_vec())
+        });
+        let engraved = ready.score.is_some();
+        let rail = self.make_rail(&ready.passages, &timeline, &names, engraved, cx);
+        let rail_heard = Self::hear_rail(rail.as_ref(), cx);
+        if let State::Ready(ready) = &mut self.state {
+            ready.timeline = timeline;
+            ready.rail = rail;
+            ready._rail = rail_heard;
+        }
+        self.place_ladder(cx);
+        self.hands_unfit = false;
         if let Some((library, piece)) = &self.opening.library {
             let (library, id) = (library.clone(), piece.id.clone());
-            self.hands_kept.wants(hands);
-            let kept = self.hands_kept.clone();
+            library.give_hands(&id, hands);
             cx.background_executor()
                 .spawn(async move {
-                    kept.write(|hands| {
-                        if let Err(error) = library.set_hands(&id, &hands) {
-                            eprintln!("gamme: the hands were not kept: {error}");
-                        }
-                    });
+                    if let Err(error) = library.keep_hands(&id) {
+                        eprintln!("gamme: the hands were not kept: {error}");
+                    }
                 })
                 .detach();
         }
@@ -1202,9 +1215,10 @@ impl PlayScreen {
         header
     }
 
-    /// One line per part (a staff, a MIDI file's track): its name, and the hand that plays it. On a
-    /// low window, or for a piece of many parts, the lines scroll: the piece keeps its room.
-    fn hands(&self, ready: &Ready, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// One line per part (a staff, a MIDI file's track): its name, and the hand that plays it. For a
+    /// piece of many parts, the lines scroll: the piece keeps its room. In a `low` window the parts
+    /// stand side by side, alone.
+    fn hands(&self, ready: &Ready, low: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let this = cx.entity().downgrade();
         let rows = ready
@@ -1226,8 +1240,10 @@ impl PlayScreen {
                     .gap(space::MD)
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .map(|name| match low {
+                                true => name.flex_none(),
+                                false => name.flex_1().min_w_0(),
+                            })
                             .ui_text()
                             .text_color(p.text)
                             .child(part.name.clone()),
@@ -1246,26 +1262,42 @@ impl PlayScreen {
                         }),
                     )
             });
+        let unfit = self.hands_unfit.then(|| {
+            div()
+                .id("play-hands-unfit")
+                .aria_label(HANDS_UNFIT)
+                .ui_text()
+                .text_color(p.text)
+                .child(HANDS_UNFIT)
+                .test_support()
+        });
+        let what = (!low).then(|| {
+            div().ui_text().text_color(p.mute).child(
+                "Which hand plays each part. \u{201c}Both\u{201d} splits it at the middle C.",
+            )
+        });
         div()
             .flex_none()
             .px(space::XXL)
-            .py(space::LG)
+            .py(if low { space::SM } else { space::LG })
             .flex()
             .flex_col()
             .gap(space::SM)
             .border_b_1()
             .border_color(p.line)
-            .child(div().ui_text().text_color(p.mute).child(
-                "Which hand plays each part. \u{201c}Both\u{201d} splits it at the middle C.",
-            ))
+            .children(unfit)
+            .children(what)
             .child(
                 div()
                     .id("play-hand-rows")
                     .max_h(window.viewport_size().height * HANDS_SHARE)
                     .overflow_y_scroll()
                     .flex()
-                    .flex_col()
-                    .gap(space::SM)
+                    .map(|rows| match low {
+                        true => rows.flex_wrap().gap_x(space::XL),
+                        false => rows.flex_col(),
+                    })
+                    .gap_y(space::SM)
                     .children(rows)
                     .test_support(),
             )
@@ -1288,6 +1320,7 @@ impl Render for PlayScreen {
             }
         }
         let header = self.header(cx);
+        let low = matches!(&self.state, State::Ready(ready) if Self::low(ready, window));
         let mut hands = None;
         let body = match &self.state {
             State::Loading => div()
@@ -1302,7 +1335,7 @@ impl Render for PlayScreen {
                 .into_any_element(),
             State::Ready(ready) => {
                 if self.hands_open {
-                    hands = Some(self.hands(ready, window, cx));
+                    hands = Some(self.hands(ready, low, window, cx));
                 }
                 let flashes = ready.transport.read(cx).flashes().borrow().clone();
                 let strength = self.strength(ready, self.view, self.brought_back, cx);
@@ -1322,14 +1355,16 @@ impl Render for PlayScreen {
                 let body = div().flex_1().min_h_0().flex().flex_col();
                 match (self.view, score) {
                     (View::Both, Some(score)) => {
-                        body.child(div().flex_1().min_h_0().child(score)).child(
-                            div()
-                                .flex_none()
-                                .h(relative(0.42))
-                                .border_t_1()
-                                .border_color(p.line)
-                                .child(notes()),
-                        )
+                        let room = !(low && self.hands_open);
+                        body.child(div().flex_1().min_h_0().child(score))
+                            .children(room.then(|| {
+                                div()
+                                    .flex_none()
+                                    .h(relative(0.42))
+                                    .border_t_1()
+                                    .border_color(p.line)
+                                    .child(notes())
+                            }))
                     }
                     (View::Score, Some(score)) => body.child(div().flex_1().min_h_0().child(score)),
                     _ => body.child(div().flex_1().min_h_0().child(notes())),
@@ -1375,8 +1410,8 @@ impl Render for PlayScreen {
                 div()
                     .flex_none()
                     .px(space::XXL)
-                    .pt(space::XL)
-                    .pb(space::LG)
+                    .pt(if low { space::SM } else { space::XL })
+                    .pb(if low { space::SM } else { space::LG })
                     .border_b_1()
                     .border_color(p.line)
                     .child(header),
@@ -1421,7 +1456,7 @@ mod tests {
         Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
     };
 
-    use super::{Kept, Loaded, MakePlayer, Opening, PlayScreen, State, View};
+    use super::{HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen, State, View};
     use crate::aid;
     use crate::clock::{Clock, Wait};
     use crate::coach::Mode;
@@ -1626,6 +1661,7 @@ mod tests {
                 score: None,
                 passages: Arc::new(passages::of_midi(&timeline)),
                 timeline,
+                unfit: false,
             };
             Self::seat(cx, home, opening, id, loaded, Arc::new(Nothing))
         }
@@ -2731,10 +2767,6 @@ mod tests {
         assert!(table.hands_on_disk());
         assert_eq!(again.hands(), Some(vec![Right, Left, Left]));
     }
-
-    /// What the panel says of hands kept for other parts than the score's.
-    const UNFIT: &str =
-        "The hands saved for this piece do not fit this score, so they were not used.";
 
     #[gpui_kit::test]
     fn hands_that_do_not_fit_the_score_are_said_and_kept_until_one_is_changed(

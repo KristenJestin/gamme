@@ -30,7 +30,7 @@ use crate::clock::{Clock, Speed};
 use crate::piano::{self, Hands};
 use crate::practice::Chords;
 use crate::soundfont::{self, Fetcher, Font, Progress};
-use crate::timeline::Timeline;
+use crate::timeline::{PartHand, Timeline};
 use crate::touch::Touch;
 
 /// How long a player that goes waits for its output to be closed: a port that does not answer
@@ -207,8 +207,8 @@ impl Player {
         let chords = Chords::of(&timeline);
         Self {
             clock: Clock::with_marks(timeline.duration_ms(), &chords.marks(&timeline)),
+            hands: Hands::of(&timeline),
             timeline: Arc::new(timeline),
-            hands: Hands::both(),
             chords: Arc::new(chords),
             data,
             font,
@@ -318,6 +318,23 @@ impl Player {
         } else {
             self.play();
         }
+    }
+
+    /// Gives the piece's parts to `hands`, one per part. The piece is paused where it stands, what
+    /// sounds of it let go; the output stays open, or goes on being made ready, and reads the new
+    /// hands from the same atomics as before.
+    pub fn give_hands(&mut self, hands: &[PartHand]) {
+        let at = self.clock.position_ms();
+        self.pause();
+        let timeline = self.timeline.with_hands(hands);
+        let chords = Chords::of(&timeline);
+        self.hands.give(&timeline);
+        self.clock.set_gates(&chords.marks(&timeline).gates_ms);
+        self.timeline = Arc::new(timeline);
+        self.chords = Arc::new(chords);
+        // A seek, not the pause alone: played again before the output rendered anything of the pause,
+        // the notes that sounded are let go all the same, and the chords released are owed again.
+        self.clock.seek_ms(at);
     }
 
     pub fn set_speed(&self, percent: u32) {

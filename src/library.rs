@@ -10,6 +10,7 @@
 //! main thread.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
@@ -124,7 +125,7 @@ impl Library {
         let mut pieces: Vec<Piece> = entries
             .filter_map(Result::ok)
             .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|entry| read_piece(&entry.path()))
+            .filter_map(|entry| read_now(&entry.path()))
             .collect();
         pieces.sort_by(|a, b| {
             (Reverse(a.last_played), Reverse(a.imported_at), &a.title).cmp(&(
@@ -344,9 +345,41 @@ impl Library {
         self.change(id, |piece| piece.last_played = Some(at))
     }
 
-    /// Keeps the hands the player gave the parts of a piece.
+    /// The hands the player gave the parts of a piece: read from now on ([`Library::piece`],
+    /// [`Library::list`]), and written by [`Library::keep_hands`]. It waits for no disk: the
+    /// window's to call.
+    pub fn give_hands(&self, id: &str, hands: Vec<PartHand>) {
+        given().insert(self.root.join(id), hands);
+    }
+
+    /// Writes the hands given last to a piece, unless a write before took them already. They are
+    /// forgotten once they are on the disk, or cannot be: the disk says then what is kept.
+    pub fn keep_hands(&self, id: &str) -> io::Result<()> {
+        let folder = self.root.join(id);
+        let mut written = given().get(&folder).cloned();
+        if written.is_none() {
+            return Ok(());
+        }
+        let kept = self.change(id, |piece| {
+            // Read again in the write's turn: an earlier choice never lands after a later one.
+            written = given().get(&folder).cloned();
+            if written.is_some() {
+                piece.hands.clone_from(&written);
+            }
+        });
+        let mut given = given();
+        // Others given meanwhile are written by their own call.
+        if given.get(&folder) == written.as_ref() {
+            given.remove(&folder);
+        }
+        kept
+    }
+
+    /// [`Library::give_hands`] then [`Library::keep_hands`].
+    #[cfg(test)]
     pub fn set_hands(&self, id: &str, hands: &[PartHand]) -> io::Result<()> {
-        self.change(id, |piece| piece.hands = Some(hands.to_vec()))
+        self.give_hands(id, hands.to_vec());
+        self.keep_hands(id)
     }
 
     /// Keeps the hands the player plays a piece with, and the wait.
@@ -356,7 +389,7 @@ impl Library {
 
     /// A piece's metadata as it is now; none when it is not there.
     pub fn piece(&self, id: &str) -> Option<Piece> {
-        is_id(id).then(|| read_piece(&self.root.join(id)))?
+        is_id(id).then(|| read_now(&self.root.join(id)))?
     }
 
     /// The score's file of a piece.
@@ -434,6 +467,26 @@ fn read_piece(folder: &Path) -> Option<Piece> {
             None
         }
     }
+}
+
+/// [`read_piece`], with the hands given and not written yet. They are looked at first: gone from
+/// there, they are on the disk, which is read after.
+fn read_now(folder: &Path) -> Option<Piece> {
+    let hands = given().get(folder).cloned();
+    let mut piece = read_piece(folder)?;
+    if hands.is_some() {
+        piece.hands = hands;
+    }
+    Some(piece)
+}
+
+/// The hands given to pieces and not written yet, by the piece's folder. Held for a moment only,
+/// never while the disk is read or written: the window takes it.
+fn given() -> MutexGuard<'static, BTreeMap<PathBuf, Vec<PartHand>>> {
+    static GIVEN: Mutex<BTreeMap<PathBuf, Vec<PartHand>>> = Mutex::new(BTreeMap::new());
+    GIVEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The changes of pieces' metadata take turns ([`Library::change`]).
@@ -659,6 +712,47 @@ mod tests {
             library.root.join(&tune.id).join("score.mid")
         );
         assert!(library.set_hands("../keep", &hands).is_err());
+    }
+
+    #[test]
+    fn hands_given_are_read_before_they_are_written_and_the_last_are_the_ones_kept() {
+        use PartHand::{Left, Right, Split};
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        let on_disk = || read_piece(&library.root.join(&id)).unwrap().hands;
+
+        library.give_hands(&id, vec![Left]);
+        library.give_hands(&id, vec![Split]);
+        assert_eq!(on_disk(), None);
+        assert_eq!(library.piece(&id).unwrap().hands, Some(vec![Split]));
+        assert_eq!(library.list()[0].hands, Some(vec![Split]));
+        // Another change of the piece meanwhile takes nothing from them.
+        library.mark_played(&id, 1_000).unwrap();
+        assert_eq!(library.piece(&id).unwrap().hands, Some(vec![Split]));
+
+        // One write for each, the last one's hands whichever runs first.
+        library.keep_hands(&id).unwrap();
+        assert_eq!(on_disk(), Some(vec![Split]));
+        library.keep_hands(&id).unwrap();
+        assert_eq!(on_disk(), Some(vec![Split]));
+        assert_eq!(library.piece(&id).unwrap().last_played, Some(1_000));
+
+        library.give_hands(&id, vec![Right]);
+        assert_eq!(library.piece(&id).unwrap().hands, Some(vec![Right]));
+        library.keep_hands(&id).unwrap();
+        assert_eq!(on_disk(), Some(vec![Right]));
+    }
+
+    /// What could not be written is not said kept, nor given to a piece imported there later.
+    #[test]
+    fn hands_that_cannot_be_written_are_forgotten() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        library.give_hands(&id, vec![PartHand::Left]);
+        library.remove(&id).unwrap();
+        assert!(library.keep_hands(&id).is_err());
+        library.import(&fixture("a-tune.mid")).unwrap();
+        assert_eq!(library.piece(&id).unwrap().hands, None);
     }
 
     #[test]
