@@ -398,6 +398,29 @@ impl Timeline {
             }
         }
 
+        // A measure starts with the first of the notes that start it: the timemap's moment, rounded
+        // apart from theirs, may come just after, and they would be of the measure before.
+        let mut played: HashMap<&str, Vec<f64>> = HashMap::new();
+        for (element, &(on, _)) in element_of_note.iter().zip(&times) {
+            if let Some(element) = element {
+                let id = elements[*element as usize].as_str();
+                played.entry(id).or_default().push(on);
+            }
+        }
+        let measures = events
+            .iter()
+            .filter(|event| event.measure_on.is_some())
+            .map(|event| {
+                event
+                    .on
+                    .iter()
+                    .filter_map(|id| played.get(id.as_str()))
+                    .flatten()
+                    .filter(|&&on| (on - event.tstamp).abs() <= SAME_MOMENT_MS)
+                    .fold(event.tstamp, |start, &on| start.min(on))
+            })
+            .collect();
+
         let notes = read
             .notes
             .iter()
@@ -418,11 +441,6 @@ impl Timeline {
                     element,
                 }
             })
-            .collect();
-        let measures = events
-            .iter()
-            .filter(|event| event.measure_on.is_some())
-            .map(|event| event.tstamp)
             .collect();
         let duration = events.last().map_or(0., |event| event.tstamp);
         Ok(Self::with_parts(notes, measures, duration, parts, elements))
@@ -1083,6 +1101,30 @@ mod tests {
         assert_eq!(names, ["Staff 1", "Staff 2"]);
         assert_eq!(timeline.measure_count(), 2);
         assert_eq!(timeline.duration_ms(), 2000.);
+    }
+
+    /// At 116 quarters a minute no measure starts on a whole ms: Verovio's timemap and its MIDI
+    /// round apart, and the notes on each barline are still of the measure they start.
+    #[test]
+    fn the_notes_on_a_barline_are_of_the_measure_it_starts() {
+        let folder = tempfile::tempdir().unwrap();
+        let score = std::fs::read_to_string(fixture("round-and-back.musicxml")).unwrap();
+        let slower = score.replace("tempo=\"120\"", "tempo=\"116\"");
+        assert_ne!(score, slower);
+        let piece = folder.path().join("slower.musicxml");
+        std::fs::write(&piece, slower).unwrap();
+        let engraver = crate::engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let engraved = engraver.engrave(&piece).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        // As at 120 (`a_repeat_plays_the_same_engraved_notes_again`).
+        let counts: Vec<usize> = (0..5)
+            .map(|measure| {
+                let of = |note: &&Note| note.measure == measure;
+                timeline.notes().iter().filter(of).count()
+            })
+            .collect();
+        assert_eq!(counts, [6, 4, 6, 4, 2]);
     }
 
     #[test]
