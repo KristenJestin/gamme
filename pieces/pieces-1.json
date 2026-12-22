@@ -56,8 +56,8 @@
       "source": "PDMX, MuseScore score 149033",
       "licence": "CC0 1.0",
       "file": "scores/duvernoy-op-176-2.mxl",
-      "bytes": 3742,
-      "sha256": "af306ee600b1df07f0f15f5d7553e427f4eae9fb2234a73c90fe1b804a627713"
+      "bytes": 3735,
+      "sha256": "a7f4ff99f48595fcade435fe957f348263dea02d13f15ba9ffaf9c450a444eee"
     },
     {
       "id": "krieger-menuett-a-minor",
@@ -144,8 +144,8 @@
       "source": "PDMX, MuseScore score 5351471",
       "licence": "CC0 1.0",
       "file": "scores/scarlatti-k-32.mxl",
-      "bytes": 3705,
-      "sha256": "a401a44e93c2dffbd15162ba16655924c08895e82f781e0331ce2927172b5264"
+      "bytes": 3696,
+      "sha256": "c5ef83f724b0bdd849251395198becf9f0dac832258989e683638c64d45adf03"
     },
     {
       "id": "anh-132-minuet-d-minor",
@@ -188,8 +188,8 @@
       "source": "PDMX, MuseScore score 5827322",
       "licence": "CC0 1.0",
       "file": "scores/lyadov-op-40-3.mxl",
-      "bytes": 5624,
-      "sha256": "06ddde32e3119507bc911e3ec12ee3d5b00c8e29d18e2ed71fb46055c0d86ddc"
+      "bytes": 5620,
+      "sha256": "41a74d47051d27dad86431d22be4cb68134585f3c6635b8c9e4e16e52d0ed5ee"
     },
     {
       "id": "reinecke-op-136-4",
@@ -199,8 +199,8 @@
       "source": "PDMX, MuseScore score 5332692",
       "licence": "CC0 1.0",
       "file": "scores/reinecke-op-136-4.mxl",
-      "bytes": 7530,
-      "sha256": "ca27229550cd1dd7785c7efa9d2e9c7b1afdf18120ba7b3eb82bfb37a22928b5"
+      "bytes": 7503,
+      "sha256": "0f94b10f8941d5df83d561c0cbfe3ae010914c74e9ed1b3566288f46aa1a8a09"
     },
     {
       "id": "couperin-tambourins",
@@ -210,8 +210,8 @@
       "source": "PDMX, MuseScore score 6254817",
       "licence": "CC0 1.0",
       "file": "scores/couperin-tambourins.mxl",
-      "bytes": 4267,
-      "sha256": "1486b6b874521c9308dbb174e94af4845b964777b069d80402533d69ce317431"
+      "bytes": 4266,
+      "sha256": "1483fd1169e31ecee359bf1cd6c17fdf7ea5f70bc259ece28f1ba8740f8a83d9"
     },
     {
       "id": "handel-sarabande",
@@ -232,8 +232,8 @@
       "source": "PDMX, MuseScore score 6187835",
       "licence": "CC0 1.0",
       "file": "scores/lemoine-op-37-4.mxl",
-      "bytes": 4849,
-      "sha256": "5f803f2f9471ef7d5ca9705c78b5eb1ffd9c07e792fa25471ec52f521baca68b"
+      "bytes": 4838,
+      "sha256": "cbc5514f06d4376350f1f5eb47dd2f68a9d9f9aa06caacc954c1ee5875328e1f"
     },
     {
       "id": "anh-126-musette",
@@ -287,8 +287,8 @@
       "source": "PDMX, MuseScore score 6334153",
       "licence": "CC0 1.0",
       "file": "scores/diabelli-op-168-1.mxl",
-      "bytes": 10064,
-      "sha256": "c43515b7cfbe81435f2f821a38b0ff90ac1ec332f4c900cae95501493b1f95c6"
+      "bytes": 10057,
+      "sha256": "1e1390f4def83b1893b6323d3d0782cd879cc1d46dc5af6c892e05ec8b324bd0"
     },
     {
       "id": "grieg-elfin-dance",
@@ -331,8 +331,8 @@
       "source": "PDMX, MuseScore score 2052071",
       "licence": "CC0 1.0",
       "file": "scores/clementi-op-36-1.mxl",
-      "bytes": 15406,
-      "sha256": "0db19fffced369b1a819252fdf869d3efd68f1daa0c00f01b8102e657dcc6dc0"
+      "bytes": 15389,
+      "sha256": "a29a8cf9805e635668ff6bd60432c26d733d0e48325b733e6e2489c98ce9e1b6"
     },
     {
       "id": "tchaikovsky-italian-song",
@@ -342,8 +342,8 @@
       "source": "PDMX, MuseScore score 5400397",
       "licence": "CC0 1.0",
       "file": "scores/tchaikovsky-italian-song.mxl",
-      "bytes": 5733,
-      "sha256": "aaa5ab330a9c3fa763ba11a7d916b77a8238ef467be83e3c50f653e6a096eb38"
+      "bytes": 5738,
+      "sha256": "c426095a0f00b4508bd50a7a98be9760eab86e29fef5cb80df014b2f9632c35e"
     },
     {
       "id": "satie-gnossienne-3",
@@ -364,8 +364,8 @@
       "source": "PDMX, MuseScore score 5314825",
       "licence": "CC0 1.0",
       "file": "scores/kuhlau-op-55-1.mxl",
-      "bytes": 22486,
-      "sha256": "dea11aa33d8975807ec688295196ec0857220e4331952d260b79f06214a1a3aa"
+      "bytes": 22435,
+      "sha256": "95440236bc65181fbf51b2bfe8489f59273e5961902ec8f3a0c1ca58e964f800"
     },
     {
       "id": "cpe-bach-solfeggietto",
@@ -386,8 +386,8 @@
       "source": "PDMX, MuseScore score 5333841",
       "licence": "CC0 1.0",
       "file": "scores/tchaikovsky-october.mxl",
-      "bytes": 17961,
-      "sha256": "4cb7619c5034e5d200d488d1ffd49e078a62a5d81eb4a6b9cb3659c5ee785003"
+      "bytes": 17953,
+      "sha256": "388d3ed39524334c69f4fc1b434e7d226c5f04d8a605dd4bbeb129a413a121fe"
     },
     {
       "id": "chopin-prelude-4",
@@ -397,8 +397,8 @@
       "source": "PDMX, MuseScore score 1156331",
       "licence": "CC0 1.0",
       "file": "scores/chopin-prelude-4.mxl",
-      "bytes": 8270,
-      "sha256": "8ec040cff16e6fb1020825a87748f68d66ec6e9247e231d7d2cca66973e98084"
+      "bytes": 8261,
+      "sha256": "227da8c5dffb7f6c977c37b066a866748b9044f5ffed9b9e6000c91eab18ba43"
     },
     {
       "id": "mozart-k-545-1",
@@ -408,8 +408,8 @@
       "source": "PDMX, MuseScore score 539",
       "licence": "CC0 1.0",
       "file": "scores/mozart-k-545-1.mxl",
-      "bytes": 16263,
-      "sha256": "b00bbbbf8a8f2295766335106a13ff9e8dfc856e9bcc699b1ecde3bdbdb6bd7b"
+      "bytes": 16256,
+      "sha256": "30675a31053c0e44e947f331737a1b40fecb01e202472f28de3b7995b9467deb"
     },
     {
       "id": "debussy-arabesque-1",
@@ -419,8 +419,8 @@
       "source": "PDMX, MuseScore score 5077352",
       "licence": "CC0 1.0",
       "file": "scores/debussy-arabesque-1.mxl",
-      "bytes": 27839,
-      "sha256": "295859bfecbdee2a24afd5f5b22bcb2f1d771cf5041c6f7efc8b1f5e5b0f9d01"
+      "bytes": 27868,
+      "sha256": "628732b6b6f84cbb33f44b85303d58af3b9dec2bfa6e997034a279be52ab2a6c"
     },
     {
       "id": "mendelssohn-op-19-6",
@@ -430,8 +430,8 @@
       "source": "PDMX, MuseScore score 5367027",
       "licence": "CC0 1.0",
       "file": "scores/mendelssohn-op-19-6.mxl",
-      "bytes": 10380,
-      "sha256": "1f871ca0da4cee3aaa5bad03fe26af729bd3c6d42e268a5c9dde9c02059403a8"
+      "bytes": 10398,
+      "sha256": "163eb59b6271804614b6105af6cbe59f42a1ef94c49370f27dcb562814633c5e"
     },
     {
       "id": "beethoven-op-27-2-1",
@@ -441,8 +441,8 @@
       "source": "PDMX, MuseScore score 5313318",
       "licence": "CC0 1.0",
       "file": "scores/beethoven-op-27-2-1.mxl",
-      "bytes": 18214,
-      "sha256": "c57665e402502a6b64b169f20977fc9cd0c0098222b92016e844394e9ceb1110"
+      "bytes": 18207,
+      "sha256": "73f90f9db181056f2f6948a51c65f4b430274de2e030887a733800023606f2b6"
     },
     {
       "id": "chopin-nocturne-op-72-1",
@@ -452,8 +452,8 @@
       "source": "PDMX, MuseScore score 5037212",
       "licence": "CC0 1.0",
       "file": "scores/chopin-nocturne-op-72-1.mxl",
-      "bytes": 21232,
-      "sha256": "7270655157f391b7bcefe958ee860253a1d84ca1d421f2ca46e11d297a8a74bd"
+      "bytes": 21225,
+      "sha256": "4b361b1c3426063e44196bd71e85ed9891f478980bc9e22d2e7afe6f76f502db"
     },
     {
       "id": "field-nocturne-1",
@@ -463,8 +463,8 @@
       "source": "PDMX, MuseScore score 5685852",
       "licence": "CC0 1.0",
       "file": "scores/field-nocturne-1.mxl",
-      "bytes": 17910,
-      "sha256": "8bf0f3e124340f14d7e43b4758de6156df9ce1b6395e1975b629b80b1826e5d7"
+      "bytes": 17874,
+      "sha256": "94e143ddb1214482bc31a588bb8ccba3af0905bc9bb23ae2466b7491e1d026a9"
     },
     {
       "id": "mozart-k-397",
@@ -474,8 +474,8 @@
       "source": "PDMX, MuseScore score 5962353",
       "licence": "CC0 1.0",
       "file": "scores/mozart-k-397.mxl",
-      "bytes": 26033,
-      "sha256": "6a8f62b66b5d748c2db677fc37a90ee919ce807e617b9968610ea6a92f1f790a"
+      "bytes": 26021,
+      "sha256": "02699bc850e448d477a6d68bdf3e9390e20941483b7bebb622fe874236aee664"
     },
     {
       "id": "debussy-cheveux-de-lin",
@@ -485,8 +485,8 @@
       "source": "PDMX, MuseScore score 5125937",
       "licence": "CC0 1.0",
       "file": "scores/debussy-cheveux-de-lin.mxl",
-      "bytes": 12444,
-      "sha256": "610b28752c854f05b821b0d7bee1409dfe679bf122a567d220826e80e9952910"
+      "bytes": 12439,
+      "sha256": "26f5209c5fbacfad66562a2636604ab9b6003399bc74f319e02921d61ad6f2fc"
     },
     {
       "id": "chopin-nocturne-op-9-1",
@@ -496,8 +496,8 @@
       "source": "PDMX, MuseScore score 6306868",
       "licence": "CC0 1.0",
       "file": "scores/chopin-nocturne-op-9-1.mxl",
-      "bytes": 28749,
-      "sha256": "227838e1b43ef965718ee386a9675ff08712a55c176a03e6d2c39cdda4ae91c6"
+      "bytes": 28722,
+      "sha256": "b326cda643d8349999c4c146474080b8ed57421e62f5b153bbd56cb9f40e945a"
     },
     {
       "id": "liszt-consolation-3",
@@ -507,8 +507,8 @@
       "source": "PDMX, MuseScore score 1128841",
       "licence": "CC0 1.0",
       "file": "scores/liszt-consolation-3.mxl",
-      "bytes": 17623,
-      "sha256": "96bd088eeffae45bb1d6c656209545ce3059192cfeaf32cb313bab38969c4b12"
+      "bytes": 17600,
+      "sha256": "f401e63ed79c87041c20fb1fc4d2c79353b5a507f9711d4f98567a584a22affe"
     },
     {
       "id": "bach-bwv-974-adagio",
@@ -519,7 +519,7 @@
       "licence": "CC0 1.0",
       "file": "scores/bach-bwv-974-adagio.mxl",
       "bytes": 11908,
-      "sha256": "07e409f020b1066f0c979e210d2a6cfce3ea52c2b4e65a30d1c5fa74837a938f"
+      "sha256": "13a135fe67c8e3b6660bbae31e72965490fdc1f737179b81a0eeb0e52317349d"
     },
     {
       "id": "joplin-entertainer",
@@ -529,8 +529,8 @@
       "source": "PDMX, MuseScore score 529126",
       "licence": "CC0 1.0",
       "file": "scores/joplin-entertainer.mxl",
-      "bytes": 20334,
-      "sha256": "4bbf961f925813c2ccd420738f732bc28f0546b7f85b7e65597582728d591003"
+      "bytes": 20308,
+      "sha256": "4ea952f3ecf3a81319686ef295d16e7ce43900bdc345f544bbba386587219e56"
     },
     {
       "id": "debussy-clair-de-lune",
@@ -540,8 +540,8 @@
       "source": "PDMX, MuseScore score 4794868",
       "licence": "CC0 1.0",
       "file": "scores/debussy-clair-de-lune.mxl",
-      "bytes": 25397,
-      "sha256": "85698f4e5b05dbf703ec13dbac9ab9ea4415a8135cfeb2a0ab2304010aedc389"
+      "bytes": 25373,
+      "sha256": "9eaf94cb27a8beeffcc692722b885e5dcb00897e948e65f9ab11b962103adadc"
     },
     {
       "id": "debussy-sarabande",
@@ -551,8 +551,8 @@
       "source": "PDMX, MuseScore score 6168143",
       "licence": "CC0 1.0",
       "file": "scores/debussy-sarabande.mxl",
-      "bytes": 22739,
-      "sha256": "1ac7150bef266268960eaa859c3b6c8b4da14367348001cc0a1029e91e5ad984"
+      "bytes": 22731,
+      "sha256": "2a0263f4ab90a61f64911bc6d23a2c3d2238d02ef48fb9ec52a7f960cf2c709e"
     },
     {
       "id": "grieg-puck",
@@ -562,8 +562,8 @@
       "source": "PDMX, MuseScore score 5233397",
       "licence": "CC0 1.0",
       "file": "scores/grieg-puck.mxl",
-      "bytes": 12002,
-      "sha256": "eda6c0de2a36ca8ecc598f5502eae1504275eb3d27b02b3ec5241e550354e0b5"
+      "bytes": 11982,
+      "sha256": "5e8f1201a98a869ef54c38e2c3f2c21c99301ee2312766780272d850498b441a"
     },
     {
       "id": "liszt-liebestraum-3",
@@ -573,8 +573,8 @@
       "source": "PDMX, MuseScore score 6282292",
       "licence": "CC0 1.0",
       "file": "scores/liszt-liebestraum-3.mxl",
-      "bytes": 32855,
-      "sha256": "f700079b1e9895d7d2b122d66c68564c958329c8153b4a784eb4db12546b003e"
+      "bytes": 32902,
+      "sha256": "c8ce4cca20ed0cde72d65d75a9479c15cdd67b67f8db998024587e9b11ea05cc"
     },
     {
       "id": "joplin-magnetic-rag",
@@ -584,8 +584,8 @@
       "source": "PDMX, MuseScore score 2582006",
       "licence": "CC0 1.0",
       "file": "scores/joplin-magnetic-rag.mxl",
-      "bytes": 26787,
-      "sha256": "4c4b1df3d24ca98d3b3df5bcb94258e435b70e57c378ba06f0b246a670e2e5f2"
+      "bytes": 26781,
+      "sha256": "cf9e51762949742c5b15b217eb68b32e19820526f81ea35ba4c986af718848ba"
     },
     {
       "id": "chopin-waltz-op-64-2",
@@ -595,8 +595,8 @@
       "source": "PDMX, MuseScore score 4914020",
       "licence": "CC0 1.0",
       "file": "scores/chopin-waltz-op-64-2.mxl",
-      "bytes": 26602,
-      "sha256": "13e9e85cee260934868515e0616b8cc4bb883358f8e3a154e227ab502e3d46c2"
+      "bytes": 26533,
+      "sha256": "7f5fbf712811e1ef468ddbf17dc051cfdbb5b997c5168c7baa80e4909272e3f0"
     },
     {
       "id": "mendelssohn-op-19-3",
@@ -606,8 +606,8 @@
       "source": "PDMX, MuseScore score 5361920",
       "licence": "CC0 1.0",
       "file": "scores/mendelssohn-op-19-3.mxl",
-      "bytes": 23357,
-      "sha256": "099f8716c92419ef881664fb5ebf61c063619c2ad9fccd6a1ef57e28752778e5"
+      "bytes": 23343,
+      "sha256": "658f9337fd479d67a253045678f662c9706277bc709563a332dda988820a6660"
     },
     {
       "id": "chopin-nocturne-op-27-2",
@@ -617,8 +617,8 @@
       "source": "PDMX, MuseScore score 4910730",
       "licence": "CC0 1.0",
       "file": "scores/chopin-nocturne-op-27-2.mxl",
-      "bytes": 32728,
-      "sha256": "f846a9c17f2e0c1f8acb32cc61a3d9eaa2b5ad7e1087c7ff120ae7c33d00ae96"
+      "bytes": 32654,
+      "sha256": "261c5e02b59ffc0a1c2f3231a114522ae166e3ea31e5adec7c6e60b748f24387"
     },
     {
       "id": "joplin-maple-leaf",
@@ -628,8 +628,8 @@
       "source": "PDMX, MuseScore score 529121",
       "licence": "CC0 1.0",
       "file": "scores/joplin-maple-leaf.mxl",
-      "bytes": 19151,
-      "sha256": "effad300ce966735bf06f74a62c5d3cc1502b35c31e5077ba025a6e5057ece1e"
+      "bytes": 19095,
+      "sha256": "82ccf355e003688e36a63151b52a70e8475715665b85cacfcbdfc13d0c8c8da3"
     },
     {
       "id": "brahms-op-10-1",
@@ -639,8 +639,8 @@
       "source": "PDMX, MuseScore score 6348501",
       "licence": "CC0 1.0",
       "file": "scores/brahms-op-10-1.mxl",
-      "bytes": 25210,
-      "sha256": "43cad70aed4789b4ffb42e8ce1d57049de08dcc1c7fa1bc7d45fd6492b0765e2"
+      "bytes": 25215,
+      "sha256": "a7520da5e6cfe338c39892d9a5407f0258b35c9a0e9625de2dddc9e48b1efaa9"
     },
     {
       "id": "scriabin-op-8-12",
@@ -650,8 +650,8 @@
       "source": "PDMX, MuseScore score 6325171",
       "licence": "CC0 1.0",
       "file": "scores/scriabin-op-8-12.mxl",
-      "bytes": 34572,
-      "sha256": "fb106e59de1321d7416351abd7002656bc9ccb619d6083e2c86318ff1b794073"
+      "bytes": 34566,
+      "sha256": "ba652a2047e725ba8945b081d555cfcd7ad21107795982ea52d6cb476d41a601"
     },
     {
       "id": "brahms-op-39-15",
@@ -661,8 +661,8 @@
       "source": "PDMX, MuseScore score 675591",
       "licence": "CC0 1.0",
       "file": "scores/brahms-op-39-15.mxl",
-      "bytes": 8620,
-      "sha256": "abb09cb098b469405c74ec50c9bca2377a28273fcb2433f3707ed264e89fe9c8"
+      "bytes": 8702,
+      "sha256": "e0b8d11ff8bb8fdebdea4cd4cff056918618330c0e4a288a52658da236d2312b"
     }
   ]
 }

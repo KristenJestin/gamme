@@ -373,18 +373,14 @@ notes of every file tried. His Étude Op. 10 No. 12 has four accidentals missing
 
 ### What else was changed in the files
 
-- **Added**: 220 accidentals on notes that had none printed. The pitch was right in the files, but
-  Verovio 6.2.1 does not read it there: it gives the note the last accidental of its name, in any octave
-  and on any staff, and Gamme would sound and expect another key. With them, every note of the sixty is
-  played as it is written. Some repeat an accidental that a tie carries over the bar line.
 - **Removed**: the uploader's name, link and page texts, the layout, chord symbols, stray numbers,
   letters, brackets and lines, frames round words, three fingerings that were on the wrong note, a repeat that never
   closed, an empty measure before the start, a tie from a small note to its main one (*Magnetic Rag*,
-  measure 62).
-- **Set right**: misspelt words, clefs written in a voice without notes, tempo marks that only served
-  playback, measure numbers that started again with each movement (texts landed in the wrong one), an
-  8va line that ended too early, rests drawn on another voice's note, accidentals written on a hidden note only,
-  the order in which the voices of a measure are written, where the engraver lost a tie.
+  measure 62: the engraver took it to measure 94), the second of two 3s under one beam (Brahms's waltz).
+- **Set right**: misspelt words, a clef written in a voice without notes (Debussy's Sarabande), tempo
+  marks that only served playback, an 8va line that ended in the wrong measure, hairpins drawn one on
+  the other (Brahms's waltz), rests drawn on another voice's note, accidentals written on a hidden
+  note only.
 - **Not touched**: every other note and rest. A program compared each file with the original one: pitch,
   length, voice, staff and place are the same, but for the corrections above and two measures of
   Chopin's Op. 9 No. 1, whose left hand began 1/480 of a beat late.
