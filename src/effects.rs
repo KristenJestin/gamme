@@ -69,6 +69,15 @@ impl Strength {
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|strength| strength.id() == id)
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Strength::Off => "Off",
+            Strength::Light => "Light",
+            Strength::Medium => "Medium",
+            Strength::Strong => "Strong",
+        }
+    }
 }
 
 /// One effect, to be tried, kept or left out on its own.
