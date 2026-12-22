@@ -228,6 +228,9 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
 - **`--uninstall`** needs no clone, no archive and no network: it removes `gamme`,
   `applications/gamme.desktop` and the icon (`icons/hicolor/*/apps/gamme.svg` and `.png`), and
   what a killed update or install left ("Updating", "Leftovers"), and keeps the config and the state.
+  It waits, a minute at most, for an update or an install that is replacing the binary, then removes what that one put
+  in place ("Updating", "Two updates at once"). One still downloading or unpacking is not waited for,
+  and puts its binary in place afterwards.
 
 `GAMME_RELEASES` names another root of the API than
 `https://api.github.com/repos/KristenJestin/gamme`, for tests: `tools/test-install.sh` serves
@@ -317,8 +320,9 @@ former binary until it is closed.
   From the window, any build put there since it started stays, and so does a channel chosen since
   the build was found: the window then looks at that channel. A channel chosen in Settings waits for
   its turn too. `install.sh` takes the same lock to rename its binary, keep its channel and write the
-  launcher's files, when `flock` is there, goes on without it after a minute, and installs what it
-  was asked for. On a file
+  launcher's files, when a `flock` that can wait (`-w`) is there, goes on without it after a minute, and installs what it
+  was asked for. `install.sh --uninstall` takes it too, before it removes anything and until all is
+  removed, and goes on without it in the same cases. On a file
   system without locks, both are read again all the same.
 - **A power cut**: the new binary is flushed to the disk before it is renamed over the old one, and
   the folder after. A binary that cannot be flushed replaces nothing. A folder that cannot be is
