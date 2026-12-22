@@ -30,6 +30,17 @@ const MIDDLE_C: u8 = 60;
 /// from the same score times, rounded differently (whole ms, whole MIDI ticks).
 const SAME_MOMENT_MS: f64 = 30.;
 
+/// How long before the timemap's start of a measure a note may sound and still be one that starts
+/// it. Far less than a grace note before the barline (Verovio's sounds 29 ms before) or the
+/// shortest note written.
+pub const BARLINE_MS: f64 = 10.;
+
+/// `ms` as the clock holds it, in whole microseconds (`clock.rs`): sent to a barline or stopped on
+/// a note, it stands exactly there, neither just before nor just after.
+fn on_the_clock(ms: f64) -> f64 {
+    (ms * 1e3).round() / 1e3
+}
+
 /// Which hand plays a note: the upper staff is the right hand, the lower one the left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hand {
@@ -125,7 +136,7 @@ pub struct Timeline {
 impl Timeline {
     /// `notes` in any order, `measures` the start of each measure (a measure starting at 0 is
     /// added when none does), `duration_ms` at least as long as the last note. Each note's
-    /// measure is found here.
+    /// measure is found here. Every time is rounded as the clock holds it.
     pub fn new(notes: Vec<Note>, measures: Vec<f64>, duration_ms: f64) -> Self {
         Self::with_parts(notes, measures, duration_ms, Vec::new(), Vec::new())
     }
@@ -137,6 +148,13 @@ impl Timeline {
         parts: Vec<Part>,
         elements: Vec<String>,
     ) -> Self {
+        for note in &mut notes {
+            note.on_ms = on_the_clock(note.on_ms);
+            note.off_ms = on_the_clock(note.off_ms);
+        }
+        for start in &mut measures {
+            *start = on_the_clock(*start);
+        }
         notes.sort_by(|a, b| a.on_ms.total_cmp(&b.on_ms).then(a.key.cmp(&b.key)));
         measures.sort_by(f64::total_cmp);
         if measures.first().is_none_or(|&first| first > 0.) {
@@ -146,7 +164,7 @@ impl Timeline {
         let mut timeline = Self {
             notes,
             measures,
-            duration_ms: duration_ms.max(last),
+            duration_ms: on_the_clock(duration_ms).max(last),
             parts,
             elements,
         };
@@ -398,26 +416,18 @@ impl Timeline {
             }
         }
 
-        // A measure starts with the first of the notes that start it: the timemap's moment, rounded
+        // A measure starts with the first of the notes on its barline: the timemap's moment, rounded
         // apart from theirs, may come just after, and they would be of the measure before.
-        let mut played: HashMap<&str, Vec<f64>> = HashMap::new();
-        for (element, &(on, _)) in element_of_note.iter().zip(&times) {
-            if let Some(element) = element {
-                let id = elements[*element as usize].as_str();
-                played.entry(id).or_default().push(on);
-            }
-        }
+        let mut struck: Vec<f64> = times.iter().map(|&(on, _)| on).collect();
+        struck.sort_by(f64::total_cmp);
         let measures = events
             .iter()
             .filter(|event| event.measure_on.is_some())
             .map(|event| {
-                event
-                    .on
-                    .iter()
-                    .filter_map(|id| played.get(id.as_str()))
-                    .flatten()
-                    .filter(|&&on| (on - event.tstamp).abs() <= SAME_MOMENT_MS)
-                    .fold(event.tstamp, |start, &on| start.min(on))
+                let near = struck.partition_point(|&on| on < event.tstamp - BARLINE_MS);
+                struck
+                    .get(near)
+                    .map_or(event.tstamp, |&on| on.min(event.tstamp))
             })
             .collect();
 
@@ -710,11 +720,11 @@ fn measure_ticks(
 #[cfg(test)]
 pub mod testing {
     use super::Timeline;
-    use crate::engraver::Engraver;
+    use crate::engraver::{Engraved, Engraver};
 
     /// `round-and-back.musicxml` at 116 quarters a minute: no measure starts on a whole ms, and
     /// Verovio's timemap and its MIDI round apart.
-    pub fn rounded_apart() -> Timeline {
+    pub fn engraved_apart() -> Engraved {
         let folder = tempfile::tempdir().unwrap();
         let score = include_str!("../tests/fixtures/round-and-back.musicxml");
         let slower = score.replace("tempo=\"120\"", "tempo=\"116\"");
@@ -722,7 +732,11 @@ pub mod testing {
         let piece = folder.path().join("slower.musicxml");
         std::fs::write(&piece, slower).unwrap();
         let engraver = Engraver::start(Some(folder.path().join("gamme")));
-        let engraved = engraver.engrave(&piece).unwrap();
+        engraver.engrave(&piece).unwrap()
+    }
+
+    pub fn rounded_apart() -> Timeline {
+        let engraved = engraved_apart();
         Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap()
     }
 }
@@ -1122,6 +1136,45 @@ mod tests {
         assert_eq!(names, ["Staff 1", "Staff 2"]);
         assert_eq!(timeline.measure_count(), 2);
         assert_eq!(timeline.duration_ms(), 2000.);
+    }
+
+    /// Under an 8va a grace note before a barline may take the engraved note of the barline, whose
+    /// written pitch is nearer: the measure still starts on the barline, and the grace note is of
+    /// the measure before.
+    #[test]
+    fn a_grace_note_before_a_barline_stays_in_the_measure_it_ends() {
+        let beat = u32::from(PPQ);
+        // Measures of 2 s; the grace note sounds 29 ms before the second.
+        let upper = vec![
+            note(0, 79, true),
+            note(beat, 79, false),
+            note(beat * 3 - 28, 84, true),
+            note(28, 84, false),
+            note(0, 86, true),
+            note(beat, 86, false),
+        ];
+        let midi = smf(vec![vec![meta(0, tempo(500_000))], upper]);
+        let events = vec![
+            event(0., &["g"], Some("m1")),
+            event(1971., &["grace"], None),
+            event(2000., &["d"], Some("m2")),
+            event(4000., &[], None),
+        ];
+        let written = [("g", 67), ("grace", 72), ("d", 74)]
+            .map(|(id, key)| {
+                let key = Some(key);
+                (id.to_owned(), Written { staff: 1, key })
+            })
+            .into_iter()
+            .collect();
+        let timeline = Timeline::from_engraved(&midi, &events, &written).unwrap();
+        assert_eq!(timeline.measure_start_ms(1), Some(2000.));
+        let found: Vec<_> = timeline
+            .notes()
+            .iter()
+            .map(|n| (n.key, n.measure))
+            .collect();
+        assert_eq!(found, [(79, 0), (84, 0), (86, 1)]);
     }
 
     /// At 116 quarters a minute no measure starts on a whole ms: Verovio's timemap and its MIDI

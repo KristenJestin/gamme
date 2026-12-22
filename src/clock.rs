@@ -918,6 +918,28 @@ mod tests {
         Duration::from_secs_f64(s)
     }
 
+    /// "Next measure", A and B all read the measure the clock stands in: sent to one, it is in
+    /// that one, whatever its start is made of. The judge finds the loop's span so too.
+    #[test]
+    fn sent_to_a_measure_the_clock_stands_in_it() {
+        // 4/4 at 40 quarters a minute, then at 45 from the fifth measure, as a tempo map adds
+        // them up: the seventh starts at 34666.664000000004 ms.
+        let starts: Vec<f64> = (0..12)
+            .map(|measure| match measure {
+                0..4 => f64::from(measure) * 6000.,
+                _ => 24_000. + f64::from(measure - 4) * 4. * 1_333_333. / 1e3,
+            })
+            .chain((0..40).map(|n| 80_000. + f64::from(n) * 1000. / 3.))
+            .collect();
+        let timeline = Timeline::new(Vec::new(), starts.clone(), 100_000.);
+        let clock = Clock::new(timeline.duration_ms());
+        for index in 0..starts.len() {
+            assert!(clock.seek_measure(&timeline, index));
+            assert_eq!(clock.measure(&timeline), index, "{}", starts[index]);
+            assert_eq!(Some(clock.position_ms()), timeline.measure_start_ms(index));
+        }
+    }
+
     #[test]
     fn a_key_is_placed_where_the_piece_stood_when_it_arrived() {
         // Instants read from the clock's own stamp: no real time between two reads counts.
