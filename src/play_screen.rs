@@ -1106,12 +1106,15 @@ impl PlayScreen {
                     move |_, cx| {
                         this.update(cx, |screen, cx| {
                             screen.hands_open = !screen.hands_open;
-                            // The score has another height: its cursor may be out of it.
-                            if let State::Ready(Ready {
-                                score: Some(score), ..
-                            }) = &screen.state
-                            {
-                                score.update(cx, |score, cx| score.reveal(cx));
+                            // The score and the rail have another height: the cursor, or the step
+                            // practised, may be out of them.
+                            if let State::Ready(ready) = &screen.state {
+                                if let Some(score) = &ready.score {
+                                    score.update(cx, |score, cx| score.reveal(cx));
+                                }
+                                if let Some(rail) = &ready.rail {
+                                    rail.update(cx, |rail, cx| rail.reveal(cx));
+                                }
                             }
                             cx.notify();
                         })
@@ -2135,6 +2138,23 @@ mod tests {
         let rows = table.bounds("play-hand-rows");
         assert!(rows.size.height <= px(81.), "{rows:?}");
         assert!(table.bounds("play-hand-2").bottom() > rows.bottom());
+    }
+
+    /// The panel takes from the rail's height: the step the player stands at, at the bottom of the
+    /// ladder, is still in view.
+    #[gpui_kit::test]
+    fn the_step_practised_stays_in_view_when_the_hands_are_shown(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        table.settle();
+        for _ in 0..2 {
+            table.click("play-hands");
+            table.settle();
+            let (steps, step) = (table.bounds("rail-steps"), table.bounds("rail-step-1"));
+            assert!(
+                step.top() >= steps.top() && step.bottom() <= steps.bottom(),
+                "{step:?} in {steps:?}"
+            );
+        }
     }
 
     /// The panel takes from the score's height: the cursor of a piece paused is still in view.
