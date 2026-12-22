@@ -127,9 +127,11 @@ step. Then passages are joined two by two, and so on up to the whole piece.
 - **A passed step** pauses the piece until the player goes on.
 - **A step already passed** can be played again, of any passage: nothing is lost, and going on comes
   back to where the player stood.
-- **Nothing to play**: a step whose hand has no note in the passage is passed over. It is not kept
-  as passed: if the player corrects the hands of a MIDI file and that hand now has notes, the step
-  opens again and comes first. The steps really passed stay passed, later ones included.
+- **Passed over**: a step whose hand has no note in the passage, and a step that only repeats an
+  earlier one of the passage (both hands, slow, wait on, when one hand has no note). It is not kept
+  as passed: if the player corrects the hands of a MIDI file and there is now something to play in
+  it, the step opens again and comes first. The steps really passed stay passed, later ones
+  included.
 - **Leaving** the ladder to play freely is always possible. Stars are earned on the whole piece only
   (§5.3).
 

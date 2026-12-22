@@ -10,7 +10,8 @@
 //!   wait: its hands were learnt apart already. A step whose hand has no note in the passage is
 //!   passed over: there is nothing to play in it. It is not one passed: once the hand has notes
 //!   (the player corrected the hands of a MIDI file), it is the next to play, and the steps
-//!   passed after it still are.
+//!   passed after it still are. So is a step that only plays again what an earlier one did: both
+//!   hands, when one of them has no note, are the other alone.
 //! - **A run** is one pass over the passage, every note it owes judged. It is clean without a note
 //!   missed or a wrong key and, once the wait is off, without a late note either. [`CLEAN_RUNS`]
 //!   clean ones in a row pass the step. A fault starts the count again as soon as it is made. A
@@ -113,9 +114,27 @@ impl Climb {
         self.passed.get(step).is_some_and(|&passed| passed)
     }
 
-    /// Its first step left: not passed, and with something to play.
+    /// Its first step left: not passed, and one it has.
     pub fn next(&self) -> Option<usize> {
-        (self.first..STEPS.len()).find(|&step| !self.passed[step] && self.owed(step) > 0)
+        (self.first..STEPS.len()).find(|&step| !self.passed[step] && self.has(step))
+    }
+
+    /// Whether `step` is one of its own: from its first on, with something to play that no
+    /// earlier one plays the same way. The others are passed over.
+    pub fn has(&self, step: usize) -> bool {
+        let exercise = |step: usize| {
+            let [right, left] = self.notes;
+            let notes = match STEPS[step].playing {
+                Playing::Right => [right, 0],
+                Playing::Left => [0, left],
+                Playing::Both => [right, left],
+                Playing::Listen => [0, 0],
+            };
+            (notes, STEPS[step].speed, STEPS[step].wait)
+        };
+        (self.first..STEPS.len()).contains(&step)
+            && self.owed(step) > 0
+            && (self.first..step).all(|earlier| exercise(earlier) != exercise(step))
     }
 
     pub fn learnt(&self) -> bool {
@@ -303,15 +322,12 @@ impl Ladder {
         self.start(passage, step);
     }
 
-    /// Whether the player may practise `step` of `passage`: he stands there, or passed it, and
-    /// there is something to play.
+    /// Whether the player may practise `step` of `passage`: he stands there, or passed it, and it
+    /// is not passed over.
     pub fn open(&self, passage: usize, step: usize) -> bool {
-        let Some(climb) = self.climbs.get(passage).filter(|_| step < STEPS.len()) else {
-            return false;
-        };
-        ((passage, step) == self.standing() || climb.passed(step))
-            && step >= climb.first
-            && climb.owed(step) > 0
+        self.climbs.get(passage).is_some_and(|climb| {
+            climb.has(step) && ((passage, step) == self.standing() || climb.passed(step))
+        })
     }
 
     /// Practises a step again, the count at 0; false, and nothing done, for one that is not
@@ -1091,10 +1107,27 @@ mod tests {
         assert_eq!(ladder.practised(), (0, 1), "the left hand first");
         assert!(!ladder.practise(0, 0), "nothing to play");
         assert!(ladder.climbs()[2].learnt());
-        for _ in 1..STEPS.len() {
+        while ladder.practised().0 == 0 {
             climb(&mut ladder, &timeline);
         }
         assert_eq!(ladder.practised(), (1, 0));
+    }
+
+    #[test]
+    fn both_hands_are_passed_over_where_they_only_repeat_the_one_that_plays() {
+        for (silent, alone) in [(Hand::Left, 0), (Hand::Right, 1)] {
+            let timeline = piece(4, |_, hand| hand == silent);
+            let mut ladder = ladder(&timeline, &[]);
+            let mut climbed = Vec::new();
+            while !ladder.learnt() {
+                climbed.push(ladder.practised().1);
+                climb(&mut ladder, &timeline);
+            }
+            // The wait off is another exercise, and so is each speed.
+            assert_eq!(climbed, [alone, 3, 4, 5, 6, 7]);
+            assert!(!ladder.climbs()[0].passed(2), "nor kept as passed");
+            assert!(!ladder.open(0, 2));
+        }
     }
 
     #[test]
@@ -1113,20 +1146,26 @@ mod tests {
             let id = &ladder.climbs()[passage].id;
             store.pass_step(ID, id, step as u32).unwrap();
         }
-        assert_eq!(climbed, [0, 2, 3], "the left hand's is passed over");
+        assert_eq!(
+            climbed,
+            [0, 3, 4],
+            "the left hand's, then both, passed over"
+        );
         assert!(!ladder.climbs()[0].passed(1), "which is not passed");
         // Corrected: the left hand has notes.
         let after = full(8);
         let levels = passages::of_midi(&after);
         let mut ladder = Ladder::new(&levels, &after, &store.load(ID).ladder).unwrap();
         assert_eq!(ladder.practised(), (0, 1), "the step opened again first");
-        for step in [0, 2, 3] {
+        for step in [0, 3, 4] {
             assert!(ladder.climbs()[0].passed(step), "{step} still passed");
             assert!(ladder.open(0, step), "{step}");
         }
-        assert!(!ladder.open(0, 4), "what was not passed stays locked");
+        assert!(!ladder.open(0, 5), "what was not passed stays locked");
         climb(&mut ladder, &after);
-        assert_eq!(ladder.practised(), (0, 4), "on past those passed");
+        assert_eq!(ladder.practised(), (0, 2), "both hands are two now");
+        climb(&mut ladder, &after);
+        assert_eq!(ladder.practised(), (0, 5), "on past those passed");
     }
 
     #[test]
