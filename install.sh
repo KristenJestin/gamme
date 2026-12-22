@@ -231,7 +231,7 @@ clear_leftovers() {
 
 # Holds the folder $1 locked until `release`, on the descriptor 9: no `gamme update`, nor another
 # install, is then between reading which build is in place and which channel is followed, and writing
-# them. Without `flock`, or a lock that never comes, the install asked for goes on.
+# them. Without `flock`, or a lock that never comes, the install or the uninstall asked for goes on.
 hold() {
   if command -v flock >/dev/null 2>&1 && [ -r "$1" ]; then
     exec 9<"$1"
@@ -243,8 +243,10 @@ release() {
   exec 9<&-
 }
 
-# Removes what an install wrote, the files named here: no clone nor archive needed.
+# Removes what an install wrote, the files named here: no clone nor archive needed. It takes
+# the lock first: an update that is replacing the binary would otherwise put it back afterwards.
 uninstall() {
+  hold "$1"
   clear_leftovers "$1"
   rm -f "$1/gamme" "$1/.gamme.new"
   removed="$1/gamme"
@@ -256,6 +258,7 @@ uninstall() {
   if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$2/applications" ]; then
     update-desktop-database "$2/applications" 2>/dev/null || true
   fi
+  release
   say "Removed $removed, and Gamme's launcher entry and icon. Kept its config and state."
 }
 
