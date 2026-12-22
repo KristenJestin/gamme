@@ -536,6 +536,170 @@ fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
+    /// The folder [`engraved_apart`] gives its score in, and takes the answer from.
+    const APART: &str = "GAMME_TEST_ENGRAVED_APART";
+
+    /// What the engraver says of a score, in a process of its own: what ends that one is an error
+    /// here, and not the end of the tests.
+    fn engraved_apart(name: &str, score: &str) -> std::result::Result<Result<String>, String> {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join(name), score).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "engraver::tests::the_score_engraved_apart"])
+            .env(APART, folder.path().join(name))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if started.elapsed().as_secs() > 60 {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                return Err("it never ended".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let said = |answer: &str| std::fs::read_to_string(folder.path().join(answer)).ok();
+        match (said("keys"), said("refused")) {
+            (Some(keys), _) => Ok(Ok(keys)),
+            (_, Some(why)) => Ok(Err(why)),
+            _ => Err(format!("the process ended with {status}")),
+        }
+    }
+
+    /// Not a test: the process [`engraved_apart`] starts.
+    #[test]
+    fn the_score_engraved_apart() {
+        let Some(file) = std::env::var_os(APART).map(PathBuf::from) else {
+            return;
+        };
+        let folder = file.parent().unwrap();
+        let engraver = Engraver::start(Some(folder.join("cache")));
+        // It still engraves after a score it refused.
+        let engraved = engraver.engrave(&file);
+        let song = fixture("little-song.musicxml");
+        assert!(engraver.engrave(Path::new(&song)).is_ok());
+        let (answer, text) = match engraved {
+            Ok(engraved) => {
+                let mut keys: Vec<_> = engraved.written.values().filter_map(|it| it.key).collect();
+                keys.sort_unstable();
+                ("keys", format!("{keys:?}"))
+            }
+            Err(why) => ("refused", why),
+        };
+        std::fs::write(folder.join(answer), text).unwrap();
+    }
+
+    fn fixture(name: &str) -> String {
+        format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// The song of the fixtures with `new` in the place of `old`.
+    fn song(old: &str, new: &str) -> String {
+        let song = std::fs::read_to_string(fixture("little-song.musicxml")).unwrap();
+        assert!(song.contains(old), "{old}");
+        song.replacen(old, new, 1)
+    }
+
+    #[test]
+    fn a_measure_whose_barline_is_its_part_s_own_closes_nothing() {
+        let free =
+            |song: &str| song.replace("<measure number", "<measure non-controlling=\"yes\" number");
+        // The only part of its score: there is no other barline to be apart from.
+        let alone = free(&song("", ""));
+        assert_eq!(
+            engraved_apart("a.musicxml", &alone),
+            Ok(Ok("[60, 60, 62, 64]".into()))
+        );
+        let part = alone.find("<part id").unwrap()..alone.find("</score-partwise>").unwrap();
+        let second = alone[part.clone()].replace("P1", "P2");
+        let two = format!("{}{second}</score-partwise>", &alone[..part.end]).replace(
+            "</part-list>",
+            "<score-part id=\"P2\"><part-name>Flute</part-name></score-part></part-list>",
+        );
+        assert!(matches!(engraved_apart("a.musicxml", &two), Ok(Err(_))));
+    }
+
+    #[test]
+    fn what_verovio_cannot_read_closes_nothing() {
+        let first = "<note><pitch>";
+        let measure = "<measure n=\"1\">";
+        let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();
+        let dance = |new: &str| dance.replacen(measure, new, 1);
+        let long = "1".repeat(1_000_000);
+        let scores = [
+            (
+                "a tempo past every number",
+                "a.musicxml",
+                song(
+                    first,
+                    "<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>1e999</per-minute></metronome></direction-type></direction><note><pitch>",
+                ),
+            ),
+            (
+                "a rest whose octave is a word",
+                "a.musicxml",
+                song(
+                    first,
+                    "<note><rest><display-step>B</display-step><display-octave>four</display-octave></rest><duration>1</duration><type>quarter</type></note><note><pitch>",
+                ),
+            ),
+            (
+                "a chord whose degree is a word",
+                "a.musicxml",
+                song(
+                    first,
+                    "<harmony><root><root-step>C</root-step></root><kind>major</kind><degree><degree-value>x</degree-value><degree-alter>0</degree-alter><degree-type>add</degree-type></degree></harmony><note><pitch>",
+                ),
+            ),
+            (
+                "a group that ends before it starts",
+                "a.musicxml",
+                song(
+                    "<part-list>",
+                    "<part-list><part-group type=\"stop\" number=\"1\"/>",
+                ),
+            ),
+            (
+                "a duration that is no number",
+                "a.mei",
+                dance(measure).replacen(
+                    "oct=\"4\" dur=\"4\"",
+                    "oct=\"4\" dur=\"4\" dur.ges=\"xp\"",
+                    1,
+                ),
+            ),
+            (
+                "a distance of a million digits",
+                "a.mei",
+                dance(&format!(
+                    "{measure}<dynam staff=\"1\" tstamp=\"1\" ho=\"{long}\">p</dynam>"
+                )),
+            ),
+        ];
+        let mut ended = Vec::new();
+        for (name, file, score) in scores {
+            if let Err(how) = engraved_apart(file, &score) {
+                ended.push(format!("{name}: {how}"));
+            }
+        }
+        assert!(ended.is_empty(), "{ended:#?}");
+    }
+
+    /// Its reader runs the tools a text names, which open files.
+    #[test]
+    fn verovio_has_no_reader_of_humdrum() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
+        ffi::set_input_from(toolkit.0.pin_mut(), "humdrum");
+        let read = ffi::load_data(toolkit.0.pin_mut(), "**kern\n*M4/4\n4c\n4d\n4e\n4f\n*-\n");
+        assert!(!read);
+    }
+
     #[test]
     fn the_resources_are_unpacked_once_into_the_cache() {
         let cache = tempfile::tempdir().unwrap();

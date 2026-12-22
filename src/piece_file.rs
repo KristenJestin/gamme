@@ -455,6 +455,105 @@ mod tests {
         file
     }
 
+    /// A MIDI file of these tracks, each its events.
+    fn midi_of(tracks: &[Vec<u8>]) -> Vec<u8> {
+        let mut file = b"MThd\0\0\0\x06\0\x01".to_vec();
+        file.extend((tracks.len() as u16).to_be_bytes());
+        file.extend([0x01, 0xE0]);
+        for track in tracks {
+            file.extend(b"MTrk");
+            file.extend((track.len() as u32 + 4).to_be_bytes());
+            file.extend(track);
+            file.extend([0x00, 0xFF, 0x2F, 0x00]);
+        }
+        file
+    }
+
+    #[test]
+    fn midi_of_too_many_tracks_is_refused() {
+        let of = |count: usize| midi_of(&vec![vec![0, 0x90, 60, 64, 0x60, 0x80, 60, 0]; count]);
+        assert!(read("tune.mid", &of(200)).is_ok());
+        let why = read("tune.mid", &of(1_000)).unwrap_err();
+        assert!(why.contains("too many tracks"), "{why}");
+    }
+
+    #[test]
+    fn midi_of_too_many_notes_or_held_at_once_is_refused() {
+        let held = |count: usize| {
+            let mut track = [0, 0x90, 60, 64].repeat(count);
+            track.extend([1, 0x80, 60, 0].repeat(count));
+            read("tune.mid", &midi_of(&[track]))
+        };
+        assert!(held(2_000).is_ok());
+        let why = held(10_000).unwrap_err();
+        assert!(why.contains("notes at once"), "{why}");
+        let long = |count: usize| {
+            let track = [0, 0x90, 60, 64, 1, 0x80, 60, 0].repeat(count);
+            read("tune.mid", &midi_of(&[track]))
+        };
+        assert!(long(150_000).is_ok());
+        let why = long(500_000).unwrap_err();
+        assert!(why.contains("too many notes"), "{why}");
+    }
+
+    #[test]
+    fn a_score_of_too_many_octave_lines_is_refused() {
+        let mei = |count: usize| {
+            let lines =
+                "<octave dis=\"8\" dis.place=\"above\" staff=\"1\" tstamp=\"1\"/>".repeat(count);
+            let mei = format!(
+                "<mei><music><measure><staff n=\"1\"><layer><note/></layer></staff>{lines}</measure></music></mei>"
+            );
+            read("a.mei", mei.as_bytes())
+        };
+        let musicxml = |count: usize| {
+            let lines = "<direction><direction-type><octave-shift type=\"up\"/></direction-type></direction>";
+            let score = MUSICXML.replace("<note>", &format!("{}<note>", lines.repeat(count)));
+            read("a.musicxml", score.as_bytes())
+        };
+        assert!(mei(900).is_ok() && musicxml(900).is_ok());
+        for why in [mei(10_000).unwrap_err(), musicxml(10_000).unwrap_err()] {
+            assert!(why.contains("too many octave lines"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_number_that_never_ends_is_refused() {
+        let long = "1".repeat(100_000);
+        let lyric = MUSICXML.replace(
+            "</duration>",
+            &format!("</duration><lyric><text>{long}</text></lyric>"),
+        );
+        let mei = format!("<mei><music><note ho=\"{long}\"/></music></mei>");
+        for (name, score) in [("a.musicxml", lyric), ("a.mei", mei)] {
+            let why = read(name, score.as_bytes()).unwrap_err();
+            assert!(why.contains("too long"), "{why}");
+        }
+    }
+
+    #[test]
+    fn parts_with_barlines_of_their_own_are_refused_and_a_part_alone_is_not() {
+        let alone = MUSICXML.replace("<measure ", "<measure non-controlling=\"yes\" ");
+        assert!(read("a.musicxml", alone.as_bytes()).is_ok());
+        let two = alone.replace("</score-partwise>", "<part id=\"P2\"/></score-partwise>");
+        let why = read("a.musicxml", two.as_bytes()).unwrap_err();
+        assert!(why.contains("barlines"), "{why}");
+    }
+
+    #[test]
+    fn the_pieces_of_gamme_are_within_the_bounds_of_a_download() {
+        let scores = concat!(env!("CARGO_MANIFEST_DIR"), "/pieces/scores");
+        let mut count = 0;
+        for entry in std::fs::read_dir(scores).unwrap() {
+            let file = entry.unwrap().path();
+            let bytes = std::fs::read(&file).unwrap();
+            let found = read_untrusted(file.file_name().unwrap().to_str().unwrap(), &bytes);
+            assert!(found.is_ok(), "{}: {found:?}", file.display());
+            count += 1;
+        }
+        assert!(count > 0);
+    }
+
     const MUSICXML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
 <score-partwise version="4.0">

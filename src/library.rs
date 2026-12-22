@@ -753,6 +753,56 @@ mod tests {
     }
 
     #[test]
+    fn a_named_pipe_is_refused_at_once() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let (home, library) = library();
+        let pipe = home.path().join("tune.mid");
+        let path = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `path` is a C string that lives through the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let (said, answers) = std::sync::mpsc::channel();
+        let asked = pipe.clone();
+        let asking = std::thread::spawn(move || {
+            said.send(library.import(&asked).map(|_| ())).ok();
+            said.send(open_score(&asked).map(|_| ())).ok();
+        });
+        let wait = std::time::Duration::from_secs(10);
+        let answers = [answers.recv_timeout(wait), answers.recv_timeout(wait)];
+        // What still waits for the other end of the pipe gets it.
+        for _ in 0..2 {
+            let end = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&pipe);
+            drop(end);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        asking.join().unwrap();
+        for answer in answers {
+            let why = answer.expect("it waits for the pipe").unwrap_err();
+            assert_eq!(why.to_string(), "“tune.mid” is not a file.");
+        }
+    }
+
+    #[test]
+    fn a_piece_is_not_removed_while_another_gamme_changes_one() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        // As another process would: this lock is not the one of the library's own handle.
+        let other = fs::File::open(&library.root).unwrap();
+        other.lock().unwrap();
+        std::thread::scope(|scope| {
+            let removing = scope.spawn(|| library.remove(&id));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let there = library.piece(&id).is_some();
+            other.unlock().unwrap();
+            assert!(there, "it did not wait for its turn");
+            removing.join().unwrap().unwrap();
+        });
+        assert_eq!(library.piece(&id), None);
+    }
+
+    #[test]
     fn the_same_file_twice_is_refused_by_naming_the_piece() {
         let (_home, library) = library();
         library.import(&fixture("short-dance.mei")).unwrap();
