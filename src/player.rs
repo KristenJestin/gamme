@@ -1128,6 +1128,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(data);
     }
 
+    /// The hands changed while the bass sounds on a MIDI port, and the piece played again at once.
+    #[test]
+    fn hands_given_on_a_midi_output_end_what_sounds_and_keep_the_port_open() {
+        const BASS: u8 = 48;
+        let data = temp("player-hands-midi");
+        let ports = Arc::new(FakePorts::new(&["Test piano 20:0"], &[]));
+        let bytes = include_bytes!("../tests/fixtures/three-voices.mid");
+        let midi = MidiOut::new(
+            ports.clone(),
+            "Test piano".into(),
+            Arc::new(Deviceless::default()),
+        );
+        let mut player = Player::new(
+            Timeline::from_smf(bytes).unwrap(),
+            data.clone(),
+            font(),
+            Arc::new(Serves(Arc::new(AtomicBool::new(true)))),
+            Arc::new(midi),
+        );
+        player.play();
+        let sent = |status: u8| {
+            let sent = ports.sent();
+            sent.iter().filter(|m| m[..2] == [status, BASS]).count()
+        };
+        until("the bass", || sent(0x90) == 1);
+        // It lasts 2 s: only the change of hands ends it so soon.
+        player.give_hands(&[PartHand::Right; 3]);
+        assert!(!player.clock.playing());
+        assert!(player.chords.get(crate::clock::Wait::Left, 0).is_none());
+        player.play();
+        until("the bass let go", || sent(0x80) > 0);
+        assert!(player.clock.position_ms() < 1_900.);
+        assert_eq!((sent(0x90), ports.connections()), (1, 1));
+        assert_eq!(player.sound(), Sound::Ready);
+        drop(player);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
     #[test]
     fn seek_and_speed_reach_the_clock() {
         let mut player = Player::new(

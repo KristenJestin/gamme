@@ -241,7 +241,8 @@ impl Library {
         let file = format!("score-{}.{}", id_of(&source.sha256), found.extension);
         config::write_private(&folder, &file, bytes)?;
         // Hands were given to the parts of a kind of file: a MIDI's tracks are not staves.
-        if piece.kind != found.kind {
+        let other_kind = piece.kind != found.kind;
+        if other_kind {
             piece.hands = None;
         }
         let old = std::mem::replace(&mut piece.file, file);
@@ -255,6 +256,9 @@ impl Library {
                 fs::remove_file(folder.join(&piece.file)).ok();
             }
             return Err(error);
+        }
+        if other_kind {
+            given().remove(&folder);
         }
         if old != piece.file {
             // Best effort: nothing names it any more.
@@ -332,6 +336,8 @@ impl Library {
             std::process::id(),
             REMOVED.fetch_add(1, Relaxed)
         ));
+        // Not for the piece that may be imported there next.
+        given().remove(&self.root.join(id));
         match fs::rename(self.root.join(id), &aside) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             renamed => renamed?,
@@ -743,15 +749,15 @@ mod tests {
         assert_eq!(on_disk(), Some(vec![Right]));
     }
 
-    /// What could not be written is not said kept, nor given to a piece imported there later.
     #[test]
-    fn hands_that_cannot_be_written_are_forgotten() {
+    fn hands_given_to_a_piece_removed_are_not_the_next_one_s() {
         let (_home, library) = library();
         let id = library.import(&fixture("a-tune.mid")).unwrap().id;
         library.give_hands(&id, vec![PartHand::Left]);
         library.remove(&id).unwrap();
-        assert!(library.keep_hands(&id).is_err());
         library.import(&fixture("a-tune.mid")).unwrap();
+        assert_eq!(library.piece(&id).unwrap().hands, None);
+        library.keep_hands(&id).unwrap();
         assert_eq!(library.piece(&id).unwrap().hands, None);
     }
 

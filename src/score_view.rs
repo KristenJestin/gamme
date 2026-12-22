@@ -87,8 +87,11 @@ pub struct ScoreView {
     /// The measure (its number in the order of play) the view was last at: a still cursor that
     /// moves to another one (a seek) is brought into view.
     followed: Option<usize>,
-    /// The window's height at the last frame: with another, the cursor is brought into view again.
+    /// The window's height at the last frame: with another, the cursor is brought into view again,
+    /// unless the player scrolled away from it.
     height: Pixels,
+    /// Where the view was last scrolled to for the cursor.
+    placed: f32,
     scroll: ScrollHandle,
     judged: Option<Judged>,
 }
@@ -109,6 +112,7 @@ impl ScoreView {
             settling: false,
             followed: None,
             height: px(0.),
+            placed: 0.,
             scroll: ScrollHandle::new(),
         }
     }
@@ -208,7 +212,7 @@ impl ScoreView {
     /// Scrolls toward the cursor's system, a third of the way down the view, or higher for the whole
     /// of it to be seen in a low one: at once with `jump`, a step of the way otherwise. Whether the
     /// view is there.
-    fn follow(&self, cursor: Cursor, page_width: f32, jump: bool) -> bool {
+    fn follow(&mut self, cursor: Cursor, page_width: f32, jump: bool) -> bool {
         let score = &self.score;
         let gap = f32::from(PAGE_GAP);
         let height = |page: usize| {
@@ -229,6 +233,7 @@ impl ScoreView {
         let target = (y - above).min(bottom - view).max(0.);
         let current = -f32::from(self.scroll.offset().y);
         if (target - current).abs() < 1. {
+            self.placed = current;
             return true;
         }
         let next = match jump {
@@ -236,6 +241,7 @@ impl ScoreView {
             false => current + (target - current) * FOLLOW,
         };
         self.scroll.set_offset(point(px(0.), px(-next)));
+        self.placed = next;
         false
     }
 
@@ -401,8 +407,10 @@ impl Render for ScoreView {
         let height = window.viewport_size().height;
         if self.height != height {
             self.height = height;
-            self.shown = false;
-            self.settling = true;
+            if (f32::from(self.scroll.offset().y) + self.placed).abs() < 1. {
+                self.shown = false;
+                self.settling = true;
+            }
         }
         let page_width = self.page_width(window);
         let look = Look {

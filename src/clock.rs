@@ -853,8 +853,9 @@ impl Clock {
         let looped = self.loop_us();
         let limit = self.limit_us(position, &looped);
         let target = position.saturating_add(us);
+        // A chord past where the step goes holds nothing of it: it is not looked for.
         let held = |at: u64, below: u64, pass: u32, to: u64| {
-            self.hold_us(at, below, pass)
+            self.hold_us(at, below.min(to), pass)
                 .map_or(to, |hold| to.min(hold))
         };
         let first = held(position, limit, from.seeks, target.min(limit));
