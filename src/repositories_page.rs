@@ -748,6 +748,8 @@ impl Render for RepositoriesPage {
             .overflow_y_scroll()
             .flex()
             .justify_center()
+            // As high as what it holds: stretched to the window, it would leave nothing to scroll.
+            .items_start()
             .child(page)
             .child(adding)
             .child(removal)
