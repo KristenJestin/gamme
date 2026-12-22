@@ -667,11 +667,10 @@ mod tests {
             (
                 "a duration that is no number",
                 "a.mei",
-                dance(measure).replacen(
-                    "oct=\"4\" dur=\"4\"",
-                    "oct=\"4\" dur=\"4\" dur.ges=\"xp\"",
-                    1,
-                ),
+                // As MEI was written before its version 4.
+                dance(measure)
+                    .replacen("meiversion=\"5.0\"", "meiversion=\"3.0.0\"", 1)
+                    .replacen("dur=\"4\"", "dur=\"4\" dur.ges=\"xp\"", 1),
             ),
             (
                 "a distance of a million digits",
