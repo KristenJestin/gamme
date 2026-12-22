@@ -724,7 +724,12 @@ impl PlayScreen {
                 .iter()
                 .map(|note| timeline.element(note).and_then(|id| score.head(id)))
                 .collect();
-            cx.new(|_| ScoreView::new(score, head).judged(flashes, heads))
+            let whole_under = self.hands_open.then_some(LOW);
+            cx.new(|cx| {
+                let mut view = ScoreView::new(score, head).judged(flashes, heads);
+                view.set_whole_under(whole_under, cx);
+                view
+            })
         });
         if play {
             transport.update(cx, |transport, cx| transport.toggle(cx));
@@ -1023,7 +1028,14 @@ impl PlayScreen {
             ready._rail = rail_heard;
         }
         self.place_ladder(cx);
-        self.hands_unfit = false;
+        if std::mem::take(&mut self.hands_unfit)
+            && let State::Ready(Ready {
+                score: Some(score), ..
+            }) = &self.state
+        {
+            // What the panel said leaves its room to the score.
+            score.update(cx, |score, cx| score.reveal(cx));
+        }
         if let Some((library, piece)) = &self.opening.library {
             let (library, id) = (library.clone(), piece.id.clone());
             library.give_hands(&id, hands);
@@ -1195,11 +1207,14 @@ impl PlayScreen {
                     move |_, cx| {
                         this.update(cx, |screen, cx| {
                             screen.hands_open = !screen.hands_open;
+                            let whole_under = screen.hands_open.then_some(LOW);
                             // The score and the rail have another height: the cursor, or the step
                             // practised, may be out of them.
                             if let State::Ready(ready) = &screen.state {
                                 if let Some(score) = &ready.score {
-                                    score.update(cx, |score, cx| score.reveal(cx));
+                                    score.update(cx, |score, cx| {
+                                        score.set_whole_under(whole_under, cx)
+                                    });
                                 }
                                 if let Some(rail) = &ready.rail {
                                     rail.update(cx, |rail, cx| rail.reveal(cx));
@@ -2884,6 +2899,20 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         a_whole_system_is_read(Table::open_fixture(cx, "three-staves.musicxml", &[]));
+    }
+
+    /// What the panel says of the hands saved takes room too.
+    #[gpui_kit::test]
+    fn a_system_is_read_whole_under_hands_that_do_not_fit_in_a_low_window(cx: &mut TestAppContext) {
+        dressed(cx);
+        let home = tempfile::tempdir().unwrap();
+        let library = Library::at(home.path().join("library"));
+        let id = library
+            .import(&fixture("three-staves.musicxml"))
+            .unwrap()
+            .id;
+        library.set_hands(&id, &[PartHand::Split]).unwrap();
+        a_whole_system_is_read(Table::reopen(cx, home));
     }
 
     /// Hidden for want of room, the notes are no less the player's aid, and no more: he did not

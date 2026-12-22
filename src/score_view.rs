@@ -92,6 +92,11 @@ pub struct ScoreView {
     height: Pixels,
     /// Where the view was last scrolled to for the cursor.
     placed: f32,
+    /// In a window lower than this, the pages are drawn smaller if a whole system needs it.
+    whole_under: Option<Pixels>,
+    /// The height of the view the pages were last fitted to: known once what stands around the
+    /// score is laid out, and without a limit until then.
+    room: f32,
     scroll: ScrollHandle,
     judged: Option<Judged>,
 }
@@ -113,6 +118,8 @@ impl ScoreView {
             followed: None,
             height: px(0.),
             placed: 0.,
+            whole_under: None,
+            room: f32::INFINITY,
             scroll: ScrollHandle::new(),
         }
     }
@@ -160,6 +167,14 @@ impl ScoreView {
         }
     }
 
+    /// Has every system seen whole in a window lower than `under`, the pages drawn smaller if they
+    /// must; none: at their own size, whatever the window's height.
+    pub fn set_whole_under(&mut self, under: Option<Pixels>, cx: &mut Context<Self>) {
+        self.whole_under = under;
+        self.room = f32::INFINITY;
+        self.reveal(cx);
+    }
+
     /// `+` or `=`, `-`, `0`: zooms, and says whether the key was one of them.
     pub fn zoom_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let zoom = match key {
@@ -177,7 +192,25 @@ impl ScoreView {
     fn page_width(&self, window: &Window) -> f32 {
         let width = window.viewport_size().width - self.beside;
         let room = f32::from(width) - 2. * f32::from(PAGE_GAP);
-        room.clamp(1., PAGE_MAX) * self.zoom
+        let width = room.clamp(1., PAGE_MAX);
+        let low = |under: Pixels| window.viewport_size().height < under;
+        let whole = match self.whole_under.is_some_and(low) {
+            // Never smaller than the zoom goes: a system is to be read, not only seen.
+            true => self.whole_width().max(width * ZOOM_MIN),
+            false => f32::INFINITY,
+        };
+        (width * self.zoom).min(whole)
+    }
+
+    /// The width of a page at which the tallest system fits in the view, the cursor with it.
+    fn whole_width(&self) -> f32 {
+        let tallest = self
+            .score
+            .measures()
+            .iter()
+            .map(|measure| measure.area.height() / self.score.page_size(measure.page).0)
+            .fold(0., f32::max);
+        (self.room - 2. * ABOVE_SYSTEM) / tallest
     }
 
     /// Rasterizes the pages for `look` unless they are, or are being: one at a time, the last
@@ -412,6 +445,11 @@ impl Render for ScoreView {
                 self.shown = false;
                 self.settling = true;
             }
+        }
+        // While it settles, the view still has the height it had before.
+        let laid_out = f32::from(self.scroll.bounds().size.height);
+        if !self.settling && laid_out > 0. {
+            self.room = laid_out;
         }
         let page_width = self.page_width(window);
         let look = Look {
