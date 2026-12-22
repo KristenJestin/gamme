@@ -1126,6 +1126,7 @@ mod tests {
     use super::testing::FakePorts;
     use super::*;
     use crate::clock::Speed;
+    use crate::midi_in::{Attached, Keys, MidiIn, Pedal, Played};
     use crate::player::Builtin;
     use crate::timeline::{Hand, Note};
 
@@ -1871,6 +1872,63 @@ mod tests {
         opened.clock.play();
         std::thread::sleep(IDLE_TICK + PEDAL_UP * 3);
         assert_eq!(pedals(&opened.ports), [100, 0, 0]);
+    }
+
+    const KEYBOARD: &str = "Stage Keys MIDI 1 40:0";
+    const PIANO: &str = "Digital Piano MIDI 1 20:0";
+
+    /// MIDI in's pedal, on the output as the play screen hands it on.
+    struct ToOutput(Live);
+
+    impl Keys for ToOutput {
+        fn played(&self, _: Played, _: &PortInfo) {}
+
+        fn pedal(&self, pedal: Pedal, from: &PortInfo) {
+            self.0.pedal(pedal.value, &from.id);
+        }
+    }
+
+    /// The output piano open, MIDI in listening to it (it has keys and a pedal too) and to a
+    /// keyboard of its own.
+    fn with_two_pedals() -> (Opened, MidiIn, Attached) {
+        let opened = opened();
+        opened.ports.plug_input(KEYBOARD, "40:0");
+        opened.ports.plug_input(PIANO, "20:0");
+        let midi_in = MidiIn::start(opened.ports.clone(), || None);
+        until("both inputs", || opened.ports.listened().len() == 2);
+        let attached = midi_in.attach(Arc::new(ToOutput(opened.midi.live())));
+        (opened, midi_in, attached)
+    }
+
+    fn move_pedal(opened: &Opened, name: &str, value: u8) {
+        assert!(opened.ports.send_from(name, &[0xB0, 64, value]));
+    }
+
+    #[test]
+    fn the_keyboards_pedal_let_up_while_the_pianos_own_is_down_does_not_stay_down() {
+        let (opened, _midi_in, _attached) = with_two_pedals();
+        move_pedal(&opened, KEYBOARD, 100);
+        move_pedal(&opened, PIANO, 100);
+        move_pedal(&opened, KEYBOARD, 0);
+        move_pedal(&opened, PIANO, 0);
+        assert_eq!(pedals(&opened.ports), [100, 0]);
+    }
+
+    #[test]
+    fn a_resume_does_not_send_the_pedal_let_up_while_the_pianos_own_was_down() {
+        let (opened, _midi_in, _attached) = with_two_pedals();
+        opened.clock.play();
+        until("the note on", || opened.count(NOTE_ON, 60) == 1);
+        move_pedal(&opened, KEYBOARD, 100);
+        move_pedal(&opened, PIANO, 100);
+        opened.clock.pause();
+        until("the pedal up", || pedals(&opened.ports) == [100, 0]);
+        move_pedal(&opened, KEYBOARD, 0);
+        opened.clock.play();
+        std::thread::sleep(IDLE_TICK + PEDAL_UP * 3);
+        move_pedal(&opened, PIANO, 0);
+        let sent = pedals(&opened.ports);
+        assert!(sent[1..].iter().all(|value| *value == 0), "{sent:?}");
     }
 
     #[test]
