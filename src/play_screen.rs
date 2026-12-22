@@ -2283,14 +2283,17 @@ mod tests {
     #[gpui_kit::test]
     fn a_run_with_the_wait_is_said_whole_beside_the_ladder(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[("1-4", 2)], true);
+        table.press("space");
+        assert_eq!(table.played(), (Playing::Both, 50, Some((0, 3))));
+        // The piece waits for its first chord, and nothing is judged yet.
+        table.go_to(500.);
+        table.tick();
         let sizes = [(1100., 700.), (900., 560.)];
         let empty = sizes.map(|(width, height)| {
             table.resize(width, height);
             assert!(!table.has("transport-judged"));
             table.bounds("transport")
         });
-        table.press("space");
-        assert_eq!(table.played(), (Playing::Both, 50, Some((0, 3))));
         // The passage but its last chord, which the piece waits for: 22 notes, and a wrong key.
         for beat in (0..15).filter(|beat| beat % 4 != 0) {
             table.go_to(beat as f64 * 500.);
