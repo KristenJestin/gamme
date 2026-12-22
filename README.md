@@ -12,8 +12,9 @@ piece engraved and falling over a keyboard and plays it with a built-in piano or
 your MIDI keyboard lighting and sounding its keys, practice with one hand or both (the piece
 waiting for you, or looping over a few measures), every note you play judged as you play it, with a
 combo and a score, the end of a run with its stars and the measures to rework, and the machinery to
-publish, install and update the app, and the stars and best scores kept per piece. The practice
-method and the fingering come next.
+publish, install and update the app, the stars and best scores kept per piece, and the practice
+ladder, which teaches a piece a few measures at a time. The aid that fades and the fingering come
+next.
 
 ## The library
 
@@ -27,8 +28,9 @@ shows its stars and its best score (at the fastest speed that has one) on its ro
 
 What a piece's runs earned is kept in `$XDG_STATE_HOME/gamme/progress` (`~/.local/state/gamme/progress`
 by default), one private file per piece, never sent anywhere: the stars (the best a run ever
-earned, never lowered), the best score at each speed, and the history of the last 200 runs. A
-piece removed and imported again gets its stars back, as it is the same piece.
+earned, never lowered), the best score at each speed, the history of the last 200 runs, and the
+steps passed on the practice ladder. A piece removed and imported again gets them all back, as it is
+the same piece.
 
 ## Playing a piece
 
@@ -49,11 +51,35 @@ else by their pitch, the higher ones the right hand. **Hands** corrects them, pa
 left, or both split at the middle C), and the choice is kept with the piece.
 
 Keys: `Space` plays and pauses, `v` changes the view, `←` and `→` move by measure, `+`, `-` and
-`0` zoom the score, `h`, `w`, `a`, `b` and `l` practise (below), `Escape` goes back to the pieces.
+`0` zoom the score, `h`, `w`, `a`, `b` and `l` practise (Practice, below), `Escape` goes back to the pieces.
+
+## The practice ladder
+
+A piece of the library opens on its **ladder**, in a column beside it, which says where you stand
+(“Measures 9–12, both hands, 75 %”). The piece is cut into passages of about 4 measures, and
+each climbs the same eight steps: right hand, left hand, then both hands at half speed, the piece
+waiting for you; both hands without the wait; then 60, 75, 90 and 100 %.
+
+- **Start here** (or `Space`) loops the passage with the step's hands, speed and wait. Until you
+  leave the ladder it leads them: the controls below are away, and `h`, `w`, `a`, `b` and `l` do
+  nothing.
+- **Three clean runs in a row** pass the step: no note missed, no wrong key and, once the piece no
+  longer waits, no late note. A fault empties the three boxes. A run you leave midway (a move by
+  measure) counts for nothing and takes nothing away; a pause changes nothing.
+- **A step passed** pauses the piece until you go on, and is kept with the piece; the count of
+  clean runs is not.
+- The passages come in order, the later ones locked. Once learnt they are joined two by two, from
+  “both hands” without the wait, up to the whole piece. The map at the foot of the column shows
+  them all: click one to see its steps, and a step you passed to practise it again.
+- **Play the whole piece**, or **Leave the ladder**, plays freely with your own settings;
+  **Back to the ladder** comes back. Stars are earned there, on the whole piece, not on the ladder.
+
+The ladder listens to a MIDI keyboard: with none plugged in, no step can be passed. A file opened
+without importing it has no ladder, as nothing is kept of it.
 
 ## Practice
 
-The row under the transport chooses what you play:
+Out of the ladder, the row under the transport chooses what you play:
 
 - **You play**: **Listen** (the computer plays the piece), **Right hand**, **Left hand** or **Both
   hands** (`h` goes round them). The computer plays the hand you do not, and never yours: your

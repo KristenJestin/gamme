@@ -1,12 +1,14 @@
 //! The progress of each piece (design §5.4), kept locally, never sent anywhere: the stars it has
-//! earned, its best score at each speed, and the history of its runs.
+//! earned, its best score at each speed, the history of its runs, and the steps of the practice
+//! ladder passed (`ladder.rs`).
 //!
 //! - **Where**: `$XDG_STATE_HOME/gamme/progress/<id>.json`, one file per piece, named by the
 //!   piece's id in the library (`library.rs`): a file that cannot be read costs one piece's
 //!   progress, not all. The folders are `0700` and the files `0600` (`config::write_private`),
 //!   each written beside and renamed over the old one. A removed piece keeps its file: the same
 //!   score imported again is the same piece (same id), and gets its stars back.
-//! - **What**: `{"version": 1, "stars": 2, "best": {"50": 2300, "75": 4100}, "history": [...]}`.
+//! - **What**: `{"version": 1, "stars": 2, "best": {"50": 2300, "75": 4100}, "history": [...],
+//!   "ladder": {"1-4": [0, 1, 2, 3], "5-8": [0]}}`.
 //!   - `stars` is the best a run ever earned (`stars.rs`) and is never lowered: a worse run does
 //!     not take a star away.
 //!   - `best` is the highest score at each speed (the run's slowest, in percent), of the runs that
@@ -14,16 +16,22 @@
 //!     or one the wait made free, would not compare with another.
 //!   - `history` is every run that ended, oldest first, the last [`HISTORY`] of them: about
 //!     150 bytes a run, so 30 KB at most per piece.
-//! - **A change** reads the file, applies the run and writes it again, one at a time in the
-//!   process ([`Store::record`]), as the library's changes do (`library.rs`).
+//!   - `ladder` is the steps passed of each passage, by its id (`passages.rs`), each step by its
+//!     place in the ladder's (`ladder.rs`), from 0; none is ever taken away. One passed over for
+//!     want of notes is not among them. The ids are not checked here: one the piece has no passage
+//!     for (the cutting changed) stays as it is, for a version that knows it. A version from before the ladder
+//!     writes the whole of it back, as any key it does not know: the format is the same.
+//! - **A change** reads the file, applies the run or the steps and writes it again, one at a time
+//!   in the process (`Store::change`), as the library's changes do (`library.rs`).
 //! - **What cannot be read** never loses the piece nor stops a run: a file that is not JSON, or
 //!   whose parts are not what they should be, shows what could be read and nothing more. Before
 //!   the next change replaces it, its content is kept beside it as
 //!   `<id>.json.unreadable-<seconds>`. Keys this version does not know are written back as they
 //!   were. A file of a newer format (`version` above [`FORMAT`]) is read the same way for what is
-//!   shown, but never written: another version's meanings are not ours to change.
+//!   shown, but never written: another version's meanings are not ours to change. A key written
+//!   twice in one object, which Gamme never does, is read as the last one says, unnoticed.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -119,6 +127,8 @@ pub struct Progress {
     pub best: BTreeMap<u32, u64>,
     /// The runs, oldest first.
     pub history: Vec<Run>,
+    /// The steps passed of each passage, by [`crate::passages::Passage::id`].
+    pub ladder: BTreeMap<String, BTreeSet<u32>>,
     held: Held,
 }
 
@@ -191,10 +201,33 @@ impl Progress {
             Some(_) => lossy = true,
         }
         history.drain(..history.len().saturating_sub(HISTORY));
+        let mut ladder: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+        match file.remove("ladder") {
+            None => {}
+            Some(Value::Object(passages)) => {
+                for (passage, steps) in passages {
+                    let Value::Array(steps) = steps else {
+                        lossy = true;
+                        continue;
+                    };
+                    let passed = ladder.entry(passage).or_default();
+                    for step in steps {
+                        match step.as_u64().map(u32::try_from) {
+                            Some(Ok(step)) => {
+                                passed.insert(step);
+                            }
+                            _ => lossy = true,
+                        }
+                    }
+                }
+            }
+            Some(_) => lossy = true,
+        }
         Self {
             stars,
             best,
             history,
+            ladder,
             held: Held {
                 version,
                 extra: file,
@@ -220,7 +253,19 @@ impl Progress {
             .collect();
         file.insert("best".into(), Value::Object(best));
         file.insert("history".into(), serde_json::to_value(&self.history)?);
+        // A piece never practised on the ladder says nothing of it.
+        if !self.ladder.is_empty() {
+            file.insert("ladder".into(), serde_json::to_value(&self.ladder)?);
+        }
         serde_json::to_vec_pretty(&Value::Object(file))
+    }
+
+    /// `step` of `passage` is passed, with those that were.
+    pub fn pass_step(&mut self, passage: &str, step: u32) {
+        self.ladder
+            .entry(passage.to_owned())
+            .or_default()
+            .insert(step);
     }
 
     /// Adds a run that ended: the stars never go down, the best score of its speed goes up when
@@ -268,7 +313,7 @@ pub struct Store {
     folder: PathBuf,
 }
 
-/// The changes of progress files take turns ([`Store::record`]).
+/// The changes of progress files take turns ([`Store::change`]).
 static CHANGES: Mutex<()> = Mutex::new(());
 
 impl Store {
@@ -317,10 +362,20 @@ impl Store {
             .collect()
     }
 
-    /// Adds a run to a piece's progress and keeps it: one change at a time in the process, the
-    /// file read again each time. A file that was not read whole is kept aside first, and one of
-    /// a newer format is refused (see the module).
+    /// Adds a run to a piece's progress and keeps it. Blocking.
     pub fn record(&self, id: &str, run: Run) -> io::Result<Outcome> {
+        self.change(id, |progress| progress.add(run))
+    }
+
+    /// Keeps that `step` of `passage` is passed, with those kept before. Blocking.
+    pub fn pass_step(&self, id: &str, passage: &str, step: u32) -> io::Result<()> {
+        self.change(id, |progress| progress.pass_step(passage, step))
+    }
+
+    /// Changes a piece's progress and keeps it: one change at a time in the process, the file
+    /// read again each time. A file that was not read whole is kept aside first, and one of a
+    /// newer format is refused (see the module).
+    fn change<T>(&self, id: &str, change: impl FnOnce(&mut Progress) -> T) -> io::Result<T> {
         let name = Self::name(id)?;
         let _turn = CHANGES
             .lock()
@@ -342,7 +397,7 @@ impl Store {
                 .map_or(0, |since| since.as_secs());
             config::write_private(&self.folder, &format!("{name}.unreadable-{at}"), &bytes)?;
         }
-        let outcome = progress.add(run);
+        let outcome = change(&mut progress);
         let json = progress.to_json().map_err(io::Error::other)?;
         config::write_private(&self.folder, &name, &json)?;
         Ok(outcome)
@@ -581,14 +636,14 @@ mod tests {
         fs::create_dir_all(&store.folder).unwrap();
         fs::write(
             file(&store, ID),
-            r#"{"version":1,"stars":1,"ladder":{"step":3,"of":[60,75]},"note":"hi"}"#,
+            r#"{"version":1,"stars":1,"streak":{"days":3,"of":[60,75]},"note":"hi"}"#,
         )
         .unwrap();
         store.record(ID, run(50, 10, 1)).unwrap();
         let after: Value = serde_json::from_slice(&fs::read(file(&store, ID)).unwrap()).unwrap();
         assert_eq!(
-            after["ladder"],
-            serde_json::json!({"step": 3, "of": [60, 75]})
+            after["streak"],
+            serde_json::json!({"days": 3, "of": [60, 75]})
         );
         assert_eq!(after["note"], "hi");
         assert_eq!(after["stars"], 1);
@@ -596,6 +651,179 @@ mod tests {
         assert_eq!(after["history"].as_array().unwrap().len(), 1);
         // Nothing was lost, so nothing was put aside.
         assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_steps_passed_are_there_after_a_restart_and_never_taken_away() {
+        let (home, store) = state();
+        for (passage, step) in [("1-4", 0), ("1-4", 2), ("5-7,9", 0), ("1-4", 1), ("1-4", 0)] {
+            store.pass_step(ID, passage, step).unwrap();
+        }
+        let again = Store::at(&home.path().join("state/gamme"));
+        let ladder = again.load(ID).ladder;
+        let wanted = [
+            ("1-4".to_owned(), BTreeSet::from([0, 1, 2])),
+            ("5-7,9".to_owned(), BTreeSet::from([0])),
+        ];
+        assert_eq!(ladder, BTreeMap::from(wanted));
+        assert!(again.load(OTHER).ladder.is_empty(), "another piece's own");
+        assert_eq!(mode(&file(&store, ID)), 0o600);
+    }
+
+    #[test]
+    fn the_ladder_and_the_runs_of_a_piece_do_not_touch_each_other() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        // As the version before the ladder wrote it.
+        let text = r#"{"version":1,"stars":2,"best":{"75":4100},
+            "history":[{"at":5,"speed":75,"score":4100,"stars":2,"whole":true}],"note":"hi"}"#;
+        fs::write(file(&store, ID), text).unwrap();
+        let before = store.load(ID);
+        assert!(before.ladder.is_empty());
+        store.pass_step(ID, "1-4", 3).unwrap();
+        let after = store.load(ID);
+        assert_eq!(
+            (after.stars, &after.best, &after.history),
+            (before.stars, &before.best, &before.history)
+        );
+        assert_eq!(after.held.extra, before.held.extra);
+        store.record(ID, run(100, 9_000, 3)).unwrap();
+        assert_eq!(store.load(ID).ladder, after.ladder);
+        // Nothing was lost, so nothing was put aside.
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_piece_never_on_the_ladder_has_no_ladder_in_its_file() {
+        let (_home, store) = state();
+        store.record(ID, run(50, 10, 1)).unwrap();
+        let file: Value = serde_json::from_slice(&fs::read(file(&store, ID)).unwrap()).unwrap();
+        assert_eq!(file.get("ladder"), None);
+    }
+
+    #[test]
+    fn the_steps_of_a_passage_not_known_here_are_written_back() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        fs::write(
+            file(&store, ID),
+            r#"{"version":1,"ladder":{"1-5":[0,1],"cut otherwise":[12]}}"#,
+        )
+        .unwrap();
+        store.pass_step(ID, "1-4", 0).unwrap();
+        store.record(ID, run(50, 10, 1)).unwrap();
+        let after: Value = serde_json::from_slice(&fs::read(file(&store, ID)).unwrap()).unwrap();
+        assert_eq!(
+            after["ladder"],
+            serde_json::json!({"1-4": [0], "1-5": [0, 1], "cut otherwise": [12]})
+        );
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_ladder_that_cannot_be_read_costs_only_what_cannot_and_is_kept_aside() {
+        let some = BTreeSet::from([0, 2]);
+        for (ladder, wanted) in [
+            (r#"[8, 3]"#, None),
+            (r#""high""#, None),
+            // One thing wrong in each: none is hidden by another.
+            (r#"{"1-4":[0,"x",2]}"#, Some(&some)),
+            (r#"{"1-4":[0,-1,2]}"#, Some(&some)),
+            (r#"{"1-4":[0,99999999999,2]}"#, Some(&some)),
+            (r#"{"1-4":[0,2],"5-8":"x"}"#, Some(&some)),
+            (r#"{"1-4":[0,2],"9-12":3}"#, Some(&some)),
+        ] {
+            let (_home, store) = state();
+            fs::create_dir_all(&store.folder).unwrap();
+            let text = format!(r#"{{"version":1,"stars":2,"ladder":{ladder}}}"#);
+            fs::write(file(&store, ID), &text).unwrap();
+            let progress = store.load(ID);
+            assert_eq!(progress.stars, 2, "{ladder}");
+            assert_eq!(progress.ladder.get("1-4"), wanted, "{ladder}");
+            assert_eq!(progress.ladder.len(), usize::from(wanted.is_some()));
+            store.pass_step(ID, "1-4", 6).unwrap();
+            let mut after = wanted.cloned().unwrap_or_default();
+            after.insert(6);
+            assert_eq!(store.load(ID).ladder["1-4"], after);
+            assert_eq!(store.load(ID).stars, 2);
+            let aside = fs::read_dir(&store.folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.to_string_lossy().contains(".unreadable-"))
+                .unwrap();
+            assert_eq!(fs::read_to_string(aside).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn steps_twice_or_out_of_order_and_no_step_at_all_are_no_loss() {
+        for (ladder, wanted) in [
+            (r#"{"1-4":[2,0,0,2]}"#, BTreeSet::from([0, 1, 2])),
+            (r#"{"1-4":[]}"#, BTreeSet::from([1])),
+            ("{}", BTreeSet::from([1])),
+        ] {
+            let (_home, store) = state();
+            fs::create_dir_all(&store.folder).unwrap();
+            let text = format!(r#"{{"version":1,"ladder":{ladder}}}"#);
+            fs::write(file(&store, ID), text).unwrap();
+            store.pass_step(ID, "1-4", 1).unwrap();
+            assert_eq!(store.load(ID).ladder["1-4"], wanted, "{ladder}");
+            assert_eq!(
+                fs::read_dir(&store.folder).unwrap().count(),
+                1,
+                "{ladder}: nothing put aside"
+            );
+        }
+    }
+
+    #[test]
+    fn a_write_interrupted_or_that_fails_leaves_the_progress_as_it_was() {
+        // Read whole: its own write fails. Read in part: only the copy put aside first does, and
+        // without it the file is not written.
+        for (text, aside) in [
+            (r#"{"version":1,"stars":2,"ladder":{"1-4":[0,1]}}"#, false),
+            (
+                r#"{"version":1,"stars":2,"ladder":{"1-4":[0,1],"5-8":"x"}}"#,
+                true,
+            ),
+        ] {
+            let (_home, store) = state();
+            fs::create_dir_all(&store.folder).unwrap();
+            fs::write(file(&store, ID), text).unwrap();
+            // Cut short in another process: the temporary file is all it left.
+            let cut = store.folder.join(format!("{ID}.json.0.tmp"));
+            fs::write(&cut, r#"{"version":1,"st"#).unwrap();
+            let passed = BTreeSet::from([0, 1]);
+            assert_eq!(store.load(ID).ladder["1-4"], passed, "{text}");
+            // A folder where the temporary file goes: it cannot be written.
+            let pid = std::process::id();
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let names: Vec<String> = match aside {
+                true => (now..now + 60)
+                    .map(|at| format!("{ID}.json.unreadable-{at}"))
+                    .collect(),
+                false => vec![format!("{ID}.json")],
+            };
+            for name in names {
+                fs::create_dir(store.folder.join(format!("{name}.{pid}.tmp"))).unwrap();
+            }
+            assert!(store.pass_step(ID, "1-4", 2).is_err(), "{text}");
+            assert_eq!(fs::read_to_string(file(&store, ID)).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn steps_are_not_kept_in_a_file_of_a_newer_format() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        let text = r#"{"version":2,"ladder":{"1-4":[0]}}"#;
+        fs::write(file(&store, ID), text).unwrap();
+        assert_eq!(store.load(ID).ladder["1-4"], BTreeSet::from([0]), "shown");
+        assert!(store.pass_step(ID, "1-4", 1).is_err());
+        assert_eq!(fs::read_to_string(file(&store, ID)).unwrap(), text);
     }
 
     #[test]

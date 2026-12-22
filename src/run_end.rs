@@ -233,7 +233,7 @@ pub fn rework_text(plan: &Plan, names: &[impl AsRef<str>]) -> String {
 }
 
 /// Upper-cased first letter.
-fn capitalised(text: &str) -> String {
+pub fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()

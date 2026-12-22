@@ -165,8 +165,13 @@ const STAR_CELL: f32 = CELL / 2.;
 
 /// Each run of ink of a star, in cells: its left, its top and its width.
 fn star_runs(star: Star) -> Vec<(usize, usize, usize)> {
+    ink_runs(&star)
+}
+
+/// The same, of any drawing.
+fn ink_runs(rows: &[&'static str]) -> Vec<(usize, usize, usize)> {
     let mut runs = Vec::new();
-    for (y, row) in star.into_iter().enumerate() {
+    for (y, row) in rows.iter().enumerate() {
         let mut x = 0;
         for part in row.split_inclusive('.') {
             let ink = part.trim_end_matches('.').len();
@@ -207,6 +212,68 @@ pub fn stars(earned: u8, cx: &App) -> Vec<AnyElement> {
             .into_any_element()
         })
         .collect()
+}
+
+/// One of the boxes of the clean runs in a row (`rail.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunBox {
+    Empty,
+    /// A clean run.
+    Clean,
+    /// Emptied by a fault.
+    Lost,
+}
+
+const CHECK: [&str; 6] = [
+    ".......X", "......XX", "X....XX.", "XX..XX..", ".XXXX...", "..XX....",
+];
+const CROSS: [&str; 5] = ["XX..XX", ".XXXX.", "..XX..", ".XXXX.", "XX..XX"];
+
+/// A box's size, in cells, its edge included.
+const BOX: (usize, usize) = (16, 9);
+
+/// A box of the clean runs: an edge of one cell, its corners cut, and a mark in half cells.
+pub fn run_box(state: RunBox, cx: &App) -> impl IntoElement {
+    let p = palette(cx);
+    let (edge, ground, mark): (Hsla, Hsla, Option<(&[&'static str], Hsla)>) = match state {
+        RunBox::Empty => (p.line2, p.field, None),
+        RunBox::Clean => (p.ok, p.ok, Some((&CHECK, p.bg))),
+        RunBox::Lost => (p.fail, p.fail_bg, Some((&CROSS, p.fail))),
+    };
+    let (wide, high) = (BOX.0 as f32 * CELL, BOX.1 as f32 * CELL);
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let origin = point(bounds.origin.x.round(), bounds.origin.y.round());
+            let mut paint = |x: f32, y: f32, w: f32, h: f32, ink: Hsla| {
+                let at = point(origin.x + px(x), origin.y + px(y));
+                window.paint_quad(fill(Bounds::new(at, size(px(w), px(h))), ink));
+            };
+            let (inside_w, inside_h) = (wide - 2. * CELL, high - 2. * CELL);
+            paint(CELL, 0., inside_w, high, edge);
+            paint(0., CELL, wide, inside_h, edge);
+            paint(CELL, CELL, inside_w, inside_h, ground);
+            if let Some((rows, ink)) = mark {
+                // In the middle, on a whole half cell.
+                let middle = |room: f32, cells: usize| {
+                    ((room / STAR_CELL - cells as f32) / 2.).floor() * STAR_CELL
+                };
+                let (left, top) = (middle(wide, rows[0].len()), middle(high, rows.len()));
+                for (x, y, run) in ink_runs(rows) {
+                    paint(
+                        left + x as f32 * STAR_CELL,
+                        top + y as f32 * STAR_CELL,
+                        run as f32 * STAR_CELL,
+                        STAR_CELL,
+                        ink,
+                    );
+                }
+            }
+        },
+    )
+    .flex_none()
+    .w(px(wide))
+    .h(px(high))
 }
 
 #[cfg(test)]
@@ -294,6 +361,14 @@ mod tests {
             assert!(cells.all(|(whole, left)| left == b'.' || whole == b'X'));
         }
         assert_eq!(STAR_CELL.fract(), 0.);
+    }
+
+    #[test]
+    fn the_marks_of_the_boxes_are_whole_rows_inside_them() {
+        for mark in [&CHECK[..], &CROSS[..]] {
+            assert!(mark.iter().all(|row| row.len() == mark[0].len()));
+            assert!(mark[0].len() < 2 * (BOX.0 - 2) && mark.len() < 2 * (BOX.1 - 2));
+        }
     }
 
     /// The game's parts beside a text of the kit.

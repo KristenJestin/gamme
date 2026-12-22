@@ -65,6 +65,10 @@ pub const GRACE_MS: f64 = 100.;
 /// the next frame or key, the clock moved on meanwhile. Never before the measure it lands in.
 const SEEK_SLACK_MS: f64 = 150.;
 
+/// How far from a moment of the piece the clock may stand when it was sent there, in ms: it counts
+/// whole microseconds.
+const CLOCK_ROUNDING_MS: f64 = 0.001;
+
 /// How far ahead of the clock the notes are made owed, in ms of the piece: more than any early
 /// window, the latency taken away included.
 const AHEAD_MS: f64 = 2000.;
@@ -286,6 +290,8 @@ pub struct Judge {
     /// The clock stopped at the end of the piece: what comes next is another run.
     ended: bool,
     pass: u32,
+    /// See [`Judge::played`].
+    played: Option<u32>,
     shift: f64,
     /// By moment on the line.
     owed: VecDeque<Owed>,
@@ -331,6 +337,7 @@ impl Judge {
             started: false,
             ended: false,
             pass: 0,
+            played: None,
             shift: 0.,
             owed: VecDeque::new(),
             struck: VecDeque::new(),
@@ -367,6 +374,21 @@ impl Judge {
     /// ([`Judge::run`]) until the next moment that is not the end starts another.
     pub fn ended(&self) -> bool {
         self.ended
+    }
+
+    /// The last pass of the run that the clock played to the end of the loop, once no key struck
+    /// in it is still to be read: the latency and [`GRACE_MS`] after the seam, or at the seam
+    /// while the clock waits for the player, which may hold it there. Its last notes may still be
+    /// owed. A pass left by a seek is never one.
+    pub fn played(&self) -> Option<u32> {
+        self.played
+    }
+
+    /// The pass before this one is over, when this one came from a wrap of the loop.
+    fn close(&mut self) {
+        if self.seam.is_some() {
+            self.played = self.pass.checked_sub(1);
+        }
     }
 
     /// How many notes a pass of the whole piece owes.
@@ -506,6 +528,16 @@ impl Judge {
     fn observe(&mut self, moment: &Moment) {
         self.follow(moment);
         let line = self.line(moment);
+        let grace = if moment.wait {
+            0.
+        } else {
+            GRACE_MS * moment.speed
+        };
+        if let Some(&(start, _)) = self.span.and_then(|span| self.looped.get(span))
+            && start + self.shift + grace <= line
+        {
+            self.close();
+        }
         self.make(line + AHEAD_MS);
         // Only a clock stopped there has ended: one that plays a loop ending with the piece
         // reads its end for a buffer before each wrap.
@@ -545,6 +577,7 @@ impl Judge {
             && let Some((span, (start, end), seam)) = self.span.and_then(|span| self.after(span))
             && clock::one_wrap(seen, moment.seeks)
         {
+            self.close();
             self.seeks = Some(moment.seeks);
             self.shift += seam;
             self.seam = Some(seam);
@@ -566,7 +599,9 @@ impl Judge {
     }
 
     fn restart(&mut self, moment: &Moment, slack: f64) {
+        self.close();
         if self.ended {
+            self.played = None;
             self.finished = Some(std::mem::take(&mut self.run));
             self.runs += 1;
             self.ended = false;
@@ -585,12 +620,13 @@ impl Judge {
         self.seam = None;
         // Where the clock stands as it plays: a span's end read from it is still that span.
         let stands = moment.published_ms.min(moment.ms);
+        // Sent to a barline, the clock may stand a rounding before or after it.
         let measure = self
             .measures
-            .partition_point(|&start| start <= stands)
+            .partition_point(|&start| start <= stands + CLOCK_ROUNDING_MS)
             .saturating_sub(1);
         let measure_start = self.measures.get(measure).copied().unwrap_or(0.);
-        let from = (moment.ms - slack).max(measure_start);
+        let from = (moment.ms - slack - CLOCK_ROUNDING_MS).max(measure_start);
         self.span = self.span_at(stands);
         let end = self
             .span
@@ -754,6 +790,11 @@ impl Live {
     /// How many runs ended before the one being played.
     pub fn runs(&self) -> u64 {
         self.judge.runs()
+    }
+
+    /// The pass of the run last played to the end of the loop ([`Judge::played`]).
+    pub fn played(&self) -> Option<u32> {
+        self.judge.played()
     }
 
     fn moment(clock: &Clock, at: Instant) -> Moment {
@@ -1198,6 +1239,43 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_is_over_once_no_key_of_it_is_still_to_be_read() {
+        let on = |seeks, ms| Moment { seeks, ..at(ms) };
+        let looping = || {
+            let mut judge = judge_of(&[(60, 5000.)], 80.);
+            judge.set_loop([(4000., 8000.)]);
+            judge.at(on(0, 4000.));
+            judge.at(on(0, 7999.));
+            assert_eq!(judge.played(), None);
+            judge
+        };
+        // The latency, then the grace.
+        let mut judge = looping();
+        judge.at(on(1, 4179.));
+        assert_eq!(judge.played(), None);
+        judge.at(on(1, 4180.));
+        assert_eq!(judge.played(), Some(0));
+        // A seek leaves the second pass: it is not over, then or later.
+        judge.at(on(3, 5000.));
+        judge.at(on(3, 7000.));
+        assert_eq!(judge.played(), Some(0));
+        judge.at(on(4, 4200.));
+        assert_eq!(judge.played(), Some(2));
+        // A seek right after the seam: the pass before it was played.
+        let mut judge = looping();
+        judge.at(on(1, 4010.));
+        judge.at(on(3, 5000.));
+        assert_eq!(judge.played(), Some(0));
+        // The clock held at the seam by the wait.
+        let mut judge = looping();
+        judge.at(Moment {
+            wait: true,
+            ..on(1, 4000.)
+        });
+        assert_eq!(judge.played(), Some(0));
+    }
+
+    #[test]
     fn a_key_near_the_seam_belongs_to_the_pass_it_is_nearest() {
         // Early for the first note of the next pass: struck before the seam, read before it.
         let mut judge = looping(&[(60, 2000.), (62, 5980.)]);
@@ -1401,6 +1479,31 @@ mod tests {
         judge.at(pass(2, 2050.));
         assert_eq!(hit(&mut judge, 60, pass(2, 2050.)).grade, Grade::Wrong);
         assert_eq!(hit(&mut judge, 62, pass(2, 2050.)).grade, Grade::Perfect);
+    }
+
+    #[test]
+    fn a_seek_to_a_barline_owes_its_measure_whole_however_the_clock_rounds_it() {
+        // Measures that start at 1333.33… and 1666.66… ms: the clock stands before one, after the
+        // other. The note before each barline is not owed, the one on it is.
+        for start in [4000. / 3., 5000. / 3.] {
+            let notes = vec![note(0, 60, start - 40.), note(1, 62, start)];
+            let stands = (start * 1e3).round() / 1e3;
+            let judge = || Judge::new(notes.clone(), vec![0., start], 4000., W, 0.);
+            // Made there, and sent there.
+            let mut made = judge();
+            made.at(at(stands));
+            let mut sent = judge();
+            sent.at(at(3000.));
+            sent.at(pass(2, stands));
+            for (mut judge, seeks) in [(made, 0), (sent, 2)] {
+                assert_eq!(
+                    hit(&mut judge, 62, pass(seeks, stands)).grade,
+                    Grade::Perfect
+                );
+                judge.at(pass(seeks, 3000.));
+                assert_eq!(judge.run().judgements().len(), 1, "{start}");
+            }
+        }
     }
 
     #[test]
