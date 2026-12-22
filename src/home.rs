@@ -512,6 +512,7 @@ impl Render for Home {
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::sync::atomic::Ordering::Relaxed;
+    use std::time::Duration;
 
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
