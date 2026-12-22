@@ -5,7 +5,7 @@
 //!   step after them is weaker, and the last has none: the score alone is played.
 //! - **Weaker** is fainter and later: a note takes less of its colour, and shows when it is nearer
 //!   the keys. Its length never changes, as it says how long the key is held.
-//! - **Out of the ladder**, or without a score to read instead, the notes are whole.
+//! - **Out of the ladder**, or with no score on screen to read instead, the notes are whole.
 
 /// The notes as they are without a ladder.
 pub const FULL: f32 = 1.;
@@ -22,11 +22,11 @@ pub fn of_step(step: usize) -> f32 {
     STRENGTHS.get(step).copied().unwrap_or(FULL)
 }
 
-/// The strength of the falling notes of a piece, `engraved` when it has a score; `step` the
+/// The strength of the falling notes, `score` whether one is on screen with them; `step` the
 /// ladder's being played, none out of it; `back` whether the player brought the notes back.
-pub fn strength(engraved: bool, step: Option<usize>, back: bool) -> f32 {
+pub fn strength(score: bool, step: Option<usize>, back: bool) -> f32 {
     match step {
-        Some(step) if engraved && !back => of_step(step),
+        Some(step) if score && !back => of_step(step),
         _ => FULL,
     }
 }
@@ -64,7 +64,7 @@ mod tests {
     fn a_piece_without_a_score_or_out_of_the_ladder_never_fades() {
         for step in 0..STEPS.len() {
             assert_eq!(strength(true, Some(step), false), of_step(step));
-            assert_eq!(strength(false, Some(step), false), FULL, "a MIDI piece");
+            assert_eq!(strength(false, Some(step), false), FULL, "no score");
             assert_eq!(strength(true, Some(step), true), FULL, "brought back");
         }
         assert_eq!(strength(true, None, false), FULL);

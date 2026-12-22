@@ -27,10 +27,11 @@
 //!   says; what it asks is done here ([`Ask`]): a step played by the transport, a step passed kept
 //!   in the piece's progress, the piece paused, the ladder left. A file that is not in the library
 //!   keeps no progress, so it has no ladder.
-//! - The aid that fades (design §4.2, `aid.rs`): on the ladder, the falling notes of a piece with a
-//!   score are as strong as the step played says, none at the last. "Bring the notes back" has them
-//!   whole again, until it is turned off or the piece is left; it is offered where they are weaker
-//!   than whole. The transport is told of it, for the third star.
+//! - The aid that fades (design §4.2, `aid.rs`): on the ladder, the falling notes under a score
+//!   are as strong as the step played says, none at the last. "Bring the notes back" has them whole
+//!   again, until it is turned off or the piece is left; it is offered where they are weaker than
+//!   whole. Alone, with no score to read, they never fade. The transport is told when a step's notes
+//!   are seen whole in either way, for the third star.
 //!
 //! Keys: Space plays and pauses, `v` changes the view, Left and Right move by measure, `+`, `-`
 //! and `0` zoom the score, `h` changes the hands played, `w` waits or not, `a` and `b` set the
@@ -785,17 +786,23 @@ impl PlayScreen {
 
     /// How strong the falling notes of `ready` are: on the ladder, the step played says it, unless
     /// they are brought `back`.
-    fn strength(&self, ready: &Ready, back: bool, cx: &App) -> f32 {
+    fn strength(&self, ready: &Ready, view: View, back: bool, cx: &App) -> f32 {
         let rail = ready.rail.as_ref().map(|rail| rail.read(cx));
         let step = rail
             .filter(|rail| rail.shown())
             .map(|rail| rail.coach().ladder().practised().1);
-        aid::strength(ready.score.is_some(), step, back)
+        let score = ready.score.is_some() && view != View::Falling;
+        aid::strength(score, step, back)
     }
 
-    /// Whether the notes can be brought back: the view has them, and the step played fades them.
+    /// Whether the step played fades the notes under the score.
     fn fades(&self, ready: &Ready, cx: &App) -> bool {
-        self.view != View::Score && self.strength(ready, false, cx) < aid::FULL
+        self.strength(ready, View::Both, false, cx) < aid::FULL
+    }
+
+    /// Whether the notes can be brought back: they fade, in the view that has them and the score.
+    fn offers_back(&self, ready: &Ready, cx: &App) -> bool {
+        self.view == View::Both && self.fades(ready, cx)
     }
 
     /// The transport hears whether any falling note is shown.
@@ -803,7 +810,8 @@ impl PlayScreen {
         let State::Ready(ready) = &self.state else {
             return;
         };
-        let aid = self.view != View::Score && self.strength(ready, self.brought_back, cx) > 0.;
+        let strength = self.strength(ready, self.view, self.brought_back, cx);
+        let aid = self.view != View::Score && strength > 0.;
         ready
             .transport
             .update(cx, |transport, _| transport.set_aid(aid));
@@ -814,7 +822,7 @@ impl PlayScreen {
         let State::Ready(ready) = &self.state else {
             return;
         };
-        if !self.fades(ready, cx) {
+        if !self.offers_back(ready, cx) {
             return;
         }
         self.brought_back = !self.brought_back;
@@ -975,6 +983,13 @@ impl PlayScreen {
         self.view = view;
         if let Some(score) = &ready.score {
             score.update(cx, |score, cx| score.reveal(cx));
+        }
+        // Whole there, where the step fades them: brought back, on a pause too.
+        let back = view == View::Falling || (view == View::Both && self.brought_back);
+        if back && self.fades(ready, cx) {
+            ready
+                .transport
+                .update(cx, |transport, _| transport.aid_brought_back());
         }
         self.tell_aid(cx);
         cx.notify();
@@ -1148,7 +1163,7 @@ impl PlayScreen {
                             .ok();
                     })
                 };
-                let back = self.fades(ready, cx).then(|| {
+                let back = self.offers_back(ready, cx).then(|| {
                     let this = this.clone();
                     let label = "Bring the notes back (n)";
                     Switch::new("play-notes-back", self.brought_back, label).on_click(
@@ -1161,6 +1176,8 @@ impl PlayScreen {
                     div()
                         .flex()
                         .items_center()
+                        // The switch's height: the row keeps it as it comes and goes.
+                        .min_h(px(32.))
                         .gap(space::LG)
                         .child(views)
                         .children(back),
@@ -1300,7 +1317,7 @@ impl Render for PlayScreen {
                     hands = Some(self.hands(ready, window, cx));
                 }
                 let flashes = ready.transport.read(cx).flashes().borrow().clone();
-                let strength = self.strength(ready, self.brought_back, cx);
+                let strength = self.strength(ready, self.view, self.brought_back, cx);
                 let notes = || {
                     faded(
                         ready.timeline.clone(),
@@ -1697,7 +1714,7 @@ mod tests {
                 let State::Ready(ready) = &screen.state else {
                     panic!("the piece is there");
                 };
-                screen.strength(ready, screen.brought_back, cx)
+                screen.strength(ready, screen.view, screen.brought_back, cx)
             })
         }
 
@@ -2164,13 +2181,52 @@ mod tests {
     fn the_score_view_needs_no_note_brought_back(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
         table.press("v");
-        assert!(table.has("play-notes-back"), "the falling notes alone");
         table.press("v");
         assert!(!table.has("play-notes-back"));
         table.press("space");
         table.press("n");
         table.tick();
         assert!(table.playing() && !table.aided());
+    }
+
+    /// Alone, the notes have no score to be read instead of them: whole at the last step, seen
+    /// so by the run, which is then aided. The switch goes and nothing else of its row moves.
+    #[gpui_kit::test]
+    fn the_falling_notes_alone_are_whole_and_the_run_is_then_aided(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.press("space");
+        table.tick();
+        assert_eq!(table.strength(), 0.);
+        assert!(table.playing() && !table.aided());
+        let (views, transport) = (table.bounds("play-view"), table.bounds("transport"));
+        table.press("v");
+        assert_eq!(table.strength(), aid::FULL);
+        assert!(!table.has("play-notes-back"));
+        assert_eq!(table.bounds("play-view"), views);
+        assert_eq!(table.bounds("transport"), transport);
+        assert!(table.playing() && table.aided());
+        table.press("n");
+        // Back under the score, they fade again at once; the run was aided all the same.
+        table.press("v");
+        table.press("v");
+        assert_eq!(table.strength(), 0.);
+        table.tick();
+        assert!(table.playing() && table.aided());
+    }
+
+    #[gpui_kit::test]
+    fn the_falling_notes_seen_alone_on_a_pause_aid_the_run_too(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.press("space");
+        table.tick();
+        table.press("space");
+        for _ in 0..3 {
+            table.press("v");
+        }
+        table.press("space");
+        table.tick();
+        assert_eq!(table.strength(), 0.);
+        assert!(table.playing() && table.aided());
     }
 
     #[gpui_kit::test]

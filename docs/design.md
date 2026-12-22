@@ -160,9 +160,12 @@ The player can bring it back at any time; the third star is only earned without 
 - **What stays**: the keyboard, the keys that sound and those struck, the judgements. A faint note is
   whole again while its judgement flashes on it.
 - **"Bring the notes back"**, beside the views, has them whole at once, and gives the fading back. It
-  is there when the step fades them, and is not kept once the piece is left. A run in which they came
-  back, even for a moment or on a pause, is played with the aid: no third star.
-- **Never faded**: a MIDI piece, which has no score to read instead, and any piece out of the ladder.
+  is there when the step fades them under the score, and is not kept once the piece is left.
+- **Never faded**: the falling notes with no score on screen, as nothing would be left to read (a MIDI
+  piece, and the "Falling notes" view at every step), and any piece out of the ladder.
+- **The third star**: a run in which the notes of a step that fades them were seen whole, brought back
+  or in the "Falling notes" view, even for a moment or on a pause, is played with the aid: no third
+  star. The step itself is passed all the same.
 
 ### 4.3 Fingerings
 

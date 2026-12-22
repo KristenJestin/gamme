@@ -83,8 +83,9 @@ waiting for you; both hands without the wait; then 60, 75, 90 and 100 %.
   three steps, then fainter and seen less far ahead at each step, their fingers with them, and gone at
   the last. A note is never shorter: its length says how long to hold the key. The keyboard, its lit
   keys and the judgements stay. **Bring the notes back** (`n`), beside the views, shows them whole
-  whenever you need them, and turned off gives the fading back. A MIDI piece has no score to read
-  instead, so its notes never fade.
+  whenever you need them, and turned off gives the fading back. With no score on screen there is
+  nothing to read instead, so the notes never fade in the **Falling notes** view, nor in a MIDI piece.
+  Seeing them whole takes nothing from the step, but that run earns no third star.
 - The passages come in order, the later ones locked. Once learnt they are joined two by two, from
   “both hands” without the wait, up to the whole piece. The map at the foot of the column shows
   them all: click one to see its steps, and a step you passed to practise it again.
