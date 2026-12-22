@@ -706,6 +706,27 @@ fn measure_ticks(
     }
 }
 
+/// A timeline for the tests of this module and of the ones that read it.
+#[cfg(test)]
+pub mod testing {
+    use super::Timeline;
+    use crate::engraver::Engraver;
+
+    /// `round-and-back.musicxml` at 116 quarters a minute: no measure starts on a whole ms, and
+    /// Verovio's timemap and its MIDI round apart.
+    pub fn rounded_apart() -> Timeline {
+        let folder = tempfile::tempdir().unwrap();
+        let score = include_str!("../tests/fixtures/round-and-back.musicxml");
+        let slower = score.replace("tempo=\"120\"", "tempo=\"116\"");
+        assert_ne!(score, slower);
+        let piece = folder.path().join("slower.musicxml");
+        std::fs::write(&piece, slower).unwrap();
+        let engraver = Engraver::start(Some(folder.path().join("gamme")));
+        let engraved = engraver.engrave(&piece).unwrap();
+        Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -1107,16 +1128,7 @@ mod tests {
     /// round apart, and the notes on each barline are still of the measure they start.
     #[test]
     fn the_notes_on_a_barline_are_of_the_measure_it_starts() {
-        let folder = tempfile::tempdir().unwrap();
-        let score = std::fs::read_to_string(fixture("round-and-back.musicxml")).unwrap();
-        let slower = score.replace("tempo=\"120\"", "tempo=\"116\"");
-        assert_ne!(score, slower);
-        let piece = folder.path().join("slower.musicxml");
-        std::fs::write(&piece, slower).unwrap();
-        let engraver = crate::engraver::Engraver::start(Some(folder.path().join("gamme")));
-        let engraved = engraver.engrave(&piece).unwrap();
-        let timeline =
-            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let timeline = testing::rounded_apart();
         // As at 120 (`a_repeat_plays_the_same_engraved_notes_again`).
         let counts: Vec<usize> = (0..5)
             .map(|measure| {

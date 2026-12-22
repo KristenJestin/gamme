@@ -586,13 +586,16 @@ mod tests {
     }
 
     fn rig(notes: Vec<Note>, measures: Vec<f64>, duration_ms: f64) -> Rig {
-        let timeline = Timeline::new(notes, measures, duration_ms);
-        let chords = Arc::new(Chords::of(&timeline));
-        let clock = Clock::with_marks(timeline.duration_ms(), &chords.marks(&timeline));
+        rig_of(&Timeline::new(notes, measures, duration_ms))
+    }
+
+    fn rig_of(timeline: &Timeline) -> Rig {
+        let chords = Arc::new(Chords::of(timeline));
+        let clock = Clock::with_marks(timeline.duration_ms(), &chords.marks(timeline));
         let hands = Hands::both();
         let renderer = Renderer::new(
             Recorder::default(),
-            piano::events(&timeline),
+            piano::events(timeline),
             clock.clone(),
             hands.clone(),
             RATE,
@@ -912,6 +915,50 @@ mod tests {
         // Round to 5 again, where the same chord is owed again.
         assert_eq!(rig.position_ms(), 4000);
         assert!(rig.clock.held());
+    }
+
+    /// On a score whose barlines and notes Verovio rounds apart, an A–B loop with the wait comes
+    /// round once its own notes are struck: it owes none of the measure after it, and all of the
+    /// one it starts with.
+    #[test]
+    fn a_loop_with_the_wait_finishes_with_the_notes_of_its_own_measures() {
+        let timeline = crate::timeline::testing::rounded_apart();
+        // The notes of each measure, as written.
+        let written = [6, 4, 6, 4, 2];
+        for a in 0..written.len() {
+            for b in a..written.len() {
+                let mut rig = rig_of(&timeline);
+                rig.hands.set(false, false);
+                rig.clock.set_wait(Wait::Both);
+                rig.clock.set_loop(Some((a, b)));
+                rig.clock.seek_measure(&timeline, a);
+                rig.clock.play();
+                let mut waiter = Waiter::new(rig.chords.clone());
+                let pass = rig.clock.snapshot().seeks;
+                let mut struck = 0;
+                // Twice the time the whole piece lasts, at most.
+                for _ in 0..2 * 11_000 / 50 {
+                    rig.run(1, 50);
+                    if rig.clock.snapshot().seeks != pass {
+                        break;
+                    }
+                    if rig.clock.held() {
+                        let owed = rig.clock.owed().unwrap();
+                        let keys = rig.chords.get(owed.wait, owed.index).unwrap().keys.clone();
+                        struck += keys.len();
+                        for &key in &keys {
+                            waiter.key(key, 90, &rig.clock);
+                        }
+                        for &key in &keys {
+                            waiter.key(key, 0, &rig.clock);
+                        }
+                        assert!(!rig.clock.held(), "measures {a} to {b}: {keys:?}");
+                    }
+                }
+                assert_ne!(rig.clock.snapshot().seeks, pass, "{a} to {b} comes round");
+                assert_eq!(struck, written[a..=b].iter().sum::<usize>(), "{a} to {b}");
+            }
+        }
     }
 
     #[test]
