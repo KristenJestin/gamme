@@ -32,7 +32,8 @@
 //! on, or as soon as he strikes a key. The seam of the A–B loop leaves it: the piece plays on.
 //!
 //! Known limits: what the player himself holds by the pedal alone, his keys let go, ends with the
-//! piece's notes (they share the channel); and the pedal of the very piano the piece goes to is
+//! piece's notes (they share the channel), and so does a key he lets go in a pause before the
+//! pedal is down again; and the pedal of the very piano the piece goes to is
 //! its own: Gamme never sends it, and does not let it up.
 //!
 //! The MIDI library (`midir`, on ALSA) is behind [`Ports`] and [`Wire`], so that the tests open
@@ -66,8 +67,8 @@ const IDLE_TICK: Duration = Duration::from_millis(50);
 /// The longest time the thread catches up on after a stall (a suspended laptop, a busy machine):
 /// what is past it is dropped, not played all at once.
 const MAX_CATCH_UP: usize = 50;
-/// How long the player's pedal stays up at least, once let up, when the piece plays on at once (a
-/// seek): a piano that catches a note still dying as the pedal goes down again needs a moment to
+/// How long the player's pedal stays up at least, once let up, when the piece plays on (a seek),
+/// or the player does, at once: a piano that catches a note still dying as the pedal goes down again needs a moment to
 /// damp it.
 const PEDAL_UP: Duration = Duration::from_millis(50);
 /// How often the thread looks for its port in the list.
@@ -360,6 +361,9 @@ struct State {
     pedal: u8,
     /// Since when that pedal is up on the device though the player holds it.
     pedal_up: Option<Instant>,
+    /// Whether the player did what brings that pedal down again (a key, a move of the pedal),
+    /// even in a pause.
+    pedal_wanted: bool,
     /// Whether the pedal may hold notes of the piece whose key was let go.
     sustained: bool,
     /// Nothing is sent once the link is closed: a key that comes late stays silent.
@@ -383,6 +387,7 @@ impl Link {
                 owed: [false; 128],
                 pedal: 0,
                 pedal_up: None,
+                pedal_wanted: false,
                 sustained: false,
                 closed: false,
             }),
@@ -422,8 +427,9 @@ impl Link {
     fn live_on(&self, key: u8, velocity: u8, echo: bool) {
         let mut state = self.state.lock().expect("the MIDI port's lock");
         state.live[usize::from(key & 127)] = true;
-        // His notes have his pedal, in a pause too: the piece's were let go before.
-        self.pedal_down_again(&mut state);
+        // His notes have his pedal, in a pause too: now, or as soon as the piece's are damped.
+        state.pedal_wanted = state.pedal_up.is_some();
+        self.pedal_down_when_due(&mut state, Instant::now());
         if echo {
             self.send(
                 &mut state,
@@ -448,28 +454,35 @@ impl Link {
     fn live_pedal(&self, value: u8) {
         let mut state = self.state.lock().expect("the MIDI port's lock");
         state.pedal = value & 127;
-        state.pedal_up = None;
+        if state.pedal > 0 && state.pedal_up.is_some() {
+            state.pedal_wanted = true;
+            self.pedal_down_when_due(&mut state, Instant::now());
+            return;
+        }
         if state.pedal == 0 {
+            state.pedal_up = None;
             state.sustained = false;
         }
         self.send(&mut state, &[0xB0 | CHANNEL, 64, value & 127]);
     }
 
-    /// The piece plays: the pedal let up by [`Link::release_piece`] goes down again, once it was
-    /// up for [`PEDAL_UP`].
-    fn piece_plays(&self, now: Instant) {
+    /// Each look of the clock's thread: the pedal let up by [`Link::release_piece`] goes down
+    /// again when it is due and the piece plays, or the player wants it.
+    fn look_at_pedal(&self, now: Instant, playing: bool) {
         let mut state = self.state.lock().expect("the MIDI port's lock");
+        if playing || state.pedal_wanted {
+            self.pedal_down_when_due(&mut state, now);
+        }
+    }
+
+    /// The device has the pedal as the player holds it again, if it was let up for [`PEDAL_UP`].
+    fn pedal_down_when_due(&self, state: &mut State, now: Instant) {
         if state
             .pedal_up
             .is_some_and(|since| now.saturating_duration_since(since) >= PEDAL_UP)
         {
-            self.pedal_down_again(&mut state);
-        }
-    }
-
-    /// The device has the pedal as the player holds it again, if it was let up.
-    fn pedal_down_again(&self, state: &mut State) {
-        if state.pedal_up.take().is_some() {
+            state.pedal_up = None;
+            state.pedal_wanted = false;
             let value = state.pedal;
             self.send(state, &[0xB0 | CHANNEL, 64, value]);
         }
@@ -491,7 +504,12 @@ impl Link {
     /// at the loop's seam (`seam`), where the piece plays on.
     fn release_piece(&self, seam: bool) {
         let mut state = self.state.lock().expect("the MIDI port's lock");
-        state.sustained |= state.sustains() && state.piece.contains(&true);
+        let sounds = state.piece.contains(&true);
+        state.sustained |= state.sustains() && sounds;
+        if sounds && state.pedal_up.is_some() {
+            // Two seeks in a row: these notes need their moment too.
+            state.pedal_up = Some(Instant::now());
+        }
         for key in 0..128u8 {
             let at = usize::from(key);
             if !std::mem::take(&mut state.piece[at]) {
@@ -505,6 +523,7 @@ impl Link {
         }
         if !seam && std::mem::take(&mut state.sustained) {
             state.pedal_up = Some(Instant::now());
+            state.pedal_wanted = false;
             self.send(&mut state, &[0xB0 | CHANNEL, 64, 0]);
         }
         if !state.live.iter().any(|held| *held) {
@@ -730,6 +749,7 @@ fn drive(
         }
         let now = Instant::now();
         let playing = clock.playing();
+        link.look_at_pedal(now, playing);
         // A play starts from now, not from the last look, which was a pause ago.
         let elapsed = if was_playing {
             now - last
@@ -740,7 +760,6 @@ fn drive(
         last = now;
         was_playing = playing;
         if playing {
-            link.piece_plays(now);
             if frames > 0 {
                 renderer.render(&mut left[..frames], &mut right[..frames]);
             }
@@ -1780,6 +1799,7 @@ mod tests {
         let opened = playing_with_the_pedal_down();
         opened.clock.pause();
         until("All Notes Off", || opened.silenced());
+        std::thread::sleep(PEDAL_UP * 2);
         let before = opened.sent().len();
         opened.midi.live().note_on(72, 100);
         assert_eq!(
@@ -1791,6 +1811,54 @@ mod tests {
         opened.clock.seek_ms(12_000.);
         std::thread::sleep(IDLE_TICK * 3);
         assert_eq!(pedals(&opened.ports), [100, 0, 100]);
+    }
+
+    /// The piece's notes are given `PEDAL_UP` to be damped, whatever the player does meanwhile.
+    /// The instants are the test's own: no sleep, no thread.
+    #[test]
+    fn a_key_or_the_pedal_moved_right_after_a_pause_waits_for_the_pieces_notes_to_die() {
+        let ports = FakePorts::new(&["Digital Piano MIDI 1 20:0"], &[]);
+        let port = ports.outputs().remove(0);
+        let wire = ports.connect_output(&port).unwrap();
+        let link = Link::new(wire, Arc::default(), &port);
+        link.live_pedal(100);
+        link.note_on(60, 90);
+        link.release_piece(false);
+        assert_eq!(pedals(&ports), [100, 0]);
+        // Let up at an instant to come: never long enough ago for this test's own calls.
+        let up = Instant::now() + Duration::from_secs(3_600);
+        link.state.lock().unwrap().pedal_up = Some(up);
+        // Paused, and the player does nothing: it stays up.
+        link.look_at_pedal(up + PEDAL_UP, false);
+        assert_eq!(pedals(&ports), [100, 0]);
+        link.live_on(72, 100, true);
+        link.live_pedal(101);
+        link.look_at_pedal(up + PEDAL_UP / 2, false);
+        assert_eq!(pedals(&ports), [100, 0], "not yet");
+        // Paused still: he wants it, as he holds it now.
+        link.look_at_pedal(up + PEDAL_UP, false);
+        link.look_at_pedal(up + PEDAL_UP * 2, false);
+        assert_eq!(pedals(&ports), [100, 0, 101]);
+    }
+
+    #[test]
+    fn a_second_seek_gives_its_notes_their_moment_with_the_pedal_up() {
+        let ports = FakePorts::new(&["Digital Piano MIDI 1 20:0"], &[]);
+        let port = ports.outputs().remove(0);
+        let wire = ports.connect_output(&port).unwrap();
+        let link = Link::new(wire, Arc::default(), &port);
+        link.live_pedal(100);
+        link.note_on(60, 90);
+        link.release_piece(false);
+        let first = link.state.lock().unwrap().pedal_up.unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        link.note_on(64, 90);
+        link.release_piece(false);
+        link.look_at_pedal(first + PEDAL_UP, true);
+        assert_eq!(pedals(&ports), [100, 0], "counted from the second seek");
+        let second = link.state.lock().unwrap().pedal_up.unwrap();
+        link.look_at_pedal(second + PEDAL_UP, true);
+        assert_eq!(pedals(&ports), [100, 0, 100]);
     }
 
     #[test]

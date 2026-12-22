@@ -209,8 +209,9 @@ Known limits:
   longer (or the input is chosen again in the settings);
 - on a MIDI output your sustain pedal goes on the piece's channel, so while you hold it the
   piece's notes ring on too, as they would on the piano itself. On a pause, a seek or the end of
-  the piece it is let up for you, which also ends the notes you hold by the pedal alone, and it is
-  down again once the piece plays on or you strike a key. The pedal of the very piano the piece
+  the piece it is let up for you, which also ends the notes you hold by the pedal alone (a key you let
+  go in the pause included), and it is down again once the piece plays on, or you strike a key or
+  move the pedal. The pedal of the very piano the piece
   goes to is its own: it may still hold the piece's notes until you let it up.
 
 ## MIDI out and the settings
