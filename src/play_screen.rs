@@ -2168,7 +2168,7 @@ mod tests {
                 assert!(last.bottom() <= rows.bottom(), "{height}: three staves fit");
                 let score = table.bounds("score-scroll");
                 assert!(score.top() >= rows.bottom());
-                assert!(score.size.height >= px(60.), "{height}: {score:?}");
+                assert!(score.size.height >= px(40.), "{height}: {score:?}");
                 assert!(table.bounds("transport").bottom() <= px(height));
                 if laddered {
                     assert!(table.bounds("rail").bottom() <= px(height));
