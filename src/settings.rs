@@ -259,6 +259,15 @@ impl SettingsPage {
         .detach();
     }
 
+    /// The button's look: the input chosen is connected to again too, which may have died without
+    /// a sign (`midi_in.rs`), since a choice made already cannot be made again in its list.
+    fn look_again(&mut self, cx: &mut Context<Self>) {
+        if self.read && self.settings.midi_in.is_some() {
+            self.midi_in.choose(self.settings.midi_in.clone());
+        }
+        self.look(cx);
+    }
+
     fn back(&mut self, cx: &mut Context<Self>) {
         cx.emit(Back);
     }
@@ -678,7 +687,7 @@ impl Render for SettingsPage {
             },
         )
         .disabled(self.looking)
-        .on_click(cx.listener(|this, _, _, cx| this.look(cx)));
+        .on_click(cx.listener(|this, _, _, cx| this.look_again(cx)));
 
         div()
             .id("settings")
@@ -774,14 +783,15 @@ impl Render for SettingsPage {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::{TestAppContext, px, size};
 
     use super::{PortInfo, SettingsPage, latency_text, mib, port_choice};
     use crate::effects::{self, Effects, Strength};
-    use crate::midi_in::MidiIn;
+    use crate::midi_in::{Keys, MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
     use crate::{config, soundfont, theme};
 
@@ -810,6 +820,77 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| effects::current(cx)), strong);
         assert_eq!(config::read(&kept).unwrap().effects, strong);
+    }
+
+    /// Each key and its velocity, and the pedal's values.
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<(u8, u8)>>, Mutex<Vec<u8>>);
+
+    impl Keys for Heard {
+        fn played(&self, played: Played, _: &PortInfo) {
+            self.0.lock().unwrap().push((played.key, played.velocity));
+        }
+
+        fn pedal(&self, pedal: Pedal, _: &PortInfo) {
+            self.1.lock().unwrap().push(pedal.value);
+        }
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "waited for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn look_again_connects_to_the_input_chosen_again_and_leaves_no_note_ringing(
+        cx: &mut TestAppContext,
+    ) {
+        const KEYBOARD: &str = "Stage Keys MIDI 1 40:0";
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let folder = tempfile::tempdir().unwrap();
+        let (kept, data) = (folder.path().join("config"), folder.path().join("data"));
+        let ports = Arc::new(FakePorts::new(&[], &[KEYBOARD]));
+        let midi_in = MidiIn::start(ports.clone(), || None);
+        let heard = Arc::new(Heard::default());
+        let _attached = midi_in.attach(heard.clone());
+        let folders = (Some(kept), Some(data));
+        let given = ports.clone();
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            SettingsPage::kept_in(folders, given, midi_in, window, cx)
+        });
+        cx.run_until_parked();
+        until("the keyboard", || ports.input_connections() == 1);
+
+        // Every port: the button lists them, as it always did.
+        page.update(cx, |page, cx| page.look_again(cx));
+        cx.run_until_parked();
+        let looks = ports.looks();
+        until("two looks", || ports.looks() >= looks + 2);
+        assert_eq!(ports.input_connections(), 1);
+
+        let keyboard = Some("Stage Keys MIDI 1".to_owned());
+        page.update(cx, |page, cx| page.choose_input(keyboard, cx));
+        cx.run_until_parked();
+        until("the choice", || ports.input_connections() == 2);
+        until("a key held", || ports.send_from(KEYBOARD, &[0x90, 60, 100]));
+        assert!(ports.send_from(KEYBOARD, &[0xB0, 64, 127]));
+        page.update(cx, |page, cx| page.look_again(cx));
+        cx.run_until_parked();
+        until("connected to again", || ports.input_connections() == 3);
+        assert_eq!(*heard.0.lock().unwrap(), [(60, 100), (60, 0)]);
+        assert_eq!(*heard.1.lock().unwrap(), [127, 0]);
+        until("the keyboard heard again", || {
+            ports.send_from(KEYBOARD, &[0x90, 62, 100])
+        });
     }
 
     fn port(id: &str, name: &str) -> PortInfo {
