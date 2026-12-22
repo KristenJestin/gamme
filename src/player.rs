@@ -30,7 +30,7 @@ use crate::clock::{Clock, Speed};
 use crate::piano::{self, Hands};
 use crate::practice::Chords;
 use crate::soundfont::{self, Fetcher, Font, Progress};
-use crate::timeline::Timeline;
+use crate::timeline::{PartHand, Timeline};
 use crate::touch::Touch;
 
 /// How long a player that goes waits for its output to be closed: a port that does not answer
@@ -207,8 +207,8 @@ impl Player {
         let chords = Chords::of(&timeline);
         Self {
             clock: Clock::with_marks(timeline.duration_ms(), &chords.marks(&timeline)),
+            hands: Hands::of(&timeline),
             timeline: Arc::new(timeline),
-            hands: Hands::both(),
             chords: Arc::new(chords),
             data,
             font,
@@ -318,6 +318,23 @@ impl Player {
         } else {
             self.play();
         }
+    }
+
+    /// Gives the piece's parts to `hands`, one per part. The piece is paused where it stands, what
+    /// sounds of it let go; the output stays open, or goes on being made ready, and reads the new
+    /// hands from the same atomics as before.
+    pub fn give_hands(&mut self, hands: &[PartHand]) {
+        let at = self.clock.position_ms();
+        self.pause();
+        let timeline = self.timeline.with_hands(hands);
+        let chords = Chords::of(&timeline);
+        self.hands.give(&timeline);
+        self.clock.set_gates(&chords.marks(&timeline).gates_ms);
+        self.timeline = Arc::new(timeline);
+        self.chords = Arc::new(chords);
+        // A seek, not the pause alone: played again before the output rendered anything of the pause,
+        // the notes that sounded are let go all the same, and the chords released are owed again.
+        self.clock.seek_ms(at);
     }
 
     pub fn set_speed(&self, percent: u32) {
@@ -1107,6 +1124,44 @@ mod tests {
         assert_eq!(piano.ringing(), [64]);
         ports.send_from(KEYBOARD, &[0xB0, 64, 0]);
         assert!(piano.ringing().is_empty());
+        drop(player);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// The hands changed while the bass sounds on a MIDI port, and the piece played again at once.
+    #[test]
+    fn hands_given_on_a_midi_output_end_what_sounds_and_keep_the_port_open() {
+        const BASS: u8 = 48;
+        let data = temp("player-hands-midi");
+        let ports = Arc::new(FakePorts::new(&["Test piano 20:0"], &[]));
+        let bytes = include_bytes!("../tests/fixtures/three-voices.mid");
+        let midi = MidiOut::new(
+            ports.clone(),
+            "Test piano".into(),
+            Arc::new(Deviceless::default()),
+        );
+        let mut player = Player::new(
+            Timeline::from_smf(bytes).unwrap(),
+            data.clone(),
+            font(),
+            Arc::new(Serves(Arc::new(AtomicBool::new(true)))),
+            Arc::new(midi),
+        );
+        player.play();
+        let sent = |status: u8| {
+            let sent = ports.sent();
+            sent.iter().filter(|m| m[..2] == [status, BASS]).count()
+        };
+        until("the bass", || sent(0x90) == 1);
+        // It lasts 2 s: only the change of hands ends it so soon.
+        player.give_hands(&[PartHand::Right; 3]);
+        assert!(!player.clock.playing());
+        assert!(player.chords.get(crate::clock::Wait::Left, 0).is_none());
+        player.play();
+        until("the bass let go", || sent(0x80) > 0);
+        assert!(player.clock.position_ms() < 1_900.);
+        assert_eq!((sent(0x90), ports.connections()), (1, 1));
+        assert_eq!(player.sound(), Sound::Ready);
         drop(player);
         let _ = std::fs::remove_dir_all(data);
     }
