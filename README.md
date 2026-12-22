@@ -105,6 +105,11 @@ key (perfect pink, good green, late amber, missed grey), with its word rising ov
 around the note on the score. A wrong key flashes red on the key. A miss is said once the note's
 time is past, so it shows a little after the note has gone by.
 
+**Hit effects** are a prototype, off until you turn them on in the settings: light, particles and a
+word that pops on a perfect note, the combo's count at 10, 25, 50…, a short shake on a wrong key, a
+little dust on a missed note, a bounce of the keys you strike. They are drawn over the falling notes
+and change nothing of the clock, the judgements or the sound.
+
 The row under the transport keeps the run's account:
 
 - **Score**: a note is worth 100 when perfect, 70 when good, 30 when late, nothing when missed,
@@ -157,6 +162,7 @@ Vulkan loader with a driver.
 gamme --version            # the version, the channel and the commit
 gamme piece.musicxml       # opens a piece without importing it
 gamme piece.mxl --at 30 --play --view falling   # from 0:30, playing, falling notes only
+gamme effects --show combo --strength medium    # the hit effects (a prototype), on fake judgements
 gamme update               # the latest build of the channel you are on
 gamme update --channel beta
 gamme update --channel alpha --branch feat/2-play
@@ -249,6 +255,8 @@ The **settings page** (the Settings button of the home screen) chooses:
   and what is kept stays within ±250 ms. It needs a MIDI keyboard plugged in, and says which output
   it measured (the built-in piano when a MIDI output could not be used). A value missing, or one
   this version cannot take, reads as 0;
+- **Hit effects** (a prototype): their strength (*Off*, the default, *Light*, *Medium* or *Strong*),
+  each effect on its own, and a preview whose buttons show each kind on fake judgements;
 - **Colours**: Gamme's Nocturne or Omarchy's theme (see Brand).
 
 The choices apply at once and are kept in `$XDG_CONFIG_HOME/gamme/settings.json` (`~/.config/gamme`,
@@ -256,7 +264,7 @@ the folder `0700`, the file `0600`, written atomically), except the colours, whi
 folder. `gamme play` uses them too.
 
 Saving never loses what this version does not understand: a key it does not know (one a newer
-Gamme wrote) is written back as it was, a `touch` or `latency_ms` it cannot read stays as the file
+Gamme wrote) is written back as it was, a `touch`, `latency_ms` or `effects` it cannot read stays as the file
 had it until you change that setting, and a file it cannot read at all (broken JSON, a port of the
 wrong type) is kept as `settings.json.unreadable` before a choice replaces it with the defaults.
 
