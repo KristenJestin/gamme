@@ -876,7 +876,7 @@ mv "$bin/gamme" "$home/apps/gamme"
 ln -s ../../apps/gamme "$bin/gamme"
 install_sh --uninstall
 check "--uninstall: a link goes with the launcher's files, the binary it leads to stays" \
-  eval 'exited 0 && all_removed && [ -x "$home/apps/gamme" ]'
+  eval 'exited 0 && all_removed && [ -x "$home/apps/gamme" ] && said "apps/gamme is left as it is"'
 ln -s ../../gone/gamme "$bin/gamme"
 install_sh --uninstall
 check "--uninstall: a link that leads nowhere goes" eval 'exited 0 && all_removed'
@@ -1315,7 +1315,7 @@ else
   } &
   tar_folder=
   check "--uninstall of a link while an update replaces the binary it leads to: no launcher file is left" \
-    eval 'uninstall_meeting "$!" "$tmp/updated-link" && exited 0 && [ "$other" -eq 0 ] &&
+    eval 'uninstall_meeting "$!" "$tmp/updated-link" && [ -e "$tmp/asked" ] && exited 0 && [ "$other" -eq 0 ] &&
       said "is now $n.1.1" && linked_updated && all_removed'
 
   # Channels, remembered between updates.

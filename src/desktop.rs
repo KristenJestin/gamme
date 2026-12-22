@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// The package's own entry says `Exec=gamme`; the written one names the binary.
 const EXEC: &str = "Exec=";
 
-fn entry_path(data_home: &Path) -> PathBuf {
+pub fn entry_path(data_home: &Path) -> PathBuf {
     data_home.join("applications/gamme.desktop")
 }
 
