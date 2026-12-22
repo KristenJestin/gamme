@@ -209,8 +209,28 @@ desktop_files() {
   say "Added Gamme to the application launcher ($3)."
 }
 
+# Removes what a `gamme update` killed midway left in the folder $1, by the rule `src/update.rs`
+# follows: a folder named exactly `.gamme-update-<pid>-<n>`, the user's own and no link, whose
+# process is gone and which no running update holds locked. In doubt it stays: without /proc or
+# `flock` nothing says that it is not in use.
+clear_leftovers() {
+  [ -d "/proc/$$" ] || return 0
+  command -v flock >/dev/null 2>&1 || return 0
+  for left in "$1"/.gamme-update-*; do
+    rest=${left##*/.gamme-update-}
+    case "$rest" in *-[0-9] | *-[1-9][0-9]) ;; *) continue ;; esac
+    pid=${rest%-*}
+    case "$pid" in '' | 0* | *[!0-9]*) continue ;; esac
+    if [ -L "$left" ] || [ ! -d "$left" ] || [ ! -O "$left" ] || [ -e "/proc/$pid" ]; then
+      continue
+    fi
+    flock -n "$left" rm -rf "$left" 2>/dev/null || true
+  done
+}
+
 # Removes what an install wrote, the files named here: no clone nor archive needed.
 uninstall() {
+  clear_leftovers "$1"
   rm -f "$1/gamme" "$1/.gamme.new"
   removed="$1/gamme"
   # The icon is an SVG and a PNG at each size: every folder of the theme, whichever sizes a
@@ -367,6 +387,7 @@ main() {
   updating=no
   if [ -e "$bin/gamme" ]; then updating=yes; fi
   mkdir -p "$bin"
+  clear_leftovers "$bin"
   # Beside it, then renamed over it: a running Gamme keeps its own file.
   install -m 0755 "$work/unpacked/$folder/gamme" "$bin/.gamme.new"
   mv -f "$bin/.gamme.new" "$bin/gamme"

@@ -210,9 +210,10 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
 - **Then** `~/.local/bin/gamme --version` is run and printed. A binary that does not answer (a
   system library missing) stays installed, and that is said. It also says when `~/.local/bin` is
   not in `PATH`.
+- **What a killed update left** beside the binary is removed ("Updating", "Leftovers").
 - **`--uninstall`** needs no clone, no archive and no network: it removes `gamme`,
   `applications/gamme.desktop` and the icon (`icons/hicolor/*/apps/gamme.svg` and `.png`), and
-  keeps the config and the state.
+  what a killed update left, and keeps the config and the state.
 
 `GAMME_RELEASES` names another root of the API than
 `https://api.github.com/repos/KristenJestin/gamme`, for tests: `tools/test-install.sh` serves
@@ -283,6 +284,13 @@ former binary until it is closed.
 - **The same version is not installed again**: it says so and replaces nothing. **An older one
   is refused**, whether it is the latest of the channel (a numbering change left it below this
   build) or the version asked for. `--force` installs either.
+- **Leftovers**: an update killed midway leaves its folder beside the binary. The next `gamme
+  update`, even one with nothing to install, `install.sh` once it has a build to install, or
+  `install.sh --uninstall` removes it, and only it: a folder named exactly
+  `.gamme-update-<pid>-<n>`, the user's own and no link, whose process is gone and which no
+  running update holds locked. An install killed midway leaves `.gamme.new`: the next install
+  writes over it, and `gamme update` removes it once it is an hour old, as its name says no
+  process. In doubt a leftover stays (`install.sh` needs `flock` to tell).
 - A wrong use of the options exits 2, a failure 1.
 
 `GAMME_RELEASES`, as for `install.sh`, names the API's root for tests; `tools/test-install.sh`

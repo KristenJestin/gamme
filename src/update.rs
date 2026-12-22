@@ -140,6 +140,10 @@ pub fn run(request: Request) -> Result<ExitCode> {
         kept.branch
             .filter(|_| kept.channel.as_deref() == Some(&channel))
     });
+    let binary = std::env::current_exe()?.canonicalize()?;
+    if let Some(dir) = binary.parent() {
+        clear_leftovers(dir);
+    }
     if !chosen && wanted.is_none() && kept.channel.is_some() {
         match (channel.as_str(), branch.as_deref()) {
             ("alpha", Some(branch)) => println!(
@@ -164,10 +168,7 @@ pub fn run(request: Request) -> Result<ExitCode> {
         if new == this && !force {
             println!("Gamme is already {this}: nothing to update (--force installs it again).");
             // The binary may have moved since the entry was written.
-            let followed = std::env::current_exe()
-                .and_then(|binary| binary.canonicalize())
-                .and_then(|binary| desktop::follow(&data_home, &binary));
-            if let Err(error) = followed {
+            if let Err(error) = desktop::follow(&data_home, &binary) {
                 eprintln!("gamme: the launcher entry was not updated: {error}");
             }
             if chosen {
@@ -198,7 +199,6 @@ pub fn run(request: Request) -> Result<ExitCode> {
         )
         .into());
     }
-    let binary = std::env::current_exe()?.canonicalize()?;
     let version = replace(&data_home, &binary, &name, &archive)?;
     println!("{} is now {version}.", binary.display());
     if chosen {
@@ -472,6 +472,11 @@ fn replace(data_home: &Path, binary: &Path, name: &str, archive: &[u8]) -> Resul
     use std::os::unix::fs::OpenOptionsExt as _;
     let dir = binary.parent().ok_or("the binary has no folder")?;
     let work = tempfile_dir(dir)?;
+    // Locked until this ends, however it ends: `clear_leftovers` of another update leaves it. A file
+    // system without locks leaves the process's id in its name to say so.
+    let _held = std::fs::File::open(&work)
+        .ok()
+        .filter(|folder| folder.try_lock().is_ok());
     let unpacked = (|| -> Result<String> {
         let file = work.join(name);
         std::fs::OpenOptions::new()
@@ -507,7 +512,7 @@ fn replace(data_home: &Path, binary: &Path, name: &str, archive: &[u8]) -> Resul
 fn tempfile_dir(dir: &Path) -> Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt as _;
     for n in 0..100 {
-        let path = dir.join(format!(".gamme-update-{}-{n}", std::process::id()));
+        let path = dir.join(work_name(std::process::id(), n));
         match std::fs::DirBuilder::new().mode(0o700).create(&path) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -515,6 +520,62 @@ fn tempfile_dir(dir: &Path) -> Result<PathBuf> {
         }
     }
     Err("cannot make a folder beside the binary".into())
+}
+
+/// The name of the folder the process `pid` unpacks in; `install.sh` knows it too.
+fn work_name(pid: u32, n: u32) -> String {
+    format!(".gamme-update-{pid}-{n}")
+}
+
+/// The process that made the folder of this name, when `work_name` made it, to the letter.
+fn made_by(name: &str) -> Option<u32> {
+    let (pid, n) = name.strip_prefix(".gamme-update-")?.split_once('-')?;
+    let (pid, n) = (pid.parse().ok()?, n.parse().ok()?);
+    (pid > 0 && n < 100 && work_name(pid, n) == name).then_some(pid)
+}
+
+/// Whether no process has this id, for certain: false when `/proc` cannot say.
+fn is_gone(pid: u32) -> bool {
+    Path::new("/proc/self").exists()
+        && matches!(Path::new(&format!("/proc/{pid}")).try_exists(), Ok(false))
+}
+
+/// Removes what an update or an install killed midway left in `dir`, a folder the user shares with
+/// other programs. Only what is certainly that, the user's own and no link: an update's folder whose
+/// process is gone and which nothing holds locked, and `install.sh`'s file once it is an hour old,
+/// as its name says no process and it is renamed as soon as it is written. The rest stays, and so
+/// does what cannot be removed: the update does not depend on it.
+fn clear_leftovers(dir: &Path) {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+    // SAFETY: it takes nothing, only reads the process's own user and cannot fail.
+    let user = unsafe { libc::geteuid() };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let path = entry.path();
+        if name == ".gamme.new" {
+            // The entry's own metadata: a link is not followed.
+            let left = entry.metadata().is_ok_and(|file| {
+                let age = file.modified().ok().and_then(|at| at.elapsed().ok());
+                file.is_file() && file.uid() == user && age.is_some_and(|age| age > HOUR)
+            });
+            if left {
+                let _ = std::fs::remove_file(&path);
+            }
+        } else if name.to_str().and_then(made_by).is_some_and(is_gone) {
+            // Opened as a folder and not through a link, then locked until it is removed.
+            let folder = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(&path);
+            if let Ok(folder) = folder
+                && folder.metadata().is_ok_and(|folder| folder.uid() == user)
+                && folder.try_lock().is_ok()
+            {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -648,6 +709,28 @@ mod tests {
         assert!(exact("0.2.0-beta.12").is_ok());
         for bad in ["1.2", "v1.2.3", "01.2.3", "1.2.3/../x", "1.2.3+build", ""] {
             assert!(exact(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_very_name_of_an_update_s_folder_is_one() {
+        assert_eq!(made_by(&work_name(4321, 0)), Some(4321));
+        assert_eq!(made_by(&work_name(4321, 99)), Some(4321));
+        for other in [
+            ".gamme-update-4321",
+            ".gamme-update-4321-",
+            ".gamme-update-4321-100",
+            ".gamme-update-4321-0.bak",
+            ".gamme-update-4321-0-1",
+            ".gamme-update-4321-00",
+            ".gamme-update-04321-0",
+            ".gamme-update-+4321-0",
+            ".gamme-update-0-0",
+            ".gamme-update--0",
+            ".gamme-update-mine-0",
+            "gamme-update-4321-0",
+        ] {
+            assert_eq!(made_by(other), None, "{other}");
         }
     }
 
