@@ -1651,29 +1651,150 @@ mod tests {
         assert!(fake.nothing_left());
     }
 
+    /// Whether an update holds the folder of `fake`'s binary.
+    fn is_held(fake: &Fake) -> bool {
+        let folder = std::fs::File::open(fake.binary().parent().unwrap()).unwrap();
+        matches!(folder.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    }
+
+    #[test]
+    fn the_build_in_place_is_read_and_replaced_while_the_folder_is_held() {
+        let fake = Fake::new("0.3.0", "stable", "main");
+        let held = std::cell::RefCell::new(Vec::new());
+        let version = replace(
+            &fake.here().data_home,
+            &fake.binary(),
+            "gamme-0.4.0-x86_64-linux.tar.gz",
+            &archive("0.4.0", "echo 'gamme 0.4.0 (stable, 0123456789ab)'"),
+            || {
+                held.borrow_mut().push(("read", is_held(&fake)));
+                None
+            },
+            |path| {
+                if path.is_dir() {
+                    held.borrow_mut().push(("replaced", is_held(&fake)));
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(version.unwrap(), "0.4.0");
+        assert_eq!(held.into_inner(), [("read", true), ("replaced", true)]);
+        assert!(!is_held(&fake));
+    }
+
     #[test]
     fn an_update_waits_for_another_s_turn_then_keeps_its_newer_build() {
         let fake = Fake::new("0.3.0", "stable", "main");
         let other = std::fs::File::open(fake.binary().parent().unwrap()).unwrap();
         other.lock().unwrap();
+        let ended = AtomicBool::new(false);
         let (ready, unpacked) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
-            let fake = &fake;
+            let (fake, ended) = (&fake, &ended);
             let update = scope.spawn(move || {
-                update(fake, |_| {
-                    let _ = ready.send(());
-                    Ok(())
-                })
+                let binary = fake.binary();
+                replace(
+                    &fake.here().data_home,
+                    &binary,
+                    "gamme-0.4.0-x86_64-linux.tar.gz",
+                    &archive("0.4.0", "echo 'gamme 0.4.0 (stable, 0123456789ab)'"),
+                    || {
+                        assert!(ended.load(Relaxed), "it did not wait");
+                        newer_in_place(&binary, &Version::parse("0.4.0").unwrap(), None)
+                    },
+                    |_| {
+                        let _ = ready.send(());
+                        Ok(())
+                    },
+                )
                 .unwrap()
             });
             unpacked.recv().unwrap();
-            std::thread::sleep(Duration::from_millis(300));
-            assert_eq!(fake.installed(), "0.3.0", "it did not wait");
             fake.put_version("0.5.0");
+            ended.store(true, Relaxed);
             drop(other);
             assert_eq!(update.join().unwrap(), "0.5.0");
         });
         assert_eq!(fake.installed(), "0.5.0");
+        assert!(fake.nothing_left());
+    }
+
+    /// Whether the folder of the binary is held while `act` keeps a channel: the file it writes is a
+    /// pipe, where it waits for whoever reads it.
+    fn held_while_kept(fake: &Fake, act: impl FnOnce() + Send) -> bool {
+        let state = fake.here().state;
+        config::private_folder(&state).unwrap();
+        let pipe = state.join(format!("{CHOICE}.{}.tmp", std::process::id()));
+        let made = Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                act();
+                // It wrote nothing: the reader is let go.
+                let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
+            });
+            let mut kept = std::fs::File::open(&pipe).unwrap();
+            let held = is_held(fake);
+            std::io::copy(&mut kept, &mut std::io::sink()).unwrap();
+            held
+        })
+    }
+
+    #[test]
+    fn the_channel_is_kept_while_the_folder_is_held() {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        let here = fake.here();
+        let offer = newer(check(&fake));
+        // A pipe cannot be flushed to the disk: what is kept is not looked at here.
+        assert!(held_while_kept(&fake, || {
+            here.install(&offer, &Watch::default()).unwrap();
+        }));
+        assert_eq!(fake.installed(), "0.4.0");
+        assert!(held_while_kept(&fake, || {
+            let _ = here.follow("stable");
+        }));
+        assert!(!is_held(&fake));
+    }
+
+    #[test]
+    fn a_channel_chosen_since_a_build_was_found_is_not_undone() {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        let here = fake.here();
+        let offer = newer(check(&fake));
+        here.follow("stable").unwrap();
+        let installed = here.install(&offer, &Watch::default());
+        assert!(installed.is_err(), "{installed:?}");
+        assert_eq!(fake.installed(), "0.4.0-beta.2");
+        assert_eq!(here.following().channel, "stable");
+        assert!(fake.nothing_left());
+    }
+
+    #[test]
+    fn a_cancel_is_heard_while_another_update_holds_the_folder() {
+        let fake = Fake::new("0.3.0", "stable", "main");
+        // The new build says when it ran: it is unpacked then, and only the other's turn is left.
+        let ran = fake.config();
+        let says = "echo 'gamme 0.4.0 (stable, 0123456789ab)'";
+        let script = format!("{says}; : >'{}'", ran.display());
+        fake.release_of("0.4.0", "", archive("0.4.0", &script));
+        let here = fake.here();
+        let offer = newer(check(&fake));
+        let other = std::fs::File::open(fake.binary().parent().unwrap()).unwrap();
+        other.lock().unwrap();
+        let watch = Watch::default();
+        let error = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !ran.exists() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                watch.cancel();
+            });
+            here.install(&offer, &watch).unwrap_err()
+        });
+        assert!(error.is::<Cancelled>(), "{error}");
+        assert_eq!(fake.installed(), "0.3.0");
         assert!(fake.nothing_left());
     }
 
@@ -1687,6 +1808,8 @@ mod tests {
         };
         let (stable, beta) = (of("stable", None), of("beta", None));
         let (x, y) = (of("alpha", Some("feat/x")), of("alpha", Some("feat/y")));
+        // Every wrong line is said, not the first alone.
+        let mut wrong = Vec::new();
         for (there, new, asked, stays) in [
             ("0.5.0", "0.4.0", &None, true),
             ("0.5.0", "0.5.0", &None, false),
@@ -1705,12 +1828,11 @@ mod tests {
             let fake = Fake::new(there, "stable", "main");
             let new = Version::parse(new).unwrap();
             let kept = newer_in_place(&fake.binary(), &new, asked.as_ref());
-            assert_eq!(
-                kept.as_deref(),
-                stays.then_some(there),
-                "{there} in place, {new} for {asked:?}"
-            );
+            if kept.as_deref() != stays.then_some(there) {
+                wrong.push(format!("{there} in place, {new} for {asked:?}: {kept:?}"));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
         let fake = Fake::new("0.5.0", "stable", "main");
         fake.break_installed("a library is missing");
         let new = Version::parse("0.4.0").unwrap();

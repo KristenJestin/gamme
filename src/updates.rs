@@ -882,6 +882,26 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_channel_chosen_elsewhere_is_followed_rather_than_the_build_found(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        let updates = updates(&fake, false, cx);
+        // As `gamme update --channel` in a terminal does.
+        fake.here().follow("beta").unwrap();
+        fake.release("0.5.0-beta.1", "");
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert_eq!(fake.installed(), "0.3.0");
+        updates.read_with(cx, |updates, _| {
+            assert_eq!(updates.following().unwrap().channel, "beta");
+            match updates.state() {
+                State::Available(offer) => assert_eq!(offer.version.to_string(), "0.5.0-beta.1"),
+                other => panic!("{other:?}"),
+            }
+        });
+    }
+
+    #[gpui_kit::test]
     fn nothing_else_is_chosen_or_downloaded_while_a_channel_is_kept(cx: &mut TestAppContext) {
         let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
         fake.release("0.4.0", "");
