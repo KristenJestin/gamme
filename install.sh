@@ -233,7 +233,7 @@ clear_leftovers() {
 # install, is then between reading which build is in place and which channel is followed, and writing
 # them. Without `flock`, or a lock that never comes, the install asked for goes on.
 hold() {
-  if command -v flock >/dev/null 2>&1 && [ -r "$1" ]; then
+  if command -v flock >/dev/null 2>&1 && [ -r "$1/none" ]; then
     exec 9<"$1"
     flock -w 60 9 2>/dev/null || true
   fi
@@ -406,8 +406,8 @@ main() {
   clear_leftovers "$bin"
   # Beside it, then renamed over it: a running Gamme keeps its own file. In a folder of its own,
   # named as an update's (`clear_leftovers`): another install never writes the file renamed here.
-  mkdir -m 0700 "$bin/.gamme-update-$$-0" || fail "cannot make a folder in $bin: nothing was installed"
-  beside=$bin/.gamme-update-$$-0
+  mkdir -m 0700 "$bin/.gamme-update-1-0" || fail "cannot make a folder in $bin: nothing was installed"
+  beside=$bin/.gamme-update-1-0
   install -m 0755 "$work/unpacked/$folder/gamme" "$beside/gamme"
   # On the disk before the rename, which could reach it first: a power cut would leave the name on a
   # damaged binary. A `sync` that takes no file flushes everything, which does as well.

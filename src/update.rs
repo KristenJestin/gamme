@@ -886,7 +886,7 @@ fn gives(followed: &Following, version: &Version) -> bool {
 fn newer_in_place(binary: &Path, new: &Version, asked: Option<&Following>) -> Option<String> {
     let there = Version::parse(&version_said(binary).ok()?).ok()?;
     let left = asked.is_some_and(|asked| !gives(asked, &there));
-    (there > *new && !left).then(|| there.to_string())
+    (there > *new || left).then(|| there.to_string())
 }
 
 /// The version an archive is of, `0.3.0-beta.12` in `gamme-0.3.0-beta.12-x86_64-linux.tar.gz`.
@@ -1155,6 +1155,9 @@ fn hold(dir: &Path, watch: &Watch) -> Result<Held> {
     let Ok(folder) = std::fs::File::open(dir) else {
         return Ok(None);
     };
+    if dir.exists() {
+        return Ok(None);
+    }
     let until = Instant::now() + PLACED_WITHIN;
     loop {
         if watch.cancelled() {
