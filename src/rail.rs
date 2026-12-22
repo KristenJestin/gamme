@@ -8,8 +8,8 @@
 //!   step passed asks before it is practised again. Going on comes back to what is practised.
 //! - **The look**: it is read and set, so its texts and controls are the kit's; only the three
 //!   boxes and the words of a step passed, which are won, are in the game's pixel art (`pixel.rs`).
-//! - **On a low window** its middle scrolls: the passage stays above it, the map and the way out
-//!   under it.
+//! - **On a low window** only the steps scroll, to the one that counts: the passage stays above
+//!   them; the three runs, what to do next, the map and the way out under them.
 //! - **On a long piece** the map's cells are too narrow to click: two buttons go from one passage to
 //!   the next.
 //!
@@ -67,6 +67,21 @@ pub struct Rail {
     looking: Option<usize>,
     /// The step chosen in the passage shown, before it is practised.
     picked: Option<usize>,
+    /// Where the steps are scrolled to, on a low window.
+    scroll: ScrollHandle,
+    /// What the steps were last scrolled for.
+    scrolled: Option<InView>,
+}
+
+/// What says which step must be in view, and how much room the steps have: they are scrolled
+/// again when it changes, and left where the player scrolls them until then.
+#[derive(Clone, Copy, PartialEq)]
+struct InView {
+    passage: usize,
+    step: usize,
+    height: Pixels,
+    opening: bool,
+    waiting: bool,
 }
 
 impl EventEmitter<Ask> for Rail {}
@@ -78,6 +93,8 @@ impl Rail {
             names,
             looking: None,
             picked: None,
+            scroll: ScrollHandle::new(),
+            scrolled: None,
         }
     }
 
@@ -239,6 +256,31 @@ impl Rail {
             .child(line("rail-under", under))
     }
 
+    /// Scrolls the steps to the one that counts: the one picked, the one practised, else where he
+    /// stands in the passage looked at.
+    fn keep_in_view(&mut self, window: &Window) {
+        let ladder = self.coach.ladder();
+        let passage = self.passage();
+        let step = match (self.picked, self.looking) {
+            (Some(step), _) => step,
+            (None, None) => ladder.practised().1,
+            (None, Some(_)) if ladder.standing().0 == passage => ladder.standing().1,
+            (None, Some(_)) => 0,
+        };
+        let now = InView {
+            passage,
+            step,
+            height: window.viewport_size().height,
+            opening: self.coach.mode() == Mode::Opening,
+            waiting: ladder.waiting(),
+        };
+        if self.scrolled != Some(now) {
+            self.scrolled = Some(now);
+            // The last step is the first of the list.
+            self.scroll.scroll_to_item(STEPS.len() - 1 - step);
+        }
+    }
+
     /// The steps of the passage shown between two posts, the first at the bottom.
     fn ladder(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let shown = self.passage();
@@ -249,15 +291,27 @@ impl Rail {
             .collect();
         div()
             .relative()
-            .flex_none()
+            .flex_initial()
+            .min_h(px(RUNG + 2. * RUNG_GAP))
             .flex()
             .flex_col()
-            .gap(px(RUNG_GAP))
-            .py(px(RUNG_GAP))
-            .px(px(POST))
             .child(post().left_0())
             .child(post().right_0())
-            .children(rungs)
+            .child(
+                div()
+                    .id("rail-steps")
+                    .flex_initial()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .flex()
+                    .flex_col()
+                    .gap(px(RUNG_GAP))
+                    .py(px(RUNG_GAP))
+                    .px(px(POST))
+                    .children(rungs)
+                    .test_support(),
+            )
     }
 
     fn rung(&self, passage: usize, step: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -606,6 +660,7 @@ impl Render for Rail {
         if !self.shown() {
             return rail.test_support();
         }
+        self.keep_in_view(window);
         let leave = Button::quiet("rail-leave", "Leave the ladder")
             .tooltip("Play freely, with your own settings")
             .on_click(cx.listener(|rail, _, _, cx| rail.leave(cx)));
@@ -943,6 +998,48 @@ mod tests {
                 assert!(bounds.right() <= px(268.), "{id} at {height}");
             }
         }
+    }
+
+    /// The rail of a window of 560: what to do next is never under the edge, and the step it is
+    /// about is in view, on a long piece too.
+    #[gpui_kit::test]
+    fn a_low_window_keeps_what_to_do_next_and_the_step_in_view(cx: &mut TestAppContext) {
+        let (rail, _, cx) = rail(cx, 120, &[("1-4", 4)]);
+        cx.simulate_resize(size(px(268.), px(420.)));
+        cx.run_until_parked();
+        let bounds = |cx: &mut VisualTestContext, id: &'static str| {
+            cx.update(|window, _| window.find(id).bounds())
+        };
+        let in_view = |cx: &mut VisualTestContext, step: &'static str, below: &[&'static str]| {
+            let (steps, rung) = (bounds(cx, "rail-steps"), bounds(cx, step));
+            assert!(rung.top() >= steps.top(), "{step}: {rung:?} in {steps:?}");
+            assert!(
+                rung.bottom() <= steps.bottom(),
+                "{step}: {rung:?} in {steps:?}"
+            );
+            let map = bounds(cx, "rail-next");
+            for &id in below {
+                let bounds = bounds(cx, id);
+                assert!(bounds.top() >= steps.bottom(), "{id}: {bounds:?}");
+                assert!(bounds.bottom() <= map.top(), "{id}: {bounds:?}");
+            }
+        };
+        in_view(
+            cx,
+            "rail-step-5",
+            &["rail-said", "rail-go-on", "rail-whole"],
+        );
+        click(cx, "rail-go-on");
+        in_view(cx, "rail-step-5", &["rail-boxes", "rail-said"]);
+        runs(&rail, cx, 3);
+        assert!(says(cx, "Step passed!"));
+        in_view(
+            cx,
+            "rail-step-5",
+            &["rail-boxes", "rail-won", "rail-said", "rail-go-on"],
+        );
+        click(cx, "rail-go-on");
+        in_view(cx, "rail-step-6", &["rail-boxes", "rail-said"]);
     }
 
     #[gpui_kit::test]
