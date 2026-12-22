@@ -119,6 +119,10 @@ pub struct Shelf {
     unread: HashSet<String>,
     /// How many times the library was asked for: only the last answer is put in place.
     asked: usize,
+    /// How many pieces a download put in place: an answer asked for before one may not know it.
+    arrivals: usize,
+    /// Whether the lists that are due are to be asked for, once the repositories are known.
+    lists_due: bool,
     /// How many jobs there were.
     jobs: usize,
 }
@@ -168,9 +172,11 @@ impl Shelf {
             reading: HashSet::new(),
             unread: HashSet::new(),
             asked: 0,
+            arrivals: 0,
+            lists_due: true,
             jobs: 0,
         };
-        shelf.reload(true, cx);
+        shelf.refresh(cx);
         shelf
     }
 
@@ -178,20 +184,15 @@ impl Shelf {
         self.library.as_ref()
     }
 
-    /// Reads the library again.
+    /// Reads the library and the lists kept again, off the main thread; the first time, then asks
+    /// the repositories for those that are due.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.reload(false, cx);
-    }
-
-    /// Reads the library and the lists kept again, off the main thread; with `lists`, then asks the
-    /// repositories for those that are due.
-    fn reload(&mut self, lists: bool, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
         };
         let (repositories, store) = (self.repositories.clone(), self.store.clone());
         self.asked += 1;
-        let asked = self.asked;
+        let (asked, arrivals) = (self.asked, self.arrivals);
         cx.spawn(async move |this, cx| {
             let read = cx
                 .background_executor()
@@ -209,15 +210,22 @@ impl Shelf {
                 })
                 .await;
             this.update(cx, |this, cx| {
-                if this.asked == asked {
-                    this.pieces = read.pieces;
-                    this.glances = read.glances;
-                    this.sources = read.repositories;
-                    this.loaded = true;
-                    this.settle();
-                    cx.notify();
+                if this.asked != asked {
+                    // A later answer is on its way.
+                    return;
                 }
-                if lists {
+                if this.arrivals != arrivals {
+                    // A piece arrived meanwhile, which this answer may not know.
+                    this.refresh(cx);
+                    return;
+                }
+                this.pieces = read.pieces;
+                this.glances = read.glances;
+                this.sources = read.repositories;
+                this.loaded = true;
+                this.settle();
+                cx.notify();
+                if std::mem::take(&mut this.lists_due) {
                     this.read_due(cx);
                 }
             })
@@ -268,6 +276,14 @@ impl Shelf {
 
     pub fn source(&self, id: &str) -> Option<&Repository> {
         self.sources.iter().find(|source| source.id == id)
+    }
+
+    /// Whether a piece can be downloaded again: its repository is still there, and still has it.
+    pub fn offered(&self, piece: &Piece) -> bool {
+        piece.source.as_ref().is_some_and(|from| {
+            self.source(&from.repository)
+                .is_some_and(|source| source.entries().iter().any(|entry| entry.key == from.key))
+        })
     }
 
     fn own(&self) -> Option<&Repository> {
@@ -341,10 +357,10 @@ impl Shelf {
         cx.spawn(async move |this, cx| {
             let before = source.list.clone();
             let id = source.id.clone();
-            let read = cx
-                .background_executor()
-                .spawn(async move { repositories.refresh(&source, &Cancel::default()) })
-                .await;
+            let read = web::apart(cx.background_executor().clone(), move || {
+                repositories.refresh(&source, &Cancel::default())
+            })
+            .await;
             this.update(cx, |this, cx| {
                 this.reading.remove(&id);
                 match read {
@@ -420,7 +436,8 @@ impl Shelf {
         }) else {
             return;
         };
-        if self.busy(place) {
+        // One that was stopped, and has not ended, would take this one's place in `alone`.
+        if self.busy(place) || self.alone.contains_key(place) {
             return;
         }
         let cancel = Cancel::default();
@@ -430,10 +447,10 @@ impl Shelf {
         let place = place.clone();
         cx.spawn(async move |this, cx| {
             let title = entry.title.clone();
-            let got = cx
-                .background_executor()
-                .spawn(async move { repositories.download(&source, &entry, &cancel) })
-                .await;
+            let got = web::apart(cx.background_executor().clone(), move || {
+                repositories.download(&source, &entry, &cancel)
+            })
+            .await;
             this.update(cx, |this, cx| {
                 this.alone.remove(&place);
                 this.fetches.remove(&place);
@@ -476,8 +493,7 @@ impl Shelf {
 
     /// Puts a piece just downloaded in place, before the library is read again.
     fn arrived(&mut self, piece: Piece) {
-        // An answer on its way may not know it.
-        self.asked += 1;
+        self.arrivals += 1;
         self.pieces.retain(|other| other.id != piece.id);
         let at = self
             .pieces
@@ -534,12 +550,13 @@ impl Shelf {
         cx.notify();
         let keys: Vec<_> = wanted.into_iter().map(|(_, key)| key).collect();
         let (send, steps) = async_channel::unbounded();
+        let executor = cx.background_executor().clone();
         cx.background_executor()
-            .spawn(async move {
+            .spawn(web::apart(executor, move || {
                 repositories.download_all(&source, &keys, &cancel, |step| {
                     send.try_send(step).ok();
                 });
-            })
+            }))
             .detach();
         cx.spawn(async move |this, cx| {
             while let Ok(step) = steps.recv().await {
@@ -585,8 +602,11 @@ impl Shelf {
         let Some(mut job) = self.job.take_if(|job| job.number == number) else {
             return;
         };
-        self.fetches.retain(|(id, _), fetch| {
-            *id != job.repository || !matches!(fetch, Fetch::Waiting | Fetch::Getting)
+        // A piece being downloaded alone was never the job's.
+        self.fetches.retain(|place, fetch| {
+            place.0 != job.repository
+                || self.alone.contains_key(place)
+                || !matches!(fetch, Fetch::Waiting | Fetch::Getting)
         });
         if job.cancel.cancelled() {
             let (here, all) = self.count(&job.repository);
@@ -723,7 +743,7 @@ impl Shelf {
         else {
             return;
         };
-        // Its downloads stop: one that is past its last look still lands, as a piece kept.
+        // Its downloads stop: one that ends after the removal keeps nothing (`repositories.rs`).
         if let Some(job) = self.job.take_if(|job| job.repository == id) {
             job.cancel.cancel();
         }
@@ -941,6 +961,71 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_end_of_a_whole_download_leaves_a_piece_downloaded_alone_under_way(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let slow = (id.clone(), "1".to_owned());
+        shelf.update(cx, |shelf, cx| {
+            // As `download` leaves it until its file is here.
+            shelf.fetches.insert(slow.clone(), Fetch::Getting);
+            shelf.alone.insert(slow.clone(), Cancel::default());
+            shelf.download_all(&id, cx);
+        });
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert_eq!(shelf.count(&id), (1, 2));
+            assert_eq!(shelf.fetch(&slow), Some(&Fetch::Getting));
+            assert!(shelf.stoppable(&slow));
+            assert!(shelf.is_downloading());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_that_arrives_while_the_library_is_read_hides_no_change(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("mine")).unwrap();
+        world.library().import(&file).unwrap();
+        let source = shelf.read_with(cx, |shelf, _| shelf.source(&id).unwrap().clone());
+        let piece = world
+            .repositories
+            .download(&source, &source.entries()[0], &Cancel::default())
+            .unwrap();
+        shelf.update(cx, |shelf, cx| {
+            shelf.refresh(cx);
+            // Before the answer, and nothing else asks for one after it.
+            shelf.arrived(piece);
+            assert_eq!(shelf.pieces.len(), 1);
+        });
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.pieces.len(), 2));
+    }
+
+    #[gpui_kit::test]
+    fn the_lists_are_asked_for_though_the_first_answer_is_overtaken(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1"]);
+        let (library, store) = (world.library().clone(), world.store().clone());
+        let repositories = world.repositories.clone();
+        let shelf = cx.new(|cx| {
+            let mut shelf = Shelf::with(Some(library), Some(repositories), Some(store), cx);
+            shelf.refresh(cx);
+            shelf
+        });
+        cx.run_until_parked();
+        assert_eq!(world.asked().len(), 1);
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.rows().len(), 1));
+    }
+
+    #[gpui_kit::test]
     fn a_repository_is_added_and_removed_with_its_pieces_kept(cx: &mut TestAppContext) {
         let world = World::new();
         own(&world, &["1"]);
@@ -968,6 +1053,7 @@ mod tests {
         cx.run_until_parked();
         shelf.update(cx, |shelf, cx| {
             assert_eq!(shelf.downloaded(&id), 1);
+            assert!(shelf.offered(&shelf.pieces[0]));
             shelf.remove_source(&id, Leaving::All, cx);
         });
         cx.run_until_parked();
@@ -975,6 +1061,7 @@ mod tests {
             assert_eq!(shelf.sources.len(), 1);
             assert_eq!(shelf.level(1).count(), 1);
             assert_eq!(shelf.pieces[0].title, "Study e");
+            assert!(!shelf.offered(&shelf.pieces[0]), "nowhere to get it again");
         });
     }
 }

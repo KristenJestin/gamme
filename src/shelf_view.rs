@@ -101,6 +101,8 @@ struct Removal {
     id: String,
     title: String,
     downloaded: bool,
+    /// Whether it can be downloaded again.
+    offered: bool,
 }
 
 /// The menus of the rows, which keep their state while the rows stay, and the dialogs they open.
@@ -144,13 +146,13 @@ impl PieceDialogs {
         piece: Option<String>,
         cx: &mut Context<Self>,
     ) -> Entity<Menu> {
-        // Its entries are given once: another standing is another menu.
+        // Its entries are given once: another standing, or another piece, is another menu.
         let stand = match &row {
             Some((_, Stand::Missing)) => "missing",
             Some((_, Stand::Changed(_))) => "changed",
             _ => "here",
         };
-        let key = format!("{name}-{stand}");
+        let key = format!("{name}-{stand}-{}", piece.as_deref().unwrap_or_default());
         if let Some(menu) = self.menus.get(&key) {
             return menu.clone();
         }
@@ -282,6 +284,7 @@ impl PieceDialogs {
                 id: piece.id.clone(),
                 title: piece.title.clone(),
                 downloaded: piece.source.is_some(),
+                offered: shelf.offered(piece),
             };
             self.removal = (Some(removal), true);
             cx.notify();
@@ -327,15 +330,26 @@ impl Render for PieceDialogs {
         let (removal, open) = &self.removal;
         let (question, sentence) = match removal {
             Some(Removal {
-                title, downloaded, ..
+                title,
+                downloaded,
+                offered,
+                ..
             }) => (
                 format!("Remove “{title}”?"),
-                if *downloaded {
-                    "Its file leaves this computer. Its stars and progress are kept, and it can be \
-                     downloaded again."
-                } else {
-                    "The piece leaves your library, with its copy of the file. The file you \
-                     imported it from is not touched."
+                match (downloaded, offered) {
+                    (true, true) => {
+                        "Its file leaves this computer. Its stars and progress are kept, and it \
+                         can be downloaded again."
+                    }
+                    (true, false) => {
+                        "Its file leaves this computer, and it cannot be downloaded again: its \
+                         repository was removed, or no longer has it. Its stars and progress are \
+                         kept."
+                    }
+                    (false, _) => {
+                        "The piece leaves your library, with its copy of the file. The file you \
+                         imported it from is not touched."
+                    }
                 },
             ),
             None => (String::new(), ""),
@@ -681,7 +695,38 @@ pub fn level_row(
 
 #[cfg(test)]
 mod tests {
-    use super::{addresses, ago};
+    use gpui_design_system::{Identity, Theme};
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    use super::{PieceDialogs, addresses, ago};
+    use crate::repositories::OWN;
+    use crate::repositories::testing::{World, score};
+    use crate::shelf::{Shelf, Stand};
+    use crate::theme;
+
+    #[gpui_kit::test]
+    fn the_menu_of_a_row_is_about_the_piece_the_row_is_now(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let world = World::new();
+        world.publish(OWN, &[("1", &score("1"))]);
+        let (library, store) = (world.library().clone(), world.store().clone());
+        let repositories = world.repositories.clone();
+        let shelf = cx.new(|cx| Shelf::with(Some(library), Some(repositories), Some(store), cx));
+        cx.run_until_parked();
+        let mut row = shelf.read_with(cx, |shelf, _| shelf.rows()[0].clone());
+        let dialogs = cx.new(|cx| PieceDialogs::new(shelf, cx));
+        let mut menu = |id: &str| {
+            row.stand = Stand::Here(id.to_owned());
+            dialogs.update(cx, |dialogs, cx| dialogs.row_menu(&row, cx))
+        };
+        // The same file, imported, then removed and downloaded: another piece.
+        let imported = menu("imported");
+        assert!(imported == menu("imported"));
+        assert!(imported != menu("downloaded"));
+    }
 
     #[test]
     fn a_time_is_said_in_the_biggest_unit_it_fills() {

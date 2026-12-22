@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use gpui_kit::BackgroundExecutor;
 use url::{Host, Url};
 
 use crate::curl::{self, HTTPS, Stop};
@@ -27,6 +28,9 @@ const REDIRECTS: usize = 5;
 
 /// How long a name may take to be resolved.
 const RESOLVING: Duration = Duration::from_secs(10);
+
+/// How long a file may take to come, redirects included.
+const COMING: Duration = Duration::from_secs(600);
 
 /// The least a body may weigh whatever the file's own limit: a redirect and a refusal have one too.
 const SMALL: u64 = 64 * 1024;
@@ -80,6 +84,23 @@ impl std::error::Error for Error {}
 const NOT_HTTPS: &str = "the address leads to one that is not https";
 const NOT_PUBLIC: &str = "the address leads to a private network";
 const NOT_PLAIN: &str = "the address is not one Gamme can use";
+
+/// Runs what waits for the network on a thread of its own: the window's background threads are few,
+/// one per core, and slow servers would keep them from all else.
+pub async fn apart<T: Send + 'static>(
+    executor: BackgroundExecutor,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    // The tests' executor only waits for the work it runs itself.
+    if cfg!(test) {
+        return executor.spawn(async move { work() }).await;
+    }
+    let (send, done) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        send.try_send(work()).ok();
+    });
+    done.recv().await.expect("the work gives its result")
+}
 
 /// What the network does for the repositories; a fake in their tests.
 pub trait Web: Send + Sync {
@@ -215,8 +236,14 @@ impl Curl {
         Ok(ips)
     }
 
-    fn ask(&self, url: &Url, most: u64, cancel: &Cancel) -> Result<Answer, Error> {
+    /// One request, given up on at `until`.
+    fn ask(&self, url: &Url, most: u64, until: Instant, cancel: &Cancel) -> Result<Answer, Error> {
         let ips = self.vet(url, cancel)?;
+        let left = until.saturating_duration_since(Instant::now()).as_secs();
+        // To `curl`, 0 is no limit.
+        if left == 0 {
+            return Err(Error::NoAnswer("it took too long".into()));
+        }
         let bound = most.max(SMALL);
         let protocols = match self.exempt {
             Some(_) => "=http,https",
@@ -225,7 +252,7 @@ impl Curl {
         let mut command = curl::command(&["-q"], protocols);
         command
             .args(["--globoff", "--noproxy", "*"])
-            .args(["--connect-timeout", "10", "--max-time", "600"])
+            .args(["--connect-timeout", "10", "--max-time", &left.to_string()])
             // Under 1 KiB/s for 20 seconds, nobody is there any more.
             .args(["--speed-limit", "1024", "--speed-time", "20"])
             .args(["--max-filesize", &bound.to_string()]);
@@ -290,8 +317,9 @@ impl Curl {
 impl Web for Curl {
     fn get(&self, url: &Url, most: u64, cancel: &Cancel) -> Result<Vec<u8>, Error> {
         let mut url = url.clone();
+        let until = Instant::now() + COMING;
         for _ in 0..=REDIRECTS {
-            match self.ask(&url, most, cancel)? {
+            match self.ask(&url, most, until, cancel)? {
                 Answer::File(body) => return Ok(body),
                 Answer::Redirect(to) => url = to,
             }
@@ -461,6 +489,14 @@ mod tests {
         let url = Url::parse(&format!("http://{address}/")).unwrap();
         assert_eq!(curl.get(&url, 100, &cancel), Err(Error::Cancelled));
         assert!(from.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_file_whose_time_is_over_is_not_asked_for() {
+        let (at, curl) = server(|_| whole(b"a score"));
+        let url = Url::parse(&at).unwrap();
+        let over = curl.ask(&url, 100, Instant::now(), &Cancel::default());
+        assert!(matches!(over, Err(Error::NoAnswer(_))));
     }
 
     #[test]

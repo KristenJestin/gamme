@@ -170,10 +170,14 @@ impl Home {
         }
         let first = shelf.first()?;
         let list = shelf.source(&first.place.0)?.list.as_ref()?;
-        let who = match &first.composer {
+        let mut who = match &first.composer {
             Some(composer) => format!("{}, by {composer}.", first.title),
             None => format!("{}.", first.title),
         };
+        // Gamme's own go without saying.
+        if let Some(from) = &first.from {
+            who = format!("{who} From {from}.");
+        }
         let asks = first
             .level
             .map_or("", |level| LEVEL_NAMES[usize::from(level) - 1].1);

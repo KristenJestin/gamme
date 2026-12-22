@@ -21,7 +21,7 @@ use crate::shelf_view::{
     LEVEL_NAMES, PieceDialogs, ago, credit_line, facts, is_narrow, job_card, level_row, megabytes,
     summary,
 };
-use crate::web::Cancel;
+use crate::web::{self, Cancel};
 
 /// The pages ask to go back to the pieces.
 pub struct Back;
@@ -202,10 +202,10 @@ impl RepositoriesPage {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let asked = cancel.clone();
-            let found = cx
-                .background_executor()
-                .spawn(async move { repositories.check(&typed, &asked) })
-                .await;
+            let found = web::apart(cx.background_executor().clone(), move || {
+                repositories.check(&typed, &asked)
+            })
+            .await;
             this.update(cx, |this, cx| {
                 // The dialog was closed meanwhile, and maybe opened again.
                 if cancel.cancelled() {
