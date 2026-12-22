@@ -560,7 +560,7 @@ cat "$tmp/one/out" "$tmp/two/out" >"$tmp/out"
 cat "$tmp/one/err" "$tmp/two/err" >"$tmp/err"
 check "two installs at once: both succeed, one of the two is in place, whole, nothing left" \
   eval 'exited 0 && said "Installed 0.1.0" && said "Installed 0.1.1" && nothing_beside &&
-    { installed "gamme 0.1.0 (stable, 0123456789ab)" || installed "gamme 0.1.1 (stable, 0123456789ab)"; }'
+    ! said "was not written" && { installed "gamme 0.1.0 (stable, 0123456789ab)" || installed "gamme 0.1.1 (stable, 0123456789ab)"; }'
 
 # The binary and the channel followed are written in one turn: an `mv` and an `rm` that say whether the
 # folder was held when they were asked for either.
@@ -610,6 +610,8 @@ install_sh --channel alpha --branch feat/a
 wait "$one" || status=$?
 check "two installs of two channels at once: the channel followed is the binary's" \
   eval 'exited 0 && installed "gamme 0.2.0-alpha.feat-a.30 (alpha, 0123456789ab)" && nothing_chosen && nothing_beside'
+check "two installs of two channels at once: neither fails to write the launcher entry" \
+  eval '! said "was not written" && ! grep -q "was not written" "$tmp/one/err"'
 
 # What an update killed midway left beside the binary goes, and nothing else. No process has the id
 # $gone: Linux gives none above 4194304.
@@ -959,7 +961,7 @@ else
 
   # A switch to another channel made while a plain update runs stays, although its build is below the
   # one found: the `tar` it calls makes the switch, by `gamme update` or by install.sh.
-  low="$n.0.1-alpha.feat-low.5"
+  low="$n.0.0-alpha.feat-low.5"
   make_archive "$low" alpha
   {
     releases | raised

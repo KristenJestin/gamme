@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config;
 use crate::update::{
-    Cancelled, Checked, DoesNotStart, Following, Here, Offer, Offline, Watch, WrongSum,
+    Cancelled, ChannelChanged, Checked, DoesNotStart, Following, Here, Offer, Offline, Watch,
+    WrongSum,
 };
 
 /// How often a newer build is looked for while the window stays open.
@@ -35,6 +36,7 @@ pub enum Trouble {
     WrongSum,
     DoesNotStart(String),
     Cancelled,
+    ChannelChanged,
     Other(String),
 }
 
@@ -48,6 +50,8 @@ impl Trouble {
             Self::DoesNotStart(why.clone())
         } else if error.is::<Cancelled>() {
             Self::Cancelled
+        } else if error.is::<ChannelChanged>() {
+            Self::ChannelChanged
         } else {
             Self::Other(error.to_string())
         }
@@ -56,6 +60,7 @@ impl Trouble {
     fn why(&self) -> &str {
         match self {
             Self::Other(why) | Self::DoesNotStart(why) => why,
+            Self::ChannelChanged => "another channel was chosen meanwhile",
             _ => "no connection",
         }
     }
@@ -351,6 +356,19 @@ impl Updates {
         }
     }
 
+    /// Another channel is followed: what was found on the former one is forgotten, and this one is
+    /// looked at unless checks are off.
+    fn now_following(&mut self, following: Following, cx: &mut Context<Self>) {
+        self.stop_check();
+        self.fresh = false;
+        self.checked = None;
+        self.check_failed = None;
+        self.download_failed = None;
+        self.state = State::Nothing;
+        self.following = Some(following);
+        self.check_by_itself(cx);
+    }
+
     /// Follows `channel` from now on, and looks at it unless checks are off.
     pub fn follow(&mut self, channel: &'static str, cx: &mut Context<Self>) {
         let Some(here) = self.here.clone() else {
@@ -372,16 +390,7 @@ impl Updates {
             this.update(cx, |this, cx| {
                 this.choosing = false;
                 match kept {
-                    Ok(()) if !this.is_busy() => {
-                        this.stop_check();
-                        this.fresh = false;
-                        this.checked = None;
-                        this.check_failed = None;
-                        this.download_failed = None;
-                        this.state = State::Nothing;
-                        this.following = Some(following);
-                        this.check_by_itself(cx);
-                    }
+                    Ok(()) if !this.is_busy() => this.now_following(following, cx),
                     Ok(()) => this.following = Some(following),
                     Err(why) => toast(Toast::failure("The channel was not kept").detail(why), cx),
                 }
@@ -407,12 +416,23 @@ impl Updates {
         let watch = self.watch.clone();
         cx.spawn(async move |this, cx| {
             let wanted = offer.clone();
-            let installed = cx
+            let (installed, following) = cx
                 .background_executor()
-                .spawn(async move { here.install(&wanted, &watch).map_err(Trouble::of) })
+                .spawn(async move {
+                    let installed = here.install(&wanted, &watch).map_err(Trouble::of);
+                    (installed, here.following())
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.state = match installed {
+                    // Chosen elsewhere (`gamme update --channel`): the build found is not offered
+                    // again, and why is said until the channel is read.
+                    Err(why @ Trouble::ChannelChanged) => {
+                        this.now_following(following, cx);
+                        this.download_failed = Some(why);
+                        cx.notify();
+                        return;
+                    }
                     Ok(version) => State::Ready {
                         notes: if version == offer.version.to_string() {
                             offer.notes
@@ -446,7 +466,8 @@ impl Updates {
         .detach();
     }
 
-    /// Stops the download: nothing of it is left. One that is being put in place already ends.
+    /// Stops the download, or its wait for another update to end: nothing of it is left. One that is
+    /// being put in place already ends.
     pub fn cancel(&self) {
         self.watch.cancel();
     }

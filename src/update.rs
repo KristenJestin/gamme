@@ -55,6 +55,10 @@ pub struct DoesNotStart(pub String);
 #[derive(Debug)]
 pub struct Cancelled;
 
+/// Another channel was chosen since the build was found: it is not the one to install any more.
+#[derive(Debug)]
+pub struct ChannelChanged;
+
 impl fmt::Display for Offline {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -87,10 +91,17 @@ impl fmt::Display for Cancelled {
     }
 }
 
+impl fmt::Display for ChannelChanged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("another channel was chosen meanwhile")
+    }
+}
+
 impl std::error::Error for Offline {}
 impl std::error::Error for WrongSum {}
 impl std::error::Error for DoesNotStart {}
 impl std::error::Error for Cancelled {}
+impl std::error::Error for ChannelChanged {}
 
 /// A download or a check, seen and cancelled from another thread.
 #[derive(Debug, Default)]
@@ -284,9 +295,10 @@ pub fn run(request: Request) -> Result<ExitCode> {
         return Ok(ExitCode::from(2));
     }
     let binary = std::env::current_exe()?.canonicalize()?;
-    if let Some(dir) = binary.parent() {
-        clear_leftovers(dir);
-    }
+    let dir = binary.parent().ok_or("the binary has no folder")?;
+    // Another build put there meanwhile never has the same id: a process keeps the file it runs from.
+    let running = file_id(&binary);
+    clear_leftovers(dir);
     if !chosen && wanted.is_none() && kept.channel.is_some() {
         match (channel.as_str(), branch.as_deref()) {
             ("alpha", Some(branch)) => println!(
@@ -309,22 +321,37 @@ pub fn run(request: Request) -> Result<ExitCode> {
         None => &channel,
     };
     let new = version_of(&name);
-    let asked = chosen.then(|| Following {
+    let following = Following {
         channel: channel.clone(),
         branch: branch.clone(),
-    });
-    let chosen = chosen || (wanted.is_none() && leaves_beta(&channel, new.as_ref()));
+    };
+    let asked = chosen.then(|| following.clone());
+    // Neither a channel nor a version was asked for: it goes where it was going, unless that changed.
+    let plain = !chosen && wanted.is_none();
+    let switched =
+        || plain && followed((None, None), &remembered(&state), (CHANNEL, BRANCH)) != following;
+    let stays_beta = plain && leaves_beta(&channel, new.as_ref());
     if let (Some(new), Ok(this)) = (&new, &Version::parse(VERSION)) {
         if new == this && !force {
-            println!("Gamme is already {this}: nothing to update (--force installs it again).");
-            // The binary may have moved since the entry was written.
-            if let Err(error) = desktop::follow(&data_home, &binary) {
-                eprintln!("gamme: the launcher entry was not updated: {error}");
+            let keeps = chosen || stays_beta;
+            let held = if keeps {
+                hold(dir, &Watch::default())?
+            } else {
+                None
+            };
+            // Another build may have taken this one's place: the channel asked for puts it back, below.
+            if !chosen || file_id(&binary) == running {
+                println!("Gamme is already {this}: nothing to update (--force installs it again).");
+                // The binary may have moved since the entry was written.
+                if let Err(error) = desktop::follow(&data_home, &binary) {
+                    eprintln!("gamme: the launcher entry was not updated: {error}");
+                }
+                if keeps && !switched() {
+                    remember_choice(&state, &following);
+                }
+                return Ok(ExitCode::SUCCESS);
             }
-            if chosen {
-                remember_choice(&state, &channel, branch.as_deref());
-            }
-            return Ok(ExitCode::SUCCESS);
+            drop(held);
         }
         if new < this {
             if !force {
@@ -340,25 +367,48 @@ pub fn run(request: Request) -> Result<ExitCode> {
             println!("{new} is older than this {this}.");
         }
     }
-    let archive = verified(api, &url, size, &Watch::default())?;
+    let watch = &Watch::default();
+    let archive = verified(api, &url, size, watch)?;
     let kept = || {
-        let new = new.as_ref().filter(|_| !force)?;
-        newer_in_place(&binary, new, asked.as_ref())
-    };
-    let version = replace(&data_home, &binary, &name, &archive, kept, flush)?;
-    if let Some(new) = new.filter(|new| new.to_string() != version) {
-        println!(
-            "Gamme {version}, newer than {new}, was installed meanwhile: nothing was replaced (--force installs {new})."
-        );
-        // Whoever installed that build settled what is followed, unless it was asked here.
-        if asked.is_some() {
-            remember_choice(&state, &channel, branch.as_deref());
+        // `--force` is about versions: it does not undo the choice of a channel.
+        if switched() {
+            return Some(Placed::Switched);
         }
-        return Ok(ExitCode::SUCCESS);
+        let new = new.as_ref().filter(|_| !force)?;
+        let other = if plain && file_id(&binary) != running {
+            // Older or of another channel, it was put there on purpose. One that does not start is
+            // replaced.
+            version_said(&binary).ok()
+        } else {
+            newer_in_place(&binary, new, asked.as_ref())
+        };
+        other.map(Placed::Other)
+    };
+    let (placed, held) = replace(&data_home, &binary, &name, &archive, watch, kept, flush)?;
+    // Whoever put another build there settled what is followed, unless it was asked here.
+    if chosen || (stays_beta && matches!(placed, Placed::New(_))) {
+        remember_choice(&state, &following);
     }
-    println!("{} is now {version}.", binary.display());
-    if chosen {
-        remember_choice(&state, &channel, branch.as_deref());
+    drop(held);
+    match (placed, new) {
+        (Placed::New(version), _) => println!("{} is now {version}.", binary.display()),
+        (Placed::Switched, _) => println!(
+            "Another channel was chosen meanwhile: nothing was replaced (gamme update follows it)."
+        ),
+        (Placed::Other(version), Some(new)) => {
+            let newer = Version::parse(&version).is_ok_and(|version| version > new);
+            let newer = if newer {
+                format!(", newer than {new},")
+            } else {
+                String::new()
+            };
+            println!(
+                "Gamme {version}{newer} was installed meanwhile: nothing was replaced (--force installs {new})."
+            );
+        }
+        (Placed::Other(version), None) => {
+            println!("Gamme {version} was installed meanwhile: nothing was replaced.");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -372,7 +422,8 @@ pub struct Offer {
     /// What is new in it that this build lacks, a sentence each.
     pub notes: Vec<String>,
     url: String,
-    channel: String,
+    /// What was followed when it was found.
+    following: Following,
 }
 
 /// What a check of the channel came to.
@@ -454,8 +505,11 @@ impl Here {
         )
     }
 
-    /// Follows `channel` (stable or beta) from now on, as `--channel` does.
+    /// Follows `channel` (stable or beta) from now on, as `--channel` does: in its turn, so that an
+    /// update that ends meanwhile does not write over it.
     pub fn follow(&self, channel: &str) -> Result<()> {
+        let folder = self.binary.parent().ok_or("the binary has no folder")?;
+        let _held = hold(folder, &Watch::default())?;
         remember(
             &self.state,
             &Choice {
@@ -484,8 +538,9 @@ impl Here {
         if let Some(version) = self.installed() {
             return Ok(Checked::Installed(version));
         }
-        let Following { channel, branch } = self.following();
-        let mut found = look(&self.api, &channel, branch.as_deref(), watch)?;
+        let following = self.following();
+        let Following { channel, branch } = &following;
+        let mut found = look(&self.api, channel, branch.as_deref(), watch)?;
         let version = version_of(found.url.rsplit('/').next().unwrap_or_default())
             .ok_or("the latest release has no version")?;
         if version == self.version {
@@ -506,12 +561,14 @@ impl Here {
             version,
             size: found.size,
             url: found.url,
-            channel,
+            following,
         }))
     }
 
     /// Downloads `offer`, checks its sum and puts it in this binary's place: the version the next
     /// start is. Until then nothing is replaced, and a failure or [`Watch::cancel`] leaves nothing.
+    /// Nor is anything replaced when another channel was chosen since it was found
+    /// ([`ChannelChanged`]).
     pub fn install(&self, offer: &Offer, watch: &Watch) -> Result<String> {
         if self.is_local() || offer.version <= self.version {
             return Err("only a newer build is installed".into());
@@ -531,14 +588,25 @@ impl Here {
             return Err(Cancelled.into());
         }
         let name = offer.url.rsplit('/').next().unwrap_or_default();
-        // `gamme update` may have run meanwhile: what it put there is not undone.
-        let kept = || self.installed();
-        let version = replace(&self.data_home, &self.binary, name, &archive, kept, flush)?;
-        if version == offer.version.to_string() && leaves_beta(&offer.channel, Some(&offer.version))
-        {
-            remember_choice(&self.state, &offer.channel, None);
+        // `gamme update` may have run meanwhile: what it put there, or chose, is not undone.
+        let kept = || {
+            self.installed()
+                .map(Placed::Other)
+                .or_else(|| (self.following() != offer.following).then_some(Placed::Switched))
+        };
+        let (data_home, binary) = (&self.data_home, &self.binary);
+        let (placed, held) = replace(data_home, binary, name, &archive, watch, kept, flush)?;
+        match placed {
+            Placed::New(version) => {
+                if leaves_beta(&offer.following.channel, Some(&offer.version)) {
+                    remember_choice(&self.state, &offer.following);
+                }
+                drop(held);
+                Ok(version)
+            }
+            Placed::Other(version) => Ok(version),
+            Placed::Switched => Err(ChannelChanged.into()),
         }
-        Ok(version)
     }
 }
 
@@ -676,11 +744,12 @@ fn leaves_beta(channel: &str, new: Option<&Version>) -> bool {
     channel == "beta" && new.is_some_and(|new| new.pre.is_empty())
 }
 
-/// The binary is in place: a memory that cannot be written is said, not undone.
-fn remember_choice(state: &Path, channel: &str, branch: Option<&str>) {
+/// The binary is in place: a memory that cannot be written is said, not undone. Whoever calls it
+/// holds the folder ([`hold`]), so that the channel followed is that of the build in place.
+fn remember_choice(state: &Path, following: &Following) {
     let choice = Choice {
-        channel: Some(channel.to_owned()),
-        branch: branch.filter(|_| channel == "alpha").map(str::to_owned),
+        channel: Some(following.channel.clone()),
+        branch: following.branch.clone(),
     };
     if let Err(error) = remember(state, &choice) {
         eprintln!("gamme: the channel was not remembered: {error}");
@@ -979,19 +1048,35 @@ fn curl(api: &Api, url: &str, options: &[&str], most: u64, watch: &Watch) -> Res
     Ok(reply.body)
 }
 
+/// What an update came to.
+#[derive(Debug, PartialEq)]
+enum Placed {
+    /// The build it brought is in place: its version.
+    New(String),
+    /// Nothing was replaced: the build of this version, put there meanwhile, stays.
+    Other(String),
+    /// Nothing was replaced: another channel was chosen meanwhile.
+    Switched,
+}
+
+/// The binary's folder held locked, until dropped; none on a file system without locks.
+type Held = Option<std::fs::File>;
+
 /// Unpacks the archive beside the binary and renames its `gamme` over it, once it has said its
 /// version: the binary is the old one or the new one, never half of one nor one that does not start,
-/// and nothing is left beside it. The launcher's files of the archive are written too. The version
-/// the archive is of; or, with nothing replaced, the one `kept` gives: it is asked last, while no
-/// other update can put a build in place. `flush` is [`flush`], but in tests.
+/// and nothing is left beside it. The launcher's files of the archive are written too. `kept` says
+/// what stays instead, if anything: it is asked last, while no other update can put a build in place
+/// nor choose a channel. The folder is given back still held, for the channel to be kept meanwhile.
+/// `flush` is [`flush`], but in tests.
 fn replace(
     data_home: &Path,
     binary: &Path,
     name: &str,
     archive: &[u8],
-    kept: impl Fn() -> Option<String>,
+    watch: &Watch,
+    kept: impl Fn() -> Option<Placed>,
     flush: impl Fn(&Path) -> std::io::Result<()>,
-) -> Result<String> {
+) -> Result<(Placed, Held)> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     let dir = binary.parent().ok_or("the binary has no folder")?;
@@ -1001,7 +1086,7 @@ fn replace(
     let _held = std::fs::File::open(&work)
         .ok()
         .filter(|folder| folder.try_lock().is_ok());
-    let unpacked = (|| -> Result<String> {
+    let unpacked = (|| -> Result<(Placed, Held)> {
         let file = work.join(name);
         std::fs::OpenOptions::new()
             .write(true)
@@ -1030,9 +1115,9 @@ fn replace(
         flush(&new).map_err(|why| {
             format!("the new version cannot be written to the disk ({why}): nothing was replaced")
         })?;
-        let _placing = hold(dir)?;
-        if let Some(version) = kept() {
-            return Ok(version);
+        let held = hold(dir, watch)?;
+        if let Some(stays) = kept() {
+            return Ok((stays, held));
         }
         std::fs::rename(new, binary)?;
         // Whichever build a power cut leaves now is whole: this is said, not undone.
@@ -1043,7 +1128,8 @@ fn replace(
         if let Err(error) = desktop::write(data_home, &work.join(folder).join("share"), binary) {
             eprintln!("gamme: the launcher entry was not updated: {error}");
         }
-        Ok(folder.trim_start_matches("gamme-").to_owned())
+        let version = folder.trim_start_matches("gamme-").to_owned();
+        Ok((Placed::New(version), held))
     })();
     let _ = std::fs::remove_dir_all(&work);
     unpacked
@@ -1055,20 +1141,23 @@ fn flush(path: &Path) -> std::io::Result<()> {
 }
 
 /// Holds the binary's folder locked, until dropped: one update at a time reads which build is in
-/// place and replaces it (`install.sh` takes the same lock for its rename). None on a file system
-/// without locks, where the update goes on as it can.
-fn hold(dir: &Path) -> Result<Option<std::fs::File>> {
+/// place and which channel is followed, and writes them (`install.sh` takes the same lock). None on a
+/// file system without locks, where the update goes on as it can. `watch` ends the wait.
+fn hold(dir: &Path, watch: &Watch) -> Result<Held> {
     use std::fs::TryLockError;
     let Ok(folder) = std::fs::File::open(dir) else {
         return Ok(None);
     };
     let until = Instant::now() + PLACED_WITHIN;
     loop {
+        if watch.cancelled() {
+            return Err(Cancelled.into());
+        }
         match folder.try_lock() {
             Ok(()) => return Ok(Some(folder)),
             Err(TryLockError::Error(_)) => return Ok(None),
             Err(TryLockError::WouldBlock) if Instant::now() > until => {
-                return Err("another update does not end: nothing was replaced".into());
+                return Err("another update does not end: nothing was changed".into());
             }
             Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -1435,11 +1524,7 @@ mod tests {
         assert_eq!(following.branch.as_deref(), Some("feat/x"));
         // Kept, it is what a stable build then follows.
         let folder = tempfile::tempdir().unwrap();
-        remember_choice(
-            folder.path(),
-            &following.channel,
-            following.branch.as_deref(),
-        );
+        remember_choice(folder.path(), &following);
         let later = followed((None, None), &remembered(folder.path()), ("stable", "main"));
         assert_eq!(later, following);
     }
@@ -1586,16 +1671,17 @@ mod tests {
             &fake.binary(),
             "gamme-0.4.0-x86_64-linux.tar.gz",
             &bytes,
-            || Some("0.5.0".to_owned()),
+            &Watch::default(),
+            || Some(Placed::Other("0.5.0".to_owned())),
             flush,
         );
-        assert_eq!(taken.unwrap(), "0.5.0");
+        assert_eq!(taken.unwrap().0, Placed::Other("0.5.0".to_owned()));
         assert_eq!(fake.installed(), "0.3.0");
         assert!(fake.nothing_left());
     }
 
     /// Puts 0.4.0 in the place of `fake`'s build, as `gamme update` does.
-    fn update(fake: &Fake, flush: impl Fn(&Path) -> std::io::Result<()>) -> Result<String> {
+    fn update(fake: &Fake, flush: impl Fn(&Path) -> std::io::Result<()>) -> Result<Placed> {
         let binary = fake.binary();
         let new = Version::parse("0.4.0").unwrap();
         replace(
@@ -1603,9 +1689,11 @@ mod tests {
             &binary,
             "gamme-0.4.0-x86_64-linux.tar.gz",
             &archive("0.4.0", "echo 'gamme 0.4.0 (stable, 0123456789ab)'"),
-            || newer_in_place(&binary, &new, None),
+            &Watch::default(),
+            || newer_in_place(&binary, &new, None).map(Placed::Other),
             flush,
         )
+        .map(|(placed, _)| placed)
     }
 
     #[test]
@@ -1619,7 +1707,7 @@ mod tests {
                 .push((path.to_owned(), fake.installed()));
             Ok(())
         });
-        assert_eq!(version.unwrap(), "0.4.0");
+        assert_eq!(version.unwrap(), Placed::New("0.4.0".to_owned()));
         let flushed = flushed.into_inner();
         assert_eq!(flushed.len(), 2, "{flushed:?}");
         assert!(flushed[0].0.ends_with("gamme-0.4.0/gamme"), "{flushed:?}");
@@ -1646,7 +1734,7 @@ mod tests {
             }
             Ok(())
         });
-        assert_eq!(version.unwrap(), "0.4.0");
+        assert_eq!(version.unwrap(), Placed::New("0.4.0".to_owned()));
         assert_eq!(fake.installed(), "0.4.0");
         assert!(fake.nothing_left());
     }
@@ -1661,11 +1749,12 @@ mod tests {
     fn the_build_in_place_is_read_and_replaced_while_the_folder_is_held() {
         let fake = Fake::new("0.3.0", "stable", "main");
         let held = std::cell::RefCell::new(Vec::new());
-        let version = replace(
+        let replaced = replace(
             &fake.here().data_home,
             &fake.binary(),
             "gamme-0.4.0-x86_64-linux.tar.gz",
             &archive("0.4.0", "echo 'gamme 0.4.0 (stable, 0123456789ab)'"),
+            &Watch::default(),
             || {
                 held.borrow_mut().push(("read", is_held(&fake)));
                 None
@@ -1677,8 +1766,11 @@ mod tests {
                 Ok(())
             },
         );
-        assert_eq!(version.unwrap(), "0.4.0");
+        let (placed, turn) = replaced.unwrap();
+        assert_eq!(placed, Placed::New("0.4.0".to_owned()));
         assert_eq!(held.into_inner(), [("read", true), ("replaced", true)]);
+        assert!(is_held(&fake), "the channel is still to be kept");
+        drop(turn);
         assert!(!is_held(&fake));
     }
 
@@ -1698,9 +1790,11 @@ mod tests {
                     &binary,
                     "gamme-0.4.0-x86_64-linux.tar.gz",
                     &archive("0.4.0", "echo 'gamme 0.4.0 (stable, 0123456789ab)'"),
+                    &Watch::default(),
                     || {
                         assert!(ended.load(Relaxed), "it did not wait");
-                        newer_in_place(&binary, &Version::parse("0.4.0").unwrap(), None)
+                        let new = Version::parse("0.4.0").unwrap();
+                        newer_in_place(&binary, &new, None).map(Placed::Other)
                     },
                     |_| {
                         let _ = ready.send(());
@@ -1708,12 +1802,13 @@ mod tests {
                     },
                 )
                 .unwrap()
+                .0
             });
             unpacked.recv().unwrap();
             fake.put_version("0.5.0");
             ended.store(true, Relaxed);
             drop(other);
-            assert_eq!(update.join().unwrap(), "0.5.0");
+            assert_eq!(update.join().unwrap(), Placed::Other("0.5.0".to_owned()));
         });
         assert_eq!(fake.installed(), "0.5.0");
         assert!(fake.nothing_left());
@@ -1764,8 +1859,8 @@ mod tests {
         let here = fake.here();
         let offer = newer(check(&fake));
         here.follow("stable").unwrap();
-        let installed = here.install(&offer, &Watch::default());
-        assert!(installed.is_err(), "{installed:?}");
+        let error = here.install(&offer, &Watch::default()).unwrap_err();
+        assert!(error.is::<ChannelChanged>(), "{error}");
         assert_eq!(fake.installed(), "0.4.0-beta.2");
         assert_eq!(here.following().channel, "stable");
         assert!(fake.nothing_left());
