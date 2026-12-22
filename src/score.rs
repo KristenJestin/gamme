@@ -860,6 +860,66 @@ mod tests {
         assert_systems_unmoved(&pages, &score);
     }
 
+    /// The tempo mark of a piece at 120 `unit`s a minute (MusicXML's beat unit), as its page draws
+    /// it: each character with the family of the font its glyph is from, `None` when no font has it.
+    fn tempo_mark(unit: &str) -> Vec<(String, Option<String>)> {
+        fn find(group: &usvg::Group) -> Option<&usvg::Text> {
+            group.children().iter().find_map(|node| match node {
+                usvg::Node::Group(child) => find(child),
+                usvg::Node::Text(text) => {
+                    let said: String = text.chunks().iter().map(|chunk| chunk.text()).collect();
+                    said.contains("120").then_some(&**text)
+                }
+                _ => None,
+            })
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let round =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/round-and-back.musicxml");
+        let round = std::fs::read_to_string(round).unwrap();
+        let quarter = "<beat-unit>quarter</beat-unit>";
+        assert!(round.contains(quarter));
+        let piece = folder.path().join("marked.musicxml");
+        std::fs::write(&piece, round.replace(quarter, unit)).unwrap();
+        let engraver = engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let score = Score::place(engraver.engrave(&piece).unwrap()).unwrap();
+        let page = &score.pages()[0];
+        let mark = find(page.root()).expect("the tempo mark is on the page");
+        mark.layouted()
+            .iter()
+            .flat_map(|span| &span.positioned_glyphs)
+            .map(|glyph| {
+                let face = page.fontdb().face(glyph.font).unwrap();
+                let family = (glyph.id.0 != 0).then(|| face.families[0].0.clone());
+                (glyph.text.clone(), family)
+            })
+            .collect()
+    }
+
+    /// Whether `mark` draws `symbol` with the font the score is engraved in.
+    fn assert_drawn(mark: &[(String, Option<String>)], symbol: &str) {
+        let drawn = (symbol.to_owned(), Some("Bravura".to_owned()));
+        assert!(mark.contains(&drawn), "{symbol:?} is not drawn: {mark:?}");
+    }
+
+    /// SMuFL's metNoteQuarterUp and metAugmentationDot.
+    const QUARTER: &str = "\u{ECA5}";
+    const DOT: &str = "\u{ECB7}";
+
+    #[test]
+    fn a_tempo_mark_draws_its_quarter_note() {
+        let mark = tempo_mark("<beat-unit>quarter</beat-unit>");
+        assert_drawn(&mark, QUARTER);
+        assert!(mark.iter().all(|(text, _)| text != DOT), "{mark:?}");
+    }
+
+    #[test]
+    fn a_tempo_mark_draws_its_dotted_quarter_note() {
+        let mark = tempo_mark("<beat-unit>quarter</beat-unit><beat-unit-dot/>");
+        assert_drawn(&mark, QUARTER);
+        assert_drawn(&mark, DOT);
+    }
+
     #[test]
     fn the_notes_that_sound_are_those_started_and_not_stopped() {
         let score = score();
