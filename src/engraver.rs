@@ -7,7 +7,7 @@
 //! The toolkit is not `Send`: it is made and used on the engraver's thread only, and a piece is
 //! asked of it through a channel.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, mpsc};
 
@@ -44,6 +44,9 @@ pub struct Engraved {
     /// with `svgAdditionalAttribute`, but Verovio's names of elements are kept per thread, and
     /// only the main thread's are filled.
     pub written: HashMap<String, Written>,
+    /// The finger the score writes on each engraved note, 1 (the thumb) to 5, by the note's id; a
+    /// note without one is not there.
+    pub fingers: HashMap<String, u8>,
     /// The slurs and the phrases (MEI's own mark) of the score, in its order: the ids of the notes
     /// each starts and ends on. Which of them mark a phrase is said by `passages.rs`.
     pub slurs: Vec<(String, String)>,
@@ -204,13 +207,14 @@ impl Toolkit {
             .map_err(|error| format!("Verovio's MIDI cannot be read: {error}"))?;
         let mei = ffi::get_mei(tk.pin_mut(), "{}");
         let mei = document(&mei)?;
-        let (written, slurs) = (written(&mei), slurs(&mei));
+        let (written, fingers, slurs) = (written(&mei), fingers(&mei), slurs(&mei));
         Ok(Engraved {
             pages,
             events,
             numbers,
             midi,
             written,
+            fingers,
             slurs,
         })
     }
@@ -228,7 +232,8 @@ fn document(mei: &str) -> Result<roxmltree::Document<'_>> {
         .map_err(|error| format!("Verovio's MEI cannot be read: {error}"))
 }
 
-/// Each note of an MEI document, by its id: the `@n` of its staff, and its `@pname` and `@oct`.
+/// Each note of an MEI document, by its id: the `@n` of its staff, and the key it is played on, as
+/// Verovio's MIDI has it.
 fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
     let mut written = HashMap::new();
     for note in document
@@ -247,11 +252,70 @@ fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
         };
         let key = note
             .attribute("pname")
-            .zip(note.attribute("oct"))
-            .and_then(|(pname, oct)| Written::key(pname, oct));
+            .zip(note.attribute("oct.ges").or(note.attribute("oct")))
+            .and_then(|(pname, oct)| Written::key(pname, oct))
+            .and_then(|key| key.checked_add_signed(alteration(&note)));
         written.insert(id.to_owned(), Written { staff, key });
     }
     written
+}
+
+/// How many keys the accidental of an MEI note moves it, by its sound (`@accid.ges`: a key
+/// signature's, or one before it in the measure) or else as written on it.
+fn alteration(note: &roxmltree::Node) -> i8 {
+    let said = |name: &str| {
+        note.descendants()
+            .filter(|node| matches!(node.tag_name().name(), "note" | "accid"))
+            .find_map(|node| node.attribute(name))
+    };
+    match said("accid.ges").or(said("accid")) {
+        Some("s") => 1,
+        Some("ss" | "x") => 2,
+        Some("f") => -1,
+        Some("ff") => -2,
+        _ => 0,
+    }
+}
+
+/// The finger written on each note of an MEI document, by the note's id. Verovio puts each
+/// `<fingering>` of a MusicXML file on its own note, a chord's too.
+///
+/// Nothing is guessed: a fingering put on a chord as a whole, or on a beat, is on no note in
+/// particular, and is left out. Of a change of finger on a held note ("3-2", or two fingerings), the
+/// first is the one that strikes it.
+fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
+    let named = |name: &'static str| {
+        document
+            .descendants()
+            .filter(move |node| node.tag_name().name() == name)
+    };
+    let notes: HashSet<&str> = named("note")
+        .filter_map(|note| note.attribute((XML, "id")))
+        .collect();
+    let mut fingers = HashMap::new();
+    for fing in named("fing") {
+        let note = fing
+            .attribute("startid")
+            .and_then(|id| id.strip_prefix('#'))
+            .filter(|id| notes.contains(id));
+        let text: String = fing
+            .descendants()
+            .filter(|node| node.is_text())
+            .filter_map(|node| node.text())
+            .collect();
+        if let Some((note, finger)) = note.zip(finger(&text)) {
+            fingers.entry(note.to_owned()).or_insert(finger);
+        }
+    }
+    fingers
+}
+
+/// The finger a fingering starts with, 1 to 5; none for anything else ("0", "12", "p").
+fn finger(text: &str) -> Option<u8> {
+    let mut chars = text.trim().chars();
+    let finger = chars.next()?.to_digit(10)?;
+    let whole = !chars.next().is_some_and(|next| next.is_ascii_digit());
+    (whole && (1..=5).contains(&finger)).then_some(finger as u8)
 }
 
 /// The notes each slur and phrase of an MEI document starts and ends on; a chord is its first
@@ -347,7 +411,7 @@ mod tests {
     }
 
     #[test]
-    fn the_notes_of_an_mei_say_their_staff_and_written_pitch() {
+    fn the_notes_of_an_mei_say_their_staff_and_key() {
         let mei = r#"<mei xmlns="http://www.music-encoding.org/ns/mei"><music><body><mdiv><score><section>
             <measure xml:id="m1"><staff n="1"><layer n="1">
               <chord><note xml:id="n1" pname="e" oct="5"/><note xml:id="n2" pname="g" oct="5"><accid accid="s"/></note></chord>
@@ -364,8 +428,8 @@ mod tests {
         );
         assert_eq!(
             found["n2"].key,
-            Some(79),
-            "the written pitch, without its sharp"
+            Some(80),
+            "the key played, its sharp counted"
         );
         assert_eq!(
             found["n3"],
@@ -375,6 +439,25 @@ mod tests {
             }
         );
         assert!(document("<mei").is_err());
+    }
+
+    #[test]
+    fn the_fingers_of_an_mei_are_those_written_on_its_notes() {
+        let mei = r##"<mei xmlns="http://www.music-encoding.org/ns/mei"><music><body><mdiv><score><section>
+            <measure><staff n="1"><layer n="1">
+              <chord xml:id="c1"><note xml:id="n1"/><note xml:id="n2"/></chord><note xml:id="n3"/><note xml:id="n4"/><note xml:id="n5"/>
+            </layer></staff>
+            <fing startid="#n1">1</fing><fing startid="#n2"><rend>5</rend></fing>
+            <fing startid="#n3"> 3-2 </fing><fing startid="#n4">4</fing><fing startid="#n4">5</fing>
+            <fing startid="#c1">2</fing><fing tstamp="1">2</fing><fing startid="#n5">x</fing></measure>
+            </section></score></mdiv></body></music></mei>"##;
+        let found = fingers(&document(mei).unwrap());
+        let wanted = [("n1", 1), ("n2", 5), ("n3", 3), ("n4", 4)];
+        let wanted = HashMap::from(wanted.map(|(id, finger)| (id.to_owned(), finger)));
+        assert_eq!(found, wanted);
+        for text in ["", "0", "6", "12", "p"] {
+            assert_eq!(finger(text), None, "{text:?}");
+        }
     }
 
     #[test]

@@ -10,8 +10,8 @@ issues; an issue that needs more than its own text gets a document of its own in
 from here.
 
 It describes the whole of Gamme, built or not. v0.1 is released; the game of v0.2 (§5) is built, in
-the betas; the method of v0.3 (§4) and the pieces by level of v0.4 (§7) are not built yet. What is
-built is described in the [README](../README.md).
+the betas; of the method of v0.3 (§4), the ladder and the fingerings are built, the rest is not, nor
+are the pieces by level of v0.4 (§7). What is built is described in the [README](../README.md).
 
 ## 1. What Gamme is, and what it is not
 
@@ -37,7 +37,7 @@ Linux only, on GPUI through `gpui-kit` and the shared `gpui-design-system`.
 | Word | Meaning |
 |---|---|
 | Piece | A score imported into the library: MusicXML or MEI (engraved), or MIDI (falling notes only). |
-| Part | The notes of one hand: the right hand is the upper staff, the left hand the lower one. A MIDI file has no staves: its tracks and channels are given a hand, which the player can correct. |
+| Part | The notes of one hand: the right hand is the upper staff, the left hand the lower one. A MIDI file has no staves: its tracks and channels are given a hand. The player can correct the hand of each staff or track. |
 | Passage | A few consecutive measures of a piece, the unit of practice (§4.1). |
 | Run | One play of a piece or a passage, from start to stop, at one speed, with one setting of the aid. |
 | Wait | A setting of a run: the clock stops at each note or chord until the player strikes it. |
@@ -95,8 +95,8 @@ teachers, and what a Royal College of Music study of an AR piano app measured (i
 pieces without staff notation, and their sight-reading developed more slowly). Gamme keeps their
 pull (the game, the immediate answer) and works against their flaw.
 
-This section is v0.3's (§10): the ladder, the fading aid, the fingerings on the falling notes and
-the help are not built yet.
+This section is v0.3's (§10): the ladder and the fingerings on the falling notes are built; the
+fading aid and the help are not yet.
 
 ### 4.1 The practice ladder
 
@@ -129,9 +129,9 @@ step. Then passages are joined two by two, and so on up to the whole piece.
   back to where the player stood.
 - **Passed over**: a step whose hand has no note in the passage, and a step that only repeats an
   earlier one of the passage (both hands, slow, wait on, when one hand has no note). It is not kept
-  as passed: if the player corrects the hands of a MIDI file and there is now something to play in
-  it, the step opens again and comes first. The steps really passed stay passed, later ones
-  included.
+  as passed: if the player corrects the hands of a piece, engraved or MIDI, and there is now
+  something to play in it, the step opens again and comes first. The steps really passed stay
+  passed, later ones included.
 - **Leaving** the ladder to play freely is always possible. Stars are earned on the whole piece only
   (§5.3).
 
@@ -152,6 +152,16 @@ The player can bring it back at any time; the third star is only earned without 
 
 MusicXML carries fingerings; Verovio engraves them. Gamme also writes them on the falling notes,
 so that the hand learns them from the start.
+
+- **Only what the score writes**: each note of a chord has its own finger, a passage played again by
+  a repeat has the same ones, and notes tied are one, with the finger of the first. A note without a
+  finger has none: Gamme computes and guesses nothing. Of a change of finger on a held note ("3-2"),
+  the falling note says the first, which strikes it; the score says both.
+- **At the foot of the note**, the end that reaches the key, in the game's figures, on a plate of the
+  note's outline, so that it reads the same on both hands' colours. It is as large as the note allows.
+- **A note too short** has the figure just above it, bare, in the text's ink: without a plate it
+  cannot be taken for a note. Where it would touch another note, it is not drawn: a finger never
+  hides a note, and is never half hidden by one. The score still has it.
 
 ### 4.4 What Gamme does not teach
 
@@ -196,7 +206,8 @@ locally, never sent anywhere.
 
 - **Views**: score and falling notes together (the default), falling notes only, score only.
 - **Hands**: listen (the computer plays all), right hand, left hand, both. The computer plays the
-  part the player does not.
+  part the player does not. Which hand plays each staff (or each track of a MIDI file) is guessed,
+  and corrected with "Hands": right, left, or both split at the middle C, kept with the piece.
 - **Wait**, **speed** (25, 50, 75 or 100 %), **loop** A–B on measures, seek by measure.
 - **Sound**: the built-in piano, a SoundFont downloaded on first use into the data folder, with
   its progress shown (a small piano by default; a large concert grand as an option); or MIDI out

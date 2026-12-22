@@ -163,13 +163,47 @@ type Star = [&'static str; 10];
 /// A star's cell, in pixels: half a [`CELL`], for a star the height of its line.
 const STAR_CELL: f32 = CELL / 2.;
 
+/// The figures of the fingers, 1 to 5, pixel for pixel those of [`FACE`] at [`SIZE`]. Drawn rather
+/// than set as a text, so that each sits exactly where the falling notes leave it room.
+const FINGERS: [&[&str]; 5] = [
+    &[
+        "XXX", "XXX", ".XX", ".XX", ".XX", ".XX", ".XX", ".XX", ".XX", ".XX",
+    ],
+    &[
+        ".XXXXX.", "XXXXXXX", "XX...XX", "....XXX", "...XXX.", "..XXX..", ".XXX...", "XXX....",
+        "XXXXXXX", "XXXXXXX",
+    ],
+    &[
+        ".XXXXX.", "XXXXXXX", "XX...XX", ".....XX", "..XXXX.", "..XXXX.", ".....XX", "XX...XX",
+        "XXXXXXX", ".XXXXX.",
+    ],
+    &[
+        "....XX", "...XXX", "..XXXX", ".XX.XX", "XX..XX", "XX..XX", "XXXXXX", "XXXXXX", "....XX",
+        "....XX",
+    ],
+    &[
+        "XXXXXX", "XXXXXX", "XX....", "XX....", "XXXXX.", ".XXXXX", "....XX", "XX..XX", "XXXXXX",
+        ".XXXX.",
+    ],
+];
+
+/// A run of ink of a drawing: its left, its top and its width.
+pub type Run = (usize, usize, usize);
+
+/// A finger's figure: its width and height, and each of its runs of ink, all in the
+/// face's own pixels. None for a finger no hand has.
+pub fn finger(finger: u8) -> Option<(usize, usize, Vec<Run>)> {
+    let rows = FINGERS.get(usize::from(finger).checked_sub(1)?)?;
+    Some((rows[0].len(), rows.len(), ink_runs(rows)))
+}
+
 /// Each run of ink of a star, in cells: its left, its top and its width.
-fn star_runs(star: Star) -> Vec<(usize, usize, usize)> {
+fn star_runs(star: Star) -> Vec<Run> {
     ink_runs(&star)
 }
 
 /// The same, of any drawing.
-fn ink_runs(rows: &[&'static str]) -> Vec<(usize, usize, usize)> {
+fn ink_runs(rows: &[&'static str]) -> Vec<Run> {
     let mut runs = Vec::new();
     for (y, row) in rows.iter().enumerate() {
         let mut x = 0;
@@ -344,6 +378,48 @@ mod tests {
         }
         // Off its grid the face is soft: the measure sees it.
         assert!(coverage(13.5, "missed").0 > 0);
+    }
+
+    /// What `text` inks at the face's own size, cut to its ink, as the figures are written.
+    fn inked(text: &str) -> Vec<String> {
+        let mut options = usvg::Options::default();
+        options.fontdb_mut().load_font_data(FILE.to_vec());
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><text x="8" y="30" font-family="'{FACE}'" font-size="{SIZE}">{text}</text></svg>"#
+        );
+        let tree = usvg::Tree::from_str(&svg, &options).unwrap();
+        let mut pixmap = tiny_skia::Pixmap::new(40, 40).unwrap();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::identity(),
+            &mut pixmap.as_mut(),
+        );
+        let ink: Vec<(usize, usize)> = pixmap
+            .pixels()
+            .iter()
+            .enumerate()
+            .filter(|(_, pixel)| pixel.alpha() > 127)
+            .map(|(at, _)| (at % 40, at / 40))
+            .collect();
+        let (xs, ys) = (|| ink.iter().map(|i| i.0), || ink.iter().map(|i| i.1));
+        (ys().min().unwrap()..=ys().max().unwrap())
+            .map(|y| {
+                (xs().min().unwrap()..=xs().max().unwrap())
+                    .map(|x| if ink.contains(&(x, y)) { 'X' } else { '.' })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_fingers_are_the_figures_of_the_face() {
+        for (at, rows) in FINGERS.iter().enumerate() {
+            assert_eq!(inked(&(at + 1).to_string()), *rows, "finger {}", at + 1);
+        }
+        assert!(finger(0).is_none() && finger(6).is_none());
+        let (wide, high, runs) = finger(4).unwrap();
+        assert_eq!((wide, high), (6, 10));
+        assert_eq!(runs[..2], [(4, 0, 2), (3, 1, 3)]);
     }
 
     #[test]

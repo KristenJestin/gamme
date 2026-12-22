@@ -79,6 +79,9 @@ pub struct ScoreView {
     retired: Vec<Arc<RenderImage>>,
     /// Whether the cursor was brought into view since the score was shown.
     shown: bool,
+    /// What stands around the score changed: the room it has is known once it is laid out, a frame
+    /// later, and the cursor is brought into view again then.
+    settling: bool,
     /// The measure (its number in the order of play) the view was last at: a still cursor that
     /// moves to another one (a seek) is brought into view.
     followed: Option<usize>,
@@ -99,6 +102,7 @@ impl ScoreView {
             drawing: None,
             retired: Vec::new(),
             shown: false,
+            settling: false,
             followed: None,
             scroll: ScrollHandle::new(),
         }
@@ -109,6 +113,25 @@ impl ScoreView {
     pub fn judged(mut self, flashes: flash::Shared, heads: Vec<Option<Placed>>) -> Self {
         self.judged = Some(Judged { flashes, heads });
         self
+    }
+
+    /// The score it shows.
+    pub fn score(&self) -> &Arc<Score> {
+        &self.score
+    }
+
+    /// Another player takes over the same score (the hands of its staves changed): its playhead and
+    /// its judgements are followed from now on, and the pages, the zoom and the place in them stay.
+    pub fn taken_over(
+        &mut self,
+        playhead: Box<dyn Playhead>,
+        flashes: flash::Shared,
+        heads: Vec<Option<Placed>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.playhead = playhead;
+        self.judged = Some(Judged { flashes, heads });
+        cx.notify();
     }
 
     /// The judgements showing at `now`, each with the head of its note.
@@ -128,6 +151,7 @@ impl ScoreView {
     /// score comes back from another view, or the cursor jumped while it was still.
     pub fn reveal(&mut self, cx: &mut Context<Self>) {
         self.shown = false;
+        self.settling = true;
         cx.notify();
     }
 
@@ -240,6 +264,9 @@ impl ScoreView {
             // room they take grows, and an offset beyond it is cut short.
             let there = self.follow(cursor, page_width, !self.shown);
             self.shown |= there;
+            if std::mem::take(&mut self.settling) {
+                self.shown = false;
+            }
             if !self.shown {
                 window.request_animation_frame();
             }

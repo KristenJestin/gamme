@@ -625,6 +625,7 @@ mod tests {
             numbers: HashMap::from([("m1".to_owned(), "1".to_owned())]),
             midi: Vec::new(),
             written: HashMap::new(),
+            fingers: HashMap::new(),
             slurs: Vec::new(),
         })
         .unwrap()
@@ -769,6 +770,48 @@ mod tests {
             matches!(&entries[..], [one] if one.starts_with("verovio-")),
             "{entries:?}"
         );
+    }
+
+    #[test]
+    fn every_fingering_is_drawn_in_line_with_its_note() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = engraver::Engraver::start(Some(cache.path().join("gamme")));
+        let piece =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/five-fingers.musicxml");
+        let engraved = engraver.engrave(&piece).unwrap();
+        let mut fings = HashSet::new();
+        for svg in &engraved.pages {
+            let options = roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..roxmltree::ParsingOptions::default()
+            };
+            let document = roxmltree::Document::parse_with_options(svg, options).unwrap();
+            fings.extend(
+                document
+                    .descendants()
+                    .filter(|node| node.attribute("class") == Some("fing"))
+                    .map(|node| node.attribute("id").unwrap().to_owned()),
+            );
+        }
+        assert_eq!(fings.len(), 28, "as many as the file writes");
+        assert_eq!(engraved.fingers.len(), 28);
+        let score = Score::place(engraved).unwrap();
+        let mut placed = HashMap::new();
+        for (page, tree) in score.pages().iter().enumerate() {
+            let above = usvg::Transform::default();
+            collect(tree.root(), above, page, &fings, &mut placed);
+        }
+        assert_eq!(placed.len(), 28, "each draws its figure");
+        for fing in placed.values() {
+            let middle = (fing.area.left + fing.area.right) / 2.;
+            let over = score.heads.values().any(|head| {
+                let width = head.area.width();
+                head.page == fing.page
+                    && (head.area.left - width / 2. ..head.area.right + width / 2.)
+                        .contains(&middle)
+            });
+            assert!(over, "{fing:?} is over no note");
+        }
     }
 
     /// The exercise engraved under `title`: the pages as Verovio drew them, and the score.

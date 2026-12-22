@@ -258,6 +258,13 @@ impl Rail {
             .child(line("rail-under", under))
     }
 
+    /// The rail has another height, the window the same: the step that counts is brought into view
+    /// again.
+    pub fn reveal(&mut self, cx: &mut Context<Self>) {
+        self.scrolled = None;
+        cx.notify();
+    }
+
     /// Scrolls the steps to the one that counts: the one picked, the one practised, else where he
     /// stands in the passage looked at.
     fn keep_in_view(&mut self, window: &mut Window) {

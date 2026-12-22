@@ -235,15 +235,20 @@ fn put_aside_if_unreadable(config: &Path) {
     }
 }
 
-/// Writes `name` in `folder` (made `0700` if it is new) as `0600`, beside and then renamed over
-/// the old one, so that it is the old content or the new one, never half of one.
-pub fn write_private(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+/// Makes `folder` if it is not there, `0700` whether or not it was.
+pub fn private_folder(folder: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(folder)?;
     // A folder that was there already keeps the mode it had: it is made private.
-    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Writes `name` in `folder` (made `0700` if it is new) as `0600`, beside and then renamed over
+/// the old one, so that it is the old content or the new one, never half of one.
+pub fn write_private(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    private_folder(folder)?;
     let path = folder.join(name);
     let temp = folder.join(format!("{name}.{}.tmp", std::process::id()));
     let written = (|| {

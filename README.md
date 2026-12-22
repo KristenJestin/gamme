@@ -13,8 +13,8 @@ your MIDI keyboard lighting and sounding its keys, practice with one hand or bot
 waiting for you, or looping over a few measures), every note you play judged as you play it, with a
 combo and a score, the end of a run with its stars and the measures to rework, and the machinery to
 publish, install and update the app, the stars and best scores kept per piece, and the practice
-ladder, which teaches a piece a few measures at a time. The aid that fades and the fingering come
-next.
+ladder, which teaches a piece a few measures at a time, and the fingerings of the score on the falling
+notes. The aid that fades comes next.
 
 ## The library
 
@@ -30,7 +30,9 @@ What a piece's runs earned is kept in `$XDG_STATE_HOME/gamme/progress` (`~/.loca
 by default), one private file per piece, never sent anywhere: the stars (the best a run ever
 earned, never lowered), the best score at each speed, the history of the last 200 runs, and the
 steps passed on the practice ladder. A piece removed and imported again gets them all back, as it is
-the same piece.
+the same piece. Two Gamme windows on the same piece both keep what they add, and a file of a format
+this version does not know is shown as far as it can be read, never changed: what is then played on
+that piece is not kept.
 
 ## Playing a piece
 
@@ -41,14 +43,22 @@ score, so it shows the falling notes only.
 
 The notes fall toward the keys that play them, three seconds of the piece ahead, the right hand
 in violet and the left in cyan; a key lights in its hand's colour while the piece plays it.
+Where the score writes a **fingering**, the falling note carries it too, 1 (the thumb) to 5, at the
+end that reaches the key. A note too short for its figure has it just above; when that would touch
+another note, as on a key struck again at once, the finger is on the score only. Gamme never makes
+up a finger: a note without one shows none, and a MIDI piece has none.
 Repeats are played through, and the score's cursor goes back with them. The transport under the
 piece plays and pauses, moves by measure and slows the piece down to 75, 50 or 25 %. Until the
 piano is ready (its first download), or with no audio output, the piece goes on in silence.
 
-Hands come from the score's staves: the upper staff is the right hand, the lower the left. A MIDI
+Hands come from the score's staves: the upper staff is the right hand, the lower the left (of three
+or more, the upper half is the right hand, the middle one included; a lone staff goes by its average pitch). A MIDI
 file has no staves: its tracks (or the channels of a track) are given a hand by their names, or
-else by their pitch, the higher ones the right hand. **Hands** corrects them, part by part (right,
-left, or both split at the middle C), and the choice is kept with the piece.
+else by their pitch, the higher ones the right hand. **Hands** corrects them, staff by staff or
+track by track (right, left, or both split at the middle C). The piece pauses where it is, its score
+stays in place, and the choice is kept with a piece of the library. On the practice ladder, a step
+that was not needed because its hand had no note opens again if it now has some; the steps you
+passed stay passed.
 
 Keys: `Space` plays and pauses, `v` changes the view, `←` and `→` move by measure, `+`, `-` and
 `0` zoom the score, `h`, `w`, `a`, `b` and `l` practise (Practice, below), `Escape` goes back to the pieces.
