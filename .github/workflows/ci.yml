@@ -68,21 +68,42 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
       - uses: Swatinem/rust-cache@v2
         with:
-          # Saved even when a check fails: otherwise a red run throws Verovio's 35 minutes away.
+          # Saved even when a check fails: a red run compiled the dependencies all the same.
           cache-on-failure: true
           # The key does not follow Cargo.toml: bump this one when a profile changes, or the
           # cache keeps the artefacts of the old profiles and never saves the new ones.
-          # Verovio's C++ (`verovio-sys`) takes ~35 minutes to compile: this cache is what keeps
-          # every run but the first (of `dev`, the default branch the others restore from) from
-          # paying for it.
+          # It keeps the dependencies only, so not Verovio, compiled in `crates/`: see below.
           prefix-key: v1-rust
       # The window links against fontconfig and freetype; GPUI loads Wayland and Vulkan at run
       # time. ALSA's headers are for `cpal` and `midir` (sound and MIDI), which the play screen
-      # adds. Verovio's C++ needs a C++ compiler, which the runner has.
+      # adds. Verovio's C++ needs GCC 13 or newer, which the runner has.
       - name: Have the window's system libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libasound2-dev
+      # Verovio's C++ is long to compile: its archives are kept, by the commit of its sources and
+      # the files that compile it (crates/verovio-sys), and saved at once, whatever the tests say.
+      # A branch takes those of `dev`, or makes its own once when it changes them.
+      - name: Verovio's sources, and where it is kept
+        id: verovio
+        run: |
+          git submodule update --init --depth 1
+          echo "VEROVIO_LIBS=$RUNNER_TEMP/verovio-libs" >> "$GITHUB_ENV"
+          echo "key=verovio-verify-$ImageOS-$(git rev-parse HEAD:crates/verovio-sys)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: verovio-kept
+        with:
+          path: ${{ runner.temp }}/verovio-libs
+          key: ${{ steps.verovio.outputs.key }}
+      - name: Compile Verovio
+        run: |
+          cargo build -p verovio-sys --locked
+          ls -l "$VEROVIO_LIBS"
+      - if: steps.verovio-kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/verovio-libs
+          key: ${{ steps.verovio.outputs.key }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
@@ -204,11 +225,40 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libasound2-dev
+          # Verovio needs GCC 13, which this Ubuntu has not: Ubuntu's own toolchains, for it.
+          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          sudo apt-get install -y g++-13
+          echo "CC=gcc-13" >> "$GITHUB_ENV"
+          echo "CXX=g++-13" >> "$GITHUB_ENV"
       - if: steps.version.outputs.skip != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
           prefix-key: v1-rust-release
+      # As in `verify`, for this profile and this Ubuntu.
+      - name: Verovio's sources, and where it is kept
+        if: steps.version.outputs.skip != 'true'
+        id: verovio
+        run: |
+          git submodule update --init --depth 1
+          echo "VEROVIO_LIBS=$RUNNER_TEMP/verovio-libs" >> "$GITHUB_ENV"
+          echo "key=verovio-build-$ImageOS-$(git rev-parse HEAD:crates/verovio-sys)" >> "$GITHUB_OUTPUT"
+      - if: steps.version.outputs.skip != 'true'
+        uses: actions/cache/restore@v4
+        id: verovio-kept
+        with:
+          path: ${{ runner.temp }}/verovio-libs
+          key: ${{ steps.verovio.outputs.key }}
+      - name: Compile Verovio
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          cargo build -p verovio-sys --release --locked
+          ls -l "$VEROVIO_LIBS"
+      - if: steps.version.outputs.skip != 'true' && steps.verovio-kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/verovio-libs
+          key: ${{ steps.verovio.outputs.key }}
       - name: Build
         if: steps.version.outputs.skip != 'true'
         env:

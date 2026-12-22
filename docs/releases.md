@@ -145,6 +145,13 @@ when a newer one is queued: its commit gets no build, and the newer run publishe
   or was deleted publishes nothing. A version already published stays as it is; a draft left by a
   failed upload is made again. Stable releases are marked latest, the others pre-releases.
 
+**Verovio's C++** (`crates/verovio-sys`, its sources a git submodule that `verify` and `build`
+fetch) is long to compile. Each job keeps its compiled archives in a cache of their own, named after
+the content of that folder, the submodule's commit included, and saves them as soon as they are
+made. A run compiles it only when that folder changed and neither its branch nor `dev` has it yet.
+`build` compiles with GCC 13, from Ubuntu's `ubuntu-toolchain-r/test`: Verovio needs it, and Ubuntu
+22.04 stops at GCC 12.
+
 `.github/workflows/alpha-cleanup.yml` deletes a branch's alphas, with their tags, when the branch
 is deleted.
 
@@ -159,7 +166,8 @@ only read. Turning it on is a change of that file, once the maintainer agrees: `
 ## The archive
 
 `tools/package.sh <version> <binary> <out folder>` makes `gamme-<version>-x86_64-linux.tar.gz`:
-one folder `gamme-<version>/` with `gamme`, `LICENSE`, `LICENSE-fonts.txt` and `share/` (the
+one folder `gamme-<version>/` with `gamme`, `LICENSE`, `LICENSE-fonts.txt`, `LICENSE-verovio.txt`
+(Verovio's, and those of what it holds) and `share/` (the
 desktop entry and the icons of `packaging/linux`), the same bytes from the same files. Its
 `.sha256` beside it is read by `sha256sum --check`. Linux x86_64 only.
 

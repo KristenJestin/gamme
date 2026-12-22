@@ -1,0 +1,188 @@
+//! Compiles Verovio (`verovio/`, a git submodule) as its own `cmake/CMakeLists.txt` does, then the
+//! bridge to it.
+//!
+//! `VEROVIO_LIBS`: a folder the compiled Verovio is kept in, and taken from when it is there. CI
+//! keeps it from one run to the next: whoever sets it answers for its being of these sources.
+
+use std::path::{Path, PathBuf};
+
+/// The archives Verovio is compiled into.
+const LIBS: [&str; 4] = [
+    "verovio",
+    "verovio_harfbuzz",
+    "verovio_woff2",
+    "verovio_brotli",
+];
+
+/// Where Verovio's headers are, below its sources.
+const INCLUDES: [&str; 15] = [
+    "include",
+    "include/hum",
+    "include/vrv",
+    "libmei/dist",
+    "libmei/addons",
+    "external/crc",
+    "external/json",
+    "external/midifile/include",
+    "external/miniz-cpp",
+    "external/pugixml/src",
+    "external/tuning-library/include",
+    "external/harfbuzz/src",
+    "external/woff2/include",
+    "external/woff2/src",
+    "external/brotli/c/include",
+];
+
+/// Where its sources are, but for the libraries it compiles apart.
+const SOURCES: [&str; 7] = [
+    "src",
+    "src/hum",
+    "libmei/dist",
+    "libmei/addons",
+    "external/crc",
+    "external/midifile/src",
+    "external/pugixml/src",
+];
+
+/// The one source compiled otherwise than Verovio wrote it: [`corrected`].
+const CORRECTED: &str = "src/layerelement.cpp";
+
+fn main() {
+    let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let verovio = here.join("verovio");
+    assert!(
+        verovio.join("include/vrv/toolkit.h").is_file(),
+        "Verovio's sources are not in {}: run `git submodule update --init --depth 1`",
+        verovio.display()
+    );
+    // Verovio adds this to its version, which it says "[undefined]" without.
+    std::fs::write(out.join("git_commit.h"), "#define GIT_COMMIT \"\"\n").unwrap();
+
+    println!("cargo:rerun-if-env-changed=VEROVIO_LIBS");
+    let kept = std::env::var_os("VEROVIO_LIBS").map(PathBuf::from);
+    let all_in = |folder: &Path| LIBS.iter().all(|lib| folder.join(archive(lib)).is_file());
+    let libs = match kept {
+        Some(kept) if all_in(&kept) => kept,
+        kept => {
+            compile(&verovio, &out);
+            if let Some(kept) = kept {
+                std::fs::create_dir_all(&kept).unwrap();
+                for lib in LIBS {
+                    std::fs::copy(out.join(archive(lib)), kept.join(archive(lib))).unwrap();
+                }
+            }
+            out.clone()
+        }
+    };
+
+    // Before Verovio, which it calls. It links the C++ library too.
+    let mut bridge = cxx_build::bridge("src/lib.rs");
+    bridge
+        .file("src/vrv_bridge.cpp")
+        .include(here.join("include"));
+    set_up(&mut bridge, &verovio, &out);
+    bridge.compile("verovio_bridge");
+    println!("cargo:rustc-link-search=native={}", libs.display());
+    for lib in LIBS {
+        println!("cargo:rustc-link-lib=static={lib}");
+    }
+    println!("cargo:rustc-link-lib=dylib=stdc++");
+
+    for path in ["build.rs", "src", "include", "verovio"] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+}
+
+fn archive(lib: &str) -> String {
+    format!("lib{lib}.a")
+}
+
+/// What Verovio's headers need, whoever reads them: the same for Verovio and the bridge, or their
+/// classes would not have the same members.
+fn set_up(build: &mut cc::Build, verovio: &Path, out: &Path) {
+    build
+        .std("c++20")
+        .warnings(false)
+        .include(out)
+        .includes(INCLUDES.map(|folder| verovio.join(folder)))
+        .define("NO_DARMS_SUPPORT", None)
+        .define("NO_RUNTIME", None)
+        .define("BROTLI_STATIC", None)
+        // Numbers are read alike in every locale.
+        .define("PUGIXML_CHARCONV_FLOAT", None);
+}
+
+fn compile(verovio: &Path, out: &Path) {
+    let build = || {
+        let mut build = cc::Build::new();
+        // The archives are linked by `main`. No debug information: it is Verovio's, and large.
+        build.cpp(true).cargo_metadata(false).debug(false);
+        set_up(&mut build, verovio, out);
+        build
+            .flag("-fvisibility=hidden")
+            .flag("-fvisibility-inlines-hidden")
+            .flag("-ffunction-sections")
+            .flag("-fdata-sections");
+        build
+    };
+
+    let mut main = build();
+    for folder in SOURCES {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(verovio.join(folder))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|kind| kind == "cpp"))
+            .filter(|path| *path != verovio.join(CORRECTED))
+            .collect();
+        files.sort();
+        main.files(files);
+    }
+    main.file(corrected(verovio, out)).compile("verovio");
+
+    // The three libraries it reads its fonts with, each one file, small rather than fast.
+    build()
+        .file(verovio.join("external/harfbuzz/src/verovio-harfbuzz.cc"))
+        .define("HB_LEAN", None)
+        .define("HB_MINI", None)
+        .define("HB_OPTIMIZE_SIZE_MORE", None)
+        .define("HB_CONFIG_OVERRIDE_H", "\"verovio-hb-config.h\"")
+        .opt_level_str("s")
+        .compile("verovio_harfbuzz");
+    build()
+        .file(verovio.join("external/woff2/src/verovio-woff2.cc"))
+        .opt_level_str("s")
+        .compile("verovio_woff2");
+    cc::Build::new()
+        .file(verovio.join("external/brotli/c/verovio-brotli.c"))
+        .include(verovio.join("external/brotli/c/include"))
+        .define("BROTLI_STATIC", None)
+        .warnings(false)
+        .cargo_metadata(false)
+        .debug(false)
+        .opt_level_str("s")
+        .compile("verovio_brotli");
+}
+
+/// Gamme's one correction to Verovio 6.5.0, made on a copy.
+///
+/// Verovio gives a rest of a whole measure the measure's length, but not its hidden twin
+/// (`mSpace`), which it reads a voice with nothing to draw as. What follows one in its measure, the
+/// next measure's clef, was then drawn at the measure's start, before notes written in the clef
+/// before it (#122).
+fn corrected(verovio: &Path, out: &Path) -> PathBuf {
+    let source = std::fs::read_to_string(verovio.join(CORRECTED)).unwrap();
+    let whole_measure = "HALFMRPT, MREST, MULTIREST, MRPT, MRPT2, MULTIRPT }";
+    assert_eq!(
+        source.matches(whole_measure).count(),
+        1,
+        "{CORRECTED} is no longer the one corrected here: see whether it still needs to be"
+    );
+    let copy = out.join("layerelement.cpp");
+    let source = source.replace(
+        whole_measure,
+        "HALFMRPT, MREST, MSPACE, MULTIREST, MRPT, MRPT2, MULTIRPT }",
+    );
+    std::fs::write(&copy, source).unwrap();
+    copy
+}
