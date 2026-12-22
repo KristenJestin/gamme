@@ -320,13 +320,23 @@ impl Library {
         placed
     }
 
-    /// Removes a piece and its file. A piece that is not there is already removed.
+    /// Removes a piece and its file. A piece that is not there is already removed. It takes a name
+    /// the listing skips first: a crash, or a change made at the same time, leaves no half piece.
     pub fn remove(&self, id: &str) -> io::Result<()> {
+        static REMOVED: AtomicU64 = AtomicU64::new(0);
         check_id(id)?;
-        match fs::remove_dir_all(self.root.join(id)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+        let _turn = turn();
+        let aside = self.root.join(format!(
+            ".removed-{id}-{}-{}",
+            std::process::id(),
+            REMOVED.fetch_add(1, Relaxed)
+        ));
+        match fs::rename(self.root.join(id), &aside) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            renamed => renamed?,
         }
+        sync(&self.root);
+        fs::remove_dir_all(aside)
     }
 
     /// Says a piece was played, at `at` seconds since the epoch: the home screen lists it first.
@@ -713,7 +723,7 @@ mod tests {
         let dance = library.import(&fixture("short-dance.mei")).unwrap();
         let tune = library.import(&fixture("a-tune.mid")).unwrap();
         library.remove(&dance.id).unwrap();
-        assert!(!library.root.join(&dance.id).exists());
+        assert_eq!(fs::read_dir(&library.root).unwrap().count(), 1);
         let left: Vec<_> = library.list().into_iter().map(|p| p.id).collect();
         assert_eq!(left, [tune.id]);
         // Removed twice is still removed.
