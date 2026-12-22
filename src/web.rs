@@ -9,12 +9,10 @@
 //! - **Bounded**: in bytes, whatever the server announces, and in time.
 //! - **In memory**: nothing is written, so an interrupted download leaves nothing behind.
 //!
-//! It runs the user's `curl`, as `soundfont.rs` does, but without their `~/.curlrc` nor their
+//! It runs the user's `curl` (`curl.rs`), but without their `~/.curlrc` nor their
 //! proxy: either could send a request where the check above did not look.
 
-use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs as _};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -22,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use url::{Host, Url};
 
-use crate::soundfont::die_with_parent;
+use crate::curl::{self, HTTPS, Stop};
 
 /// The most redirects followed for one file.
 const REDIRECTS: usize = 5;
@@ -220,19 +218,13 @@ impl Curl {
     fn ask(&self, url: &Url, most: u64, cancel: &Cancel) -> Result<Answer, Error> {
         let ips = self.vet(url, cancel)?;
         let bound = most.max(SMALL);
-        let mut command = Command::new("curl");
-        // `-q` is only heeded first.
+        let protocols = match self.exempt {
+            Some(_) => "=http,https",
+            None => HTTPS,
+        };
+        let mut command = curl::command(&["-q"], protocols);
         command
-            .args(["-q", "--silent", "--show-error", "--globoff"])
-            .args([
-                "--proto",
-                if self.exempt.is_some() {
-                    "=http,https"
-                } else {
-                    "=https"
-                },
-            ])
-            .args(["--noproxy", "*"])
+            .args(["--globoff", "--noproxy", "*"])
             .args(["--connect-timeout", "10", "--max-time", "600"])
             // Under 1 KiB/s for 20 seconds, nobody is there any more.
             .args(["--speed-limit", "1024", "--speed-time", "20"])
@@ -253,51 +245,17 @@ impl Curl {
             .arg(format!(
                 "%{{stderr}}\n{MARK}%{{http_code}} %{{remote_ip}} %{{redirect_url}}\n"
             ))
-            .args(["--", url.as_str()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        die_with_parent(&mut command);
-        let mut child = command
-            .spawn()
-            .map_err(|error| Error::NoAnswer(format!("cannot run curl: {error}")))?;
-        let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
-            unreachable!("both are piped");
-        };
-        // Each pipe has a thread, so that a silent server does not keep a stop waiting; one that
-        // had all it may take closes its pipe, and `curl` ends.
-        let body = std::thread::spawn(move || {
-            let mut body = Vec::new();
-            out.take(bound + 1).read_to_end(&mut body).map(|_| body)
-        });
-        let said = std::thread::spawn(move || {
-            let mut said = Vec::new();
-            let _ = err.take(64 << 10).read_to_end(&mut said);
-            String::from_utf8_lossy(&said).into_owned()
-        });
-        let status = loop {
-            if cancel.cancelled() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::Cancelled);
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Error::NoAnswer(error.to_string()));
-                }
-            }
-        };
-        let body = body
-            .join()
-            .expect("the reader does not panic")
-            .map_err(|error| Error::NoAnswer(error.to_string()))?;
-        let said = said.join().expect("the reader does not panic");
+            .args(["--", url.as_str()]);
+        let curl::Reply { status, body, said } =
+            curl::read(command, bound, || cancel.cancelled(), |_| {}).map_err(
+                |stop| match stop {
+                    Stop::Cancelled => Error::Cancelled,
+                    Stop::TooLarge => Error::TooLarge,
+                    Stop::Failed(why) => Error::NoAnswer(why),
+                },
+            )?;
         // 63: the size the server announces is over the limit.
-        if body.len() as u64 > bound || status.code() == Some(63) {
+        if status.code() == Some(63) {
             return Err(Error::TooLarge);
         }
         if !status.success() {

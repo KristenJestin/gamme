@@ -13,13 +13,14 @@
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
+
+use crate::curl::{self, HTTPS, die_with_parent};
 
 /// How a SoundFont is packed on its server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,7 +213,7 @@ pub struct Curl {
 impl Curl {
     pub fn new() -> Self {
         Self {
-            protocols: "=https",
+            protocols: HTTPS,
             isolated: None,
         }
     }
@@ -221,20 +222,6 @@ impl Curl {
 impl Default for Curl {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-/// Makes `command`'s child die when the thread that starts it does (the app closing, a crash):
-/// a download or an unpacking must not outlive Gamme.
-pub(crate) fn die_with_parent(command: &mut Command) {
-    // SAFETY: `prctl` is async-signal-safe and touches no memory of this process.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
     }
 }
 
@@ -284,18 +271,20 @@ fn said_by(child: &mut Child) -> String {
 impl Fetcher for Curl {
     fn fetch(&self, url: &str, partial: &Path, progress: &Progress) -> Result<(), Error> {
         for attempt in 0..2 {
-            let mut command = Command::new("curl");
+            let first: &[&str] = match self.isolated {
+                Some(_) => &["-q"],
+                None => &[],
+            };
+            let mut command = curl::command(first, self.protocols);
             if let Some(home) = &self.isolated {
                 command
-                    .arg("-q")
                     .env("HOME", home)
                     .env("CURL_HOME", home)
                     .env("NO_PROXY", "*")
                     .env("no_proxy", "*");
             }
             command
-                .args(["--silent", "--show-error", "--location", "--fail"])
-                .args(["--proto", self.protocols, "--proto-redir", self.protocols])
+                .args(["--location", "--fail"])
                 .args([
                     "--connect-timeout",
                     "20",
@@ -309,10 +298,8 @@ impl Fetcher for Curl {
                 .args(["--continue-at", "-", "--output"])
                 .arg(partial)
                 .args(["--", url])
-                .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped());
-            die_with_parent(&mut command);
             let mut child = command
                 .spawn()
                 .map_err(|e| failed(format!("cannot run curl: {e}")))?;

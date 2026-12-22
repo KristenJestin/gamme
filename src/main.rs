@@ -2,6 +2,7 @@ mod appearance;
 mod clock;
 mod coach;
 mod config;
+mod curl;
 mod desktop;
 mod effects;
 mod effects_preview;
@@ -30,20 +31,15 @@ mod progress;
 mod progress_bar;
 mod rail;
 mod raster;
-#[allow(dead_code)] // Until the home screen shows them.
 mod repositories;
-#[allow(dead_code)]
 mod repositories_page;
-#[allow(dead_code)]
 mod repository;
 mod run_end;
 mod score;
 mod score_view;
 mod screens;
 mod settings;
-#[allow(dead_code)]
 mod shelf;
-#[allow(dead_code)]
 mod shelf_view;
 mod soundfont;
 mod stars;
@@ -56,7 +52,6 @@ mod update;
 mod update_view;
 mod updates;
 mod wall_clock;
-#[allow(dead_code)]
 mod web;
 
 use gpui_kit::*;
