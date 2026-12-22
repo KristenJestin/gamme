@@ -1280,7 +1280,7 @@ impl PlayScreen {
         };
         if !status.is_empty() {
             header = match unsaved(1, relative(1.5)) {
-                Some(unsaved) => header.below(unsaved),
+                Some(unsaved) => header.below(div().w_full().child(unsaved)),
                 None => header.below(div().ui_text().text_color(p.mute).child(status)),
             };
         }
@@ -1314,6 +1314,8 @@ impl PlayScreen {
                 });
                 header = header.below(
                     div()
+                        // Not as wide as what it says: what is not saved wraps in it.
+                        .w_full()
                         .flex()
                         .items_center()
                         // The switch's height: the row keeps it as it comes and goes.
@@ -2795,7 +2797,11 @@ mod tests {
         });
         table.settle();
         let said = table.bounds("play-unsaved");
-        assert!(said.right() <= px(900.) && said.left() >= table.bounds("play-notes-back").right());
+        let back = table.bounds("play-notes-back");
+        assert!(
+            said.right() <= px(900.) && said.left() >= back.right(),
+            "{said:?} after {back:?}"
+        );
         assert_eq!(table.bounds("score-scroll"), place);
     }
 
@@ -2826,7 +2832,10 @@ mod tests {
             "nothing moves"
         );
         let said = table.bounds("play-unsaved");
-        assert!(said.bottom() <= places[0].top() && said.right() <= px(900.));
+        assert!(
+            said.bottom() <= places[0].top() && said.right() <= px(900.),
+            "{said:?} over {places:?}"
+        );
         table.press("space");
         table.tick();
         assert!(table.playing());
