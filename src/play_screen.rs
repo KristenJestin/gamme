@@ -30,8 +30,7 @@
 //! - The aid that fades (design §4.2, `aid.rs`): on the ladder, the falling notes under a score
 //!   are as strong as the step played says, none at the last. "Bring the notes back" has them whole
 //!   again, until it is turned off or the piece is left; it is offered where they are weaker than
-//!   whole. Alone, with no score to read, they never fade. The transport is told when a step's notes
-//!   are seen whole in either way, for the third star.
+//!   whole. Alone, with no score to read, they never fade.
 //!
 //! Keys: Space plays and pauses, `v` changes the view, Left and Right move by measure, `+`, `-`
 //! and `0` zoom the score, `h` changes the hands played, `w` waits or not, `a` and `b` set the
@@ -637,7 +636,7 @@ impl PlayScreen {
                 .collect()
         });
         let keyboard = Keyboard::for_timeline(&player.timeline);
-        let rail = self.make_rail(&passages, &player.timeline, &names, cx);
+        let rail = self.make_rail(&passages, &player.timeline, &names, score.is_some(), cx);
         let (clock, timeline) = (player.clock.clone(), player.timeline.clone());
         clock.seek_ms(at);
         // The keys struck sound on this player's output from now on; the last one's is closed.
@@ -761,6 +760,7 @@ impl PlayScreen {
         passages: &[Vec<Passage>],
         timeline: &Timeline,
         names: &[SharedString],
+        engraved: bool,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Rail>> {
         self.opening.library.as_ref()?;
@@ -776,7 +776,7 @@ impl PlayScreen {
         // Names that do not fit the measures played are not used (as `Transport::names`).
         let fit = names.len() == timeline.measure_count();
         let names = if fit { names.to_vec() } else { Vec::new() };
-        Some(cx.new(|_| Rail::new(coach, names)))
+        Some(cx.new(|_| Rail::new(coach, names, engraved)))
     }
 
     /// Whether the ladder is on screen: it leads what is played.
@@ -826,11 +826,6 @@ impl PlayScreen {
             return;
         }
         self.brought_back = !self.brought_back;
-        if self.brought_back {
-            ready
-                .transport
-                .update(cx, |transport, _| transport.aid_brought_back());
-        }
         self.tell_aid(cx);
         cx.notify();
     }
@@ -983,13 +978,6 @@ impl PlayScreen {
         self.view = view;
         if let Some(score) = &ready.score {
             score.update(cx, |score, cx| score.reveal(cx));
-        }
-        // Whole there, where the step fades them: brought back, on a pause too.
-        let back = view == View::Falling || (view == View::Both && self.brought_back);
-        if back && self.fades(ready, cx) {
-            ready
-                .transport
-                .update(cx, |transport, _| transport.aid_brought_back());
         }
         self.tell_aid(cx);
         cx.notify();

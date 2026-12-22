@@ -16,8 +16,8 @@
 //! When a run ends at the end of the piece, its end (`run_end.rs`) is made here, for the play
 //! screen to show over the piece (and to keep with it: [`Ended`]): what it says, its stars, its
 //! Rework. Whether the falling notes
-//! were shown while the run played (the aid, which the third star asks to be gone) is followed
-//! here too, the play screen saying what it shows.
+//! were shown during the run, on a pause too (the aid, which the third star asks to be gone), is
+//! followed here too, the play screen saying what it shows.
 //!
 //! While the practice ladder (`rail.rs`) is on screen, what it leads is not offered here: the hands,
 //! the wait, the speed and the loop. A run it leads has no end and earns no star. Play is asked of
@@ -86,8 +86,10 @@ pub struct Transport {
     engraved: bool,
     /// Whether the play screen shows the falling notes, whatever their strength.
     aid: bool,
-    /// Whether they were shown while the judge's run [`Transport::aided_run`] played.
+    /// Whether they were shown since the judge's run [`Transport::aided_run`] began.
     aided: bool,
+    /// Whether that run began: it played, be it paused since.
+    begun: bool,
     aided_run: u64,
     end: Option<End>,
     ladder: LadderAt,
@@ -206,6 +208,7 @@ impl Transport {
             engraved,
             aid: true,
             aided: false,
+            begun: false,
             aided_run: 0,
             end: None,
             ladder: LadderAt::Absent,
@@ -219,29 +222,23 @@ impl Transport {
         self.follow_aid();
     }
 
-    /// The player brought the notes back: the run being played was aided, though it is paused and
-    /// they go before it plays on.
-    pub fn aid_brought_back(&mut self) {
-        self.follow_aid();
-        self.aided = true;
-    }
-
     /// Whether the run being played was aided so far.
     #[cfg(test)]
     pub fn aided(&self) -> bool {
         self.aided
     }
 
-    /// The run being played was aided once the falling notes were shown while it played.
+    /// The run being played was aided once the falling notes were shown during it, while it played
+    /// or on a pause. Shown before it began, they are no aid.
     fn follow_aid(&mut self) {
         let run = self.judge.as_ref().map_or(0, Live::runs);
         if run != self.aided_run {
             self.aided_run = run;
             self.aided = false;
+            self.begun = false;
         }
-        if self.aid && self.player.clock.playing() {
-            self.aided = true;
-        }
+        self.begun |= self.player.clock.playing();
+        self.aided |= self.aid && self.begun;
     }
 
     /// Makes the end of a run that just ended, and shows it; hides the one shown once another
@@ -447,6 +444,7 @@ impl Transport {
         self.tally = Tally::default();
         self.aided_run = 0;
         self.aided = false;
+        self.begun = false;
         if let Some(end) = &mut self.end {
             // The new judge counts its runs from 0: the end shown is no run of it.
             end.run = u64::MAX;
@@ -1133,6 +1131,7 @@ mod tests {
                 assert!(clock.advance(&from, ms as u64 * 1000 - from.position_us));
             };
             clock.play();
+            t.follow_aid();
             let mut midway = Some(midway);
             for n in 0..NOTES {
                 go_to(n * 500);
@@ -1158,7 +1157,6 @@ mod tests {
     fn the_notes_brought_back_for_a_moment_cost_the_run_its_third_star(cx: &mut TestAppContext) {
         let stars = stars_without_the_notes(cx, |t, _| {
             t.set_aid(true);
-            t.aid_brought_back();
             t.set_aid(false);
         });
         assert_eq!(stars, 2);
@@ -1169,7 +1167,6 @@ mod tests {
         let stars = stars_without_the_notes(cx, |t, clock| {
             clock.pause();
             t.set_aid(true);
-            t.aid_brought_back();
             t.set_aid(false);
             clock.play();
         });
