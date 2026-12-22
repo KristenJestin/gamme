@@ -10,6 +10,9 @@
 //!
 //! A judgement flashes from when it reaches the window: a miss is said some 350 ms after its note
 //! (`judge.rs`), so it flashes when the note has gone by.
+//!
+//! The hit effects (`effects.rs`) are drawn from the flashes too. For them the combo is followed
+//! here, for its steps only ([`Flashes::step`]): the run's own count is the tally's (`tally.rs`).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -48,6 +51,24 @@ pub const NEAR_MS: f64 = 1_000.;
 const TOGETHER: Duration = Duration::from_millis(40);
 /// The most kept: more than a frame ever shows.
 const KEPT: usize = 64;
+/// The steps of the combo that are celebrated, as they are said.
+const STEPS: [(u32, &str); 10] = [
+    (10, "combo 10"),
+    (25, "combo 25"),
+    (50, "combo 50"),
+    (100, "combo 100"),
+    (200, "combo 200"),
+    (300, "combo 300"),
+    (400, "combo 400"),
+    (500, "combo 500"),
+    (750, "combo 750"),
+    (1000, "combo 1000"),
+];
+/// A judgement comes at most this long after those that follow it in the piece (a miss is said
+/// late): one further behind is another run's.
+const BEHIND: Duration = Duration::from_secs(1);
+/// The notes struck last that are kept, to count again those that follow a miss said late.
+const RECENT: usize = 32;
 
 /// The colour of each grade, from the palette.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -92,9 +113,16 @@ pub struct Flash {
     pub note: Option<usize>,
     /// When it reached the window.
     pub at: Instant,
+    /// One more at each judgement: two flashes of one key do not throw the same particles.
+    pub seed: u32,
 }
 
 impl Flash {
+    /// How long it has shown at `now`, in ms.
+    pub fn ms(&self, now: Instant) -> f32 {
+        now.saturating_duration_since(self.at).as_secs_f32() * 1e3
+    }
+
     /// How far through its life it is at `now`: 0 when it comes, 1 when it is gone.
     pub fn age(&self, now: Instant) -> f32 {
         (now.saturating_duration_since(self.at).as_secs_f32() / FLASH.as_secs_f32()).min(1.)
@@ -127,10 +155,84 @@ pub struct Word {
     pub flash: Flash,
 }
 
+/// A step of the combo just reached.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Step {
+    pub text: &'static str,
+    pub at: Instant,
+}
+
+/// A judgement of the combo: its place in the piece's order, and when it was said.
+#[derive(Clone, Copy, Debug)]
+struct Said {
+    pass: u32,
+    at_ms: f64,
+    at: Instant,
+}
+
+impl Said {
+    fn before(&self, other: &Said) -> bool {
+        self.pass
+            .cmp(&other.pass)
+            .then(self.at_ms.total_cmp(&other.at_ms))
+            .is_lt()
+    }
+}
+
+/// The combo in the piece's order, as the tally counts it, in a room that does not grow: it is
+/// copied with the flashes at every frame.
+#[derive(Clone, Debug, Default)]
+struct Combo {
+    count: u32,
+    /// The notes struck last, in a ring.
+    hits: [Option<Said>; RECENT],
+    next: usize,
+    /// The miss or wrong key furthest in the piece.
+    broken: Option<Said>,
+}
+
+impl Combo {
+    /// Counts `judgement`, said at `at`; the count it brought the combo to, if it added to it.
+    fn add(&mut self, judgement: &Judgement, at: Instant) -> Option<u32> {
+        let said = Said {
+            pass: judgement.pass,
+            at_ms: judgement.at_ms,
+            at,
+        };
+        let another_run = self
+            .hits
+            .iter()
+            .flatten()
+            .chain(&self.broken)
+            .any(|old| said.before(old) && at.saturating_duration_since(old.at) > BEHIND);
+        if another_run {
+            *self = Self::default();
+        }
+        if matches!(judgement.grade, Grade::Missed | Grade::Wrong) {
+            if self.broken.is_none_or(|broken| !said.before(&broken)) {
+                self.broken = Some(said);
+                let after = self.hits.iter().flatten().filter(|hit| said.before(hit));
+                self.count = u32::try_from(after.count()).unwrap_or(0);
+            }
+            return None;
+        }
+        if self.broken.is_some_and(|broken| said.before(&broken)) {
+            return None;
+        }
+        self.hits[self.next] = Some(said);
+        self.next = (self.next + 1) % RECENT;
+        self.count += 1;
+        Some(self.count)
+    }
+}
+
 /// The judgements on screen, oldest first.
 #[derive(Clone, Debug, Default)]
 pub struct Flashes {
     shown: VecDeque<Flash>,
+    seeds: u32,
+    combo: Combo,
+    step: Option<Step>,
 }
 
 /// The flashes as the transport adds them and the views draw them, on the window's thread.
@@ -151,7 +253,28 @@ impl Flashes {
             key: judgement.key,
             note: judgement.note,
             at,
+            seed: self.seeds,
         });
+        self.seeds = self.seeds.wrapping_add(1);
+        if let Some(count) = self.combo.add(judgement, at)
+            && let Some((_, text)) = STEPS.iter().find(|(step, _)| *step == count)
+        {
+            self.step = Some(Step { text, at });
+        }
+    }
+
+    /// The step of the combo that shows at `now`: as long as the flash that reached it.
+    pub fn step(&self, now: Instant) -> Option<Step> {
+        self.step
+            .filter(|step| now.saturating_duration_since(step.at) < FLASH)
+    }
+
+    /// Those still showing at `now`, newest first.
+    pub fn newest(&self, now: Instant) -> impl Iterator<Item = &Flash> + '_ {
+        self.shown
+            .iter()
+            .rev()
+            .filter(move |flash| flash.shown(now))
     }
 
     /// Those still showing at `now`, oldest first.
@@ -308,6 +431,7 @@ mod tests {
             key: 60,
             note: Some(0),
             at: start,
+            seed: 0,
         };
         assert_eq!(flash.strength(start), 1.);
         assert_eq!(flash.rise(start), 0.);
@@ -357,6 +481,78 @@ mod tests {
             ]
         );
         assert_eq!(words[0].flash.at, start);
+    }
+
+    /// The steps said for `run`, each judgement its grade, its pass, its moment in the piece and
+    /// when it is said, in ms; and that the count is the tally's at the end.
+    fn steps(run: &[(Grade, u32, f64, u32)]) -> Vec<&'static str> {
+        let start = Instant::now();
+        let mut flashes = Flashes::default();
+        let mut said = Vec::new();
+        let mut judgements = Vec::new();
+        for &(grade, pass, at_ms, ms) in run {
+            let judgement = Judgement {
+                pass,
+                at_ms,
+                ..judged(grade, 60, None)
+            };
+            let at = start + ms * MS;
+            flashes.add(&judgement, at);
+            judgements.push(judgement);
+            said.extend(
+                flashes
+                    .step(at)
+                    .filter(|step| step.at == at)
+                    .map(|step| step.text),
+            );
+        }
+        let standing = crate::tally::Tally::of(&judgements).standing();
+        assert_eq!(flashes.combo.count, standing.combo);
+        said
+    }
+
+    #[test]
+    fn a_combo_says_its_steps_once_each_and_starts_again_after_a_miss() {
+        let hit = |n: u32| (Grade::Perfect, 0, f64::from(n) * 200., n * 200);
+        let mut run: Vec<_> = (0..30).map(hit).collect();
+        assert_eq!(steps(&run), ["combo 10", "combo 25"]);
+        // The loop came round: the combo goes on.
+        run.extend((0..25).map(|n| (Grade::Late, 1, f64::from(n) * 200., 6_000 + n * 200)));
+        assert_eq!(steps(&run), ["combo 10", "combo 25", "combo 50"]);
+        run.push((Grade::Wrong, 1, 5_100., 11_100));
+        run.extend((26..37).map(|n| (Grade::Good, 1, f64::from(n) * 200., 6_000 + n * 200)));
+        assert_eq!(
+            steps(&run),
+            ["combo 10", "combo 25", "combo 50", "combo 10"]
+        );
+    }
+
+    #[test]
+    fn a_miss_said_late_leaves_the_notes_struck_after_it_in_the_combo() {
+        let hit = |n: u32| (Grade::Perfect, 0, f64::from(n) * 100., n * 100);
+        // The note at 900 is missed, said after those at 1000 to 1200 were struck.
+        let mut run: Vec<_> = (0..13).filter(|n| *n != 9).map(hit).collect();
+        assert_eq!(steps(&run), ["combo 10"]);
+        run.push((Grade::Missed, 0, 900., 1_250));
+        run.extend((13..20).map(hit));
+        assert_eq!(steps(&run), ["combo 10", "combo 10"]);
+    }
+
+    #[test]
+    fn a_piece_played_again_counts_from_nothing() {
+        let start = Instant::now();
+        let mut flashes = Flashes::default();
+        let hit = |n: u32| Judgement {
+            at_ms: f64::from(n) * 200.,
+            ..judged(Grade::Perfect, 60, None)
+        };
+        for n in 0..8 {
+            flashes.add(&hit(n), start + n * 200 * MS);
+        }
+        for n in 0..3 {
+            flashes.add(&hit(n), start + (5_000 + n * 200) * MS);
+        }
+        assert_eq!(flashes.combo.count, 3);
     }
 
     #[test]

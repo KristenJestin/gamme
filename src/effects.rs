@@ -1,0 +1,901 @@
+//! Hit effects for the judgements (#48), a prototype behind a switch that is off by default: what
+//! each effect is, how strong it is, and how it is drawn over the falling notes and the keyboard
+//! (`falling.rs`), in pixel art, on the grid of `CELL`s and in Nocturne's colours.
+//!
+//! - **Perfect**: the key whitens under a column of light, particles burst from it (fewer for good
+//!   and late, in their colour), its word pops up and falls back.
+//! - **Combo**: at each step (10, 25, 50...) the count pops over the keys, and a wave runs along
+//!   them from their middle.
+//! - **Wrong and missed**, kept light: the wrong key shakes once, under a low red mist; a missed
+//!   note leaves a little grey dust.
+//! - **Keys**: a key the player strikes springs back once before it settles, and puffs.
+//!
+//! Every effect is a pure function of what is on screen already and of its age: the flashes
+//! (`flash.rs`), the keys struck (`keyboard.rs`) and the frame's instant. Nothing is simulated,
+//! kept or allocated from one frame to the next, and nothing here reaches the clock, the judge or
+//! the audio. The quads of a frame are at most [`MOST`], the newest judgements served first. Each
+//! effect plays once, within the life of its flash ([`FLASH`]), which already has the play screen
+//! draw every frame; a key struck asks for its own frames ([`moving`]).
+
+use std::time::Instant;
+
+use gpui_design_system::color::hex;
+use gpui_kit::{App, Global, Hsla};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+
+use crate::config;
+use crate::falling::{LIP, Layout, Rect};
+use crate::flash::{FLASH, Flash, Flashes, Inks};
+use crate::judge::Grade;
+use crate::keyboard::{Keyboard, Lights};
+use crate::theme;
+
+/// The most quads the effects add to a frame.
+pub const MOST: usize = 400;
+
+/// How fast what is thrown up falls back, in cells per second, per second.
+const GRAVITY: f32 = 110.;
+
+/// How strong the effects are; off, nothing of them is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Strength {
+    #[default]
+    Off,
+    Light,
+    Medium,
+    Strong,
+}
+
+impl Strength {
+    pub const ALL: [Strength; 4] = [
+        Strength::Off,
+        Strength::Light,
+        Strength::Medium,
+        Strength::Strong,
+    ];
+
+    /// What is kept in the settings file, and what `gamme effects --strength` takes.
+    pub fn id(self) -> &'static str {
+        match self {
+            Strength::Off => "off",
+            Strength::Light => "light",
+            Strength::Medium => "medium",
+            Strength::Strong => "strong",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|strength| strength.id() == id)
+    }
+}
+
+/// One effect, to be tried, kept or left out on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Glow,
+    Burst,
+    Pop,
+    Counter,
+    Wave,
+    Shake,
+    Mist,
+    Dust,
+    Bounce,
+    Puff,
+}
+
+impl Effect {
+    /// By kind: perfect, combo, wrong and missed, keys.
+    pub const ALL: [Effect; 10] = [
+        Effect::Glow,
+        Effect::Burst,
+        Effect::Pop,
+        Effect::Counter,
+        Effect::Wave,
+        Effect::Shake,
+        Effect::Mist,
+        Effect::Dust,
+        Effect::Bounce,
+        Effect::Puff,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Effect::Glow => "glow",
+            Effect::Burst => "burst",
+            Effect::Pop => "pop",
+            Effect::Counter => "counter",
+            Effect::Wave => "wave",
+            Effect::Shake => "shake",
+            Effect::Mist => "mist",
+            Effect::Dust => "dust",
+            Effect::Bounce => "bounce",
+            Effect::Puff => "puff",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|effect| effect.id() == id)
+    }
+
+    /// What the settings page calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Effect::Glow => "Perfect: light on the key",
+            Effect::Burst => "Perfect, good, late: particles",
+            Effect::Pop => "Perfect: the word pops",
+            Effect::Counter => "Combo: the count pops",
+            Effect::Wave => "Combo: a wave on the keys",
+            Effect::Shake => "Wrong: the key shakes",
+            Effect::Mist => "Wrong: a red mist",
+            Effect::Dust => "Missed: grey dust",
+            Effect::Bounce => "Keys: a small bounce",
+            Effect::Puff => "Keys: a puff",
+        }
+    }
+
+    fn bit(self) -> u16 {
+        1 << self as u16
+    }
+}
+
+/// The effects chosen: how strong, and which are left out. The default is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Effects {
+    pub strength: Strength,
+    without: u16,
+}
+
+impl Global for Effects {}
+
+impl Effects {
+    pub fn new(strength: Strength) -> Self {
+        Self {
+            strength,
+            without: 0,
+        }
+    }
+
+    /// `effect` alone.
+    pub fn only(self, effect: Effect) -> Self {
+        Self {
+            without: !effect.bit(),
+            ..self
+        }
+    }
+
+    /// `effect` left out, or taken back.
+    pub fn toggled(self, effect: Effect) -> Self {
+        Self {
+            without: self.without ^ effect.bit(),
+            ..self
+        }
+    }
+
+    /// Whether `effect` is among those chosen, whatever the strength.
+    pub fn chosen(self, effect: Effect) -> bool {
+        self.without & effect.bit() == 0
+    }
+
+    fn draws(self, effect: Effect) -> bool {
+        self.strength != Strength::Off && self.chosen(effect)
+    }
+
+    /// The value of the strength chosen, from those of light, medium and strong.
+    fn level<T>(self, [light, medium, strong]: [T; 3]) -> T {
+        match self.strength {
+            Strength::Off | Strength::Light => light,
+            Strength::Medium => medium,
+            Strength::Strong => strong,
+        }
+    }
+
+    /// How much of white the key of `flash` takes over its colour at `now`: a perfect's first
+    /// moment.
+    pub fn heat(self, flash: &Flash, now: Instant) -> f32 {
+        let ms = flash.ms(now);
+        if flash.grade != Grade::Perfect || ms >= 90. || !self.draws(Effect::Glow) {
+            return 0.;
+        }
+        self.level([0.25, 0.45, 0.65]) * (1. - ms / 90.)
+    }
+
+    /// How many cells aside the key of `flash` is at `now`: a wrong key shakes once, and is still.
+    pub fn shake(self, flash: &Flash, now: Instant) -> f32 {
+        if flash.grade != Grade::Wrong || !self.draws(Effect::Shake) {
+            return 0.;
+        }
+        let swings = self.level([[1., -1., 0., 0.], [1., -1., 1., -1.], [2., -2., 1., -1.]]);
+        let at = (flash.ms(now) / 45.) as usize;
+        swings.get(at).copied().unwrap_or(0.)
+    }
+
+    /// How many cells a key held down stands above its lowest, `ms` after it was struck: it goes
+    /// down at once, springs back, and settles.
+    pub fn bounce(self, ms: Option<f32>) -> f32 {
+        let Some(ms) = ms.filter(|_| self.draws(Effect::Bounce)) else {
+            return 0.;
+        };
+        let (from, to, lift) = self.level([(40., 80., 1.), (40., 110., 1.), (35., 110., LIP)]);
+        if (from..to).contains(&ms) {
+            lift
+        } else if self.strength == Strength::Strong && (150. ..200.).contains(&ms) {
+            1.
+        } else {
+            0.
+        }
+    }
+
+    /// How far the word of `flash` has risen at `now`, in [`crate::flash::RISE`]s: a perfect's
+    /// pops up and falls back, the others rise as they fade.
+    pub fn rise(self, flash: &Flash, now: Instant) -> f32 {
+        if flash.grade != Grade::Perfect || !self.draws(Effect::Pop) {
+            return flash.rise(now);
+        }
+        self.level([0.75, 1.25, 2.]) * pop(flash.ms(now))
+    }
+
+    /// The count of a combo's step, as it shows at `now`; none when none does.
+    pub fn counter(self, flashes: &Flashes, now: Instant) -> Option<Counter> {
+        let step = flashes.step(now).filter(|_| self.draws(Effect::Counter))?;
+        let ms = now.saturating_duration_since(step.at).as_secs_f32() * 1e3;
+        Some(Counter {
+            text: step.text,
+            times: self.level([1., 2., 3.]),
+            rise: (self.level([2., 4., 6.]) * pop(ms)).round(),
+            opacity: fade(ms / (FLASH.as_secs_f32() * 1e3)),
+        })
+    }
+}
+
+/// The count of a combo's step on screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Counter {
+    pub text: &'static str,
+    /// Its size, in whole times the pixel face's own.
+    pub times: f32,
+    /// How far it has popped up, in whole cells.
+    pub rise: f32,
+    pub opacity: f32,
+}
+
+/// The settings' `effects`: `{"strength": "medium", "without": ["shake"]}`.
+#[derive(Serialize)]
+struct Kept {
+    strength: &'static str,
+    without: Vec<&'static str>,
+}
+
+impl Serialize for Effects {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Kept {
+            strength: self.strength.id(),
+            without: Effect::ALL
+                .into_iter()
+                .filter(|effect| !self.chosen(*effect))
+                .map(Effect::id)
+                .collect(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Effects {
+    /// What this version does not know (a strength, an effect, another type) is left aside: off,
+    /// and nothing left out. The rest of the settings is read all the same.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let kept = Value::deserialize(deserializer)?;
+        let strength = kept
+            .get("strength")
+            .and_then(Value::as_str)
+            .and_then(Strength::from_id)
+            .unwrap_or_default();
+        let without = kept
+            .get("without")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| Effect::from_id(id.as_str()?))
+            .fold(0, |without, effect| without | effect.bit());
+        Ok(Self { strength, without })
+    }
+}
+
+/// The effects the falling notes are drawn with: off until they are chosen.
+pub fn current(cx: &App) -> Effects {
+    cx.try_global::<Effects>().copied().unwrap_or_default()
+}
+
+/// Uses the effects the settings keep, read off the main thread.
+pub fn restore(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let kept = cx
+            .background_executor()
+            .spawn(async { config::load().0.effects })
+            .await;
+        cx.update(|cx| cx.set_global(kept));
+    })
+    .detach();
+}
+
+/// How high something popped is `ms` after it popped, 1 at its highest: up fast, then falling.
+fn pop(ms: f32) -> f32 {
+    const UP: f32 = 90.;
+    const DOWN: f32 = 170.;
+    if ms < UP {
+        let left = 1. - ms / UP;
+        1. - left * left
+    } else if ms < UP + DOWN {
+        let fallen = (ms - UP) / DOWN;
+        1. - fallen * fallen
+    } else {
+        0.
+    }
+}
+
+/// How opaque something is at `age`, 0 to 1 of its life: in three steps, as pixels fade.
+fn fade(age: f32) -> f32 {
+    match age {
+        age if age < 0.5 => 1.,
+        age if age < 0.75 => 0.7,
+        _ => 0.4,
+    }
+}
+
+/// A number from 0 to 1, always the same for the same `seed` and `n`: what a particle is thrown
+/// with, so that it needs no memory of its own.
+fn roll(seed: u32, n: u32) -> f32 {
+    let mut x = seed.wrapping_mul(0x9E37_79B1) ^ n.wrapping_mul(0x85EB_CA77);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    x = x.wrapping_mul(0x297A_2D39);
+    x ^= x >> 15;
+    (x >> 8) as f32 / (1 << 24) as f32
+}
+
+/// How long a key struck moves and puffs, in ms.
+const STRUCK_MS: f32 = 220.;
+
+/// Whether a key of `keyboard` struck lately still moves at `now`: frames are wanted until none
+/// does. The judgements' effects end with their flashes, which ask for theirs.
+pub fn moving(effects: Effects, keyboard: Keyboard, lights: &Lights, now: Instant) -> bool {
+    (effects.draws(Effect::Bounce) || effects.draws(Effect::Puff))
+        && keyboard
+            .keys()
+            .any(|key| lights.struck_ms(key, now).is_some_and(|ms| ms < STRUCK_MS))
+}
+
+/// What puts the effects' cells on the canvas: in the falling area only, at most [`MOST`].
+struct Brush<'a, Q> {
+    layout: &'a Layout,
+    left: usize,
+    quad: Q,
+}
+
+impl<Q: FnMut(Rect, Hsla)> Brush<'_, Q> {
+    fn put(&mut self, rect: Rect, color: Hsla) {
+        let inside = rect.x >= 0.
+            && rect.y >= 0.
+            && rect.x + rect.w <= self.layout.wide
+            && rect.y + rect.h <= self.layout.area;
+        if inside && self.left > 0 {
+            self.left -= 1;
+            (self.quad)(rect, color);
+        }
+    }
+
+    /// A particle, `side` cells square, at the cell nearest to `x` and `y`.
+    fn particle(&mut self, x: f32, y: f32, side: f32, color: Hsla) {
+        self.put(Rect::new(x.round(), y.round(), side, side), color);
+    }
+
+    /// A column of light `rows` high on `key`, fainter toward its top, gone after `life` ms.
+    fn column(&mut self, key: u8, ms: f32, (rows, peak, life): (u8, f32, f32), color: Hsla) {
+        if ms >= life {
+            return;
+        }
+        let (x, w) = self.layout.key(key);
+        let bright = peak * (1. - ms / life);
+        for row in 0..rows {
+            let up = f32::from(row);
+            let color = color.opacity(bright * (1. - up / f32::from(rows)));
+            let y = self.layout.area - 1. - up;
+            self.put(Rect::new(x + 1., y, (w - 1.).max(1.), 1.), color);
+        }
+    }
+
+    /// Particles thrown up from the key of `flash`.
+    fn burst(&mut self, effects: Effects, flash: &Flash, ms: f32, inks: &Inks) {
+        let most: u32 = effects.level([6, 10, 16]);
+        let count = match flash.grade {
+            Grade::Perfect => most,
+            Grade::Good => most / 2,
+            Grade::Late => most / 4,
+            Grade::Missed | Grade::Wrong => 0,
+        };
+        let life = effects.level([320., 420., 520.]);
+        if ms >= life {
+            return;
+        }
+        let (across, up) = effects.level([(10., 28.), (14., 36.), (20., 46.)]);
+        let (x, w) = self.layout.key(flash.key);
+        let t = ms / 1e3;
+        let own = inks.get(flash.grade);
+        for n in 0..count {
+            let dice = [0, 1, 2].map(|of| roll(flash.seed, n * 3 + of));
+            let from = x + w * (0.2 + 0.6 * dice[0]);
+            let aside = (dice[1] - 0.5) * 2. * across;
+            let speed = up * (0.6 + 0.4 * dice[2]);
+            let color = match (flash.grade, n % 3) {
+                (Grade::Perfect, 1) => hex(theme::ACCENT),
+                (Grade::Perfect, 2) => hex(theme::SECOND),
+                _ => own,
+            };
+            let big = effects.strength == Strength::Strong && n % 4 == 0 && ms < life / 2.;
+            self.particle(
+                from + aside * t,
+                self.layout.area - 1. - speed * t + GRAVITY / 2. * t * t,
+                if big { 2. } else { 1. },
+                color.opacity(fade(ms / life)),
+            );
+        }
+    }
+
+    /// Dust falling where a note was missed.
+    fn dust(&mut self, effects: Effects, flash: &Flash, ms: f32, inks: &Inks) {
+        let count: u32 = effects.level([3, 5, 8]);
+        let life = effects.level([320., 400., 480.]);
+        if ms >= life {
+            return;
+        }
+        let (x, w) = self.layout.key(flash.key);
+        for n in 0..count {
+            let dice = [0, 1].map(|of| roll(flash.seed, n * 2 + of));
+            self.particle(
+                x + (w - 1.) * dice[0],
+                self.layout.area - 3. - 5. * dice[1] + 14. * ms / 1e3,
+                1.,
+                inks.get(flash.grade).opacity(fade(ms / life)),
+            );
+        }
+    }
+
+    /// Sparks aside from a key just struck.
+    fn puff(&mut self, effects: Effects, key: u8, ms: f32) {
+        let count: u32 = effects.level([2, 4, 6]);
+        let life = effects.level([140., 180., STRUCK_MS]);
+        if ms >= life {
+            return;
+        }
+        let (x, w) = self.layout.key(key);
+        let t = ms / 1e3;
+        for n in 0..count {
+            let dice = [0, 1].map(|of| roll(u32::from(key), n * 2 + of));
+            let (from, way) = if n % 2 == 0 {
+                (x, -1.)
+            } else {
+                (x + w - 1., 1.)
+            };
+            self.particle(
+                from + way * (10. + 14. * dice[0]) * t,
+                self.layout.area - 1. - (8. + 8. * dice[1]) * t + GRAVITY / 2. * t * t,
+                1.,
+                hex(theme::HIT).opacity(0.8 * fade(ms / life)),
+            );
+        }
+    }
+
+    /// A wave of light along the keys, from their middle to both ends, once.
+    fn wave(&mut self, effects: Effects, ms: f32) {
+        let life = effects.level([300., 380., 460.]);
+        if ms >= life {
+            return;
+        }
+        let (tail, high) = effects.level([(4u8, 1.), (8, 2.), (12, 3.)]);
+        let across = self.layout.across();
+        let half = (across / 2.).floor();
+        let middle = self.layout.left + half;
+        let front = (ms / life * (half + f32::from(tail))).floor();
+        let y = self.layout.area - high;
+        for behind in 0..tail {
+            let far = front - f32::from(behind);
+            if far < 0. || far >= half {
+                continue;
+            }
+            let color =
+                hex(theme::ACCENT).opacity(0.9 * (1. - f32::from(behind) / f32::from(tail)));
+            self.put(Rect::new(middle + far, y, 1., high), color);
+            self.put(Rect::new(middle - 1. - far, y, 1., high), color);
+        }
+    }
+}
+
+/// Draws the effects of `flashes` and of the keys struck at `now` over the falling notes, through
+/// `quad`, and says how many quads it took. What moves the keys and the words is asked of
+/// [`Effects`] by who draws them.
+pub fn draw(
+    effects: Effects,
+    flashes: &Flashes,
+    lights: &Lights,
+    now: Instant,
+    layout: &Layout,
+    inks: &Inks,
+    quad: impl FnMut(Rect, Hsla),
+) -> usize {
+    if effects.strength == Strength::Off {
+        return 0;
+    }
+    let mut brush = Brush {
+        layout,
+        left: MOST,
+        quad,
+    };
+    if let Some(step) = flashes.step(now).filter(|_| effects.draws(Effect::Wave)) {
+        let ms = now.saturating_duration_since(step.at).as_secs_f32() * 1e3;
+        brush.wave(effects, ms);
+    }
+    for flash in flashes.newest(now) {
+        if !layout.keyboard.shows(flash.key) {
+            continue;
+        }
+        let ms = flash.ms(now);
+        match flash.grade {
+            Grade::Perfect | Grade::Good | Grade::Late => {
+                if flash.grade == Grade::Perfect && effects.draws(Effect::Glow) {
+                    let light = effects.level([(6, 0.25, 160.), (10, 0.4, 220.), (16, 0.55, 280.)]);
+                    brush.column(flash.key, ms, light, inks.get(flash.grade));
+                }
+                if effects.draws(Effect::Burst) {
+                    brush.burst(effects, flash, ms, inks);
+                }
+            }
+            Grade::Wrong => {
+                if effects.draws(Effect::Mist) {
+                    let mist = effects.level([(2, 0.2, 220.), (4, 0.3, 280.), (6, 0.4, 340.)]);
+                    brush.column(flash.key, ms, mist, inks.get(flash.grade));
+                }
+            }
+            Grade::Missed => {
+                if effects.draws(Effect::Dust) {
+                    brush.dust(effects, flash, ms, inks);
+                }
+            }
+        }
+    }
+    if effects.draws(Effect::Puff) {
+        for key in layout.keyboard.keys() {
+            if let Some(ms) = lights.struck_ms(key, now) {
+                brush.puff(effects, key, ms);
+            }
+        }
+    }
+    MOST - brush.left
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::time::Duration;
+
+    use gpui_design_system::theme::Shade;
+
+    use crate::judge::{Expected, Judge, Judgement, Moment, Windows};
+    use crate::tally::Tally;
+
+    const MS: Duration = Duration::from_millis(1);
+    const ON: [Strength; 3] = [Strength::Light, Strength::Medium, Strength::Strong];
+    const GRADES: [Grade; 5] = [
+        Grade::Perfect,
+        Grade::Good,
+        Grade::Late,
+        Grade::Missed,
+        Grade::Wrong,
+    ];
+
+    fn judged(grade: Grade, key: u8, at_ms: f64) -> Judgement {
+        Judgement {
+            grade,
+            key,
+            note: None,
+            measure: 0,
+            pass: 0,
+            offset_ms: None,
+            timed: true,
+            speed: 1.,
+            at_ms,
+        }
+    }
+
+    fn layout() -> Layout {
+        Layout::new(Keyboard::fit(48, 71), 290., 500.)
+    }
+
+    /// What is drawn at `now`, and that it is what `draw` counted.
+    fn drawn(
+        effects: Effects,
+        flashes: &Flashes,
+        lights: &Lights,
+        now: Instant,
+    ) -> Vec<(Rect, Hsla)> {
+        let inks = Inks::of(&theme::nocturne(Shade::Dark));
+        let mut quads = Vec::new();
+        let count = draw(
+            effects,
+            flashes,
+            lights,
+            now,
+            &layout(),
+            &inks,
+            |rect, color| quads.push((rect, color)),
+        );
+        assert_eq!(count, quads.len());
+        quads
+    }
+
+    #[test]
+    fn the_effects_are_off_by_default_and_nothing_is_drawn_then() {
+        let off = Effects::default();
+        assert_eq!(off.strength, Strength::Off);
+        let start = Instant::now();
+        let lights = Lights::default();
+        lights.press_at(60, start);
+        let mut flashes = Flashes::default();
+        for n in 0..10u8 {
+            flashes.add(
+                &judged(Grade::Perfect, 60 + n % 5, f64::from(n) * 10.),
+                start,
+            );
+        }
+        flashes.add(&judged(Grade::Wrong, 61, 200.), start);
+        assert!(flashes.step(start).is_some());
+        for ms in (0..700).step_by(10) {
+            let now = start + ms * MS;
+            assert!(drawn(off, &flashes, &lights, now).is_empty());
+            assert_eq!(off.counter(&flashes, now), None);
+            assert_eq!(off.bounce(lights.struck_ms(60, now)), 0.);
+            assert!(!moving(off, layout().keyboard, &lights, now));
+            for flash in flashes.newest(now) {
+                assert_eq!((off.heat(flash, now), off.shake(flash, now)), (0., 0.));
+                assert_eq!(off.rise(flash, now), flash.rise(now));
+            }
+        }
+    }
+
+    #[test]
+    fn each_judgement_starts_its_effect_which_ends() {
+        let start = Instant::now();
+        for strength in ON {
+            let effects = Effects::new(strength);
+            for grade in GRADES {
+                let mut flashes = Flashes::default();
+                flashes.add(&judged(grade, 60, 0.), start);
+                let at = |ms: u32| drawn(effects, &flashes, &Lights::default(), start + ms * MS);
+                assert!(!at(30).is_empty(), "{strength:?} {grade:?} starts");
+                assert!(at(600).is_empty(), "{strength:?} {grade:?} ends");
+            }
+        }
+    }
+
+    #[test]
+    fn each_effect_alone_does_something_and_is_over_with_its_flash() {
+        let start = Instant::now();
+        let lights = Lights::default();
+        lights.press_at(60, start);
+        let mut flashes = Flashes::default();
+        for n in 0..10u8 {
+            flashes.add(&judged(Grade::Perfect, 60, f64::from(n)), start);
+        }
+        flashes.add(&judged(Grade::Missed, 62, 10.), start);
+        flashes.add(&judged(Grade::Wrong, 64, 11.), start);
+        let does = |effects: Effects, now: Instant| {
+            !drawn(effects, &flashes, &lights, now).is_empty()
+                || effects.counter(&flashes, now).is_some()
+                || effects.bounce(lights.struck_ms(60, now)) > 0.
+                || flashes.newest(now).any(|flash| {
+                    effects.heat(flash, now) > 0.
+                        || effects.shake(flash, now) != 0.
+                        || effects.rise(flash, now) != flash.rise(now)
+                })
+        };
+        for strength in ON {
+            for effect in Effect::ALL {
+                let effects = Effects::new(strength).only(effect);
+                assert!(does(effects, start + 50 * MS), "{strength:?} {effect:?}");
+                assert!(!does(effects, start + FLASH), "{strength:?} {effect:?}");
+                // Left out, it is the one that is.
+                let without = Effects::new(strength).toggled(effect);
+                assert!(!without.draws(effect));
+                assert_eq!(without.toggled(effect), Effects::new(strength));
+            }
+        }
+    }
+
+    #[test]
+    fn the_particles_are_bounded_and_on_the_grid_inside_the_falling_area() {
+        let start = Instant::now();
+        let layout = layout();
+        let lights = Lights::default();
+        let mut flashes = Flashes::default();
+        // More than any hands could: every key at once, again and again.
+        for n in 0..300u32 {
+            let key = 48 + (n % 24) as u8;
+            let grade = GRADES[n as usize % 5];
+            lights.press_at(key, start);
+            flashes.add(&judged(grade, key, f64::from(n)), start);
+        }
+        for strength in ON {
+            for ms in 0..700 {
+                let quads = drawn(Effects::new(strength), &flashes, &lights, start + ms * MS);
+                assert!(quads.len() <= MOST, "{} at {ms}", quads.len());
+                for (rect, _) in quads {
+                    for value in [rect.x, rect.y, rect.w, rect.h] {
+                        assert_eq!(value.fract(), 0., "{rect:?} at {ms}");
+                    }
+                    assert!(rect.x >= 0. && rect.x + rect.w <= layout.wide, "{rect:?}");
+                    assert!(rect.y >= 0. && rect.y + rect.h <= layout.area, "{rect:?}");
+                }
+            }
+        }
+        let first = drawn(Effects::new(Strength::Strong), &flashes, &lights, start);
+        assert_eq!(first.len(), MOST, "the bound was reached");
+    }
+
+    #[test]
+    fn a_stronger_effect_draws_more() {
+        let start = Instant::now();
+        for grade in GRADES {
+            let mut flashes = Flashes::default();
+            flashes.add(&judged(grade, 60, 0.), start);
+            let count = |strength| {
+                let now = start + 20 * MS;
+                drawn(Effects::new(strength), &flashes, &Lights::default(), now).len()
+            };
+            let [light, medium, strong] = ON.map(count);
+            assert!(light < medium && medium < strong, "{grade:?}");
+        }
+    }
+
+    #[test]
+    fn a_word_pops_up_and_falls_back() {
+        assert_eq!((pop(0.), pop(90.), pop(260.), pop(700.)), (0., 1., 0., 0.));
+        assert!(pop(45.) > 0.5 && pop(200.) < 1. && pop(200.) > 0.);
+    }
+
+    #[test]
+    fn a_key_shakes_and_bounces_by_whole_cells_then_is_still() {
+        let start = Instant::now();
+        let mut flashes = Flashes::default();
+        flashes.add(&judged(Grade::Wrong, 60, 0.), start);
+        let flash = *flashes.newest(start).next().unwrap();
+        for strength in ON {
+            let effects = Effects::new(strength);
+            for ms in 0..700u16 {
+                let now = start + u32::from(ms) * MS;
+                let (shake, bounce) = (
+                    effects.shake(&flash, now),
+                    effects.bounce(Some(f32::from(ms))),
+                );
+                assert_eq!((shake.fract(), bounce.fract()), (0., 0.));
+                assert!(shake.abs() <= 2. && (0. ..=LIP).contains(&bounce));
+                if ms >= 200 {
+                    assert_eq!((shake, bounce), (0., 0.), "{strength:?} at {ms}");
+                }
+            }
+            assert_eq!(effects.bounce(None), 0., "a key never struck");
+        }
+    }
+
+    #[test]
+    fn a_key_struck_wants_frames_until_it_is_still() {
+        let lights = Lights::default();
+        let start = Instant::now();
+        let keyboard = layout().keyboard;
+        let on = Effects::new(Strength::Medium);
+        assert!(!moving(on, keyboard, &lights, start));
+        lights.press_at(60, start);
+        assert!(moving(on, keyboard, &lights, start + 100 * MS));
+        assert!(!moving(on, keyboard, &lights, start + 220 * MS));
+        assert!(!moving(
+            on.only(Effect::Burst),
+            keyboard,
+            &lights,
+            start + 100 * MS
+        ));
+    }
+
+    /// Ten notes played with a miss, a wrong key and a late one among them, each frame drawn
+    /// with `effects`: what the judge said, and where the tally stands.
+    fn played(effects: Effects) -> (Vec<Judgement>, crate::tally::Standing, usize) {
+        let expected = (0..10u8)
+            .map(|n| Expected {
+                note: usize::from(n),
+                key: 60 + n,
+                on_ms: 500. * f64::from(n + 1),
+                measure: 0,
+            })
+            .collect();
+        let mut judge = Judge::new(expected, vec![0.], 8_000., Windows::DEFAULT, 0.);
+        let struck = [
+            (490, 60),
+            (1_010, 61),
+            (1_600, 62),
+            (1_700, 80),
+            (2_500, 64),
+            (3_200, 65),
+            (3_500, 66),
+            (4_000, 67),
+            (4_500, 68),
+            (5_000, 69),
+        ];
+        let start = Instant::now();
+        let (lights, mut flashes) = (Lights::default(), Flashes::default());
+        let (mut told, mut quads) = (0, 0);
+        for ms in (0..6_000).step_by(10) {
+            let now = start + ms * MS;
+            let moment = Moment {
+                seeks: 0,
+                ms: f64::from(ms),
+                published_ms: f64::from(ms),
+                speed: 1.,
+                wait: false,
+                playing: true,
+            };
+            judge.at(moment);
+            for (_, key) in struck.iter().filter(|(at, _)| *at == ms) {
+                lights.press_at(*key, now);
+                judge.strike(*key, moment);
+            }
+            for judgement in &judge.run().judgements()[told..] {
+                flashes.add(judgement, now);
+            }
+            told = judge.run().judgements().len();
+            quads += drawn(effects, &flashes, &lights, now).len();
+        }
+        let judgements = judge.run().judgements().to_vec();
+        let standing = Tally::of(&judgements).standing();
+        (judgements, standing, quads)
+    }
+
+    #[test]
+    fn the_judge_says_the_same_with_the_effects_on_and_off() {
+        let (judgements, standing, quads) = played(Effects::default());
+        assert_eq!(quads, 0);
+        for grade in GRADES {
+            assert!(judgements.iter().any(|j| j.grade == grade), "{grade:?}");
+        }
+        for strength in ON {
+            let (same, stands, quads) = played(Effects::new(strength));
+            assert!(quads > 0);
+            assert_eq!((same, stands), (judgements.clone(), standing));
+        }
+    }
+
+    #[test]
+    fn the_effects_are_kept_by_their_names_and_what_is_unknown_is_off() {
+        let chosen = Effects::new(Strength::Medium)
+            .toggled(Effect::Shake)
+            .toggled(Effect::Puff);
+        let json = serde_json::to_string(&chosen).unwrap();
+        assert_eq!(json, r#"{"strength":"medium","without":["shake","puff"]}"#);
+        assert_eq!(serde_json::from_str::<Effects>(&json).unwrap(), chosen);
+        for text in [
+            "3",
+            "null",
+            "\"strong\"",
+            "[]",
+            "{}",
+            r#"{"strength":"huge"}"#,
+        ] {
+            let read = serde_json::from_str::<Effects>(text).unwrap();
+            assert_eq!(read, Effects::default(), "{text}");
+        }
+        let later = r#"{"strength":"light","without":["confetti",4,"dust"]}"#;
+        assert_eq!(
+            serde_json::from_str::<Effects>(later).unwrap(),
+            Effects::new(Strength::Light).toggled(Effect::Dust)
+        );
+    }
+}

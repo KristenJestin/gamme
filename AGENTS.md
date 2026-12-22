@@ -72,7 +72,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `update.rs` | `gamme update`: the channel's latest build, its sum checked, the binary replaced |
 | `desktop.rs` | The launcher entry and the icon, written by `update` as `install.sh` writes them |
 | `paths.rs` | `$XDG_STATE_HOME/gamme`, `$XDG_CONFIG_HOME/gamme`, `$XDG_CACHE_HOME/gamme`, `$XDG_DATA_HOME`, `$XDG_DATA_HOME/gamme` and the library's folder |
-| `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency), written atomically, and the output they choose (`Settings::audio`) |
+| `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects), written atomically, and the output they choose (`Settings::audio`) |
 | `settings.rs` | The settings page, from the kit's components; the latency's calibration, played along with clicks |
 | `touch.rs` | The touch of the player's keys on the built-in piano: the pure velocity curve (light, normal, heavy, fixed), applied before the keys enter `piano.rs`'s ring |
 | `theme.rs` | Gamme's palette, "Nocturne", light and dark, on the kit's tokens |
@@ -92,6 +92,9 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `progress.rs` | What a piece's runs earned (design §5.4): stars (never lowered), best score per speed, the last 200 runs, one file per piece in `$XDG_STATE_HOME/gamme/progress`, read leniently and written atomically; the home screen's stars, the end's "New best" |
 | `run_end.rs` | The end of a run: the measures most missed and Rework's plan (pure), and the dialog that shows them with the stars |
 | `flash.rs` | The judgements on screen, fading (pure), and every colour and size they are drawn with, from the palette |
+| `effects.rs` | The hit effects of the judgements (#48), a prototype off by default: each a pure function of a flash's or a key's age, drawn over the falling notes in at most `MOST` quads, nothing kept or allocated from one frame to the next; the choice, kept in the settings and held as a GPUI global |
+| `effects_preview.rs` | The hit effects on fake judgements, without a keyboard: on the settings page, and alone with `gamme effects`, which can hold one moment still for a capture |
+| `meter.rs` | What painting the falling notes costs, said every 300 frames with `GAMME_TIMING` |
 | `pixel.rs` | The game's pixel art: its grid of 4-pixel `CELL`s, its bundled face (Jersey 10, painted in greyscale), the run's figures and the stars of its end; what is read or set stays the kit's |
 | `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in pixel art on the grid of `CELL`s, the judgements flashing on the notes and keys, their words over them |
 | `keyboard.rs` | The on-screen keyboard's keys and places, and the keys lit from outside (MIDI in) |

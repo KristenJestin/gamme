@@ -1,6 +1,7 @@
 //! The settings page: MIDI (the output the piece sounds on, the input the keys come from), sound
-//! (which piano the built-in one plays, and the touch of your keys on it), the latency of your keys
-//! and colours (Omarchy's or Gamme's), from the kit's
+//! (which piano the built-in one plays, and the touch of your keys on it), the latency of your keys,
+//! the hit effects (a prototype, off by default, with their preview: `effects_preview.rs`) and
+//! colours (Omarchy's or Gamme's), from the kit's
 //! components. Opened from the home screen's header (`screens.rs`), which it replaces until "Back"
 //! (or Escape).
 //!
@@ -19,13 +20,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_design_system::{
-    Button, Field, Icon, PageHeader, Section, Select, SelectOption, Toast, Type as _, palette,
-    space, toast,
+    Button, Field, Icon, PageHeader, Section, Segmented, Select, SelectOption, Switch, Toast,
+    Type as _, palette, space, toast,
 };
 use gpui_kit::*;
 
 use crate::clock::Clock;
 use crate::config::{self, Settings};
+use crate::effects::{Effect, Effects, Strength};
+use crate::effects_preview::Preview;
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{self, PortInfo, Ports};
 use crate::player::{Player, Sound};
@@ -143,6 +146,7 @@ pub struct SettingsPage {
     calibrations: u64,
     /// What the last calibration came to.
     calibrated: Option<String>,
+    preview: Entity<Preview>,
 }
 
 impl EventEmitter<Back> for SettingsPage {}
@@ -173,6 +177,7 @@ impl SettingsPage {
             calibration: None,
             calibrations: 0,
             calibrated: None,
+            preview: cx.new(|_| Preview::new()),
         };
         page.read_kept(cx);
         page.look(cx);
@@ -278,6 +283,72 @@ impl SettingsPage {
             self.settings.touch = touch;
             self.keep(cx);
         }
+    }
+
+    /// The effects are used at once, by the preview as by the next piece played.
+    fn choose_effects(&mut self, effects: Effects, cx: &mut Context<Self>) {
+        if self.read && self.settings.effects != effects {
+            self.settings.effects = effects;
+            cx.set_global(effects);
+            self.preview.update(cx, |_, cx| cx.notify());
+            self.keep(cx);
+        }
+    }
+
+    /// The hit effects: how strong, which of them, and their preview.
+    fn effects(&self, cx: &mut Context<Self>) -> Div {
+        let effects = self.settings.effects;
+        let this = cx.entity().downgrade();
+        let strength = {
+            let this = this.clone();
+            let chosen = Strength::ALL
+                .iter()
+                .position(|strength| *strength == effects.strength)
+                .unwrap_or(0);
+            Segmented::new(
+                "settings-effects-strength",
+                "Strength",
+                [
+                    ("off", "Off"),
+                    ("light", "Light"),
+                    ("medium", "Medium"),
+                    ("strong", "Strong"),
+                ],
+                chosen,
+            )
+            .on_choose(move |index, _, cx| {
+                this.update(cx, |this, cx| {
+                    let effects = Effects {
+                        strength: Strength::ALL[index],
+                        ..this.settings.effects
+                    };
+                    this.choose_effects(effects, cx);
+                })
+                .ok();
+            })
+        };
+        let switches = Effect::ALL.map(|effect| {
+            let this = this.clone();
+            Switch::new(
+                ElementId::Name(format!("settings-effect-{}", effect.id()).into()),
+                effects.chosen(effect),
+                effect.name(),
+            )
+            .disabled(effects.strength == Strength::Off)
+            .on_click(move |_, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.choose_effects(this.settings.effects.toggled(effect), cx);
+                })
+                .ok();
+            })
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::LG)
+            .child(div().flex().child(strength))
+            .child(div().flex().flex_wrap().gap(space::LG).children(switches))
+            .child(self.preview.clone())
     }
 
     /// Starts a calibration of the latency, or stops the one playing (nothing is kept then).
@@ -579,6 +650,7 @@ impl Render for SettingsPage {
         .disabled(!self.read || (self.calibration.is_none() && !self.midi_in.listening_to_any()))
         .on_click(cx.listener(|this, _, _, cx| this.calibrate(cx)));
         let latency_hint = self.latency_hint();
+        let effects = self.effects(cx);
 
         let back = {
             let this = cx.entity().downgrade();
@@ -673,6 +745,14 @@ impl Render for SettingsPage {
                                     )
                                     .child(hint(latency_hint)),
                             ),
+                    )
+                    .child(
+                        Section::new("settings-effects", "Hit effects")
+                            .sentence(
+                                "A prototype, to try: what a judgement does on the falling notes and \
+                                 the keys. The buttons show each kind on fake judgements.",
+                            )
+                            .child(effects),
                     )
                     .child(
                         Section::new("settings-colours", "Colours")

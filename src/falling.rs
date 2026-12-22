@@ -13,6 +13,9 @@
 //! A judgement (`flash.rs`) flashes in its grade's colour on the note it judged, while that note
 //! is near the keys, and on its key, and its word rises over the key and fades, a cell at a time:
 //! one word for the notes of a chord judged alike.
+//!
+//! The hit effects (`effects.rs`) are drawn over them when they are chosen; off, as they are by
+//! default, nothing here changes.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -21,8 +24,10 @@ use gpui_design_system::Palette;
 use gpui_design_system::color::{contrast, hex, mix};
 use gpui_kit::*;
 
+use crate::effects::{self, Effects};
 use crate::flash::{self, Flashes, Inks};
 use crate::keyboard::{Keyboard, Lights, is_black};
+use crate::meter;
 use crate::pixel::{self, CELL};
 use crate::theme;
 use crate::timeline::{Hand, Timeline};
@@ -31,7 +36,7 @@ use crate::timeline::{Hand, Timeline};
 pub const LOOKAHEAD_MS: f64 = 3_000.;
 
 /// How many cells a key's front edge is high; a pressed key sinks by as much.
-const LIP: f32 = 2.;
+pub const LIP: f32 = 2.;
 
 /// The colours of the falling notes and the keyboard.
 #[derive(Clone, Copy)]
@@ -96,34 +101,36 @@ impl Look {
 
 /// A rectangle in whole cells, from the canvas's top left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Rect {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 impl Rect {
-    fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
     }
 }
 
 /// Where things go in a canvas of `width` by `height` pixels, in cells.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Layout {
-    keyboard: Keyboard,
+pub struct Layout {
+    pub keyboard: Keyboard,
+    /// The canvas's width.
+    pub wide: f32,
     /// The keyboard's left edge, centred.
-    left: f32,
+    pub left: f32,
     /// A white key's width.
     white: f32,
     /// The falling area's height; the keys are under it.
-    area: f32,
+    pub area: f32,
     keys: f32,
 }
 
 impl Layout {
-    fn new(keyboard: Keyboard, width: f32, height: f32) -> Self {
+    pub fn new(keyboard: Keyboard, width: f32, height: f32) -> Self {
         let (width, height) = ((width / CELL).floor(), (height / CELL).floor());
         let whites = keyboard.whites().max(1) as f32;
         let white = (width / whites).floor().max(1.);
@@ -133,6 +140,7 @@ impl Layout {
             .round();
         Self {
             keyboard,
+            wide: width,
             left: ((width - white * whites) / 2.).floor().max(0.),
             white,
             area: (height - keys).max(0.),
@@ -140,8 +148,13 @@ impl Layout {
         }
     }
 
+    /// The keyboard's width.
+    pub fn across(&self) -> f32 {
+        self.white * self.keyboard.whites() as f32
+    }
+
     /// The left edge and the width of `key`.
-    fn key(&self, key: u8) -> (f32, f32) {
+    pub fn key(&self, key: u8) -> (f32, f32) {
         let (left, width) = self.keyboard.place(key);
         (
             (self.left + left * self.white).round(),
@@ -241,10 +254,18 @@ pub fn falling(
                 lights: &lights,
                 flashes: &flashes,
                 now,
+                effects: effects::current(cx),
             };
+            let started = meter::start();
             paint(
                 &timeline, keyboard, position, &shown, look, bounds, window, cx,
             );
+            meter::painted(started, now);
+            // The judgements ask for their frames (the play screen); a key struck on a piece
+            // paused, for its own.
+            if effects::moving(shown.effects, keyboard, shown.lights, now) {
+                window.request_animation_frame();
+            }
         },
     )
     .size_full();
@@ -261,6 +282,7 @@ struct Shown<'a> {
     lights: &'a Lights,
     flashes: &'a Flashes,
     now: Instant,
+    effects: Effects,
 }
 
 #[expect(
@@ -277,7 +299,7 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let now = shown.now;
+    let (now, effects) = (shown.now, shown.effects);
     let width = f32::from(bounds.size.width);
     let height = f32::from(bounds.size.height);
     let layout = Layout::new(keyboard, width, height);
@@ -307,8 +329,7 @@ fn paint(
             break;
         }
         let y = (layout.area - (at - position) as f32 * layout.per_ms()).round();
-        let across = layout.white * keyboard.whites() as f32;
-        quad(Rect::new(layout.left, y, across, 1.), look.line);
+        quad(Rect::new(layout.left, y, layout.across(), 1.), look.line);
     }
 
     // The notes on white keys first: those on black keys lie over them, as their keys do.
@@ -348,26 +369,41 @@ fn paint(
     }
 
     // The keys: a key struck by the player is the hit colour, one the piece plays its hand's;
-    // either is pressed. A key judged takes its grade's colour, fading.
-    let color = |key: u8, idle: Hsla| {
+    // either is pressed. A key judged takes its grade's colour, fading. With each, how many cells
+    // of its front edge show (none pressed, but as it bounces), and how far aside it shakes.
+    let pose = |key: u8, idle: Hsla| {
         let (color, down) = match (shown.lights.lit(key), sounding[usize::from(key)]) {
             (true, _) => (hex(theme::HIT), true),
             (false, Some(hand)) => (Look::hand(hand, is_black(key)), true),
             (false, None) => (idle, false),
         };
-        let color = match shown.flashes.on_key(key, now) {
-            Some(f) => mix(color, look.inks.get(f.grade), flash::TINT * f.strength(now)),
-            None => color,
+        let (color, aside) = match shown.flashes.on_key(key, now) {
+            Some(f) => {
+                let color = mix(color, look.inks.get(f.grade), flash::TINT * f.strength(now));
+                let heat = effects.heat(&f, now);
+                let color = match heat > 0. {
+                    true => mix(color, hex(0xFFFFFF), heat),
+                    false => color,
+                };
+                (color, effects.shake(&f, now))
+            }
+            None => (color, 0.),
         };
-        (color, down)
+        let lip = match down {
+            true if shown.lights.lit(key) => effects.bounce(shown.lights.struck_ms(key, now)),
+            true => 0.,
+            false => LIP,
+        };
+        (color, down, lip, aside)
     };
     let (top, keys) = (layout.area, layout.keys);
     let night = hex(theme::NIGHT);
     for key in keyboard.keys().filter(|&key| !is_black(key)) {
         let (x, w) = layout.key(key);
-        let (fill, down) = color(key, look.white);
-        let sink = if down { LIP } else { 0. };
+        let (fill, down, lip, aside) = pose(key, look.white);
+        let sink = LIP - lip;
         quad(Rect::new(x, top, w, keys), look.gap);
+        let x = x + aside;
         quad(Rect::new(x + 1., top + sink, w - 1., keys - 1. - LIP), fill);
         quad(
             Rect::new(x + 1., top + keys - 1. - LIP + sink, w - 1., LIP - sink),
@@ -384,23 +420,36 @@ fn paint(
     let paper = hex(theme::PAPER);
     for key in keyboard.keys().filter(|&key| is_black(key)) {
         let (x, w) = layout.key(key);
-        let (fill, down) = color(key, look.black);
+        let (fill, down, lip, aside) = pose(key, look.black);
         quad(Rect::new(x, top, w, black_height), look.rim);
+        let x = x + aside;
         quad(
             Rect::new(x + 1., top, (w - 2.).max(1.), black_height - 1.),
             fill,
         );
-        if !down {
+        if lip > 0. {
             quad(
-                Rect::new(x + 1., top + black_height - 1. - LIP, (w - 2.).max(1.), LIP),
+                Rect::new(x + 1., top + black_height - 1. - lip, (w - 2.).max(1.), lip),
                 mix(fill, paper, 0.22),
             );
+        }
+        if !down {
             quad(
                 Rect::new(x + 1., top, 1., black_height - 1. - LIP),
                 mix(fill, paper, 0.12),
             );
         }
     }
+
+    effects::draw(
+        effects,
+        shown.flashes,
+        shown.lights,
+        now,
+        &layout,
+        &look.inks,
+        &mut quad,
+    );
 
     // The words, over the keys they say, rising as they fade, a cell at a time; the newest
     // nearest the keys, an older one in its way lifted over it. Each sits on whole cells.
@@ -424,7 +473,8 @@ fn paint(
             .text_system()
             .shape_line(text, font_size, &[run], None);
         let wide = f32::from(line.width());
-        let over = word_place(middle, wide, word.flash.rise(now), layout.area, width);
+        let rise = effects.rise(&word.flash, now);
+        let over = word_place(middle, wide, rise, layout.area, width);
         let place = flash::lift(&said, over.left, over.wide, over.top, tall);
         said.push(place);
         let at = point(origin.x + px(place.left), origin.y + px(place.top.max(0.)));
@@ -438,6 +488,35 @@ fn paint(
         ));
         // A word that cannot be shaped is not said; the flash on the key still shows.
         let text_at = point(at.x + px(((place.wide - wide) / 2.).round()), at.y);
+        let _ = pixel::greyscale(window, cx, |window, cx| {
+            line.paint(text_at, px(tall), TextAlign::Left, None, window, cx)
+        });
+    }
+
+    // A step of the combo, over the middle of the keys, halfway up: on the ground's colour as
+    // the words are, at a whole number of times the face's size.
+    if let Some(counter) = effects.counter(shown.flashes, now) {
+        let text = SharedString::from(counter.text);
+        let run = TextRun {
+            color: hex(theme::ACCENT).opacity(counter.opacity),
+            ..style.to_run(text.len())
+        };
+        let line = window
+            .text_system()
+            .shape_line(text, font_size * counter.times, &[run], None);
+        let tall = tall * counter.times;
+        let wide = ((f32::from(line.width()) + 2. * flash::WORD_PAD) / CELL).ceil() * CELL;
+        let middle = (layout.left + layout.across() / 2.) * CELL;
+        let top = on_grid(layout.area * CELL / 2. - tall / 2.) - counter.rise * CELL;
+        let at = point(
+            origin.x + px(on_grid(middle - wide / 2.).max(0.)),
+            origin.y + px(top.max(0.)),
+        );
+        window.paint_quad(fill(
+            Bounds::new(at, size(px(wide), px(tall))),
+            look.ground.opacity(flash::WORD_GROUND * counter.opacity),
+        ));
+        let text_at = point(at.x + px(flash::WORD_PAD), at.y);
         let _ = pixel::greyscale(window, cx, |window, cx| {
             line.paint(text_at, px(tall), TextAlign::Left, None, window, cx)
         });
@@ -464,7 +543,9 @@ mod tests {
         CELL, KEY_CONTRAST, LOOKAHEAD_MS, Layout, Look, Rect, falling, note_cells, on_grid,
         word_place, word_tall,
     };
-    use crate::flash::{self, Flashes};
+    use crate::effects::{Effects, Strength};
+    use crate::flash::{self, FLASH, Flashes};
+    use crate::judge::{Grade, Judgement};
     use crate::keyboard::{Keyboard, Lights};
     use crate::theme;
     use crate::timeline::{Hand, Note, Timeline};
@@ -621,6 +702,87 @@ mod tests {
             .iter()
             .filter_map(|quad| Some((quad.bounds, quad.background.as_solid()?)))
             .collect()
+    }
+
+    /// Two keys struck and judged, seen at a moment of its own.
+    struct Struck {
+        lights: Lights,
+        flashes: Flashes,
+        now: Instant,
+    }
+
+    impl Render for Struck {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = palette(cx);
+            div().size_full().child(falling(
+                Arc::new(Timeline::new(Vec::new(), vec![0.], 2_000.)),
+                Keyboard::fit(48, 71),
+                0.,
+                self.lights.clone(),
+                self.flashes.clone(),
+                self.now,
+                &p,
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_effects_are_drawn_once_chosen_and_leave_nothing_behind(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let lights = Lights::default();
+        let start = Instant::now();
+        let mut flashes = Flashes::default();
+        for (grade, key) in [(Grade::Perfect, 60), (Grade::Wrong, 66)] {
+            lights.press_at(key, start);
+            let judgement = Judgement {
+                grade,
+                key,
+                note: None,
+                measure: 0,
+                pass: 0,
+                offset_ms: None,
+                timed: true,
+                speed: 1.,
+                at_ms: 0.,
+            };
+            flashes.add(&judgement, start);
+        }
+        let (view, cx) = cx.add_window_view(|_, _| Struck {
+            lights,
+            flashes,
+            now: start,
+        });
+        cx.simulate_resize(size(px(580.), px(400.)));
+        let at = |cx: &mut VisualTestContext, effects: Option<Effects>, ms: u64| {
+            if let Some(effects) = effects {
+                cx.update(|_, cx| cx.set_global(effects));
+            }
+            view.update(cx, |view, cx| {
+                view.now = start + Duration::from_millis(ms);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            painted(cx)
+        };
+        let over = FLASH.as_millis() as u64;
+        // Never chosen, then off: the same quads, at the start and once all is over.
+        let moments = [0, 50, 100, 200, over];
+        let plain = moments.map(|ms| at(cx, None, ms));
+        let off = Some(Effects::default());
+        assert!(moments.map(|ms| at(cx, off, ms)) == plain);
+        for strength in [Strength::Light, Strength::Medium, Strength::Strong] {
+            let on = Some(Effects::new(strength));
+            let drawn = moments.map(|ms| at(cx, on, ms));
+            assert!(drawn[1].len() > plain[1].len(), "{strength:?}");
+            assert!(drawn[4] == plain[4], "{strength:?}: nothing is left");
+        }
+        assert!(
+            moments.map(|ms| at(cx, off, ms)) == plain,
+            "switched off again"
+        );
     }
 
     #[gpui_kit::test]
