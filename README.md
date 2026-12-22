@@ -85,7 +85,7 @@ waiting for you; both hands without the wait; then 60, 75, 90 and 100 %.
   keys and the judgements stay. **Bring the notes back** (`n`), beside the views, shows them whole
   whenever you need them, and turned off gives the fading back. With no score on screen there is
   nothing to read instead, so the notes never fade in the **Falling notes** view, nor in a MIDI piece.
-  Seeing them whole takes nothing from the step, but that run earns no third star.
+  Seeing them whole takes nothing from the step: it is passed all the same.
 - The passages come in order, the later ones locked. Once learnt they are joined two by two, from
   “both hands” without the wait, up to the whole piece. The map at the foot of the column shows
   them all: click one to see its steps, and a step you passed to practise it again.
@@ -174,7 +174,7 @@ When the piece reaches its end, a dialog sums the run up: its score, its accurac
 the stars it earned, and the measures to rework.
 
 - **Stars**: one at 50 % speed, two at 75 %, three at 100 % with the falling notes not shown (the
-  **Score** view), not even for a moment; each needs 90 % accuracy with **Wait for me** off, on the whole piece (every
+  **Score** view); each needs 90 % accuracy with **Wait for me** off, on the whole piece (every
   note of your hands judged, struck or missed). A run counts at the slowest speed it was played
   at. A MIDI piece has no score, so it stops at two. When no star came, the dialog says what they
   ask. They are kept with the piece, and the dialog says "New best" when the run earned more

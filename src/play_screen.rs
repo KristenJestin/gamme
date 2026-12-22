@@ -1426,6 +1426,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
+    use gpui_design_system::color::{hex, mix};
     use gpui_design_system::{Identity, Theme, space};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
@@ -2143,6 +2144,26 @@ mod tests {
             window.try_find_by_label(where_he_stands).is_some()
         }));
         table
+    }
+
+    /// What the window paints, not what the screen means to: the outline of a right hand's note is
+    /// a colour nothing else has.
+    #[gpui_kit::test]
+    fn no_note_is_painted_at_the_last_step_until_they_are_brought_back(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        let outline = mix(hex(theme::ACCENT), hex(theme::NIGHT), 0.55);
+        let mut notes = || {
+            let quads = table.cx.update(|window, _| window.painted_quads());
+            let count = quads
+                .iter()
+                .filter(|quad| quad.background.as_solid() == Some(outline))
+                .count();
+            table.press("n");
+            count
+        };
+        assert_eq!(notes(), 0);
+        assert!(notes() > 0, "brought back");
+        assert_eq!(notes(), 0, "the fading given back");
     }
 
     #[gpui_kit::test]

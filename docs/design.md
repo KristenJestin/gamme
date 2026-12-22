@@ -165,7 +165,8 @@ The player can bring it back at any time; the third star is only earned without 
   piece, and the "Falling notes" view at every step), and any piece out of the ladder.
 - **The third star**: a run in which the notes of a step that fades them were seen whole, brought back
   or in the "Falling notes" view, even for a moment or on a pause, is played with the aid: no third
-  star. The step itself is passed all the same.
+  star. The step itself is passed all the same. Today a run on the ladder earns no star at all
+  (§4.1): this holds whatever becomes of that.
 
 ### 4.3 Fingerings
 
