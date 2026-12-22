@@ -283,7 +283,7 @@ fresh_home() {
 # Runs install.sh as `curl … | sh -s -- <args>` does, from a folder that is not the clone, with
 # the API $api_root (a folder of the server, or an address with ://).
 api_root=api
-# The folder of a `sync`, an `mv` or an `rm` put before the system's, when a test needs one.
+# The folder of a `sync`, an `mv`, an `rm` or a `flock` put before the system's, when a test needs one.
 sync_folder=
 install_sh() {
   local api=$api_root
@@ -759,8 +759,8 @@ wait_for() {
   done
   return 1
 }
-# Uninstalls while the process $1, started just before, has its turn. $status is what the uninstall
-# exits with, $other what the process does.
+# Uninstalls while the process $1, started just before, has its turn; what that one says is in the
+# folder $2. $status is what the uninstall exits with, $other what the process does.
 uninstall_meeting() {
   local held=yes
   wait_for "$tmp/holding" || held=no
@@ -779,12 +779,12 @@ uninstall_meeting() {
   wait "$1" || other=$?
   status=0
   wait "$uninstalling" || status=$?
-  cp "$tmp/uninstall/out" "$tmp/out"
-  cp "$tmp/uninstall/err" "$tmp/err"
+  cat "$tmp/uninstall/out" "$2/out" >"$tmp/out"
+  cat "$tmp/uninstall/err" "$2/err" >"$tmp/err"
   [ "$held" = yes ]
 }
 no_meeting() { rm -f "$tmp/holding" "$tmp/go" "$tmp/asked" "$tmp/over"; }
-# Nothing at all in the binary's folder: no binary, no folder of an update, no lock.
+# Nothing in the binary's folder, and none of Gamme's launcher files in the data folder.
 all_removed() { [ -z "$(ls -A "$bin")" ] && [ -z "$(find "$data" -name '*gamme*')" ]; }
 
 fresh_home uninstall-meets-install
@@ -800,7 +800,7 @@ no_meeting
 sync_folder="$tmp/mv-holds"
 install_apart "$tmp/one" --version 0.1.1 &
 check "--uninstall while an install replaces the binary: nothing is left once both are over" \
-  eval 'uninstall_meeting "$!" && exited 0 && [ "$other" -eq 0 ] && all_removed'
+  eval 'uninstall_meeting "$!" "$tmp/one" && exited 0 && [ "$other" -eq 0 ] && all_removed'
 
 # A folder that cannot be locked: a `flock` that fails as on a file system without locks, or for a turn
 # that never comes; then a folder that cannot be read.
@@ -1185,12 +1185,13 @@ else
   tar_folder="$tmp/tar-slows"
   {
     update_sh --channel stable
-    cp "$tmp/out" "$tmp/updated"
+    mkdir "$tmp/updated"
+    cp "$tmp/out" "$tmp/err" "$tmp/updated"
     exit "$status"
   } &
   tar_folder=
   check "--uninstall while an update replaces the binary: nothing is left once both are over" \
-    eval 'uninstall_meeting "$!" && exited 0 && [ "$other" -eq 0 ] && grep -qF "is now $n.1.1" "$tmp/updated" && all_removed'
+    eval 'uninstall_meeting "$!" "$tmp/updated" && exited 0 && [ "$other" -eq 0 ] && said "is now $n.1.1" && all_removed'
 
   # Channels, remembered between updates.
   fresh_binary update-beta
