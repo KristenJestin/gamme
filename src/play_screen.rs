@@ -3469,6 +3469,44 @@ mod tests {
         assert!(engraver.engrave_score(format!("\u{feff}{song}")).is_ok());
     }
 
+    /// Verovio tells what a text is by its start, and has readers for other formats, one of which
+    /// runs the tools its text names: a file checked as MusicXML or MEI is read as nothing else.
+    #[test]
+    fn a_score_is_engraved_as_the_kind_it_was_checked_as_whatever_it_starts_with() {
+        let cache = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let keys = |name: &str, text: &str| {
+            let file = home.path().join(name);
+            std::fs::write(&file, text).unwrap();
+            let opened = super::load_by(&file, true, None, |score| engraver.engrave_score(score));
+            opened.map(|opened| {
+                let notes = opened.timeline.notes().iter();
+                notes.map(|note| note.key).collect::<Vec<_>>()
+            })
+        };
+        for (name, root) in [
+            ("little-song.musicxml", "<score-partwise version"),
+            ("short-dance.mei", "<mei "),
+        ] {
+            let text = std::fs::read_to_string(fixture(name)).unwrap();
+            let wanted = keys(name, &text);
+            assert!(wanted.as_ref().is_ok_and(|keys| !keys.is_empty()));
+            // Without its declaration, blanks may come first.
+            let score = &text[text.find(root).unwrap()..];
+            for start in [
+                "\n".to_owned(),
+                format!("<!-- {} -->\n", "long ".repeat(200)),
+                "\n<!--\n**kern\n4g\n*-\n-->\n".to_owned(),
+                "<!-- <verovio-serialization> -->\n".to_owned(),
+                "<!-- Group memberships: -->\n".to_owned(),
+            ] {
+                let read = keys(name, &format!("{start}{score}"));
+                assert_eq!(read, wanted, "{name} after {start:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_views_come_round_in_order() {
         assert_eq!(View::Both.next(), View::Falling);

@@ -948,6 +948,50 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn what_failed_is_tried_again_and_not_what_was_removed_meanwhile(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2", "3"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        // Their files change, and two of the new ones do not come.
+        let scores = ["1 again", "2 again", "3 again"].map(score);
+        let [one, two, three] = &scores;
+        world.publish(
+            crate::repositories::OWN,
+            &[("1", one), ("2", two), ("3", three)],
+        );
+        shelf.update(cx, |shelf, cx| shelf.read_list(&id, true, cx));
+        cx.run_until_parked();
+        let url = |key: &str| format!("{}scores/{key}.musicxml", crate::repositories::OWN);
+        for key in ["2", "3"] {
+            world.give(&url(key), Err(web::Error::Refused(500)));
+        }
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        world.give(&url("2"), Ok(two.clone()));
+        world.give(&url("3"), Ok(three.clone()));
+        // The player removes one that came and one that did not.
+        for title in ["Study 1", "Study 3"] {
+            shelf.update(cx, |shelf, cx| {
+                let piece = shelf.pieces.iter().find(|piece| piece.title == title);
+                let piece = piece.unwrap().id.clone();
+                shelf.remove_piece(&piece, cx);
+            });
+            cx.run_until_parked();
+        }
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| shelf.retry(cx));
+        cx.run_until_parked();
+        assert_eq!(world.asked(), [url("2")]);
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert_eq!(shelf.pieces.len(), 1);
+        });
+    }
+
+    #[gpui_kit::test]
     fn a_stop_keeps_what_arrived_and_waits_for_nothing(cx: &mut TestAppContext) {
         let world = World::new();
         own(&world, &["1", "2", "3"]);

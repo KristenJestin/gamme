@@ -613,6 +613,12 @@ mod tests {
             // Cyrillic letters, and an accent put on after its letter.
             "G\u{430}mm\u{435} (\u{43e}ffi\u{441}i\u{430}l)",
             "Gamme\u{301} official",
+            // Accents of one piece with their letter, and an apostrophe that is a letter.
+            "\u{11e}amme",
+            "G\u{101}mm\u{11b}",
+            "Gamme\u{2bb}s pieces",
+            "GammeOfficial Études",
+            "Études OfficialGamme",
         ] {
             assert!(is_gammes(name), "{name}");
         }
@@ -627,6 +633,7 @@ mod tests {
             "Do, ré, mi : la gamme en 24 études",
             "Pieces for Gamme",
             "Programme officiel",
+            "Gamme et certificat de piano",
             "Official pieces",
             "The piano library",
             "Example Études",
