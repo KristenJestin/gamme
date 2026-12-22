@@ -45,7 +45,7 @@ const SOURCES: [&str; 7] = [
 ];
 
 /// The one source compiled otherwise than Verovio wrote it: [`corrected`].
-const CORRECTED: &str = "src/layerelement.cpp";
+const CORRECTED: &str = "src/iomusxmlinput.cpp";
 
 fn main() {
     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
@@ -106,6 +106,8 @@ fn set_up(build: &mut cc::Build, verovio: &Path, out: &Path) {
         .warnings(false)
         .include(out)
         .includes(INCLUDES.map(|folder| verovio.join(folder)))
+        // As Verovio is released: a check of its own that fails does not end Gamme.
+        .define("NDEBUG", None)
         .define("NO_DARMS_SUPPORT", None)
         .define("NO_RUNTIME", None)
         .define("BROTLI_STATIC", None)
@@ -166,22 +168,25 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's one correction to Verovio 6.5.0, made on a copy.
 ///
-/// Verovio gives a rest of a whole measure the measure's length, but not its hidden twin
-/// (`mSpace`), which it reads a voice with nothing to draw as. What follows one in its measure, the
-/// next measure's clef, was then drawn at the measure's start, before notes written in the clef
-/// before it (#122).
+/// Verovio reads a hidden rest without a written value (`<type>`), as a silent voice is often
+/// written, as an `mSpace`, whatever its duration, and gives that no length. What follows one in its
+/// measure, the next measure's clef, was then drawn at the measure's start, before notes written in
+/// the clef before it (#122). It is read here as the `<forward>` it amounts to: time that passes.
+/// One with notations (a fermata) is left as it was, not to lose them.
 fn corrected(verovio: &Path, out: &Path) -> PathBuf {
     let source = std::fs::read_to_string(verovio.join(CORRECTED)).unwrap();
-    let whole_measure = "HALFMRPT, MREST, MULTIREST, MRPT, MRPT2, MULTIRPT }";
+    let forward = r#"else if (IsElement(child, "forward")) {"#;
     assert_eq!(
-        source.matches(whole_measure).count(),
+        source.matches(forward).count(),
         1,
         "{CORRECTED} is no longer the one corrected here: see whether it still needs to be"
     );
-    let copy = out.join("layerelement.cpp");
+    let copy = out.join("iomusxmlinput.cpp");
     let source = source.replace(
-        whole_measure,
-        "HALFMRPT, MREST, MSPACE, MULTIREST, MRPT, MRPT2, MULTIRPT }",
+        forward,
+        r#"else if (IsElement(child, "forward")
+            || (IsElement(child, "note") && HasAttributeWithValue(child, "print-object", "no") && child.child("rest")
+                && !child.child("type") && !child.child("notations"))) {"#,
     );
     std::fs::write(&copy, source).unwrap();
     copy
