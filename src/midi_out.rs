@@ -314,11 +314,10 @@ impl Ports for Alsa {
                 spare: self.spare_inputs.clone(),
             })),
             Err(error) => {
-                let why = format!("cannot connect to “{}”: {error}", port.name);
-                if let Ok(mut spare) = self.spare_inputs.lock() {
-                    spare.push(error.into_inner());
-                }
-                Err(why)
+                // Its client goes with the error, not to the spare ones: `midir` leaves it the
+                // queue and the port it made for the connection, and ALSA has few queues for the
+                // whole machine, which tries one after the other would use up.
+                Err(format!("cannot connect to “{}”: {error}", port.name))
             }
         }
     }
@@ -733,9 +732,15 @@ impl Drop for Output {
 }
 
 /// Looks for the port in the list, on a thread of its own (the pacing one is not made to wait for
-/// the system), until it is gone or the output closes.
-fn watch(ports: &dyn Ports, port: &PortInfo, lost: &AtomicBool, stopped: &mpsc::Receiver<()>) {
-    while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(WATCH_EVERY) {
+/// the system), until it is gone or the output closes. `wait` waits for the time it is given, and
+/// says whether the output is still open then.
+fn watch(
+    ports: &dyn Ports,
+    port: &PortInfo,
+    lost: &AtomicBool,
+    mut wait: impl FnMut(Duration) -> bool,
+) {
+    while wait(WATCH_EVERY) {
         if lost.load(Relaxed) {
             return;
         }
@@ -859,7 +864,11 @@ impl Audio for MidiOut {
         let (ports, flag) = (self.ports.clone(), lost.clone());
         let watcher = std::thread::Builder::new()
             .name("gamme-midi-watch".into())
-            .spawn(move || watch(&*ports, &port, &flag, &watch_stopped));
+            .spawn(move || {
+                watch(&*ports, &port, &flag, |time| {
+                    watch_stopped.recv_timeout(time) == Err(RecvTimeoutError::Timeout)
+                });
+            });
         let watcher = match watcher {
             Ok(watcher) => watcher,
             Err(error) => {
@@ -936,7 +945,6 @@ pub mod testing {
         /// Whether connecting to an input fails.
         refuse_inputs: AtomicBool,
         looks: AtomicU32,
-        output_looks: AtomicU32,
         sent: Arc<Mutex<Vec<Vec<u8>>>>,
         /// Whether the wires refuse what they are sent, as a port that went does.
         broken: Arc<AtomicBool>,
@@ -964,7 +972,6 @@ pub mod testing {
                 input_connections: Mutex::new(0),
                 refuse_inputs: AtomicBool::new(false),
                 looks: AtomicU32::new(0),
-                output_looks: AtomicU32::new(0),
                 sent: Arc::default(),
                 broken: Arc::default(),
                 connections: Mutex::new(0),
@@ -1086,11 +1093,6 @@ pub mod testing {
             self.outputs.lock().unwrap().push(name.to_owned());
         }
 
-        /// How many times an output was looked for in the list, each look over.
-        pub fn output_looks(&self) -> u32 {
-            self.output_looks.load(Relaxed)
-        }
-
         /// The wires fail from now on.
         pub fn break_wires(&self) {
             self.broken.store(true, Relaxed);
@@ -1158,9 +1160,7 @@ pub mod testing {
             if self.unknown.load(Relaxed) {
                 return None;
             }
-            let present = self.outputs().contains(port);
-            self.output_looks.fetch_add(1, Relaxed);
-            Some(present)
+            Some(self.outputs().contains(port))
         }
 
         fn connect_output(&self, port: &PortInfo) -> Result<Box<dyn Wire>, String> {
@@ -2111,16 +2111,27 @@ mod tests {
         until("the output to be lost", || opened.lost.load(Relaxed));
     }
 
-    /// At the same address, and no send fails: only a look while it is away can tell.
+    /// At the same address, and no send fails: only a look while it is away can tell. The time is
+    /// the test's own, moved on by what the watch waits: a slow machine changes nothing.
     #[test]
     fn an_output_plugged_back_within_a_second_is_a_lost_output() {
-        let opened = opened();
-        // Right after a look, so that one a second later would find it back.
-        until("a look", || opened.ports.output_looks() > 0);
-        opened.ports.unplug();
-        std::thread::sleep(Duration::from_millis(600));
-        opened.ports.plug_output("Digital Piano MIDI 1 20:0");
-        assert!(opened.lost.load(Relaxed));
+        let ports = FakePorts::new(&[PIANO], &[]);
+        let port = ports.outputs().remove(0);
+        let lost = AtomicBool::new(false);
+        let mut now = Duration::ZERO;
+        let mut unplugged = None;
+        watch(&ports, &port, &lost, |time| {
+            now += time;
+            // Right after the first look, so that one a second later would find it back.
+            let from = *unplugged.get_or_insert(now + Duration::from_millis(1));
+            let away = from..from + Duration::from_millis(600);
+            ports.unplug();
+            if !away.contains(&now) {
+                ports.plug_output(PIANO);
+            }
+            now < Duration::from_secs(5)
+        });
+        assert!(lost.load(Relaxed));
     }
 
     #[test]
