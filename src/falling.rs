@@ -440,8 +440,8 @@ mod tests {
     use gpui_design_system::theme::Shade;
     use gpui_design_system::{Identity, Theme, palette};
     use gpui_kit::{
-        Bounds, Context, Hsla, IntoElement, Render, ScaledPixels, TestAppContext,
-        VisualTestContext, Window, px, size,
+        Bounds, Context, Hsla, IntoElement, ParentElement as _, Render, ScaledPixels, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, px, size,
     };
 
     use super::{
@@ -563,15 +563,16 @@ mod tests {
 
     impl Render for Paused {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            falling(
+            let p = palette(cx);
+            div().size_full().child(falling(
                 self.0.clone(),
                 Keyboard::fit(48, 71),
                 0.,
                 Lights::default(),
                 Flashes::default(),
                 Instant::now(),
-                &palette(cx),
-            )
+                &p,
+            ))
         }
     }
 
