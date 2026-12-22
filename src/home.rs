@@ -508,7 +508,8 @@ impl Render for Home {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
-    use std::time::Duration;
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::{Duration, Instant};
 
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
@@ -630,6 +631,87 @@ mod tests {
         assert!(shown.has("job-failed"));
         shown.shelf.update(shown.cx, |shelf, cx| shelf.dismiss(cx));
         assert!(!shown.has("job-failed"));
+    }
+
+    #[gpui_kit::test]
+    fn slow_servers_keep_nothing_else_waiting(cx: &mut TestAppContext) {
+        // The downloads are on threads of their own here, as in the window.
+        struct Apart;
+        impl Drop for Apart {
+            fn drop(&mut self) {
+                web::APART.set(false);
+            }
+        }
+        web::APART.set(true);
+        let _apart = Apart;
+        cx.executor().allow_parking();
+
+        let mut world = World::new();
+        // More than the window has background threads.
+        let count = std::thread::available_parallelism().map_or(8, usize::from) + 2;
+        let keys: Vec<_> = (0..count).map(|index| index.to_string()).collect();
+        let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+        publish(&world, &keys);
+        let own = world.repositories.list().remove(0);
+        world
+            .repositories
+            .refresh(&own, &web::Cancel::default())
+            .unwrap();
+        let slow = world.slow_down();
+        let mut shown = home(&world, None, cx);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let places: Vec<_> = shelf.rows().iter().map(|row| row.place.clone()).collect();
+            for place in places {
+                shelf.download(&place, false, cx);
+            }
+        });
+        let until = |shown: &mut Shown, done: &dyn Fn(&mut Shown) -> bool| {
+            let since = Instant::now();
+            while !done(shown) {
+                assert!(since.elapsed() < Duration::from_secs(30), "it never came");
+                std::thread::sleep(Duration::from_millis(5));
+                shown.cx.run_until_parked();
+            }
+        };
+        until(&mut shown, &|_| slow.waiting.load(Relaxed) == count);
+
+        // A file is imported and played, and a level folds, while every server is waited for.
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("mine")).unwrap();
+        shown
+            .home
+            .update(shown.cx, |home, cx| home.import(vec![file], cx));
+        assert!(shown.has("pieces-list"));
+        let played = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = played.clone();
+        let shelf = shown.shelf.clone();
+        shown.cx.update(|_, cx| {
+            cx.subscribe(&shelf, move |_, Play(piece), _| {
+                heard.borrow_mut().push(piece.title.clone());
+            })
+            .detach();
+        });
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let id = shelf.pieces[0].id.clone();
+            shelf.play(&id, cx);
+        });
+        shown.cx.update(|window, cx| window.click("level-1", cx));
+        shown.cx.run_until_parked();
+        assert_eq!(*played.borrow(), ["mine"]);
+        assert!(!shown.home.read_with(shown.cx, |home, _| home.unfolded[0]));
+        assert!(!slow.held.load(Relaxed), "they waited for the servers");
+        assert!(
+            shown
+                .shelf
+                .read_with(shown.cx, |shelf, _| shelf.is_downloading())
+        );
+
+        slow.answer();
+        until(&mut shown, &|shown| {
+            shown
+                .shelf
+                .read_with(shown.cx, |shelf, _| shelf.pieces.len() == count + 1)
+        });
     }
 
     #[gpui_kit::test]

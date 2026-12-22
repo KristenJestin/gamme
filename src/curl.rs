@@ -128,3 +128,70 @@ pub fn read(
         said: said.join().unwrap_or_default(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead as _, BufReader};
+
+    use super::*;
+
+    /// Says to the test below that it is run again as the program that dies.
+    const DIES: &str = "GAMME_TEST_DIES";
+
+    /// Starts a child held between its fork and what makes it die with its parent, until that parent
+    /// is dead: the moment a kill would have to fall on.
+    fn start_a_child_and_wait() {
+        let parent = std::process::id();
+        let mut command = Command::new("sleep");
+        command.arg("30").stdin(Stdio::null());
+        // SAFETY: system calls only, on nothing but a constant.
+        unsafe {
+            command.pre_exec(move || {
+                libc::write(1, b"started\n".as_ptr().cast(), 8);
+                while libc::getppid() as u32 == parent {
+                    libc::usleep(1_000);
+                }
+                Ok(())
+            });
+        }
+        die_with_parent(&mut command);
+        let _ = command.status();
+    }
+
+    #[test]
+    fn a_child_whose_parent_dies_as_it_starts_does_not_run() {
+        if std::env::var_os(DIES).is_some() {
+            return start_a_child_and_wait();
+        }
+        let mut parent = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "curl::tests::a_child_whose_parent_dies_as_it_starts_does_not_run",
+                "--nocapture",
+            ])
+            .env(DIES, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(parent.stdout.take().unwrap());
+        let mut line = String::new();
+        while !line.contains("started") {
+            line.clear();
+            assert_ne!(out.read_line(&mut line).unwrap(), 0, "no child was started");
+        }
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        // The child holds the output too: it ends when the child does.
+        let (send, ended) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = out.read_to_end(&mut Vec::new());
+            send.send(()).ok();
+        });
+        assert!(
+            ended.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "the child runs on without its parent"
+        );
+    }
+}

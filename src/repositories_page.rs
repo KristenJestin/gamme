@@ -581,7 +581,7 @@ impl RepositoriesPage {
                     "Gamme has not checked these pieces. It only takes score files from a \
                      repository, never a program.",
                 ));
-            let mut dialog = dialog(format!("Add “{}”?", list.name))
+            let mut dialog = dialog(format!("Add “{}”?", found.name()))
                 .takes_focus()
                 .child(facts("adding", &lines, cx))
                 .child(warning)

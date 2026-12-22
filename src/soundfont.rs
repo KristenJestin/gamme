@@ -1001,6 +1001,7 @@ mod tests {
         let partial = temp.0.join("body.part");
         fs::write(&partial, &body[..50_000]).unwrap();
         let progress = Progress::default();
+        progress.total.store(body.len() as u64, Relaxed);
         // Neither the user's `~/.curlrc` nor their proxy variables reach this one.
         let curl = Curl {
             protocols: "=http",
@@ -1016,5 +1017,61 @@ mod tests {
         assert_eq!(fs::read(&partial).unwrap(), body);
         assert_eq!(*seen.lock().unwrap(), ["Range: bytes=50000-"]);
         assert_eq!(progress.bytes().0, body.len() as u64);
+    }
+
+    /// The real `Curl` against a server that gives far more than the archive weighs, whether or not
+    /// it says so first.
+    #[test]
+    fn a_download_larger_than_announced_stops_at_the_bound_and_leaves_no_file() {
+        const ALL: u64 = 64 << 20;
+        if Command::new("curl").arg("--version").output().is_err() {
+            eprintln!("curl is not installed: test skipped");
+            return;
+        }
+        for length in [String::new(), format!("Content-Length: {ALL}\r\n")] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let sent = std::sync::Arc::new(AtomicU64::new(0));
+            let (count, head) = (sent.clone(), length.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let mut stream = stream.unwrap();
+                    let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                    while lines
+                        .next()
+                        .is_some_and(|line| line.is_ok_and(|l| !l.is_empty()))
+                    {}
+                    let head = format!("HTTP/1.1 200 OK\r\n{head}Connection: close\r\n\r\n");
+                    let block = vec![7; 64 << 10];
+                    let mut here = 0;
+                    let mut going = stream.write_all(head.as_bytes()).is_ok();
+                    while going && here < ALL {
+                        going = stream.write_all(&block).is_ok();
+                        here += block.len() as u64;
+                        count.fetch_add(block.len() as u64, Relaxed);
+                    }
+                }
+            });
+
+            let temp = Temp::new("too-large");
+            let content = vec![3u8; 2000];
+            let archive = tar_of(&temp.0, "fake/fake.sf2", &content);
+            let mut font = font_of(&archive, &content);
+            font.url = leaked(format!("http://127.0.0.1:{port}/fake.tar"));
+            let data = temp.0.join("data");
+            let curl = Curl {
+                protocols: "=http",
+                isolated: Some(temp.0.clone()),
+            };
+            let error = install(&font, &data, &curl, &Progress::default()).unwrap_err();
+            assert!(
+                error.to_string().contains("gives more than"),
+                "{length:?}: {error}"
+            );
+            assert!(!data.join("soundfonts/fake.part").exists());
+            assert!(!font.installed(&data));
+            // What the sockets hold, at most.
+            assert!(sent.load(Relaxed) < ALL, "it was all taken");
+        }
     }
 }

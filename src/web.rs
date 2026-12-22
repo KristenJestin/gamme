@@ -85,6 +85,12 @@ const NOT_HTTPS: &str = "the address leads to one that is not https";
 const NOT_PUBLIC: &str = "the address leads to a private network";
 const NOT_PLAIN: &str = "the address is not one Gamme can use";
 
+#[cfg(test)]
+thread_local! {
+    /// Whether [`apart`] does in this test as it does in the window.
+    pub static APART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Runs what waits for the network on a thread of its own: the window's background threads are few,
 /// one per core, and slow servers would keep them from all else.
 pub async fn apart<T: Send + 'static>(
@@ -92,7 +98,11 @@ pub async fn apart<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> T {
     // The tests' executor only waits for the work it runs itself.
-    if cfg!(test) {
+    #[cfg(test)]
+    let along = true;
+    #[cfg(not(test))]
+    let along = false;
+    if along {
         return executor.spawn(async move { work() }).await;
     }
     let (send, done) = async_channel::bounded(1);

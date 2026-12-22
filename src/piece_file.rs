@@ -522,15 +522,16 @@ mod tests {
 
     /// A compressed MusicXML of this score, with its container.
     fn mxl(score: &[u8]) -> Vec<u8> {
+        let container =
+            br#"<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>"#;
+        mxl_of(container, score)
+    }
+
+    fn mxl_of(container: &[u8], score: &[u8]) -> Vec<u8> {
         use std::io::Write as _;
         let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
-        let container =
-            br#"<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>"#;
-        for (name, content) in [
-            ("META-INF/container.xml", &container[..]),
-            ("score.xml", score),
-        ] {
+        for (name, content) in [("META-INF/container.xml", container), ("score.xml", score)] {
             archive.start_file(name, options).unwrap();
             archive.write_all(content).unwrap();
         }
@@ -580,6 +581,61 @@ mod tests {
         assert!(deep(90).is_ok());
         let why = deep(200).unwrap_err();
         assert!(why.contains("too deep"), "{why}");
+    }
+
+    #[test]
+    fn an_imported_archive_that_unpacks_to_too_much_leaves_the_library_as_it_was() {
+        let home = tempfile::tempdir().unwrap();
+        let library = crate::library::Library::at(home.path().join("library"));
+        let import = |name: &str, bytes: &[u8]| {
+            let file = home.path().join(name);
+            std::fs::write(&file, bytes).unwrap();
+            library.import(&file).map_err(|error| error.to_string())
+        };
+        import("ordinary.mxl", &mxl(MUSICXML.as_bytes())).unwrap();
+        let before = library.list();
+        assert_eq!(before.len(), 1);
+
+        let with = |inside: String| {
+            let score = MUSICXML.replace("<part-list>", &format!("{inside}<part-list>"));
+            mxl(score.as_bytes())
+        };
+        let ten: String = (0..10).map(|n| format!(" a{n}=''")).collect();
+        let entity = MUSICXML.replace("partwise.dtd\">", "partwise.dtd\" [<!ENTITY a \"aaaa\">]>");
+        let container = format!(
+            "<container><rootfiles>{}<rootfile full-path=\"score.xml\"/></rootfiles></container>",
+            "<a/>".repeat(100_000)
+        );
+        let refused = [
+            ("blanks", with(" ".repeat(MAX_BYTES as usize)), "too large"),
+            ("elements", with("<a/>".repeat(4_000_000)), "too many"),
+            (
+                "attributes",
+                with(format!("<a{ten}/>").repeat(400_000)),
+                "too many",
+            ),
+            (
+                "depth",
+                with("<a>".repeat(200) + &"</a>".repeat(200)),
+                "too deep",
+            ),
+            ("entity", mxl(entity.as_bytes()), "entities"),
+            (
+                "container",
+                mxl_of(container.as_bytes(), MUSICXML.as_bytes()),
+                "too large",
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, bytes, why) in refused {
+            assert!(bytes.len() < 1024 * 1024, "{name}: {}", bytes.len());
+            match import(&format!("{name}.mxl"), &bytes) {
+                Err(said) if said.contains(why) => {}
+                other => wrong.push((name, other)),
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert_eq!(library.list(), before);
     }
 
     #[test]

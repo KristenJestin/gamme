@@ -177,6 +177,13 @@ pub struct Found {
     bytes: Vec<u8>,
 }
 
+impl Found {
+    /// The name it will have once added.
+    pub fn name(&self) -> &str {
+        &self.list.name
+    }
+}
+
 /// Why a list was not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListError {
@@ -642,7 +649,9 @@ fn source_of(repository: &Repository, entry: &Entry) -> Source {
 pub(crate) mod testing {
     use std::collections::BTreeSet;
     use std::path::Path;
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
 
     use serde_json::{Value, json};
     use url::Url;
@@ -679,6 +688,44 @@ pub(crate) mod testing {
                 true => Err(web::Error::TooLarge),
                 false => Ok(bytes),
             }
+        }
+    }
+
+    /// A web that takes the calls and lets them wait. One nobody lets go of in [`PATIENCE`] was
+    /// waited for by what had to go on without it (`held`): the test fails rather than hangs.
+    pub struct Slow {
+        web: Arc<Fake>,
+        answers: Mutex<bool>,
+        told: Condvar,
+        /// How many calls came.
+        pub waiting: AtomicUsize,
+        pub held: AtomicBool,
+    }
+
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    impl Slow {
+        pub fn answer(&self) {
+            *self.answers.lock().unwrap() = true;
+            self.told.notify_all();
+        }
+    }
+
+    impl Web for Slow {
+        fn get(&self, url: &Url, most: u64, cancel: &Cancel) -> Result<Vec<u8>, web::Error> {
+            self.waiting.fetch_add(1, Relaxed);
+            let answers = self.answers.lock().unwrap();
+            let (mut answers, waited) = self
+                .told
+                .wait_timeout_while(answers, PATIENCE, |answers| !*answers)
+                .unwrap();
+            if waited.timed_out() {
+                self.held.store(true, Relaxed);
+                *answers = true;
+                self.told.notify_all();
+            }
+            drop(answers);
+            self.web.get(url, most, cancel)
         }
     }
 
@@ -747,6 +794,28 @@ pub(crate) mod testing {
                 &format!("{address}{LIST}"),
                 Ok(list.to_string().into_bytes()),
             );
+        }
+
+        /// What `address` publishes takes another name.
+        pub fn rename(&self, address: &str, name: &str) {
+            let url = format!("{address}{LIST}");
+            let list = self.web.files.lock().unwrap()[&url].clone().unwrap();
+            let mut list: Value = serde_json::from_slice(&list).unwrap();
+            list["name"] = name.into();
+            self.give(&url, Ok(list.to_string().into_bytes()));
+        }
+
+        /// From here on the web is slow: it answers once `Slow::answer` is called.
+        pub fn slow_down(&mut self) -> Arc<Slow> {
+            let slow = Arc::new(Slow {
+                web: self.web.clone(),
+                answers: Mutex::new(false),
+                told: Condvar::new(),
+                waiting: AtomicUsize::new(0),
+                held: AtomicBool::new(false),
+            });
+            self.repositories.web = slow.clone();
+            slow
         }
 
         pub fn add(&self) -> Repository {
@@ -899,6 +968,45 @@ mod tests {
             if path.starts_with(&world.repositories.root) {
                 assert_eq!(mode, 0o600, "{}", path.display());
             }
+        }
+    }
+
+    #[test]
+    fn a_repository_that_takes_gammes_name_is_named_by_its_address() {
+        for name in [
+            "Gamme",
+            " gaMME ",
+            "Gam\u{200b}me\u{2800}",
+            "Gam\u{34f}me.",
+            // Cyrillic, then full-width letters.
+            "G\u{430}mm\u{435}",
+            "\u{ff27}\u{ff41}\u{ff4d}\u{ff4d}\u{ff45}",
+            "Gamme\u{2019}s pieces",
+        ] {
+            let world = World::new();
+            world.publish(ADDRESS, &[("1", &score("1"))]);
+            world.rename(ADDRESS, name);
+            let found = world.repositories.check(ADDRESS, &Cancel::default());
+            let found = found.unwrap();
+            assert_eq!(found.name(), "example.org/etudes", "{name:?}");
+            let repository = world.repositories.add(&found).unwrap();
+            assert_eq!(repository.name(), "example.org/etudes", "{name:?}");
+            world.all(&repository);
+            let source = world.library().list().remove(0).source.unwrap();
+            assert_eq!(source.repository_name, "example.org/etudes", "{name:?}");
+        }
+        // Gamme's own keeps it, and so does a name that only holds the word.
+        let world = World::new();
+        world.publish(OWN, &[("1", &score("1"))]);
+        world.rename(OWN, "Gamme's pieces");
+        let own = world.repositories.list().remove(0);
+        let own = world.repositories.refresh(&own, &Cancel::default());
+        assert_eq!(own.unwrap().name(), "Gamme's pieces");
+        for name in ["Gamme majeure", "Gammes", "La gamme"] {
+            world.publish(ADDRESS, &[("1", &score("1"))]);
+            world.rename(ADDRESS, name);
+            let found = world.repositories.check(ADDRESS, &Cancel::default());
+            assert_eq!(found.unwrap().name(), name);
         }
     }
 
