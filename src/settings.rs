@@ -270,10 +270,11 @@ impl SettingsPage {
         .detach();
     }
 
-    /// The button's look: the input chosen is connected to again too, which may have died without
-    /// a sign (`midi_in.rs`), since a choice made already cannot be made again in its list.
+    /// The button's look: the input chosen, or every one, is connected to again too, which may have
+    /// died without a sign (`midi_in.rs`), since a choice made already cannot be made again in its
+    /// list.
     fn look_again(&mut self, cx: &mut Context<Self>) {
-        if self.read && self.settings.midi_in.is_some() {
+        if self.read {
             self.midi_in.choose(self.settings.midi_in.clone());
         }
         self.look(cx);
@@ -891,7 +892,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn look_again_connects_to_the_input_chosen_again_and_leaves_no_note_ringing(
+    fn look_again_repairs_a_dead_connection_with_every_port_or_one_and_lets_go_what_was_held(
         cx: &mut TestAppContext,
     ) {
         const KEYBOARD: &str = "Stage Keys MIDI 1 40:0";
@@ -914,22 +915,32 @@ mod tests {
         cx.run_until_parked();
         until("the keyboard", || ports.input_connections() == 1);
 
-        // Every port: the button lists them, as it always did.
+        // Every port.
+        until("a key held", || ports.send_from(KEYBOARD, &[0x90, 60, 100]));
+        assert!(ports.send_from(KEYBOARD, &[0xB0, 64, 127]));
+        ports.replug_input_unseen(KEYBOARD);
+        assert!(!ports.send_from(KEYBOARD, &[0x80, 60, 0]), "dead");
         page.update(cx, |page, cx| page.look_again(cx));
         cx.run_until_parked();
-        let looks = ports.looks();
-        until("two looks", || ports.looks() >= looks + 2);
-        assert_eq!(ports.input_connections(), 1);
+        until("the keyboard heard again", || {
+            ports.send_from(KEYBOARD, &[0x90, 62, 100])
+        });
+        assert_eq!(ports.input_connections(), 2);
+        assert_eq!(*heard.0.lock().unwrap(), [(60, 100), (60, 0), (62, 100)]);
+        assert_eq!(*heard.1.lock().unwrap(), [127, 0]);
+        assert!(ports.send_from(KEYBOARD, &[0x80, 62, 0]));
+        heard.0.lock().unwrap().clear();
+        heard.1.lock().unwrap().clear();
 
         let keyboard = Some("Stage Keys MIDI 1".to_owned());
         page.update(cx, |page, cx| page.choose_input(keyboard, cx));
         cx.run_until_parked();
-        until("the choice", || ports.input_connections() == 2);
+        until("the choice", || ports.input_connections() == 3);
         until("a key held", || ports.send_from(KEYBOARD, &[0x90, 60, 100]));
         assert!(ports.send_from(KEYBOARD, &[0xB0, 64, 127]));
         page.update(cx, |page, cx| page.look_again(cx));
         cx.run_until_parked();
-        until("connected to again", || ports.input_connections() == 3);
+        until("connected to again", || ports.input_connections() == 4);
         assert_eq!(*heard.0.lock().unwrap(), [(60, 100), (60, 0)]);
         assert_eq!(*heard.1.lock().unwrap(), [127, 0]);
         until("the keyboard heard again", || {
