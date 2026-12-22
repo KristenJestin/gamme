@@ -13,7 +13,7 @@ publish = false
 [dependencies]
 # The keys struck on a MIDI keyboard, from MIDI's threads to the window's; already built for GPUI.
 async-channel = "2.5.0"
-# Verovio gives its MIDI output in base64; already built for `verovio`.
+# Verovio gives its MIDI output in base64.
 base64 = "0.22.1"
 # The built-in piano: a SoundFont synthesizer (`rustysynth`) on the default output (`cpal`).
 cpal = "0.18.2"
@@ -25,7 +25,7 @@ image = { version = "0.25.10", default-features = false, features = ["png"] }
 libc = "0.2"
 # The library reads what it imports: MIDI files (`midly`), MusicXML and MEI (`roxmltree`) and
 # the zip of a compressed MusicXML (`zip`, inflate only). `midly` also reads the timeline the
-# piano plays; already built for `verovio`, without its `rayon` default.
+# piano plays; without its `rayon` default.
 midly = { version = "0.5.3", default-features = false, features = ["alloc", "std"] }
 # MIDI out to a piano with its own speakers, and the list of MIDI in ports (ALSA, which `cpal`
 # needs already).
@@ -41,14 +41,10 @@ sevenz-rust2 = { version = "0.25.0", default-features = false, features = ["bzip
 sha2 = "0.11.1"
 # Reads the addresses of the repositories of pieces as `curl` will; already built for GPUI.
 url = "2.5.8"
-# Engraves the score. Its C++ (`verovio-sys`) takes ~35 min to compile once: CI caches it
-# (docs/releases.md). `verovio::Toolkit::new` unpacks its resources into a new temporary folder
-# it never deletes, and nothing lets them be put elsewhere: `src/engraver.rs` drives the bridge
-# (`verovio-sys`, the same build) itself, with the resources (`verovio-data`) in the cache folder.
-# `verovio` stays for its MIDI reader; never call its `Toolkit::new`.
-verovio = "0.3.6"
-verovio-sys = "=0.3.6"
-verovio-data = "=0.3.6"
+# Engraves the score: Verovio's C++, from its sources (a git submodule), long to compile once; CI
+# keeps it (docs/releases.md). Our own, as no published crate has a Verovio after 6.2.1, which
+# draws notes in the wrong clef (its README.md).
+verovio-sys = { path = "crates/verovio-sys" }
 cxx = "1.0"
 # Rasterizes the engraved pages, at GPUI's own version and features: nothing more is built.
 resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }

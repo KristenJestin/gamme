@@ -861,13 +861,17 @@ mod tests {
         CELL, KEY_CONTRAST, LOOKAHEAD_MS, Layout, Look, PLATES, Rect, apart, faded, falling,
         figure_cells, note_cells, on_grid, word_place, word_tall,
     };
+    use crate::clock::Clock;
     use crate::effects::{Effects, Strength};
+    use crate::engraver::Engraver;
     use crate::flash::{self, FLASH, Flashes};
-    use crate::judge::{Grade, Judgement};
+    use crate::judge::{Grade, Judgement, Live};
     use crate::keyboard::{Keyboard, Lights, is_black};
-    use crate::midi_in::MidiIn;
+    use crate::midi_in::{MidiIn, Played};
     use crate::midi_out::testing::FakePorts;
     use crate::play_screen::{Opening, PlayScreen, View};
+    use crate::practice::{Chords, Playing};
+    use crate::score::Score;
     use crate::theme;
     use crate::timeline::{Hand, Note, Timeline};
 
@@ -898,6 +902,75 @@ mod tests {
         let now = layout.note(60, 0., 900., 300.).unwrap();
         assert_eq!(now.y + now.h + 1., layout.area);
         assert_eq!(now.h, 19.);
+    }
+
+    /// A piece whose tempo changes twice, as Verovio engraves it: the cursor, the falling notes, the
+    /// judge and the loop over a change all stand on the same note at the same moment.
+    #[test]
+    fn a_tempo_change_is_followed_by_all_that_moves_with_the_piece() {
+        // Quarter notes at 120, 120, 60 then 150 a minute, a measure each.
+        let beats = [500_u32, 500, 1000, 400].map(|beat| [beat; 4]).concat();
+        let mut onsets = vec![0];
+        for beat in &beats {
+            onsets.push(onsets.last().unwrap() + beat);
+        }
+
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let piece = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/changing-tempo.musicxml");
+        let engraved = engraver.engrave(&piece).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let score = Score::place(engraved).unwrap();
+        let notes = timeline.notes();
+        let struck: Vec<u32> = notes.iter().map(|n| n.on_ms.round() as u32).collect();
+        assert_eq!(struck, onsets[..16]);
+
+        let layout = Layout::new(Keyboard::fit(60, 86), 800., 500.);
+        let written = notes.iter().zip(&onsets).zip(&beats);
+        for ((note, &onset), &beat) in written.clone() {
+            let now = f64::from(onset);
+            // The cursor is on the note's head, in its measure.
+            let head = score.head(timeline.element(note).unwrap()).unwrap();
+            let shown = score.at(now);
+            assert_eq!(shown.sounding, [head], "at {now}");
+            assert_eq!(shown.cursor.unwrap().x, head.area.left, "at {now}");
+            assert_eq!(shown.measure.unwrap().number, note.measure as usize + 1);
+            // The falling note reaches the keys, as tall as its beat lasts.
+            let rect = layout.note(note.key, note.on_ms, note.off_ms, now).unwrap();
+            assert_eq!(rect.y + rect.h + 1., layout.area, "at {now}");
+            let lasts = beat as f32 * layout.per_ms();
+            assert!((rect.h + 1. - lasts).abs() <= 1., "{rect:?} at {now}");
+        }
+
+        // Measures 2 and 3 looped, across the change to 60 and up to the change to 150: two passes,
+        // each key struck on its beat.
+        let marks = Chords::of(&timeline).marks(&timeline);
+        let clock = Clock::with_marks(timeline.duration_ms(), &marks);
+        clock.set_loop(Some((1, 2)));
+        clock.seek_ms(f64::from(onsets[4]));
+        let mut live = Live::new(&timeline, Playing::Both, 0., &clock).unwrap();
+        clock.play();
+        for pass in 0..2 {
+            for (index, ((note, &onset), &beat)) in written.clone().enumerate().skip(4).take(8) {
+                let snapshot = clock.snapshot();
+                assert_eq!(snapshot.position_us, u64::from(onset) * 1000);
+                let played = Played {
+                    key: note.key,
+                    velocity: 80,
+                    at: Instant::now(),
+                };
+                let judged = live.key(played, &clock).unwrap();
+                assert_eq!(
+                    (judged.grade, judged.note, judged.pass),
+                    (Grade::Perfect, Some(index), pass),
+                    "{judged:?}"
+                );
+                clock.advance(&snapshot, u64::from(beat) * 1000);
+            }
+        }
+        assert_eq!(live.run().judgements().len(), 16, "nothing missed");
     }
 
     #[test]
