@@ -181,7 +181,9 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
 - **Which release**, read from GitHub's API (`/releases/latest`, `/releases/tags/v<version>`,
   `/releases`) with `curl`, `sed`, `awk`, `tr` and `sort`, no `jq`. The list is read whole, a page
   of 100 after another up to an empty one, so that a build is found however many were published
-  after it; a page that fails fails the install:
+  after it; a page that fails fails the install. A release deleted while the list is read moves the
+  next ones up, and one of them can fall between two pages, unseen: an older build may then be
+  taken, or none found. Running the command again, `install.sh` or `gamme update`, is enough:
   - stable (the default): the latest release;
   - `--channel beta`: the higher version of two, so that beta never lags behind stable: the
     latest beta, which is the `-beta.` pre-release **published last**, not the highest (a draft is never offered), and the latest stable release (`0.2.0` is above
@@ -237,10 +239,10 @@ data folder (`$XDG_DATA_HOME`, `~/.local/share` by default):
 The package holds them under `share/`, from `packaging/linux/`: every file of its `icons`
 folder, so a size added there is packaged, installed and updated with no other change. The entry of the package says `Exec=gamme`; `install.sh`
 and `gamme update` write it with the binary's real path (symbolic links resolved, so that the two
-write the same line whatever the way the home is reached). **Refusing some characters is Gamme's
-choice**: the format allows a `"`, a backtick, `$`, `\` or `%` in an `Exec` line, escaped, but
-Gamme writes none of them (nor a newline) rather than escape: a path that holds one gets no
-entry, and the install or the update goes on and says so. When the launcher's files cannot be
+write the same line whatever the way the home is reached). **A path that holds a `"`, a backtick,
+`$`, `\` or `%`** is written by `install.sh`, escaped as the format asks, and refused by `gamme
+update`, which leaves the entry as it is; both refuse a newline. The install or the update goes on
+and says that the entry was not written. When the launcher's files cannot be
 written (a data folder that is read-only, a full disk), the install and the update still
 succeed, since the binary is in place, and say that the entry was not written. After writing an
 icon, the `icons/hicolor` folder is dated now, so that a desktop's cache of the icon theme, stale
