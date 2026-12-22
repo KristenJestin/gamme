@@ -751,6 +751,7 @@ mod tests {
     use gpui_design_system::omarchy::palette_from_toml;
     use gpui_design_system::theme::Shade;
     use gpui_design_system::{Identity, Theme, palette};
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         Bounds, Context, Hsla, IntoElement, ParentElement as _, Render, ScaledPixels, Styled as _,
         TestAppContext, VisualTestContext, Window, div, px, size,
@@ -1131,11 +1132,32 @@ mod tests {
         cx.run_until_parked();
         // The figures alone are drawn in rows thinner than a cell, in the paper's colour.
         let thin = cx.update(|window, _| px(CELL).scale(window.scale_factor()));
-        let rows = painted(cx)
-            .iter()
-            .filter(|(at, color)| *color == hex(theme::PAPER) && at.size.height < thin)
-            .count();
+        let figures = |quads: &[(Bounds<ScaledPixels>, Hsla)]| -> Vec<Bounds<ScaledPixels>> {
+            quads
+                .iter()
+                .filter(|(at, color)| *color == hex(theme::PAPER) && at.size.height < thin)
+                .map(|(at, _)| *at)
+                .collect()
+        };
+        let rows = figures(&painted(cx)).len();
         assert!(rows >= 30, "{rows} rows of figures");
+
+        // The upper staff given to the left hand: its notes change colour, and keep their fingers.
+        let click = |cx: &mut VisualTestContext, id: &'static str| {
+            cx.update(|window, cx| window.click(id, cx));
+            cx.run_until_parked();
+        };
+        click(cx, "play-hands");
+        let before = painted(cx);
+        click(cx, "play-hand-0-left");
+        let after = painted(cx);
+        let left = |quads: &[(Bounds<ScaledPixels>, Hsla)]| {
+            let second = hex(theme::SECOND);
+            quads.iter().filter(|(_, color)| *color == second).count()
+        };
+        assert!(left(&after) > left(&before), "the staff changed hands");
+        assert!(!figures(&before).is_empty());
+        assert_eq!(figures(&after), figures(&before));
     }
 
     /// A piece paused at its start, drawn as the play screen draws it: nothing asks for a frame.

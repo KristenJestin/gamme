@@ -10,8 +10,8 @@ issues; an issue that needs more than its own text gets a document of its own in
 from here.
 
 It describes the whole of Gamme, built or not. v0.1 is released; the game of v0.2 (§5) is built, in
-the betas; of the method of v0.3 (§4), the ladder and the fingerings are built, and the rest and the pieces by level of v0.4 (§7) are not built yet. What is
-built is described in the [README](../README.md).
+the betas; of the method of v0.3 (§4), the ladder and the fingerings are built, the rest is not, nor
+are the pieces by level of v0.4 (§7). What is built is described in the [README](../README.md).
 
 ## 1. What Gamme is, and what it is not
 
