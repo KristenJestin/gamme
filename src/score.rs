@@ -858,9 +858,10 @@ mod tests {
                     let step = (lines[4] - lines[0]) / 8.;
                     for clef in all(group, "clef") {
                         let (code, x, y) = symbol(clef);
+                        // The full clef of a line's start, or the small one of a change.
                         let key = match code {
-                            "E050" => 4 * 7 + 4,
-                            "E062" => 3 * 7 + 3,
+                            "E050" | "E07A" => 4 * 7 + 4,
+                            "E062" | "E07C" => 3 * 7 + 3,
                             other => panic!("{other} is no clef of the fixture"),
                         };
                         clefs.entry(staff).or_default().push((x, y, key));
