@@ -2,9 +2,9 @@
 //! every frame, the measure being played, the cursor, the notes that sound, and the judgements
 //! on the notes they judged (`flash.rs`), fading.
 //!
-//! The pages are rasterized off the main thread, again when the window's width, the zoom or the
-//! theme's ink changes; meanwhile the images already there are drawn at the new size, so a
-//! resize never waits for them. The play screen passes on `+` and `-` (zoom out and back) and
+//! The pages are rasterized off the main thread, again when the window's width, what stands beside
+//! the score (the ladder), the zoom or the theme's ink changes; meanwhile the images already there
+//! are drawn at the new size, so a resize never waits for them. The play screen passes on `+` and `-` (zoom out and back) and
 //! `0` (fit the width).
 
 use std::sync::Arc;
@@ -55,6 +55,8 @@ pub struct ScoreView {
     score: Arc<Score>,
     playhead: Box<dyn Playhead>,
     zoom: f32,
+    /// The width taken beside the score, that its pages leave.
+    beside: Pixels,
     images: Vec<Arc<RenderImage>>,
     /// What `images` were drawn for.
     drawn: Option<Look>,
@@ -78,6 +80,7 @@ impl ScoreView {
             playhead,
             judged: None,
             zoom: 1.,
+            beside: px(0.),
             images: Vec::new(),
             drawn: None,
             drawing: None,
@@ -115,6 +118,15 @@ impl ScoreView {
         cx.notify();
     }
 
+    /// Leaves `beside` of the window's width to what stands beside the score. The pages change
+    /// size with it, so the cursor is brought into view again, played or still.
+    pub fn set_beside(&mut self, beside: Pixels, cx: &mut Context<Self>) {
+        if self.beside != beside {
+            self.beside = beside;
+            self.reveal(cx);
+        }
+    }
+
     /// `+` or `=`, `-`, `0`: zooms, and says whether the key was one of them.
     pub fn zoom_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let zoom = match key {
@@ -130,7 +142,8 @@ impl ScoreView {
 
     /// The width a page is drawn at, in logical pixels.
     fn page_width(&self, window: &Window) -> f32 {
-        let room = f32::from(window.viewport_size().width) - 2. * f32::from(PAGE_GAP);
+        let width = window.viewport_size().width - self.beside;
+        let room = f32::from(width) - 2. * f32::from(PAGE_GAP);
         room.clamp(1., PAGE_MAX) * self.zoom
     }
 
@@ -235,8 +248,10 @@ impl ScoreView {
                 };
                 let band = moment.measure.filter(|m| m.page == page).map(|m| {
                     place(m.area.left, m.area.top, m.area.width(), m.area.height())
+                        .id("score-measure")
                         .rounded(px(4.))
                         .bg(p.run.opacity(0.12))
+                        .test_support()
                 });
                 let heads = moment
                     .sounding
@@ -312,6 +327,7 @@ impl ScoreView {
                 }
                 let line = moment.cursor.filter(|c| c.page == page).map(|c| {
                     div()
+                        .id("score-cursor")
                         .absolute()
                         .left(px(c.x * k - 1.))
                         .top(px(c.top * k - 6.))
@@ -319,6 +335,7 @@ impl ScoreView {
                         .h(px((c.bottom - c.top) * k + 12.))
                         .rounded(px(1.))
                         .bg(p.run)
+                        .test_support()
                 });
                 div()
                     .id(("score-page", page))
@@ -335,6 +352,7 @@ impl ScoreView {
                     .children(judged)
                     .children(words)
                     .children(line)
+                    .test_support()
                     .into_any_element()
             })
             .collect()
@@ -380,6 +398,7 @@ impl Render for ScoreView {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .child(awaiting("score-pages", pending, skeleton, content))
+            .test_support()
     }
 }
 

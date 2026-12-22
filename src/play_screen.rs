@@ -60,7 +60,7 @@ use crate::paths;
 use crate::player::{self, Player};
 use crate::practice::{Choice, Practice};
 use crate::progress::{Outcome, Progress, Run, Store};
-use crate::rail::{Ask, Rail};
+use crate::rail::{self, Ask, Rail};
 use crate::run_end::{self, Summary};
 use crate::score::Score;
 use crate::score_view::{Playhead, ScoreView, timing};
@@ -722,7 +722,7 @@ impl PlayScreen {
         matches!(&self.state, State::Ready(Ready { rail: Some(rail), .. }) if rail.read(cx).shown())
     }
 
-    /// The transport shows what the ladder leaves to it.
+    /// The transport shows what the ladder leaves to it, and the score takes the width it leaves.
     fn place_ladder(&self, cx: &mut Context<Self>) {
         let State::Ready(ready) = &self.state else {
             return;
@@ -735,6 +735,13 @@ impl PlayScreen {
         ready
             .transport
             .update(cx, |transport, cx| transport.set_ladder(at, cx));
+        if let Some(score) = &ready.score {
+            let beside = match at {
+                LadderAt::Shown => rail::WIDTH,
+                LadderAt::Absent | LadderAt::Left => px(0.),
+            };
+            score.update(cx, |score, cx| score.set_beside(beside, cx));
+        }
     }
 
     /// What the judge said so far, to the rail: it hears what is new.
@@ -1246,13 +1253,16 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
-    use gpui_design_system::{Identity, Theme};
+    use gpui_design_system::{Identity, Theme, space};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{
+        Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
+    };
 
     use super::{Kept, Opening, PlayScreen, State, View};
     use crate::clock::Clock;
     use crate::coach::Mode;
+    use crate::engraver::Engraver;
     use crate::library::Library;
     use crate::midi_in::{MidiIn, Played};
     use crate::midi_out::testing::FakePorts;
@@ -1260,7 +1270,8 @@ mod tests {
     use crate::player::{Audio, Player};
     use crate::practice::{Choice, Playing};
     use crate::progress::Store;
-    use crate::rail::Rail;
+    use crate::rail::{self, Rail};
+    use crate::score::Score;
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::timeline::{Hand, Note, Timeline};
     use crate::transport::Transport;
@@ -1486,6 +1497,116 @@ mod tests {
 
         fn playing(&mut self) -> bool {
             self.clock().playing()
+        }
+
+        /// The piece replaced by a fixture engraved, its score over the falling notes.
+        fn engrave(&mut self, fixture: &str) -> Arc<Score> {
+            let folder = tempfile::tempdir().unwrap();
+            let engraver = Engraver::start(Some(folder.path().join("gamme")));
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(fixture);
+            let engraved = engraver.engrave(&path).unwrap();
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                    .unwrap();
+            let passages = passages::of_engraved(&engraved);
+            let score = Arc::new(Score::place(engraved).unwrap());
+            let player = Player::new(
+                timeline,
+                self._home.path().join("data"),
+                SMALL_PIANO,
+                Arc::new(Nothing),
+                Arc::new(Nothing),
+            );
+            let shown = score.clone();
+            self.screen.update(self.cx, |screen, cx| {
+                screen.view = View::Both;
+                screen.put(player, Some(shown), &passages, 0., false, cx);
+                cx.notify();
+            });
+            self.settle();
+            score
+        }
+
+        /// Frames enough for the pages to be drawn, to fade in and to follow the cursor.
+        fn settle(&mut self) {
+            for _ in 0..40 {
+                std::thread::sleep(Duration::from_millis(10));
+                self.cx.executor().advance_clock(Duration::from_millis(34));
+                self.cx.update(|window, _| window.refresh());
+                self.cx.run_until_parked();
+            }
+        }
+
+        fn bounds(&mut self, id: impl Into<ElementId>) -> Bounds<Pixels> {
+            let id = id.into();
+            self.cx.update(|window, _| {
+                let found = window.try_find(id.clone());
+                found.unwrap_or_else(|| panic!("no {id:?}")).bounds()
+            })
+        }
+
+        /// The page played is whole in the `room` left to it, and the cursor and the measure
+        /// played are where the score engraved them, in view. The page's width.
+        fn lined_up(&mut self, score: &Score, room: f32) -> f32 {
+            let moment = score.at(self.clock().position_ms());
+            let (cursor, measure) = (moment.cursor.unwrap(), moment.measure.unwrap());
+            let near = |a: Pixels, b: f32| assert!((f32::from(a) - b).abs() < 1., "{a:?} {b}");
+
+            let page = self.bounds(("score-page", cursor.page));
+            let (left, top) = (f32::from(page.left()), f32::from(page.top()));
+            let wide = f32::from(page.size.width);
+            assert!(left >= 0. && left + wide <= room, "{page:?} in {room}");
+            let k = wide / score.page_size(cursor.page).0;
+
+            let line = self.bounds("score-cursor");
+            near(line.left(), left + cursor.x * k - 1.);
+            near(line.top(), top + cursor.top * k - 6.);
+            let view = self.bounds("score-scroll");
+            assert!(
+                line.top() >= view.top() && line.top() < view.bottom(),
+                "{line:?} in {view:?}"
+            );
+            let band = self.bounds("score-measure");
+            near(band.left(), left + measure.area.left * k);
+            near(band.right(), left + measure.area.right * k);
+            wide
+        }
+    }
+
+    /// Beside the ladder the pages are whole, clef included; without it they are as wide as the
+    /// window lets them. The cursor and the measure stay on their notes through both, on a piece
+    /// that was playing too.
+    #[gpui_kit::test]
+    fn the_score_takes_the_width_the_ladder_leaves(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        let score = table.engrave("exercise-in-c.musicxml");
+        let gaps = 2. * f32::from(space::XL);
+        for (width, height) in [(1100., 760.), (900., 560.)] {
+            table.cx.simulate_resize(size(px(width), px(height)));
+            table.settle();
+            let room = width - f32::from(rail::WIDTH);
+            assert_eq!(f32::from(table.bounds("rail").left()), room);
+            assert_eq!(table.lined_up(&score, room), room - gaps);
+
+            table.click("rail-leave");
+            // Far enough for another page.
+            let far = score.duration() * 0.9;
+            table.clock().seek_ms(far);
+            table.settle();
+            assert_eq!(table.lined_up(&score, width), width - gaps);
+
+            // The ladder comes back on a piece that plays, which it pauses.
+            table.press("space");
+            assert!(table.playing());
+            table.click("transport-ladder");
+            table.settle();
+            assert_eq!(table.lined_up(&score, room), room - gaps);
+            table.click("rail-leave");
+            table.settle();
+            assert_eq!(table.lined_up(&score, width), width - gaps);
+            table.click("transport-ladder");
         }
     }
 
