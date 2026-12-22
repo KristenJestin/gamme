@@ -235,6 +235,7 @@ fn document(mei: &str) -> Result<roxmltree::Document<'_>> {
 /// Each note of an MEI document, by its id: the `@n` of its staff, and the key it is played on, as
 /// Verovio's MIDI has it.
 fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
+    let octaves = octaves(document);
     let mut written = HashMap::new();
     for note in document
         .descendants()
@@ -255,9 +256,102 @@ fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
             .zip(note.attribute("oct.ges").or(note.attribute("oct")))
             .and_then(|(pname, oct)| Written::key(pname, oct))
             .and_then(|key| key.checked_add_signed(alteration(&note)));
-        written.insert(id.to_owned(), Written { staff, key });
+        let octave = octaves.get(id).copied().unwrap_or(0);
+        written.insert(id.to_owned(), Written { staff, key, octave });
     }
     written
+}
+
+/// How many keys an 8va (8vb, 15ma) may move each note that does not say it itself (`@oct.ges`), by
+/// the note's id. Verovio plays such a line, but writes it on the notes of a MusicXML file only.
+///
+/// As Verovio, it moves one layer of its staff: the first when it is above, the last when below. One
+/// placed on beats (`@tstamp`) rather than on notes may move any note of its measures:
+/// `timeline.rs` tells which it does by what is played.
+fn octaves<'a>(document: &'a roxmltree::Document) -> HashMap<&'a str, i8> {
+    fn named(name: &'static str) -> impl Fn(&roxmltree::Node) -> bool {
+        move |node| node.tag_name().name() == name
+    }
+    fn id<'a>(node: roxmltree::Node<'a, '_>) -> Option<&'a str> {
+        node.attribute((XML, "id"))
+    }
+    /// Its place in the document's order.
+    fn place(node: roxmltree::Node) -> usize {
+        node.id().get_usize()
+    }
+    let measures: Vec<_> = document.descendants().filter(named("measure")).collect();
+    let measure_of = |node: roxmltree::Node| {
+        let measure = node.ancestors().find(named("measure"))?;
+        measures
+            .iter()
+            .position(|&other| place(other) == place(measure))
+    };
+    let mut moved = HashMap::new();
+    for line in document.descendants().filter(named("octave")) {
+        let end_on = |name: &str| {
+            let wanted = line.attribute(name)?.strip_prefix('#')?;
+            document
+                .descendants()
+                .find(|&node| id(node) == Some(wanted))
+        };
+        let (start, end) = (end_on("startid"), end_on("endid"));
+        let staff = line.attribute("staff").or_else(|| {
+            let staff = start?.ancestors().find(named("staff"))?;
+            staff.attribute("n")
+        });
+        let below = line.attribute("dis.place") == Some("below");
+        let keys = match line.attribute("dis") {
+            Some("8") => 12,
+            Some("15") => 24,
+            Some("22") => 36,
+            _ => continue,
+        };
+        let (Some(staff), Some(first)) = (staff, measure_of(line)) else {
+            continue;
+        };
+        // "1m+3": the third beat of the next measure.
+        let after = || {
+            let (measures, _) = line.attribute("tstamp2")?.split_once('m')?;
+            measures.trim().parse::<usize>().ok()
+        };
+        let last = end
+            .and_then(measure_of)
+            .unwrap_or_else(|| first.saturating_add(after().unwrap_or(0)));
+        for measure in measures.iter().take(last.saturating_add(1)).skip(first) {
+            let layer = measure
+                .descendants()
+                .filter(named("staff"))
+                .find(|node| node.attribute("n") == Some(staff))
+                .and_then(|staff| {
+                    let mut layers = staff.descendants().filter(named("layer"));
+                    if below {
+                        layers.next_back()
+                    } else {
+                        layers.next()
+                    }
+                });
+            let Some(layer) = layer else {
+                continue;
+            };
+            // A line that starts or ends on a note of another layer is held to its measures.
+            let here =
+                |node: &roxmltree::Node| node.ancestors().any(|above| place(above) == place(layer));
+            let from = start.filter(here).map_or(0, place);
+            let to = end
+                .filter(here)
+                .and_then(|end| end.descendants().next_back())
+                .map_or(usize::MAX, place);
+            for note in layer.descendants().filter(named("note")) {
+                if (from..=to).contains(&place(note))
+                    && note.attribute("oct.ges").is_none()
+                    && let Some(id) = id(note)
+                {
+                    moved.insert(id, if below { -keys } else { keys });
+                }
+            }
+        }
+    }
+    moved
 }
 
 /// How many keys the accidental of an MEI note moves it, by its sound (`@accid.ges`: a key
@@ -282,7 +376,9 @@ fn alteration(note: &roxmltree::Node) -> i8 {
 ///
 /// Nothing is guessed: a fingering put on a chord as a whole, or on a beat, is on no note in
 /// particular, and is left out. Of a change of finger on a held note ("3-2", or two fingerings), the
-/// first is the one that strikes it.
+/// first is the one that strikes it. But several fingerings on one note of a chord whose others have
+/// none may be the whole chord's, stacked there: left out too. Verovio gives both alike, without
+/// MusicXML's `@substitution`.
 fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
     let named = |name: &'static str| {
         document
@@ -292,7 +388,8 @@ fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
     let notes: HashSet<&str> = named("note")
         .filter_map(|note| note.attribute((XML, "id")))
         .collect();
-    let mut fingers = HashMap::new();
+    // How many fingers each note has too.
+    let mut found: HashMap<&str, (u8, usize)> = HashMap::new();
     for fing in named("fing") {
         let note = fing
             .attribute("startid")
@@ -304,15 +401,35 @@ fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
             .filter_map(|node| node.text())
             .collect();
         if let Some((note, finger)) = note.zip(finger(&text)) {
-            fingers.entry(note.to_owned()).or_insert(finger);
+            found.entry(note).or_insert((finger, 0)).1 += 1;
         }
     }
-    fingers
+    for chord in named("chord") {
+        let notes: Vec<&str> = chord
+            .descendants()
+            .filter(|node| node.tag_name().name() == "note")
+            .filter_map(|note| note.attribute((XML, "id")))
+            .collect();
+        let mut fingered = notes.iter().filter(|&&note| found.contains_key(note));
+        if let (Some(&only), None) = (fingered.next(), fingered.next())
+            && notes.len() > 1
+            && found[only].1 > 1
+        {
+            found.remove(only);
+        }
+    }
+    found
+        .into_iter()
+        .map(|(note, (finger, _))| (note.to_owned(), finger))
+        .collect()
 }
 
-/// The finger a fingering starts with, 1 to 5; none for anything else ("0", "12", "p").
+/// The finger a fingering starts with, 1 to 5, in brackets or not ("(3)"); none for anything else
+/// ("0", "12", "p").
 fn finger(text: &str) -> Option<u8> {
-    let mut chars = text.trim().chars();
+    let mut chars = text
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '(' | '['))
+        .chars();
     let finger = chars.next()?.to_digit(10)?;
     let whole = !chars.next().is_some_and(|next| next.is_ascii_digit());
     (whole && (1..=5).contains(&finger)).then_some(finger as u8)
@@ -423,7 +540,8 @@ mod tests {
             found["n1"],
             Written {
                 staff: 1,
-                key: Some(76)
+                key: Some(76),
+                octave: 0
             }
         );
         assert_eq!(
@@ -435,7 +553,8 @@ mod tests {
             found["n3"],
             Written {
                 staff: 2,
-                key: Some(48)
+                key: Some(48),
+                octave: 0
             }
         );
         assert!(document("<mei").is_err());
@@ -455,7 +574,7 @@ mod tests {
         let wanted = [("n1", 1), ("n2", 5), ("n3", 3), ("n4", 4)];
         let wanted = HashMap::from(wanted.map(|(id, finger)| (id.to_owned(), finger)));
         assert_eq!(found, wanted);
-        for text in ["", "0", "6", "12", "p"] {
+        for text in ["", "0", "6", "12", "p", "()", "(12)"] {
             assert_eq!(finger(text), None, "{text:?}");
         }
     }

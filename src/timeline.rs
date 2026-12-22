@@ -103,6 +103,9 @@ pub struct Note {
 pub struct Written {
     pub staff: u16,
     pub key: Option<u8>,
+    /// How many keys more an 8va that `key` does not count may move it (fewer when negative); 0 for
+    /// none. What is played says whether it does.
+    pub octave: i8,
 }
 
 impl Written {
@@ -386,6 +389,8 @@ impl Timeline {
         let mut elements: Vec<String> = Vec::new();
         let mut element_of: HashMap<&str, u32> = HashMap::new();
         let mut onsets: Vec<Onset> = Vec::new();
+        // Those an 8va may move, with where to.
+        let mut movable: Vec<(usize, Option<u8>)> = Vec::new();
         // The onset each engraved note sounding now came from.
         let mut held: HashMap<&str, usize> = HashMap::new();
         for event in events {
@@ -403,6 +408,12 @@ impl Timeline {
                     (elements.len() - 1) as u32
                 });
                 held.insert(id, onsets.len());
+                if found.octave != 0 {
+                    let moved = found
+                        .key
+                        .and_then(|key| key.checked_add_signed(found.octave));
+                    movable.push((onsets.len(), moved));
+                }
                 onsets.push(Onset {
                     at: event.tstamp,
                     until: None,
@@ -412,7 +423,6 @@ impl Timeline {
                 });
             }
         }
-        onsets.sort_by(|a, b| a.at.total_cmp(&b.at));
 
         // Every pairing of a MIDI note with an engraved note of its staff starting with it, the
         // nearest in pitch first: a note tied from before starts in the timemap but not in the
@@ -423,6 +433,27 @@ impl Timeline {
             .iter()
             .map(|note| (read.tempo.ms(note.start), read.tempo.ms(note.end)))
             .collect();
+        let struck = |onset: &Onset, key: Option<u8>| {
+            read.notes.iter().zip(&times).any(|(note, &(on, _))| {
+                note.track == onset.staff
+                    && Some(note.key) == key
+                    && (on - onset.at).abs() <= SAME_MOMENT_MS
+            })
+        };
+        // The notes of a moment move together, unless more of them are struck as written.
+        let mut votes: HashMap<(u64, usize), i32> = HashMap::new();
+        for &(index, moved) in &movable {
+            let onset = &onsets[index];
+            *votes.entry((onset.at.to_bits(), onset.staff)).or_default() +=
+                i32::from(struck(onset, moved)) - i32::from(struck(onset, onset.key));
+        }
+        for (index, moved) in movable {
+            let onset = &mut onsets[index];
+            if votes[&(onset.at.to_bits(), onset.staff)] >= 0 {
+                onset.key = moved;
+            }
+        }
+        onsets.sort_by(|a, b| a.at.total_cmp(&b.at));
         let mut pairs: Vec<(u32, u64, u64, usize, usize)> = Vec::new();
         for (index, (note, &(on, off))) in read.notes.iter().zip(&times).enumerate() {
             let from = onsets.partition_point(|onset| onset.at < on - SAME_MOMENT_MS);
@@ -1151,6 +1182,7 @@ mod tests {
                 Written {
                     staff,
                     key: Some(key),
+                    octave: 0,
                 },
             )
         })
@@ -1201,8 +1233,12 @@ mod tests {
         ];
         let written = [("g", 67), ("grace", 72), ("d", 74)]
             .map(|(id, key)| {
-                let key = Some(key);
-                (id.to_owned(), Written { staff: 1, key })
+                let written = Written {
+                    staff: 1,
+                    key: Some(key),
+                    octave: 0,
+                };
+                (id.to_owned(), written)
             })
             .into_iter()
             .collect();

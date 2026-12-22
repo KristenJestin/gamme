@@ -392,7 +392,8 @@ mod tests {
                 for beat in 1..=self.beats[measure - 1] {
                     let on = [("r", 1), ("l", 2)].map(|(hand, staff)| {
                         let id = format!("{hand}{measure}.{beat}");
-                        written.insert(id.clone(), Written { staff, key: None });
+                        let (key, octave) = (None, 0);
+                        written.insert(id.clone(), Written { staff, key, octave });
                         id
                     });
                     let starts = (beat == 1).then(|| format!("m{measure}"));
