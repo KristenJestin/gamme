@@ -1,0 +1,68 @@
+# The betas of a version keep the last ten; the older ones go, with their tags
+# (docs/releases.md, "What CI does").
+#
+# It deletes nothing for now: started by hand, it lists what it would delete. Turning it on is three
+# lines of this file, together: DELETE to "true", `contents: write`, and a `schedule`.
+#
+# A workflow of its own, never a job of ci.yml: a failure here must not fail a push to dev. No
+# checkout, no action, no code of a branch, and only the betas: a release and an alpha
+# (alpha-cleanup.yml's) are never named here.
+name: beta-cleanup
+
+on:
+  workflow_dispatch:
+
+permissions:
+  # `write` once DELETE is "true". Until then the token itself cannot delete.
+  contents: read
+
+jobs:
+  prune:
+    # dev's copy is the one that decides: another branch's may say anything.
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    # Two at once would delete the same release twice.
+    concurrency:
+      group: beta-cleanup
+      cancel-in-progress: false
+    steps:
+      - name: The old betas
+        id: prune
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Anything but "true" lists and deletes nothing.
+          DELETE: "false"
+          # The betas of each version that stay, the newest.
+          KEEP: 10
+          # A run names so many and stops: each deletion is two writes (the release, then its tag),
+          # and GitHub refuses a burst. An older pile goes over the next runs.
+          MAX_DELETIONS: 30
+          # Seconds between two deletions.
+          PAUSE: 2
+        run: |
+          # A listing that fails fails the job, not a deletion that finds nothing.
+          set -o pipefail
+          # `v<version>-beta.<n>` only, of the published pre-releases, split into the version and the
+          # number; each version's numbers in order, all but the last KEEP are named, the oldest
+          # first, and no more than MAX_DELETIONS.
+          old=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName,isPrerelease,isDraft \
+            --jq '.[] | select(.isPrerelease and (.isDraft | not)) | .tagName' |
+            { grep -E -x 'v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+' || true; } |
+            sed -E 's/-beta\./ /' |
+            LC_ALL=C sort -k1,1V -k2,2n |
+            awk -v keep="$KEEP" -v max="$MAX_DELETIONS" '
+              { version[NR] = $1; number[NR] = $2; count[$1]++ }
+              END {
+                for (i = 1; i <= NR && named < max; i++)
+                  if (++seen[version[i]] <= count[version[i]] - keep) {
+                    print version[i] "-beta." number[i]
+                    named++
+                  }
+              }')
+          if [ -z "$old" ]; then echo "No version has more than $KEEP betas: nothing to delete."; exit 0; fi
+          while read -r tag; do
+            if [ "$DELETE" != true ]; then echo "Would delete $tag"; continue; fi
+            echo "Deleting $tag"
+            gh release delete "$tag" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY"
+            sleep "$PAUSE"
+          done <<< "$old"
