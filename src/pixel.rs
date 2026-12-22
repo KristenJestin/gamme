@@ -187,20 +187,23 @@ const FINGERS: [&[&str]; 5] = [
     ],
 ];
 
-/// A finger's figure: its width and height, and each of its runs of ink (left, top, width), all in
-/// the face's own pixels. None for a finger no hand has.
-pub fn finger(finger: u8) -> Option<(usize, usize, Vec<(usize, usize, usize)>)> {
+/// A run of ink of a drawing: its left, its top and its width.
+pub type Run = (usize, usize, usize);
+
+/// A finger's figure: its width and height, and each of its runs of ink, all in the
+/// face's own pixels. None for a finger no hand has.
+pub fn finger(finger: u8) -> Option<(usize, usize, Vec<Run>)> {
     let rows = FINGERS.get(usize::from(finger).checked_sub(1)?)?;
     Some((rows[0].len(), rows.len(), ink_runs(rows)))
 }
 
 /// Each run of ink of a star, in cells: its left, its top and its width.
-fn star_runs(star: Star) -> Vec<(usize, usize, usize)> {
+fn star_runs(star: Star) -> Vec<Run> {
     ink_runs(&star)
 }
 
 /// The same, of any drawing.
-fn ink_runs(rows: &[&'static str]) -> Vec<(usize, usize, usize)> {
+fn ink_runs(rows: &[&'static str]) -> Vec<Run> {
     let mut runs = Vec::new();
     for (y, row) in rows.iter().enumerate() {
         let mut x = 0;
