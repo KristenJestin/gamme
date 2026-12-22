@@ -100,6 +100,16 @@ impl fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
+/// Where a downloaded file goes.
+#[derive(Clone, Copy, Debug)]
+pub enum Spot<'a> {
+    /// The piece of this id, made when it is not there.
+    At(&'a str),
+    /// The piece of this id, which was there when its new file was asked for: removed since, it does
+    /// not come back.
+    Of(&'a str),
+}
+
 /// The library folder; clones are cheap, and nothing is held open.
 #[derive(Clone, Debug)]
 pub struct Library {
@@ -193,22 +203,30 @@ impl Library {
         self.list().into_iter().find(|piece| piece.has_file(sum))
     }
 
-    /// Puts a file downloaded from a repository in place, as the piece `id`: a new piece, or the new
-    /// file of the one that is there, which keeps all the player made of it. `found` is what
-    /// `piece_file` read in `bytes`.
+    /// Puts a file downloaded from a repository in place, at `spot`: a new piece, or the new file of
+    /// the one that is there, which keeps all the player made of it; `NotFound` for one that is no
+    /// longer there ([`Spot::Of`]). `found` is what `piece_file` read in `bytes`.
     pub fn place(
         &self,
-        id: &str,
+        spot: Spot,
         title: &str,
         composer: Option<&str>,
         source: Source,
         found: &piece_file::Read,
         bytes: &[u8],
     ) -> io::Result<Piece> {
+        let (Spot::At(id) | Spot::Of(id)) = spot;
         check_id(id)?;
+        // A removal takes its turn too: none comes between this look and the writing.
         let _turn = turn();
         let folder = self.root.join(id);
         let existing = read_piece(&folder);
+        if existing.is_none() && matches!(spot, Spot::Of(_)) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "it was removed meanwhile",
+            ));
+        }
         // Another piece than the one asked for: one the player imported, or another repository's.
         if let Some(piece) = &existing
             && piece
@@ -328,22 +346,48 @@ impl Library {
 
     /// Removes a piece and its file. A piece that is not there is already removed. It takes a name
     /// the listing skips first: a crash, or a change made at the same time, leaves no half piece.
+    /// From then on it is removed, even if its files cannot all go: [`Library::sweep`] tries again.
     pub fn remove(&self, id: &str) -> io::Result<()> {
         static REMOVED: AtomicU64 = AtomicU64::new(0);
         check_id(id)?;
+        let _turn = turn();
+        let folder = self.root.join(id);
         let aside = self.root.join(format!(
             ".removed-{id}-{}-{}",
             std::process::id(),
             REMOVED.fetch_add(1, Relaxed)
         ));
+        let there = match fs::rename(&folder, &aside) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            renamed => renamed.map(|()| true)?,
+        };
         // Not for the piece that may be imported there next.
-        given().remove(&self.root.join(id));
-        match fs::rename(self.root.join(id), &aside) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            renamed => renamed?,
+        given().remove(&folder);
+        if there {
+            sync(&self.root);
+            if let Err(error) = fs::remove_dir_all(&aside) {
+                eprintln!("gamme: {} is left behind: {error}", aside.display());
+            }
         }
-        sync(&self.root);
-        fs::remove_dir_all(aside)
+        Ok(())
+    }
+
+    /// Removes what a crash left of the pieces being kept or removed: old, their process gone
+    /// ([`config::is_abandoned`]). Best effort, and what is not sure stays. For the window's start.
+    pub fn sweep(&self) {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let Some(process) = entry.file_name().to_str().and_then(process_of) else {
+                continue;
+            };
+            // Not what a link leads to: the entry itself.
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if is_folder && config::is_abandoned(&entry, process) {
+                fs::remove_dir_all(entry.path()).ok();
+            }
+        }
     }
 
     /// Says a piece was played, at `at` seconds since the epoch: the home screen lists it first.
@@ -443,6 +487,24 @@ fn turn() -> MutexGuard<'static, ()> {
     CHANGES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The process that made the folder `name`, as [`Library::keep`] and [`Library::remove`] name
+/// theirs: `.import-<id>-<process>-<count>`, `.removed-<id>-<process>-<count>`.
+fn process_of(name: &str) -> Option<u32> {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let rest = name
+        .strip_prefix(".import-")
+        .or_else(|| name.strip_prefix(".removed-"))?;
+    let mut parts = rest.split('-');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(id), Some(process), Some(count), None)
+            if is_id(id) && digits(process) && digits(count) =>
+        {
+            process.parse().ok()
+        }
+        _ => None,
+    }
 }
 
 /// A 24-digit hex id: nothing that could leave the library's folder.

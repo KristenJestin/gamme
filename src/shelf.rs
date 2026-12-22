@@ -176,6 +176,11 @@ impl Shelf {
             lists_due: true,
             jobs: 0,
         };
+        if let Some(library) = shelf.library.clone() {
+            cx.background_executor()
+                .spawn(async move { library.sweep() })
+                .detach();
+        }
         shelf.refresh(cx);
         shelf
     }
@@ -216,6 +221,7 @@ impl Shelf {
                 }
                 if this.arrivals != arrivals {
                     // A piece arrived meanwhile, which this answer may not know.
+                    this.refresh(cx);
                     return;
                 }
                 this.pieces = read.pieces;
@@ -464,7 +470,7 @@ impl Shelf {
                             toast(Toast::success("Downloaded ").quoted_title(&title), cx);
                         }
                     }
-                    Err(PieceError::Web(web::Error::Cancelled)) => {}
+                    Err(PieceError::Web(web::Error::Cancelled) | PieceError::Removed) => {}
                     Err(error) => {
                         this.fetches.insert(place, Fetch::Failed(error.to_string()));
                         toast(
@@ -585,6 +591,10 @@ impl Shelf {
                 self.fetches.remove(&(id, key));
                 self.arrived(*piece);
             }
+            Step::Removed(key) => {
+                job.total -= 1;
+                self.fetches.remove(&(id, key));
+            }
             Step::Failed(key, error) => {
                 let place = (id, key);
                 let row = self.rows.iter().find(|row| row.place == place);
@@ -612,6 +622,8 @@ impl Shelf {
             let detail =
                 format!("{here} of {all} pieces are here. The others can be downloaded later.");
             toast(Toast::success("Download stopped").detail(detail), cx);
+        } else if job.total == 0 {
+            // Each was removed before its new file came: nothing to say of it.
         } else if job.failed.is_empty() {
             toast(
                 Toast::success(format!("Downloaded {}", pieces(job.arrived)))
