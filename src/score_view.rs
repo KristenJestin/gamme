@@ -87,9 +87,9 @@ pub struct ScoreView {
     /// The measure (its number in the order of play) the view was last at: a still cursor that
     /// moves to another one (a seek) is brought into view.
     followed: Option<usize>,
-    /// The window's height at the last frame: with another, the cursor is brought into view again,
+    /// The window's size at the last frame: with another, the cursor is brought into view again,
     /// unless the player scrolled away from it.
-    height: Pixels,
+    window: Size<Pixels>,
     /// Where the view was last scrolled to for the cursor.
     placed: f32,
     /// In a window lower than this, the pages are drawn smaller if a whole system needs it.
@@ -116,7 +116,7 @@ impl ScoreView {
             shown: false,
             settling: false,
             followed: None,
-            height: px(0.),
+            window: Size::default(),
             placed: 0.,
             whole_under: None,
             room: f32::INFINITY,
@@ -438,9 +438,9 @@ impl Render for ScoreView {
         for old in self.retired.drain(..) {
             cx.drop_image(old, Some(window));
         }
-        let height = window.viewport_size().height;
-        if self.height != height {
-            self.height = height;
+        let size = window.viewport_size();
+        if self.window != size {
+            self.window = size;
             if (f32::from(self.scroll.offset().y) + self.placed).abs() < 1. {
                 self.shown = false;
                 self.settling = true;
