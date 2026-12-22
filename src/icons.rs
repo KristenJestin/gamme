@@ -19,6 +19,7 @@ pub const FLAME: Icon = Icon::Lucide("flame");
 pub const REPEAT: Icon = Icon::Lucide("repeat");
 pub const LADDER: Icon = Icon::Lucide("list-ordered");
 pub const UPDATE: Icon = Icon::Lucide("circle-arrow-down");
+pub const HELP: Icon = Icon::Lucide("circle-question-mark");
 
 gpui_kit::assets::icon_assets!(
     Lucide,
@@ -35,7 +36,8 @@ gpui_kit::assets::icon_assets!(
         Flame,
         Repeat,
         ListOrdered,
-        CircleArrowDown
+        CircleArrowDown,
+        CircleQuestionMark
     ]
 );
 

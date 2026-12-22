@@ -67,8 +67,8 @@ tools/commit-message.sh --range origin/dev..HEAD
 | File | What it is |
 |---|---|
 | `main.rs` | The entry: arguments (`--help`, `--version`, `update`, `play`, a piece), the window and its theme |
-| `screens.rs` | The window's screens and the way between them: home, a piece played, the repositories and the settings; the window's toasts |
-| `home.rs` | The home screen: the library's pieces, those of the repositories by level, a first piece to start with, import (picker, drop); a restart waits for its imports and the downloads |
+| `screens.rs` | The window's screens and the way between them: home, a piece played, the repositories, the help and the settings; the window's toasts |
+| `home.rs` | The home screen: the library's pieces, those of the repositories by level, a first piece to start with, import (picker, drop); its header's buttons, two at most (Help goes in a "⋯" menu while an update is offered); a restart waits for its imports and the downloads |
 | `shelf.rs` | The library and the repositories as the window knows them, one state for the home screen and the repositories' pages: what is here, what downloads, their work off the main thread |
 | `shelf_view.rs` | What the shelf's pieces look like: their rows, menus and dialogs (about, remove), the card of a whole repository's download |
 | `repositories_page.rs` | The repositories' pages: their list, adding one (checked, then confirmed), removing one, the page of each |
