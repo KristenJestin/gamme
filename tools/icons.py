@@ -9,6 +9,9 @@ cell is 2 pixels: whole pixels, like the rest of the pixel look. The names are L
 family the kit's own icons come from: Gamme's assets serve these first (src/icons.rs), so that
 the kit's buttons, selects, menus and toasts show them in place of the stroked ones.
 
+An icon button draws its icon 15 pixels wide: those only shown there (BUTTONS) have half a cell of
+room after the grid, so that a cell is 2 pixels there too.
+
 Standard library only.
 """
 
@@ -49,6 +52,10 @@ ICONS = {
 }
 
 
+# Shown in icon buttons only.
+BUTTONS = {"skip-back", "skip-forward", "ellipsis"}
+
+
 def runs(grid):
     """The rectangles (x, y, w, h) of a grid: each run of a row."""
     for y, row in enumerate(grid):
@@ -63,17 +70,18 @@ def runs(grid):
             yield start, y, x - start, 1
 
 
-def svg(grid):
+def svg(grid, side=7):
     rects = "".join(f'<rect x="{x}" y="{y}" width="{w}" height="{h}"/>' for x, y, w, h in runs(grid))
-    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 7 7" width="14" height="14" '
-            f'shape-rendering="crispEdges" fill="currentColor">{rects}</svg>\n')
+    size = f"{side * 2:g}"
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {side:g} {side:g}" '
+            f'width="{size}" height="{size}" shape-rendering="crispEdges" fill="currentColor">{rects}</svg>\n')
 
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     for name, grid in ICONS.items():
         assert len(grid) == 7 and all(len(row) == 7 for row in grid), name
-        (OUT / f"{name}.svg").write_text(svg(grid))
+        (OUT / f"{name}.svg").write_text(svg(grid, 7.5 if name in BUTTONS else 7))
         print(OUT / f"{name}.svg")
 
 

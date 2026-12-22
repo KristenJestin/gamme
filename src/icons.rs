@@ -95,6 +95,42 @@ mod tests {
         String::from_utf8(file.into_owned()).unwrap()
     }
 
+    /// `icon` as an ink's coverage, drawn `side` pixels wide.
+    fn drawn(icon: Icon, side: u32) -> Vec<u8> {
+        use resvg::{tiny_skia, usvg};
+        let tree = usvg::Tree::from_str(&served(icon), &usvg::Options::default()).unwrap();
+        let mut pixmap = tiny_skia::Pixmap::new(side, side).unwrap();
+        let scale = side as f32 / tree.size().width();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        pixmap.pixels().iter().map(|pixel| pixel.alpha()).collect()
+    }
+
+    #[test]
+    fn an_icon_s_cells_are_two_pixels_where_it_is_shown() {
+        // In an icon button the kit draws an icon 15 pixels wide, elsewhere 14.
+        for (icon, side) in [
+            (SKIP_BACK, 15),
+            (SKIP_FORWARD, 15),
+            (Icon::More, 15),
+            (STAR, 14),
+            (Icon::Play, 14),
+            (Icon::Settings, 14),
+        ] {
+            let ink = drawn(icon, side);
+            let at = |x: u32, y: u32| ink[(y * side + x) as usize];
+            assert!(ink.contains(&255), "{icon:?}");
+            for y in 0..14 {
+                for x in 0..14 {
+                    assert_eq!(at(x, y), at(x / 2 * 2, y / 2 * 2), "{icon:?} at {x}, {y}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_icon_of_gamme_is_a_pixel_one() {
         for icon in [
@@ -109,7 +145,7 @@ mod tests {
             FLAME,
             REPEAT,
         ] {
-            assert!(served(icon).contains("viewBox=\"0 0 7 7\""), "{icon:?}");
+            assert!(served(icon).contains("crispEdges"), "{icon:?}");
         }
     }
 
