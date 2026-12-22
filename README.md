@@ -31,6 +31,16 @@ shows its stars and its best score (at the fastest speed that has one) on its ro
 Once here, a piece needs no network. "About this piece…", in its menu, says its source, its
 licence and whom it is owed to.
 
+Gamme's own pieces are sixty, twelve for each level, all in the public domain and offered one by one
+or all at once; [`docs/pdmx.md`](docs/pdmx.md) says how each was chosen and checked. Their credit:
+
+> Scores selected from PDMX (Long, Novack, Berg-Kirkpatrick, McAuley),
+> https://doi.org/10.5281/zenodo.15571083, dataset under CC BY 4.0. The scores themselves were
+> transcribed by MuseScore contributors and released under CC0 1.0. Files modified by Gamme.
+>
+> P. Long, Z. Novack, T. Berg-Kirkpatrick, J. McAuley, *PDMX: A Large-Scale Public Domain MusicXML
+> Dataset for Symbolic Music Processing*, https://arxiv.org/abs/2409.10831.
+
 **Repositories** lists where pieces come from: Gamme's own, there from the start, and those you add
 by their `https` address, which Gamme reads and shows you before you say yes. Removing one keeps
 its downloaded pieces and their progress, unless you choose otherwise. A piece whose file changes

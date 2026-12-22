@@ -481,7 +481,8 @@ mod tests {
     }
 
     /// Gamme's own repository, as it is published from this one: the list the default address
-    /// gives is this file.
+    /// gives is this file, and one wrong piece would have every player's app refuse it whole.
+    /// Each file is read as a download is.
     #[test]
     fn gammes_own_list_reads_and_its_files_are_the_ones_it_says() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces");
@@ -490,8 +491,23 @@ mod tests {
             let bytes = std::fs::read(root.join(&entry.file)).unwrap();
             assert_eq!(bytes.len() as u64, entry.bytes, "{}", entry.key);
             assert_eq!(crate::library::sum(&bytes), entry.sha256, "{}", entry.key);
-            crate::piece_file::read(&entry.file, &bytes).unwrap();
-            assert!(entry.level.is_some(), "{}", entry.key);
+            let (read, score) = crate::piece_file::read_untrusted(&entry.file, &bytes)
+                .unwrap_or_else(|why| panic!("{} {why}", entry.key));
+            assert!(read.kind.engraved(), "{}", entry.key);
+            assert_eq!(read.title.as_ref(), Some(&entry.title), "{}", entry.key);
+            assert_eq!(read.composer, entry.composer, "{}", entry.key);
+            // Nothing left of the page the score was uploaded to.
+            let score = String::from_utf8(score).unwrap().to_lowercase();
+            assert!(!score.contains("musescore"), "{}", entry.key);
         }
+        for level in 1..=LEVELS {
+            let count = list
+                .pieces
+                .iter()
+                .filter(|e| e.level == Some(level))
+                .count();
+            assert_eq!(count, 12, "level {level}");
+        }
+        assert!(list.credit.is_some());
     }
 }
