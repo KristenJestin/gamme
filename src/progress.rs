@@ -409,9 +409,19 @@ impl Store {
         self.change(id, |progress| progress.add(run))
     }
 
-    /// Keeps that `step` of `passage` is passed, with those kept before. Blocking.
+    /// Keeps that these steps, each of its passage, are passed, with those kept before. Blocking.
+    pub fn pass_steps(&self, id: &str, steps: &BTreeSet<(String, u32)>) -> io::Result<()> {
+        self.change(id, |progress| {
+            for (passage, step) in steps {
+                progress.pass_step(passage, *step);
+            }
+        })
+    }
+
+    /// [`Store::pass_steps`], of one.
+    #[cfg(test)]
     pub fn pass_step(&self, id: &str, passage: &str, step: u32) -> io::Result<()> {
-        self.change(id, |progress| progress.pass_step(passage, step))
+        self.pass_steps(id, &BTreeSet::from([(passage.to_owned(), step)]))
     }
 
     /// Whether something is kept of this piece.
