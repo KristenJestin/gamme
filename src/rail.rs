@@ -79,7 +79,9 @@ pub struct Rail {
 struct InView {
     passage: usize,
     step: usize,
+    /// The window's height, and the steps' own as they were last laid out.
     height: Pixels,
+    room: Pixels,
     opening: bool,
     waiting: bool,
 }
@@ -258,7 +260,7 @@ impl Rail {
 
     /// Scrolls the steps to the one that counts: the one picked, the one practised, else where he
     /// stands in the passage looked at.
-    fn keep_in_view(&mut self, window: &Window) {
+    fn keep_in_view(&mut self, window: &mut Window) {
         let ladder = self.coach.ladder();
         let passage = self.passage();
         let step = match (self.picked, self.looking) {
@@ -271,6 +273,7 @@ impl Rail {
             passage,
             step,
             height: window.viewport_size().height,
+            room: self.scroll.bounds().size.height,
             opening: self.coach.mode() == Mode::Opening,
             waiting: ladder.waiting(),
         };
@@ -278,6 +281,8 @@ impl Rail {
             self.scrolled = Some(now);
             // The last step is the first of the list.
             self.scroll.scroll_to_item(STEPS.len() - 1 - step);
+            // It scrolls by the room of the frame before: once more, with this frame's.
+            window.request_animation_frame();
         }
     }
 
@@ -1011,6 +1016,11 @@ mod tests {
             cx.update(|window, _| window.find(id).bounds())
         };
         let in_view = |cx: &mut VisualTestContext, step: &'static str, below: &[&'static str]| {
+            // The frames that follow a change.
+            for _ in 0..3 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
             let (steps, rung) = (bounds(cx, "rail-steps"), bounds(cx, step));
             assert!(rung.top() >= steps.top(), "{step}: {rung:?} in {steps:?}");
             assert!(
