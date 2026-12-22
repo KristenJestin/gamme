@@ -72,6 +72,7 @@ use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{PortInfo, Ports};
 use crate::passages::{self, Passage};
 use crate::paths;
+use crate::piece_file::Kind;
 use crate::player::{self, Player};
 use crate::practice::{Choice, Practice};
 use crate::progress::{Outcome, Progress, Run, Store};
@@ -377,8 +378,8 @@ fn given(timeline: Timeline, hands: Option<&[PartHand]>) -> Timeline {
 /// file is read once, within the bounds of an import (`library::open_score`): one of the library may
 /// date from before them.
 fn load(piece: &Path, engraved: bool, hands: Option<&[PartHand]>) -> Result<Loaded, String> {
-    load_by(piece, engraved, hands, |score| {
-        engraver::shared().engrave_score(score)
+    load_by(piece, engraved, hands, |kind, score| {
+        engraver::shared().engrave_score(kind, score)
     })
 }
 
@@ -387,12 +388,12 @@ fn load_by(
     piece: &Path,
     engraved: bool,
     hands: Option<&[PartHand]>,
-    engrave: impl FnOnce(String) -> Result<Engraved, String>,
+    engrave: impl FnOnce(Kind, String) -> Result<Engraved, String>,
 ) -> Result<Loaded, String> {
-    let score = library::open_score(piece).map_err(|error| error.to_string())?;
+    let (kind, score) = library::open_score(piece).map_err(|error| error.to_string())?;
     if engraved {
         let score = String::from_utf8(score).map_err(|error| error.to_string())?;
-        return Loaded::engraved(engrave(score)?, hands);
+        return Loaded::engraved(engrave(kind, score)?, hands);
     }
     let timeline = Timeline::from_smf(&score)?;
     Ok(Loaded {
@@ -1631,6 +1632,7 @@ mod tests {
     use crate::midi_in::{MidiIn, Played};
     use crate::midi_out::testing::FakePorts;
     use crate::piano::{self, Hands, Renderer, Sink};
+    use crate::piece_file::Kind;
     use crate::player::{Audio, Player, Sound};
     use crate::practice::{Choice, Playing};
     use crate::progress::{Run, Store};
@@ -3425,7 +3427,7 @@ mod tests {
             assert!(import.contains(why), "{import}");
             for (way, opening) in ways.into_iter().enumerate() {
                 let mut engraver_called = false;
-                let opened = super::load_by(&opening.piece, opening.engraved(), None, |_| {
+                let opened = super::load_by(&opening.piece, opening.engraved(), None, |_, _| {
                     engraver_called = true;
                     Err("engraved".into())
                 });
@@ -3451,12 +3453,13 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             for (way, opening) in ways_in(home.path(), name, &bytes).into_iter().enumerate() {
                 let mut text = None;
-                let opened = super::load_by(&opening.piece, opening.engraved(), None, |score| {
-                    // Nothing is left to be opened a second time.
-                    std::fs::remove_file(&opening.piece).unwrap();
-                    text = Some(score.clone());
-                    engraver.engrave_score(score)
-                });
+                let opened =
+                    super::load_by(&opening.piece, opening.engraved(), None, |kind, score| {
+                        // Nothing is left to be opened a second time.
+                        std::fs::remove_file(&opening.piece).unwrap();
+                        text = Some(score.clone());
+                        engraver.engrave_score(kind, score)
+                    });
                 let opened = opened.unwrap_or_else(|why| panic!("{name}, way {way}: {why}"));
                 assert_eq!(text.as_ref(), wanted, "{name}, way {way}");
                 assert_eq!(opened.score.is_some(), wanted.is_some(), "{name}");
@@ -3466,7 +3469,8 @@ mod tests {
             }
         }
         // One that starts with a byte order mark, as some programs write.
-        assert!(engraver.engrave_score(format!("\u{feff}{song}")).is_ok());
+        let marked = format!("\u{feff}{song}");
+        assert!(engraver.engrave_score(Kind::MusicXml, marked).is_ok());
     }
 
     /// Verovio tells what a text is by its start, and has readers for other formats, one of which
@@ -3479,7 +3483,9 @@ mod tests {
         let keys = |name: &str, text: &str| {
             let file = home.path().join(name);
             std::fs::write(&file, text).unwrap();
-            let opened = super::load_by(&file, true, None, |score| engraver.engrave_score(score));
+            let opened = super::load_by(&file, true, None, |kind, score| {
+                engraver.engrave_score(kind, score)
+            });
             opened.map(|opened| {
                 let notes = opened.timeline.notes().iter();
                 notes.map(|note| note.key).collect::<Vec<_>>()

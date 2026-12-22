@@ -135,13 +135,13 @@ fn read_file(file: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The score in a file that is opened, out of its archive when it is in one, within the bounds of
+/// What a file that is opened is, and the score in it, out of its archive when it is in one, within the bounds of
 /// an import and refused in the same words. What is opened after is this, never the file again.
-pub fn open_score(file: &Path) -> Result<Vec<u8>, ImportError> {
+pub fn open_score(file: &Path) -> Result<(Kind, Vec<u8>), ImportError> {
     let name = name_of(file);
     read_file(file)
         .and_then(|bytes| piece_file::read_imported(&name, &bytes))
-        .map(|(_, score)| score)
+        .map(|(read, score)| (read.kind, score))
         .map_err(|why| refused(&name, &why))
 }
 

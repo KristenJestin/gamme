@@ -15,6 +15,7 @@ use resvg::usvg::roxmltree;
 use serde::Deserialize;
 use verovio_sys::ffi;
 
+use crate::piece_file::Kind;
 use crate::timeline::Written;
 
 /// Verovio's layout: pages 2200 units wide drawn at half size, systems broken to fit, each page
@@ -71,6 +72,7 @@ pub struct Event {
 }
 
 struct Job {
+    kind: Kind,
     score: String,
     reply: mpsc::Sender<Result<Engraved>>,
 }
@@ -91,9 +93,9 @@ impl Engraver {
                 let mut toolkit: Option<Toolkit> = None;
                 for job in received {
                     let engraved = match &mut toolkit {
-                        Some(toolkit) => toolkit.engrave(&job.score),
+                        Some(toolkit) => toolkit.engrave(job.kind, &job.score),
                         None => match Toolkit::new(cache.as_deref()) {
-                            Ok(made) => toolkit.insert(made).engrave(&job.score),
+                            Ok(made) => toolkit.insert(made).engrave(job.kind, &job.score),
                             // Not kept: the next piece tries again (a cache that was full, say).
                             Err(error) => Err(error),
                         },
@@ -107,12 +109,12 @@ impl Engraver {
         }
     }
 
-    /// Engraves a score (MusicXML or MEI) that was read and checked already (`library.rs`): its
+    /// Engraves a score that was read and checked already as `kind` (`library.rs`): its
     /// text and not its file, for Verovio to open nothing by itself, an archive least of all. Blocks
     /// until it is done: call it off the main thread.
-    pub fn engrave_score(&self, score: String) -> Result<Engraved> {
+    pub fn engrave_score(&self, kind: Kind, score: String) -> Result<Engraved> {
         let (reply, answer) = mpsc::channel();
-        let job = Job { score, reply };
+        let job = Job { kind, score, reply };
         self.jobs
             .lock()
             .map_err(|_| "the engraver stopped")?
@@ -124,7 +126,11 @@ impl Engraver {
     /// The same for a file of the tests' own.
     #[cfg(test)]
     pub fn engrave(&self, piece: &Path) -> Result<Engraved> {
-        self.engrave_score(std::fs::read_to_string(piece).unwrap())
+        let kind = match piece.extension().is_some_and(|it| it == "mei") {
+            true => Kind::Mei,
+            false => Kind::MusicXml,
+        };
+        self.engrave_score(kind, std::fs::read_to_string(piece).unwrap())
     }
 }
 
@@ -158,11 +164,18 @@ impl Toolkit {
         Ok(Self(inner))
     }
 
-    fn engrave(&mut self, score: &str) -> Result<Engraved> {
+    fn engrave(&mut self, kind: Kind, score: &str) -> Result<Engraved> {
+        let format = match kind {
+            Kind::MusicXml => "musicxml",
+            Kind::Mei => "mei",
+            Kind::Midi => return Err("A MIDI file has no score to engrave".into()),
+        };
         // Verovio does not know a text that starts with a byte order mark.
         let score = score.strip_prefix('\u{feff}').unwrap_or(score);
         let tk = &mut self.0;
-        if !ffi::load_data(tk.pin_mut(), score) {
+        // Said each time, never left to Verovio to guess by how the text starts: its reader of
+        // Humdrum, for one, runs the tools a text names, which open files.
+        if !ffi::set_input_from(tk.pin_mut(), format) || !ffi::load_data(tk.pin_mut(), score) {
             return Err("Verovio cannot read this score".into());
         }
         // Verovio aborts the process when it is asked to draw a piece with no page.
