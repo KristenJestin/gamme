@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0">
+  <!-- Written for Gamme's tests; CC0, free to use and redistribute. Two measures for one hand at 120
+       quarters a minute, in two voices an octave apart once their lines, placed by beats, are over:
+       an 8va on the first voice, then that and an 8vb on the second. None is said on the notes
+       themselves (no oct.ges). -->
+  <meiHead>
+    <fileDesc>
+      <titleStmt>
+        <title>Octave Line and Voice</title>
+      </titleStmt>
+      <pubStmt/>
+    </fileDesc>
+  </meiHead>
+  <music>
+    <body>
+      <mdiv>
+        <score>
+          <scoreDef meter.count="4" meter.unit="4" midi.bpm="120">
+            <staffGrp>
+              <staffDef n="1" lines="5" clef.shape="G" clef.line="2"/>
+            </staffGrp>
+          </scoreDef>
+          <section>
+            <measure n="1">
+              <staff n="1">
+                <layer n="1">
+                  <note xml:id="n1" pname="c" oct="5" dur="2"/>
+                  <note xml:id="n2" pname="c" oct="5" dur="2"/>
+                </layer>
+                <layer n="2">
+                  <rest xml:id="r1" dur="2"/>
+                  <note xml:id="n3" pname="c" oct="6" dur="2"/>
+                </layer>
+              </staff>
+              <octave staff="1" tstamp="1" tstamp2="0m+2" dis="8" dis.place="above"/>
+              <fing startid="#n1">2</fing>
+              <fing startid="#n2">1</fing>
+              <fing startid="#n3">5</fing>
+            </measure>
+            <measure n="2">
+              <staff n="1">
+                <layer n="1">
+                  <note xml:id="n4" pname="e" oct="5" dur="2"/>
+                  <note xml:id="n5" pname="c" oct="5" dur="2"/>
+                </layer>
+                <layer n="2">
+                  <note xml:id="n6" pname="a" oct="5" dur="2"/>
+                  <note xml:id="n7" pname="c" oct="6" dur="2"/>
+                </layer>
+              </staff>
+              <octave staff="1" tstamp="1" tstamp2="0m+2" dis="8" dis.place="above"/>
+              <octave staff="1" tstamp="1" tstamp2="0m+2" dis="8" dis.place="below"/>
+              <fing startid="#n4">4</fing>
+              <fing startid="#n5">1</fing>
+              <fing startid="#n6">2</fing>
+              <fing startid="#n7">5</fing>
+            </measure>
+          </section>
+        </score>
+      </mdiv>
+    </body>
+  </music>
+</mei>

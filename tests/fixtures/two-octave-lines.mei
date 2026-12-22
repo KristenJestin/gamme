@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0">
+  <!-- Written for Gamme's tests; CC0, free to use and redistribute. Two measures for one hand at 120
+       quarters a minute, each with an 8va and an 8vb placed by beats, in one order then the other,
+       over chords of an octave; none said on the notes themselves (no oct.ges). -->
+  <meiHead>
+    <fileDesc>
+      <titleStmt>
+        <title>Two Octave Lines</title>
+      </titleStmt>
+      <pubStmt/>
+    </fileDesc>
+  </meiHead>
+  <music>
+    <body>
+      <mdiv>
+        <score>
+          <scoreDef meter.count="4" meter.unit="4" midi.bpm="120">
+            <staffGrp>
+              <staffDef n="1" lines="5" clef.shape="G" clef.line="2"/>
+            </staffGrp>
+          </scoreDef>
+          <section>
+            <measure n="1">
+              <staff n="1">
+                <layer n="1">
+                  <chord xml:id="c1" dur="2">
+                    <note xml:id="n1" pname="c" oct="5"/>
+                    <note xml:id="n2" pname="c" oct="6"/>
+                  </chord>
+                  <chord xml:id="c2" dur="2">
+                    <note xml:id="n3" pname="c" oct="5"/>
+                    <note xml:id="n4" pname="c" oct="6"/>
+                  </chord>
+                </layer>
+              </staff>
+              <octave staff="1" tstamp="1" tstamp2="0m+2" dis="8" dis.place="above"/>
+              <octave staff="1" tstamp="3" tstamp2="0m+4" dis="8" dis.place="below"/>
+              <fing startid="#n1">1</fing>
+              <fing startid="#n2">5</fing>
+              <fing startid="#n3">1</fing>
+              <fing startid="#n4">5</fing>
+            </measure>
+            <measure n="2">
+              <staff n="1">
+                <layer n="1">
+                  <chord xml:id="c3" dur="2">
+                    <note xml:id="n5" pname="d" oct="5"/>
+                    <note xml:id="n6" pname="d" oct="6"/>
+                  </chord>
+                  <chord xml:id="c4" dur="2">
+                    <note xml:id="n7" pname="d" oct="5"/>
+                    <note xml:id="n8" pname="d" oct="6"/>
+                  </chord>
+                </layer>
+              </staff>
+              <octave staff="1" tstamp="1" tstamp2="0m+2" dis="8" dis.place="below"/>
+              <octave staff="1" tstamp="3" tstamp2="0m+4" dis="8" dis.place="above"/>
+              <fing startid="#n5">1</fing>
+              <fing startid="#n6">4</fing>
+              <fing startid="#n7">1</fing>
+              <fing startid="#n8">4</fing>
+            </measure>
+          </section>
+        </score>
+      </mdiv>
+    </body>
+  </music>
+</mei>

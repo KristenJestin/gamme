@@ -1717,6 +1717,36 @@ mod tests {
         assert_eq!(struck_on(&timeline, 12.)[1..], wanted);
     }
 
+    /// `two-octave-lines.mei`: an 8va and an 8vb by beats in one measure, in either order.
+    #[test]
+    fn under_two_8va_of_one_measure_each_note_of_a_chord_keeps_its_finger() {
+        let timeline = fingered("two-octave-lines.mei");
+        // Written C5 C6 both times: played an octave higher, then an octave lower.
+        assert_eq!(struck_on(&timeline, 0.), [(84, Some(1)), (96, Some(5))]);
+        assert_eq!(struck_on(&timeline, 2.), [(60, Some(1)), (72, Some(5))]);
+        // Written D5 D6: lower, then higher.
+        assert_eq!(struck_on(&timeline, 4.), [(62, Some(1)), (74, Some(4))]);
+        assert_eq!(struck_on(&timeline, 6.), [(86, Some(1)), (98, Some(4))]);
+    }
+
+    /// `octave-line-and-voice.mei`: once the 8va is over, the other voice plays the key the line
+    /// would have moved the note to.
+    #[test]
+    fn after_an_8va_a_note_keeps_its_finger_beside_a_voice_an_octave_away() {
+        let timeline = fingered("octave-line-and-voice.mei");
+        assert_eq!(struck_on(&timeline, 0.), [(84, Some(2))]);
+        assert_eq!(struck_on(&timeline, 2.), [(72, Some(1)), (84, Some(5))]);
+    }
+
+    /// In its second measure each voice has a line: C5 and C6 are the same two keys whether both
+    /// lines still hold or neither does, and nothing says which key is whose.
+    #[test]
+    fn notes_an_8va_leaves_in_doubt_have_no_finger() {
+        let timeline = fingered("octave-line-and-voice.mei");
+        assert_eq!(struck_on(&timeline, 4.), [(69, Some(2)), (88, Some(4))]);
+        assert_eq!(struck_on(&timeline, 6.), [(72, None), (84, None)]);
+    }
+
     #[test]
     fn notes_tied_are_one_with_the_finger_of_the_first() {
         assert_eq!(fingers(0, Hand::Left, 0. ..3.), [(48, Some(5))]);
