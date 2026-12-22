@@ -1752,6 +1752,21 @@ mod tests {
         matches!(folder.try_lock(), Err(std::fs::TryLockError::WouldBlock))
     }
 
+    /// Waits until it is held, or no longer is; false when that takes longer than `within`. A program
+    /// that another test starts shares a lock until it runs: one let go can be seen held a moment.
+    fn becomes_held(fake: &Fake, held: bool, within: Duration) -> bool {
+        let until = Instant::now() + within;
+        while is_held(fake) != held {
+            if Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
+    const LONG: Duration = Duration::from_secs(10);
+
     #[test]
     fn the_build_in_place_is_read_and_replaced_while_the_folder_is_held() {
         let fake = Fake::new("0.3.0", "stable", "main");
@@ -1778,7 +1793,7 @@ mod tests {
         assert_eq!(held.into_inner(), [("read", true), ("replaced", true)]);
         assert!(is_held(&fake), "the channel is still to be kept");
         drop(turn);
-        assert!(!is_held(&fake));
+        assert!(becomes_held(&fake, false, LONG));
     }
 
     #[test]
@@ -1824,6 +1839,7 @@ mod tests {
     /// Whether the folder of the binary is held while `act` keeps a channel: the file it writes is a
     /// pipe, where it waits for whoever reads it.
     fn held_while_kept(fake: &Fake, act: impl FnOnce() + Send) -> bool {
+        assert!(becomes_held(fake, false, LONG));
         let state = fake.here().state;
         config::private_folder(&state).unwrap();
         let pipe = state.join(format!("{CHOICE}.{}.tmp", std::process::id()));
@@ -1837,18 +1853,8 @@ mod tests {
             });
             // Before the pipe is opened: the writer waits there, and still holds the folder a second
             // later when it writes in its turn.
-            let becomes = |held: bool, within: Duration| {
-                let until = Instant::now() + within;
-                while is_held(fake) != held {
-                    if Instant::now() > until {
-                        return false;
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                true
-            };
-            let held =
-                becomes(true, Duration::from_secs(10)) && !becomes(false, Duration::from_secs(1));
+            let held = becomes_held(fake, true, LONG)
+                && !becomes_held(fake, false, Duration::from_secs(1));
             let mut kept = std::fs::File::open(&pipe).unwrap();
             std::io::copy(&mut kept, &mut std::io::sink()).unwrap();
             held
@@ -1869,7 +1875,7 @@ mod tests {
         assert!(held_while_kept(&fake, || {
             let _ = here.follow("stable");
         }));
-        assert!(!is_held(&fake));
+        assert!(becomes_held(&fake, false, LONG));
     }
 
     #[test]
