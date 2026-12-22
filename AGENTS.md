@@ -126,8 +126,8 @@ Besides `src/`:
   - `version.sh`, `changelog.sh`, `package.sh`: the version, the notes and the archive of a
     build (`docs/releases.md`);
   - `test-install.sh`: `install.sh` and `gamme update` run against fake releases from a local
-    server, in temporary `HOME` and XDG folders; the `gamme update` part needs a `local` build,
-    which the published ones are not: `verify` makes one and runs it whole;
+    server, in temporary `HOME` and XDG folders; the `gamme update` part needs a binary,
+    of any version and channel: `verify` runs it with a `local` one, `build` with the one to publish;
   - `test-release.sh`: the version, the notes, the workflows' own scripts that make an alpha and
     choose the old betas, on throwaway repositories with a fake `gh`; it builds nothing;
   - `commit-message.sh`, `branch-guard.sh`: the checks of `.githooks/` (see Git and pull
