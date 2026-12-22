@@ -509,6 +509,7 @@ mod tests {
     fn event(at: f64, on: &[&str], off: &[&str], measure: Option<&str>) -> Event {
         Event {
             tstamp: at,
+            qstamp: at / 500.,
             on: on.iter().map(|id| id.to_string()).collect(),
             off: off.iter().map(|id| id.to_string()).collect(),
             measure_on: measure.map(str::to_owned),
@@ -529,6 +530,7 @@ mod tests {
             numbers: HashMap::from([("m1".to_owned(), "1".to_owned())]),
             midi: Vec::new(),
             written: HashMap::new(),
+            slurs: Vec::new(),
         })
         .unwrap()
     }

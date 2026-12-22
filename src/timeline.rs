@@ -1013,6 +1013,7 @@ mod tests {
     fn event(at: f64, on: &[&str], measure: Option<&str>) -> Event {
         Event {
             tstamp: at,
+            qstamp: at / 500.,
             on: on.iter().map(|id| id.to_string()).collect(),
             off: Vec::new(),
             measure_on: measure.map(str::to_owned),
