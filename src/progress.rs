@@ -22,21 +22,26 @@
 //!     for (the cutting changed) stays as it is, for a version that knows it. A version from before the ladder
 //!     writes the whole of it back, as any key it does not know: the format is the same.
 //! - **A change** reads the file, applies the run or the steps and writes it again, one at a time
-//!   in the process (`Store::change`), as the library's changes do (`library.rs`).
+//!   whatever the process (`Store::change`): it holds a lock (`flock`) on the progress folder
+//!   itself, so no lock file is ever left, and the system frees it when its process dies. Reading
+//!   takes no lock: a file is replaced whole. A lock still held by another after [`WAIT`] fails
+//!   the change, and the file stays as it is. Where folders cannot be locked (some network file
+//!   systems), the changes take turns in the process only.
 //! - **What cannot be read** never loses the piece nor stops a run: a file that is not JSON, or
 //!   whose parts are not what they should be, shows what could be read and nothing more. Before
 //!   the next change replaces it, its content is kept beside it as
 //!   `<id>.json.unreadable-<seconds>`. Keys this version does not know are written back as they
-//!   were. A file of a newer format (`version` above [`FORMAT`]) is read the same way for what is
-//!   shown, but never written: another version's meanings are not ours to change. A key written
-//!   twice in one object, which Gamme never does, is read as the last one says, unnoticed.
+//!   were. A file of a newer format (`version` above [`FORMAT`], or anything but a whole number)
+//!   is read the same way for what is shown, but never written nor copied aside: another version's
+//!   meanings are not ours to change. A key written twice in one object, which Gamme never does,
+//!   is read as the last one says, unnoticed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -49,6 +54,13 @@ pub const FORMAT: u64 = 1;
 
 /// How many runs a piece keeps: the latest ones.
 pub const HISTORY: usize = 200;
+
+/// How long a change waits for its turn: far more than the others take, unless one of them is
+/// stuck, and short enough not to hold the background threads the window counts on.
+const WAIT: Duration = Duration::from_secs(5);
+
+/// How often it looks whether its turn came.
+const LOOK: Duration = Duration::from_millis(2);
 
 /// One run that ended, as it is kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,8 +122,8 @@ pub struct Outcome {
 /// What a file held that this version leaves as it was, or could not read.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Held {
-    /// The format the file says; none when it says nothing, or something unreadable.
-    version: Option<u64>,
+    /// Whether its format is not this version's to write: newer, or not a whole number.
+    foreign: bool,
     /// The keys this version does not know.
     extra: Map<String, Value>,
     /// Whether something was left out for want of being readable.
@@ -155,11 +167,9 @@ impl Progress {
             };
         };
         let mut lossy = false;
-        let version = file.remove("version").and_then(|value| {
-            let number = value.as_u64();
-            lossy |= number.is_none();
-            number
-        });
+        let foreign = file
+            .remove("version")
+            .is_some_and(|value| value.as_u64().is_none_or(|version| version > FORMAT));
         let stars = file
             .remove("stars")
             .map_or(0, |value| match value.as_u64() {
@@ -229,16 +239,16 @@ impl Progress {
             history,
             ladder,
             held: Held {
-                version,
+                foreign,
                 extra: file,
                 lossy,
             },
         }
     }
 
-    /// Whether the file said it is of a format newer than this version's.
+    /// Whether the file said it is of a format newer than this version's, or one it cannot tell.
     fn newer(&self) -> bool {
-        self.held.version.is_some_and(|version| version > FORMAT)
+        self.held.foreign
     }
 
     /// The file as it is kept: what was not read as it was, what is known as it stands now.
@@ -311,10 +321,42 @@ impl Progress {
 #[derive(Clone, Debug)]
 pub struct Store {
     folder: PathBuf,
+    /// [`WAIT`], but in the tests.
+    wait: Duration,
 }
 
-/// The changes of progress files take turns ([`Store::change`]).
+/// The changes of progress files take turns in the process, even where the folder cannot be
+/// locked ([`Store::turn`]).
 static CHANGES: Mutex<()> = Mutex::new(());
+
+/// The turn of one change, over when it goes.
+struct Turn {
+    /// The progress folder, locked; none where folders cannot be.
+    folder: Option<fs::File>,
+    _process: MutexGuard<'static, ()>,
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // Not only closed: a program spawned on another thread holds a copy of every open file
+        // between its fork and its exec, and the lock is shared by all of the file's copies.
+        if let Some(folder) = &self.folder {
+            let _ = folder.unlock();
+        }
+    }
+}
+
+/// Sleeps before the next look at a turn, or fails once `until` is past.
+fn look_again(until: Instant) -> io::Result<()> {
+    if Instant::now() >= until {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "another change of the progress does not end",
+        ));
+    }
+    std::thread::sleep(LOOK);
+    Ok(())
+}
 
 impl Store {
     /// The store of the state folder, `None` when there is no home to keep it in.
@@ -326,6 +368,7 @@ impl Store {
     pub fn at(state: &Path) -> Self {
         Self {
             folder: state.join("progress"),
+            wait: WAIT,
         }
     }
 
@@ -372,14 +415,41 @@ impl Store {
         self.change(id, |progress| progress.pass_step(passage, step))
     }
 
-    /// Changes a piece's progress and keeps it: one change at a time in the process, the file
+    /// Waits until no other change is under way, in this process or another, for [`WAIT`] at
+    /// most. The folder's lock first: waiting for another process then holds nothing here.
+    fn turn(&self) -> io::Result<Turn> {
+        let until = Instant::now() + self.wait;
+        config::private_folder(&self.folder)?;
+        let folder = fs::File::open(&self.folder)?;
+        let locked = loop {
+            match folder.try_lock() {
+                Ok(()) => break true,
+                Err(fs::TryLockError::WouldBlock) => look_again(until)?,
+                // Not a lock held but a folder that cannot have one: the progress is kept all
+                // the same.
+                Err(fs::TryLockError::Error(_)) => break false,
+            }
+        };
+        let folder = locked.then_some(folder);
+        let process = loop {
+            match CHANGES.try_lock() {
+                Ok(turn) => break turn,
+                Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => look_again(until)?,
+            }
+        };
+        Ok(Turn {
+            folder,
+            _process: process,
+        })
+    }
+
+    /// Changes a piece's progress and keeps it: one change at a time ([`Store::turn`]), the file
     /// read again each time. A file that was not read whole is kept aside first, and one of a
     /// newer format is refused (see the module).
     fn change<T>(&self, id: &str, change: impl FnOnce(&mut Progress) -> T) -> io::Result<T> {
         let name = Self::name(id)?;
-        let _turn = CHANGES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _turn = self.turn()?;
         let path = self.folder.join(&name);
         let (mut progress, original) = match fs::read(&path) {
             Ok(bytes) => (Progress::parse(&bytes), Some(bytes)),
@@ -388,7 +458,8 @@ impl Store {
         };
         if progress.newer() {
             return Err(io::Error::other(format!(
-                "{name} is of a format newer than this version's ({FORMAT}): left as it is"
+                "{name} is of a format newer than this version's ({FORMAT}), or unknown to it: \
+                 left as it is"
             )));
         }
         if let Some(bytes) = original.filter(|_| progress.held.lossy) {
@@ -1016,5 +1087,41 @@ mod tests {
         waiting.join().unwrap().unwrap();
         store.record(ID, run(50, 3, 1)).unwrap();
         assert_eq!(store.load(ID).history.len(), 3);
+    }
+
+    #[test]
+    fn a_lock_never_let_go_of_fails_the_change_and_leaves_the_file() {
+        let (_home, mut store) = state();
+        store.record(ID, run(50, 1, 1)).unwrap();
+        let before = fs::read(file(&store, ID)).unwrap();
+        // Another process, as far as the lock can tell: its own open folder.
+        let other = fs::File::open(&store.folder).unwrap();
+        other.lock().unwrap();
+        store.wait = Duration::from_millis(50);
+        let error = store.record(ID, run(50, 2, 1)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(fs::read(file(&store, ID)).unwrap(), before);
+        assert_eq!(store.load(ID).stars, 1, "still read");
+        other.unlock().unwrap();
+        store.wait = WAIT;
+        store.record(ID, run(50, 2, 1)).unwrap();
+        assert_eq!(store.load(ID).history.len(), 2);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_made_is_an_error_and_one_read_only_is_made_private() {
+        let home = tempfile::tempdir().unwrap();
+        // A file where the state folder goes.
+        fs::write(home.path().join("state"), "").unwrap();
+        let store = Store::at(&home.path().join("state"));
+        assert!(store.record(ID, run(50, 1, 1)).is_err());
+        assert_eq!(store.load(ID), Progress::default());
+
+        let (_home, store) = state();
+        store.record(ID, run(50, 1, 1)).unwrap();
+        fs::set_permissions(&store.folder, fs::Permissions::from_mode(0o500)).unwrap();
+        store.record(ID, run(50, 2, 1)).unwrap();
+        assert_eq!(mode(&store.folder), 0o700);
+        assert_eq!(store.load(ID).history.len(), 2);
     }
 }

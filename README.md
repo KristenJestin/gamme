@@ -30,7 +30,8 @@ What a piece's runs earned is kept in `$XDG_STATE_HOME/gamme/progress` (`~/.loca
 by default), one private file per piece, never sent anywhere: the stars (the best a run ever
 earned, never lowered), the best score at each speed, the history of the last 200 runs, and the
 steps passed on the practice ladder. A piece removed and imported again gets them all back, as it is
-the same piece.
+the same piece. Two Gamme windows on the same piece both keep what they add, and a file of a format
+this version does not know is shown as far as it can be read, never changed.
 
 ## Playing a piece
 
