@@ -92,7 +92,8 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `progress.rs` | What a piece's runs earned (design §5.4): stars (never lowered), best score per speed, the last 200 runs, one file per piece in `$XDG_STATE_HOME/gamme/progress`, read leniently and written atomically; the home screen's stars, the end's "New best" |
 | `run_end.rs` | The end of a run: the measures most missed and Rework's plan (pure), and the dialog that shows them with the stars |
 | `flash.rs` | The judgements on screen, fading (pure), and every colour and size they are drawn with, from the palette |
-| `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, the judgements flashing on the notes and keys, their words over them |
+| `pixel.rs` | The game's pixel art: its grid of 4-pixel `CELL`s, its bundled face (Jersey 10, painted in greyscale), the run's figures and the stars of its end; what is read or set stays the kit's |
+| `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in pixel art on the grid of `CELL`s, the judgements flashing on the notes and keys, their words over them |
 | `keyboard.rs` | The on-screen keyboard's keys and places, and the keys lit from outside (MIDI in) |
 | `wall_clock.rs` | The clock moved by the wall clock while no sound moves it (the piano not ready, no output) |
 | `clock.rs` | The play position shared with the audio thread (atomics): play, pause, seek, speed; the chords it waits at and the loop it goes round (spans of measures, apart or not), obeyed by whoever steps it (`step`, `commit`); where the piece stood at a key's instant (`position_at`) |

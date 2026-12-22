@@ -21,20 +21,22 @@ use gpui_design_system::color::hex;
 use gpui_kit::Hsla;
 
 use crate::judge::{Grade, Judgement};
+use crate::pixel;
 use crate::theme;
 
 /// How long a judgement shows.
 pub const FLASH: Duration = Duration::from_millis(700);
-/// How far a word rises while it fades, in pixels.
-pub const RISE: f32 = 22.;
-/// The size of a word over the keys, in pixels.
-pub const WORD_SIZE: f32 = 13.;
-/// The room on either side of a word over the keys, on the ground's colour, in pixels.
-pub const WORD_PAD: f32 = 3.;
+/// How far a word rises while it fades, in pixels: six cells of the falling notes' grid.
+pub const RISE: f32 = 24.;
+/// The size of a word over the keys, in pixels: the pixel face at its own size.
+pub const WORD_SIZE: f32 = pixel::SIZE;
+/// The room on either side of a word over the keys, on the ground's colour, in pixels: a cell.
+pub const WORD_PAD: f32 = 4.;
 /// How opaque the ground under a word over the keys is, at its brightest.
 pub const WORD_GROUND: f32 = 0.85;
-/// The size of a word over an engraved note, in pixels.
-pub const SCORE_WORD_SIZE: f32 = 11.;
+/// The size of a word over an engraved note, in pixels: the pixel face at its own
+/// size.
+pub const SCORE_WORD_SIZE: f32 = pixel::SIZE;
 /// How far a flash spreads around an engraved notehead at its brightest, in pixels.
 pub const HALO: f32 = 6.;
 /// How much of its grade's colour a key or a note takes at the brightest of a flash.
@@ -230,9 +232,35 @@ pub fn lift(said: &[Place], left: f32, wide: f32, mut top: f32, tall: f32) -> Pl
     Place { left, top, wide }
 }
 
+/// Where a word `text` pixels wide goes over an engraved note whose middle is at `middle`, its
+/// bottom at `bottom`: on whole pixels, where its letters stay sharp, with [`WORD_PAD`] on either
+/// side.
+pub fn over_note(middle: f32, bottom: f32, text: f32, tall: f32) -> Place {
+    let wide = text.ceil() + 2. * WORD_PAD;
+    Place {
+        left: (middle - wide / 2.).round(),
+        top: (bottom - tall).round(),
+        wide,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_over_an_engraved_note_is_on_whole_pixels() {
+        for step in 0..20 {
+            let step = step as f32 * 0.37;
+            let place = over_note(100.3 + step, 60.8 - step, 47.2, 22.);
+            for value in [place.left, place.top, place.wide] {
+                assert_eq!(value.fract(), 0., "{place:?}");
+            }
+            // Over its note, the text and its room inside.
+            assert!((place.left + place.wide / 2. - (100.3 + step)).abs() <= 0.5);
+            assert_eq!(place.wide, 48. + 2. * WORD_PAD);
+        }
+    }
 
     #[test]
     fn a_word_in_the_way_of_another_is_lifted_over_it() {

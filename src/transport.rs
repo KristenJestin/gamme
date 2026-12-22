@@ -32,6 +32,7 @@ use crate::flash::{self, Flashes};
 use crate::icons;
 use crate::judge::Live;
 use crate::midi_in::{MidiIn, Played};
+use crate::pixel;
 use crate::player::{Player, Sound};
 use crate::practice::{self, Choice, Playing, Practice};
 use crate::run_end::{self, Summary};
@@ -487,13 +488,25 @@ impl Transport {
                 .items_center()
                 .gap(space::MD)
                 .children(said.into_iter().map(|(what, value)| {
+                    // The game's own figures are in pixel art, what else is said is text.
+                    let value = match what {
+                        "Score" | "Combo" | "Accuracy" => {
+                            pixel::figure(&value, p.text).into_any_element()
+                        }
+                        _ => div()
+                            .text_color(p.text)
+                            .semibold()
+                            .child(value)
+                            .into_any_element(),
+                    };
                     div()
                         .flex()
+                        .items_center()
                         .gap(space::XS)
                         .ui_text()
                         .whitespace_nowrap()
                         .child(div().text_color(p.mute).child(what))
-                        .child(div().text_color(p.text).semibold().child(value))
+                        .child(value)
                 }))
         });
         let rework = self.rework_at_hand().map(|plan| {
@@ -524,22 +537,12 @@ impl Transport {
                 .tooltip("No loop (l)")
                 .on_click(move |_, _, cx| this.update(cx, |t, cx| t.clear_loop(cx)))
         });
-        div()
+        let looping = div()
             .flex()
+            .flex_none()
             .items_center()
             .gap(space::MD)
-            .child(
-                div()
-                    .ui_text()
-                    .text_color(p.mute)
-                    .whitespace_nowrap()
-                    .child("You play (h)"),
-            )
-            .child(hands)
-            .child(wait)
-            .children(waiting)
-            .children(tally)
-            .child(div().flex_1())
+            .ml_auto()
             .child(
                 div()
                     .id("transport-loop")
@@ -551,7 +554,26 @@ impl Transport {
             .children(rework)
             .child(set_a)
             .child(set_b)
-            .children(clear)
+            .children(clear);
+        // The loop and its buttons go under the rest where a run's figures leave them no room.
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(space::MD)
+            .gap_y(space::SM)
+            .child(
+                div()
+                    .ui_text()
+                    .text_color(p.mute)
+                    .whitespace_nowrap()
+                    .child("You play (h)"),
+            )
+            .child(hands)
+            .child(wait)
+            .children(waiting)
+            .children(tally)
+            .child(looping)
     }
 }
 
@@ -699,6 +721,7 @@ impl Render for Transport {
         div()
             .id("transport")
             .w_full()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(space::SM)
@@ -736,6 +759,8 @@ impl Render for Transport {
                         div()
                             .id("transport-sound")
                             .flex_1()
+                            // A long error wraps in the bar, which grows, not past the window.
+                            .min_w_0()
                             .ui_text()
                             .text_color(p.mute)
                             .child(sound),
@@ -753,8 +778,59 @@ impl Render for Transport {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use gpui_design_system::color::contrast;
+    use gpui_design_system::omarchy::palette_from_toml;
+    use gpui_design_system::{Button, Identity, Palette, Theme, palette};
+    use gpui_kit::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
+    };
+
     use super::{Sound, Stage, sound_text, time_text};
     use crate::soundfont::SMALL_PIANO;
+
+    /// An invented light theme of the desktop.
+    fn light_desktop() -> Palette {
+        palette_from_toml(
+            "background = \"#f5f5fb\"\nforeground = \"#1a1830\"\naccent = \"#7c5cff\"\n",
+        )
+        .unwrap()
+    }
+
+    /// The loop's buttons on the bar's ground.
+    struct LoopButtons;
+
+    impl Render for LoopButtons {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .bg(palette(cx).bg)
+                .child(Button::secondary("transport-loop-a", "A"))
+                .child(Button::secondary("transport-loop-b", "B"))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_loop_s_buttons_read_with_a_light_theme_of_the_desktop(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let light = Theme::new("light", "Light", |_| light_desktop());
+            gpui_design_system::init(Identity::new("Gamme").themes([light]), cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| LoopButtons);
+        cx.run_until_parked();
+        let ink = light_desktop().text;
+        let grounds: Vec<_> = cx
+            .update(|window, _| window.painted_quads())
+            .iter()
+            .filter_map(|quad| quad.background.as_solid())
+            .filter(|ground| ground.a > 0.1)
+            .collect();
+        assert!(!grounds.is_empty());
+        // Whatever is painted under their words, the words read on it.
+        for ground in grounds {
+            assert!(contrast(ink, ground) >= 4.5, "{ground:?}");
+        }
+    }
 
     #[test]
     fn time_reads_minutes_and_seconds() {
