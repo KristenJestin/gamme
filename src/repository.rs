@@ -186,19 +186,131 @@ fn words(text: &str, most: usize) -> Result<String, &'static str> {
     }
 }
 
-/// Whether `name` reads as one of Gamme's own names, which no other repository may take: whatever
-/// its case, its spaces, its punctuation and what does not show in it, and with the letters of
-/// other alphabets that look like those. The best known of them: no list of these is whole.
+/// “Gamme”, and the words that add nothing of its own to a name that has it: whose it is, or what
+/// any repository is. Not “for”: “Pieces for Gamme” is an honest name.
+const SAYS_NOTHING: [&str; 27] = [
+    "gamme's",
+    "gamme",
+    "the",
+    "own",
+    "by",
+    "from",
+    "of",
+    "pieces",
+    "piece",
+    "scores",
+    "score",
+    "music",
+    "piano",
+    "library",
+    "repository",
+    "repo",
+    "collection",
+    "list",
+    "app",
+    "team",
+    "project",
+    "original",
+    "official",
+    "officiel",
+    "officielle",
+    "verified",
+    "certified",
+];
+
+/// How the words start that say a thing is Gamme's own, in a few languages.
+const CLAIMS: [&str; 6] = ["offici", "ofici", "offizi", "uffici", "verifi", "certifie"];
+
+/// Whether `text` is made of [`SAYS_NOTHING`]'s words only, one after the other.
+fn says_nothing(text: &str) -> bool {
+    text.is_empty()
+        || SAYS_NOTHING
+            .iter()
+            .any(|word| text.strip_prefix(word).is_some_and(says_nothing))
+}
+
+/// Whether `name` passes for one of Gamme's own names, which no other repository may take. With
+/// the word “Gamme” in it, it does when:
+///
+/// - the rest is only words that say nothing of its own ([`SAYS_NOTHING`]), or there is no rest;
+/// - or it says that it is Gamme's: “Gamme's”, “official” and the like ([`CLAIMS`]).
+///
+/// Any other name keeps the word: “gamme” is French for a scale, and “Gamme majeure” or “Gammes”
+/// (its plural) are honest.
+///
+/// It is read whatever its case, its spaces, its punctuation and what does not show in it, and with
+/// the letters of other alphabets that look like those. The best known of them: no list of these is
+/// whole.
 pub fn is_gammes(name: &str) -> bool {
-    let read: String = name
-        .chars()
-        .filter(|c| c.is_alphanumeric())
+    let read = as_read(name);
+    let words: Vec<_> = read
+        .split(' ')
+        .map(|word| word.trim_matches('\''))
+        .collect();
+    // Its spaces are put anywhere, or nowhere.
+    let whole = words.concat();
+    if matches!(whole.replace('\'', "").as_str(), "gamme" | "gammespieces") {
+        return true;
+    }
+    let claims = |word: &str| CLAIMS.iter().any(|claim| word.starts_with(claim));
+    let named = words.contains(&"gamme");
+    // “GammeOfficial”, “OfficialGamme”, whatever comes beside.
+    let glued = |word: &&str| {
+        word.strip_prefix("gamme").is_some_and(claims) || (word.ends_with("gamme") && claims(word))
+    };
+    words.contains(&"gamme's")
+        || words.iter().any(glued)
+        || (named && words.iter().any(|word| claims(word)))
+        || (whole.contains("gamme") && says_nothing(&whole))
+}
+
+/// A name in small plain letters, as the eye reads it: its words apart, its apostrophes kept.
+fn as_read(name: &str) -> String {
+    name.chars()
+        .filter(|c| !matches!(c, '\u{300}'..='\u{36f}'))
+        .map(|c| match c {
+            '\''
+            | '\u{2019}'
+            | '\u{2018}'
+            | '\u{2b9}'..='\u{2bd}'
+            | '\u{2c8}'
+            | '\u{a78c}'
+            | '\u{2032}'
+            | '\u{ff07}'
+            | '`'
+            | '\u{b4}' => '\'',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        })
         .flat_map(char::to_lowercase)
         .map(|c| match c {
             // Full width.
             '\u{ff41}'..='\u{ff5a}' => char::from(b'a' + (c as u32 - 0xff41) as u8),
             // The letters of formulas: bold, italic, script..., 26 capitals then 26 small each.
             '\u{1d400}'..='\u{1d6a3}' => char::from(b'a' + ((c as u32 - 0x1d400) % 26) as u8),
+            // With an accent, the vowels and what else “Gamme” has.
+            '\u{e0}'..='\u{e5}'
+            | '\u{101}'
+            | '\u{103}'
+            | '\u{105}'
+            | '\u{1ce}'
+            | '\u{1ea1}'
+            | '\u{1ea3}' => 'a',
+            '\u{e8}'..='\u{eb}'
+            | '\u{113}'
+            | '\u{115}'
+            | '\u{117}'
+            | '\u{119}'
+            | '\u{11b}'
+            | '\u{1eb9}'
+            | '\u{1ebb}'
+            | '\u{1ebd}' => 'e',
+            '\u{11d}' | '\u{11f}' | '\u{121}' | '\u{123}' | '\u{1e7}' | '\u{1f5}' | '\u{1e21}' => {
+                'g'
+            }
+            '\u{ec}'..='\u{ef}' | '\u{129}' | '\u{12b}' | '\u{12d}' | '\u{12f}' => 'i',
+            '\u{1e3f}' | '\u{1e41}' | '\u{1e43}' => 'm',
+            '\u{f2}'..='\u{f6}' | '\u{14d}' | '\u{14f}' | '\u{151}' => 'o',
             // Cyrillic, Greek and phonetic letters, in small as their capitals come here too, and
             // small capitals.
             '\u{430}' | '\u{3b1}' | '\u{251}' | '\u{1d00}' => 'a',
@@ -207,13 +319,12 @@ pub fn is_gammes(name: &str) -> bool {
             '\u{50d}' | '\u{261}' | '\u{262}' => 'g',
             '\u{456}' | '\u{3b9}' | '\u{26a}' => 'i',
             '\u{43c}' | '\u{3bc}' | '\u{b5}' | '\u{1d0d}' => 'm',
+            '\u{43e}' | '\u{3bf}' | '\u{1d0f}' => 'o',
             '\u{440}' | '\u{3c1}' | '\u{1d18}' => 'p',
             '\u{455}' | '\u{a731}' => 's',
             c => c,
         })
-        .collect();
-    // The app's, and the one its own repository has.
-    matches!(read.as_str(), "gamme" | "gammespieces")
+        .collect()
 }
 
 /// The start of a message that may quote what is outside, as it can be shown.
@@ -508,6 +619,57 @@ mod tests {
         let read = with("title", "Study\u{202e}\n No.\u{200b} 1".into()).unwrap();
         assert_eq!(read.pieces[0].title, "Study No. 1");
         assert!(with("title", "\u{3164}\u{61c}\u{e0041}".into()).is_err());
+    }
+
+    #[test]
+    fn a_name_that_passes_for_gammes_is_told_from_one_that_holds_the_word() {
+        for name in [
+            "Gamme (official)",
+            "Official Gamme",
+            "GammeOfficial",
+            "gamme_official",
+            "GAMME – the official pieces",
+            "Gamme Official Études",
+            "Gamme (officiel)",
+            "Gamme [verified]",
+            "The Gamme library",
+            "Pieces by Gamme",
+            "Gamme Team",
+            "Gamme app",
+            "Gamme's own pieces",
+            "Gamme\u{2019}s études",
+            "Gammes pieces",
+            "“Gamme”",
+            // Cyrillic letters, and an accent put on after its letter.
+            "G\u{430}mm\u{435} (\u{43e}ffi\u{441}i\u{430}l)",
+            "Gamme\u{301} official",
+            // Accents of one piece with their letter, and an apostrophe that is a letter.
+            "\u{11e}amme",
+            "G\u{101}mm\u{11b}",
+            "Gamme\u{2bb}s pieces",
+            "GammeOfficial Études",
+            "Études OfficialGamme",
+        ] {
+            assert!(is_gammes(name), "{name}");
+        }
+        for name in [
+            "Gamme majeure",
+            "La gamme",
+            "Gammes",
+            "Gammes et arpèges",
+            "Gammes officielles",
+            "Gammes du piano",
+            "Gamme de do",
+            "Do, ré, mi : la gamme en 24 études",
+            "Pieces for Gamme",
+            "Programme officiel",
+            "Gamme et certificat de piano",
+            "Official pieces",
+            "The piano library",
+            "Example Études",
+        ] {
+            assert!(!is_gammes(name), "{name}");
+        }
     }
 
     /// Gamme's own repository, as it is published from this one: the list the default address

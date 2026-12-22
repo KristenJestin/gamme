@@ -775,7 +775,7 @@ mod tests {
     };
 
     use super::{At, RepositoriesPage};
-    use crate::repositories::testing::{ADDRESS, World, score};
+    use crate::repositories::testing::{ADDRESS, Apart, World, score, until};
     use crate::repositories::{Leaving, OWN};
     use crate::shelf::{Play, Shelf};
     use crate::shelf_view::id_of;
@@ -863,6 +863,52 @@ mod tests {
             assert_eq!(page.shelf.read(cx).sources.len(), 2);
         });
         assert!(cx.update(|window, _| window.try_find("repository-download").is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn a_slow_address_keeps_nothing_else_waiting_until_it_is_added(cx: &mut TestAppContext) {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let _apart = Apart::new(cx);
+        let mut world = World::new();
+        world.publish(ADDRESS, &[("e", &score("e"))]);
+        world.publish(OWN, &[("1", &score("1")), ("2", &score("2"))]);
+        // Read already: only the address typed is waited for.
+        let own = world.repositories.list().remove(0);
+        let own = world.repositories.refresh(&own, &Cancel::default());
+        let own = own.unwrap().id;
+        let slow = world.slow_down();
+        let (page, cx) = page(&world, cx);
+        page.update_in(cx, |page, window, cx| page.open_adding(window, cx));
+        type_and_check(&page, ADDRESS, cx);
+        until(cx, |_| slow.waiting.load(Relaxed) == 1);
+        assert!(!slow.held.load(Relaxed), "the window waited for it");
+
+        // The library is read again, and another repository shown.
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("mine")).unwrap();
+        world.library().import(&file).unwrap();
+        page.update(cx, |page, cx| {
+            page.shelf.update(cx, |shelf, cx| shelf.refresh(cx));
+            page.show(&own, cx);
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.shelf.read(cx).pieces.len(), 1);
+            assert!(page.adding.checking.is_some());
+        });
+        assert!(cx.update(|window, _| window.try_find("repository-download").is_some()));
+        assert!(!slow.held.load(Relaxed), "they waited for the address");
+
+        slow.answer();
+        until(cx, |cx| {
+            page.read_with(cx, |page, _| page.adding.found.is_some())
+        });
+        page.update(cx, |page, cx| page.add(cx));
+        cx.run_until_parked();
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.shelf.read(cx).sources.len(), 2);
+        });
     }
 
     #[gpui_kit::test]

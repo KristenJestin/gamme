@@ -41,13 +41,19 @@ The address the player adds is a folder. Gamme reads `pieces-1.json` in it:
 | Field | What it is |
 |---|---|
 | `format` | `1` |
-| `name` | The repository's name, 80 characters at most. One that reads as Gamme's own (“Gamme”, “Gamme's pieces”) is not used: the repository is shown under its address |
+| `name` | The repository's name, 80 characters at most. One that passes for Gamme's own is not used: the repository is shown under its address (see below) |
 | `description`, `credit` | May be left out: a sentence on what it holds (300 at most), whom its pieces are owed to (1,000) |
 | `id` | The piece's own name in the list, never changed nor given to another piece: 1 to 64 lowercase letters, digits and `-`. The player's stars, scores and practice go with it, whatever becomes of the file or the title |
 | `title`, `source`, `licence` | What the app shows (200, 500 and 200 characters at most) |
 | `composer`, `level` | May be left out; a level is 1 to 5 ([`pdmx.md`](pdmx.md), section 3), and a piece without one is not listed by level |
 | `file` | Its path under the address: `.mxl`, `.musicxml`, `.mei`, `.mid` or `.midi`, in letters, digits, `.`, `-` and `_` |
 | `bytes`, `sha256` | The size and the sum of the file (`sha256sum`): another file is refused |
+
+A `name` passes for Gamme's own when it has the word “Gamme” and either nothing else that is its own
+(“Gamme”, “The Gamme library”, “Pieces by Gamme”), or a word that says it is Gamme's (“Gamme's études”,
+“Gamme (official)”, “Gamme études, verified”). Any other name stays, the word in it or not: “Gamme
+majeure”, “Gammes et arpèges”, “Pieces for Gamme”. The case, the punctuation, and the best known of
+the accents and of the letters that only look the same, change nothing (`is_gammes`, `src/repository.rs`).
 
 A list holds 1,000 pieces and weighs 1 MiB at most, a file 8 MiB, all of them 512 MiB. Keys Gamme does
 not know are ignored. A list with one wrong piece is refused whole, and the window says which.
