@@ -451,19 +451,12 @@ impl Repositories {
                     failed_at: Some(now()),
                     ..repository.clone()
                 };
-                // Removed meanwhile, it does not come back; Gamme's own has no folder before its
-                // first list, and needs none to have failed. The note itself is best effort.
-                if self.root.join(&repository.id).join(ABOUT).is_file() {
-                    self.write_about(&failed).ok();
-                }
+                self.write_about(&failed).ok();
                 return Err(error);
             }
         };
         let repository = {
             let _turn = turn();
-            if !repository.own() && self.read(&repository.id).is_none() {
-                return Err(ListError::Web(web::Error::Cancelled));
-            }
             self.keep(repository.clone(), &found)?
         };
         self.describe_pieces(&repository);
@@ -547,9 +540,7 @@ impl Repositories {
         let (found, score) = piece_file::read_untrusted(&entry.file, &bytes)
             .map_err(|why| PieceError::NotAScore(message(&why)))?;
         let _turn = turn();
-        // Its repository removed meanwhile, the piece does not come after it.
-        let gone = !repository.own() && self.read(&repository.id).is_none();
-        if gone || cancel.cancelled() {
+        if cancel.cancelled() {
             return Err(PieceError::Web(web::Error::Cancelled));
         }
         let source = source_of(repository, entry);
@@ -666,8 +657,9 @@ pub(crate) mod testing {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
     use std::sync::{Condvar, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
+    use gpui_kit::{TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
     use url::Url;
 
@@ -723,6 +715,53 @@ pub(crate) mod testing {
         pub fn answer(&self) {
             *self.answers.lock().unwrap() = true;
             self.told.notify_all();
+        }
+
+        /// Runs `work`, and `meanwhile` while the web keeps it waiting; the web answers then.
+        pub fn during<T: Send>(
+            &self,
+            work: impl FnOnce() -> T + Send,
+            meanwhile: impl FnOnce(),
+        ) -> T {
+            let asked = self.waiting.load(Relaxed);
+            std::thread::scope(|scope| {
+                let working = scope.spawn(work);
+                while self.waiting.load(Relaxed) == asked {
+                    assert!(!working.is_finished(), "it asked nothing of the web");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                meanwhile();
+                self.answer();
+                working.join().unwrap()
+            })
+        }
+    }
+
+    /// While it is there, what waits for the network is on threads of its own in this test, as in
+    /// the window.
+    pub struct Apart;
+
+    impl Apart {
+        pub fn new(cx: &TestAppContext) -> Self {
+            cx.executor().allow_parking();
+            web::APART.set(true);
+            Self
+        }
+    }
+
+    impl Drop for Apart {
+        fn drop(&mut self) {
+            web::APART.set(false);
+        }
+    }
+
+    /// Lets the window go on until `done`, which threads of their own bring about.
+    pub fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+        let since = Instant::now();
+        while !done(cx) {
+            assert!(since.elapsed() < Duration::from_secs(30), "it never came");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
         }
     }
 
@@ -920,6 +959,14 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The piece of the library that is `key` in its repository.
+    fn piece_of(world: &World, key: &str) -> Piece {
+        let pieces = world.library().list().into_iter();
+        let mut named =
+            pieces.filter(|piece| piece.source.as_ref().is_some_and(|it| it.key == key));
+        named.next().unwrap()
     }
 
     fn run(score: u64) -> Run {
@@ -1319,6 +1366,120 @@ mod tests {
             .unwrap();
         assert!(world.all(&repository).len() == 1, "started, and no more");
         assert!(world.library().list().is_empty());
+    }
+
+    #[test]
+    fn a_repository_removed_while_its_pieces_download_gets_none() {
+        for leaving in [Leaving::All, Leaving::Progress, Leaving::Nothing] {
+            let mut world = World::new();
+            world.publish(ADDRESS, &[("1", &score("1")), ("2", &score("2"))]);
+            let repository = world.add();
+            let slow = world.slow_down();
+            let steps = slow.during(
+                || world.all(&repository),
+                || world.repositories.remove(&repository, leaving).unwrap(),
+            );
+            assert_eq!(steps, [Step::Started("1".into())]);
+            assert!(world.library().list().is_empty(), "{leaving:?}");
+        }
+    }
+
+    #[test]
+    fn a_repository_removed_while_its_list_is_read_does_not_come_back() {
+        for answers in [true, false] {
+            let mut world = World::new();
+            world.publish(ADDRESS, &[("1", &score("1"))]);
+            let repository = world.add();
+            if !answers {
+                world.lose_network();
+            }
+            let slow = world.slow_down();
+            let read = slow.during(
+                || world.repositories.refresh(&repository, &Cancel::default()),
+                || {
+                    let removed = world.repositories.remove(&repository, Leaving::All);
+                    removed.unwrap();
+                },
+            );
+            assert!(read.is_err());
+            assert_eq!(world.repositories.list().len(), 1, "answers: {answers}");
+            assert!(!world.repositories.root.join(&repository.id).exists());
+        }
+    }
+
+    #[test]
+    fn a_piece_removed_while_its_new_file_downloads_stays_removed() {
+        let mut world = World::new();
+        let publish = |world: &World, what: &str| {
+            let scores = ["1", "2", "3"].map(|key| score(&format!("{key}{what}")));
+            let [one, two, three] = &scores;
+            world.publish(ADDRESS, &[("1", one), ("2", two), ("3", three)]);
+        };
+        publish(&world, "");
+        let repository = world.add();
+        world.all(&repository);
+        publish(&world, ", corrected");
+        let repository = world
+            .repositories
+            .refresh(&repository, &Cancel::default())
+            .unwrap();
+        let [one, two, three] = ["1", "2", "3"].map(|key| piece_of(&world, key).id);
+        world.forget_asked();
+
+        // The one that downloads, and one that waits for its turn.
+        let slow = world.slow_down();
+        let steps = slow.during(
+            || world.all(&repository),
+            || {
+                world.library().remove(&one).unwrap();
+                world.library().remove(&three).unwrap();
+            },
+        );
+        assert_eq!(arrived(&steps), ["2"]);
+        assert!(failed(&steps).is_empty(), "{steps:?}");
+        assert_eq!(world.titles(), ["Study 2".to_owned()].into());
+        assert_eq!(world.asked().len(), 2, "nothing is asked for the third");
+
+        // Downloaded alone, it is the same.
+        publish(&world, ", once more");
+        let repository = world
+            .repositories
+            .refresh(&repository, &Cancel::default())
+            .unwrap();
+        let slow = world.slow_down();
+        let entry = &repository.entries()[1];
+        let got = slow.during(
+            || {
+                world
+                    .repositories
+                    .download(&repository, entry, &Cancel::default())
+            },
+            || world.library().remove(&two).unwrap(),
+        );
+        assert!(got.is_err());
+        assert!(world.library().list().is_empty());
+
+        // They come back when they are asked for again.
+        assert_eq!(arrived(&world.all(&repository)), ["1", "2", "3"]);
+    }
+
+    #[test]
+    fn a_repository_is_removed_though_a_file_in_its_folder_cannot_be() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        let stuck = world.repositories.root.join(&repository.id).join("stuck");
+        fs::create_dir(&stuck).unwrap();
+        fs::write(stuck.join("file"), "x").unwrap();
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500)).unwrap();
+        let removed = world.repositories.remove(&repository, Leaving::All);
+        let left = world.repositories.list().len();
+        // For the temporary folder to go.
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(left, 1);
+        removed.unwrap();
+        // It can be added again.
+        world.add();
     }
 
     #[test]

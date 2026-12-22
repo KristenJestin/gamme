@@ -216,7 +216,6 @@ impl Shelf {
                 }
                 if this.arrivals != arrivals {
                     // A piece arrived meanwhile, which this answer may not know.
-                    this.refresh(cx);
                     return;
                 }
                 this.pieces = read.pieces;
@@ -1007,6 +1006,97 @@ mod tests {
         });
         cx.run_until_parked();
         shelf.read_with(cx, |shelf, _| assert_eq!(shelf.pieces.len(), 2));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_that_arrives_while_the_library_is_read_hides_no_removal(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let source = shelf.read_with(cx, |shelf, _| shelf.source(&id).unwrap().clone());
+        let download = |index: usize| {
+            let entry = &source.entries()[index];
+            let got = world
+                .repositories
+                .download(&source, entry, &Cancel::default());
+            got.unwrap()
+        };
+        let (first, second) = (download(0), download(1));
+        shelf.update(cx, |shelf, cx| shelf.refresh(cx));
+        cx.run_until_parked();
+        world.library().remove(&first.id).unwrap();
+        shelf.update(cx, |shelf, cx| {
+            assert_eq!(shelf.pieces.len(), 2);
+            shelf.refresh(cx);
+            // Before the answer: a new file of the second.
+            shelf.arrived(second.clone());
+        });
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.pieces, [second]));
+    }
+
+    #[gpui_kit::test]
+    fn what_a_crash_left_in_the_library_goes_at_the_next_start(cx: &mut TestAppContext) {
+        use std::time::Duration;
+
+        let world = World::new();
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("mine")).unwrap();
+        let piece = world.library().import(&file).unwrap();
+        let folder = world.library().file(&piece);
+        let library = folder.parent().unwrap().parent().unwrap();
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let (ended, alive, id) = (ended.id(), std::process::id(), &piece.id);
+        let day = Duration::from_secs(24 * 60 * 60);
+        let old = |path: &std::path::Path, age| {
+            let at = SystemTime::now() - age;
+            std::fs::File::open(path).unwrap().set_modified(at).unwrap();
+        };
+        let leave = |name: String, age| {
+            let path = library.join(name);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("score.musicxml"), "half").unwrap();
+            old(&path, age);
+            path
+        };
+        let gone = [
+            leave(format!(".removed-{id}-{ended}-0"), day),
+            leave(format!(".import-{id}-{ended}-3"), day),
+        ];
+        let plain = library.join(format!(".import-{id}-{ended}-5"));
+        std::fs::write(&plain, "x").unwrap();
+        old(&plain, day);
+        let elsewhere = world.home.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("file"), "x").unwrap();
+        old(&elsewhere, day);
+        let link = library.join(format!(".removed-{id}-{ended}-6"));
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        let kept = [
+            // Another Gamme is still at it, however long it takes.
+            leave(format!(".import-{id}-{alive}-0"), day),
+            leave(format!(".removed-{id}-{alive}-0"), day),
+            // Made a moment ago: its process may be one not seen from here.
+            leave(format!(".import-{id}-{ended}-4"), Duration::ZERO),
+            // Not named as Gamme's are.
+            leave(".import-leftover".into(), day),
+            leave(format!(".removed-{id}-{ended}"), day),
+            leave(format!("removed-{id}-{ended}-0"), day),
+            plain,
+            link,
+            elsewhere.join("file"),
+        ];
+
+        let shelf = shelf(&world, cx);
+        for path in gone {
+            assert!(!path.exists(), "{}", path.display());
+        }
+        for path in kept {
+            assert!(path.exists(), "{}", path.display());
+        }
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.pieces, [piece]));
     }
 
     #[gpui_kit::test]

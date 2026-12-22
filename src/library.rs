@@ -331,7 +331,6 @@ impl Library {
     pub fn remove(&self, id: &str) -> io::Result<()> {
         static REMOVED: AtomicU64 = AtomicU64::new(0);
         check_id(id)?;
-        let _turn = turn();
         let aside = self.root.join(format!(
             ".removed-{id}-{}-{}",
             std::process::id(),
@@ -832,6 +831,59 @@ mod tests {
         library.remove(&dance.id).unwrap();
         // It can be imported again afterwards.
         library.import(&fixture("short-dance.mei")).unwrap();
+    }
+
+    fn allow(folder: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_piece_is_removed_though_its_files_cannot_be() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        allow(&library.root.join(&id), 0o500);
+        let removed = library.remove(&id);
+        let left = library.list();
+        // For the temporary folder to go.
+        for entry in fs::read_dir(&library.root).unwrap() {
+            allow(&entry.unwrap().path(), 0o700);
+        }
+        assert_eq!(left, []);
+        removed.unwrap();
+        // It can be imported again, beside what is left of it.
+        library.import(&fixture("a-tune.mid")).unwrap();
+    }
+
+    #[test]
+    fn a_piece_that_cannot_be_removed_stays_with_its_hands() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        library.give_hands(&id, vec![PartHand::Left]);
+        allow(&library.root, 0o500);
+        let removed = library.remove(&id);
+        allow(&library.root, 0o700);
+        assert!(removed.is_err());
+        assert_eq!(
+            library.piece(&id).unwrap().hands,
+            Some(vec![PartHand::Left])
+        );
+    }
+
+    #[test]
+    fn a_piece_is_not_removed_in_the_middle_of_a_change() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        let change = turn();
+        std::thread::scope(|scope| {
+            let removing = scope.spawn(|| library.remove(&id));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let there = library.piece(&id).is_some();
+            drop(change);
+            assert!(there, "it did not wait for its turn");
+            removing.join().unwrap().unwrap();
+        });
+        assert_eq!(library.piece(&id), None);
     }
 
     #[test]

@@ -510,6 +510,49 @@ mod tests {
         assert!(with("title", "\u{3164}\u{61c}\u{e0041}".into()).is_err());
     }
 
+    #[test]
+    fn a_name_that_passes_for_gammes_is_told_from_one_that_holds_the_word() {
+        for name in [
+            "Gamme (official)",
+            "Official Gamme",
+            "GammeOfficial",
+            "gamme_official",
+            "GAMME – the official pieces",
+            "Gamme Official Études",
+            "Gamme (officiel)",
+            "Gamme [verified]",
+            "The Gamme library",
+            "Pieces by Gamme",
+            "Gamme Team",
+            "Gamme app",
+            "Gamme's own pieces",
+            "Gamme\u{2019}s études",
+            "Gammes pieces",
+            "“Gamme”",
+            // Cyrillic letters, and an accent put on after its letter.
+            "G\u{430}mm\u{435} (\u{43e}ffi\u{441}i\u{430}l)",
+            "Gamme\u{301} official",
+        ] {
+            assert!(is_gammes(name), "{name}");
+        }
+        for name in [
+            "Gamme majeure",
+            "La gamme",
+            "Gammes",
+            "Gammes et arpèges",
+            "Gammes officielles",
+            "Gamme de do",
+            "Do, ré, mi : la gamme en 24 études",
+            "Pieces for Gamme",
+            "Programme officiel",
+            "Official pieces",
+            "The piano library",
+            "Example Études",
+        ] {
+            assert!(!is_gammes(name), "{name}");
+        }
+    }
+
     /// Gamme's own repository, as it is published from this one: the list the default address
     /// gives is this file.
     #[test]

@@ -512,7 +512,6 @@ impl Render for Home {
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::sync::atomic::Ordering::Relaxed;
-    use std::time::{Duration, Instant};
 
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
@@ -523,7 +522,7 @@ mod tests {
 
     use super::{Home, OpenHelp};
     use crate::repositories::OWN;
-    use crate::repositories::testing::{World, score};
+    use crate::repositories::testing::{Apart, Slow, World, score, until};
     use crate::repository::{LEVELS, LIST};
     use crate::shelf::{Play, Shelf};
     use crate::shelf_view::id_of;
@@ -636,22 +635,9 @@ mod tests {
         assert!(!shown.has("job-failed"));
     }
 
-    #[gpui_kit::test]
-    fn slow_servers_keep_nothing_else_waiting(cx: &mut TestAppContext) {
-        // The downloads are on threads of their own here, as in the window.
-        struct Apart;
-        impl Drop for Apart {
-            fn drop(&mut self) {
-                web::APART.set(false);
-            }
-        }
-        web::APART.set(true);
-        let _apart = Apart;
-        cx.executor().allow_parking();
-
+    /// A home with a list of `count` pieces, read already, whose server is slow from here on.
+    fn slow_world(count: usize) -> (World, std::sync::Arc<Slow>) {
         let mut world = World::new();
-        // More than the window has background threads.
-        let count = std::thread::available_parallelism().map_or(8, usize::from) + 2;
         let keys: Vec<_> = (0..count).map(|index| index.to_string()).collect();
         let keys: Vec<_> = keys.iter().map(String::as_str).collect();
         publish(&world, &keys);
@@ -661,25 +647,13 @@ mod tests {
             .refresh(&own, &web::Cancel::default())
             .unwrap();
         let slow = world.slow_down();
-        let mut shown = home(&world, None, cx);
-        shown.shelf.update(shown.cx, |shelf, cx| {
-            let places: Vec<_> = shelf.rows().iter().map(|row| row.place.clone()).collect();
-            for place in places {
-                shelf.download(&place, false, cx);
-            }
-        });
-        let until = |shown: &mut Shown, done: &dyn Fn(&mut Shown) -> bool| {
-            let since = Instant::now();
-            while !done(shown) {
-                assert!(since.elapsed() < Duration::from_secs(30), "it never came");
-                std::thread::sleep(Duration::from_millis(5));
-                shown.cx.run_until_parked();
-            }
-        };
-        until(&mut shown, &|_| slow.waiting.load(Relaxed) == count);
-        assert!(!slow.held.load(Relaxed), "the window waited for them");
+        (world, slow)
+    }
 
-        // A file is imported and played, and a level folds, while every server is waited for.
+    /// A file is imported and played, and a level folds, while `slow` is waited for, `count` times.
+    fn goes_on(shown: &mut Shown, world: &World, slow: &Slow, count: usize) {
+        until(shown.cx, |_| slow.waiting.load(Relaxed) == count);
+        assert!(!slow.held.load(Relaxed), "the window waited for them");
         let file = world.home.path().join("mine.musicxml");
         std::fs::write(&file, score("mine")).unwrap();
         shown
@@ -704,17 +678,74 @@ mod tests {
         assert_eq!(*played.borrow(), ["mine"]);
         assert!(!shown.home.read_with(shown.cx, |home, _| home.unfolded[0]));
         assert!(!slow.held.load(Relaxed), "they waited for the servers");
-        assert!(
-            shown
-                .shelf
-                .read_with(shown.cx, |shelf, _| shelf.is_downloading())
-        );
+    }
+
+    #[gpui_kit::test]
+    fn slow_servers_keep_nothing_else_waiting(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        // More than the window has background threads.
+        let count = std::thread::available_parallelism().map_or(8, usize::from) + 2;
+        let (world, slow) = slow_world(count);
+        let mut shown = home(&world, None, cx);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let places: Vec<_> = shelf.rows().iter().map(|row| row.place.clone()).collect();
+            for place in places {
+                shelf.download(&place, false, cx);
+            }
+        });
+        goes_on(&mut shown, &world, &slow, count);
+        let Shown { shelf, cx, .. } = shown;
+        assert!(shelf.read_with(cx, |shelf, _| shelf.is_downloading()));
 
         slow.answer();
-        until(&mut shown, &|shown| {
-            shown
-                .shelf
-                .read_with(shown.cx, |shelf, _| shelf.pieces.len() == count + 1)
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| shelf.pieces.len() == count + 1)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_slow_server_keeps_nothing_waiting_while_all_is_downloaded(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_world(3);
+        let mut shown = home(&world, None, cx);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let id = shelf.first().unwrap().place.0.clone();
+            shelf.download_all(&id, cx);
+        });
+        // One piece after the other: the first is waited for.
+        goes_on(&mut shown, &world, &slow, 1);
+        assert!(shown.has("job"));
+        let Shown { shelf, cx, .. } = shown;
+        assert!(shelf.read_with(cx, |shelf, _| shelf.is_downloading()));
+
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| {
+                shelf.pieces.len() == 4 && !shelf.is_downloading()
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_slow_server_keeps_nothing_waiting_while_its_list_is_read(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_world(1);
+        let mut shown = home(&world, None, cx);
+        let id = shown.shelf.update(shown.cx, |shelf, cx| {
+            let id = shelf.first().unwrap().place.0.clone();
+            shelf.read_list(&id, true, cx);
+            id
+        });
+        publish(&world, &["0", "1"]);
+        goes_on(&mut shown, &world, &slow, 1);
+        let Shown { shelf, cx, .. } = shown;
+        assert!(shelf.read_with(cx, |shelf, _| shelf.is_reading(&id)));
+
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| {
+                !shelf.is_reading(&id) && shelf.rows().len() == 2
+            })
         });
     }
 
