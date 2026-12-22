@@ -77,8 +77,12 @@ done
 }
 base="http://127.0.0.1:$(cat "$tmp/port")"
 # Whatever `curl` asks of another address than the server's goes to a proxy that is not there: a
-# test that forgot GAMME_RELEASES fails rather than reach a real release.
+# test that forgot GAMME_RELEASES fails rather than reach a real release. An empty
+# curlrc, found first, keeps yours from saying otherwise.
 export http_proxy=http://127.0.0.1:1 https_proxy=http://127.0.0.1:1 no_proxy=127.0.0.1
+mkdir "$tmp/curl"
+: >"$tmp/curl/.curlrc"
+export CURL_HOME="$tmp/curl"
 download="$base/dl/releases/download"
 
 # --- Fake releases ---------------------------------------------------------------------------
@@ -410,7 +414,7 @@ else
   echo "# gamme update, the real binary $real_binary, against $base"
   # A local build is the crate's version, which the "already" checks below rely on.
   [ "$("$real_binary" --version | cut -d ' ' -f 2)" = 0.1.0 ] || {
-    echo "test-install.sh: $real_binary is not a local build at 0.1.0" >&2
+    echo "test-install.sh: $real_binary is not a local build at 0.1.0, the crate's version these fake releases are made around" >&2
     exit 1
   }
   # A release older than the build, for the refusal of a step back (its tag only).
@@ -498,6 +502,7 @@ else
   update_sh --channel alpha --branch feat/none
   check "update: an alpha of a branch with none: exit 1, said, nothing replaced" \
     eval 'exited 1 && unchanged && said "there is no alpha release for feat/none"'
+  check "update: a --channel that failed is not remembered" chosen '"branch":"feat/a_b"'
 
   # Failures replace nothing and leave nothing.
   fresh_binary update-failures

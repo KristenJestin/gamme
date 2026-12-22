@@ -103,8 +103,9 @@ when a newer one is queued: its commit gets no build, and the newer run publishe
 - **`verify`**: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and
   `cargo test --locked`, on Rust 1.95. No test opens a window. Then `cargo build --locked` makes
   a `local` `gamme`, never published, and `tools/test-install.sh` runs with it: `install.sh` and
-  `gamme update` against fake releases. `publish` waits for `verify`, so a build whose update is
-  broken is not published.
+  `gamme update` against fake releases. `publish` waits for `verify`, so an update
+  broken there is not published. What only a published build has (its channel and branch, its
+  archive made by `tools/package.sh`) is not tested by it.
 - **`build`**, on a push (and on `main` when the `release` workflow starts it): with a token that
   can only read, on Ubuntu 22.04, old enough a C library (glibc 2.35) that the binary runs on
   current Arch and Debian stable. It computes the channel (`main` stable, `dev` beta, any other
