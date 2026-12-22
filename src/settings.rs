@@ -1,8 +1,8 @@
 //! The settings page: MIDI (the output the piece sounds on, the input the keys come from), sound
 //! (which piano the built-in one plays, and the touch of your keys on it), the latency of your keys,
-//! the hit effects (a prototype, off by default, with their preview: `effects_preview.rs`) and
-//! colours (Omarchy's or Gamme's), from the kit's
-//! components. Opened from the home screen's header (`screens.rs`), which it replaces until "Back"
+//! the hit effects (a prototype, off by default, with their preview: `effects_preview.rs`),
+//! colours (Omarchy's or Gamme's) and the version, its channel and its updates (`update_view.rs`),
+//! from the kit's components. Opened from the home screen's header (`screens.rs`), which it replaces until "Back"
 //! (or Escape).
 //!
 //! The latency is measured by playing along (`latency.rs`): "Calibrate" plays clicks on the output
@@ -33,7 +33,8 @@ use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{self, PortInfo, Ports};
 use crate::player::{Player, Sound};
 use crate::touch::Touch;
-use crate::{appearance, latency, paths, soundfont};
+use crate::updates::Updates;
+use crate::{appearance, latency, paths, soundfont, update_view};
 
 /// How often a calibration is looked at while its clicks play.
 const WATCH_EVERY: Duration = Duration::from_millis(33);
@@ -149,6 +150,7 @@ pub struct SettingsPage {
     /// What the last calibration came to.
     calibrated: Option<String>,
     preview: Entity<Preview>,
+    updates: Entity<Updates>,
 }
 
 impl EventEmitter<Back> for SettingsPage {}
@@ -157,10 +159,12 @@ impl SettingsPage {
     pub fn new(
         ports: Arc<dyn Ports>,
         midi_in: MidiIn,
+        updates: Entity<Updates>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::kept_in((paths::config(), paths::data()), ports, midi_in, window, cx)
+        let folders = (paths::config(), paths::data());
+        Self::kept_in(folders, ports, midi_in, updates, window, cx)
     }
 
     /// The page of the settings and the pianos kept in these folders.
@@ -168,9 +172,11 @@ impl SettingsPage {
         (config, data): (Option<PathBuf>, Option<PathBuf>),
         ports: Arc<dyn Ports>,
         midi_in: MidiIn,
+        updates: Entity<Updates>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe(&updates, |_, _, cx| cx.notify()).detach();
         // For Escape.
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -191,6 +197,7 @@ impl SettingsPage {
             calibrations: 0,
             calibrated: None,
             preview: cx.new(|_| Preview::new()),
+            updates,
         };
         page.read_kept(cx);
         page.look(cx);
@@ -212,11 +219,15 @@ impl SettingsPage {
             this.update(cx, |this, cx| {
                 match kept {
                     Ok(settings) => this.settings = settings,
-                    Err(why) => toast(
-                        Toast::failure("The settings cannot be read")
-                            .detail(format!("{why}. The defaults are shown.")),
-                        cx,
-                    ),
+                    Err(why) => {
+                        // They may have said no: `updates.rs` takes it so too.
+                        this.settings.check_updates = false;
+                        toast(
+                            Toast::failure("The settings cannot be read")
+                                .detail(format!("{why}. The defaults are shown.")),
+                            cx,
+                        );
+                    }
                 }
                 this.read = true;
                 cx.notify();
@@ -313,6 +324,16 @@ impl SettingsPage {
             self.settings.effects = effects;
             cx.set_global(effects);
             self.preview.update(cx, |_, cx| cx.notify());
+            self.keep(cx);
+        }
+    }
+
+    /// Whether newer versions are looked for: used at once, and kept.
+    fn choose_checks(&mut self, checks: bool, cx: &mut Context<Self>) {
+        if self.read {
+            self.settings.check_updates = checks;
+            self.updates
+                .update(cx, |updates, cx| updates.set_checks(checks, cx));
             self.keep(cx);
         }
     }
@@ -667,6 +688,12 @@ impl Render for SettingsPage {
         .disabled(!self.read || (self.calibration.is_none() && !self.midi_in.listening_to_any()))
         .on_click(cx.listener(|this, _, _, cx| this.calibrate(cx)));
         let latency_hint = self.latency_hint();
+        let this = cx.entity().downgrade();
+        let on_checks = move |checks: bool, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.choose_checks(checks, cx))
+                .ok();
+        };
+        let version = update_view::section(&self.updates, self.read, on_checks, cx);
         let effects = self.effects(cx);
 
         let back = {
@@ -775,7 +802,8 @@ impl Render for SettingsPage {
                         Section::new("settings-colours", "Colours")
                             .sentence("Gamme's own colours, or your desktop's theme as it changes.")
                             .child(appearance::control(cx)),
-                    ),
+                    )
+                    .child(version),
             )
     }
 }
@@ -787,12 +815,15 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gpui_design_system::{Identity, Theme};
-    use gpui_kit::{TestAppContext, px, size};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext, px, size};
 
     use super::{PortInfo, SettingsPage, latency_text, mib, port_choice};
     use crate::effects::{self, Effects, Strength};
     use crate::midi_in::{Keys, MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
+    use crate::update::testing::Fake;
+    use crate::updates::Updates;
     use crate::{config, soundfont, theme};
 
     #[gpui_kit::test]
@@ -807,8 +838,13 @@ mod tests {
         let ports = Arc::new(FakePorts::new(&[], &[]));
         let midi_in = MidiIn::start(ports.clone(), || None);
         let folders = (Some(kept.clone()), Some(data));
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (here, config) = (fake.here(), kept.clone());
+        let updates = cx.new(|cx| Updates::new(Some(here), Some(config), false, cx));
+        let given = updates.clone();
         let (page, cx) = cx.add_window_view(|window, cx| {
-            SettingsPage::kept_in(folders, ports, midi_in, window, cx)
+            SettingsPage::kept_in(folders, ports, midi_in, given, window, cx)
         });
         cx.simulate_resize(size(px(900.), px(2_400.)));
         cx.run_until_parked();
@@ -820,6 +856,13 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| effects::current(cx)), strong);
         assert_eq!(config::read(&kept).unwrap().effects, strong);
+
+        // The check for new versions, turned off here, is off at once and at the next start.
+        assert!(updates.read_with(cx, |updates, _| updates.checks()));
+        cx.update(|window, cx| window.click("settings-version-checks", cx));
+        cx.run_until_parked();
+        assert!(!updates.read_with(cx, |updates, _| updates.checks()));
+        assert!(!config::read(&kept).unwrap().check_updates);
     }
 
     /// Each key and its velocity, and the pedal's values.
@@ -864,8 +907,9 @@ mod tests {
         let _attached = midi_in.attach(heard.clone());
         let folders = (Some(kept), Some(data));
         let given = ports.clone();
+        let updates = cx.new(|cx| Updates::new(None, None, false, cx));
         let (page, cx) = cx.add_window_view(|window, cx| {
-            SettingsPage::kept_in(folders, given, midi_in, window, cx)
+            SettingsPage::kept_in(folders, given, midi_in, updates, window, cx)
         });
         cx.run_until_parked();
         until("the keyboard", || ports.input_connections() == 1);

@@ -11,12 +11,14 @@ use std::sync::Arc;
 use gpui_design_system::ToastStack;
 use gpui_kit::*;
 
-use crate::config;
 use crate::home::{self, Home};
 use crate::midi_in::MidiIn;
 use crate::midi_out::{Alsa, Ports};
 use crate::play_screen::{self, Opening, PlayScreen};
 use crate::settings::{self, SettingsPage};
+use crate::update::Here;
+use crate::updates::Updates;
+use crate::{config, paths};
 
 enum Screen {
     Home,
@@ -38,15 +40,24 @@ pub struct Screens {
     /// The player's keyboards, to the play screen; the settings page chooses which.
     midi_in: MidiIn,
     toasts: Entity<ToastStack>,
+    /// A newer build looked for, said and installed; told when a piece is open.
+    updates: Entity<Updates>,
     _open: Subscription,
     _open_settings: Subscription,
 }
 
 impl Screens {
-    /// The home screen, or `opening` played over it.
-    pub fn new(opening: Option<Opening>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The home screen, or `opening` played over it; `here` is the build that runs.
+    pub fn new(
+        opening: Option<Opening>,
+        here: Option<Here>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let toasts = cx.new(ToastStack::new);
-        let home = cx.new(Home::new);
+        let playing = opening.is_some();
+        let updates = cx.new(|cx| Updates::new(here, paths::config(), playing, cx));
+        let home = cx.new(|cx| Home::new(updates.clone(), cx));
         let open = cx.subscribe_in(
             &home,
             window,
@@ -67,6 +78,7 @@ impl Screens {
             ports,
             midi_in,
             toasts,
+            updates,
             _open: open,
             _open_settings: open_settings,
         };
@@ -77,6 +89,9 @@ impl Screens {
     }
 
     fn play(&mut self, opening: Opening, window: &mut Window, cx: &mut Context<Self>) {
+        self.updates
+            .update(cx, |updates, cx| updates.set_playing(true, cx));
+        self.home.update(cx, |home, _| home.close_update());
         let (ports, midi_in) = (self.ports.clone(), self.midi_in.clone());
         let screen = cx.new(|cx| PlayScreen::new(opening, ports, &midi_in, window, cx));
         let back = cx.subscribe(&screen, |this, _, play_screen::Back, cx| this.home(cx));
@@ -89,7 +104,8 @@ impl Screens {
 
     fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (ports, midi_in) = (self.ports.clone(), self.midi_in.clone());
-        let screen = cx.new(|cx| SettingsPage::new(ports, midi_in, window, cx));
+        let updates = self.updates.clone();
+        let screen = cx.new(|cx| SettingsPage::new(ports, midi_in, updates, window, cx));
         let back = cx.subscribe(&screen, |this, _, settings::Back, cx| this.home(cx));
         self.screen = Screen::Settings {
             screen,
@@ -101,6 +117,8 @@ impl Screens {
     fn home(&mut self, cx: &mut Context<Self>) {
         // The play screen goes, and its piano with it.
         self.screen = Screen::Home;
+        self.updates
+            .update(cx, |updates, cx| updates.set_playing(false, cx));
         self.home.update(cx, |home, cx| home.refresh(cx));
         cx.notify();
     }

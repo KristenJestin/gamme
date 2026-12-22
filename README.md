@@ -207,6 +207,12 @@ gamme update --channel alpha --branch feat/2-play
 The first piece opened unpacks Verovio's music fonts (about 12 MB) into `$XDG_CACHE_HOME/gamme`
 (`~/.cache/gamme`), once.
 
+The window does it too: when a newer version is out, an **Update** button comes on the main screen,
+left of **Settings**. It says what is new; nothing is downloaded before you click **Download**, and
+the new version is used the next time Gamme starts, or at once with **Restart now**. Nothing about
+it shows while a piece is open. **Settings**, **Version**, shows the build you run, lets you choose
+Stable or Beta, and turns the check off (it is made when Gamme starts, then every 6 hours).
+
 The beta channel gives the last beta, or the latest stable release when that one is newer; you stay
 on beta either way. Releases, channels, `install.sh` and `gamme update` are described in
 [`docs/releases.md`](docs/releases.md).

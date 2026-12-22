@@ -226,7 +226,7 @@ impl Default for Curl {
 
 /// Makes `command`'s child die when the thread that starts it does (the app closing, a crash):
 /// a download or an unpacking must not outlive Gamme.
-fn die_with_parent(command: &mut Command) {
+pub(crate) fn die_with_parent(command: &mut Command) {
     // SAFETY: `prctl` is async-signal-safe and touches no memory of this process.
     unsafe {
         command.pre_exec(|| {
