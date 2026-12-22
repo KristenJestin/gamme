@@ -165,7 +165,8 @@ gamme update --channel alpha --branch feat/2-play
 The first piece opened unpacks Verovio's music fonts (about 12 MB) into `$XDG_CACHE_HOME/gamme`
 (`~/.cache/gamme`), once.
 
-Releases, channels, `install.sh` and `gamme update` are described in
+The beta channel gives the last beta, or the latest stable release when that one is newer; you stay
+on beta either way. Releases, channels, `install.sh` and `gamme update` are described in
 [`docs/releases.md`](docs/releases.md).
 
 ## The built-in piano

@@ -43,7 +43,8 @@ pub const USAGE: &str = "usage: gamme update [--channel stable|beta|alpha] [--br
                     [--version <X.Y.Z[-pre]>] [--force]
 
 Replaces this binary with the channel's latest build: the one last chosen with --channel, else
-the one this build was made on (a local build takes stable). --branch goes with --channel alpha.
+the one this build was made on (a local build takes stable). beta takes the last beta, or the
+latest stable release when it is above it. --branch goes with --channel alpha.
 --version installs that release exactly, of any channel. --force installs the same version again,
 or an older one.";
 
@@ -158,7 +159,9 @@ pub fn run(request: Request) -> Result<ExitCode> {
         Some(_) => "",
         None => &channel,
     };
-    if let (Some(new), Ok(this)) = (version_of(&name), Version::parse(VERSION)) {
+    let new = version_of(&name);
+    let chosen = chosen || (wanted.is_none() && leaves_beta(&channel, new.as_ref()));
+    if let (Some(new), Ok(this)) = (new, Version::parse(VERSION)) {
         if new == this && !force {
             println!("Gamme is already {this}: nothing to update (--force installs it again).");
             // The binary may have moved since the entry was written.
@@ -210,6 +213,12 @@ fn sha256(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// Whether the beta channel gives a stable release, whose binary no longer says beta: the channel
+/// is then kept as if it were chosen, or the next update would follow stable.
+fn leaves_beta(channel: &str, new: Option<&Version>) -> bool {
+    channel == "beta" && new.is_some_and(|new| new.pre.is_empty())
 }
 
 /// The binary is in place: a memory that cannot be written is said, not undone.
@@ -285,6 +294,29 @@ fn latest_published(releases: &[Value]) -> Option<String> {
         .map(|(_, url)| url)
 }
 
+/// Whether a tag is a beta's, `v0.2.0-beta.12`: its pre-release whole, as the alpha of a branch may
+/// be named like one (`v0.2.0-alpha.feat-7-beta.3`).
+fn is_beta(tag: &str) -> bool {
+    tag.strip_prefix('v')
+        .and_then(|version| Version::parse(version).ok())
+        .and_then(|version| {
+            let n = version.pre.as_str().strip_prefix("beta.")?;
+            Some(!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .unwrap_or(false)
+}
+
+/// The archive of the higher version of the two: the beta channel's, from its latest beta and the
+/// latest stable release, so that it never lags behind stable (`0.2.0` is above `0.2.0-beta.12`).
+fn highest(beta: Option<String>, stable: Option<String>) -> Option<String> {
+    [beta, stable]
+        .into_iter()
+        .flatten()
+        .filter_map(|url| Some((version_of(url.rsplit('/').next()?)?, url)))
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, url)| url)
+}
+
 /// The archive of the highest version among the alphas of the branch whose slug this is, in
 /// these releases: `*-alpha.<slug>.<n>`, the slug whole (`feat-a` is not `feat-a-b`), each alpha
 /// being a release of its own. A draft has no date and is not published: it is not offered.
@@ -345,20 +377,24 @@ fn slug(branch: &str) -> String {
 fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
     let found = match channel {
         "stable" => {
-            let release = json(&format!("{}/releases/latest", api()))?
-                .ok_or("there is no stable release yet")?;
+            let release = latest_stable()?.ok_or("there is no stable release yet")?;
             archives(&release).into_iter().next()
         }
-        "beta" => latest_published(
-            &json(&format!("{}/releases?per_page=100", api()))?
-                .unwrap_or_default()
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|r| r["tag_name"].as_str().is_some_and(|t| t.contains("-beta.")))
-                .cloned()
-                .collect::<Vec<_>>(),
-        ),
+        "beta" => {
+            let beta = latest_published(
+                &json(&format!("{}/releases?per_page=100", api()))?
+                    .unwrap_or_default()
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["tag_name"].as_str().is_some_and(is_beta))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            // Asked for apart: the newest betas and alphas can fill the list.
+            let stable = latest_stable()?.and_then(|r| archives(&r).into_iter().next());
+            highest(beta, stable)
+        }
         "alpha" => {
             let branch = branch
                 .or(Some(BRANCH).filter(|b| !b.is_empty()))
@@ -379,6 +415,11 @@ fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
         _ => return Err("the channel is stable, beta or alpha".into()),
     };
     found.ok_or_else(|| format!("there is no {channel} release for Linux x86_64").into())
+}
+
+/// GitHub's latest release; none when there is no stable release yet.
+fn latest_stable() -> Result<Option<Value>> {
+    json(&format!("{}/releases/latest", api()))
 }
 
 /// The API's answer at `url`; none when it is not there (404), which is not the failure of the
@@ -524,6 +565,46 @@ mod tests {
             Some("0.1.2-beta.3"),
             "published last, not the highest, not the draft"
         );
+    }
+
+    #[test]
+    fn an_alpha_of_a_branch_named_beta_is_no_beta() {
+        assert!(is_beta("v0.2.0-beta.12"));
+        for other in [
+            "v0.2.0-alpha.feat-7-beta.3",
+            "v0.2.0",
+            "v0.2.0-beta.x",
+            "0.2.0-beta.1",
+        ] {
+            assert!(!is_beta(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_beta_channel_never_lags_behind_stable() {
+        let url = |version: &str| {
+            Some(format!(
+                "https://example.test/gamme-{version}-x86_64-linux.tar.gz"
+            ))
+        };
+        let taken = |beta, stable| version_taken(highest(beta, stable));
+        let beta = "0.2.0-beta.12";
+        assert_eq!(taken(url(beta), url("0.2.0")).as_deref(), Some("0.2.0"));
+        assert_eq!(taken(url(beta), url("0.10.0")).as_deref(), Some("0.10.0"));
+        assert_eq!(taken(url(beta), url("0.1.9")).as_deref(), Some(beta));
+        assert_eq!(taken(url(beta), None).as_deref(), Some(beta));
+        assert_eq!(taken(None, url("0.1.9")).as_deref(), Some("0.1.9"));
+        assert_eq!(taken(None, None), None);
+    }
+
+    #[test]
+    fn a_stable_release_taken_on_beta_keeps_the_channel() {
+        let stable = Version::parse("0.2.0").unwrap();
+        let beta = Version::parse("0.2.0-beta.12").unwrap();
+        assert!(leaves_beta("beta", Some(&stable)));
+        assert!(!leaves_beta("beta", Some(&beta)));
+        assert!(!leaves_beta("stable", Some(&stable)));
+        assert!(!leaves_beta("beta", None));
     }
 
     #[test]

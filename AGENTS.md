@@ -31,13 +31,16 @@ tools/commit-message.sh --range origin/dev..HEAD
 
 - **Nothing is compiled on the maintainer's machine**, which is in use while you work: no
   `cargo build`, `test`, `clippy`, `check` or `run`. Of the checks, only the two above run there.
-- **The build, clippy and the tests are CI's** (`.github/workflows/ci.yml`): push the branch, and
-  `verify` runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and
-  `cargo test --locked` on Rust 1.95, the crate's `rust-version`, then `tools/test-install.sh`,
-  while `build` makes the release binary. `gh run list --branch <branch>` finds the run, `gh run view <run> --log-failed` says
+- **The build, clippy and the tests are CI's** (`.github/workflows/ci.yml`), on a pull request
+  only: a branch pushed without one runs nothing. **Open the pull request early, as a draft**
+  (`gh pr create --draft --base dev`, its description ending with `Closes #<n>`): every check and
+  the alpha run on a draft too. Mark it ready when the work is. On each push to it, `verify` runs `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` and
+  `cargo test --locked` on Rust 1.95, the crate's `rust-version`, then `tools/test-install.sh`
+  and `tools/test-release.sh`, while `build` makes the release binary. `gh run list --branch <branch>` finds the run, `gh run view <run> --log-failed` says
   what failed.
-- **A capture uses the binary CI published for the branch**, its alpha, there once `verify` and
-  `build` passed. Take the branch's newest from `gh release list`, download it out of the
+- **A capture uses the binary CI published for the branch**, its alpha, there once the
+  pull request's `verify`, `build` and `publish` passed (no pull request, no alpha; none either
+  while it conflicts with `dev`). Take the branch's newest from `gh release list`, download it out of the
   repository, and name its binary in `GAMME_BIN` (`gamme --version` says the commit it was built
   from):
 
@@ -125,10 +128,12 @@ Besides `src/`:
   - `test-install.sh`: `install.sh` and `gamme update` run against fake releases from a local
     server, in temporary `HOME` and XDG folders; the `gamme update` part needs a `local` build,
     which the published ones are not: `verify` makes one and runs it whole;
+  - `test-release.sh`: the version, the notes, the workflows' own scripts that make an alpha and
+    choose the old betas, on throwaway repositories with a fake `gh`; it builds nothing;
   - `commit-message.sh`, `branch-guard.sh`: the checks of `.githooks/` (see Git and pull
     requests).
-- `.github/workflows/`: `ci.yml`, `release.yml`, `alpha-cleanup.yml` (`docs/releases.md`) and
-  `pull-request.yml` (the `shape` job).
+- `.github/workflows/`: `ci.yml`, `release.yml`, `alpha-cleanup.yml`, `beta-cleanup.yml` (it only
+  lists, for now) (`docs/releases.md`) and `pull-request.yml` (the `shape` job).
 
 ## Rules of the code
 
@@ -196,13 +201,17 @@ Besides `src/`:
   Angular subject, since it becomes the commit; the description is written in the first person
   as the maintainer and ends with `Closes #<n>`. CI's `shape` job (`pull-request.yml`) is red
   without it, and copies the issue's labels and milestone onto the pull request.
+- **A pull request the player can see has a line `Note: <one sentence, what the player can do
+  now>`** in its description, at the start of its line (`Note: Slow a piece down to 75 %.`); a fix
+  says what no longer goes wrong. The release's notes give those lines first. Leave it out when the
+  player cannot see the change; `shape` warns of a `feat` or `fix` of the app without one.
 - **`main` gets no squash and no merge commit**: the release pull request `dev -> main` is opened
   for review, and the `Release` workflow (`release.yml`, run from `dev`), not the merge button,
   closes it by moving `main` forward to a commit of `dev`. Only that workflow moves `main`.
 - The versions, the alphas and betas, the first publication and the releases are in
-  `docs/releases.md` ("Branches", "First publication", "Releasing"). In short: each push to a
-  `feat/` or `fix/` branch publishes its alpha, each squash into `dev` a beta; no `feat/` or
-  `fix/` branch is pushed before `dev` is GitHub's default branch; no tag is pushed by hand; the
+  `docs/releases.md` ("Branches", "First publication", "Releasing"). In short: each push to the
+  pull request of a `feat/` or `fix/` branch publishes its alpha (a branch without a pull request
+  publishes nothing), each squash into `dev` a beta; no `feat/` or `fix/` branch is pushed before `dev` is GitHub's default branch; no tag is pushed by hand; the
   version is computed from the commits' types (`feat` bumps the minor, `fix` and `perf` the
   patch, a `!` after the type or a `BREAKING CHANGE:` footer the major, each one level less
   before 1.0); the squash that brings the CI into `dev` ends with `Release-As: 0.1.0`.
