@@ -137,10 +137,17 @@ impl LiveKeys {
     /// what is not heard now is not to be heard later. The end of what sounds is kept all the
     /// same: dropped, the note would ring on.
     pub fn push(&self, key: u8, velocity: u8) -> bool {
-        self.write(&mut self.writing(), Live::Key(key & 127, velocity & 127))
+        let mut writing = self.writing();
+        // The pedal went down while the ring was full: he may hold it still, and says so no more.
+        if writing.pedal >= PEDAL_DOWN && !writing.pedal_down {
+            let pedal = Live::Pedal(writing.pedal);
+            self.write(&mut writing, pedal);
+        }
+        self.write(&mut writing, Live::Key(key & 127, velocity & 127))
     }
 
-    /// The sustain pedal moved to `value`; as [`LiveKeys::push`], let up being what is kept.
+    /// The sustain pedal moved to `value`; as [`LiveKeys::push`], let up being what is kept. Down
+    /// and dropped, it goes with the next key there is room for.
     pub fn push_pedal(&self, value: u8) -> bool {
         let value = value & 127;
         // The value and the ring under one turn: an output that opens is before both or after.
@@ -1194,6 +1201,26 @@ mod tests {
             expected.push(Call::Pedal(0, at));
             assert_eq!(renderer.sink.calls, expected);
         }
+    }
+
+    #[test]
+    fn a_pedal_put_down_with_the_ring_full_goes_with_the_next_key() {
+        let (mut renderer, _, live) = live_rig(vec![]);
+        fill(&live);
+        assert!(!live.push_pedal(127));
+        run(&mut renderer, 1, 100);
+        renderer.sink.calls.clear();
+        live.push(62, 90);
+        live.push(62, 0);
+        run(&mut renderer, 1, 100);
+        assert_eq!(
+            renderer.sink.calls,
+            [
+                Call::Pedal(127, 100),
+                Call::LiveOn(62, 100),
+                Call::LiveOff(62, 100)
+            ]
+        );
     }
 
     #[test]
