@@ -16,26 +16,26 @@
       "sha256": "16065ff0ac0c6a75f444339be85edb5c831bcbf3594eeef403e3d297cdc88762"
     },
     {
-      "id": "czerny-recreation-2",
-      "title": "Progressive Recreation No. 2",
-      "composer": "Carl Czerny",
+      "id": "duvernoy-op-176-3",
+      "title": "Étude, Op. 176 No. 3",
+      "composer": "Jean-Baptiste Duvernoy",
       "level": 1,
-      "source": "PDMX, MuseScore score 4645281",
+      "source": "PDMX, MuseScore score 154426",
       "licence": "CC0 1.0",
-      "file": "scores/czerny-recreation-2.mxl",
-      "bytes": 2117,
-      "sha256": "25aa2125d93f4859629e7713b1da376fd7e3af48b8530f84d677b830b05e660a"
+      "file": "scores/duvernoy-op-176-3.mxl",
+      "bytes": 4232,
+      "sha256": "95654a63c55bda2d21d2d021983361f6733076574b3b69f39f232d46df70fc23"
     },
     {
-      "id": "hook-minuet-c",
-      "title": "Minuet in C major",
-      "composer": "James Hook",
+      "id": "anh-113-minuet-f",
+      "title": "Minuet in F major, BWV Anh. 113",
+      "composer": "Anonymous (Anna Magdalena Bach's notebook)",
       "level": 1,
-      "source": "PDMX, MuseScore score 5872782",
+      "source": "PDMX, MuseScore score 5799384",
       "licence": "CC0 1.0",
-      "file": "scores/hook-minuet-c.mxl",
-      "bytes": 2167,
-      "sha256": "e1c635a31d57fc21ee0e54f60c188bb2406a23d409131a7d3f9a62e50126e61e"
+      "file": "scores/anh-113-minuet-f.mxl",
+      "bytes": 4053,
+      "sha256": "a1994bd83b45c9e2e68e31d61e139b25375c6157c75435e7af2f3727542324c4"
     },
     {
       "id": "czerny-recreation-3",
@@ -45,8 +45,8 @@
       "source": "PDMX, MuseScore score 4687086",
       "licence": "CC0 1.0",
       "file": "scores/czerny-recreation-3.mxl",
-      "bytes": 1863,
-      "sha256": "8d5ab2347d64bd587e80550897956417ef011df74043c032b78503cf5dd8e663"
+      "bytes": 1865,
+      "sha256": "a1ca37187f7fbef491f8b73609a1a1a6b4896e08457ffa948e56fd493c265f5f"
     },
     {
       "id": "duvernoy-op-176-2",
@@ -56,8 +56,8 @@
       "source": "PDMX, MuseScore score 149033",
       "licence": "CC0 1.0",
       "file": "scores/duvernoy-op-176-2.mxl",
-      "bytes": 3735,
-      "sha256": "a7f4ff99f48595fcade435fe957f348263dea02d13f15ba9ffaf9c450a444eee"
+      "bytes": 3742,
+      "sha256": "af306ee600b1df07f0f15f5d7553e427f4eae9fb2234a73c90fe1b804a627713"
     },
     {
       "id": "krieger-menuett-a-minor",
@@ -67,8 +67,8 @@
       "source": "PDMX, MuseScore score 3430201",
       "licence": "CC0 1.0",
       "file": "scores/krieger-menuett-a-minor.mxl",
-      "bytes": 3121,
-      "sha256": "8f0055e91403cb2f1abf706e07344fc9cdddaaf21468d54180caa81cd2c4e696"
+      "bytes": 3080,
+      "sha256": "9f628b95c1b68d350d4847e4ad31a79632ba7dd066380ed907799d71d48c9a05"
     },
     {
       "id": "schumann-little-piece",
@@ -97,11 +97,11 @@
       "title": "Minuet in G major, BWV Anh. 114",
       "composer": "Christian Petzold",
       "level": 1,
-      "source": "PDMX, MuseScore score 6261339",
+      "source": "PDMX, MuseScore score 5653587",
       "licence": "CC0 1.0",
       "file": "scores/petzold-minuet-g.mxl",
-      "bytes": 3966,
-      "sha256": "911cc3f7163144886565dce506f8a2197a1337358dee66bdaf8fb6fd7ced77c0"
+      "bytes": 3655,
+      "sha256": "0400b247cec13cecc75baf635e52f08ebd3661200612c42ead86668f2c77230d"
     },
     {
       "id": "beethoven-anh-5-1",
@@ -122,8 +122,8 @@
       "source": "PDMX, MuseScore score 5837129",
       "licence": "CC0 1.0",
       "file": "scores/schumann-melody.mxl",
-      "bytes": 4341,
-      "sha256": "efcbe92c53dcef3f029ca5f490924282b75be57d98f57a2d6485121dc465dcb3"
+      "bytes": 4304,
+      "sha256": "371b3acf98a389a8d4d84273fb2a92d6267a50e3d6cfc15b9091adc2b82d586f"
     },
     {
       "id": "schumann-short-study",
@@ -133,8 +133,8 @@
       "source": "PDMX, MuseScore score 5940010",
       "licence": "CC0 1.0",
       "file": "scores/schumann-short-study.mxl",
-      "bytes": 6533,
-      "sha256": "9253426105dd7d9fe3da3e6cc0f0595490f4785923e02dba6858aec830a15458"
+      "bytes": 6390,
+      "sha256": "b6084e670bef704679512de81f47592cea187fc6567b87ea92145f7ae2283e19"
     },
     {
       "id": "scarlatti-k-32",
@@ -144,8 +144,8 @@
       "source": "PDMX, MuseScore score 5351471",
       "licence": "CC0 1.0",
       "file": "scores/scarlatti-k-32.mxl",
-      "bytes": 3696,
-      "sha256": "c5ef83f724b0bdd849251395198becf9f0dac832258989e683638c64d45adf03"
+      "bytes": 3705,
+      "sha256": "a401a44e93c2dffbd15162ba16655924c08895e82f781e0331ce2927172b5264"
     },
     {
       "id": "anh-132-minuet-d-minor",
@@ -155,8 +155,8 @@
       "source": "PDMX, MuseScore score 2086036",
       "licence": "CC0 1.0",
       "file": "scores/anh-132-minuet-d-minor.mxl",
-      "bytes": 4417,
-      "sha256": "46e1773e27acb80cd1ce2ccde603891c3504cdbe24b15d90fa399b8bfe5261f9"
+      "bytes": 4353,
+      "sha256": "07c6fed0485e75d915bc3ec0bb6b08b293cbf2703cb6b9f41e7f3343c26bf8ae"
     },
     {
       "id": "bach-bwv-846-prelude",
@@ -166,8 +166,8 @@
       "source": "PDMX, MuseScore score 5650363",
       "licence": "CC0 1.0",
       "file": "scores/bach-bwv-846-prelude.mxl",
-      "bytes": 7464,
-      "sha256": "3dad2fc47f7b2f4a6a211527a04e0a9e4b0bac19b6307d6d86bb1bc8c73fd251"
+      "bytes": 7495,
+      "sha256": "81e067cbcb1e283073b0145405b1b57e4a9c164d0d756947e062b298a5fda9b1"
     },
     {
       "id": "duvernoy-op-176-1",
@@ -188,19 +188,19 @@
       "source": "PDMX, MuseScore score 5827322",
       "licence": "CC0 1.0",
       "file": "scores/lyadov-op-40-3.mxl",
-      "bytes": 5620,
-      "sha256": "41a74d47051d27dad86431d22be4cb68134585f3c6635b8c9e4e16e52d0ed5ee"
+      "bytes": 5624,
+      "sha256": "06ddde32e3119507bc911e3ec12ee3d5b00c8e29d18e2ed71fb46055c0d86ddc"
     },
     {
       "id": "reinecke-op-136-4",
-      "title": "Sonatina in A minor, Op. 136 No. 4",
+      "title": "Sonatina in A minor, Op. 136 No. 4: I",
       "composer": "Carl Reinecke",
       "level": 2,
       "source": "PDMX, MuseScore score 5332692",
       "licence": "CC0 1.0",
       "file": "scores/reinecke-op-136-4.mxl",
-      "bytes": 7501,
-      "sha256": "7379b23ffa2eeaf77b66b0a8344d11c39adb5c2a600054278a16f02e51ac1463"
+      "bytes": 7530,
+      "sha256": "ca27229550cd1dd7785c7efa9d2e9c7b1afdf18120ba7b3eb82bfb37a22928b5"
     },
     {
       "id": "couperin-tambourins",
@@ -210,8 +210,8 @@
       "source": "PDMX, MuseScore score 6254817",
       "licence": "CC0 1.0",
       "file": "scores/couperin-tambourins.mxl",
-      "bytes": 4266,
-      "sha256": "1483fd1169e31ecee359bf1cd6c17fdf7ea5f70bc259ece28f1ba8740f8a83d9"
+      "bytes": 4267,
+      "sha256": "1486b6b874521c9308dbb174e94af4845b964777b069d80402533d69ce317431"
     },
     {
       "id": "handel-sarabande",
@@ -221,8 +221,8 @@
       "source": "PDMX, MuseScore score 6400891",
       "licence": "CC0 1.0",
       "file": "scores/handel-sarabande.mxl",
-      "bytes": 4679,
-      "sha256": "5e94a124e3b253bfb2d35dc69301aab6f09374d1217925302200a7050631b98b"
+      "bytes": 4279,
+      "sha256": "0707a16de718de651c14096d3fb6897c06e4f04caa29568812536579969c6f53"
     },
     {
       "id": "lemoine-op-37-4",
@@ -232,8 +232,8 @@
       "source": "PDMX, MuseScore score 6187835",
       "licence": "CC0 1.0",
       "file": "scores/lemoine-op-37-4.mxl",
-      "bytes": 4838,
-      "sha256": "cbc5514f06d4376350f1f5eb47dd2f68a9d9f9aa06caacc954c1ee5875328e1f"
+      "bytes": 4849,
+      "sha256": "5f803f2f9471ef7d5ca9705c78b5eb1ffd9c07e792fa25471ec52f521baca68b"
     },
     {
       "id": "anh-126-musette",
@@ -265,8 +265,8 @@
       "source": "PDMX, MuseScore score 2965546",
       "licence": "CC0 1.0",
       "file": "scores/schumann-merry-farmer.mxl",
-      "bytes": 5873,
-      "sha256": "e8c53f7808e04d5cc8fa7fa121327eddd3c73b081fb1afe5fc82dc63468d1bc5"
+      "bytes": 5941,
+      "sha256": "ad872788d5d67ceaa9f772711c0e579ee19140506a8e53ad13608b118b4e7de8"
     },
     {
       "id": "bach-bwv-999",
@@ -280,15 +280,15 @@
       "sha256": "fdd196d4385a06c62a86210858fdce9519ea15ab772a98747700a320fcc00721"
     },
     {
-      "id": "bach-bwv-773",
-      "title": "Invention No. 2 in C minor, BWV 773",
-      "composer": "Johann Sebastian Bach",
+      "id": "diabelli-op-168-1",
+      "title": "Sonatina in F major, Op. 168 No. 1: I",
+      "composer": "Anton Diabelli",
       "level": 3,
-      "source": "PDMX, MuseScore score 164278",
+      "source": "PDMX, MuseScore score 6334153",
       "licence": "CC0 1.0",
-      "file": "scores/bach-bwv-773.mxl",
-      "bytes": 11052,
-      "sha256": "9979d416dd974b0cff9d5bc474d9c2afe1d9e8089c2a35d5edd202a6d0c9e601"
+      "file": "scores/diabelli-op-168-1.mxl",
+      "bytes": 10064,
+      "sha256": "c43515b7cfbe81435f2f821a38b0ff90ac1ec332f4c900cae95501493b1f95c6"
     },
     {
       "id": "grieg-elfin-dance",
@@ -317,11 +317,11 @@
       "title": "Für Elise, WoO 59",
       "composer": "Ludwig van Beethoven",
       "level": 3,
-      "source": "PDMX, MuseScore score 4053926",
+      "source": "PDMX, MuseScore score 5938638",
       "licence": "CC0 1.0",
       "file": "scores/beethoven-fur-elise.mxl",
-      "bytes": 11652,
-      "sha256": "04c4fc75cac45586025e06fdb796a112bf43abf4b24907cb4b10e83555444c36"
+      "bytes": 12009,
+      "sha256": "aaf632c574fd4131a22d88ddc3507aba15d96c67bf5c826fc2b022fc7c06a4df"
     },
     {
       "id": "clementi-op-36-1",
@@ -331,8 +331,8 @@
       "source": "PDMX, MuseScore score 2052071",
       "licence": "CC0 1.0",
       "file": "scores/clementi-op-36-1.mxl",
-      "bytes": 15389,
-      "sha256": "a29a8cf9805e635668ff6bd60432c26d733d0e48325b733e6e2489c98ce9e1b6"
+      "bytes": 15406,
+      "sha256": "0db19fffced369b1a819252fdf869d3efd68f1daa0c00f01b8102e657dcc6dc0"
     },
     {
       "id": "tchaikovsky-italian-song",
@@ -342,8 +342,8 @@
       "source": "PDMX, MuseScore score 5400397",
       "licence": "CC0 1.0",
       "file": "scores/tchaikovsky-italian-song.mxl",
-      "bytes": 5715,
-      "sha256": "18003f34ffd94390eb6fe6ab16a94865c14afef78319488d53fec31b7515b98e"
+      "bytes": 5733,
+      "sha256": "aaa5ab330a9c3fa763ba11a7d916b77a8238ef467be83e3c50f653e6a096eb38"
     },
     {
       "id": "satie-gnossienne-3",
@@ -353,8 +353,8 @@
       "source": "PDMX, MuseScore score 3138556",
       "licence": "CC0 1.0",
       "file": "scores/satie-gnossienne-3.mxl",
-      "bytes": 7713,
-      "sha256": "a85d2d4dc52e8484d83de28043622706b160d3a9ada33c475e083e1ba66bf5b9"
+      "bytes": 7718,
+      "sha256": "0d6f26b784092b37297d7cd24f7025188b150394a709d1385765980cff52901b"
     },
     {
       "id": "kuhlau-op-55-1",
@@ -364,8 +364,8 @@
       "source": "PDMX, MuseScore score 5314825",
       "licence": "CC0 1.0",
       "file": "scores/kuhlau-op-55-1.mxl",
-      "bytes": 22435,
-      "sha256": "95440236bc65181fbf51b2bfe8489f59273e5961902ec8f3a0c1ca58e964f800"
+      "bytes": 22486,
+      "sha256": "dea11aa33d8975807ec688295196ec0857220e4331952d260b79f06214a1a3aa"
     },
     {
       "id": "cpe-bach-solfeggietto",
@@ -386,8 +386,8 @@
       "source": "PDMX, MuseScore score 5333841",
       "licence": "CC0 1.0",
       "file": "scores/tchaikovsky-october.mxl",
-      "bytes": 18032,
-      "sha256": "4e0bcb96ce1d9a3167e9187164d8edb7c0f5619fec28c6810e83e3bd62b4f035"
+      "bytes": 17961,
+      "sha256": "4cb7619c5034e5d200d488d1ffd49e078a62a5d81eb4a6b9cb3659c5ee785003"
     },
     {
       "id": "chopin-prelude-4",
@@ -397,8 +397,8 @@
       "source": "PDMX, MuseScore score 1156331",
       "licence": "CC0 1.0",
       "file": "scores/chopin-prelude-4.mxl",
-      "bytes": 8261,
-      "sha256": "227da8c5dffb7f6c977c37b066a866748b9044f5ffed9b9e6000c91eab18ba43"
+      "bytes": 8270,
+      "sha256": "8ec040cff16e6fb1020825a87748f68d66ec6e9247e231d7d2cca66973e98084"
     },
     {
       "id": "mozart-k-545-1",
@@ -408,8 +408,8 @@
       "source": "PDMX, MuseScore score 539",
       "licence": "CC0 1.0",
       "file": "scores/mozart-k-545-1.mxl",
-      "bytes": 16448,
-      "sha256": "607ae014d2d16576d86de2dfdd09af34c462ab25aa20bb24c58a880d1140c55d"
+      "bytes": 16263,
+      "sha256": "b00bbbbf8a8f2295766335106a13ff9e8dfc856e9bcc699b1ecde3bdbdb6bd7b"
     },
     {
       "id": "debussy-arabesque-1",
@@ -419,8 +419,8 @@
       "source": "PDMX, MuseScore score 5077352",
       "licence": "CC0 1.0",
       "file": "scores/debussy-arabesque-1.mxl",
-      "bytes": 28818,
-      "sha256": "ec7a44199bbc4e5a32b3904da8959fd7ef9d493fd6e8465ba5a8ad48cb968589"
+      "bytes": 27839,
+      "sha256": "295859bfecbdee2a24afd5f5b22bcb2f1d771cf5041c6f7efc8b1f5e5b0f9d01"
     },
     {
       "id": "mendelssohn-op-19-6",
@@ -430,19 +430,19 @@
       "source": "PDMX, MuseScore score 5367027",
       "licence": "CC0 1.0",
       "file": "scores/mendelssohn-op-19-6.mxl",
-      "bytes": 10507,
-      "sha256": "7b348602b9dd89d90a0481218cad8e3deead4b51cd4c97321e3ef068a147fdfd"
+      "bytes": 10380,
+      "sha256": "1f871ca0da4cee3aaa5bad03fe26af729bd3c6d42e268a5c9dde9c02059403a8"
     },
     {
-      "id": "schubert-d-915",
-      "title": "Allegretto in C minor, D. 915",
-      "composer": "Franz Schubert",
+      "id": "beethoven-op-27-2-1",
+      "title": "Moonlight Sonata, Op. 27 No. 2: I",
+      "composer": "Ludwig van Beethoven",
       "level": 4,
-      "source": "PDMX, MuseScore score 4040956",
+      "source": "PDMX, MuseScore score 5313318",
       "licence": "CC0 1.0",
-      "file": "scores/schubert-d-915.mxl",
-      "bytes": 23925,
-      "sha256": "91fcb9ff43c25d609f9b8ec56049a54ef3b551264f9298d12277c40cde871ab2"
+      "file": "scores/beethoven-op-27-2-1.mxl",
+      "bytes": 18214,
+      "sha256": "c57665e402502a6b64b169f20977fc9cd0c0098222b92016e844394e9ceb1110"
     },
     {
       "id": "chopin-nocturne-op-72-1",
@@ -452,8 +452,8 @@
       "source": "PDMX, MuseScore score 5037212",
       "licence": "CC0 1.0",
       "file": "scores/chopin-nocturne-op-72-1.mxl",
-      "bytes": 22431,
-      "sha256": "fa5d37adddfa622b42948c23ccfb8ee27fbd955dd6051ada4435a00aef6fbdcd"
+      "bytes": 21232,
+      "sha256": "7270655157f391b7bcefe958ee860253a1d84ca1d421f2ca46e11d297a8a74bd"
     },
     {
       "id": "field-nocturne-1",
@@ -463,8 +463,8 @@
       "source": "PDMX, MuseScore score 5685852",
       "licence": "CC0 1.0",
       "file": "scores/field-nocturne-1.mxl",
-      "bytes": 17928,
-      "sha256": "ed86d856f988d4f74738bd0823c37aaf1934b2ff5d8e7414c3c4a03fc5364fe2"
+      "bytes": 17910,
+      "sha256": "8bf0f3e124340f14d7e43b4758de6156df9ce1b6395e1975b629b80b1826e5d7"
     },
     {
       "id": "mozart-k-397",
@@ -474,8 +474,8 @@
       "source": "PDMX, MuseScore score 5962353",
       "licence": "CC0 1.0",
       "file": "scores/mozart-k-397.mxl",
-      "bytes": 26269,
-      "sha256": "c1a8a039fcd9185f25e8cd34cb0735a94053f35ed0a63ae2a4d54549d4e76efa"
+      "bytes": 26033,
+      "sha256": "6a8f62b66b5d748c2db677fc37a90ee919ce807e617b9968610ea6a92f1f790a"
     },
     {
       "id": "debussy-cheveux-de-lin",
@@ -485,8 +485,8 @@
       "source": "PDMX, MuseScore score 5125937",
       "licence": "CC0 1.0",
       "file": "scores/debussy-cheveux-de-lin.mxl",
-      "bytes": 12451,
-      "sha256": "850dfac96fa9909e7c5b70903ac36b3a4e85477849b7c231271447aee6df29b2"
+      "bytes": 12444,
+      "sha256": "610b28752c854f05b821b0d7bee1409dfe679bf122a567d220826e80e9952910"
     },
     {
       "id": "chopin-nocturne-op-9-1",
@@ -496,8 +496,8 @@
       "source": "PDMX, MuseScore score 6306868",
       "licence": "CC0 1.0",
       "file": "scores/chopin-nocturne-op-9-1.mxl",
-      "bytes": 29853,
-      "sha256": "1b20ea6903c2f64d2ae2aaa4f2ddf3339d1dc46c3204e0571d5a77a124cd4aab"
+      "bytes": 28749,
+      "sha256": "227838e1b43ef965718ee386a9675ff08712a55c176a03e6d2c39cdda4ae91c6"
     },
     {
       "id": "liszt-consolation-3",
@@ -507,8 +507,8 @@
       "source": "PDMX, MuseScore score 1128841",
       "licence": "CC0 1.0",
       "file": "scores/liszt-consolation-3.mxl",
-      "bytes": 17600,
-      "sha256": "f401e63ed79c87041c20fb1fc4d2c79353b5a507f9711d4f98567a584a22affe"
+      "bytes": 17623,
+      "sha256": "96bd088eeffae45bb1d6c656209545ce3059192cfeaf32cb313bab38969c4b12"
     },
     {
       "id": "bach-bwv-974-adagio",
@@ -518,8 +518,8 @@
       "source": "PDMX, MuseScore score 53267",
       "licence": "CC0 1.0",
       "file": "scores/bach-bwv-974-adagio.mxl",
-      "bytes": 11857,
-      "sha256": "61b885188f3a153e2a344595fc847bb771dcc12b423fc04e4b5c5fdcc22b8783"
+      "bytes": 11908,
+      "sha256": "07e409f020b1066f0c979e210d2a6cfce3ea52c2b4e65a30d1c5fa74837a938f"
     },
     {
       "id": "joplin-entertainer",
@@ -529,8 +529,8 @@
       "source": "PDMX, MuseScore score 529126",
       "licence": "CC0 1.0",
       "file": "scores/joplin-entertainer.mxl",
-      "bytes": 20267,
-      "sha256": "f7637fa970577c5ea69eb5f1852db7692e2f3d6b3464467cbc2cfbe835868670"
+      "bytes": 20334,
+      "sha256": "4bbf961f925813c2ccd420738f732bc28f0546b7f85b7e65597582728d591003"
     },
     {
       "id": "debussy-clair-de-lune",
@@ -540,19 +540,19 @@
       "source": "PDMX, MuseScore score 4794868",
       "licence": "CC0 1.0",
       "file": "scores/debussy-clair-de-lune.mxl",
-      "bytes": 25390,
-      "sha256": "842f607969070b914d14ac249936ec7db19b2be83a5ff19f4e06c4cdad68e31b"
+      "bytes": 25397,
+      "sha256": "85698f4e5b05dbf703ec13dbac9ab9ea4415a8135cfeb2a0ab2304010aedc389"
     },
     {
-      "id": "debussy-reflets",
-      "title": "Reflets dans l'eau",
+      "id": "debussy-sarabande",
+      "title": "Sarabande, from Pour le piano",
       "composer": "Claude Debussy",
       "level": 5,
-      "source": "PDMX, MuseScore score 4190771",
+      "source": "PDMX, MuseScore score 6168143",
       "licence": "CC0 1.0",
-      "file": "scores/debussy-reflets.mxl",
-      "bytes": 40813,
-      "sha256": "aae1201a803df02ae5bff62fb273585b3e5d665e1e3be684348ae24edc2b1b88"
+      "file": "scores/debussy-sarabande.mxl",
+      "bytes": 22739,
+      "sha256": "1ac7150bef266268960eaa859c3b6c8b4da14367348001cc0a1029e91e5ad984"
     },
     {
       "id": "grieg-puck",
@@ -562,8 +562,8 @@
       "source": "PDMX, MuseScore score 5233397",
       "licence": "CC0 1.0",
       "file": "scores/grieg-puck.mxl",
-      "bytes": 11982,
-      "sha256": "5e8f1201a98a869ef54c38e2c3f2c21c99301ee2312766780272d850498b441a"
+      "bytes": 12002,
+      "sha256": "eda6c0de2a36ca8ecc598f5502eae1504275eb3d27b02b3ec5241e550354e0b5"
     },
     {
       "id": "liszt-liebestraum-3",
@@ -573,30 +573,30 @@
       "source": "PDMX, MuseScore score 6282292",
       "licence": "CC0 1.0",
       "file": "scores/liszt-liebestraum-3.mxl",
-      "bytes": 33932,
-      "sha256": "2b9ca6e88b1b10eb6d96d72703023532d6a7e9fa38f7e800e612908d348d0ffa"
+      "bytes": 32855,
+      "sha256": "f700079b1e9895d7d2b122d66c68564c958329c8153b4a784eb4db12546b003e"
     },
     {
-      "id": "chopin-waltz-op-64-1",
-      "title": "Waltz in D-flat major, Op. 64 No. 1",
-      "composer": "Frédéric Chopin",
+      "id": "joplin-magnetic-rag",
+      "title": "Magnetic Rag",
+      "composer": "Scott Joplin",
       "level": 5,
-      "source": "PDMX, MuseScore score 5305991",
+      "source": "PDMX, MuseScore score 2582006",
       "licence": "CC0 1.0",
-      "file": "scores/chopin-waltz-op-64-1.mxl",
-      "bytes": 16280,
-      "sha256": "c1e41cd7560ca5b9092379fe1b5b7b6f228749f8fa7cbe38b6009da4bf7ff35c"
+      "file": "scores/joplin-magnetic-rag.mxl",
+      "bytes": 26787,
+      "sha256": "4c4b1df3d24ca98d3b3df5bcb94258e435b70e57c378ba06f0b246a670e2e5f2"
     },
     {
       "id": "chopin-waltz-op-64-2",
       "title": "Waltz in C-sharp minor, Op. 64 No. 2",
       "composer": "Frédéric Chopin",
       "level": 5,
-      "source": "PDMX, MuseScore score 6110150",
+      "source": "PDMX, MuseScore score 4914020",
       "licence": "CC0 1.0",
       "file": "scores/chopin-waltz-op-64-2.mxl",
-      "bytes": 26830,
-      "sha256": "d8dd8b914e08f37ca3eb40abef797f5922dd620dee2eb9938f83064650e8c8a3"
+      "bytes": 26602,
+      "sha256": "13e9e85cee260934868515e0616b8cc4bb883358f8e3a154e227ab502e3d46c2"
     },
     {
       "id": "mendelssohn-op-19-3",
@@ -606,8 +606,8 @@
       "source": "PDMX, MuseScore score 5361920",
       "licence": "CC0 1.0",
       "file": "scores/mendelssohn-op-19-3.mxl",
-      "bytes": 23343,
-      "sha256": "658f9337fd479d67a253045678f662c9706277bc709563a332dda988820a6660"
+      "bytes": 23357,
+      "sha256": "099f8716c92419ef881664fb5ebf61c063619c2ad9fccd6a1ef57e28752778e5"
     },
     {
       "id": "chopin-nocturne-op-27-2",
@@ -617,8 +617,8 @@
       "source": "PDMX, MuseScore score 4910730",
       "licence": "CC0 1.0",
       "file": "scores/chopin-nocturne-op-27-2.mxl",
-      "bytes": 34463,
-      "sha256": "31a363196f99a6015dbcf8d29109e10190d7dea97fc278e69447538ebdf8a3c1"
+      "bytes": 32728,
+      "sha256": "f846a9c17f2e0c1f8acb32cc61a3d9eaa2b5ad7e1087c7ff120ae7c33d00ae96"
     },
     {
       "id": "joplin-maple-leaf",
@@ -628,8 +628,8 @@
       "source": "PDMX, MuseScore score 529121",
       "licence": "CC0 1.0",
       "file": "scores/joplin-maple-leaf.mxl",
-      "bytes": 19095,
-      "sha256": "82ccf355e003688e36a63151b52a70e8475715665b85cacfcbdfc13d0c8c8da3"
+      "bytes": 19151,
+      "sha256": "effad300ce966735bf06f74a62c5d3cc1502b35c31e5077ba025a6e5057ece1e"
     },
     {
       "id": "brahms-op-10-1",
@@ -639,8 +639,8 @@
       "source": "PDMX, MuseScore score 6348501",
       "licence": "CC0 1.0",
       "file": "scores/brahms-op-10-1.mxl",
-      "bytes": 25544,
-      "sha256": "2a531d06c1a1ff0a8889826722c732d4d72693b202ad6657abe8671471ece8e6"
+      "bytes": 25210,
+      "sha256": "43cad70aed4789b4ffb42e8ce1d57049de08dcc1c7fa1bc7d45fd6492b0765e2"
     },
     {
       "id": "scriabin-op-8-12",
@@ -650,19 +650,19 @@
       "source": "PDMX, MuseScore score 6325171",
       "licence": "CC0 1.0",
       "file": "scores/scriabin-op-8-12.mxl",
-      "bytes": 35726,
-      "sha256": "252aa5ae81e8a801da3192023c597f698c7556acf7a31153992dae192bc5a19d"
+      "bytes": 34572,
+      "sha256": "fb106e59de1321d7416351abd7002656bc9ccb619d6083e2c86318ff1b794073"
     },
     {
-      "id": "chopin-polonaise-op-53",
-      "title": "Polonaise in A-flat major, Op. 53",
-      "composer": "Frédéric Chopin",
+      "id": "brahms-op-39-15",
+      "title": "Waltz in A-flat major, Op. 39 No. 15",
+      "composer": "Johannes Brahms",
       "level": 5,
-      "source": "PDMX, MuseScore score 1800506",
+      "source": "PDMX, MuseScore score 675591",
       "licence": "CC0 1.0",
-      "file": "scores/chopin-polonaise-op-53.mxl",
-      "bytes": 81542,
-      "sha256": "645c88b65914b317fcb2ae7f871fd9552d19c7fa63b90a09f4b57376c14157d7"
+      "file": "scores/brahms-op-39-15.mxl",
+      "bytes": 8620,
+      "sha256": "abb09cb098b469405c74ec50c9bca2377a28273fcb2433f3707ed264e89fe9c8"
     }
   ]
 }
