@@ -17,7 +17,9 @@
 //! next ones "Name (2)"...
 //!
 //! The sustain pedal (controller 64) is handed on too, as a [`Pedal`] of its own: down while it
-//! is down on any keyboard.
+//! is down on any keyboard, and from a keyboard that holds it. When that one lets it up and another
+//! holds it still, it is handed on again, from the other: MIDI out does not send a piano its own
+//! pedal, so it must know when the pedal is no more than that (`Live::pedal` there).
 //!
 //! The messages come on the MIDI library's threads, one per port, never the window's: nothing
 //! there calls GPUI. A key held on two keyboards is let go when the last one lets go of it, and
@@ -43,7 +45,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::midi_out::{self, OnMessage, PortInfo, Ports};
+use crate::midi_out::{self, OnMessage, PEDAL_DOWN, PortInfo, Ports};
 
 /// How often the ports are listed.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
@@ -70,7 +72,8 @@ pub trait Keys: Send + Sync {
     /// A key played on the input port `from`. Called on MIDI's threads, never the window's, one
     /// at a time: it must not wait for the window.
     fn played(&self, played: Played, from: &PortInfo);
-    /// The pedal moved, on `from`; as [`Keys::played`].
+    /// The pedal moved, or is held by another port than it was: `from` is the port that holds it,
+    /// or the last one to let it up; as [`Keys::played`].
     fn pedal(&self, pedal: Pedal, from: &PortInfo);
 }
 
@@ -126,14 +129,26 @@ struct Listened {
     pedal: u8,
 }
 
+/// The connection the pedal is held on: `holder`, the one it was held on, for as long as its pedal
+/// is down, else the one whose pedal is the most down; none when every pedal is up.
+fn holding(connections: &[Listened], holder: Option<u64>) -> Option<&Listened> {
+    connections
+        .iter()
+        .find(|c| Some(c.serial) == holder && c.pedal >= PEDAL_DOWN)
+        .or_else(|| connections.iter().max_by_key(|c| c.pedal))
+        .filter(|c| c.pedal > 0)
+}
+
 /// The keys held on each connection, and where they go.
 struct Hub {
     keys: Option<(u64, Arc<dyn Keys>)>,
     connections: Vec<Listened>,
     /// On how many connections each key is held.
     count: [u8; 128],
-    /// The pedal as it was handed on last: the most down of the connections'.
+    /// The pedal as it was handed on last: its holder's (see [`holding`]).
     pedal: u8,
+    /// The connection it was handed on from, by its serial; none while it is up.
+    holder: Option<u64>,
 }
 
 impl Default for Hub {
@@ -143,6 +158,7 @@ impl Default for Hub {
             connections: Vec::new(),
             count: [0; 128],
             pedal: 0,
+            holder: None,
         }
     }
 }
@@ -197,15 +213,20 @@ impl Hub {
         }
     }
 
-    /// A connection's pedal moved, or it went: the pedal is handed on if that changes it.
-    fn pedal_moved(&mut self, from: &PortInfo, at: Instant) {
-        let value = self.connections.iter().map(|c| c.pedal).max().unwrap_or(0);
-        if value == self.pedal {
+    /// The pedal of the connection on `moved` moved, or that connection went: the pedal is handed
+    /// on if that changes it, or who holds it.
+    fn pedal_moved(&mut self, moved: &PortInfo, at: Instant) {
+        let holding = holding(&self.connections, self.holder);
+        // The holder's own, not the most down: another's value is never told as the holder's.
+        let value = holding.map_or(0, |c| c.pedal);
+        let holder = holding.map(|c| c.serial);
+        if value == self.pedal && holder == self.holder {
             return;
         }
         self.pedal = value;
+        self.holder = holder;
         if let Some((_, keys)) = &self.keys {
-            keys.pedal(Pedal { value, at }, from);
+            keys.pedal(Pedal { value, at }, holding.map_or(moved, |c| &c.port));
         }
     }
 
@@ -335,10 +356,8 @@ impl MidiIn {
     pub fn attach(&self, keys: Arc<dyn Keys>) -> Attached {
         let id = self.0.attachments.fetch_add(1, Relaxed) + 1;
         let mut hub = lock(&self.0.hub);
-        // A pedal held already is told, from the keyboard that holds it most.
-        if hub.pedal > 0
-            && let Some(from) = hub.connections.iter().max_by_key(|c| c.pedal)
-        {
+        // A pedal held already is told, from the keyboard that holds it.
+        if let Some(from) = holding(&hub.connections, hub.holder) {
             let pedal = Pedal {
                 value: hub.pedal,
                 at: Instant::now(),
@@ -585,7 +604,10 @@ mod tests {
         // The other keyboard holds it still.
         ports.send_from(KEYSTATION, &[0xB0, 64, 0]);
         ports.send_from(VMPK, &[0xB0, 64, 0]);
-        assert_eq!(keys.pedals(), [127, 0]);
+        // Never up in between: told again, from the one that holds it now.
+        assert_eq!(keys.pedals(), [127, 127, 0]);
+        let from: Vec<String> = keys.1.lock().unwrap().iter().map(|p| p.1.clone()).collect();
+        assert_eq!(from, [KEYSTATION, VMPK, VMPK]);
         assert!(keys.1.lock().unwrap()[0].0.at >= before);
         // Not among the keys.
         assert!(keys.keys().is_empty());

@@ -212,7 +212,8 @@ Known limits:
   the piece it is let up for you, which also ends the notes you hold by the pedal alone (a key you let
   go in the pause included), and it is down again once the piece plays on, or you strike a key or
   move the pedal. The pedal of the very piano the piece
-  goes to is its own: it may still hold the piece's notes until you let it up.
+  goes to is its own: it may still hold the piece's notes until you let it up, and another
+  keyboard's pedal moved while it is down may reach the piano only once it goes up.
 
 ## MIDI out and the settings
 
