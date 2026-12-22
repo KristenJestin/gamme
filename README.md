@@ -200,7 +200,7 @@ piano, at the shortest buffer the audio device takes (256 frames, about 5 ms, wh
 MIDI output. On the built-in piano your keys and pedal are apart from the piece's notes: a key you
 hold is not cut by the piece ending its own note on that key, by a pause or by a seek, a key you
 let go does not cut the piece's note on it, and your pedal holds your notes only. The keys held
-and the pedal down on a keyboard that is unplugged are let go, within a second. Each key and each
+and the pedal down on a keyboard that is unplugged are let go, within about a fifth of a second. Each key and each
 move of the pedal is stamped with the instant it arrived: the judge places each key on the
 piece's clock at that instant (Judgements, below).
 
@@ -211,9 +211,10 @@ listened to, and ALSA's **Midi Through** only when it is the port chosen.
 
 Known limits:
 
-- a keyboard unplugged is seen within a second, so its keys and pedal are let go up to a second
-  late; one unplugged and plugged back within that second may stay silent until it is unplugged
-  longer (or the input is chosen again in the settings);
+- a keyboard unplugged is seen within about a fifth of a second, so its keys and pedal are let go
+  up to that late; one that goes and comes back faster still (a loose cable) may stay silent, what
+  was held on it still held, until it is unplugged longer (or another input is chosen in the
+  settings, then this one again);
 - on a MIDI output your sustain pedal goes on the piece's channel, so while you hold it the
   piece's notes ring on too, as they would on the piano itself. On a pause, a seek or the end of
   the piece it is let up for you, which also ends the notes you hold by the pedal alone (a key you let

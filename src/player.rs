@@ -538,8 +538,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::midi_in::{self, MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
-    use crate::midi_out::{MidiOut, PEDAL_DOWN};
+    use crate::midi_out::{MidiOut, PEDAL_DOWN, PortInfo};
     use crate::piano::{Renderer, Sink};
     use crate::soundfont::{Archive, Error};
     use crate::timeline::{Hand, Note};
@@ -1033,6 +1034,78 @@ mod tests {
         player.keys().note(60, 90, "40:0");
         assert_eq!(piano.ringing(), [60]);
         player.keys().note(60, 0, "40:0");
+        assert!(piano.ringing().is_empty());
+        drop(player);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// MIDI in's keys and pedal, to the player's output, as the play screen hands them on.
+    struct ToPlayer(Keys);
+
+    impl midi_in::Keys for ToPlayer {
+        fn played(&self, played: Played, from: &PortInfo) {
+            self.0.note(played.key, played.velocity, &from.id);
+        }
+
+        fn pedal(&self, pedal: Pedal, from: &PortInfo) {
+            self.0.pedal(pedal.value, &from.id);
+        }
+    }
+
+    /// A piano that is both a keyboard and the output, unplugged with its pedal down and plugged
+    /// back within a second, while another keyboard plays.
+    #[test]
+    fn a_quick_replug_with_the_pedal_down_does_not_sustain_the_other_keyboard() {
+        const PIANO: &str = "Test piano 20:0";
+        const KEYBOARD: &str = "Test keyboard 40:0";
+        let data = temp("player-quick-replug");
+        let piano = Arc::new(Deviceless::default());
+        let ports = Arc::new(FakePorts::new(&[PIANO], &[KEYBOARD]));
+        ports.plug_input(PIANO, "20:0");
+        let player = Player::new(
+            timeline(),
+            data.clone(),
+            font(),
+            Arc::new(Serves(Arc::new(AtomicBool::new(true)))),
+            Arc::new(MidiOut::new(
+                ports.clone(),
+                "Test piano".into(),
+                piano.clone(),
+            )),
+        );
+        player.warm();
+        until("the MIDI output", || player.sound() == Sound::Ready);
+        let midi = MidiIn::start(ports.clone(), || None);
+        let _attached = midi.attach(Arc::new(ToPlayer(player.keys())));
+        until("both keyboards", || ports.listened().len() == 2);
+
+        assert!(ports.send_from(PIANO, &[0xB0, 64, 127]));
+        // Right after a look, so that one a second later would find it back.
+        let looks = ports.looks();
+        until("a look", || ports.looks() > looks);
+        let unplugged = Instant::now();
+        ports.unplug_input(PIANO);
+        ports.break_wires();
+        // What is sent to it fails: the output is lost.
+        ports.send_from(KEYBOARD, &[0x90, 62, 90]);
+        ports.send_from(KEYBOARD, &[0x80, 62, 0]);
+        // The built-in piano takes over, handed the pedal if it is still down.
+        until("the built-in piano", || {
+            player.sound() == Sound::Ready && player.output_label().is_none()
+        });
+        std::thread::sleep(Duration::from_millis(600).saturating_sub(unplugged.elapsed()));
+        ports.plug_input(PIANO, "20:0");
+
+        ports.send_from(KEYBOARD, &[0x90, 60, 90]);
+        assert_eq!(piano.ringing(), [60]);
+        ports.send_from(KEYBOARD, &[0x80, 60, 0]);
+        assert!(piano.ringing().is_empty(), "no pedal holds it");
+        // The other keyboard's own pedal is the one that counts.
+        ports.send_from(KEYBOARD, &[0xB0, 64, 127]);
+        ports.send_from(KEYBOARD, &[0x90, 64, 90]);
+        ports.send_from(KEYBOARD, &[0x80, 64, 0]);
+        assert_eq!(piano.ringing(), [64]);
+        ports.send_from(KEYBOARD, &[0xB0, 64, 0]);
         assert!(piano.ringing().is_empty());
         drop(player);
         let _ = std::fs::remove_dir_all(data);

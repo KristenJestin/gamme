@@ -1086,6 +1086,41 @@ mod tests {
         assert_eq!(live.pop(), None);
     }
 
+    /// Keys that no output reads, until the ring takes no more.
+    fn fill(live: &LiveKeys) {
+        while live.push(60, 90) {}
+    }
+
+    #[test]
+    fn a_pedal_moved_with_the_ring_full_is_not_lost_as_the_output_opens() {
+        for (before, moved) in [(0, 127), (127, 0)] {
+            // Just before it opens: the ring drops the move, the output starts with it.
+            let live = LiveKeys::default();
+            live.push_pedal(before);
+            fill(&live);
+            assert!(!live.push_pedal(moved), "full");
+            let (renderer, _, _) = rig(vec![]);
+            let mut renderer = renderer.with_live(live);
+            run(&mut renderer, 1, 100);
+            let start: &[Call] = if moved > 0 {
+                &[Call::Pedal(127, 0)]
+            } else {
+                &[]
+            };
+            assert_eq!(renderer.sink.calls, start);
+
+            // Just after: the ring has room again.
+            let live = LiveKeys::default();
+            live.push_pedal(before);
+            fill(&live);
+            let (renderer, _, _) = rig(vec![]);
+            let mut renderer = renderer.with_live(live.clone());
+            assert!(live.push_pedal(moved));
+            run(&mut renderer, 1, 100);
+            assert_eq!(renderer.sink.calls.last(), Some(&Call::Pedal(moved, 0)));
+        }
+    }
+
     #[test]
     fn the_buffer_asked_for_is_small_within_what_the_device_takes() {
         use cpal::{BufferSize, SupportedBufferSize};

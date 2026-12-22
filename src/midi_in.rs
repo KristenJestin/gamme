@@ -5,12 +5,12 @@
 //! ([`Keys`], the play screen), which lights the key, sounds it on the player's output and keeps it
 //! for the game.
 //!
-//! One thread watches the ports for as long as the app runs: it lists them every second through
-//! the one listing client [`Ports`] keeps (a client made for each look is one that other MIDI
-//! software sees come and go), connects what is new and lets go of what is gone. A list that
+//! One thread watches the ports for as long as the app runs: it lists them five times a second
+//! through the one listing client [`Ports`] keeps (a client made for each look is one that other
+//! MIDI software sees come and go), connects what is new and lets go of what is gone. A list that
 //! cannot be read changes nothing: not knowing is not a port gone. A port that cannot be
-//! connected to is not tried again until it is unplugged or the choice changes: trying each
-//! second would make a client each second.
+//! connected to is not tried again until it is unplugged or the choice changes: trying at each
+//! look would make a client at each look.
 //!
 //! Identical keyboards (the same name past ALSA's numbers) are each listened to, and the one
 //! chosen is kept as `midi_out::keys` names it: the first by ALSA's numbers by its plain name, the
@@ -27,11 +27,13 @@
 //!
 //! Known limits, both from looking at the list rather than being told:
 //! - a port unplugged is seen at the next look, so its keys and its pedal are let go up to a
-//!   second late;
+//!   fifth of a second late;
 //! - a keyboard unplugged and plugged back between two looks, at the same address (ALSA often
 //!   gives it the same "client:port" again) and so the same name, looks as if it never went: the
-//!   connection kept is the old one, whose subscription went with the old port, and the keyboard
-//!   stays silent until it is unplugged for longer than a look or the choice changes.
+//!   connection kept is the old one, whose subscription went with the old port. The keyboard stays
+//!   silent, and its keys and pedal held if they were down, until it is unplugged for longer than a
+//!   look or another port is chosen in its place. The looks are close enough together that a replug
+//!   by hand should not be that quick.
 //!
 //! ALSA announces the ports that come and go (its System Announce port); listening to it would
 //! end both, but `midir` does not expose it.
@@ -47,8 +49,9 @@ use std::time::{Duration, Instant};
 
 use crate::midi_out::{self, OnMessage, PEDAL_DOWN, PortInfo, Ports};
 
-/// How often the ports are listed.
-const WATCH_EVERY: Duration = Duration::from_secs(1);
+/// How often the ports are listed: less than it takes to unplug a keyboard and plug it back, which
+/// nothing tells but a look in between.
+const WATCH_EVERY: Duration = Duration::from_millis(200);
 /// The client ALSA's loopback port belongs to.
 const THROUGH: &str = "Midi Through";
 
@@ -642,6 +645,25 @@ mod tests {
         until("the pedal up", || keys.pedals() == [100, 0]);
         let pedal = keys.1.lock().unwrap();
         assert_eq!(pedal[1].1, KEYSTATION, "from the port that went");
+    }
+
+    /// At the pace the app looks, not the tests'.
+    #[test]
+    fn a_keyboard_plugged_back_within_a_second_lets_its_pedal_up_and_is_listened_to_again() {
+        let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
+        let midi = MidiIn::start(ports.clone(), || None);
+        let keys = Arc::new(Recorder::default());
+        let _attached = midi.attach(keys.clone());
+        listening(&midi, &[KEYSTATION]);
+        ports.send_from(KEYSTATION, &[0xB0, 64, 127]);
+        // Right after a look, so that one a second later would find it back.
+        looked(&ports, 1);
+        ports.unplug_input(KEYSTATION);
+        std::thread::sleep(Duration::from_millis(600));
+        ports.plug_input(KEYSTATION, "40:0");
+        looked(&ports, 2);
+        assert_eq!(keys.pedals(), [127, 0]);
+        assert_eq!(ports.input_connections(), 2, "connected to again");
     }
 
     #[test]
