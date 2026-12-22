@@ -7,8 +7,8 @@
 #   … | sh -s -- --version 0.2.0-beta.12
 #   ./install.sh [options]            the same from a clone
 # The archive's SHA-256 sum is checked before anything is installed.
-# The launcher's entry and icon go to $XDG_DATA_HOME; the beta channel is kept in $XDG_STATE_HOME
-# when it gave a stable release (`remember_beta`). `GAMME_RELEASES` names another place of
+# The launcher's entry and icon go to $XDG_DATA_HOME; what `gamme
+# update` remembers in $XDG_STATE_HOME follows the channel installed here. `GAMME_RELEASES` names another place of
 # the releases' API (for tests). Everything is in `main`, called on the last line: a download cut
 # short runs nothing.
 set -eu
@@ -356,12 +356,14 @@ main() {
   desktop_files "$work/unpacked/$folder" "$bin/gamme" "$data" ||
     echo "install.sh: the launcher entry was not written: see above." >&2
   say "Installed ${folder#gamme-} in $bin (gamme)."
-  if [ "$channel" = beta ]; then
-    case "${folder#gamme-}" in
-      *-*) ;;
-      *) remember_beta "$state/gamme" 2>/dev/null ||
-        say "install.sh: the beta channel was not remembered: say \`gamme update --channel beta\` once." >&2 ;;
-    esac
+  # A channel installed is chosen: what `gamme update` remembered of another is forgotten, as the
+  # binary says its own. But a stable release the beta channel gave says stable: beta is kept.
+  if [ -z "$version" ]; then
+    case "$channel ${folder#gamme-}" in
+      "beta "*-* | stable\ * | alpha\ *) rm -f "$state/gamme/update-channel.json" 2>/dev/null ;;
+      *) remember_beta "$state/gamme" 2>/dev/null ;;
+    esac ||
+      say "install.sh: the $channel channel was not remembered: say \`gamme update --channel $channel\` once." >&2
   fi
   # Installed is installed: a binary that cannot run here (a system library missing) is said,
   # not undone.

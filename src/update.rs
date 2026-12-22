@@ -294,6 +294,18 @@ fn latest_published(releases: &[Value]) -> Option<String> {
         .map(|(_, url)| url)
 }
 
+/// Whether a tag is a beta's, `v0.2.0-beta.12`: its pre-release whole, as the alpha of a branch may
+/// be named like one (`v0.2.0-alpha.feat-7-beta.3`).
+fn is_beta(tag: &str) -> bool {
+    tag.strip_prefix('v')
+        .and_then(|version| Version::parse(version).ok())
+        .and_then(|version| {
+            let n = version.pre.as_str().strip_prefix("beta.")?;
+            Some(!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .unwrap_or(false)
+}
+
 /// The archive of the higher version of the two: the beta channel's, from its latest beta and the
 /// latest stable release, so that it never lags behind stable (`0.2.0` is above `0.2.0-beta.12`).
 fn highest(beta: Option<String>, stable: Option<String>) -> Option<String> {
@@ -375,7 +387,7 @@ fn archive_url(channel: &str, branch: Option<&str>) -> Result<String> {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter(|r| r["tag_name"].as_str().is_some_and(|t| t.contains("-beta.")))
+                    .filter(|r| r["tag_name"].as_str().is_some_and(is_beta))
                     .cloned()
                     .collect::<Vec<_>>(),
             );
@@ -553,6 +565,19 @@ mod tests {
             Some("0.1.2-beta.3"),
             "published last, not the highest, not the draft"
         );
+    }
+
+    #[test]
+    fn an_alpha_of_a_branch_named_beta_is_no_beta() {
+        assert!(is_beta("v0.2.0-beta.12"));
+        for other in [
+            "v0.2.0-alpha.feat-7-beta.3",
+            "v0.2.0",
+            "v0.2.0-beta.x",
+            "0.2.0-beta.1",
+        ] {
+            assert!(!is_beta(other), "{other}");
+        }
     }
 
     #[test]

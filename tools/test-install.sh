@@ -156,6 +156,7 @@ make_archive 0.1.1 stable
 make_archive 0.2.0-beta.12 beta
 make_archive 0.1.2-beta.3 beta
 make_archive 0.1.2 stable
+make_archive 0.2.0-alpha.feat-7-beta.3 alpha
 make_archive 0.2.0-beta.13 beta
 make_archive 0.2.0-alpha.feat-a-b.3 alpha
 make_archive 0.2.0-alpha.feat-a-b.10 alpha
@@ -166,6 +167,7 @@ make_archive 0.4.0 stable wrong-sum
 
 releases() {
   cat <<'EOF'
+0.2.0-alpha.feat-7-beta.3 2026-11-10T13:00:00Z
 0.2.0-beta.13 null
 0.2.0-alpha.feat-a-b.3 2026-11-10T12:00:00Z
 0.1.2-beta.3 2026-11-10T09:00:00Z
@@ -321,6 +323,12 @@ api_root=released
 install_sh --channel beta
 check "beta: a stable release above the last beta is installed" eval 'exited 0 && installed "gamme 0.1.2 (stable, 0123456789ab)"'
 check "beta: the channel kept for gamme update stays beta" chosen '"channel":"beta"'
+check "beta: the channel is kept in a private file and folder" \
+  eval '[ "$(stat -c %a "$state/gamme" "$state/gamme/update-channel.json" | tr "\n" " ")" = "700 600 " ]'
+install_sh --version 0.1.2
+check "--version leaves the channel kept as it is" chosen '"channel":"beta"'
+install_sh
+check "stable: installed after beta, beta is not followed any more" eval 'exited 0 && nothing_chosen'
 api_root=only-stable
 install_sh --channel beta
 check "beta: with no beta published, the stable release" eval 'exited 0 && installed "gamme 0.1.1 (stable, 0123456789ab)"'
