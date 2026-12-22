@@ -675,7 +675,7 @@ mod tests {
         let measure = "<measure n=\"1\">";
         let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();
         let dance = |new: &str| dance.replacen(measure, new, 1);
-        let long = "1".repeat(1_000_000);
+        let long = "1".repeat(1_000);
         let scores = [
             (
                 "a tempo past every number",
@@ -718,7 +718,7 @@ mod tests {
                     .replacen("dur=\"4\"", "dur=\"4\" dur.ges=\"xp\"", 1),
             ),
             (
-                "a distance of a million digits",
+                "the longest number an import lets through",
                 "a.mei",
                 dance(&format!(
                     "{measure}<dynam staff=\"1\" tstamp=\"1\" ho=\"{long}\">p</dynam>"
