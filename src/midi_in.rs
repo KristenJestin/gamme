@@ -32,8 +32,8 @@
 //!   gives it the same "client:port" again) and so the same name, looks as if it never went: the
 //!   connection kept is the old one, whose subscription went with the old port. The keyboard stays
 //!   silent, and its keys and pedal held if they were down, until it is unplugged for longer than a
-//!   look or another port is chosen in its place. The looks are close enough together that a replug
-//!   by hand should not be that quick.
+//!   look or a port is chosen, the same one included ([`MidiIn::choose`]). The looks are close
+//!   enough together that a replug by hand should not be that quick.
 //!
 //! ALSA announces the ports that come and go (its System Announce port); listening to it would
 //! end both, but `midir` does not expose it.
@@ -47,11 +47,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::midi_out::{self, OnMessage, PEDAL_DOWN, PortInfo, Ports};
+use crate::midi_out::{self, OnMessage, PEDAL_DOWN, PortInfo, Ports, WATCH_EVERY};
 
-/// How often the ports are listed: less than it takes to unplug a keyboard and plug it back, which
-/// nothing tells but a look in between.
-const WATCH_EVERY: Duration = Duration::from_millis(200);
 /// The client ALSA's loopback port belongs to.
 const THROUGH: &str = "Midi Through";
 
@@ -322,6 +319,7 @@ impl MidiIn {
             every,
             connections: Vec::new(),
             refused: Vec::new(),
+            afresh: false,
             serials: 0,
             #[cfg(test)]
             listening: listening.clone(),
@@ -346,7 +344,8 @@ impl MidiIn {
         }))
     }
 
-    /// Listens to `port` only (as the settings keep it), or to every port.
+    /// Listens to `port` only (as the settings keep it), or to every port. Each is connected to
+    /// afresh, even one listened to already: its connection may be dead without a sign of it.
     pub fn choose(&self, port: Option<String>) {
         if let Ok(wake) = self.0.wake.lock()
             && let Some(wake) = wake.as_ref()
@@ -418,6 +417,8 @@ struct Watcher {
     connections: Vec<Connection>,
     /// The ports that could not be connected to, not tried again while they are listed.
     refused: Vec<PortInfo>,
+    /// A port was just chosen: the next list that can be read keeps no connection.
+    afresh: bool,
     serials: u64,
     #[cfg(test)]
     listening: Arc<Mutex<Vec<PortInfo>>>,
@@ -432,6 +433,7 @@ impl Watcher {
                     choice = chosen;
                     // A new choice tries every port again.
                     self.refused.clear();
+                    self.afresh = true;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 // MIDI in is gone: the app is.
@@ -450,9 +452,10 @@ impl Watcher {
         };
         self.refused.retain(|port| list.contains(port));
         let wanted = wanted(&list, choice);
+        let afresh = std::mem::take(&mut self.afresh);
         let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.connections)
             .into_iter()
-            .partition(|connection| wanted.contains(&&connection.port));
+            .partition(|connection| !afresh && wanted.contains(&&connection.port));
         self.connections = kept;
         for connection in gone {
             self.close(connection);

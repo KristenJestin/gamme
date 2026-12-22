@@ -15,8 +15,10 @@
 //! the piece's: a pause or a seek does not cut a key the player holds.
 //!
 //! A port that disappears is told by a failed send, or by the port missing from the list (an
-//! unplugged USB piano does not always fail a send), which a thread of its own looks at: `lost` is
-//! set, nothing is sent any more, and the player goes on with the built-in piano and says so.
+//! unplugged USB piano does not always fail a send), which a thread of its own looks at five times a
+//! second: `lost` is set, nothing is sent any more, and the player goes on with the built-in piano
+//! and says so. A piano plugged back at the same address between two looks is not seen: what is sent
+//! goes nowhere and does not fail.
 //! Each output has its own `lost` flag (`player.rs`), so that one that is closing cannot say the
 //! output that took its place is lost.
 //!
@@ -74,8 +76,9 @@ const MAX_CATCH_UP: usize = 50;
 const PEDAL_UP: Duration = Duration::from_millis(50);
 /// The sustain pedal is down from this value on.
 pub const PEDAL_DOWN: u8 = 64;
-/// How often the thread looks for its port in the list.
-const WATCH_EVERY: Duration = Duration::from_secs(1);
+/// How often the ports are listed, the output's by its thread and the inputs by MIDI in's: less
+/// than it takes to unplug a piano and plug it back, which nothing tells but a look in between.
+pub const WATCH_EVERY: Duration = Duration::from_millis(200);
 
 /// A MIDI port, as the system lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
