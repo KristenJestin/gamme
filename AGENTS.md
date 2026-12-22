@@ -130,7 +130,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 Besides `src/`:
 
 - `crates/verovio-sys/`: Verovio, compiled from its sources (`verovio/`, a git submodule never
-  changed here) with one correction, and the bridge to it; its README says what is whose and how to
+  changed here) with a few corrections, and the bridge to it; its README says what is whose and how to
   move to another version.
 - `tests/fixtures/`: the small scores the library's tests import (written by hand, free to
   redistribute): one of each kind, and broken ones; and the pieces the score's, the timeline's and the play screen's tests read (a

@@ -424,7 +424,8 @@ fn musicxml(document: &Document) -> Result<Read, String> {
     let apart = |measure: Node| measure.attribute("non-controlling") == Some("yes");
     if parts().count() > 1 && parts().any(|part| part.children().any(apart)) {
         return Err(
-            "is MusicXML whose parts have barlines of their own, which Gamme cannot draw".into(),
+            "has instruments whose measures do not start together: Gamme cannot read such a score"
+                .into(),
         );
     }
     let title = first_text(document, "work-title")
@@ -632,7 +633,7 @@ mod tests {
         assert!(read("a.musicxml", alone.as_bytes()).is_ok());
         let two = alone.replace("</score-partwise>", "<part id=\"P2\"/></score-partwise>");
         let why = read("a.musicxml", two.as_bytes()).unwrap_err();
-        assert!(why.contains("barlines"), "{why}");
+        assert!(why.contains("do not start together"), "{why}");
     }
 
     #[test]

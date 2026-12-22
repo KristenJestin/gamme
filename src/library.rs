@@ -12,13 +12,13 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
+use std::fs::{self, TryLockError};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -486,8 +486,9 @@ impl Library {
         self.root.join(&piece.id).join(&piece.file)
     }
 
-    /// Reads a piece's metadata, changes it and writes it again. One change at a time: two at once (the hands and the practice kept off the main thread, a piece marked
-    /// played) would each write what it read, and the one written last lose the other's.
+    /// Reads a piece's metadata, changes it and writes it again. One change at a time:
+    /// two at once (the hands and the practice kept off the main thread, a piece marked played)
+    /// would each write what it read, and the one written last lose the other's.
     fn change(&self, id: &str, change: impl FnOnce(&mut Piece)) -> io::Result<()> {
         check_id(id)?;
         let _turn = turn(&self.root);
@@ -520,15 +521,30 @@ fn check_id(id: &str) -> io::Result<()> {
 }
 
 /// The turn of one change of the library in `root`: in this process ([`CHANGES`]), then among all the
-/// Gammes open, by a lock on the folder, which goes with the process that has it. Without that
-/// one (no folder yet, a file system that has none), the change is made all the same.
+/// Gammes open, by a lock on the folder, which goes with the process that has it. A change lasts
+/// milliseconds: one that is still not over after [`OTHERS`] is of a Gamme that hangs. Then, or
+/// without that lock (no folder yet, a file system that has none), the change is made all the same.
 fn turn(root: &Path) -> (MutexGuard<'static, ()>, Option<fs::File>) {
     let here = CHANGES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let folder = fs::File::open(root).ok();
-    (here, folder.filter(|folder| folder.lock().is_ok()))
+    let asked = Instant::now();
+    let folder = fs::File::open(root).ok().filter(|folder| {
+        loop {
+            match folder.try_lock() {
+                Ok(()) => return true,
+                Err(TryLockError::WouldBlock) if asked.elapsed() < OTHERS => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return false,
+            }
+        }
+    });
+    (here, folder)
 }
+
+/// The longest a change waits for those of another Gamme.
+const OTHERS: Duration = Duration::from_secs(2);
 
 /// The process that made the folder `name`, as [`Library::keep`] and [`Library::remove`] name
 /// theirs: `.import-<id>-<process>-<count>`, `.removed-<id>-<process>-<count>`.
@@ -812,6 +828,16 @@ mod tests {
             removing.join().unwrap().unwrap();
         });
         assert_eq!(library.piece(&id), None);
+    }
+
+    #[test]
+    fn a_gamme_that_hangs_holds_no_change_back() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        let other = fs::File::open(&library.root).unwrap();
+        other.lock().unwrap();
+        library.mark_played(&id, 1_000).unwrap();
+        assert_eq!(library.piece(&id).unwrap().last_played, Some(1_000));
     }
 
     #[test]

@@ -3485,7 +3485,7 @@ mod tests {
             ("score.mid", long, "too large"),
             ("score.mid", tracks, "too many tracks"),
             ("score.mei", lines.into_bytes(), "too many octave lines"),
-            ("score.mxl", mxl(&apart), "barlines of their own"),
+            ("score.mxl", mxl(&apart), "do not start together"),
         ] {
             let home = tempfile::tempdir().unwrap();
             let ways = ways_in(home.path(), name, &bytes);
