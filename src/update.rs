@@ -1594,12 +1594,7 @@ mod tests {
         let offer = newer(check(&fake));
         let watch = Watch::default();
         let error = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while watch.received() == 0 {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                watch.cancel();
-            });
+            scope.spawn(|| cancel_at(&fake, ".tar.gz", &watch));
             here.install(&offer, &watch).unwrap_err().to_string()
         });
         assert_eq!(error, Cancelled.to_string());
