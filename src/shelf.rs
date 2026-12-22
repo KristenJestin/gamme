@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{Toast, toast};
-use gpui_kit::{App, AppContext as _, Context, EventEmitter};
+use gpui_kit::{App, Context, EventEmitter};
 
 use crate::library::{Library, Piece};
 use crate::progress::{Glance, Store};
@@ -784,7 +784,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui_kit::{Entity, TestAppContext};
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
     use super::*;
     use crate::repositories::testing::{ADDRESS, World, score};

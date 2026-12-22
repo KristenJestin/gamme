@@ -209,10 +209,10 @@ impl Library {
         let existing = read_piece(&folder);
         // Another piece than the one asked for: one the player imported, or another repository's.
         if let Some(piece) = &existing
-            && !piece
+            && piece
                 .source
                 .as_ref()
-                .is_some_and(|it| (&it.repository, &it.key) == (&source.repository, &source.key))
+                .is_none_or(|it| (&it.repository, &it.key) != (&source.repository, &source.key))
         {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,

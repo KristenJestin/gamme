@@ -743,7 +743,7 @@ impl Render for RepositoriesPage {
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use gpui_design_system::{Identity, Theme};
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
 
     use super::{At, RepositoriesPage};
