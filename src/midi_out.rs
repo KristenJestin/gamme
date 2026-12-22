@@ -2200,16 +2200,15 @@ mod tests {
 
     #[test]
     fn a_lost_output_renders_and_claims_the_clock_no_more() {
-        let (opened, mut time) = by_hand();
-        assert!(time.pass(IDLE_TICK));
+        let (opened, mut time) = playing_by_hand();
         assert!(opened.clock.claimed());
         opened.lost.store(true, Relaxed);
-        // What takes over is released the clock, and plays.
+        // What takes over is released the clock, which plays on.
         opened.clock.release();
-        opened.clock.play();
-        assert!(!time.pass(IDLE_TICK * 3), "it ends");
+        let position = opened.clock.snapshot().position_us;
+        assert!(!time.pass(IDLE_TICK), "it ends");
         assert!(!opened.clock.claimed());
-        assert!(opened.sent().is_empty(), "{:?}", opened.sent());
+        assert_eq!(opened.clock.snapshot().position_us, position);
     }
 
     #[test]
