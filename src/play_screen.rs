@@ -3410,7 +3410,7 @@ mod tests {
         table.click("rail-leave");
         table.click("play-hands");
         table.resize(1100., 480.);
-        let wide = |table: &mut Table<'_>| table.bounds(("score-page", 0)).size.width;
+        let wide = |table: &mut Table<'_>| table.bounds(("score-page", 0usize)).size.width;
         let whole = wide(&mut table);
         assert!(whole < px(1000.), "{whole:?}: smaller already");
         table.press("-");
