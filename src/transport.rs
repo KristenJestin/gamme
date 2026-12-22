@@ -491,12 +491,12 @@ impl Transport {
                     div()
                         .flex()
                         .items_baseline()
-                        .gap(space::XS)
+                        .gap(space::SM)
                         .pixel_text()
                         .whitespace_nowrap()
                         .child(div().text_color(p.mute).child(what))
                         // The run's figures in the title face, as a game says them.
-                        .child(div().pixel_title(2.).text_color(p.text).child(value))
+                        .child(div().pixel_title(1.).text_color(p.text).child(value))
                 }))
         });
         let rework = self.rework_at_hand().map(|plan| {
@@ -527,22 +527,12 @@ impl Transport {
                 .tooltip("No loop (l)")
                 .on_click(move |_, _, cx| this.update(cx, |t, cx| t.clear_loop(cx)))
         });
-        div()
+        let looping = div()
             .flex()
+            .flex_none()
             .items_center()
             .gap(space::MD)
-            .child(
-                div()
-                    .pixel_text()
-                    .text_color(p.mute)
-                    .whitespace_nowrap()
-                    .child("You play (h)"),
-            )
-            .child(hands)
-            .child(wait)
-            .children(waiting)
-            .children(tally)
-            .child(div().flex_1())
+            .ml_auto()
             .child(
                 div()
                     .id("transport-loop")
@@ -554,7 +544,26 @@ impl Transport {
             .children(rework)
             .child(set_a)
             .child(set_b)
-            .children(clear)
+            .children(clear);
+        // The loop and its buttons go under the rest where a run's figures leave them no room.
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(space::MD)
+            .gap_y(space::SM)
+            .child(
+                div()
+                    .pixel_text()
+                    .text_color(p.mute)
+                    .whitespace_nowrap()
+                    .child("You play (h)"),
+            )
+            .child(hands)
+            .child(wait)
+            .children(waiting)
+            .children(tally)
+            .child(looping)
     }
 }
 
@@ -702,6 +711,7 @@ impl Render for Transport {
         div()
             .id("transport")
             .w_full()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(space::SM)
@@ -739,6 +749,8 @@ impl Render for Transport {
                         div()
                             .id("transport-sound")
                             .flex_1()
+                            // A long error wraps in the bar, which grows, not past the window.
+                            .min_w_0()
                             .pixel_text()
                             .text_color(p.mute)
                             .child(sound),
