@@ -171,7 +171,11 @@ impl Toolkit {
             Kind::Midi => return Err("A MIDI file has no score to engrave".into()),
         };
         // Verovio does not know a text that starts with a byte order mark.
-        let score = score.strip_prefix('\u{feff}').unwrap_or(score);
+        let mut score = score.strip_prefix('\u{feff}').unwrap_or(score);
+        if kind == Kind::Mei {
+            // Verovio takes what comes first in an MEI file, a comment even, for its root element.
+            score = &score[document(score)?.root_element().range().start..];
+        }
         let tk = &mut self.0;
         // Said each time, never left to Verovio to guess by how the text starts: its reader of
         // Humdrum, for one, runs the tools a text names, which open files.
