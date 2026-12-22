@@ -25,7 +25,10 @@
 //!   shown over the piece: its score, its stars, the measures most missed, and Rework. The
 //!   transport is told whether the falling notes are shown: the third star is earned without.
 //! - A run that ended is kept with the piece of the library, in its progress (`progress.rs`: the
-//!   stars, the best scores, the history), and the end says when the run beat what was kept.
+//!   stars, the best scores, the history), and the end says when the run beat what was kept, by
+//!   this window or another.
+//! - A run, a step or hands that could not be saved are said in the header (`Unsaved`), beside the
+//!   views: nothing moves nor stops for it, and it stays until the next one is saved.
 //! - The practice ladder (design §4.1) stands beside a piece of the library, in its rail (`rail.rs`):
 //!   the piece opens on where the player stands, nothing playing. The rail is told what the judge
 //!   says; what it asks is done here ([`Ask`]): a step played by the transport, a step passed kept
@@ -43,6 +46,7 @@
 //! loop: `h`, `w`, `a`, `b` and `l` do nothing, and Space starts what it waits to start.
 
 use std::collections::VecDeque;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -219,6 +223,38 @@ const LOW: Pixels = px(720.);
 /// What the panel says of hands kept that do not fit the piece.
 const HANDS_UNFIT: &str =
     "The hands saved for this piece do not fit this score, so they were not used.";
+
+/// What of the player's could not be saved, for the header to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unsaved {
+    Run,
+    Step,
+    Hands,
+}
+
+impl Unsaved {
+    /// What was not saved, and what the player can do about `error`.
+    fn said(self, error: &io::Error) -> String {
+        let (what, again) = match self {
+            Unsaved::Run => ("This run was", "play it again"),
+            // A step passed again on this screen is not kept again: it is once the piece, opened
+            // again, stands at it.
+            Unsaved::Step => ("This step was", "reopen this piece to pass it again"),
+            Unsaved::Hands => ("These hands were", "change one again"),
+        };
+        // The system has errors of these kinds too, which say something else.
+        let ours = error.raw_os_error().is_none();
+        let first = match error.kind() {
+            io::ErrorKind::TimedOut if ours => "close the other Gamme window",
+            io::ErrorKind::Unsupported if ours => "update Gamme",
+            io::ErrorKind::NotFound if ours && self == Unsaved::Hands => {
+                return format!("{what} not saved: import this piece again.");
+            }
+            _ => "check that your disk is not full",
+        };
+        format!("{what} not saved: {first}, then {again}.")
+    }
+}
 
 /// How many keys played, and pedal moves, are kept: the last ones.
 const PLAYED_KEPT: usize = 512;
@@ -414,11 +450,16 @@ pub struct PlayScreen {
     kept: Arc<Kept<Choice>>,
     /// Where the piece's progress is kept; none without a home.
     store: Option<Store>,
-    /// What was kept of the piece's runs, read with it and brought up to date as they end: what
-    /// a run is compared with (empty for a piece that is not of the library).
+    /// What was kept of the piece, read with it and brought up to date by what is done here: where
+    /// its ladder stands (empty for a piece that is not of the library).
     progress: Progress,
-    /// What the run that ended last did to `progress`, for its end to say.
+    /// How many runs ended.
+    runs: u64,
+    /// What the run that ended last did to the progress kept, for its end to say; none until it is
+    /// saved.
     outcome: Option<Outcome>,
+    /// What could not be saved last, and what the header says of it.
+    unsaved: Option<(Unsaved, SharedString)>,
     /// Whether a keyboard is listened to, for the wait.
     midi_in: MidiIn,
     focus: FocusHandle,
@@ -581,7 +622,9 @@ impl PlayScreen {
             kept: Arc::default(),
             store,
             progress: Progress::default(),
+            runs: 0,
             outcome: None,
+            unsaved: None,
             midi_in: midi_in.clone(),
             focus,
         }
@@ -920,6 +963,41 @@ impl PlayScreen {
         }
     }
 
+    /// Saves something with `write`, off the main thread, then hands what it says to `saved`; a
+    /// failure is said in the header, as `what`.
+    fn save<T: Send + 'static>(
+        what: Unsaved,
+        write: impl FnOnce() -> io::Result<T> + Send + 'static,
+        saved: impl FnOnce(&mut Self, T) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let written = cx.background_executor().spawn(async move {
+            let written = write();
+            if let Err(error) = &written {
+                // Said here too: the screen may be gone.
+                eprintln!("gamme: {what:?} not saved: {error}");
+            }
+            written
+        });
+        cx.spawn(async move |this, cx| {
+            let written = written.await;
+            this.update(cx, |this, cx| {
+                match written {
+                    Ok(value) => saved(this, value),
+                    Err(error) => this.unsaved = Some((what, what.said(&error).into())),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// One more of `what` is saved: the header no longer says that one was not.
+    fn saved(&mut self, what: Unsaved) {
+        self.unsaved.take_if(|(unsaved, _)| *unsaved == what);
+    }
+
     /// A step passed: in the piece's progress, and kept off the main thread.
     fn keep_step(&mut self, passage: &str, step: u32, cx: &mut Context<Self>) {
         let Some((_, piece)) = &self.opening.library else {
@@ -930,20 +1008,20 @@ impl PlayScreen {
         let Some(store) = self.store.clone() else {
             return;
         };
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(error) = store.pass_step(&id, &passage, step) {
-                    eprintln!("gamme: the step passed was not kept: {error}");
-                }
-            })
-            .detach();
+        Self::save(
+            Unsaved::Step,
+            move || store.pass_step(&id, &passage, step),
+            |this, ()| this.saved(Unsaved::Step),
+            cx,
+        );
     }
 
     /// A run ended: added to the piece's progress, and kept off the main thread. What it did to
-    /// the progress (a new best) is what its end says; none for a file that is not a piece of the
-    /// library, which keeps nothing.
+    /// the progress kept (a new best) is what its end says, once it is; none for a file that is not
+    /// a piece of the library, which keeps nothing.
     fn keep_run(&mut self, summary: &Summary, cx: &mut Context<Self>) {
         self.outcome = None;
+        self.runs += 1;
         let Some((_, piece)) = &self.opening.library else {
             return;
         };
@@ -952,17 +1030,24 @@ impl PlayScreen {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         let run = Run::of(summary, at);
-        self.outcome = Some(self.progress.add(run.clone()));
+        let here = self.progress.add(run.clone());
         let Some(store) = self.store.clone() else {
+            self.outcome = Some(here);
             return;
         };
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(error) = store.record(&id, run) {
-                    eprintln!("gamme: the run was not kept: {error}");
+        let ended = self.runs;
+        Self::save(
+            Unsaved::Run,
+            move || store.record(&id, run),
+            move |this, outcome| {
+                this.saved(Unsaved::Run);
+                // Another may have ended while this one was written.
+                if this.runs == ended {
+                    this.outcome = Some(outcome);
                 }
-            })
-            .detach();
+            },
+            cx,
+        );
     }
 
     /// The hands played and the wait, kept with the piece, off the main thread: only the latest
@@ -1039,13 +1124,17 @@ impl PlayScreen {
         if let Some((library, piece)) = &self.opening.library {
             let (library, id) = (library.clone(), piece.id.clone());
             library.give_hands(&id, hands);
-            cx.background_executor()
-                .spawn(async move {
-                    if let Err(error) = library.keep_hands(&id) {
-                        eprintln!("gamme: the hands were not kept: {error}");
+            Self::save(
+                Unsaved::Hands,
+                move || library.keep_hands(&id),
+                |this, wrote| {
+                    // Else another call took them, and says itself how it went.
+                    if wrote {
+                        this.saved(Unsaved::Hands);
                     }
-                })
-                .detach();
+                },
+                cx,
+            );
         }
         cx.notify();
     }
@@ -1154,8 +1243,24 @@ impl PlayScreen {
             }
             State::Ready(_) => "",
         };
+        // In the place of the status, or beside the views: the piece keeps its room.
+        let unsaved = |line: DefiniteLength| {
+            self.unsaved.as_ref().map(|(_, said)| {
+                div()
+                    .id("play-unsaved")
+                    .aria_label(said.clone())
+                    .ui_text()
+                    .line_height(line)
+                    .text_color(p.text)
+                    .child(said.clone())
+                    .test_support()
+            })
+        };
         if !status.is_empty() {
-            header = header.below(div().ui_text().text_color(p.mute).child(status));
+            header = match unsaved(relative(1.5)) {
+                Some(unsaved) => header.below(unsaved),
+                None => header.below(div().ui_text().text_color(p.mute).child(status)),
+            };
         }
         if let State::Ready(ready) = &self.state {
             if ready.score.is_some() {
@@ -1193,7 +1298,12 @@ impl PlayScreen {
                         .min_h(px(32.))
                         .gap(space::LG)
                         .child(views)
-                        .children(back),
+                        .children(back)
+                        // Two lines of it are no higher than the views.
+                        .children(
+                            unsaved(px(16.).into())
+                                .map(|unsaved| div().flex_1().min_w_0().child(unsaved)),
+                        ),
                 );
             }
             // A score without a note has no part to give.
@@ -1471,7 +1581,9 @@ mod tests {
         Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
     };
 
-    use super::{HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen, State, View};
+    use super::{
+        HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen, State, Unsaved, View,
+    };
     use crate::aid;
     use crate::clock::{Clock, Wait};
     use crate::coach::Mode;
@@ -2598,6 +2710,55 @@ mod tests {
         }
         assert!(table.store.load(&table.id).ladder.contains_key("1-8"));
         assert!(!table.has("play-unsaved"));
+    }
+
+    #[test]
+    fn what_is_not_saved_says_what_to_do_about_it() {
+        use std::io::{Error, ErrorKind};
+        let ours = |kind| Error::new(kind, "said");
+        for (what, error, said) in [
+            (
+                Unsaved::Run,
+                ours(ErrorKind::TimedOut),
+                "This run was not saved: close the other Gamme window, then play it again.",
+            ),
+            (
+                Unsaved::Step,
+                ours(ErrorKind::Unsupported),
+                "This step was not saved: update Gamme, then reopen this piece to pass it again.",
+            ),
+            // No space left, then an operation the disk has not: the system's.
+            (
+                Unsaved::Hands,
+                Error::from_raw_os_error(28),
+                "These hands were not saved: check that your disk is not full, then change one again.",
+            ),
+            (
+                Unsaved::Run,
+                Error::from_raw_os_error(95),
+                "This run was not saved: check that your disk is not full, then play it again.",
+            ),
+        ] {
+            assert_eq!(what.said(&error), said);
+        }
+    }
+
+    /// The longest sentence, where the least room is left to it.
+    #[gpui_kit::test]
+    fn what_is_not_saved_takes_no_room_from_the_piece(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.resize(900., 560.);
+        assert!(table.has("play-notes-back"));
+        let place = table.bounds("score-scroll");
+        let said = Unsaved::Step.said(&std::io::Error::from_raw_os_error(28));
+        table.screen.update(table.cx, |screen, cx| {
+            screen.unsaved = Some((Unsaved::Step, said.into()));
+            cx.notify();
+        });
+        table.settle();
+        let said = table.bounds("play-unsaved");
+        assert!(said.right() <= px(900.) && said.left() >= table.bounds("play-notes-back").right());
+        assert_eq!(table.bounds("score-scroll"), place);
     }
 
     #[gpui_kit::test]
