@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::midi_out::{self, OnMessage, PortInfo, Ports};
+use crate::midi_out::{self, OnMessage, PEDAL_DOWN, PortInfo, Ports};
 
 /// How often the ports are listed.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
@@ -87,8 +87,6 @@ enum Message {
 
 /// The sustain pedal's controller.
 const PEDAL: u8 = 64;
-/// The pedal is down from this value on.
-const PEDAL_DOWN: u8 = 64;
 
 fn read(message: &[u8]) -> Option<Message> {
     match *message {
@@ -147,7 +145,7 @@ struct Hub {
     connections: Vec<Listened>,
     /// On how many connections each key is held.
     count: [u8; 128],
-    /// The pedal as it was handed on last: the most down of the connections'.
+    /// The pedal as it was handed on last: its holder's (see [`holding`]).
     pedal: u8,
     /// The connection it was handed on from, by its serial; none while it is up.
     holder: Option<u64>,
@@ -218,8 +216,9 @@ impl Hub {
     /// The pedal of the connection on `moved` moved, or that connection went: the pedal is handed
     /// on if that changes it, or who holds it.
     fn pedal_moved(&mut self, moved: &PortInfo, at: Instant) {
-        let value = self.connections.iter().map(|c| c.pedal).max().unwrap_or(0);
         let holding = holding(&self.connections, self.holder);
+        // The holder's own, not the most down: another's value is never told as the holder's.
+        let value = holding.map_or(0, |c| c.pedal);
         let holder = holding.map(|c| c.serial);
         if value == self.pedal && holder == self.holder {
             return;

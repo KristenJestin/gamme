@@ -34,8 +34,8 @@
 //! Known limits: what the player himself holds by the pedal alone, his keys let go, ends with the
 //! piece's notes (they share the channel), and so does a key he lets go in a pause before the
 //! pedal is down again; the pedal of the very piano the piece goes to is
-//! its own: Gamme never sends it, and does not let it up; and another keyboard's pedal that goes
-//! down while the piano's own is down is sent only once the piano's own goes up.
+//! its own: Gamme never sends it, and does not let it up; and another keyboard's pedal moved
+//! while the piano's own is down may be sent only once the piano's own goes up.
 //!
 //! The MIDI library (`midir`, on ALSA) is behind [`Ports`] and [`Wire`], so that the tests open
 //! no real port. [`Ports`] connects the input ports too, for MIDI in.
@@ -72,6 +72,8 @@ const MAX_CATCH_UP: usize = 50;
 /// or the player does, at once: a piano that catches a note still dying as the pedal goes down again needs a moment to
 /// damp it.
 const PEDAL_UP: Duration = Duration::from_millis(50);
+/// The sustain pedal is down from this value on.
+pub const PEDAL_DOWN: u8 = 64;
 /// How often the thread looks for its port in the list.
 const WATCH_EVERY: Duration = Duration::from_secs(1);
 
@@ -367,6 +369,9 @@ struct State {
     pedal_wanted: bool,
     /// Whether the pedal may hold notes of the piece whose key was let go.
     sustained: bool,
+    /// Whether the device still has a pedal sent before that no other keyboard holds now: it is
+    /// let up with the device's own (see [`Link::own_pedal`]).
+    pedal_up_owed: bool,
     /// Nothing is sent once the link is closed: a key that comes late stays silent.
     closed: bool,
 }
@@ -390,6 +395,7 @@ impl Link {
                 pedal_up: None,
                 pedal_wanted: false,
                 sustained: false,
+                pedal_up_owed: false,
                 closed: false,
             }),
             lost,
@@ -454,30 +460,32 @@ impl Link {
     /// The player's sustain pedal; the close lets it up.
     fn live_pedal(&self, value: u8) {
         let mut state = self.state.lock().expect("the MIDI port's lock");
-        self.pedal_to(&mut state, value);
-    }
-
-    /// The pedal is held on the device itself, or was let up there: what was sent of another
-    /// keyboard's is let up. Nothing goes out when none was, so as not to undo the device's own.
-    fn own_pedal(&self) {
-        let mut state = self.state.lock().expect("the MIDI port's lock");
-        if state.pedal > 0 {
-            self.pedal_to(&mut state, 0);
-        }
-    }
-
-    fn pedal_to(&self, state: &mut State, value: u8) {
         state.pedal = value & 127;
+        state.pedal_up_owed = false;
         if state.pedal > 0 && state.pedal_up.is_some() {
             state.pedal_wanted = true;
-            self.pedal_down_when_due(state, Instant::now());
+            self.pedal_down_when_due(&mut state, Instant::now());
             return;
         }
         if state.pedal == 0 {
             state.pedal_up = None;
             state.sustained = false;
         }
-        self.send(state, &[0xB0 | CHANNEL, 64, value & 127]);
+        self.send(&mut state, &[0xB0 | CHANNEL, 64, value & 127]);
+    }
+
+    /// The device's own pedal is at `value`, and no other keyboard's counts: what was sent of
+    /// another's is not sent again, and is let up on the device once its own is up. Before that, a
+    /// device that follows the last it is told would lose the pedal the player holds on it.
+    fn own_pedal(&self, value: u8) {
+        let mut state = self.state.lock().expect("the MIDI port's lock");
+        state.pedal_up_owed |= state.sustains();
+        state.pedal = 0;
+        state.pedal_up = None;
+        state.sustained = false;
+        if value < PEDAL_DOWN && std::mem::take(&mut state.pedal_up_owed) {
+            self.send(&mut state, &[0xB0 | CHANNEL, 64, 0]);
+        }
     }
 
     /// Each look of the clock's thread: the pedal let up by [`Link::release_piece`] goes down
@@ -652,7 +660,7 @@ impl Live {
 
     /// The player's pedal moved, held on the input port `from`: sent, unless the port is of the
     /// output's own device (its pedal is its own already); then a pedal sent before, from another
-    /// keyboard, is let up.
+    /// keyboard, is let up with it.
     fn pedal(&self, value: u8, from: &str) {
         let link = {
             let mut state = self.0.lock().expect("the live keys' lock");
@@ -664,7 +672,7 @@ impl Live {
             return;
         };
         if link.device == client(from) {
-            link.own_pedal();
+            link.own_pedal(value);
         } else {
             link.live_pedal(value);
         }
@@ -1928,8 +1936,41 @@ mod tests {
         move_pedal(&opened, KEYBOARD, 100);
         move_pedal(&opened, PIANO, 100);
         move_pedal(&opened, KEYBOARD, 0);
+        // Not yet: it could undo the piano's own pedal, which is held.
+        assert_eq!(pedals(&opened.ports), [100]);
         move_pedal(&opened, PIANO, 0);
         assert_eq!(pedals(&opened.ports), [100, 0]);
+    }
+
+    #[test]
+    fn the_pianos_own_pedal_is_not_sent_to_it_while_the_keyboards_is_down() {
+        let (opened, _midi_in, _attached) = with_two_pedals();
+        move_pedal(&opened, KEYBOARD, 70);
+        move_pedal(&opened, PIANO, 100);
+        move_pedal(&opened, PIANO, 127);
+        move_pedal(&opened, PIANO, 0);
+        assert_eq!(pedals(&opened.ports), [70]);
+    }
+
+    #[test]
+    fn a_keyboards_pedal_that_rests_above_zero_does_not_undo_the_pianos_own() {
+        let (opened, _midi_in, _attached) = with_two_pedals();
+        move_pedal(&opened, KEYBOARD, 2);
+        move_pedal(&opened, PIANO, 127);
+        assert_eq!(pedals(&opened.ports), [2], "nothing while it is down");
+        move_pedal(&opened, PIANO, 0);
+        assert!(pedals(&opened.ports).iter().all(|value| *value <= 2));
+    }
+
+    #[test]
+    fn the_pedal_of_a_keyboard_unplugged_while_the_pianos_own_is_down_does_not_stay_down() {
+        let (opened, _midi_in, _attached) = with_two_pedals();
+        move_pedal(&opened, KEYBOARD, 100);
+        move_pedal(&opened, PIANO, 100);
+        opened.ports.unplug_input(KEYBOARD);
+        until("the keyboard gone", || opened.ports.listened().len() == 1);
+        move_pedal(&opened, PIANO, 0);
+        until("the pedal up", || pedals(&opened.ports) == [100, 0]);
     }
 
     #[test]
