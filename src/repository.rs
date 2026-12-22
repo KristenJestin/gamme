@@ -188,7 +188,7 @@ fn words(text: &str, most: usize) -> Result<String, &'static str> {
 
 /// Whether `name` reads as one of Gamme's own names, which no other repository may take: whatever
 /// its case, its spaces, its punctuation and what does not show in it, and with the letters of
-/// other alphabets that look like those.
+/// other alphabets that look like those. The best known of them: no list of these is whole.
 pub fn is_gammes(name: &str) -> bool {
     let read: String = name
         .chars()
@@ -197,15 +197,18 @@ pub fn is_gammes(name: &str) -> bool {
         .map(|c| match c {
             // Full width.
             '\u{ff41}'..='\u{ff5a}' => char::from(b'a' + (c as u32 - 0xff41) as u8),
-            // Cyrillic, Greek and phonetic letters, in small as their capitals come here too.
-            '\u{430}' | '\u{3b1}' | '\u{251}' => 'a',
-            '\u{441}' | '\u{3f2}' => 'c',
-            '\u{435}' | '\u{3b5}' => 'e',
+            // The letters of formulas: bold, italic, script..., 26 capitals then 26 small each.
+            '\u{1d400}'..='\u{1d6a3}' => char::from(b'a' + ((c as u32 - 0x1d400) % 26) as u8),
+            // Cyrillic, Greek and phonetic letters, in small as their capitals come here too, and
+            // small capitals.
+            '\u{430}' | '\u{3b1}' | '\u{251}' | '\u{1d00}' => 'a',
+            '\u{441}' | '\u{3f2}' | '\u{1d04}' => 'c',
+            '\u{435}' | '\u{3b5}' | '\u{1d07}' => 'e',
             '\u{50d}' | '\u{261}' | '\u{262}' => 'g',
-            '\u{456}' | '\u{3b9}' => 'i',
-            '\u{43c}' | '\u{3bc}' | '\u{b5}' => 'm',
-            '\u{440}' | '\u{3c1}' => 'p',
-            '\u{455}' => 's',
+            '\u{456}' | '\u{3b9}' | '\u{26a}' => 'i',
+            '\u{43c}' | '\u{3bc}' | '\u{b5}' | '\u{1d0d}' => 'm',
+            '\u{440}' | '\u{3c1}' | '\u{1d18}' => 'p',
+            '\u{455}' | '\u{a731}' => 's',
             c => c,
         })
         .collect();

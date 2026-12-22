@@ -677,6 +677,7 @@ mod tests {
             }
         };
         until(&mut shown, &|_| slow.waiting.load(Relaxed) == count);
+        assert!(!slow.held.load(Relaxed), "the window waited for them");
 
         // A file is imported and played, and a level folds, while every server is waited for.
         let file = world.home.path().join("mine.musicxml");

@@ -996,6 +996,9 @@ mod tests {
             // Cyrillic, then full-width letters.
             "G\u{430}mm\u{435}",
             "\u{ff27}\u{ff41}\u{ff4d}\u{ff4d}\u{ff45}",
+            // The bold letters of formulas, then small capitals.
+            "\u{1d406}\u{1d41a}\u{1d426}\u{1d426}\u{1d41e}",
+            "G\u{1d00}\u{1d0d}\u{1d0d}\u{1d07}",
             "Gamme\u{2019}s pieces",
         ] {
             let world = World::new();

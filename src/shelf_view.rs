@@ -15,6 +15,7 @@ use crate::icons;
 use crate::library::Piece;
 use crate::progress::Glance;
 use crate::progress_bar::ProgressBar;
+use crate::repository::is_gammes;
 use crate::run_end::star_icons;
 use crate::shelf::{Fetch, Place, Row, Shelf, Stand, pieces};
 use crate::tally::grouped;
@@ -223,7 +224,12 @@ impl PieceDialogs {
             (Some(piece), _) if piece.source.is_some() => {
                 let source = piece.source.clone().expect("just looked at");
                 let gone = shelf.source(&source.repository).is_none();
-                let name = source.repository_name;
+                // One kept under Gamme's name before that name was refused does not say it either.
+                let name = match shelf.source(&source.repository) {
+                    Some(now) => now.name().to_owned(),
+                    None if is_gammes(&source.repository_name) => "Another than Gamme's".to_owned(),
+                    None => source.repository_name,
+                };
                 About {
                     title: piece.title.clone(),
                     composer: piece.composer.clone(),
