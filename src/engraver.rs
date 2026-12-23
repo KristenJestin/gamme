@@ -1,23 +1,23 @@
-//! The engraver: the one Verovio toolkit of the process, on a thread of its own, with its
-//! resources unpacked once into the cache folder.
+//! The engraver: what Verovio makes of a score, each score in a process of its own
+//! (`score_process.rs`), Verovio's resources unpacked once into the cache folder.
 //!
-//! The toolkit is made on Verovio's own bridge (`crates/verovio-sys`), pointed at
+//! [`Engraver`] is what the window asks; [`engrave_here`] is what that process does. Its toolkit is
+//! made on Verovio's own bridge (`crates/verovio-sys`), pointed at
 //! `$XDG_CACHE_HOME/gamme/verovio-<version>`.
-//! The toolkit is not `Send`: it is made and used on the engraver's thread only, and a piece is
-//! asked of it through a channel.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::OnceLock;
 
 use base64::Engine as _;
 use midly::num::{u24, u28};
 use midly::{MetaMessage, Smf, Timing, TrackEvent, TrackEventKind};
 use resvg::usvg::roxmltree;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use verovio_sys::ffi;
 
 use crate::piece_file::Kind;
+use crate::score_process::{self, Fault, Left, Limits};
 use crate::timeline::Written;
 
 /// Verovio's layout: pages 2200 units wide drawn at half size, systems broken to fit, each page
@@ -27,18 +27,16 @@ const LAYOUT: &str = r#"{"pageWidth": 2200, "adjustPageHeight": true, "scale": 5
 /// Written last in a resource folder: a folder without it was never finished.
 const UNPACKED: &str = ".unpacked";
 
-/// The stack of the engraver's thread: Verovio goes down a score one call inside another, and its
-/// regular expressions down a text one character inside another (`piece_file.rs` bounds both).
-const STACK: usize = 32 * 1024 * 1024;
-
 pub type Result<T> = std::result::Result<T, String>;
 
 /// A piece as Verovio engraved it: its pages, and when each of its notes and measures sounds.
+#[derive(Serialize, Deserialize)]
 pub struct Engraved {
     /// Each page as SVG, in order.
     pub pages: Vec<String>,
     /// The timemap, its ids those of the engraved elements: a repeat played through names the
     /// notes and measures it plays again by their copies' ids, mapped back here.
+    #[serde(with = "exact")]
     pub events: Vec<Event>,
     /// Each measure's number as the score prints it (its `@n`), by the measure's id.
     pub numbers: HashMap<String, String>,
@@ -62,7 +60,7 @@ pub struct Engraved {
 }
 
 /// A note's letter and accidental, as its score writes them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spelled {
     /// 0 (C) to 6 (B).
     pub letter: u8,
@@ -93,61 +91,76 @@ pub struct Event {
     pub measure_on: Option<String>,
 }
 
-struct Job {
-    kind: Kind,
-    score: String,
-    reply: mpsc::Sender<Result<Engraved>>,
+/// The events as they go from a process to another: their times bit for bit, as a decimal number may
+/// come back a hair away.
+mod exact {
+    use serde::{Deserialize as _, Deserializer, Serializer};
+
+    use super::Event;
+
+    type Sent = (u64, u64, Vec<String>, Vec<String>, Option<String>);
+
+    pub fn serialize<S: Serializer>(events: &[Event], to: S) -> Result<S::Ok, S::Error> {
+        to.collect_seq(events.iter().map(|event| {
+            let times = (event.tstamp.to_bits(), event.qstamp.to_bits());
+            (times.0, times.1, &event.on, &event.off, &event.measure_on)
+        }))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Event>, D::Error> {
+        let sent = Vec::<Sent>::deserialize(from)?.into_iter();
+        Ok(sent
+            .map(|(tstamp, qstamp, on, off, measure_on)| Event {
+                tstamp: f64::from_bits(tstamp),
+                qstamp: f64::from_bits(qstamp),
+                on,
+                off,
+                measure_on,
+            })
+            .collect())
+    }
 }
 
-/// The way to the engraver's thread.
+/// Engraves scores, each in a process of its own.
 pub struct Engraver {
-    jobs: Mutex<mpsc::Sender<Job>>,
+    cache: Option<PathBuf>,
 }
 
 impl Engraver {
-    /// Starts the engraver's thread. Its toolkit is made at the first piece, with its resources
-    /// in `cache` (unpacked there the first time): no piece, no toolkit and nothing written.
+    /// Verovio's resources are in `cache`, unpacked there at the first piece: no piece, no process
+    /// and nothing written.
     pub fn start(cache: Option<PathBuf>) -> Self {
-        let (jobs, received) = mpsc::channel::<Job>();
-        std::thread::Builder::new()
-            .name("engraver".into())
-            .stack_size(STACK)
-            .spawn(move || {
-                let mut toolkit: Option<Toolkit> = None;
-                for job in received {
-                    let engraved = match &mut toolkit {
-                        Some(toolkit) => toolkit.engrave(job.kind, &job.score),
-                        None => match Toolkit::new(cache.as_deref()) {
-                            Ok(made) => toolkit.insert(made).engrave(job.kind, &job.score),
-                            // Not kept: the next piece tries again (a cache that was full, say).
-                            Err(error) => Err(error),
-                        },
-                    };
-                    // What an exception left of it is not to be used again.
-                    if engraved.is_err() {
-                        toolkit = None;
-                    }
-                    let _ = job.reply.send(engraved);
-                }
-            })
-            .expect("the engraver's thread starts");
-        Self {
-            jobs: Mutex::new(jobs),
-        }
+        Self { cache }
     }
 
     /// Engraves a score that was read and checked already as `kind` (`library.rs`): its
     /// text and not its file, for Verovio to open nothing by itself, an archive least of all. Blocks
     /// until it is done: call it off the main thread.
+    #[cfg(test)]
     pub fn engrave_score(&self, kind: Kind, score: String) -> Result<Engraved> {
-        let (reply, answer) = mpsc::channel();
-        let job = Job { kind, score, reply };
-        self.jobs
-            .lock()
-            .map_err(|_| "the engraver stopped")?
-            .send(job)
-            .map_err(|_| "the engraver stopped")?;
-        answer.recv().map_err(|_| "the engraver stopped")?
+        self.engrave_until(kind, score, &Left::default())
+    }
+
+    /// The same, given up once the piece is `left`.
+    pub fn engrave_until(&self, kind: Kind, score: String, left: &Left) -> Result<Engraved> {
+        self.draw(kind, &score, left)
+            .unwrap_or_else(|fault| Err(fault.to_string()))
+    }
+
+    /// The same, a fault of the process told from the refusal of the score.
+    pub fn draw(
+        &self,
+        kind: Kind,
+        score: &str,
+        left: &Left,
+    ) -> std::result::Result<Result<Engraved>, Fault> {
+        score_process::engrave(
+            score_process::again(),
+            Limits::default(),
+            self.cache.as_deref(),
+            (kind, score),
+            left,
+        )
     }
 
     /// The same for a file of the tests' own.
@@ -161,10 +174,15 @@ impl Engraver {
     }
 }
 
-/// The engraver of the process, started at its first use.
+/// The window's engraver.
 pub fn shared() -> &'static Engraver {
     static SHARED: OnceLock<Engraver> = OnceLock::new();
     SHARED.get_or_init(|| Engraver::start(crate::paths::cache()))
+}
+
+/// Engraves a score in this very process, which a fault of Verovio's ends: that of the score alone.
+pub fn engrave_here(cache: Option<&Path>, kind: Kind, score: &str) -> Result<Engraved> {
+    Toolkit::new(cache)?.engrave(kind, score)
 }
 
 struct Toolkit(cxx::UniquePtr<ffi::Toolkit>);
@@ -845,6 +863,7 @@ fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
         })
         .collect();
     let folder = cache.join(format!("verovio-{name}"));
+    clear_unfinished(cache);
     if folder.join(UNPACKED).is_file() {
         return Ok(folder);
     }
@@ -875,6 +894,25 @@ fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
     }
 }
 
+/// Removes what a process that was ended as it unpacked left in `cache`. A process has two
+/// minutes (`score_process.rs`): what is older than five is nobody's work.
+fn clear_unfinished(cache: &Path) {
+    let Ok(entries) = std::fs::read_dir(cache) else {
+        return;
+    };
+    for entry in entries.filter_map(std::result::Result::ok) {
+        let name = entry.file_name();
+        let unfinished = name
+            .to_str()
+            .is_some_and(|name| name.starts_with(".verovio-"));
+        let made = entry.metadata().and_then(|it| it.modified()).ok();
+        let age = made.and_then(|made| made.elapsed().ok());
+        if unfinished && age.is_some_and(|age| age.as_secs() > 300) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -884,7 +922,7 @@ mod tests {
     const APART: &str = "GAMME_TEST_ENGRAVED_APART";
 
     /// What becomes of a score that is opened, checked then engraved, in a process of its own: what
-    /// ends that one is an error here, and not the end of the tests.
+    /// ends that one, or the one it is engraved in, is an error here, and not the end of the tests.
     fn engraved_apart(name: &str, score: &str) -> std::result::Result<Result<String>, String> {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join(name), score).unwrap();
@@ -908,9 +946,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         let said = |answer: &str| std::fs::read_to_string(folder.path().join(answer)).ok();
-        match (said("keys"), said("refused")) {
-            (Some(keys), _) => Ok(Ok(keys)),
-            (_, Some(why)) => Ok(Err(why)),
+        match (said("keys"), said("refused"), said("fault")) {
+            (Some(keys), _, _) => Ok(Ok(keys)),
+            (_, Some(why), _) => Ok(Err(why)),
+            (_, _, Some(fault)) => Err(fault),
             _ => Err(format!("the process ended with {status}")),
         }
     }
@@ -930,14 +969,19 @@ mod tests {
         // SAFETY: `most` is only read, and lives through the call.
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_AS, &most) }, 0);
         let engraver = Engraver::start(Some(folder.join("cache")));
-        // It still engraves after a score it refused.
         let engraved = crate::library::open_score(&file)
             .map_err(|why| why.to_string())
             .and_then(|(kind, score)| {
-                engraver.engrave_score(kind, String::from_utf8(score).unwrap())
+                let score = String::from_utf8(score).unwrap();
+                match engraver.draw(kind, &score, &Left::default()) {
+                    Ok(engraved) => engraved,
+                    // Not a refusal: it is said as what ended this process.
+                    Err(fault) => {
+                        std::fs::write(folder.join("fault"), format!("{fault:?}")).unwrap();
+                        panic!("{fault:?}");
+                    }
+                }
             });
-        let song = fixture("little-song.musicxml");
-        assert!(engraver.engrave(Path::new(&song)).is_ok());
         let (answer, text) = match engraved {
             Ok(engraved) => {
                 let mut keys: Vec<_> = engraved.written.values().filter_map(|it| it.key).collect();
@@ -2851,6 +2895,26 @@ mod tests {
                 found.0 == wanted.0 && near(found.1, wanted.1) && near(found.2, wanted.2)
             });
         assert!(same, "{found:?}");
+    }
+
+    /// A process ended as it unpacked: what it left goes, and what another unpacks now stays.
+    #[test]
+    fn what_a_process_that_was_ended_unpacked_is_taken_away() {
+        let cache = tempfile::tempdir().unwrap();
+        let (ended, running) = (
+            cache.path().join(".verovio-1.0.2"),
+            cache.path().join(".verovio-1.0.3"),
+        );
+        for folder in [&ended, &running] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("font"), "").unwrap();
+        }
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        let folder = std::fs::File::open(&ended).unwrap();
+        folder.set_modified(long_ago).unwrap();
+        unpack(cache.path(), "1.0").unwrap();
+        assert!(!ended.exists(), "it stays in the cache");
+        assert!(running.exists(), "another's work is gone");
     }
 
     #[test]
