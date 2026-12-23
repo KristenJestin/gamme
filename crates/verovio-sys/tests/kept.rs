@@ -3,8 +3,6 @@
 #[path = "../kept.rs"]
 mod kept;
 
-use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// An empty folder of the tests' own.
@@ -56,37 +54,4 @@ fn an_archive_of_other_sources_is_not_taken() {
 
     std::fs::write(libs.join("libb.a"), "of another").unwrap();
     assert!(!kept::is_of(&libs, &archives, &first), "an archive changed");
-}
-
-#[test]
-fn an_archive_of_another_compiler_is_not_taken() {
-    let code = folder("kept-compiled");
-    std::fs::write(code.join("a.cpp"), "int a = 1;").unwrap();
-    let program = |name: &str, version: &str| {
-        let program = folder(name).join("c++");
-        std::fs::write(&program, format!("#!/bin/sh\necho 'c++ {version}'\n")).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        program
-    };
-    let (first, second) = (program("kept-c1", "13.3.0"), program("kept-c2", "14.2.0"));
-    let sources = |program: &Path, flags: &[&str]| {
-        let flags: Vec<OsString> = flags.iter().map(OsString::from).collect();
-        let with = kept::compiler(program, &flags).unwrap();
-        kept::sources(&[&code], &with).unwrap()
-    };
-
-    let libs = folder("kept-compiled-libs");
-    let archives = ["liba.a".to_owned()];
-    std::fs::write(libs.join("liba.a"), "compiled").unwrap();
-    kept::seal(&libs, &archives, &sources(&first, &["-O2"])).unwrap();
-    let taken = |sources: &str| kept::is_of(&libs, &archives, sources);
-    assert!(taken(&sources(&first, &["-O2"])));
-    let wrong: Vec<&str> = [
-        ("other flags", sources(&first, &["-O2", "-march=native"])),
-        ("another version", sources(&second, &["-O2"])),
-    ]
-    .into_iter()
-    .filter_map(|(what, sources)| taken(&sources).then_some(what))
-    .collect();
-    assert!(wrong.is_empty(), "taken with {wrong:?}");
 }

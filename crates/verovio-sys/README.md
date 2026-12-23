@@ -22,8 +22,8 @@ it cannot read, say) is an error in Rust, where it would end the process. A tool
 not used again.
 
 **`VEROVIO_LIBS`** names a folder to keep the compiled archives in. They are taken from it when it
-says they are of these very sources and corrections, made by this very compiler with these very flags
-(`made-of.txt`), and compiled again when not.
+says they are of these very sources and corrections (`made-of.txt`), and compiled again when not. It
+does not say which compiler made them: empty it when that changes.
 
 ## Moving to another version of Verovio
 
