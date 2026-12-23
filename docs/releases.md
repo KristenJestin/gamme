@@ -147,8 +147,9 @@ when a newer one is queued: its commit gets no build, and the newer run publishe
 
 **Verovio's C++** (`crates/verovio-sys`, its sources a git submodule that `verify` and `build`
 fetch) is long to compile. Each job keeps its compiled archives in a cache of their own, named after
-the content of that folder, the submodule's commit included, and saves them as soon as they are
-made. A run compiles it only when that folder changed and neither its branch nor `dev` has it yet.
+the content of that folder, the submodule's commit included, and its compilers' versions, and saves
+them as soon as they are made. A run compiles it only when that folder or a compiler changed and
+neither its branch nor `dev` has it yet.
 `build` compiles with GCC 14, from Ubuntu's `ubuntu-toolchain-r/test`: Verovio needs GCC 13.3 or
 newer, and Ubuntu 22.04 stops at GCC 12. That GCC's C++ library goes into the binary, as Debian 12
 and Ubuntu 22.04 have an older one: `build` fails if the binary needs the system's, or a C library

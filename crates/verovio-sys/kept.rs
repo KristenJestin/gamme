@@ -4,8 +4,10 @@
 //! The folder says what its archives are in a file beside them: a sum of the sources they were
 //! compiled from, and one of the archives themselves. It is against a mistake, not an attack.
 
+use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hasher};
 use std::path::Path;
+use std::process::Command;
 
 /// Where a folder says what its archives are.
 const SEAL: &str = "made-of.txt";
@@ -30,6 +32,14 @@ fn sealed(folder: &Path, archives: &[String], sources: &str) -> std::io::Result<
         said += &format!("{archive} {:016x}\n", sum.finish());
     }
     Ok(said)
+}
+
+/// What a compiler says it is, and the flags it is given.
+pub fn compiler(program: &Path, flags: &[OsString]) -> std::io::Result<String> {
+    let said = Command::new(program).arg("--version").output()?;
+    let said = String::from_utf8_lossy(&said.stdout);
+    let version = said.lines().next().unwrap_or_default();
+    Ok(format!("{version} {flags:?}"))
 }
 
 /// A sum of what `files` hold, folders included, and of what else they are compiled with.
