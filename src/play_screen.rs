@@ -3248,7 +3248,10 @@ mod tests {
     fn a_run_whose_end_was_seen_is_kept_once_when_the_piece_is_left(cx: &mut TestAppContext) {
         let mut table = at_the_end_of_a_whole_run(cx);
         table.tick();
-        kept_once_left(table, |table| table.press("escape"));
+        // Not by a key: the first Escape is the end's own, which it closes.
+        kept_once_left(table, |table| {
+            table.screen.update(table.cx, |screen, cx| screen.leave(cx));
+        });
     }
 
     /// The app quits right after: nothing else runs meanwhile.
