@@ -275,6 +275,9 @@ pub struct Practice {
     b: Option<usize>,
     /// Rework under way, in the A–B loop's place.
     rework: Option<Plan>,
+    /// The hand the computer plays alone while the player listens, when he asked to hear it on its
+    /// own; it goes as he chooses other hands.
+    heard: Option<Hand>,
     /// Whether a MIDI keyboard is listened to: with none, nothing would ever release a wait, and
     /// the clock does not wait, whatever is chosen.
     keyboard: bool,
@@ -292,10 +295,19 @@ impl Practice {
             a: None,
             b: None,
             rework: None,
+            heard: None,
             keyboard: false,
             hearing: false,
             waiter: Waiter::new(chords),
         }
+    }
+
+    /// The same, listening to `heard` on its own, these measures looped, the first and the last: how a
+    /// piece is opened (`way.rs`).
+    pub fn opened(mut self, heard: Option<Hand>, looped: Option<(usize, usize)>) -> Self {
+        self.heard = heard;
+        (self.a, self.b) = looped.unzip();
+        self
     }
 
     /// The parts of `player`'s piece were given to other hands: its chords are others, the choice,
@@ -456,9 +468,10 @@ impl Practice {
 
     /// Puts the choice and the loop on `player`'s output and clock.
     pub fn apply(&self, player: &Player) {
-        let (right, left) = match self.now().playing {
-            playing if self.played_for_him() => playing.in_his_place(),
-            playing => playing.computer(),
+        let (right, left) = match (self.now().playing, self.heard) {
+            (Playing::Listen, Some(hand)) => (hand == Hand::Right, hand == Hand::Left),
+            (playing, _) if self.played_for_him() => playing.in_his_place(),
+            (playing, _) => playing.computer(),
         };
         player.hands.set(right, left);
         player.clock.set_wait(self.wait_now());
@@ -468,6 +481,7 @@ impl Practice {
     pub fn set_playing(&mut self, playing: Playing, player: &Player) {
         self.choice.playing = playing;
         self.hearing = false;
+        self.heard = None;
         self.apply(player);
     }
 
@@ -1096,6 +1110,17 @@ mod tests {
         assert_eq!(practice.wait_now(), Wait::Off);
         practice.choice.playing = Playing::Left;
         assert_eq!(practice.wait_now(), Wait::Left);
+    }
+
+    #[test]
+    fn a_piece_opens_looped_where_it_is_asked() {
+        let whole = Practice::new(Choice::default(), Arc::default()).opened(None, None);
+        assert_eq!(whole.looped(), None);
+        let practice = Practice::new(Choice::default(), Arc::default());
+        let practice = practice.opened(Some(Hand::Left), Some((4, 7)));
+        assert_eq!(practice.looped(), Some((4, 7)));
+        assert_eq!(practice.spans(), Spans::of([(4, 7)]));
+        assert_eq!(practice.playing(), Playing::Listen);
     }
 
     #[test]

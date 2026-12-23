@@ -50,6 +50,9 @@ pub struct OpenHelp;
 /// The home screen asks for the page of the pieces, at a level or not.
 pub struct OpenPieces(pub Option<u8>);
 
+/// The home screen asks for the piece played last to go on where it stopped, without its page.
+pub struct CarryOn(pub Piece);
+
 /// Files were dropped on the home screen, to be imported.
 pub struct Import(pub Vec<PathBuf>);
 
@@ -100,6 +103,7 @@ impl EventEmitter<OpenSettings> for Home {}
 impl EventEmitter<OpenHelp> for Home {}
 impl EventEmitter<OpenPieces> for Home {}
 impl EventEmitter<Import> for Home {}
+impl EventEmitter<CarryOn> for Home {}
 
 /// What is done now, by what the shelf holds.
 fn now(shelf: &Shelf) -> Now {
@@ -683,7 +687,7 @@ impl Home {
     }
 
     /// The main button of what there is to do.
-    fn main(&self, now: &Now, said: &Said, piano: bool, cx: &App) -> MainButton {
+    fn main(&self, now: &Now, said: &Said, piano: bool, cx: &Context<Self>) -> MainButton {
         let shelf = self.shelf.clone();
         let button = |label: &'static str| MainButton::new("home-main", label);
         match now {
@@ -705,6 +709,11 @@ impl Home {
                         false => shelf.open_to_listen(&place, cx),
                     });
                 })
+            }
+            Now::Begun(piece) if piano => {
+                let piece = piece.clone();
+                button(said.button)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(CarryOn(piece.clone()))))
             }
             Now::New(piece) | Now::Begun(piece) => {
                 let id = piece.id.clone();
@@ -781,7 +790,7 @@ impl Home {
         // The page's sides and the card's.
         let sides = 2. * (32. + air.pick([28., 36., 48., 48.]));
         let wide = f32::from(window.viewport_size().width) - sides;
-        let room = (most.min(wide.max(1.)), air.pick([84., 108., 132., 160.]));
+        let room = (most.min(wide.max(1.)), air.pick([89., 108., 132., 160.]));
         self.bars.update(cx, |view, _| view.show(bars, room));
         Some(room)
     }
@@ -945,9 +954,10 @@ mod tests {
         TestAppContext, VisualTestContext, Window, point, px, size,
     };
 
-    use super::{Home, OpenHelp, OpenPieces, OpenSettings};
+    use super::{CarryOn, Home, OpenHelp, OpenPieces, OpenSettings};
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
+    use crate::learning::Learning;
     use crate::library::Piece;
     use crate::piano_here::{self, PianoHere};
     use crate::progress::Run;
@@ -1085,6 +1095,11 @@ mod tests {
             cx.subscribe(&shelf, move |_, Listen(piece, at), _| {
                 let from = if *at > 0. { "its place" } else { "its start" };
                 say(&to, format!("listen to {} from {from}", piece.title));
+            })
+            .detach();
+            let to = asked.clone();
+            cx.subscribe(&home, move |_, CarryOn(piece), _| {
+                say(&to, format!("carry on with {}", piece.title));
             })
             .detach();
             let to = asked.clone();
@@ -1250,7 +1265,7 @@ mod tests {
             );
             shown.says_all(&["Carry on where you stopped", &piece.title, &by]);
             shown.says_all(match piano {
-                true => &["Next: the left hand of bars 9 to 11, slowly.", "Carry on"],
+                true => &["Next: the left hand of bars 9 to 12, slowly.", "Carry on"],
                 false => &["Next: listen from bar 9.", "Listen to it"],
             });
             assert!(shown.has("excerpt-bars"));
@@ -1259,13 +1274,42 @@ mod tests {
             assert!(shown.says("2 of 6 parts learned") && !shown.has("home-all"));
             shown.click("home-main");
             let wanted = match piano {
-                true => format!("play {}", piece.title),
+                true => format!("carry on with {}", piece.title),
                 false => format!("listen to {} from its place", piece.title),
             };
             assert_eq!(shown.asked(), [wanted]);
-            // From the list, it opens as it always does.
+            // From the list, its page opens.
             shown.click(SharedString::from(format!("home-piece-{}", piece.id)));
             assert_eq!(shown.asked(), [format!("play {}", piece.title)]);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_card_does_not_move_when_its_bars_arrive(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        days(&world, 0, cx);
+        let mut shown = home(&world, true, None, cx);
+        for size in SIZES {
+            shown.resize(size);
+            let places = |shown: &mut Shown| {
+                shown.cx.update(|window, _| {
+                    ["home-hero", "excerpt", "home-main"].map(|id| window.find(id).bounds())
+                })
+            };
+            // As before the piece is read: nothing is known of it.
+            shown.home.update(shown.cx, |home, cx| {
+                home.learning.update(cx, |it, _| *it = Learning::default());
+                cx.notify();
+            });
+            shown.cx.run_until_parked();
+            assert!(!shown.has("excerpt-bars"));
+            let before = places(&mut shown);
+            shown.home.update(shown.cx, |home, cx| home.look(cx));
+            shown.settle();
+            assert!(shown.has("excerpt-bars"));
+            assert_eq!(places(&mut shown), before, "{size:?}");
         }
     }
 
@@ -1328,7 +1372,7 @@ mod tests {
             assert_eq!(shown.asked(), ["pieces None", "pieces None"]);
             shown.click("home-main");
             let wanted = match piano {
-                true => format!("play {}", first.title),
+                true => format!("carry on with {}", first.title),
                 false => format!("listen to {} from its place", first.title),
             };
             assert_eq!(shown.asked(), [wanted]);
@@ -1355,12 +1399,12 @@ mod tests {
                 "Wed, open",
             ]);
             assert_eq!(
-                shown.says("Next: the left hand of bars 9 to 11, slowly."),
+                shown.says("Next: the left hand of bars 9 to 12, slowly."),
                 piano
             );
             shown.click("home-main");
             let wanted = match piano {
-                true => format!("play {}", piece.title),
+                true => format!("carry on with {}", piece.title),
                 false => format!("listen to {} from its place", piece.title),
             };
             assert_eq!(shown.asked(), [wanted]);

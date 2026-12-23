@@ -176,6 +176,8 @@ pub struct Guide {
     /// The hand the player does not play: its notes are quiet, with no finger on them, and no beam
     /// is over its keys.
     pub quiet: Option<Hand>,
+    /// Whether nobody plays the quiet hand: its keys stay up.
+    pub silent: bool,
     /// The keys are named: every C, and every white key of the piece's own keyboard (the one given,
     /// before it is widened). None: no name.
     pub names: Option<NoteNames>,
@@ -1134,6 +1136,7 @@ fn paint(
         .notes()
         .partition_point(|note| note.on_ms <= position + ahead_ms)];
     let quiet = |note: &Note| guide.quiet == Some(note.hand);
+    let _ = guide.silent;
     let mut sounding: [Option<Hand>; 128] = [None; 128];
     for note in coming {
         if note.on_ms <= position && note.off_ms > position {
@@ -2568,6 +2571,23 @@ mod tests {
                 assert!(text.at.x + text.at.w < quad.right().0 / drawn.scale);
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_silent_hand_lights_none_of_its_keys(cx: &mut TestAppContext) {
+        let quiet = |silent| Guide {
+            quiet: Some(Hand::Left),
+            silent,
+            ..Guide::default()
+        };
+        let piece = (two_hands(), Keyboard::fit(48, 71), 500.);
+        let guides = [quiet(false), quiet(true)];
+        let [heard, silent] = guided(cx, piece, None, (560., 500.), guides);
+        let lit = |drawn: &Drawn| {
+            [theme::ACCENT, theme::SECOND].map(|color| drawn.filled(key_fill(hex(color))) > 0)
+        };
+        assert_eq!(lit(&heard), [true, true]);
+        assert_eq!(lit(&silent), [true, false]);
     }
 
     #[gpui_kit::test]

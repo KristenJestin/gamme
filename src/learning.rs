@@ -4,27 +4,32 @@
 //!
 //! A piece is read as the play screen reads it: engraved in a process of its own, its passages, then
 //! its ladder. That is slow, and done off the main thread, one piece at a time, the first asked first.
-//! What the file gives is kept while the window is open; the progress is read again each time.
+//! The bars shown are then engraved apart, in a second process, for those said to be those drawn; when
+//! that fails, the rest is said without them.
+//! What the file gives is kept while the window is open; the progress is read again each time, and the
+//! bars are engraved again only when others come next.
 //!
 //! Its words are those of the redesign (design §2): a bar, a part.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::*;
 
+use crate::engraver::Layout;
 use crate::excerpt::Excerpt;
 use crate::ladder::{Climb, Ladder, STEPS};
 use crate::library::{self, Piece};
+use crate::meter;
 use crate::passages::{self, Passage};
 use crate::piece_file::{self, Kind};
 use crate::progress::Store;
 use crate::run_end::measure_name;
 use crate::score::Score;
-use crate::score_process::Left;
-use crate::timeline::{PartHand, Timeline};
+use crate::score_process::{Fault, Left};
+use crate::timeline::{Hand, PartHand, Timeline};
 
 /// The file of the piece a new player starts with, Gamme's own first one: its bars are drawn before it
 /// is downloaded. It is the one the list of `pieces/` names, held to its sum.
@@ -50,6 +55,8 @@ pub struct Next {
     pub from: String,
     /// "slowly", "at 75 % speed".
     pub how: String,
+    /// Whether the music waits for the player.
+    pub waits: bool,
     /// When it starts, in ms.
     pub at: f64,
 }
@@ -60,6 +67,10 @@ pub struct Standing {
     /// How many of its parts are learnt, of how many: those of the first cut, joined ones left out.
     pub learnt: usize,
     pub parts: usize,
+    /// How many bars it has, those a repeat plays again counted once.
+    pub count: usize,
+    /// Whether the right hand has notes, then the left.
+    pub hands: [bool; 2],
     /// None once the whole piece is learnt.
     pub next: Option<Next>,
     /// The bars of what comes next, when the piece has a score and its bars were asked for.
@@ -72,9 +83,13 @@ struct Read {
     passages: Vec<Vec<Passage>>,
     /// The bars as the score prints them, in the order of play.
     names: Vec<String>,
-    /// Kept only for the piece whose bars are shown: it may be large.
-    score: Option<Score>,
+    /// What its bars are engraved from, kept only for the piece whose bars are shown.
+    source: Option<(Kind, String)>,
+    drawn: Mutex<Option<Drawn>>,
 }
+
+/// The bars engraved last, by those asked: none when they could not be, which is not tried again.
+type Drawn = (Range<usize>, Option<Arc<Excerpt>>);
 
 /// Where a piece's file is.
 #[derive(Clone)]
@@ -160,6 +175,7 @@ fn engraver() -> &'static crate::engraver::Engraver {
 impl Read {
     /// Blocking. The error is not shown: the page says less.
     fn of(wanted: &Wanted, left: &Left) -> Result<Self, String> {
+        let started = meter::start();
         let (kind, score) = match &wanted.file {
             File::At(file) => library::open_score(file).map_err(|error| error.to_string())?,
             File::First => piece_file::read_imported("first.mxl", FIRST)
@@ -172,11 +188,13 @@ impl Read {
                     passages: passages::of_midi(&timeline),
                     names: Vec::new(),
                     timeline,
-                    score: None,
+                    source: None,
+                    drawn: Mutex::default(),
                 }
             }
             kind => {
                 let score = String::from_utf8(score).map_err(|error| error.to_string())?;
+                let source = wanted.bars.then(|| (kind, score.clone()));
                 let engraved = engraver().engrave_until(kind, score, left)?;
                 let timeline =
                     Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)?;
@@ -186,19 +204,46 @@ impl Read {
                     timeline,
                     passages,
                     names: score.measures().iter().map(|m| m.name.clone()).collect(),
-                    score: wanted.bars.then_some(score),
+                    source,
+                    drawn: Mutex::default(),
                 }
             }
         };
         if let Some(hands) = &wanted.hands {
             read.timeline = read.timeline.with_hands(hands);
         }
+        meter::work(started, "a piece read");
         Ok(read)
     }
 
+    /// The bars `measures` of the piece `id` engraved apart, or the first ones of them. Blocking.
+    fn draw(&self, id: &str, measures: &Range<usize>, left: &Left) -> Option<Arc<Excerpt>> {
+        let (kind, score) = self.source.as_ref()?;
+        let mut drawn = self.drawn.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, bars)) = drawn.as_ref().filter(|(of, _)| of == measures) {
+            return bars.clone();
+        }
+        let started = meter::start();
+        let engraved = engraver().draw_as(*kind, score, Layout::Bars(measures.clone()), left);
+        meter::work(started, "the bars of what comes next engraved");
+        if engraved.as_ref().is_err_and(|fault| *fault == Fault::Left) {
+            return None;
+        }
+        let bars = engraved.ok().and_then(Result::ok);
+        let bars = bars.and_then(|bars| Excerpt::apart(id, bars, measures.start));
+        let bars = bars.map(Arc::new);
+        *drawn = Some((measures.clone(), bars.clone()));
+        bars
+    }
+
     /// Where the player stands in the piece `id`, with the steps passed that `passed` keeps. None for
-    /// a piece with nothing to play.
-    fn standing(&self, id: &str, passed: &BTreeMap<String, BTreeSet<u32>>) -> Option<Standing> {
+    /// a piece with nothing to play. Blocking.
+    fn standing(
+        &self,
+        id: &str,
+        passed: &BTreeMap<String, BTreeSet<u32>>,
+        left: &Left,
+    ) -> Option<Standing> {
         let ladder = Ladder::new(&self.passages, &self.timeline, passed)?;
         let climbs = ladder.climbs();
         // A part a repeat plays again is one part.
@@ -212,8 +257,7 @@ impl Read {
         } else {
             measures
         };
-        let score = self.score.as_ref();
-        let excerpt = score.and_then(|score| Excerpt::of(id, score, shown.clone()));
+        let excerpt = self.draw(id, shown, left);
         let named = excerpt.as_ref().map_or(measures, |it| &it.measures);
         let next = (!learnt).then(|| Next {
             hands: hands(&climbs[passage], step),
@@ -223,16 +267,24 @@ impl Read {
             },
             from: format!("bar {}", measure_name(measures.start, &self.names)),
             how: how(step),
+            waits: STEPS[step].wait,
             at: self
                 .timeline
                 .measure_start_ms(measures.start)
                 .unwrap_or_default(),
         });
+        let count = match self.names.is_empty() {
+            true => self.timeline.measure_count(),
+            false => self.names.iter().collect::<BTreeSet<_>>().len(),
+        };
+        let notes = self.timeline.notes();
         Some(Standing {
             learnt: parts.iter().filter(|&&at| climbs[at].learnt()).count(),
             parts: parts.len(),
+            count,
+            hands: [Hand::Right, Hand::Left].map(|hand| notes.iter().any(|note| note.hand == hand)),
             next,
-            bars: excerpt.map(Arc::new),
+            bars: excerpt,
         })
     }
 }
@@ -325,9 +377,9 @@ impl Learning {
                     // The one Gamme has is not a piece of the library: nothing is kept of it.
                     let store = store.filter(|_| matches!(wanted.file, File::At(_)));
                     let passed = store.map(|store| store.load(&wanted.id).ladder);
-                    let standing = read
-                        .as_ref()
-                        .and_then(|read| read.standing(&wanted.id, &passed.unwrap_or_default()));
+                    let standing = read.as_ref().and_then(|read| {
+                        read.standing(&wanted.id, &passed.unwrap_or_default(), &left)
+                    });
                     let id = wanted.id.clone();
                     let known = Known {
                         wanted,
@@ -358,7 +410,10 @@ mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::collections::{BTreeMap, BTreeSet};
 
-    use super::{FIRST, Next, Read, Standing, Wanted, how, is_first};
+    use super::{FIRST, File, Next, Read, Standing, Wanted, engraver, how, is_first};
+    use crate::engraver::Layout;
+    use crate::piece_file::Kind;
+    use crate::score::Score;
     use crate::score_process::Left;
 
     /// The steps before `passed` of each passage are passed.
@@ -386,37 +441,137 @@ mod tests {
         assert_eq!(first["bytes"], FIRST.len());
     }
 
+    /// The bars on the first line of what `source` gives for `measures`, as the score prints them.
+    fn on_the_line(source: &(Kind, String), measures: std::ops::Range<usize>) -> Vec<String> {
+        let layout = Layout::Bars(measures);
+        let engraved = engraver().draw_as(source.0, &source.1, layout, &Left::default());
+        let score = Score::place(engraved.unwrap().unwrap()).unwrap();
+        let line = score.measures()[0].clone();
+        let of_line = score
+            .measures()
+            .iter()
+            .filter(|it| it.area.top == line.area.top);
+        of_line.map(|it| it.name.clone()).collect()
+    }
+
+    /// Four bars for two hands, each of `notes` notes a hand, an eighth or shorter.
+    fn four_bars(notes: usize) -> String {
+        let kind = if notes == 8 { "eighth" } else { "32nd" };
+        let hand = |staff: usize| {
+            let note = |at: usize| {
+                let step = ["C", "D", "E", "F"][at % 4];
+                format!(
+                    "<note><pitch><step>{step}</step><octave>{}</octave></pitch>\
+                     <duration>{}</duration><voice>{staff}</voice><type>{kind}</type>\
+                     <staff>{staff}</staff></note>",
+                    6 - staff,
+                    32 / notes,
+                )
+            };
+            (0..notes).map(note).collect::<String>()
+        };
+        let bar = |number: usize| {
+            let start = "<attributes><divisions>8</divisions><time><beats>4</beats>\
+                         <beat-type>4</beat-type></time><staves>2</staves></attributes>";
+            let start = if number == 1 { start } else { "" };
+            format!(
+                "<measure number=\"{number}\">{start}{}<backup><duration>32</duration></backup>{}\
+                 </measure>",
+                hand(1),
+                hand(2),
+            )
+        };
+        let bars: String = (1..=4).map(bar).collect();
+        format!(
+            "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name/>\
+             </score-part></part-list><part id=\"P1\">{bars}</part></score-partwise>"
+        )
+    }
+
+    #[test]
+    fn the_bars_said_are_the_bars_drawn() {
+        let folder = tempfile::tempdir().unwrap();
+        for (notes, all) in [(8, true), (32, false)] {
+            let file = folder.path().join(format!("{notes}.musicxml"));
+            std::fs::write(&file, four_bars(notes)).unwrap();
+            let wanted = Wanted {
+                file: File::At(file),
+                ..Wanted::first()
+            };
+            let read = Read::of(&wanted, &Left::default()).unwrap();
+            let asked = read.passages[0][0].measures.clone();
+            assert_eq!(asked, 0..4);
+            let source = read.source.as_ref().unwrap();
+            let drawn = on_the_line(source, asked);
+            assert_eq!(drawn.len() == 4, all, "{notes} notes a bar: {drawn:?}");
+            let left = Left::default();
+            let standing = read.standing("a", &BTreeMap::new(), &left).unwrap();
+            assert_eq!(standing.bars.as_ref().unwrap().measures, 0..drawn.len());
+            let said = match drawn.last().unwrap().as_str() {
+                "1" => "bar 1".to_owned(),
+                last => format!("bars 1 to {last}"),
+            };
+            assert_eq!(standing.next.unwrap().bars, said);
+        }
+    }
+
+    #[test]
+    fn bars_that_cannot_be_engraved_leave_the_rest_said() {
+        let mut read = Read::of(&Wanted::first(), &Left::default()).unwrap();
+        read.source = Some((Kind::MusicXml, "<score-partwise/>".to_owned()));
+        let left = Left::default();
+        let standing = read.standing("a", &BTreeMap::new(), &left).unwrap();
+        assert!(standing.bars.is_none());
+        assert_eq!(says(&standing), "the right hand of bars 1 to 4, slowly");
+        // Given up, they may be drawn the next time.
+        let read = Read::of(&Wanted::first(), &Left::default()).unwrap();
+        left.leave();
+        let standing = |left: &Left| read.standing("a", &BTreeMap::new(), left).unwrap();
+        assert!(standing(&left).bars.is_none());
+        assert!(standing(&Left::default()).bars.is_some());
+    }
+
     #[test]
     fn a_piece_says_what_comes_next_and_shows_its_bars() {
-        let first = Read::of(&Wanted::first(), &Left::default()).unwrap();
-        let new = first.standing("a", &BTreeMap::new()).unwrap();
+        let left = Left::default();
+        let first = Read::of(&Wanted::first(), &left).unwrap();
+        let new = first.standing("a", &BTreeMap::new(), &left).unwrap();
         assert_eq!((new.learnt, new.parts), (0, 6));
         assert_eq!(says(&new), "the right hand of bars 1 to 4, slowly");
         assert_eq!(new.next.as_ref().unwrap().at, 0.);
         assert!(new.bars.is_some());
 
         let begun = kept(&[("1-4", 8), ("5-8", 8), ("9-12", 1)]);
-        let begun = first.standing("a", &begun).unwrap();
+        let begun = first.standing("a", &begun, &left).unwrap();
         assert_eq!((begun.learnt, begun.parts), (2, 6));
-        // The line ends with bar 11: bar 12 is not drawn, and not named.
-        assert_eq!(says(&begun), "the left hand of bars 9 to 11, slowly");
-        assert_eq!(begun.bars.as_ref().unwrap().measures.len(), 3);
+        assert_eq!(says(&begun), "the left hand of bars 9 to 12, slowly");
+        let bars = begun.bars.as_ref().unwrap();
+        assert_eq!(bars.measures.len(), 4);
+        // On the play screen, the line ends with bar 11; here, the four are on one.
+        let (kind, score) = first.source.clone().unwrap();
+        let pages = engraver().engrave_until(kind, score, &left).unwrap();
+        let pages = Score::place(pages).unwrap();
+        let played = &pages.measures()[bars.measures.clone()];
+        assert_ne!(played[2].area.top, played[3].area.top);
+        let source = first.source.as_ref().unwrap();
+        let drawn = on_the_line(source, bars.measures.clone());
+        assert_eq!(drawn, ["9", "10", "11", "12"]);
         let next = begun.next.as_ref().unwrap();
         assert_eq!(next.from, "bar 9");
         assert!(next.at > 0.);
         // With no bars drawn, all of them are named.
         let unseen = Read {
-            score: None,
+            source: None,
             ..Read::of(&Wanted::first(), &Left::default()).unwrap()
         };
         let passed = kept(&[("1-4", 8), ("5-8", 8), ("9-12", 1)]);
-        let unseen = unseen.standing("a", &passed).unwrap();
+        let unseen = unseen.standing("a", &passed, &left).unwrap();
         assert_eq!(says(&unseen), "the left hand of bars 9 to 12, slowly");
 
         let all = first.passages.iter().flatten();
         let all: Vec<_> = all.map(|passage| passage.id()).collect();
         let learnt: Vec<_> = all.iter().map(|id| (id.as_str(), 8)).collect();
-        let learnt = first.standing("a", &kept(&learnt)).unwrap();
+        let learnt = first.standing("a", &kept(&learnt), &left).unwrap();
         assert_eq!((learnt.learnt, learnt.parts), (6, 6));
         assert_eq!(learnt.next, None);
         assert!(learnt.bars.is_some());

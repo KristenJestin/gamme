@@ -116,6 +116,7 @@ use crate::timeline::{Hand, PartHand, Timeline};
 use crate::transport::{Ended, Transport};
 use crate::warm_up::{self, FOUND, Mark, Read, Status, WarmUp};
 use crate::warm_up_view::{self, Do};
+use crate::way::{Free, Start, Way};
 
 /// What the play screen shows of a piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +162,8 @@ pub struct Opening {
     pub view: View,
     /// The piano `gamme play --piano` asked for; none: the settings' choice.
     pub font: Option<Font>,
+    /// How it starts, when a page asked; none: where its ladder stands, nothing playing.
+    pub way: Option<Way>,
 }
 
 impl Opening {
@@ -173,6 +176,7 @@ impl Opening {
             play: false,
             view: View::Both,
             font: None,
+            way: None,
         }
     }
 
@@ -259,6 +263,9 @@ pub enum Open {
     /// Where a piano is connected.
     Settings,
     Help,
+    /// This piece anew: what it sounds on was changed.
+    #[cfg(test)]
+    Again,
 }
 
 /// How long the name of a wrong key stays, when the music did not wait for the right one.
@@ -1148,27 +1155,40 @@ impl PlayScreen {
         let bars = Guide::bar_labels(&names);
         let rail = self.make_rail(&passages, &player.timeline, &names, cx);
         let (clock, timeline) = (player.clock.clone(), player.timeline.clone());
+        let kept = self.opening.library.as_ref();
+        let kept = kept.and_then(|(_, piece)| piece.practice);
+        let start = self.opening.way.map(|way| {
+            let ladder = rail.as_ref().map(|rail| rail.read(cx).coach().ladder());
+            way.start(ladder, kept.unwrap_or_default())
+        });
+        let free = match start {
+            Some(Start::Free(free)) => Some(free),
+            _ => None,
+        };
+        if let Some(free) = &free {
+            player.set_speed(free.speed);
+        }
         // The guide leads from its part: the music stands there, unless he asked for another place.
         let part = rail.as_ref().map(|rail| rail.read(cx));
         match part.filter(|rail| rail.shown() && at == 0. && !play) {
             Some(rail) => {
                 player.seek_measure(rail.start());
             }
-            None => clock.seek_ms(at),
+            None => {
+                let from = free.and_then(|free| timeline.measure_start_ms(free.looped?.0));
+                clock.seek_ms(from.unwrap_or(at));
+            }
         }
         // The keys struck sound on this player's output from now on.
         self.struck.hear_on(player.keys());
         if self.sound_wanted {
             player.warm();
         }
-        let practice = Practice::new(
-            self.opening
-                .library
-                .as_ref()
-                .and_then(|(_, piece)| piece.practice)
-                .unwrap_or_default(),
-            player.chords.clone(),
-        );
+        let choice = free.map_or(kept.unwrap_or_default(), |free| free.choice);
+        let mut practice = Practice::new(choice, player.chords.clone());
+        if let Some(Free { heard, looped, .. }) = free {
+            practice = practice.opened(heard, looped);
+        }
         let midi_in = self.midi_in.clone();
         let latency_ms = self.settings.latency_ms;
         let engraved = self.opening.engraved();
@@ -1224,7 +1244,7 @@ impl PlayScreen {
             })
         });
         self.music = (None, None);
-        if play {
+        if play || free.is_some_and(|free| free.plays) {
             transport.update(cx, |transport, cx| transport.toggle(cx));
         }
         self.state = State::Ready(Ready {
@@ -1244,6 +1264,10 @@ impl PlayScreen {
         });
         self.tell_hands(cx);
         self.place_ladder(cx);
+        // Without a keyboard, nothing would wait.
+        if start == Some(Start::Led { at_once: true }) && self.keyboard(cx) {
+            self.play_or_pause(cx);
+        }
     }
 
     /// What the guide asks is done here.
@@ -1277,11 +1301,17 @@ impl PlayScreen {
         self.opening.library.as_ref()?;
         let ladder = Ladder::new(passages, timeline, &self.progress.ladder)?;
         let mut coach = Coach::new(ladder);
-        if let State::Ready(Ready {
-            rail: Some(rail), ..
-        }) = &self.state
-            && rail.read(cx).coach().mode() == Mode::Free
-        {
+        let left = match &self.state {
+            State::Ready(Ready { rail, .. }) => rail
+                .as_ref()
+                .is_some_and(|rail| rail.read(cx).coach().mode() == Mode::Free),
+            // As the piece opens, unless it is to be led.
+            _ => self.opening.way.is_some_and(|way| {
+                let start = way.start(Some(coach.ladder()), Choice::default());
+                matches!(start, Start::Free(_))
+            }),
+        };
+        if left {
             coach.leave();
         }
         // Names that do not fit the measures played are not used (as `Transport::names`).
@@ -2201,6 +2231,16 @@ impl PlayScreen {
         cx.emit(Back);
     }
 
+    #[cfg(test)]
+    fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
+    #[cfg(test)]
+    fn take_settings(&mut self, settings: Settings, _: &mut Context<Self>) {
+        self.settings = settings;
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
@@ -2824,6 +2864,7 @@ impl PlayScreen {
         };
         Guide {
             quiet: self.quiet(ready, cx),
+            silent: false,
             names: Some(self.settings.note_names),
             bars: Some(ready.bars.clone()),
             bubbles,
@@ -3455,6 +3496,7 @@ mod tests {
     use crate::aid;
     use crate::clock::{Clock, Wait};
     use crate::coach::Mode;
+    use crate::config::Settings;
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
     use crate::engraver::{Engraved, Engraver};
@@ -3481,6 +3523,7 @@ mod tests {
     use crate::transport::{Counted, Transport};
     use crate::updates::Updates;
     use crate::warm_up::{self, FOUND, Read, Status, WarmUp};
+    use crate::way::Way;
     use crate::{passages, piano_here, play_view, theme};
 
     /// A save held by its test waits here.
@@ -5111,7 +5154,8 @@ mod tests {
     fn the_whole_piece_asked_within_the_tick_that_ends_it_keeps_its_run(cx: &mut TestAppContext) {
         let table = played_whole(with_both_hands(wholly_learnt(cx)));
         kept_once_back_to_the_ladder(table, |table| {
-            table.click("transport-play");
+            // The end of that run is over the button already.
+            table.press("space");
             assert!(table.playing());
             assert_eq!(table.played().2, None, "out of the guide");
         });
@@ -7169,6 +7213,224 @@ mod tests {
         table
     }
 
+    /// The same piece opened this way, with a piano or not, the first steps of its first passage
+    /// passed.
+    fn opened(cx: &mut TestAppContext, way: Way, piano: bool, passed: u32) -> Table<'_> {
+        dressed(cx);
+        let home = tempfile::tempdir().unwrap();
+        let library = Library::at(home.path().join("library"));
+        let piece = library.import(&fixture(TO_READ)).unwrap();
+        let (id, store) = (piece.id.clone(), Store::at(&home.path().join("state")));
+        for step in 0..passed {
+            store.pass_step(&id, "1-4", step).unwrap();
+        }
+        let opening = Opening {
+            way: Some(way),
+            ..Opening::piece(library, piece)
+        };
+        let loaded = Loaded::engraved(engraved(&opening.piece), None).unwrap();
+        let inputs: &[&str] = if piano { &["A piano"] } else { &[] };
+        let midi_in = MidiIn::start(Arc::new(FakePorts::new(&[], inputs)), || None);
+        let started = Instant::now();
+        while midi_in.listening_to_any() != piano {
+            assert!(started.elapsed() < Duration::from_secs(10), "no piano");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (kept, progress) = (store.clone(), store.load(&id));
+        let players = players(home.path().join("data"), Arc::new(Nothing));
+        let (screen, cx) = cx.add_window_view(move |window, cx| {
+            let mut screen =
+                PlayScreen::loading(opening, Some(kept), players, &midi_in, window, cx);
+            screen.progress = progress;
+            screen.ready(loaded, 0., false, cx);
+            screen
+        });
+        cx.run_until_parked();
+        Table {
+            screen,
+            store,
+            id,
+            cx,
+            home,
+        }
+    }
+
+    /// What the computer plays, right and left, and the measures looped.
+    fn heard(table: &mut Table<'_>) -> ((bool, bool), Option<(usize, usize)>) {
+        let transport = table.transport();
+        transport.read_with(table.cx, |t, _| {
+            (t.player().hands.computer(), t.practice().looped())
+        })
+    }
+
+    #[gpui_kit::test]
+    fn be_guided_opens_on_the_step_and_starts_when_the_music_waits(cx: &mut TestAppContext) {
+        for (passed, playing, wait) in [
+            (0, Playing::Right, Wait::Right),
+            (1, Playing::Left, Wait::Left),
+            (2, Playing::Both, Wait::Both),
+        ] {
+            let mut table = opened(cx, Way::Guide, true, passed);
+            assert_eq!(table.played(), (playing, 50, Some((0, 3))));
+            assert_eq!(table.clock().wait(), wait);
+            assert!(table.playing(), "it waits for the first key");
+        }
+        // With no wait, hands are placed first; with no piano, nothing would wait.
+        for (passed, piano) in [(3, true), (0, false)] {
+            let mut table = opened(cx, Way::Guide, piano, passed);
+            assert!(!table.playing());
+            let rail = table.rail().unwrap();
+            let mode = rail.read_with(table.cx, |rail, _| rail.coach().mode());
+            assert_eq!(mode, Mode::Opening);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn hands_chosen_open_on_the_whole_piece_at_half_speed_ready_to_start(cx: &mut TestAppContext) {
+        for (playing, computer) in [
+            (Playing::Right, (false, true)),
+            (Playing::Left, (true, false)),
+            (Playing::Both, (false, false)),
+        ] {
+            let mut table = opened(cx, Way::Play(playing), true, 1);
+            assert_eq!(table.played(), (playing, 50, None));
+            assert_eq!(heard(&mut table), (computer, None));
+            assert_eq!(table.clock().wait(), Wait::Off);
+            let rail = table.rail().unwrap();
+            assert!(!table.playing() && !rail.read_with(table.cx, |rail, _| rail.shown()));
+            // The guide is one click away, where it was.
+            let standing = rail.read_with(table.cx, |rail, _| rail.coach().ladder().standing());
+            assert_eq!(standing, (0, 1));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn listening_plays_the_hand_asked_and_judges_nothing(cx: &mut TestAppContext) {
+        for (way, passed, computer, looped) in [
+            (Way::Hear(None), 0, (true, true), None),
+            (Way::Hear(Some(Hand::Right)), 0, (true, false), None),
+            (Way::Hear(Some(Hand::Left)), 0, (false, true), None),
+            (Way::HearNext, 0, (true, false), Some((0, 3))),
+            (Way::HearNext, 1, (false, true), Some((0, 3))),
+            (Way::HearNext, 3, (true, true), Some((0, 3))),
+        ] {
+            let mut table = opened(cx, way, false, passed);
+            assert_eq!(table.played(), (Playing::Listen, 50, None), "{way:?}");
+            assert_eq!(heard(&mut table), (computer, looped), "{way:?}");
+            assert!(table.playing(), "{way:?}");
+            let transport = table.transport();
+            assert!(transport.read_with(table.cx, |t, _| t.judged().is_none()));
+            // What the player chose there is not what he keeps.
+            let library = Library::at(table.home.path().join("library"));
+            assert_eq!(library.list()[0].practice, None);
+        }
+        // Other hands chosen on the play screen are played as ever.
+        let mut table = opened(cx, Way::Hear(Some(Hand::Right)), true, 0);
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_playing(Playing::Right, cx));
+        assert_eq!(heard(&mut table).0, (false, true));
+    }
+
+    /// The piece opened to hear `hand` alone, with a piano and without: what is said, the hands shown as
+    /// chosen, and the other hand's notes, which nobody plays.
+    fn heard_alone(cx: &mut TestAppContext, hand: Hand) {
+        let (name, other, playing) = match hand {
+            Hand::Right => ("right", Hand::Left, Playing::Right),
+            Hand::Left => ("left", Hand::Right, Playing::Left),
+        };
+        for (piano, said, chosen) in [
+            (false, "Listening to the", playing),
+            (true, "Just listen to the", Playing::Listen),
+        ] {
+            let mut table = opened(cx, Way::Hear(Some(hand)), piano, 0);
+            assert_eq!(table.label("play-sentence"), format!("{said} {name} hand"));
+            let line = table.label("play-line");
+            assert!(line.contains("nothing is counted") && !line.contains("both"));
+            let screen = table.screen.clone();
+            let shown = table.cx.update(|window, cx| {
+                let screen = screen.read(cx);
+                let State::Ready(ready) = &screen.state else {
+                    panic!("the piece is there");
+                };
+                let (now, wrong) = screen.now(ready, window, cx);
+                let guide = screen.guide_on_the_notes(ready, &now, wrong, cx);
+                let hands = screen.bar_shown(ready, &now, cx).hands;
+                (guide.quiet, guide.silent, hands)
+            });
+            assert_eq!(shown, (Some(other), true, chosen), "a piano: {piano}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_right_hand_heard_alone_is_named_and_the_left_is_quiet(cx: &mut TestAppContext) {
+        heard_alone(cx, Hand::Right);
+    }
+
+    #[gpui_kit::test]
+    fn the_left_hand_heard_alone_is_named_and_the_right_is_quiet(cx: &mut TestAppContext) {
+        heard_alone(cx, Hand::Left);
+    }
+
+    #[gpui_kit::test]
+    fn another_page_opened_over_the_piece_pauses_it(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        on_his_own(&mut table, Playing::Right);
+        table.press("space");
+        table.go_to(MEASURE);
+        table.more("more-help");
+        assert!(!table.playing());
+        let at = table.clock().position_ms();
+        table.tick();
+        assert_eq!(table.clock().position_ms(), at);
+    }
+
+    #[gpui_kit::test]
+    fn a_key_struck_on_another_page_starts_and_marks_nothing(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.more("more-help");
+        table.strike(73);
+        table.cx.run_until_parked();
+        assert_eq!((table.playing(), judged(&mut table)), (false, 0));
+        // Back, the same key starts the step, and counts.
+        let screen = table.screen.clone();
+        table
+            .cx
+            .update(|window, cx| screen.update(cx, |screen, cx| screen.resume(window, cx)));
+        table.strike(73);
+        table.cx.run_until_parked();
+        assert!(table.playing());
+        table.go_to(500.);
+        table.strike(73);
+        assert_eq!(judged(&mut table), 1);
+    }
+
+    /// The latency and the sound are given as the piece opens.
+    #[gpui_kit::test]
+    fn settings_changed_meanwhile_open_the_piece_again_when_it_sounds_by_them(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = Table::open(cx, &[], true);
+        let asked = asked_to_open(&mut table);
+        let kept = table
+            .screen
+            .read_with(table.cx, |screen, _| screen.settings.clone());
+        let named = Settings {
+            note_names: NoteNames::Syllables,
+            ..kept.clone()
+        };
+        let late = Settings {
+            latency_ms: 40,
+            ..named.clone()
+        };
+        for (settings, again) in [(kept, 0), (named, 0), (late.clone(), 1), (late, 1)] {
+            table
+                .screen
+                .update(table.cx, |screen, cx| screen.take_settings(settings, cx));
+            table.cx.run_until_parked();
+            assert_eq!(*asked.borrow(), vec![Open::Again; again]);
+        }
+    }
+
     #[gpui_kit::test]
     fn a_warm_up_left_midway_gives_the_ladder_back_as_it_was(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[("1-4", &[0])]);
@@ -7843,7 +8105,7 @@ mod tests {
     }
 
     /// What the screen asks the window to open from now on.
-    fn opened(table: &mut Table<'_>) -> Rc<RefCell<Vec<Open>>> {
+    fn asked_to_open(table: &mut Table<'_>) -> Rc<RefCell<Vec<Open>>> {
         let opened = Rc::new(RefCell::new(Vec::new()));
         let (into, screen) = (opened.clone(), table.screen.clone());
         table.cx.update(|_, cx| {
@@ -8033,7 +8295,7 @@ mod tests {
             table.label("play-sentence"),
             "Watch the keys of the right hand"
         );
-        let opened = opened(&mut table);
+        let opened = asked_to_open(&mut table);
         table.click("play-connect");
         table.click("play-more");
         table.click("more-help");
