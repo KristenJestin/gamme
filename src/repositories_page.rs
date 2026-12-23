@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{
-    Button, Confirm, EmptyLine, Icon, RadioChoices, Type as _, follow_theme, palette, space,
+    Button, Confirm, EmptyLine, RadioChoices, Type as _, follow_theme, palette, space,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
