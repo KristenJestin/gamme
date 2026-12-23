@@ -98,16 +98,6 @@ impl Playing {
             Playing::Both => Wait::Both,
         }
     }
-
-    /// "your right hand", for what the window says while it waits.
-    pub fn words(self) -> &'static str {
-        match self {
-            Playing::Listen => "nobody",
-            Playing::Right => "your right hand",
-            Playing::Left => "your left hand",
-            Playing::Both => "your hands",
-        }
-    }
 }
 
 /// The hands and the wait, as a piece keeps them. What is missing is its default, and what is

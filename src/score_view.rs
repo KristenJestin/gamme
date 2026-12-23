@@ -2002,9 +2002,12 @@ mod tests {
         assert_eq!((kept(&lit, cx), kept(&pages, cx)), (0, 0));
     }
 
-    /// Two staves, 108 measures on three pages, the first eight played twice; and each note's hand.
-    fn exercise() -> (Arc<Score>, Vec<(Placed, Hand)>) {
-        static EXERCISE: OnceLock<(Arc<Score>, Vec<(Placed, Hand)>)> = OnceLock::new();
+    /// A score, and each note's hand.
+    type Handed = (Arc<Score>, Vec<(Placed, Hand)>);
+
+    /// Two staves, 108 measures on three pages, the first eight played twice.
+    fn exercise() -> Handed {
+        static EXERCISE: OnceLock<Handed> = OnceLock::new();
         let engrave = || {
             let folder = tempfile::tempdir().unwrap();
             let engraver = Engraver::start(Some(folder.path().join("gamme")));

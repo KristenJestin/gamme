@@ -730,7 +730,7 @@ impl Layout {
     /// Whether `key` is named in `names`, `own` the keyboard of the piece.
     fn named(&self, key: u8, names: NoteNames, own: Keyboard) -> bool {
         let room = names == NoteNames::Letters || self.white >= SYLLABLES_LEAST;
-        !is_black(key) && (key % 12 == 0 || (room && own.shows(key)))
+        !is_black(key) && (key.is_multiple_of(12) || (room && own.shows(key)))
     }
 
     /// The size of the name of a key lit.

@@ -747,6 +747,7 @@ impl Clock {
     }
 
     /// Whether the clock plays and stands on a chord the player owes.
+    #[cfg(test)]
     pub fn held(&self) -> bool {
         let snapshot = self.snapshot();
         if !snapshot.playing {

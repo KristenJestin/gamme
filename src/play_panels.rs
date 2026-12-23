@@ -72,6 +72,12 @@ pub struct Offers {
 
 type OnClick = Box<dyn Fn(&mut Window, &mut App)>;
 
+/// What is asked by a click, handed to the play screen.
+type On<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+
+/// Closes what is open.
+type Close = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// A line of a list: what stands before it, its words over what they mean, what stands after.
 struct Line {
     id: &'static str,
@@ -152,7 +158,7 @@ fn list(
     wide: f32,
     place: Place,
     lines: Vec<AnyElement>,
-    close: Rc<dyn Fn(&mut Window, &mut App)>,
+    close: Close,
     window: &Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -213,8 +219,8 @@ fn over_the_bar(window: &Window) -> Pixels {
 /// "More".
 pub fn more(
     offers: &Offers,
-    on: Rc<dyn Fn(More, &mut Window, &mut App)>,
-    close: Rc<dyn Fn(&mut Window, &mut App)>,
+    on: On<More>,
+    close: Close,
     window: &Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -404,8 +410,8 @@ fn hands_mean(playing: Playing, piano: bool) -> &'static str {
 /// The hands, while guided: the guide is what is chosen, and any other leaves it (none: the guide).
 pub fn hands(
     piano: bool,
-    on: Rc<dyn Fn(Option<Playing>, &mut Window, &mut App)>,
-    close: Rc<dyn Fn(&mut Window, &mut App)>,
+    on: On<Option<Playing>>,
+    close: Close,
     window: &Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -446,13 +452,7 @@ pub fn hands(
 }
 
 /// The speeds.
-pub fn speeds(
-    speed: u32,
-    on: Rc<dyn Fn(u32, &mut Window, &mut App)>,
-    close: Rc<dyn Fn(&mut Window, &mut App)>,
-    window: &Window,
-    cx: &mut App,
-) -> AnyElement {
+pub fn speeds(speed: u32, on: On<u32>, close: Close, window: &Window, cx: &mut App) -> AnyElement {
     let p = palette(cx);
     let ids = ["speed-25", "speed-50", "speed-75", "speed-100"];
     let rows = SPEEDS.into_iter().zip(ids).map(|(percent, id)| {
@@ -546,12 +546,7 @@ const TITLE: [Face; 4] = [
 /// How many parts stand on a line.
 const PARTS: usize = 6;
 
-pub fn steps(
-    steps: Steps,
-    on: Rc<dyn Fn(OnSteps, &mut Window, &mut App)>,
-    window: &Window,
-    cx: &App,
-) -> AnyElement {
+pub fn steps(steps: Steps, on: On<OnSteps>, window: &Window, cx: &App) -> AnyElement {
     let (p, air) = (palette(cx), Air::of(window));
     let back = {
         let on = on.clone();
@@ -675,13 +670,7 @@ pub fn steps(
     page("play-steps", content, cx)
 }
 
-fn step_line(
-    at: usize,
-    step: StepLine,
-    air: Air,
-    on: &Rc<dyn Fn(OnSteps, &mut Window, &mut App)>,
-    p: &Palette,
-) -> AnyElement {
+fn step_line(at: usize, step: StepLine, air: Air, on: &On<OnSteps>, p: &Palette) -> AnyElement {
     let number = div()
         .flex_none()
         .size(px(30.))
@@ -817,12 +806,7 @@ fn earned(
         .into_any_element()
 }
 
-pub fn passed(
-    passed: Passed,
-    on: Rc<dyn Fn(OnPassed, &mut Window, &mut App)>,
-    window: &Window,
-    cx: &App,
-) -> AnyElement {
+pub fn passed(passed: Passed, on: On<OnPassed>, window: &Window, cx: &App) -> AnyElement {
     let (p, air) = (palette(cx), Air::of(window));
     let seal = px(air.pick([40., 54., 76., 92.]));
     let clean = crate::ladder::CLEAN_RUNS;
