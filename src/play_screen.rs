@@ -3406,6 +3406,9 @@ mod tests {
     ) {
         let mut table = off_the_ladder(cx);
         let repository = downloaded_from(&mut table, "Example Études");
+        table.press("h");
+        let library = Library::at(table.home.path().join("library"));
+        library.set_hands(&table.id, &[PartHand::Left]).unwrap();
         let metadata = table.home.path().join("library").join(&table.id);
         let metadata = metadata.join("piece.json");
         let text = std::fs::read_to_string(&metadata).unwrap();
