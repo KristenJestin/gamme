@@ -618,7 +618,7 @@ mod tests {
         });
         cx.run_until_parked();
         let opened = cx.update(|window, _| {
-            window.try_find("play-failed").is_none() && window.try_find("play-hands").is_some()
+            window.try_find("play-failed").is_none() && window.try_find("play-more").is_some()
         });
         assert!(opened, "the next piece does not open");
     }
