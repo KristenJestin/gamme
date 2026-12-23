@@ -2335,6 +2335,13 @@ mod tests {
             self.cx.run_until_parked();
         }
 
+        /// The app quits. Not by the context's own `quit`, which frees it: that is the test's end.
+        fn quit(&mut self) {
+            // Its bounded wait is a number of steps here, drawn at random: enough for a save.
+            self.cx.executor().set_block_on_ticks(1000..=1000);
+            self.cx.cx.update(|cx| cx.shutdown());
+        }
+
         /// The transport's tick comes: the judge looks at the clock, and the rail hears it.
         fn tick(&mut self) {
             self.cx.executor().advance_clock(Duration::from_millis(34));
@@ -3249,9 +3256,9 @@ mod tests {
     fn the_window_closed_within_the_tick_that_ends_the_piece_keeps_its_run(
         cx: &mut TestAppContext,
     ) {
-        let table = at_the_end_of_a_whole_run(cx);
+        let mut table = at_the_end_of_a_whole_run(cx);
         table.cx.simulate_close();
-        table.cx.quit();
+        table.quit();
         let kept = table.store.load(&table.id);
         assert_eq!((kept.history.len(), kept.stars), (1, 3), "the run is lost");
     }
@@ -3265,7 +3272,7 @@ mod tests {
         table
             .screen
             .update(table.cx, |screen, cx| screen.keep_run(&summary, cx));
-        table.cx.quit();
+        table.quit();
         assert_eq!(table.store.load(&table.id).history.len(), 2);
     }
 
