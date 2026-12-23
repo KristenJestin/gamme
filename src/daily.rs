@@ -190,11 +190,14 @@ impl Record {
                 ..Self::default()
             };
         };
-        let mut record = Self::default();
-        record.foreign = match file.remove("version").map(|version| version.as_u64()) {
+        let foreign = match file.remove("version").map(|version| version.as_u64()) {
             None => None,
             Some(None) => Some(io::ErrorKind::InvalidData),
             Some(Some(version)) => (version > FORMAT).then_some(io::ErrorKind::Unsupported),
+        };
+        let mut record = Self {
+            foreign,
+            ..Self::default()
         };
         if let Some(goal) = file.remove("goal") {
             // A day has 1440 minutes.
