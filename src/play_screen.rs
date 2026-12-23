@@ -323,7 +323,7 @@ impl Anew {
     /// The most characters of a repository's name that are said: a list may give it 80, and what is
     /// to be done after it has to be read in a narrow window too. An address in its place, one word,
     /// is said whole: it is all there is to add the repository back with.
-    const NAME: usize = 40;
+    const NAME: usize = 32;
 
     /// Blocking.
     fn of(library: &Library, source: Option<&Source>) -> Self {
@@ -1544,6 +1544,8 @@ impl PlayScreen {
             State::Ready(_) => "",
         };
         if !status.is_empty() {
+            // One line is as high as the status, and a piece with no score to keep in place gives
+            // way to a second.
             header = match unsaved(1, relative(1.5)) {
                 Some(unsaved) => header.below(div().w_full().child(unsaved)),
                 None => header.below(div().ui_text().text_color(p.mute).child(status)),
