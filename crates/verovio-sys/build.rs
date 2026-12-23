@@ -48,7 +48,7 @@ const SOURCES: [&str; 6] = [
 
 /// The sources compiled otherwise than Verovio wrote them, each with its corrections:
 /// [`corrected`].
-const CORRECTED: [(&str, &[(&str, &str)]); 14] = [
+const CORRECTED: [(&str, &[(&str, &str)]); 15] = [
     ("src/iomusxmlinput.cpp", &CORRECTIONS),
     ("src/midifunctor.cpp", &TIMING_CORRECTIONS),
     ("src/keysig.cpp", &[KEY_OF_NO_STEP]),
@@ -62,13 +62,14 @@ const CORRECTED: [(&str, &[(&str, &str)]); 14] = [
     ("src/midibuilder.cpp", &[BEAT_ENDS, BEAT_LOOKED_AT]),
     ("src/setscoredeffunctor.cpp", &[STAFF_OF_NO_DEFINITION]),
     ("src/alignfunctor.cpp", &[ARTIC_OF_NO_NOTE, VERSE_OF_NO_NOTE]),
-    ("src/calcstemfunctor.cpp", &[STEM_OF_NO_NOTE]),
+    ("src/calcstemfunctor.cpp", &[STEM_OF_NO_NOTE, BEAM_OF_NOTHING]),
     (
         "src/preparedatafunctor.cpp",
         &[SIGN_OF_NO_GROUP, SAME_KIND, NEXT_OF_NO_PLACE],
     ),
     ("src/timeinterface.cpp", &[START_OF_GROUP, END_OF_GROUP]),
     ("src/drawinginterface.cpp", &[BEAM_OF_NO_DURATION]),
+    ("src/view_page.cpp", &[MARK_OF_NO_START]),
 ];
 
 fn main() {
@@ -974,16 +975,31 @@ const END_OF_GROUP: (&str, &str) = (
 ",
 );
 
-/// A beam over a list of elements (`beamSpan`) takes any: those with no duration are left out.
+/// A beam over a list of elements (`beamSpan`) takes any: those with no duration are left out, and the
+/// notes of a tablature, which have no stem.
 const BEAM_OF_NO_DURATION: (&str, &str) = (
     "void BeamDrawingInterface::InitCoords(const ListOfObjects &childList, Staff *staff, data_BEAMPLACE place)\n{\n",
     r"void BeamDrawingInterface::InitCoords(const ListOfObjects &all, Staff *staff, data_BEAMPLACE place)
 {
     ListOfObjects childList;
     for (Object *one : all) {
-        if (dynamic_cast<LayerElement *>(one) && one->GetDurationInterface()) childList.push_back(one);
+        if (!dynamic_cast<LayerElement *>(one) || !one->GetDurationInterface()) continue;
+        if (one->Is(NOTE) && vrv_cast<Note *>(one)->IsTabGrpNote()) continue;
+        childList.push_back(one);
     }
 ",
+);
+
+/// None may be left.
+const BEAM_OF_NOTHING: (&str, &str) = (
+    "    firstSegment->SetBeginCoord(coord.front());\n",
+    "    if (coord.empty()) return FUNCTOR_CONTINUE;\n    firstSegment->SetBeginCoord(coord.front());\n",
+);
+
+/// A rehearsal mark placed on what is not there starts nowhere.
+const MARK_OF_NO_START: (&str, &str) = (
+    "        const bool hasRehearsal = reh\n",
+    "        const bool hasRehearsal = reh && reh->GetStart()\n",
 );
 
 /// An octave line on a staff with no voice moves no note.

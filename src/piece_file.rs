@@ -588,6 +588,7 @@ fn in_old_notation(document: &Document) -> bool {
                         | "fusa"
                         | "semifusa"
                 ),
+                "tempus" | "prolatio" | "modusmaior" | "modusminor" | "divisio" => true,
                 name => name.starts_with("mensur.") || name.starts_with("proport."),
             }
         })
@@ -605,14 +606,19 @@ fn mei_makes_sense(document: &Document) -> bool {
 
     /// Whether Verovio can count with what an attribute says.
     fn holds(element: &str, attribute: &str, value: &str) -> bool {
-        // One that says nothing is not read.
+        // In hundredths, and said so: Verovio reads any other as nothing.
+        if (element, attribute) == ("staffDef", "scale") {
+            let number = value.trim().strip_suffix('%').unwrap_or_default();
+            let plain = number.chars().all(|c| c.is_ascii_digit() || c == '.');
+            // What is drawn on a staff of no size is never far enough.
+            return plain && (10..=1_000).contains(&whole(number));
+        }
+        // Verovio refuses by itself a number that is none.
         if value.trim().is_empty() {
             return true;
         }
         let bounds = match (element, attribute) {
             ("staff" | "oStaff" | "staffDef", "n") | (_, "midi.track") => 0..=LAST,
-            // In hundredths: what is drawn on a staff of no size is never far enough.
-            ("staffDef", "scale") => 10..=1_000,
             ("meterSig", "unit") | (_, "meter.unit") => 1..=1_024,
             // What is drawn as many times: lines, beams, and lines between a note and its staff.
             ("staffDef", "lines") => 0..=20,
