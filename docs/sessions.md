@@ -1,0 +1,100 @@
+# Practice sessions
+
+Gamme keeps what was played of each piece of the library, note by note, with what the game said of it.
+It stays on the computer: nothing is sent anywhere. This is the format, for a program that reads it;
+`src/sessions.rs` writes it.
+
+## Where
+
+`$XDG_DATA_HOME/gamme/sessions/<piece>/<start>-<process>-<count>.jsonl` (`~/.local/share` when the
+variable is not set):
+
+- `<piece>` is the piece's id, the name of its folder in `$XDG_DATA_HOME/gamme/library`;
+- `<start>` is when the session began, in ms since the epoch: the names sort the sessions of a piece by
+  date. The rest only keeps two of them apart.
+
+A session begins with the first thing played once a piece is opened, and ends when the piece is left.
+Half an hour with nothing, 8 MiB written, or the sessions erased meanwhile: what comes next is another
+session. A piece opened and not played has none. Folders are `0700`, files `0600`.
+
+## A file
+
+JSON Lines: each line is one object with one key, which says what the line is. The first is `session`,
+the second `setting`. Times are whole milliseconds; `at` is since the session began.
+
+```json
+{"session":{"version":1,"app":"0.5.0","piece":"0123456789abcdef01234567","file":"…64 hex digits…","started":1767200000000,"bars":["1","2","1","2","3"]}}
+{"setting":{"at":0,"hands":"both","speed":50,"wait":false,"piano":true,"loop":[[0,3]],"step":{"passage":"1-2","step":3}}}
+{"bar":{"at":0,"measure":0}}
+{"note":{"at":1012,"key":72,"velocity":80,"measure":0,"ms":500,"hand":"right","grade":"perfect","offset":12}}
+{"note":{"at":1700,"key":49,"velocity":64,"measure":0,"ms":850,"grade":"wrong"}}
+{"note":{"at":2350,"key":48,"measure":0,"ms":1000,"hand":"left","grade":"missed"}}
+```
+
+### `session`
+
+| Key | What it is |
+|---|---|
+| `version` | The format: `1` |
+| `app` | The version of Gamme that wrote it |
+| `piece` | The piece's id |
+| `file` | The SHA-256 of the piece's file as it was played. Another one may have other bars |
+| `started` | When it began, in ms since the epoch |
+| `bars` | The bars as the score prints them, in the order of play: a repeated bar is there each time. Empty when the piece prints none (a MIDI file): they are counted from 1 |
+
+### `setting`
+
+How the piece is played from there on, until the next one.
+
+| Key | What it is |
+|---|---|
+| `hands` | What the player plays: `right`, `left`, `both`, or `listen` (the computer plays) |
+| `speed` | In percent of the piece's tempo |
+| `wait` | Whether the music waits for the player |
+| `piano` | Whether a piano is connected |
+| `loop` | The measures looped, each stretch its first and last, as places in `bars` from 0. Left out for none |
+| `step` | The step of the practice ladder, while it leads: its passage, and its place in the ladder from 0. Left out otherwise |
+
+**Nothing is judged while `piano` is false or `hands` is `listen`**: no `missed` is written then,
+whatever the piece went over.
+
+### `bar`
+
+The piece goes into a measure: `measure` is its place in `bars`, from 0.
+
+### `note`
+
+A key struck, or a note missed.
+
+| Key | What it is |
+|---|---|
+| `at` | When it was struck. For a note missed, when the game said so, some 350 ms after |
+| `key` | The MIDI key, 60 the middle C |
+| `velocity` | 1 to 127. Left out for a note missed |
+| `measure` | Where in the performance: a place in `bars`, from 0. The bar the player sees is `bars[measure]` |
+| `run`, `pass` | Which time over it was: another `run` each time the piece ends or other hands play, another `pass` of it at each turn of the loop and each jump. Left out for 0 |
+| `ms` | Where in the piece, at its own tempo: the moment of the note, or where a key for no note was struck |
+| `hand` | `right` or `left`: the note's, or the only one played. Left out for a wrong key while both play: the game does not say whose it is |
+| `grade` | What the game said: `perfect` and `good` (right), `late`, `missed`, `wrong`. Left out when it said nothing of that key: on a pause, or while the computer plays |
+| `offset` | How far after its note it was struck, before when negative, in real time, the keyboard's delay taken away. Left out when the timing does not count: the music waits, or the key is for no note |
+
+- **Early**: the game does not say it. A key struck more than 120 ms before its note is `wrong`, and
+  its note `missed`; both are there, with `key`, `at` and `ms`, and nothing pairs them.
+- **Notes in unison** (one key on two staves) are two lines for one strike.
+- **The order** is the one the game said them in: a note missed comes after keys struck later than it.
+
+## Reading
+
+- A line that is not JSON, or whose key is not known, is skipped: a power cut may leave the last one
+  cut, and later versions may add some. Keys that are not known are ignored.
+- A file whose `version` is above the one known is not read. Gamme itself leaves it as it is.
+- A file being written grows at its end, every two seconds, and holds a lock (`flock`). Read it as it
+  is; never write in it.
+
+## How long they are kept
+
+256 MiB for all the pieces. Past that, the oldest sessions are removed whole when another begins,
+whatever their piece; one being recorded never is.
+
+The player may erase the sessions of a piece, or all of them. The stars, the best scores and the parts
+learnt are kept elsewhere and stay.

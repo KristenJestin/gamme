@@ -309,6 +309,9 @@ impl Recorder {
     ) {
         self.run = u32::try_from(run).unwrap_or(u32::MAX);
         // Played by nobody, not missed.
+        if judgement.grade == Grade::Missed && !self.setting.judges() {
+            return;
+        }
         let only = match self.setting.hands {
             Playing::Right => Some(Hand::Right),
             Playing::Left => Some(Hand::Left),
@@ -317,12 +320,12 @@ impl Recorder {
         let note = Note {
             at: 0,
             key: judgement.key,
-            velocity: None,
+            velocity: struck.map(|(velocity, _)| velocity),
             measure: judgement.measure,
             run: self.before.saturating_add(self.run),
             pass: judgement.pass,
             ms: judgement.at_ms.round() as u64,
-            hand: hand.or(only.filter(|_| false)),
+            hand: hand.or(only),
             grade: Some(judgement.grade),
             offset: judgement.offset_ms.map(|offset| offset.round() as i32),
         };
@@ -425,7 +428,7 @@ impl Writer {
             match next {
                 Ok(said) => {
                     self.said.push(said);
-                    due.get_or_insert_with(|| Instant::now() + every * 10_000);
+                    due.get_or_insert_with(|| Instant::now() + every);
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     due = (!save(self)).then(|| Instant::now() + every);
@@ -441,17 +444,34 @@ impl Writer {
     /// Writes what was told, and puts it on the disk.
     fn save(&mut self) -> io::Result<()> {
         while let Some(first) = self.said.first() {
+            let begins = |open: &Open| {
+                open.len >= self.largest
+                    || open.last.pauses_before(&first.stamp)
+                    || open.is_erased()
+            };
+            if self.open.as_ref().is_some_and(begins) {
+                self.open = None;
+            }
             if self.open.is_none() {
-                let made = self.store.create(&self.about, &self.setting, first.stamp);
-                if made.is_err() {
-                    self.said.clear();
+                // What is only set before anything is played is how the session begins.
+                let set = self.said.iter().take_while(|said| !said.plays()).count();
+                for said in self.said.drain(..set) {
+                    if let What::Setting(setting) = said.what {
+                        self.setting = setting;
+                    }
                 }
-                self.open = Some(made?);
+                let Some(first) = self.said.first() else {
+                    return Ok(());
+                };
+                self.open = Some(self.store.create(&self.about, &self.setting, first.stamp)?);
             }
             let Some(open) = &mut self.open else {
                 return Ok(());
             };
-            let count = self.said.len();
+            let pairs = self.said.windows(2);
+            let count = 1 + pairs
+                .take_while(|pair| !pair[0].stamp.pauses_before(&pair[1].stamp))
+                .count();
             let mut lines = Vec::new();
             for said in &self.said[..count] {
                 add_line(&mut lines, &said.clone().line(open.began))?;
@@ -571,7 +591,7 @@ impl Session {
     pub fn bar(&self, index: u32) -> String {
         let printed = self.about.bars.get(index as usize);
         let printed = printed.filter(|name| !name.is_empty()).cloned();
-        printed.unwrap_or_else(|| index.to_string())
+        printed.unwrap_or_else(|| (u64::from(index) + 1).to_string())
     }
 
     fn line(&mut self, line: Line) {
@@ -645,7 +665,7 @@ impl Session {
             name,
             file: self.about.file.clone(),
             started: self.started,
-            ended: self.started,
+            ended: self.started.saturating_add(self.length),
             played: self.played,
             hands,
             speeds,
@@ -669,7 +689,12 @@ impl Session {
                 name,
                 ..Bar::default()
             });
-            bar.right.add(grade);
+            let counts = match note.hand {
+                Some(Hand::Right) => &mut bar.right,
+                Some(Hand::Left) => &mut bar.left,
+                None => &mut bar.either,
+            };
+            counts.add(grade);
         }
     }
 }
@@ -699,6 +724,10 @@ fn head(line: Option<io::Result<Vec<u8>>>) -> Result<Head, Unread> {
     let damaged = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why);
     let line = line.ok_or_else(|| damaged("it is empty"))??;
     let head: Value = serde_json::from_slice(&line).map_err(io::Error::from)?;
+    let version = head["session"]["version"].as_u64();
+    if version.ok_or_else(|| damaged("it has no format"))? > FORMAT {
+        return Err(Unread::Newer);
+    }
     match serde_json::from_value(head).map_err(io::Error::from)? {
         Line::Session(head) => Ok(head),
         _ => Err(damaged("it does not begin with its session").into()),
@@ -725,7 +754,7 @@ fn read(path: &Path) -> Result<Session, Unread> {
         };
         match serde_json::from_slice(&line) {
             Ok(line) => session.line(line),
-            Err(error) => return Err(io::Error::from(error).into()),
+            Err(_) => session.unread += 1,
         }
     }
     Ok(session)
@@ -772,22 +801,18 @@ impl Store {
         config::private_folder(&self.root)?;
         config::private_folder(&folder)?;
         let (file, path) = loop {
-            CREATED.fetch_add(1, Relaxed);
-            let path = folder.join(format!("{}-0-0.{EXTENSION}", began.epoch));
+            let count = CREATED.fetch_add(1, Relaxed);
+            let process = std::process::id();
+            let path = folder.join(format!("{}-{process}-{count}.{EXTENSION}", began.epoch));
             let mut options = fs::OpenOptions::new();
-            match options
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(0o644)
-                .open(&path)
-            {
+            match options.write(true).create_new(true).mode(0o600).open(&path) {
                 Ok(file) => break (file, path),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
         };
         // Where files cannot be locked, only the oldest are at risk.
+        file.try_lock().ok();
         let mut open = Open {
             file,
             began: began.at,
@@ -815,7 +840,7 @@ impl Store {
         for folder in [&folder, &self.root] {
             fs::File::open(folder).and_then(|it| it.sync_all()).ok();
         }
-        self.make_room(&folder);
+        self.make_room();
         Ok(open)
     }
 
@@ -857,14 +882,21 @@ impl Store {
 
     /// Removes the oldest sessions past the room they may take (see the module). Best effort: tried
     /// again at the next session.
-    fn make_room(&self, folder: &Path) {
-        let mut kept = Self::kept(folder).unwrap_or_default();
-        let newest = kept.pop();
+    fn make_room(&self) {
+        let pieces = self.pieces().unwrap_or_default();
+        let kept = pieces.iter().filter_map(|piece| Self::kept(piece).ok());
+        let mut kept: Vec<Kept> = kept.flatten().collect();
         let size = |kept: &[Kept]| kept.iter().map(|it| it.len).sum::<u64>();
         if size(&kept) <= self.most {
             return;
         }
-        let mut left = size(&kept) + newest.map_or(0, |it| it.len);
+        // Another version's are not ours to count nor to remove.
+        kept.retain(|it| {
+            let first = lines(&it.path).map(|mut lines| lines.next());
+            !matches!(first.map(head), Ok(Err(Unread::Newer)))
+        });
+        kept.sort_by_key(|it| it.started);
+        let mut left = size(&kept);
         for it in &kept {
             if left <= self.most {
                 break;
@@ -910,7 +942,7 @@ impl Store {
                 Err(Unread::Damaged(error)) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(Unread::Damaged(_)) => {
                     past.unread += 1;
-                    break;
+                    continue;
                 }
             };
             if file.is_none_or(|file| file == session.about.file) {
@@ -943,12 +975,17 @@ impl Store {
     /// the parts learnt are elsewhere (`progress.rs`). The error is the first one, the rest erased
     /// all the same.
     pub fn erase(&self, piece: &str) -> io::Result<()> {
-        self.folder(piece).map(|_| ())
+        Self::erase_folder(&self.folder(piece)?)
     }
 
     /// [`Store::erase`], of every piece.
     pub fn erase_all(&self) -> io::Result<()> {
-        self.pieces().map(|_| ())
+        let erased: Vec<_> = self
+            .pieces()?
+            .iter()
+            .map(|it| Self::erase_folder(it))
+            .collect();
+        erased.into_iter().collect()
     }
 
     fn erase_folder(folder: &Path) -> io::Result<()> {
