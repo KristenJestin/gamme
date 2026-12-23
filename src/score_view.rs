@@ -470,7 +470,8 @@ impl ScoreView {
                     .detach();
                 }
                 let old = std::mem::replace(&mut this.images, images);
-                this.retired.extend(old);
+                // Not at the next frame: the score may be hidden since, and draw none for long.
+                give_back(old, cx);
                 this.drawn = Some(look);
                 this.drawing = None;
                 cx.notify();
@@ -897,6 +898,27 @@ mod tests {
             });
             cx.run_until_parked();
         }
+    }
+
+    /// The score gives way to the falling notes while its pages are drawn at another size.
+    #[gpui_kit::test]
+    fn pages_replaced_while_the_score_is_hidden_are_given_back(cx: &mut TestAppContext) {
+        let (host, cx) = hosted(cx);
+        let view = host.read_with(cx, |host, _| host.score.clone().unwrap());
+        let old = view.read_with(cx, |view, _| view.images.clone());
+        assert!(kept(&old, cx) > 0, "they are drawn");
+        view.update(cx, |view, cx| view.set_zoom(0.6, cx));
+        cx.update(|window, _| window.refresh());
+        let drawing = view.read_with(cx, |view, _| view.drawing.is_some());
+        assert!(drawing, "others are being drawn");
+        host.update(cx, |host, cx| {
+            host.shown = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let new = view.read_with(cx, |view, _| view.images.clone());
+        assert!(!Arc::ptr_eq(&old[0], &new[0]), "they are replaced");
+        assert_eq!(kept(&old, cx), 0, "the window keeps the old pages");
     }
 
     #[gpui_kit::test]

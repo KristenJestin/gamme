@@ -2,8 +2,13 @@
 `click:X,Y` clicks there, `ctrl+click:X,Y` with Ctrl held; `wheel:up:X,Y` (or `down`) turns the wheel
 a notch there, `ctrl+wheel:up:X,Y` with Ctrl held; `drag:X,Y,X2,Y2` drags from one point to the
 other, `space+drag:...` with Space held.
-Used by tools/capture.sh on its nested headless display, never the user's."""
+Used by tools/capture.sh on its nested headless display, never the user's: XKEYS_SERVER is the
+process of the nested Weston, and nothing is typed unless the display is served by it or by a child
+of it (exit code 3). Without a key, it only checks that."""
 import ctypes
+import os
+import socket
+import struct
 import sys
 import time
 
@@ -16,10 +21,38 @@ xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int,
 xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
 xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
 x11.XFlush.argtypes = [ctypes.c_void_p]
+x11.XConnectionNumber.argtypes = [ctypes.c_void_p]
 
 display = x11.XOpenDisplay(None)
 if not display:
     sys.exit("xkeys: no display")
+
+
+def parent(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as stat:
+            return int(stat.read().rpartition(")")[2].split()[1])
+    except OSError:
+        return 0
+
+
+def served_by(server):
+    """Whether the very connection the keys go through ends at `server` or a child of it. A process
+    out of the sandbox is 0 here."""
+    with socket.socket(fileno=os.dup(x11.XConnectionNumber(display))) as connection:
+        peer = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    pid = struct.unpack("3i", peer)[0]
+    while pid > 1 and pid != server:
+        pid = parent(pid)
+    return pid > 1
+
+
+if not served_by(int(os.environ.get("XKEYS_SERVER") or 0)):
+    print("xkeys: this display is not the nested server's (XKEYS_SERVER): nothing was typed", file=sys.stderr)
+    sys.exit(3)
+if not sys.argv[1:]:
+    sys.exit()
+
 NAMES = {"shift": "Shift_L", "ctrl": "Control_L", "alt": "Alt_L", "space": "space"}
 
 
