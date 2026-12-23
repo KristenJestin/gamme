@@ -781,7 +781,7 @@ impl Home {
         // The page's sides and the card's.
         let sides = 2. * (32. + air.pick([28., 36., 48., 48.]));
         let wide = f32::from(window.viewport_size().width) - sides;
-        let room = (most.min(wide.max(1.)), air.pick([84., 108., 132., 160.]));
+        let room = (most.min(wide.max(1.)), air.pick([89., 108., 132., 160.]));
         self.bars.update(cx, |view, _| view.show(bars, room));
         Some(room)
     }
