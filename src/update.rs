@@ -220,7 +220,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Requ
 
 /// The channel last chosen with `--channel`, kept in the state folder (not a setting to edit: it
 /// is Gamme's own memory). A plain `gamme update` follows it.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Serialize, Deserialize)]
 struct Choice {
     channel: Option<String>,
     branch: Option<String>,
@@ -447,6 +447,24 @@ pub enum Checked {
     Installed(String),
 }
 
+/// What an update from the window came to: a build is in place.
+#[derive(Debug, PartialEq)]
+pub struct Installed {
+    pub version: String,
+    /// The beta channel followed until then could not be kept, and this build says stable: once it
+    /// runs, stable is followed.
+    pub beta_lost: bool,
+}
+
+impl Installed {
+    fn by_another(version: String) -> Self {
+        Self {
+            version,
+            beta_lost: false,
+        }
+    }
+}
+
 /// The build that runs, and where it keeps things: what the window updates.
 #[derive(Clone)]
 pub struct Here {
@@ -578,16 +596,16 @@ impl Here {
         }))
     }
 
-    /// Downloads `offer`, checks its sum and puts it in this binary's place: the version the next
-    /// start is. Until then nothing is replaced, and a failure or [`Watch::cancel`] leaves nothing.
+    /// Downloads `offer`, checks its sum and puts it in this binary's place: what the next start
+    /// is. Until then nothing is replaced, and a failure or [`Watch::cancel`] leaves nothing.
     /// Nor is anything replaced when another channel was chosen since it was found
     /// ([`ChannelChanged`]).
-    pub fn install(&self, offer: &Offer, watch: &Watch) -> Result<String> {
+    pub fn install(&self, offer: &Offer, watch: &Watch) -> Result<Installed> {
         if self.is_local() || offer.version <= self.version {
             return Err("only a newer build is installed".into());
         }
         if let Some(version) = self.installed() {
-            return Ok(version);
+            return Ok(Installed::by_another(version));
         }
         let folder = self.binary.parent().ok_or("the binary has no folder")?;
         let launcher = &Launcher {
@@ -616,13 +634,12 @@ impl Here {
         let (placed, held) = replace(launcher, binary, name, &archive, watch, kept, flush)?;
         match placed {
             Placed::New(version) => {
-                if leaves_beta(&offer.following.channel, Some(&offer.version)) {
-                    remember_choice(&self.state, &offer.following);
-                }
+                let beta_lost = leaves_beta(&offer.following.channel, Some(&offer.version))
+                    && !remember_choice(&self.state, &offer.following);
                 drop(held);
-                Ok(version)
+                Ok(Installed { version, beta_lost })
             }
-            Placed::Other(version) => Ok(version),
+            Placed::Other(version) => Ok(Installed::by_another(version)),
             Placed::Switched => Err(ChannelChanged.into()),
         }
     }
@@ -763,15 +780,18 @@ fn leaves_beta(channel: &str, new: Option<&Version>) -> bool {
 }
 
 /// The binary is in place: a memory that cannot be written is said, not undone. Whoever calls it
-/// holds the folder ([`hold`]), so that the channel followed is that of the build in place.
-fn remember_choice(state: &Path, following: &Following) {
+/// holds the folder ([`hold`]), so that the channel followed is that of the build in place. Whether
+/// it is kept: it still is when it could not be written again but was there before.
+fn remember_choice(state: &Path, following: &Following) -> bool {
     let choice = Choice {
         channel: Some(following.channel.clone()),
         branch: following.branch.clone(),
     };
-    if let Err(error) = remember(state, &choice) {
-        eprintln!("gamme: the channel was not remembered: {error}");
-    }
+    let Err(error) = remember(state, &choice) else {
+        return true;
+    };
+    eprintln!("gamme: the channel was not remembered: {error}");
+    remembered(state) == choice
 }
 
 /// `text` as the exact version of a release: a semantic version, nothing else (it is written
@@ -1528,6 +1548,12 @@ pub mod testing {
             copy_program(&self.here.binary, &says(version));
         }
 
+        /// No channel can be kept from now on; the one kept before is still read.
+        pub fn keep_no_channel(&self) {
+            let temp = format!("{CHOICE}.{}.tmp", std::process::id());
+            std::fs::create_dir_all(self.here.state.join(temp)).unwrap();
+        }
+
         pub fn requests(&self) -> usize {
             self.served.lock().unwrap().asked.len()
         }
@@ -1675,7 +1701,7 @@ mod tests {
         let here = fake.here();
         let offer = newer(check(&fake));
         let watch = Watch::default();
-        assert_eq!(here.install(&offer, &watch).unwrap(), "0.4.0");
+        assert_eq!(here.install(&offer, &watch).unwrap().version, "0.4.0");
         assert_eq!(watch.received(), offer.size.unwrap());
         assert_eq!(fake.installed(), "0.4.0");
         assert!(fake.nothing_left());
@@ -1687,7 +1713,7 @@ mod tests {
         // The window that did it, or another one, now finds it there and downloads no more.
         let before = fake.requests();
         assert_eq!(check(&fake), Checked::Installed("0.4.0".to_owned()));
-        assert_eq!(here.install(&offer, &watch).unwrap(), "0.4.0");
+        assert_eq!(here.install(&offer, &watch).unwrap().version, "0.4.0");
         assert_eq!(fake.requests(), before);
     }
 
@@ -1969,33 +1995,50 @@ mod tests {
     }
 
     /// Checks that the folder of the binary is held while `act` keeps a channel: the file it writes
-    /// is a pipe, where it waits for whoever reads it. A pipe cannot be flushed to the disk: `act`
-    /// then always fails to keep it, with "Invalid argument", which is not what is looked at.
+    /// is a full pipe, where it waits until what fills it is read. The folder is looked at once the
+    /// file is open, so whatever time `act` took to come to it. A pipe cannot be flushed to the disk:
+    /// `act` then always fails to keep the channel, with "Invalid argument", which is not what is
+    /// looked at.
     fn held_while_kept(fake: &Fake, act: impl FnOnce() + Send) {
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::fs::OpenOptionsExt as _;
         assert!(becomes_held(fake, false, LONG));
         let state = fake.here().state;
         config::private_folder(&state).unwrap();
         let pipe = state.join(format!("{CHOICE}.{}.tmp", std::process::id()));
         let made = Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
-        let (held, stays) = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let acted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(act));
-                // It wrote nothing, or failed: the reader is let go.
-                let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
-                if let Err(why) = acted {
-                    std::panic::resume_unwind(why);
-                }
-            });
-            // Before the pipe is opened: the writer waits there, and still holds the folder a second
-            // later when it writes in its turn.
-            let held = becomes_held(fake, true, LONG);
-            let stays = !becomes_held(fake, false, Duration::from_secs(1));
-            let mut kept = std::fs::File::open(&pipe).unwrap();
-            std::io::copy(&mut kept, &mut std::io::sink()).unwrap();
-            (held, stays)
+        // Open for both, it waits for no other side; and it fails rather than waits when it is full.
+        let mut full = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+            .unwrap();
+        // Whole pages: no room is left in the last one.
+        let mut page = [0; 4096];
+        while full.write(&page).is_ok() {}
+        let its_id = file_id(&pipe);
+        // How many times this process has the pipe open: the writer is there from the second on.
+        let opened = || {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter(|open| file_id(&open.as_ref().unwrap().path()) == its_id)
+                .count()
+        };
+        let (kept, stays) = std::thread::scope(|scope| {
+            let acts = scope.spawn(act);
+            let mut kept = false;
+            while !kept && !acts.is_finished() {
+                std::thread::sleep(Duration::from_millis(5));
+                kept = opened() > 1;
+            }
+            let stays = kept && !becomes_held(fake, false, Duration::from_secs(1));
+            // The writer goes on.
+            while full.read(&mut page).is_ok_and(|read| read > 0) {}
+            (kept, stays)
         });
-        assert!(held, "the folder was not held within {LONG:?}");
+        assert!(kept, "no channel was kept");
         assert!(stays, "the folder was let go before the channel was kept");
     }
 
@@ -2013,6 +2056,19 @@ mod tests {
             let _ = here.follow("stable");
         });
         assert!(becomes_held(&fake, false, LONG));
+    }
+
+    #[test]
+    #[should_panic(expected = "the folder was let go before the channel was kept")]
+    fn a_folder_let_go_before_the_save_is_seen_however_long_the_steps_before_take() {
+        let fake = Fake::new("0.3.0", "stable", "main");
+        held_while_kept(&fake, || {
+            let held = hold(fake.binary().parent().unwrap(), &Watch::default()).unwrap();
+            // The slow steps before the save, longer than the folder is looked at.
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(held);
+            let _ = remember(fake.here().state(), &Choice::default());
+        });
     }
 
     #[test]

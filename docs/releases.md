@@ -376,6 +376,9 @@ sum checked before anything is replaced, no downgrade. `src/updates.rs` says whe
   is made, as one that comes due, on the way back to the pieces. A download already asked for goes on, silently.
 - **A failure is said where it is looked at**, never in a toast: a check's in Settings, a download's
   in the dialog and in Settings.
+- **A beta channel that could not be kept** after a stable release taken on it (the state folder
+  cannot be written) is said beside the update that is ready, in the dialog and in Settings: the
+  update worked, and Beta is to be chosen again after the restart, or stable is followed.
 - **The channel** is chosen in Settings, Stable or Beta, and remembered as `--channel` does. A build
   newer than the channel's latest stays until a newer one is out. An alpha follows its branch, and
   **Use Stable** or **Use Beta** leaves it; another alpha is chosen from the command line.

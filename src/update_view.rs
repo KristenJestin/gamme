@@ -34,13 +34,24 @@ fn line(id: &'static str, words: String) -> impl IntoElement {
         .test_support()
 }
 
-/// What failed, its icon in the failure's colour.
-fn failed(id: &'static str, why: String, cx: &App) -> Div {
+fn warned(id: &'static str, words: String, colour: Hsla) -> Div {
     div()
         .flex()
         .gap(space::SM)
-        .child(icon(Icon::Warning).mt(px(3.)).text_color(palette(cx).fail))
-        .child(line(id, why))
+        .child(icon(Icon::Warning).mt(px(3.)).text_color(colour))
+        .child(line(id, words))
+}
+
+/// What went wrong, if anything did: a failure, its icon in the failure's colour, or what an update
+/// that worked could not keep, which must not look like one.
+fn wrong(failure: &'static str, warning: &'static str, updates: &Updates, cx: &App) -> Option<Div> {
+    let p = palette(cx);
+    match updates.failure() {
+        Some(why) => Some(warned(failure, why, p.fail)),
+        None => updates
+            .warning()
+            .map(|words| warned(warning, words.into(), p.mute)),
+    }
 }
 
 fn bar(id: &'static str, updates: &Updates) -> Option<ProgressBar> {
@@ -118,7 +129,7 @@ pub fn dialog(
                     format!("Downloading: {}", it.progress()),
                 )),
         ),
-        _ => it.failure().map(|why| failed("update-failure", why, cx)),
+        _ => wrong("update-failure", "update-channel-lost", it, cx),
     };
     let action = match it.state() {
         State::Downloading(_) => Button::secondary("update-cancel", "Cancel download")
@@ -271,10 +282,12 @@ pub fn section(
                 .children(action),
         )
         .children(bar("settings-version-bar", it))
-        .children(
-            it.failure()
-                .map(|why| failed("settings-version-failure", why, cx)),
-        );
+        .children(wrong(
+            "settings-version-failure",
+            "settings-version-channel-lost",
+            it,
+            cx,
+        ));
 
     let follow = |id: &'static str, label: &'static str, channel: &'static str| {
         Button::secondary(id, label)
@@ -416,6 +429,10 @@ mod tests {
         cx.update(|window, _| window.try_find_by_label(words).is_some())
     }
 
+    fn times_said(cx: &mut VisualTestContext, words: &str) -> usize {
+        cx.update(|window, _| window.find_all_by_label(words).len())
+    }
+
     fn there(cx: &mut VisualTestContext, id: &'static str) -> bool {
         cx.update(|window, _| window.try_find(id).is_some())
     }
@@ -435,6 +452,53 @@ mod tests {
         assert_eq!(fake.installed(), "0.4.0");
         assert!(says(cx, "Gamme 0.4.0 is ready"));
         assert!(there(cx, "update-restart"));
+    }
+
+    const BETA_LOST: &str = "The update worked, but the Beta channel was not kept: choose it again \
+                             in Settings after the restart.";
+
+    #[gpui_kit::test]
+    fn a_channel_lost_by_an_update_is_said_and_the_update_is_ready(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        fake.keep_no_channel();
+        let (_, cx) = shown(&fake, true, cx);
+        assert!(!says(cx, BETA_LOST));
+        click(cx, "update-download");
+        assert_eq!(fake.installed(), "0.4.0");
+        assert!(says(cx, "Gamme 0.4.0 is ready"));
+        assert!(there(cx, "update-restart"));
+        assert!(!there(cx, "update-failure"), "the update did not fail");
+        // In Settings too: an update asked from there never shows the dialog.
+        assert_eq!(times_said(cx, BETA_LOST), 2);
+        // Not beside a build that does not start: it did not work.
+        fake.break_installed("a library is missing");
+        click(cx, "update-restart");
+        assert!(there(cx, "update-failure"));
+        assert_eq!(times_said(cx, BETA_LOST), 0);
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_kept_by_an_update_is_not_said_lost(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        let (_, cx) = shown(&fake, true, cx);
+        click(cx, "update-download");
+        assert!(says(cx, "Gamme 0.4.0 is ready"));
+        assert!(!says(cx, BETA_LOST));
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_kept_before_an_update_is_not_said_lost(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        fake.here().follow("beta").unwrap();
+        // It cannot be written again, but it is there.
+        fake.keep_no_channel();
+        let (_, cx) = shown(&fake, true, cx);
+        click(cx, "update-download");
+        assert!(says(cx, "Gamme 0.4.0 is ready"));
+        assert!(!says(cx, BETA_LOST));
     }
 
     #[gpui_kit::test]
