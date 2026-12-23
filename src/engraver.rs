@@ -1305,6 +1305,8 @@ mod tests {
             // Verovio reads what is not in hundredths as nothing.
             ("a size with no sign", sized("75")),
             ("a size left empty", sized("")),
+            ("a size after a blank", sized(" 75%")),
+            ("a size of two points", sized("75.5.5%")),
             (
                 "a barline without end",
                 dance(
