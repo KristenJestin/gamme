@@ -70,7 +70,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::aid;
-use crate::clock::Clock;
+use crate::clock::{Clock, Spans};
 use crate::coach::{Coach, Mode};
 use crate::config::{self, Settings};
 use crate::daily;
@@ -519,6 +519,10 @@ impl Playhead for ClockHead {
 
     fn moving(&self) -> bool {
         self.0.playing()
+    }
+
+    fn looped(&self) -> Spans {
+        self.0.looped()
     }
 }
 
@@ -2539,8 +2543,8 @@ mod tests {
     };
 
     use super::{
-        Anew, Back, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen, State,
-        Unsaved, View, kept_progress,
+        Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen,
+        State, Unsaved, View, kept_progress,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
@@ -2560,7 +2564,7 @@ mod tests {
     use crate::rail::{self, Rail};
     use crate::repositories::Needs;
     use crate::score::Score;
-    use crate::score_view::{LitInk, ScoreView};
+    use crate::score_view::{LitInk, Playhead as _, ScoreView};
     use crate::screens::Screens;
     use crate::shelf::Shelf;
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
@@ -6532,6 +6536,13 @@ mod tests {
             assert!(table.says("Measures 1\u{2013}4, left hand"));
             table.press("escape");
         }
+    }
+
+    #[test]
+    fn the_score_knows_the_measures_the_clock_goes_round() {
+        let clock = Clock::new(1_000.);
+        clock.set_loop(Some((0, 0)));
+        assert_eq!(ClockHead(clock).looped().as_slice(), [(0, 0)]);
     }
 
     #[test]
