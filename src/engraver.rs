@@ -1404,7 +1404,7 @@ mod tests {
             let meters = meters.concat();
             format!(r#"<meterSigGrp func="{func}">{meters}</meterSigGrp>"#)
         };
-        let third = r#"<tempo tstamp="3" mm="40" mm.unit="4" mm.dots="1"/>"#;
+        let third = r#"<tempo tstamp="3" mm="30" mm.unit="2"/>"#;
         let either = group("interchanging", [(3, 4), (6, 8)]);
         assert_eq!(places(&either, third), [(2., 60.)]);
         let mixed = group("mixed", [(3, 8), (2, 4)]);
