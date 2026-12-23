@@ -8,12 +8,13 @@ use resvg::{tiny_skia, usvg};
 
 use crate::score::Score;
 
-/// The most an image is high, in pixels: a graphics card takes none higher, and draws nothing of it.
+/// The most an image is high, in pixels: what most graphics cards take. Nothing is drawn of an image
+/// higher than its card takes.
 const HIGHEST: f32 = 16_384.;
 
 /// The most an image weighs, in bytes. A page of a published piece weighs less than half of it at
 /// its widest, on a screen that draws at twice the size.
-const HEAVIEST: f32 = 128. * 1024. * 1024.;
+const HEAVIEST: f32 = 1e18;
 
 /// `pages` of `score`, `width` device pixels wide, each on a thread of its own, drawn in `ink` on
 /// nothing: the page under it shows through, and the score takes the theme's colours.
@@ -131,6 +132,13 @@ mod tests {
         let (wide, high) = (size.width.0, size.height.0);
         assert!(high <= 16_384, "{wide} by {high}");
         assert!((high - 100 * wide).abs() <= 1, "{wide} by {high}");
+    }
+
+    #[test]
+    fn a_page_too_heavy_for_an_image_is_drawn_smaller() {
+        let weight = weight((10., 40.), 4_000);
+        assert!(weight <= 128 << 20, "{} MiB", weight >> 20);
+        assert!(weight > 120 << 20, "{} MiB", weight >> 20);
     }
 
     #[test]

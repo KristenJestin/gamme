@@ -696,7 +696,7 @@ impl ScoreView {
             .filter(|(_, kept)| !kept)
             .filter_map(|(it, _)| it.take());
         let left: Vec<_> = left.map(|drawn| drawn.image).collect();
-        if !left.is_empty() {
+        if left.len() > self.images.len() {
             give_back(left, cx);
         }
     }
@@ -810,8 +810,10 @@ impl ScoreView {
                 let k = page_width / width;
                 // Where the player scrolls faster than the pages are drawn.
                 let waiting = (image.is_none() && seen.contains(&page))
-                    .then(|| Skeleton::new(("score-waiting", page)))
-                    .map(|waiting| waiting.w(px(page_width)).h(px(height * k)));
+                    .then(|| Skeleton::new(("score-skeleton", page)))
+                    .map(|skeleton| skeleton.w(px(page_width)).h(px(height * k)))
+                    .map(|skeleton| div().id(("score-waiting", page)).child(skeleton))
+                    .map(|waiting| waiting.test_support());
                 let place = |left: f32, top: f32, w: f32, h: f32| {
                     div()
                         .absolute()
@@ -1392,134 +1394,128 @@ mod tests {
         }
     }
 
-    /// What the process holds in memory, in MiB.
-    fn resident() -> usize {
-        let said = std::fs::read_to_string("/proc/self/statm").unwrap();
-        let pages: usize = said.split(' ').nth(1).unwrap().parse().unwrap();
-        (pages * 4096) >> 20
-    }
-
-    /// Two staves of sixteenths, `measures` long.
-    fn dense(measures: usize) -> String {
-        let staff = |staff: u8, octave: u8| -> String {
-            (0..16)
-                .map(|n| {
-                    let step = ["C", "E", "G", "B", "D", "F", "A", "C"][n % 8];
-                    format!(
-                        "<note><pitch><step>{step}</step><octave>{octave}</octave></pitch><duration>1</duration><voice>{staff}</voice><type>16th</type><staff>{staff}</staff></note>"
-                    )
-                })
-                .collect()
-        };
-        let notes = format!(
-            "{}<backup><duration>16</duration></backup>{}",
-            staff(1, 5),
-            staff(2, 3)
-        );
-        let all: String = (1..=measures)
-            .map(|n| {
-                let start = match n {
-                    1 => "<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number=\"1\"><sign>G</sign><line>2</line></clef><clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>",
-                    _ => "",
-                };
-                format!("<measure number=\"{n}\">{start}{notes}</measure>")
-            })
-            .collect();
-        format!(
-            "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list><part id=\"P1\">{all}</part></score-partwise>"
-        )
-    }
-
-    /// Temporary: the figures of #208, said by failing.
     #[gpui_kit::test]
-    fn measure_208(cx: &mut TestAppContext) {
-        let mut said = Vec::new();
-        let weigh = |score: &Score, wide: f32| {
-            let page = |at| {
-                let (w, h) = score.page_size(at);
-                (wide * (wide * h / w).ceil() * 4.) as usize
-            };
-            (0..score.pages().len()).map(page).sum::<usize>() >> 20
+    fn the_images_of_the_pages_left_are_given_back(cx: &mut TestAppContext) {
+        let head = Sent::default();
+        let (view, score, cx) = long(&head, cx);
+        let old = view.read_with(cx, |view, _| view.images());
+        head.at.set(score.duration() - 1.);
+        settle(cx);
+        let new = view.read_with(cx, |view, _| view.images());
+        let is_left = |old: &Arc<RenderImage>| !new.iter().any(|new| Arc::ptr_eq(old, new));
+        let left: Vec<_> = old.into_iter().filter(is_left).collect();
+        assert!(!left.is_empty(), "no page is left");
+        assert_eq!(kept(&left, cx), 0, "of {} the window keeps", left.len());
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_paused_before_its_page_is_drawn_still_shows_its_cursor(cx: &mut TestAppContext) {
+        let head = Sent::default();
+        let (view, score, cx) = long(&head, cx);
+        head.moving.set(true);
+        head.at.set(score.duration() - 1.);
+        cx.update(|window, _| window.refresh());
+        assert!(!is_drawn(&view, score.pages().len() - 1, cx));
+        head.moving.set(false);
+        never_blank(&view, "paused", cx);
+    }
+
+    /// As Rework does: once each part was played, nothing is drawn any more.
+    #[gpui_kit::test]
+    fn a_loop_of_parts_far_apart_draws_each_page_once(cx: &mut TestAppContext) {
+        let parts = [0, 500, 999];
+        let head = Sent {
+            looped: Spans::of(parts.map(|part| (part, part))),
+            ..Sent::default()
         };
-        let scores = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
-        let mut published = Vec::new();
-        for piece in std::fs::read_dir(scores).unwrap() {
-            let piece = piece.unwrap().path();
-            let name = piece.file_name().unwrap().to_str().unwrap().to_owned();
-            let bytes = std::fs::read(&piece).unwrap();
-            let (_, score) = crate::piece_file::read_untrusted(&name, &bytes).unwrap();
-            let score = engraved(String::from_utf8(score).unwrap());
-            published.push((score.pages().len(), name, score));
+        head.moving.set(true);
+        let (view, score, cx) = long(&head, cx);
+        let round = |cx: &mut VisualTestContext| {
+            let mut images = Vec::new();
+            for part in parts {
+                head.at.set(score.measures()[part].at);
+                settle(cx);
+                images.extend(view.read_with(cx, |view, _| view.images()));
+            }
+            images
+        };
+        round(cx);
+        let before = round(cx);
+        let again = round(cx);
+        let is_new = |new: &&Arc<RenderImage>| !before.iter().any(|old| Arc::ptr_eq(old, new));
+        let drawn = again.iter().filter(is_new).count();
+        assert_eq!(drawn, 0, "images drawn again");
+    }
+
+    #[gpui_kit::test]
+    fn the_next_page_comes_before_the_start_of_the_loop(cx: &mut TestAppContext) {
+        let head = Sent {
+            looped: Spans::of([(0, 999)]),
+            ..Sent::default()
+        };
+        let (view, score, cx) = long(&head, cx);
+        let measure = score.measures().iter().find(|it| it.page == 5).unwrap();
+        head.at.set(measure.at);
+        settle(cx);
+        let wanted = view.update_in(cx, |view, window, _| {
+            let look = view.images[5].as_ref().unwrap().look;
+            let layout = view.layout(view.wide, window);
+            let cursor = view.score.at(measure.at).cursor;
+            view.wanted(&layout, look, cursor, Some(measure.number))
+        });
+        let next = wanted.pages[..wanted.now].iter().max().unwrap() + 1;
+        assert_eq!(wanted.pages[wanted.now], next, "{:?}", wanted.pages);
+    }
+
+    /// Each image is copied for the window as it is first shown: one at a time, not to hold a frame up.
+    #[gpui_kit::test]
+    fn the_pages_around_are_drawn_one_by_one_while_the_piece_plays(cx: &mut TestAppContext) {
+        let head = Sent::default();
+        let (view, score, cx) = long(&head, cx);
+        head.moving.set(true);
+        head.at.set(score.duration() - 1.);
+        cx.update(|window, _| window.refresh());
+        let last = score.pages().len() - 1;
+        let (mut before, mut waited) = (view.read_with(cx, |view, _| view.images()), true);
+        let mut most = 0;
+        while cx.executor().tick() {
+            let now = view.read_with(cx, |view, _| view.images());
+            let is_new = |new: &&Arc<RenderImage>| !before.iter().any(|old| Arc::ptr_eq(old, new));
+            let new = now.iter().filter(is_new).count();
+            if !waited {
+                most = most.max(new);
+            }
+            waited &= !is_drawn(&view, last, cx);
+            before = now;
         }
-        published.sort_by_key(|it| std::cmp::Reverse(it.0));
-        let counts: Vec<_> = published.iter().map(|it| it.0).collect();
-        said.push(format!("published, pages: {counts:?}"));
-        let (_, name, largest) = published.swap_remove(0);
-        drop(published);
-        let mut cases = vec![(name, Some(largest))];
-        cases.extend([100, 250, 500, 1_000, 2_000].map(|n| (n.to_string(), None)));
-        let (host, cx) = hosted(cx);
+        assert_eq!(most, 1, "pages drawn at once");
+    }
+
+    /// The room of the pages grows as they fade in, and the view goes down with it.
+    #[gpui_kit::test]
+    fn no_page_is_empty_when_a_piece_opens_further_on(cx: &mut TestAppContext) {
+        let head = Sent::default();
+        let score = Arc::new(engraved(long_song(1_000)));
+        head.at.set(score.duration() * 0.5);
+        let (host, cx) = hosting(score, Box::new(head), cx);
         cx.simulate_resize(size(px(1_664.), px(900.)));
-        for (name, score) in cases {
-            let before = resident();
-            let score = score.unwrap_or_else(|| engraved(dense(name.parse().unwrap())));
-            let score = Arc::new(score);
-            let pages = score.pages().len();
-            let (one, two) = (weigh(&score, 1_600.), weigh(&score, 3_200.));
-            said.push(format!(
-                "{name}: {pages} pages, trees {} MiB, all images {one} MiB at x1, {two} at x2",
-                resident().saturating_sub(before)
-            ));
-            for wide in [1_600, 3_200] {
-                let started = std::time::Instant::now();
-                let ink = gpui_kit::rgb(0x202020);
-                let page = crate::raster::page(&score.pages()[pages / 2], wide, ink);
-                said.push(format!("  a page {wide} wide in {:?}", started.elapsed()));
-                drop(page);
-            }
-            if two > 6_000 {
-                continue;
-            }
-            let before = resident();
-            let started = std::time::Instant::now();
-            let head = Sent::default();
-            host.update(cx, |host, cx| {
-                let head = Box::new(head.clone());
-                host.score = Some(cx.new(|_| ScoreView::new(score.clone(), head)));
-                cx.notify();
-            });
-            cx.run_until_parked();
-            let opened = started.elapsed();
-            settle(cx);
-            let view = host.read_with(cx, |host, _| host.score.clone().unwrap());
-            let (weight, held) = (weight(&view, cx), resident().saturating_sub(before));
-            let started = std::time::Instant::now();
-            head.at.set(score.duration() - 1.);
+        let view = host.read_with(cx, |host, _| host.score.clone().unwrap());
+        for frame in 0..60 {
+            std::thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(Duration::from_millis(17));
             cx.update(|window, _| window.refresh());
-            view.update(cx, |_, cx| cx.notify());
-            while !is_drawn(&view, pages - 1, cx) && cx.executor().tick() {}
-            let shown = started.elapsed();
-            cx.run_until_parked();
-            said.push(format!(
-                "  window: images {} MiB, resident +{held} MiB, opened in {opened:?}, sent to its end in {shown:?}, and those around in {:?}",
-                weight >> 20,
-                started.elapsed()
-            ));
-            // Played from its start: how many measures come before their page is drawn.
-            head.at.set(0.);
-            settle(cx);
-            head.moving.set(true);
-            let mut late = 0;
-            for measure in score.measures() {
-                late += usize::from(!is_drawn(&view, measure.page, cx));
-                head.at.set(measure.at);
-                cx.executor().advance_clock(Duration::from_millis(17));
-                cx.update(|window, _| window.refresh());
+            if frame % 4 == 3 {
                 cx.run_until_parked();
             }
-            said.push(format!("  played: {late} measures come before their page"));
+            if !view.read_with(cx, |view, _| view.begun) {
+                continue;
+            }
+            for page in seen(&view, cx) {
+                let waits = cx.update(|window, _| window.try_find(("score-waiting", page)));
+                let there = waits.is_some() || is_drawn(&view, page, cx);
+                assert!(there, "page {page} is empty at frame {frame}");
+            }
         }
-        panic!("{}", said.join("\n"));
     }
 
     /// The score gives way to the falling notes while its pages are drawn at another size.
