@@ -3655,8 +3655,25 @@ mod tests {
         let anew = Anew::Download(Needs::Repository(Some("Études ".repeat(11))));
         let gone = std::io::Error::new(std::io::ErrorKind::NotFound, "no such piece");
         let said = Unsaved::Practice.said(&gone, &anew);
-        assert!(said.contains("Étude…” back, then"), "{said}");
+        assert!(said.contains("Étud…” back, then"), "{said}");
         said
+    }
+
+    /// A MIDI file has no views: what is not saved is under its title, where one line is too short.
+    #[gpui_kit::test]
+    fn what_is_not_saved_of_a_midi_file_has_two_lines_in_a_narrow_window(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.resize(700., 560.);
+        let mut height = |said: String| {
+            table.screen.update(table.cx, |screen, cx| {
+                screen.unsaved = vec![(Unsaved::Run, said.into())];
+                cx.notify();
+            });
+            table.settle();
+            table.bounds("play-unsaved").size.height
+        };
+        let one = height("Not saved.".into());
+        assert_eq!(height(longest()), one * 2.);
     }
 
     /// A long sentence, where the least room is left to it.
