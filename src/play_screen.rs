@@ -2046,7 +2046,7 @@ impl PlayScreen {
         // Not beside the views: the switch that comes there leaves it no room to be read. Two lines of
         // it are no higher than the button, but the accent of a capital is over such a line, where it
         // would be cut: its room is taken from what is over the row.
-        let accent = px(3.);
+        let accent = px(0.);
         let above = scored.then(|| unsaved(2, px(15.).into(), accent)).flatten();
         // In a row of its own, the button keeps its size rather than the header's width.
         let crumb = div()
@@ -4431,13 +4431,14 @@ mod tests {
         ));
     }
 
-    /// The list kept in the folder of a repository, with this one piece in it.
-    fn lists(repository: &Path, key: &str) {
+    /// The list kept in the folder of a repository, with this one piece in it, its file's sum all of
+    /// this digit: [`downloaded_from`]'s is all zeros.
+    fn lists(repository: &Path, key: &str, digit: &str) {
         let list = format!(
             r#"{{"format":1,"name":"Example Études","pieces":[{{"id":"{key}","title":"Study",
             "source":"Written for this list","licence":"CC0 1.0","file":"study.mid","bytes":9,
             "sha256":"{}"}}]}}"#,
-            "0".repeat(64)
+            digit.repeat(64)
         );
         std::fs::write(repository.join("list.json"), list).unwrap();
     }
@@ -4452,7 +4453,7 @@ mod tests {
         let text = std::fs::read_to_string(&metadata).unwrap();
         let unlisted = "This practice choice was not saved: this piece's repository no longer lists \
                         it; if you have its file, add it as a new piece.";
-        lists(&repository, "2");
+        lists(&repository, "2", "1");
         // Some of it is damaged, all of it, then it is gone: nothing of it comes back.
         std::fs::write(&metadata, text.replacen("\"title\"", "\"tit", 1)).unwrap();
         table.press("h");
@@ -4464,12 +4465,38 @@ mod tests {
         table.press("h");
         assert!(table.says(unlisted));
 
-        lists(&repository, "1");
+        // A new file of it is still it.
+        lists(&repository, "1", "1");
         table.press("h");
         assert!(table.says(
             "This practice choice was not saved: download this piece again; its hands and practice \
              are lost."
         ));
+    }
+
+    /// Its repository gave it another id: the same file is there to download, as another piece.
+    #[gpui_kit::test]
+    fn a_damaged_piece_listed_under_another_id_is_to_be_downloaded_as_a_new_one(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = off_the_ladder(cx);
+        let repository = downloaded_from(&mut table, "Example Études");
+        lists(&repository, "2", "0");
+        let metadata = table.home.path().join("library").join(&table.id);
+        let metadata = metadata.join("piece.json");
+        let text = std::fs::read_to_string(&metadata).unwrap();
+        let anew = "This practice choice was not saved: this piece's repository now lists it as \
+                    another one; download it as a new piece.";
+        // Some of it is damaged, all of it, then it is gone: nothing of it comes back.
+        std::fs::write(&metadata, text.replacen("\"title\"", "\"tit", 1)).unwrap();
+        table.press("h");
+        assert!(table.says(anew));
+        std::fs::write(&metadata, "not json").unwrap();
+        table.press("h");
+        assert!(table.says(anew));
+        std::fs::remove_file(&metadata).unwrap();
+        table.press("h");
+        assert!(table.says(anew));
     }
 
     /// The player had imported the very file before it was downloaded: added again, it is this piece.
@@ -4479,7 +4506,7 @@ mod tests {
     ) {
         let mut table = off_the_ladder(cx);
         let repository = downloaded_from(&mut table, "Example Études");
-        lists(&repository, "2");
+        lists(&repository, "2", "0");
         let sum = format!("{}{}", table.id, "0".repeat(40));
         table.screen.update(table.cx, |screen, _| {
             let (_, piece) = screen.opening.library.as_mut().unwrap();
@@ -4750,15 +4777,77 @@ mod tests {
             });
             table.settle();
             let room = table.bounds("play-unsaved").size.width;
-            let lines = table.cx.update(|window, _| {
-                let run = window.text_style().to_run(said.len());
-                let size = px(gpui_design_system::typography::BODY);
-                let shaped = window
-                    .text_system()
-                    .shape_text(said, size, &[run], Some(room), None);
-                shaped.unwrap()[0].wrap_boundaries().len() + 1
-            });
+            let lines = lines_of(&mut table, said, room);
             assert!(lines <= 2, "{lines} lines in {room:?} at {width}");
+        }
+    }
+
+    /// How many lines the whole of `said` takes in a `room` as wide.
+    fn lines_of(table: &mut Table<'_>, said: SharedString, room: Pixels) -> usize {
+        table.cx.update(|window, _| {
+            let run = window.text_style().to_run(said.len());
+            let size = px(gpui_design_system::typography::BODY);
+            let shaped = window
+                .text_system()
+                .shape_text(said, size, &[run], Some(room), None);
+            shaped.unwrap()[0].wrap_boundaries().len() + 1
+        })
+    }
+
+    /// What is not saved of a piece whose repository, named by about the longest address there can
+    /// be, is gone.
+    fn at_a_long_address() -> SharedString {
+        let typed = format!("scores.example.org/{}", "piano-studies/".repeat(33));
+        let address = crate::repository::Address::parse(&typed).unwrap();
+        let anew = Anew::Download(Needs::Repository(Some(address.short().into())));
+        let gone = std::io::Error::new(std::io::ErrorKind::NotFound, "no such piece");
+        Unsaved::Practice.said(&gone, &anew).into()
+    }
+
+    /// The address and what is to be done after it, with the piece still there under them.
+    #[gpui_kit::test]
+    fn a_very_long_address_is_read_to_its_end_in_a_narrow_window(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.resize(900., 560.);
+        assert!(table.has("play-notes-back"));
+        let long = at_a_long_address();
+        table.screen.update(table.cx, |screen, cx| {
+            screen.unsaved = vec![(Unsaved::Practice, long.clone())];
+            cx.notify();
+        });
+        table.settle();
+        let said = table.bounds("play-unsaved");
+        let lines = lines_of(&mut table, long, said.size.width);
+        assert!(lines > 2, "{lines} lines");
+        assert!(
+            said.size.height >= px(15.) * lines as f32,
+            "{lines} lines in {said:?}"
+        );
+        let [back, score, transport] =
+            ["play-notes-back", "score-scroll", "transport"].map(|part| table.bounds(part));
+        assert!(said.right() <= px(900.), "{said:?}");
+        assert!(said.bottom() <= back.top(), "{said:?} over {back:?}");
+        assert!(back.bottom() <= score.top(), "{back:?} over {score:?}");
+        assert!(score.size.height >= px(60.), "{score:?}");
+        assert!(transport.bottom() <= px(560.), "{transport:?}");
+    }
+
+    /// The room over the first line, where the accent of a capital goes, and not the accent itself:
+    /// the tests' text system draws no glyph. In the window's face, at this size and in lines this
+    /// high, “Ê” ends 0.01 px over its line and “Å” 0.4 px, on pixels that are whole.
+    #[gpui_kit::test]
+    fn what_is_not_saved_has_room_for_the_accents_of_its_first_line(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.resize(900., 560.);
+        for said in [longest().into(), at_a_long_address()] {
+            table.screen.update(table.cx, |screen, cx| {
+                screen.unsaved = vec![(Unsaved::Practice, said)];
+                cx.notify();
+            });
+            table.settle();
+            // Its lines are at its bottom, each 15 px high.
+            let height = f32::from(table.bounds("play-unsaved").size.height);
+            assert!(height % 15. >= 1., "{height}: no room over the lines");
         }
     }
 
@@ -4797,6 +4886,7 @@ mod tests {
         };
         let one = height("Not saved.".into());
         assert_eq!(height(longest()), one * 2.);
+        assert!(height(at_a_long_address().to_string()) > one * 3., "whole");
     }
 
     /// A long sentence, over the views and the switch.
