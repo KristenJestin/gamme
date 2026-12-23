@@ -1293,6 +1293,24 @@ mod tests {
         assert_eq!(judge.run().count(Grade::Wrong), 0);
     }
 
+    /// Left within the grace: the pass is over, and its last note, which a key could still be read
+    /// for, is not said struck.
+    #[test]
+    fn a_pass_left_right_after_its_end_is_over_and_what_it_owes_is_not_struck() {
+        let mut judge = judge_of(&[(60, 16_000.), (62, 19_800.)], 0.);
+        let looped = judge.loop_ms(8, 9);
+        judge.set_loop(looped);
+        judge.at(pass(0, 15_900.));
+        hit(&mut judge, 60, pass(0, 16_000.));
+        judge.at(pass(0, 20_000.));
+        judge.at(pass(1, 16_020.));
+        assert_eq!(judge.played(), None, "a key may still be read");
+        judge.leave();
+        assert_eq!(judge.played(), Some(0));
+        let struck = [(Grade::Perfect, Some(0))];
+        assert_eq!(grades(judge.run()), struck, "the last note is said struck");
+    }
+
     #[test]
     fn a_pass_is_over_once_no_key_of_it_is_still_to_be_read() {
         let on = |seeks, ms| Moment { seeks, ..at(ms) };

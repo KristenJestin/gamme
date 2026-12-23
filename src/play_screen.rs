@@ -1461,15 +1461,25 @@ impl PlayScreen {
                 for ((passage, hand), kept) in kept {
                     // Another window may have read better.
                     this.progress.read(&passage, hand, kept.best);
-                    if let Some(warming) = this.warming.as_mut().filter(|on| on.turn == turn)
-                        && warming.warm.over()
-                        && (&warming.passage, hand_id(warming.playing)) == (&passage, hand)
-                    {
-                        // One that failed to be saved before may be the best written now.
-                        warming.best = Some(BestKept {
-                            new_best: kept.new_best && kept.best == best,
-                            ..kept
-                        });
+                    let same =
+                        |on: &&mut Warming| (&on.passage, hand_id(on.playing)) == (&passage, hand);
+                    let Some(warming) = this.warming.as_mut().filter(same) else {
+                        continue;
+                    };
+                    // One that failed to be saved before may be the best written now.
+                    let new_best = kept.new_best && kept.best == best;
+                    match warming.warm.over() {
+                        true if warming.turn == turn => {
+                            warming.best = Some(BestKept { new_best, ..kept });
+                        }
+                        true => {}
+                        // Started again while this was written: it is the best before it.
+                        false => {
+                            warming.best = Some(BestKept {
+                                new_best: false,
+                                ..kept
+                            });
+                        }
                     }
                 }
             },
@@ -4313,9 +4323,11 @@ mod tests {
             table.run(false);
             table.play_its_notes(false);
             table.go_to(4. * MEASURE - 5.);
+            assert_eq!(table.clean(), 2);
             table.click("rail-leave");
             table.tick();
-            assert!(table.store.load(&table.id).ladder.is_empty());
+            let kept = table.store.load(&table.id).ladder;
+            assert!(kept.is_empty(), "a run not over counts");
             table.click("transport-ladder");
         }
         table.press("space");
@@ -4323,26 +4335,10 @@ mod tests {
         table.run(false);
         table.play_its_notes(false);
         table.go_to(4. * MEASURE - 5.);
+        assert_eq!(table.clean(), 2);
         let mut over = table.over_home();
         over.left(|over| over.cx.simulate_keystrokes("escape"));
         assert!(over.store.load(&over.id).ladder.is_empty());
-    }
-
-    /// The passage came to its end without its last note: closed early, it is no clean run.
-    #[gpui_kit::test]
-    fn a_run_whose_last_note_is_not_struck_does_not_count_once_left(cx: &mut TestAppContext) {
-        let mut table = Table::open(cx, &[], true);
-        table.press("space");
-        table.run(false);
-        table.run(false);
-        for beat in (1..15).filter(|beat| beat % 4 != 0) {
-            table.go_to(beat as f64 * 500.);
-            table.strike(72 + (beat % 4) as u8);
-        }
-        table.go_to(4. * MEASURE + 5.);
-        table.click("rail-leave");
-        table.tick();
-        assert!(table.store.load(&table.id).ladder.is_empty());
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
@@ -6264,6 +6260,23 @@ mod tests {
             assert!(table.has("play-unsaved"));
             table.press("escape");
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_warm_up_saved_once_the_next_is_started_is_the_best_before_it(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[("1-4", &[0])]);
+        let hold = table.hold_saves();
+        table.click("rail-warm-up");
+        table.click("warm-hand-right");
+        table.read(|_| false);
+        table.press("escape");
+        table.click("rail-warm-up");
+        table.click("warm-hand-right");
+        assert!(!table.has("warm-best"), "not saved yet");
+        drop(hold);
+        table.cx.run_until_parked();
+        assert!(!table.warm().over());
+        assert!(table.says("Your best: 8 of 8."), "the best is not said");
     }
 
     /// One that failed before is saved with it, and takes nothing from what is said of it.
