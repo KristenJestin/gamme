@@ -712,20 +712,18 @@ fn is_of(folder: &Path, id: &str) -> bool {
 
 /// Takes out of a metadata what a piece does without and that cannot be read.
 fn leave_out_unread(file: &mut Map<String, Value>) {
-    fn reads<T: DeserializeOwned>(value: &Value) -> bool {
-        T::deserialize(value).is_ok()
-    }
-    let known: [(&str, fn(&Value) -> bool); 4] = [
-        ("composer", reads::<Option<String>>),
-        ("last_played", reads::<Option<u64>>),
-        ("hands", reads::<Option<Vec<PartHand>>>),
-        ("practice", reads::<Option<Choice>>),
-    ];
-    for (key, reads) in known {
-        if file.get(key).is_some_and(|value| !reads(value)) {
+    fn check<T: DeserializeOwned>(file: &mut Map<String, Value>, key: &str) {
+        if file
+            .get(key)
+            .is_some_and(|value| Option::<T>::deserialize(value).is_err())
+        {
             file.remove(key);
         }
     }
+    check::<String>(file, "composer");
+    check::<u64>(file, "last_played");
+    check::<Vec<PartHand>>(file, "hands");
+    check::<Choice>(file, "practice");
 }
 
 /// What the player made of a piece, as its metadata says it.
