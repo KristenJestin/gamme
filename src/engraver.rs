@@ -545,13 +545,15 @@ struct Tempi<'a> {
     first: Option<f64>,
     /// Those of each measure, by its id, in the document's order.
     of_measure: HashMap<&'a str, Vec<(Place<'a>, f64)>>,
+    /// The first note of each chord, by the chord's id.
+    chords: HashMap<&'a str, &'a str>,
 }
 
 /// Where a tempo of a measure is.
 enum Place<'a> {
     /// That many quarter notes after the measure's start.
     After(f64),
-    /// On the note of this id.
+    /// On the note of this id, or on the first one of this chord.
     On(&'a str),
 }
 
@@ -572,28 +574,57 @@ fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
     let mut tempi = Tempi {
         first: None,
         of_measure: HashMap::new(),
+        chords: HashMap::new(),
     };
     let mut measure = None;
+    // One said between two measures: the next one's.
+    let mut between = None;
     // The note a beat of the meter is: what `@tstamp` counts, from 1.
     let mut unit = 4.;
     for node in document.descendants() {
         match node.tag_name().name() {
             name @ ("scoreDef" | "staffDef") => {
                 unit = number(node, "meter.unit").unwrap_or(unit);
-                if name == "scoreDef" && measure.is_none() {
-                    tempi.first = said(node).or(tempi.first);
+                match (name, measure) {
+                    ("scoreDef", None) => tempi.first = said(node).or(tempi.first),
+                    ("scoreDef", _) => between = said(node).or(between),
+                    _ => {}
                 }
             }
-            // Not one that a voice alone changes to.
-            "meterSig" if !node.ancestors().any(|it| it.tag_name().name() == "layer") => {
-                unit = match (number(node, "unit"), node.attribute("sym")) {
+            "meterSig" => {
+                let within = |name: &str| node.ancestors().find(|it| it.tag_name().name() == name);
+                // Not one that a voice alone changes to.
+                if within("layer").is_some() {
+                    continue;
+                }
+                let its = match (number(node, "unit"), node.attribute("sym")) {
                     (Some(unit), _) => unit,
                     (None, Some("cut")) => 2.,
                     (None, Some("common")) => 4.,
                     (None, _) => unit,
                 };
+                // Of several meters, the beats are the shortest ones (3/8 + 2/4), but the first
+                // meter's when one may stand for the other (3/4 or 6/8).
+                let first = node.prev_sibling_element().is_none();
+                unit = match within("meterSigGrp") {
+                    Some(_) if first => its,
+                    Some(group) if group.attribute("func") == Some("interchanging") => unit,
+                    Some(_) => its.max(unit),
+                    None => its,
+                };
             }
-            "measure" => measure = node.attribute((XML, "id")),
+            "measure" => {
+                measure = node.attribute((XML, "id"));
+                if let Some((measure, bpm)) = measure.zip(between.take()) {
+                    let of_measure = tempi.of_measure.entry(measure).or_default();
+                    of_measure.push((Place::After(0.), bpm));
+                }
+            }
+            "chord" => {
+                let note = node.descendants().find(|it| it.tag_name().name() == "note");
+                let note = note.and_then(|note| note.attribute((XML, "id")));
+                tempi.chords.extend(node.attribute((XML, "id")).zip(note));
+            }
             "tempo" => {
                 let (Some(measure), Some(bpm)) = (measure, said(node)) else {
                     continue;
@@ -636,10 +667,16 @@ fn follow_tempi(events: &mut [Event], midi: Vec<u8>, tempi: &Tempi) -> Result<Ve
         for (place, bpm) in tempi.of_measure.get(id).into_iter().flatten() {
             let after = match place {
                 Place::After(quarters) => *quarters,
-                Place::On(note) => of_measure
-                    .iter()
-                    .find(|event| event.on.iter().any(|on| on == note))
-                    .map_or(0., |event| event.qstamp - start),
+                Place::On(id) => {
+                    let note = tempi.chords.get(id).unwrap_or(id);
+                    of_measure
+                        .iter()
+                        .find(|event| event.on.iter().any(|on| on == note))
+                        .map(|event| event.qstamp - start)
+                        // The first note of a measure is a little late after a grace note.
+                        .filter(|after| *after > 0.25)
+                        .unwrap_or(0.)
+                }
             };
             // One past the end is the next measure's.
             marks.push((after.min(length).max(0.), *bpm));
@@ -1322,6 +1359,122 @@ mod tests {
         let q = note("C4", 2, 1, "");
         let score = played((4, 4), &[format!("{q}{}{q}{q}{q}", tempo(60))]);
         assert_eq!(starts(&score), [0, 1000, 2000, 3000]);
+    }
+
+    #[test]
+    fn a_piece_whose_tempo_changes_with_its_measures_is_left_as_verovio_times_it() {
+        let mut events: Vec<Event> = [(0., 0., "m1"), (4., 2000.4, "m2"), (8., 6000.4, "m3")]
+            .map(|(qstamp, tstamp, measure)| Event {
+                qstamp,
+                tstamp,
+                measure_on: Some(measure.into()),
+                ..Event::default()
+            })
+            .into();
+        let before = events.clone();
+        let mei = r#"<mei xmlns="http://www.music-encoding.org/ns/mei"><scoreDef meter.unit="4" midi.bpm="120"/>
+            <measure xml:id="m1"/><measure xml:id="m2"><tempo tstamp="1" midi.bpm="60"/><tempo tstamp="1.001" midi.bpm="60"/></measure><measure xml:id="m3"/></mei>"#;
+        let mei = document(mei).unwrap();
+        // Not even read as a MIDI file.
+        let midi = b"as it is".to_vec();
+        let timed = follow_tempi(&mut events, midi.clone(), &tempi(&mei)).unwrap();
+        assert_eq!(timed, midi);
+        assert_eq!(events, before);
+    }
+
+    #[test]
+    fn the_tempi_of_an_mei_are_placed_by_its_meter_its_notes_and_its_definitions() {
+        let places = |meters: &str, tempo: &str| -> Vec<(f64, f64)> {
+            let mei = format!(
+                r#"<mei xmlns="http://www.music-encoding.org/ns/mei"><scoreDef>{meters}</scoreDef><measure xml:id="m">{tempo}</measure></mei>"#
+            );
+            let mei = document(&mei).unwrap();
+            let found = tempi(&mei);
+            let places = found.of_measure["m"]
+                .iter()
+                .map(|(place, bpm)| match place {
+                    Place::After(after) => (*after, *bpm),
+                    Place::On(_) => unreachable!(),
+                });
+            places.collect()
+        };
+        let group = |func: &str, meters: [(u8, u8); 2]| {
+            let meters =
+                meters.map(|(count, unit)| format!(r#"<meterSig count="{count}" unit="{unit}"/>"#));
+            let meters = meters.concat();
+            format!(r#"<meterSigGrp func="{func}">{meters}</meterSigGrp>"#)
+        };
+        let third = r#"<tempo tstamp="3" mm="40" mm.unit="4" mm.dots="1"/>"#;
+        let either = group("interchanging", [(3, 4), (6, 8)]);
+        assert_eq!(places(&either, third), [(2., 60.)]);
+        let mixed = group("mixed", [(3, 8), (2, 4)]);
+        assert_eq!(places(&mixed, third), [(1., 60.)]);
+
+        // On a chord, after a tempo said between two measures.
+        let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();
+        let notes = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let chord = r#"<chord xml:id="c" dur="4"><note pname="c" oct="4"/></chord>"#;
+        let second = format!(
+            r##"</measure><scoreDef midi.bpm="60"/><measure n="2"><staff n="1"><layer n="1">{notes}{notes}{chord}{notes}</layer></staff><tempo staff="1" startid="#c" midi.bpm="120">x</tempo></measure>"##
+        );
+        let score = dance.replacen("</measure>", &second, 1);
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let engraved = engraver.engrave_score(Kind::Mei, score).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let wanted = [0, 500, 1000, 1500, 2000, 3000, 4000, 4500];
+        assert_eq!(starts(&(engraved, timeline)), wanted);
+    }
+
+    #[test]
+    fn a_clef_in_the_silence_of_a_triplet_moves_no_note() {
+        let q = note("C4", 2, 1, "").replace("<duration>2<", "<duration>3<");
+        let measure = format!(
+            "<attributes><divisions>3</divisions></attributes>{q}<forward><duration>1</duration></forward><attributes><clef><sign>F</sign><line>4</line></clef></attributes><forward><duration>2</duration></forward>{q}{q}"
+        );
+        assert_eq!(starts(&played((4, 4), &[measure])), [0, 1000, 1500]);
+    }
+
+    #[test]
+    fn an_octave_line_written_before_going_back_moves_no_note() {
+        let line = |kind: &str| {
+            format!(
+                r#"<direction><direction-type><octave-shift type="{kind}" size="8"/></direction-type></direction>"#
+            )
+        };
+        let go = |way: &str, by: u8| format!("<{way}><duration>{by}</duration></{way}>");
+        let four = |voice: u8| {
+            ["C4", "D4", "E4", "F4"]
+                .map(|it| note(it, 2, voice, ""))
+                .concat()
+        };
+        let above = [
+            go("forward", 4),
+            line("down"),
+            go("backup", 4),
+            four(1),
+            line("stop"),
+        ];
+        let below = [
+            note("G4", 4, 1, ""),
+            note("G4", 4, 1, ""),
+            go("backup", 4),
+            line("up"),
+            go("forward", 4),
+            go("backup", 8),
+            four(2),
+            line("stop"),
+        ];
+        for (measure, wanted) in [
+            (above.concat(), vec![60, 62, 64, 65]),
+            (below.concat(), vec![60, 62, 64, 65, 67, 67]),
+        ] {
+            let (_, timeline) = played((4, 4), &[measure]);
+            let mut keys: Vec<u8> = timeline.notes().iter().map(|note| note.key).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, wanted);
+        }
     }
 
     #[test]
