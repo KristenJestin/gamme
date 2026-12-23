@@ -367,8 +367,9 @@ can be used now.
 - **The sentence** says what to do now, and changes only when that does (`instruction.rs`). A mistake
   is said by the key struck and the one to press, and what it keeps before what it starts again.
 - **A piano unplugged** while it is played pauses the piece: a run is never marked on keys that
-  cannot come. One plugged in while a part is heard changes nothing before the next start: a run is
-  counted from its first note or not at all.
+  cannot come. One plugged in while a part is heard changes nothing before the next start, or
+  before the bars repeated come round. A run taken up again midway is not the whole piece: it earns
+  no star and no best score.
 
 **The game** (§5) is no mode apart: it is in the guided steps, in what the player chooses alone and in
 the whole piece. Its points and its best score are §5's.
