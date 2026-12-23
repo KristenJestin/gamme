@@ -165,11 +165,21 @@ fn read_about(root: &Path, id: &str) -> Option<(About, Address)> {
     Some((about, address))
 }
 
+/// The last list read of the repository in `folder`: none before the first, or when it no longer
+/// reads.
+fn read_list(folder: &Path) -> Option<List> {
+    let bytes = fs::read(folder.join(KEPT_LIST)).ok()?;
+    List::parse(&bytes).ok()
+}
+
 /// What a piece from `source` needs back before it can be downloaded again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Needs {
-    /// Its repository is here, as [`Repositories::list`] has it.
+    /// Its repository is here, as [`Repositories::list`] has it, and nothing says that it no longer
+    /// lists the piece.
     Nothing,
+    /// Its repository is here, and the last list read of it no longer has the piece.
+    Listing,
     /// Its repository, removed since: the name it had, none when that name is Gamme's or empty. Its
     /// address went with it, unless it was named by it ([`name_of`]).
     Repository(Option<String>),
@@ -178,10 +188,17 @@ pub enum Needs {
 /// What a piece of `library` from `source` needs. Blocking.
 pub fn needs(library: &Library, source: &Source) -> Needs {
     let id = &source.repository;
-    let here = *id == own_id()
-        || read_about(&library.repositories(), id).is_some_and(|(_, it)| id_of(&it) == *id);
-    if here {
-        return Needs::Nothing;
+    let root = library.repositories();
+    let about = read_about(&root, id);
+    // With no list read, now or ever, nothing is known of what it lists.
+    let list = about.as_ref().and_then(|_| read_list(&root.join(id)));
+    if *id == own_id() || about.is_some_and(|(_, it)| id_of(&it) == *id) {
+        let listed =
+            list.is_none_or(|list| list.pieces.iter().any(|entry| entry.key == source.key));
+        return match listed {
+            true => Needs::Nothing,
+            false => Needs::Listing,
+        };
     }
     let name = source.repository_name.trim();
     let named = !name.is_empty() && !is_gammes(name);
@@ -374,15 +391,11 @@ impl Repositories {
     }
 
     fn read(&self, id: &str) -> Option<Repository> {
-        let folder = self.root.join(id);
         let (about, address) = read_about(&self.root, id)?;
-        let list = fs::read(folder.join(KEPT_LIST))
-            .ok()
-            .and_then(|bytes| List::parse(&bytes).ok());
         let repository = Repository {
             id: id_of(&address),
             address,
-            list,
+            list: read_list(&self.root.join(id)),
             added_at: about.added_at,
             read_at: about.read_at,
             failed_at: about.failed_at,
@@ -1089,6 +1102,43 @@ mod tests {
             ..source
         };
         agree(&own, true);
+    }
+
+    /// Only a list that was read says that a piece is no longer in it: one never read, that cannot be
+    /// read, or that could not be read again says nothing new.
+    #[test]
+    fn a_piece_is_no_longer_listed_only_when_the_last_list_read_says_so() {
+        let world = World::new();
+        let (one, two) = (score("One"), score("Two"));
+        world.publish(ADDRESS, &[("1", &one), ("2", &two)]);
+        let repository = world.add();
+        let source = source_of(&repository, &repository.entries()[0]);
+        let listed = || needs(world.library(), &source) == Needs::Nothing;
+        let refresh = || {
+            let cancel = Cancel::default();
+            world.repositories.refresh(&repository, &cancel).is_ok()
+        };
+        assert!(listed());
+        world.lose_network();
+        assert!(!refresh());
+        assert!(listed(), "offline, the last list has it");
+
+        world.publish(ADDRESS, &[("2", &two)]);
+        assert!(listed(), "not read yet");
+        assert!(refresh());
+        assert_eq!(needs(world.library(), &source), Needs::Listing);
+        world.lose_network();
+        assert!(!refresh());
+        assert!(!listed(), "offline, the last list still has it not");
+
+        let list = world.repositories.root.join(&repository.id).join(KEPT_LIST);
+        fs::write(&list, "not json").unwrap();
+        assert!(listed(), "a list that cannot be read");
+        fs::remove_file(&list).unwrap();
+        assert!(listed(), "a list never read");
+        world.publish(ADDRESS, &[("1", &one)]);
+        assert!(refresh());
+        assert!(listed(), "back in the list");
     }
 
     fn arrived(steps: &[Step]) -> Vec<&str> {
