@@ -246,7 +246,17 @@ impl Transport {
             return over;
         }
         let Some((_, last)) = self.practice.led() else {
-            return false;
+            // Bars that go round have no end: he is heard from the next time they start.
+            let before = self.part_pass.replace(now.seeks);
+            let round = self.practice.hearing()
+                && !self.practice.spans().is_empty()
+                && before.is_some_and(|before| one_wrap(before, now.seeks));
+            if round {
+                self.part_pass = None;
+                self.practice.set_hearing(false, &self.player);
+                self.judge_anew(self.new_judge());
+            }
+            return round;
         };
         let timeline = &self.player.timeline;
         let end = timeline.measure_start_ms(last + 1);
@@ -589,11 +599,20 @@ impl Transport {
         cx.notify();
     }
 
-    /// Out of the ladder: the piece from its start, whole, with the player's own settings.
+    /// Paused at the start of `measure`; a run that just ended is kept.
+    pub fn stand_at(&mut self, measure: usize, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.player.seek_measure(measure);
+        cx.notify();
+    }
+
+    /// Out of the ladder: the piece from its start, whole, both hands, with the player's own speed
+    /// and wait. The hands he chose for himself stay those kept with the piece.
     pub fn play_whole(&mut self, cx: &mut Context<Self>) {
         self.stop(cx);
         self.practice.unlead(&self.player);
         self.practice.clear_loop(&self.player);
+        self.practice.set_playing(Playing::Both, &self.player);
         self.player.clock.seek_ms(0.);
         self.judge_anew(self.new_judge());
         self.toggle(cx);
@@ -795,18 +814,36 @@ impl Transport {
     /// never go down. None where nothing is judged.
     pub fn counted(&self) -> Option<Counted> {
         self.judge.as_ref()?;
+        Some(self.earned())
+    }
+
+    /// What was counted, though the keyboard may be gone since.
+    pub fn earned(&self) -> Counted {
         let standing = self.tally.standing();
-        Some(Counted {
+        Counted {
             points: self.banked.points + standing.score,
             row: standing.combo,
             longest: self.banked.longest.max(standing.best_combo),
-        })
+        }
+    }
+
+    /// The speed the run's score is kept under, the slowest it was played at; none once the music
+    /// waited for him, or when he does not play every note: no best score is kept of that.
+    pub fn best_speed(&self) -> Option<u32> {
+        let judge = self.judge.as_ref().filter(|judge| judge.both())?;
+        let said = judge.run().judgements();
+        let waits = self.player.clock.wait() != Wait::Off;
+        if waits || said.iter().any(|one| !one.timed) {
+            return None;
+        }
+        let now = self.player.clock.speed().percent();
+        let played = said.iter().map(|one| (one.speed * 100.).round() as u32);
+        Some(played.fold(now, u32::min))
     }
 
     /// The points of the step played, since it started.
     pub fn step_points(&self) -> u64 {
-        let points = self.counted().map_or(0, |counted| counted.points);
-        points.saturating_sub(self.step_from)
+        self.earned().points.saturating_sub(self.step_from)
     }
 
     /// The run counted so far is over: guided, it is added to what the steps before earned.

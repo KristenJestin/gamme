@@ -174,22 +174,20 @@ pub struct Figures {
     pub points: u64,
     pub row: u32,
     pub longest: u32,
-    /// The whole piece is played: what its points are compared with, at this speed.
+    /// What the points of the whole piece are compared with, at its speed; none for a run no best
+    /// score is kept of.
     pub whole: Option<Best>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Best {
     None,
-    /// One was never kept for one hand alone.
-    OneHand,
     Of(u64),
 }
 
 /// The line under the points, and whether it is good news.
 fn best_words(figures: &Figures) -> Option<(String, bool)> {
     match figures.whole? {
-        Best::OneHand => None,
         Best::None => Some(("No best score yet".to_owned(), false)),
         Best::Of(best) if figures.points > best => Some(("New best score".to_owned(), true)),
         Best::Of(best) => Some((format!("Best: {}", grouped(best)), false)),
@@ -635,7 +633,6 @@ mod tests {
             })
         };
         assert_eq!(of(500, None), None, "a step has no best");
-        assert_eq!(of(500, Some(Best::OneHand)), None);
         assert_eq!(
             of(0, Some(Best::None)),
             Some(("No best score yet".to_owned(), false))

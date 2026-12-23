@@ -293,11 +293,15 @@ impl Rail {
         bars(&name(measures.start), &name(last), measures.len())
     }
 
+    /// The measure the part practised starts with, by its place in the order of play.
+    pub fn start(&self) -> usize {
+        let ladder = self.coach.ladder();
+        ladder.climbs()[ladder.practised().0].measures.start
+    }
+
     /// The bar the part practised starts at.
     pub fn first_bar(&self) -> String {
-        let ladder = self.coach.ladder();
-        let start = ladder.climbs()[ladder.practised().0].measures.start;
-        measure_name(start, &self.names)
+        measure_name(self.start(), &self.names)
     }
 
     /// "Missed note in bar 3", when the last thing said is a mistake.

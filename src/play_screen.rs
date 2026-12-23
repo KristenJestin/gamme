@@ -1148,7 +1148,14 @@ impl PlayScreen {
         let bars = Guide::bar_labels(&names);
         let rail = self.make_rail(&passages, &player.timeline, &names, cx);
         let (clock, timeline) = (player.clock.clone(), player.timeline.clone());
-        clock.seek_ms(at);
+        // The guide leads from its part: the music stands there, unless he asked for another place.
+        let part = rail.as_ref().map(|rail| rail.read(cx));
+        match part.filter(|rail| rail.shown() && at == 0. && !play) {
+            Some(rail) => {
+                player.seek_measure(rail.start());
+            }
+            None => clock.seek_ms(at),
+        }
         // The keys struck sound on this player's output from now on.
         self.struck.hear_on(player.keys());
         if self.sound_wanted {
@@ -2335,7 +2342,11 @@ impl PlayScreen {
         }) = &self.state
             && !laddered
         {
-            rail.clone().update(cx, |rail, cx| rail.come_back(cx));
+            let start = rail.clone().update(cx, |rail, cx| {
+                rail.come_back(cx);
+                rail.start()
+            });
+            self.with_transport(|transport, cx| transport.stand_at(start, cx), cx);
         }
     }
 
@@ -2350,15 +2361,27 @@ impl PlayScreen {
             then(self, cx);
             return;
         }
-        if let State::Ready(Ready {
-            rail: Some(rail), ..
-        }) = &self.state
+        // The guide put the music at its part, and played nothing: his piece starts at its start.
+        let mut unplayed = false;
+        if let State::Ready(ready) = &self.state
+            && let Some(rail) = ready.rail.clone()
         {
-            rail.clone().update(cx, |rail, cx| rail.leave(cx));
+            let there = (ready.clock.position_ms() - self.part_start(ready, cx)).abs() < 1.;
+            unplayed = there && rail.read(cx).coach().mode() == Mode::Opening;
+            rail.update(cx, |rail, cx| rail.leave(cx));
         }
         let this = cx.weak_entity();
         cx.defer(move |cx| {
             this.update(cx, |this, cx| {
+                this.with_transport(
+                    |transport, cx| {
+                        // His own loop has its own start.
+                        if unplayed && transport.practice().spans().is_empty() {
+                            transport.stand_at(0, cx);
+                        }
+                    },
+                    cx,
+                );
                 then(this, cx);
                 cx.notify();
             })
@@ -2552,7 +2575,10 @@ impl PlayScreen {
     fn keys_now(&self, ready: &Ready, cx: &App) -> (f64, Vec<Press>) {
         let player = ready.transport.read(cx).player();
         let playing = self.hands_now(ready, cx);
-        if let Some(owed) = player.clock.owed_at(Instant::now())
+        // Before a step starts, what the clock waits for is his own choice, not the guide's.
+        let practice = ready.transport.read(cx).practice();
+        if (practice.led().is_some() || !self.laddered(cx))
+            && let Some(owed) = player.clock.owed_at(Instant::now())
             && let Some(chord) = player.chords.get(owed.wait, owed.index)
         {
             return self.asked_from(ready, playing, chord.on_ms, cx);
@@ -2616,6 +2642,7 @@ impl PlayScreen {
             }
         });
         let plays = transport.player().wants_to_play();
+        let has = |hand| ready.timeline.notes().iter().any(|note| note.hand == hand);
         let now = Now {
             piano: practice.keyboard(),
             playing: self.hands_now(ready, cx),
@@ -2627,6 +2654,7 @@ impl PlayScreen {
             repeating: self.repeating(transport),
             waits,
             ready: step.is_none() && !plays && clock.position_ms() < 1.,
+            two_hands: has(Hand::Right) && has(Hand::Left),
         };
         (now, wrong)
     }
@@ -2654,20 +2682,21 @@ impl PlayScreen {
     /// The points and the row, where something is counted.
     fn figures(&self, ready: &Ready, cx: &App) -> Option<Figures> {
         let transport = ready.transport.read(cx);
-        let practice = transport.practice();
-        let counted = transport.counted()?;
-        let whole = !self.laddered(cx) && practice.spans().is_empty();
-        let speed = transport.player().clock.speed().percent();
-        let best = match (practice.playing(), self.progress.best.get(&speed)) {
-            (Playing::Both, Some(&best)) => play_view::Best::Of(best),
-            (Playing::Both, None) => play_view::Best::None,
-            _ => play_view::Best::OneHand,
-        };
+        // Before the first step there is no judge when he chose to listen: he has no point yet.
+        let to_play = self.laddered(cx) && !transport.practice().played_for_him();
+        let counted = transport.counted();
+        let counted = counted.or_else(|| to_play.then(|| transport.earned()))?;
+        let whole = !self.laddered(cx) && transport.practice().spans().is_empty();
+        let speed = transport.best_speed().filter(|_| whole);
+        let best = speed.map(|speed| match self.progress.best.get(&speed) {
+            Some(&best) => play_view::Best::Of(best),
+            None => play_view::Best::None,
+        });
         Some(Figures {
             points: counted.points,
             row: counted.row,
             longest: counted.longest,
-            whole: whole.then_some(best),
+            whole: best,
         })
     }
 
@@ -2720,7 +2749,10 @@ impl PlayScreen {
             said,
             tries: tries.filter(|_| !self.choosing),
             step,
-            repeating: now.repeating.is_some(),
+            // One end chosen is given up the same way.
+            repeating: now.repeating.is_some()
+                || (now.guided.is_none()
+                    && ready.transport.read(cx).practice().half_loop().is_some()),
             figures: self.figures(ready, cx),
             // The pause between two steps hides this one, and says it itself.
             unsaved: self.unsaved_line(cx).filter(|_| !self.pausing(cx)),
@@ -2813,7 +2845,11 @@ impl PlayScreen {
         Offers {
             wait: (!guided && practice.can_wait()).then(|| practice.choice().wait),
             repeat: (!guided).then_some(repeat),
-            rework: transport.rework_at_hand().map(|plan| plan.speed),
+            // It plays out of the guide.
+            rework: transport
+                .rework_at_hand()
+                .filter(|_| !guided)
+                .map(|plan| plan.speed),
             learn_notes: reads,
             brought_back: self
                 .offers_back(ready, window, cx)
@@ -2888,10 +2924,7 @@ impl PlayScreen {
         let ladder = rail.coach().ladder();
         let (passage, _) = ladder.standing();
         let transport = ready.transport.read(cx);
-        let (points, longest) = (
-            transport.step_points(),
-            transport.counted().map_or(0, |counted| counted.longest),
-        );
+        let (points, longest) = (transport.step_points(), transport.earned().longest);
         let music = words.next.as_ref().and(ready.score.as_ref()).map(|score| {
             let known = self.next_bars.as_ref().filter(|(of, _)| *of == passage);
             match known {

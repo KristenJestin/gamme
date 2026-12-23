@@ -86,6 +86,8 @@ pub struct Now {
     pub waits: bool,
     /// Whether nothing was played yet.
     pub ready: bool,
+    /// Whether the piece has notes for each hand: the computer plays the other one.
+    pub two_hands: bool,
 }
 
 /// "right hand", "both hands".
@@ -256,7 +258,10 @@ fn without_a_piano(now: &Now) -> Said {
 fn said_of_the_guide(now: &Now, guided: &Guided) -> Said {
     let (title, line) = if guided.whole {
         (
-            vec![plain("Play the whole piece, both hands")],
+            vec![plain(format!(
+                "Play the whole piece, {}",
+                hands(now.playing)
+            ))],
             match guided.fades {
                 true => "You learned every part. The falling notes are shown in full.",
                 false => "You learned every part.",
@@ -321,23 +326,28 @@ fn chosen(now: &Now) -> Said {
             title
         }
     };
-    let other = "The computer plays the other hand.";
     let goes_on = match now.waits {
         true => "The music waits for you.",
         false => "The music keeps going, even if you miss a note.",
+    };
+    let rest = match now.two_hands {
+        true => "The computer plays the other hand.",
+        false => goes_on,
     };
     let line = match (&now.wrong, &now.repeating, now.playing) {
         (Some(wrong), ..) => {
             format!("That was {wrong}: the lit keys are right. Your points stay, a new row starts.")
         }
         (None, Some(_), Playing::Both) => format!("You play both hands. {goes_on}"),
-        (None, Some(_), playing) => format!("You play the {}. {other}", hands(playing)),
+        (None, Some(_), playing) => format!("You play the {}. {rest}", hands(playing)),
         (None, None, _) if now.ready => {
             "Press Start. Each right key earns points, and more when you get several in a row."
                 .to_owned()
         }
-        (None, None, Playing::Both) => goes_on.to_owned(),
-        (None, None, _) => format!("{other} {goes_on}"),
+        (None, None, playing) if playing != Playing::Both && now.two_hands => {
+            format!("{rest} {goes_on}")
+        }
+        (None, None, _) => goes_on.to_owned(),
     };
     Said {
         title,
@@ -394,6 +404,7 @@ mod tests {
             repeating: None,
             waits: true,
             ready: false,
+            two_hands: true,
         }
     }
 
