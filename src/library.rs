@@ -1257,6 +1257,37 @@ mod tests {
         assert_eq!(library.piece(&id), None);
     }
 
+    /// The disk takes nothing any more in the middle of a removal: what cannot be put back then is at
+    /// the next start, however old the piece is.
+    #[test]
+    fn a_piece_that_could_not_be_put_back_is_at_the_next_start() {
+        let (_home, library) = library();
+        let piece = library.import(&fixture("a-tune.mid")).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(48 * 60 * 60);
+        let folder = fs::File::open(library.root.join(&piece.id)).unwrap();
+        folder.set_modified(old).unwrap();
+        let mut removal = library.removal().unwrap();
+        removal.take(&[&piece.id]).unwrap();
+        allow(&library.root, 0o500);
+        drop(removal);
+        allow(&library.root, 0o700);
+        assert_eq!(library.list(), [], "it could not be put back");
+
+        // This process ends: its folder is a dead one's.
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let entry = fs::read_dir(&library.root).unwrap().next().unwrap();
+        let aside = entry.unwrap().path();
+        let (here, ended) = (std::process::id(), ended.id());
+        let name = name_of(&aside).replace(&format!("-{here}-"), &format!("-{ended}-"));
+        fs::rename(&aside, library.root.join(name)).unwrap();
+
+        library.sweep();
+        let back = library.put_back();
+        assert_eq!(library.list(), [piece], "the piece is back");
+        assert!(back);
+    }
+
     /// Made without its turn, a change could undo the other Gamme's.
     #[test]
     fn a_change_is_not_made_while_another_gamme_hangs_in_one() {

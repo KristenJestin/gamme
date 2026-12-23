@@ -1206,6 +1206,43 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_piece_a_crash_took_in_a_removal_is_listed_at_the_start_with_its_stars(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        world.all(&world.add());
+        let piece = world.library().list().remove(0);
+        let run = crate::progress::Run {
+            at: 1_700_000_000,
+            speed: 75,
+            score: 4_200,
+            accuracy: Some(95),
+            best_combo: 12,
+            stars: 2,
+            waited: false,
+            aided: true,
+            whole: true,
+        };
+        world.store().record(&piece.id, run).unwrap();
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let (id, ended) = (&piece.id, ended.id());
+        let library = world.home.path().join("data/gamme/library");
+        let aside = library.join(format!(".removing-{id}-{ended}-0"));
+        std::fs::rename(library.join(id), aside).unwrap();
+        let progress = world.home.path().join("state/gamme/progress");
+        let aside = progress.join(format!("{id}.json.forgotten-{ended}-0"));
+        std::fs::rename(progress.join(format!("{id}.json")), aside).unwrap();
+
+        let shelf = shelf(&world, cx);
+        shelf.read_with(cx, |shelf, _| {
+            assert_eq!(shelf.pieces, [piece.clone()], "the piece is back");
+            assert_eq!(shelf.glances[&piece.id].stars, 2, "and its stars");
+        });
+    }
+
+    #[gpui_kit::test]
     fn the_lists_are_asked_for_though_the_first_answer_is_overtaken(cx: &mut TestAppContext) {
         let world = World::new();
         own(&world, &["1"]);

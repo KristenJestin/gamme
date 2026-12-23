@@ -1572,9 +1572,13 @@ mod tests {
         }
         assert_eq!(world.library().list(), []);
         world.library().sweep();
-        assert!(world.library().put_back() && world.store().put_back());
+        let back = (world.library().put_back(), world.store().put_back());
+        assert_eq!(world.library().list(), pieces, "the pieces are back");
+        for id in &ids {
+            assert_eq!(world.store().load(id).stars, 2, "and their stars");
+        }
         assert!(world.files() == before);
-        assert_eq!(world.library().list(), pieces);
+        assert_eq!(back, (true, true));
         assert!(!world.library().put_back(), "once");
     }
 

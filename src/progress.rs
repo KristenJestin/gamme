@@ -1441,8 +1441,10 @@ mod tests {
         crash(ID, 0);
         crash(OTHER, 1);
         store.record(OTHER, run(50, 1, 3)).unwrap();
-        assert!(store.put_back());
-        assert_eq!((store.load(ID).stars, store.load(OTHER).stars), (1, 3));
+        let back = store.put_back();
+        let stars = (store.load(ID).stars, store.load(OTHER).stars);
+        assert_eq!(stars, (1, 3), "the stars a crash took are back");
+        assert!(back);
         assert_eq!(names().len(), before.len() + 1, "the older one is beside");
         assert!(!store.put_back(), "once");
         store.forget(OTHER).unwrap();
