@@ -8,6 +8,7 @@
 //! which goes on whatever the screen.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{Toast, toast};
@@ -819,10 +820,20 @@ impl Shelf {
                             cx,
                         );
                     }
-                    Err(error) => toast(
-                        Toast::failure("The repository was not removed").detail(error.to_string()),
-                        cx,
-                    ),
+                    Err(error) => {
+                        let why = match error.kind() {
+                            // The system has an error of this kind too, which says something else.
+                            io::ErrorKind::TimedOut if error.raw_os_error().is_none() => {
+                                "Nothing was removed. Close the other Gamme window, then try again."
+                                    .to_owned()
+                            }
+                            _ => error.to_string(),
+                        };
+                        toast(
+                            Toast::failure("The repository was not removed").detail(why),
+                            cx,
+                        )
+                    }
                 }
                 this.refresh(cx);
             })

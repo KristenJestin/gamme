@@ -476,7 +476,8 @@ impl Repositories {
     }
 
     /// The pieces downloaded from a repository say what its list now says of them. Best effort:
-    /// one that cannot be written keeps the words it had.
+    /// one that cannot be written keeps the words it had, and so do all those left once another
+    /// Gamme that hangs was waited for, until the list is read again.
     fn describe_pieces(&self, repository: &Repository) {
         let pieces = self.library.list();
         for (entry, standing) in repository.standings(&pieces) {
@@ -495,34 +496,51 @@ impl Repositories {
                 ..source_of(repository, entry)
             };
             if piece.title != entry.title || piece.composer != entry.composer || *kept != source {
-                self.library
-                    .describe(&piece.id, &entry.title, entry.composer.as_deref(), source)
-                    .ok();
+                let described = self.library.describe(
+                    &piece.id,
+                    &entry.title,
+                    entry.composer.as_deref(),
+                    source,
+                );
+                if described.is_err_and(|error| error.kind() == io::ErrorKind::TimedOut) {
+                    return;
+                }
             }
         }
     }
 
     /// Removes a repository the player added, and of its downloaded pieces what `leaving` says. A
-    /// piece the player imported himself is never one of them.
+    /// piece the player imported himself is never one of them. All of it or nothing: a removal that
+    /// fails leaves the repository, its pieces and their progress as they were.
     pub fn remove(&self, repository: &Repository, leaving: Leaving) -> io::Result<()> {
         if repository.own() {
             return Err(io::Error::other("Gamme's own repository stays"));
         }
         // From here on, a download that ends keeps nothing.
         let _turn = turn();
+        // Dropped before they are done, they put back all they took.
+        let (mut pieces, mut progress) = (None, None);
         if leaving != Leaving::All {
+            // Both turns before anything is touched.
+            let removal = pieces.insert(self.library.removal()?);
+            if let (Leaving::Nothing, Some(store)) = (leaving, &self.store) {
+                progress = Some(store.forgetting()?);
+            }
+            let mut ids = Vec::new();
             for piece in self.library.list() {
                 if piece
                     .source
-                    .is_none_or(|source| source.repository != repository.id)
+                    .is_some_and(|source| source.repository == repository.id)
                 {
-                    continue;
+                    ids.push(piece.id);
                 }
-                // The progress first: should it fail, the piece is still there to ask again.
-                if let (Leaving::Nothing, Some(store)) = (leaving, &self.store) {
-                    store.forget(&piece.id)?;
+            }
+            // The pieces first: a crash in between never leaves one without its stars.
+            removal.take(&ids)?;
+            if let Some(progress) = &mut progress {
+                for id in &ids {
+                    progress.take(id)?;
                 }
-                self.library.remove(&piece.id)?;
             }
         }
         let folder = self.root.join(&repository.id);
@@ -533,6 +551,12 @@ impl Repositories {
             _ => {}
         }
         fs::remove_dir_all(folder).ok();
+        if let Some(progress) = progress {
+            progress.done();
+        }
+        if let Some(pieces) = pieces {
+            pieces.done();
+        }
         Ok(())
     }
 

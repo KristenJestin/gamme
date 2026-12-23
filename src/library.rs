@@ -12,7 +12,7 @@
 //! **The metadata loses nothing it holds.** A change writes what it changes and leaves the rest as it
 //! is, what this version does not know included (a newer Gamme's). What a piece does without and
 //! that cannot be read (its hands, say) is left out, and the file kept beside as
-//! `piece.json.unreadable-<seconds>` before it is written over. A file that is no piece's metadata
+//! `piece.json.unreadable-<seconds>` before it is written over, once for the same content. A file that is no piece's metadata
 //! any more is never written over by a change: its piece is not listed, and once added again takes
 //! back what can be read there of what the player chose ([`rescue`]), that file kept beside too.
 
@@ -397,32 +397,23 @@ impl Library {
         placed.map(|()| piece)
     }
 
-    /// Removes a piece and its file. A piece that is not there is already removed. It takes a name
-    /// the listing skips first: a crash, or a change made at the same time, leaves no half piece.
-    /// From then on it is removed, even if its files cannot all go: [`Library::sweep`] tries again.
+    /// Removes a piece and its file. A piece that is not there is already removed. From then on it is
+    /// removed, even if its files cannot all go: [`Library::sweep`] tries again.
     pub fn remove(&self, id: &str) -> io::Result<()> {
-        static REMOVED: AtomicU64 = AtomicU64::new(0);
-        check_id(id)?;
-        let _turn = self.turn()?;
-        let folder = self.root.join(id);
-        let aside = self.root.join(format!(
-            ".removed-{id}-{}-{}",
-            std::process::id(),
-            REMOVED.fetch_add(1, Relaxed)
-        ));
-        let there = match fs::rename(&folder, &aside) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-            renamed => renamed.map(|()| true)?,
-        };
-        // Not for the piece that may be imported there next.
-        given().remove(&folder);
-        if there {
-            sync(&self.root);
-            if let Err(error) = fs::remove_dir_all(&aside) {
-                eprintln!("gamme: {} is left behind: {error}", aside.display());
-            }
-        }
+        let mut removal = self.removal()?;
+        removal.take(&[id])?;
+        removal.done();
         Ok(())
+    }
+
+    /// The removal of pieces together, all of them or none. It has the library's turn until it is
+    /// over: nothing is removed yet when that turn does not come.
+    pub fn removal(&self) -> io::Result<Removal> {
+        Ok(Removal {
+            turn: Some(self.turn()?),
+            root: self.root.clone(),
+            aside: Vec::new(),
+        })
     }
 
     /// Removes what a crash left of the pieces being kept or removed: old, their process gone
@@ -482,7 +473,7 @@ impl Library {
     }
 
     /// Writes one of the things given to a piece, `of` them all, where `put` says.
-    fn keep_given<T: Clone + PartialEq>(
+    fn keep_given<T: Clone>(
         &self,
         id: &str,
         of: fn(&mut Given) -> &mut Option<(u64, T)>,
@@ -504,7 +495,7 @@ impl Library {
         if let Some(given) = given().get_mut(&folder) {
             let given = of(given);
             // Another given meanwhile, the same even, is written by its own call.
-            if given.as_ref().map(|given| &given.1) == written.as_ref().map(|written| &written.1) {
+            if given.as_ref().map(|given| given.0) == written.as_ref().map(|written| written.0) {
                 *given = None;
             }
         }
@@ -554,7 +545,7 @@ impl Library {
     /// milliseconds: one that is still not over after [`OTHERS`] is of a Gamme that hangs, and
     /// `TimedOut` says so, for each would undo the other's. Where there is no such lock (no folder
     /// yet, a file system that has none), the change is made all the same.
-    fn turn(&self) -> io::Result<(MutexGuard<'static, ()>, Option<fs::File>)> {
+    fn turn(&self) -> io::Result<Turn> {
         let here = CHANGES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -577,6 +568,75 @@ impl Library {
                     ));
                 }
                 Err(TryLockError::Error(_)) => return Ok((here, None)),
+            }
+        }
+    }
+}
+
+/// What [`Library::turn`] gives: the turn lasts as long as it is kept.
+type Turn = (MutexGuard<'static, ()>, Option<fs::File>);
+
+/// Pieces being removed ([`Library::removal`]). Each takes a name the listing skips first: a crash,
+/// or a change made at the same time, leaves no half piece. They are removed once it is
+/// [`done`](Removal::done), and are all back in their place if it is dropped before.
+pub struct Removal {
+    turn: Option<Turn>,
+    root: PathBuf,
+    /// The folder of each piece taken, and the one it is in meanwhile.
+    aside: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Removal {
+    /// Takes these pieces out of the library. One that is not there is already removed.
+    pub fn take(&mut self, ids: &[impl AsRef<str>]) -> io::Result<()> {
+        static REMOVED: AtomicU64 = AtomicU64::new(0);
+        for id in ids {
+            let id = id.as_ref();
+            check_id(id)?;
+            let folder = self.root.join(id);
+            let aside = self.root.join(format!(
+                ".removed-{id}-{}-{}",
+                std::process::id(),
+                REMOVED.fetch_add(1, Relaxed)
+            ));
+            match fs::rename(&folder, &aside) {
+                Ok(()) => self.aside.push((folder, aside)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    given().remove(&folder);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // On the disk before what goes with them does, their progress say.
+        if !self.aside.is_empty() {
+            sync(&self.root);
+        }
+        Ok(())
+    }
+
+    /// The pieces taken are removed for good.
+    pub fn done(mut self) {
+        let aside = std::mem::take(&mut self.aside);
+        for (folder, _) in &aside {
+            // Not for the piece that may be imported there next.
+            given().remove(folder);
+        }
+        // No one else looks at what is left to do, however long it takes.
+        self.turn = None;
+        for (_, aside) in aside {
+            if let Err(error) = fs::remove_dir_all(&aside) {
+                eprintln!("gamme: {} is left behind: {error}", aside.display());
+            }
+        }
+    }
+}
+
+impl Drop for Removal {
+    fn drop(&mut self) {
+        for (folder, aside) in self.aside.drain(..) {
+            // One that is there since is not written over: a folder takes the place of an empty one only.
+            if let Err(error) = fs::rename(&aside, &folder) {
+                eprintln!("gamme: {} is not put back: {error}", aside.display());
             }
         }
     }
@@ -605,7 +665,7 @@ fn check_id(id: &str) -> io::Result<()> {
 /// The longest a change waits for those of another Gamme: as a piece's progress does.
 const OTHERS: Duration = Duration::from_secs(5);
 
-/// The process that made the folder `name`, as [`Library::keep`] and [`Library::remove`] name
+/// The process that made the folder `name`, as [`Library::keep`] and [`Removal::take`] name
 /// theirs: `.import-<id>-<process>-<count>`, `.removed-<id>-<process>-<count>`.
 fn process_of(name: &str) -> Option<u32> {
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
@@ -653,7 +713,7 @@ impl Metadata {
         let mut file = self.file;
         overlay(&mut file, &object(&self.piece)?, &object(piece)?);
         if let Some(unread) = self.unread {
-            config::write_private(folder, &free_aside(folder), &unread)?;
+            put_aside(folder, &unread)?;
         }
         write_metadata(folder, &file)
     }
@@ -785,7 +845,7 @@ fn take_up(folder: &Path, mut piece: Piece, bytes: &[u8]) -> io::Result<Piece> {
     let path = folder.join(METADATA);
     let mut file = match fs::read(&path) {
         Ok(old) => {
-            config::write_private(folder, &free_aside(folder), &old)?;
+            put_aside(folder, &old)?;
             rescue(folder, &old).0
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
@@ -802,6 +862,8 @@ fn take_up(folder: &Path, mut piece: Piece, bytes: &[u8]) -> io::Result<Piece> {
     piece.hands = read(&file, "hands");
     piece.practice = read(&file, "practice");
     piece.last_played = read(&file, "last_played");
+    // The new file's, never the old one's.
+    file.remove("source");
     let mut now = object(&piece)?;
     // These stay as they were written, with what this version does not know of them.
     for key in CHOSEN {
@@ -849,9 +911,29 @@ fn overlay(file: &mut Map<String, Value>, was: &Map<String, Value>, now: &Map<St
     }
 }
 
+/// What the metadata put aside are named by, before the time.
+const UNREADABLE: &str = "piece.json.unreadable-";
+
+/// Keeps a metadata beside the one in `folder`, unless a copy of it is there already: a save that
+/// fails after this one, however often it is asked for again, leaves no second one.
+fn put_aside(folder: &Path, bytes: &[u8]) -> io::Result<()> {
+    let same = |entry: fs::DirEntry| {
+        entry.file_name().to_string_lossy().starts_with(UNREADABLE)
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .metadata()
+                .is_ok_and(|about| about.len() == bytes.len() as u64)
+            && fs::read(entry.path()).is_ok_and(|kept| kept == bytes)
+    };
+    if fs::read_dir(folder)?.filter_map(Result::ok).any(same) {
+        return Ok(());
+    }
+    config::write_private(folder, &free_aside(folder), bytes)
+}
+
 /// The name for a metadata put aside now in `folder`: one nothing there has.
 fn free_aside(folder: &Path) -> String {
-    let first = format!("{METADATA}.unreadable-{}", now());
+    let first = format!("{UNREADABLE}{}", now());
     let mut aside = first.clone();
     let mut copy = 1;
     while fs::symlink_metadata(folder.join(&aside)).is_ok() {

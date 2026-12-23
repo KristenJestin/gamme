@@ -42,6 +42,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -357,6 +358,74 @@ impl Drop for Turn {
     }
 }
 
+/// Progress being forgotten ([`Store::forgetting`]). Each file takes a name nothing reads first,
+/// `<id>.json.forgotten-<process>-<count>`. They are removed for good once it is
+/// [`done`](Forgetting::done), and are all back under their names if it is dropped before.
+pub struct Forgetting {
+    turn: Option<Turn>,
+    folder: PathBuf,
+    /// The path of each file taken, and the one it has meanwhile.
+    aside: Vec<(PathBuf, PathBuf)>,
+    /// What a crash left of the same pieces.
+    left: Vec<PathBuf>,
+}
+
+impl Forgetting {
+    /// Takes a piece's progress away, what was set aside of it included.
+    pub fn take(&mut self, id: &str) -> io::Result<()> {
+        static FORGOTTEN: AtomicU64 = AtomicU64::new(0);
+        let name = Store::name(id)?;
+        if self.turn.is_none() {
+            return Ok(());
+        }
+        let (unreadable, forgotten) = (format!("{name}.unreadable-"), format!("{name}.forgotten-"));
+        // All of them before any takes another name.
+        let files = fs::read_dir(&self.folder)?.collect::<io::Result<Vec<_>>>()?;
+        for file in files {
+            let (path, file) = (file.path(), file.file_name());
+            let file = file.to_string_lossy();
+            if file.starts_with(&forgotten) {
+                self.left.push(path);
+            } else if file == name.as_str() || file.starts_with(&unreadable) {
+                let aside = self.folder.join(format!(
+                    "{forgotten}{}-{}",
+                    std::process::id(),
+                    FORGOTTEN.fetch_add(1, Relaxed)
+                ));
+                fs::rename(&path, &aside)?;
+                self.aside.push((path, aside));
+            }
+        }
+        Ok(())
+    }
+
+    /// The progress taken is forgotten for good.
+    pub fn done(mut self) {
+        let aside = std::mem::take(&mut self.aside).into_iter();
+        let aside = aside.map(|(_, aside)| aside);
+        for file in aside.chain(std::mem::take(&mut self.left)) {
+            if let Err(error) = fs::remove_file(&file) {
+                eprintln!("gamme: {} is left behind: {error}", file.display());
+            }
+        }
+    }
+}
+
+impl Drop for Forgetting {
+    fn drop(&mut self) {
+        for (path, aside) in self.aside.drain(..) {
+            // Written since, where the folder cannot be locked: the newer one stays.
+            let back = match fs::symlink_metadata(&path) {
+                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                Err(_) => fs::rename(&aside, &path),
+            };
+            if let Err(error) = back {
+                eprintln!("gamme: {} is not put back: {error}", aside.display());
+            }
+        }
+    }
+}
+
 /// Whether `folder` is still the one at `path`, not one removed or moved since it was opened.
 fn is_at(folder: &fs::File, path: &Path) -> io::Result<bool> {
     let opened = folder.metadata()?;
@@ -443,23 +512,27 @@ impl Store {
         Self::name(id).is_ok_and(|name| self.folder.join(name).is_file())
     }
 
-    /// Forgets a piece's progress for good, what was set aside of it included: only when the player
-    /// asks for it. Blocking.
+    /// [`Store::forgetting`], of one piece.
+    #[cfg(test)]
     pub fn forget(&self, id: &str) -> io::Result<()> {
-        let name = Self::name(id)?;
-        if !self.folder.is_dir() {
-            return Ok(());
-        }
-        let _turn = self.turn()?;
-        let aside = format!("{name}.unreadable-");
-        for entry in fs::read_dir(&self.folder)?.filter_map(Result::ok) {
-            let file = entry.file_name();
-            let file = file.to_string_lossy();
-            if file == name.as_str() || file.starts_with(&aside) {
-                fs::remove_file(entry.path())?;
-            }
-        }
+        let mut forgetting = self.forgetting()?;
+        forgetting.take(id)?;
+        forgetting.done();
         Ok(())
+    }
+
+    /// Forgets the progress of pieces together, all of it or none: only when the player asks for it.
+    /// It has the store's turn until it is over: nothing is forgotten yet when that turn does not
+    /// come. Blocking.
+    pub fn forgetting(&self) -> io::Result<Forgetting> {
+        // Nothing was ever kept: no folder is made for it.
+        let turn = self.folder.is_dir().then(|| self.turn()).transpose()?;
+        Ok(Forgetting {
+            turn,
+            folder: self.folder.clone(),
+            aside: Vec::new(),
+            left: Vec::new(),
+        })
     }
 
     /// Waits until no other change is under way: as long as it takes in this process, where each
@@ -1264,6 +1337,39 @@ mod tests {
         // Forgotten with the piece.
         store.forget(ID).unwrap();
         assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn progress_whose_forgetting_is_given_up_is_all_back() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        fs::write(file(&store, ID), "not json").unwrap();
+        for id in [ID, OTHER] {
+            store.record(id, run(50, 1, 1)).unwrap();
+        }
+        let names = || {
+            let entries = fs::read_dir(&store.folder).unwrap();
+            entries
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<BTreeSet<_>>()
+        };
+        let before = names();
+        assert_eq!(before.len(), 3, "one put aside");
+        let mut forgetting = store.forgetting().unwrap();
+        for id in [ID, OTHER] {
+            forgetting.take(id).unwrap();
+            assert!(!store.has(id));
+        }
+        drop(forgetting);
+        assert_eq!(names(), before);
+        assert_eq!(store.load(ID).stars, 1);
+
+        // One a crash left in the middle goes with the rest of its piece.
+        let left = store.folder.join(format!("{ID}.json.forgotten-1-0"));
+        fs::write(&left, "{}").unwrap();
+        store.forget(ID).unwrap();
+        assert!(!left.exists() && !store.has(ID) && store.has(OTHER));
+        assert_eq!(names().len(), 1);
     }
 
     #[test]
