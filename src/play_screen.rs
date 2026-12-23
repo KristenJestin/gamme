@@ -3750,8 +3750,7 @@ mod tests {
         let said = Unsaved::Practice.said(&gone, &anew);
         assert!(said.contains("Étud…” back, then"), "{said}");
         // As a damaged one says it, which is a little longer.
-        let said = said.replace("are lost", "may be lost");
-        said
+        said.replace("are lost", "may be lost")
     }
 
     /// A MIDI file has no views: what is not saved is under its title, where one line is too short.
