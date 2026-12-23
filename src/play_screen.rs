@@ -1546,7 +1546,7 @@ impl PlayScreen {
         if !status.is_empty() {
             // One line is as high as the status, and a piece with no score to keep in place gives
             // way to a second.
-            header = match unsaved(1, relative(1.5)) {
+            header = match unsaved(2, relative(1.5)) {
                 Some(unsaved) => header.below(div().w_full().child(unsaved)),
                 None => header.below(div().ui_text().text_color(p.mute).child(status)),
             };
