@@ -203,6 +203,11 @@ impl Opening {
         library.piece(&piece.id)?.hands
     }
 
+    /// The practice the player chose for the piece.
+    fn practice(&self) -> Option<Choice> {
+        self.library.as_ref()?.1.practice
+    }
+
     fn title(&self) -> String {
         match &self.library {
             Some((_, piece)) => piece.title.clone(),
@@ -770,11 +775,7 @@ impl PlayScreen {
             player.warm();
         }
         let practice = Practice::new(
-            self.opening
-                .library
-                .as_ref()
-                .and_then(|(_, piece)| piece.practice)
-                .unwrap_or_default(),
+            self.opening.practice().unwrap_or_default(),
             player.chords.clone(),
         );
         let midi_in = self.midi_in.clone();
@@ -3173,9 +3174,10 @@ mod tests {
         let away = table.home.path().join("piece.json");
         std::fs::rename(&metadata, &away).unwrap();
         table.press("h");
-        assert!(
-            table.says("This practice choice was not saved: add this piece to the library again.")
-        );
+        assert!(table.says(
+            "This practice choice was not saved: add this piece again; its hands and practice \
+                 are lost."
+        ));
         assert_eq!(table.played().0, Playing::Both.next(), "in use");
 
         std::fs::rename(&away, &metadata).unwrap();
@@ -3184,6 +3186,33 @@ mod tests {
         let library = Library::at(table.home.path().join("library"));
         let kept = library.list().remove(0).practice.unwrap().playing;
         assert_eq!(kept, Playing::Both.next().next());
+    }
+
+    /// What is lost once the piece is added again, and only that.
+    #[gpui_kit::test]
+    fn a_damaged_piece_says_what_adding_it_again_loses(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table.press("h");
+        let library = Library::at(table.home.path().join("library"));
+        library.set_hands(&table.id, &[PartHand::Left]).unwrap();
+        let metadata = table.home.path().join("library").join(&table.id);
+        let metadata = metadata.join("piece.json");
+        let text = std::fs::read_to_string(&metadata).unwrap();
+        // The title only is damaged, then all of it.
+        std::fs::write(&metadata, text.replacen("\"title\"", "\"tit", 1)).unwrap();
+        table.press("h");
+        assert!(
+            table.says(
+                "This practice choice was not saved: add this piece again, then choose again."
+            )
+        );
+        std::fs::write(&metadata, "not json").unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: add this piece again; its hands and practice are \
+             lost."
+        ));
+        assert_eq!(std::fs::read_to_string(&metadata).unwrap(), "not json");
     }
 
     /// A store nothing can be written in: its folder's place is a file's.
@@ -3392,7 +3421,9 @@ mod tests {
         );
         std::fs::rename(&metadata, &away).unwrap();
         table.click("play-hand-1-left");
-        assert!(table.says("These hands were not saved: add this piece to the library again."));
+        assert!(table.says(
+            "These hands were not saved: add this piece again; its hands and practice are lost."
+        ));
         assert_eq!(table.hands(), [Right, Left, Left], "in use");
         table.settle();
         assert_eq!(
@@ -3768,6 +3799,35 @@ mod tests {
         table.cx.run_until_parked();
         assert!(table.hands_on_disk());
         assert_eq!(again.hands(), Some(vec![Right, Left, Left]));
+    }
+
+    /// As the hands are: from the listing made since, and from one that dates from before.
+    #[gpui_kit::test]
+    fn a_piece_opened_again_before_its_practice_is_written_has_the_new_one(
+        cx: &mut TestAppContext,
+    ) {
+        let table = Table::open_fixture(cx, "a-tune.mid", &[]);
+        let library = Library::at(table.home.path().join("library"));
+        let listed = library.list().remove(0);
+        let choice = Choice {
+            playing: Playing::Left,
+            wait: true,
+        };
+        table.screen.update(table.cx, |screen, cx| {
+            screen.keep_practice(choice, cx);
+        });
+        let on_disk = || {
+            let piece = table.home.path().join("library").join(&table.id);
+            let text = std::fs::read_to_string(piece.join("piece.json")).unwrap();
+            text.contains("\"practice\"")
+        };
+        assert!(!on_disk(), "not written yet");
+        assert_eq!(library.list()[0].practice, Some(choice));
+        let again = Opening::piece(library.clone(), listed);
+        assert_eq!(again.practice(), Some(choice));
+        table.cx.run_until_parked();
+        assert!(on_disk());
+        assert_eq!(again.practice(), Some(choice));
     }
 
     #[gpui_kit::test]

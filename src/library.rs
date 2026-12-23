@@ -830,14 +830,154 @@ mod tests {
         assert_eq!(library.piece(&id), None);
     }
 
+    /// Made without its turn, a change could undo the other Gamme's.
     #[test]
-    fn a_gamme_that_hangs_holds_no_change_back() {
+    fn a_change_is_not_made_while_another_gamme_hangs_in_one() {
         let (_home, library) = library();
         let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        let before = metadata(&library, &id);
         let other = fs::File::open(&library.root).unwrap();
         other.lock().unwrap();
+        let error = library.mark_played(&id, 1_000).map_err(|e| e.kind());
+        assert_eq!(error, Err(io::ErrorKind::TimedOut));
+        assert_eq!(metadata(&library, &id), before);
+        other.unlock().unwrap();
         library.mark_played(&id, 1_000).unwrap();
         assert_eq!(library.piece(&id).unwrap().last_played, Some(1_000));
+    }
+
+    const CHOICE: Choice = Choice {
+        playing: crate::practice::Playing::Left,
+        wait: true,
+    };
+
+    /// A piece's metadata as it is on the disk.
+    fn metadata(library: &Library, id: &str) -> String {
+        fs::read_to_string(library.root.join(id).join(METADATA)).unwrap()
+    }
+
+    /// What was put aside of a piece's metadata.
+    fn asides(library: &Library, id: &str) -> Vec<PathBuf> {
+        let entries = fs::read_dir(library.root.join(id)).unwrap();
+        entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| name_of(path).starts_with("piece.json.unreadable-"))
+            .collect()
+    }
+
+    /// A tune with hands, a practice and a last time played, its metadata then as `damage` makes it.
+    fn damaged(library: &Library, damage: impl FnOnce(String) -> String) -> (String, String) {
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        library.set_hands(&id, &[PartHand::Split]).unwrap();
+        library.set_practice(&id, CHOICE).unwrap();
+        library.mark_played(&id, 1_000).unwrap();
+        let text = damage(metadata(library, &id));
+        fs::write(library.root.join(&id).join(METADATA), &text).unwrap();
+        (id, text)
+    }
+
+    #[test]
+    fn a_damaged_piece_added_again_keeps_what_was_chosen_for_it() {
+        // Not JSON any more; then JSON, but with no title, and a key of a newer Gamme.
+        let broken = |text: String| text.replacen("\"title\"", "\"tit", 1);
+        let untitled = |text: String| text.replacen("\"title\"", "\"later\"", 1);
+        for damage in [&broken as &dyn Fn(String) -> String, &untitled] {
+            let (_home, library) = library();
+            let (id, text) = damaged(&library, damage);
+            assert_eq!(library.list(), [], "{text}");
+
+            let again = library.import(&fixture("a-tune.mid")).unwrap();
+            assert_eq!(again.id, id);
+            assert_eq!(again.hands, Some(vec![PartHand::Split]), "{text}");
+            assert_eq!(again.practice, Some(CHOICE), "{text}");
+            assert_eq!(again.last_played, Some(1_000), "{text}");
+            assert_eq!(library.list(), [again]);
+            let kept = metadata(&library, &id).contains("\"later\"");
+            assert_eq!(kept, text.contains("\"later\""));
+            // The file that could not be read is still there.
+            let asides = asides(&library, &id);
+            assert_eq!(asides.len(), 1, "{asides:?}");
+            assert_eq!(fs::read_to_string(&asides[0]).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_metadata_that_cannot_be_opened_is_put_aside_when_its_piece_is_added_again() {
+        let (_home, library) = library();
+        let (id, text) = damaged(&library, |text| text);
+        allow(&library.root.join(&id).join(METADATA), 0o000);
+        library.import(&fixture("a-tune.mid")).unwrap();
+        assert_eq!(library.list().len(), 1);
+        let asides = asides(&library, &id);
+        assert_eq!(asides.len(), 1, "{asides:?}");
+        allow(&asides[0], 0o600);
+        assert_eq!(fs::read_to_string(&asides[0]).unwrap(), text);
+    }
+
+    #[test]
+    fn a_file_dropped_where_a_piece_goes_stays() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        library.remove(&id).unwrap();
+        let notes = library.root.join(&id).join("notes.txt");
+        fs::create_dir_all(library.root.join(&id)).unwrap();
+        fs::write(&notes, "mine").unwrap();
+        let again = library.import(&fixture("a-tune.mid")).unwrap();
+        assert_eq!(library.list(), [again]);
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "mine");
+    }
+
+    /// Hands this version cannot read cost the hands only, and are kept aside from the next change.
+    #[test]
+    fn a_piece_is_not_lost_for_the_hands_that_cannot_be_read() {
+        let (_home, library) = library();
+        let (id, text) = damaged(&library, |text| text.replacen("\"split\"", "\"feet\"", 1));
+        assert!(text.contains("feet"), "{text}");
+        let piece = library.piece(&id).expect("it is still listed");
+        assert_eq!((piece.hands, piece.practice), (None, Some(CHOICE)));
+
+        library.mark_played(&id, 2_000).unwrap();
+        // As an older Gamme reads it: whole, or not at all.
+        let read: Piece = serde_json::from_str(&metadata(&library, &id)).unwrap();
+        assert_eq!((read.hands, read.last_played), (None, Some(2_000)));
+        let first = asides(&library, &id);
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(fs::read_to_string(&first[0]).unwrap(), text);
+        library.set_hands(&id, &[PartHand::Left]).unwrap();
+        assert_eq!(asides(&library, &id), first, "once");
+    }
+
+    #[test]
+    fn what_a_newer_gamme_wrote_of_a_piece_stays_when_it_changes() {
+        use serde_json::{Value, json};
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        library.set_practice(&id, CHOICE).unwrap();
+        let mut newer: Value = serde_json::from_str(&metadata(&library, &id)).unwrap();
+        newer["favourite"] = true.into();
+        newer["marks"] = json!({"1-4": ["slow"]});
+        newer["practice"]["playing"] = "feet".into();
+        newer["practice"]["metronome"] = 60.into();
+        let path = library.root.join(&id).join(METADATA);
+        fs::write(path, newer.to_string()).unwrap();
+
+        library.mark_played(&id, 1_000).unwrap();
+        library.set_hands(&id, &[PartHand::Left]).unwrap();
+        let read: Value = serde_json::from_str(&metadata(&library, &id)).unwrap();
+        newer["last_played"] = 1_000.into();
+        newer["hands"] = json!(["left"]);
+        assert_eq!(read, newer);
+
+        // Chosen again, the practice is the player's, and the rest of it stays.
+        let choice = Choice {
+            playing: crate::practice::Playing::Right,
+            wait: false,
+        };
+        library.set_practice(&id, choice).unwrap();
+        let read: Value = serde_json::from_str(&metadata(&library, &id)).unwrap();
+        newer["practice"] = json!({"playing": "right", "wait": false, "metronome": 60});
+        assert_eq!(read, newer);
+        assert_eq!(asides(&library, &id), [] as [PathBuf; 0]);
     }
 
     #[test]
