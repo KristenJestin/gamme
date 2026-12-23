@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -152,6 +152,40 @@ pub enum Standing<'a> {
     Here(&'a Piece),
     /// It is here, with a file its repository has since replaced.
     Changed(&'a Piece),
+}
+
+/// What the folder `id` of `root` says of its repository, and its address.
+fn read_about(root: &Path, id: &str) -> Option<(About, Address)> {
+    if !library::is_id(id) {
+        return None;
+    }
+    let about = fs::read(root.join(id).join(ABOUT)).ok()?;
+    let about: About = serde_json::from_slice(&about).ok()?;
+    let address = Address::parse(&about.address).ok()?;
+    Some((about, address))
+}
+
+/// What a piece from `source` needs back before it can be downloaded again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Needs {
+    /// Its repository is here, as [`Repositories::list`] has it.
+    Nothing,
+    /// Its repository, removed since: the name it had, none when that name is Gamme's or empty. Its
+    /// address went with it, unless it was named by it ([`name_of`]).
+    Repository(Option<String>),
+}
+
+/// What a piece of `library` from `source` needs. Blocking.
+pub fn needs(library: &Library, source: &Source) -> Needs {
+    let id = &source.repository;
+    let here = *id == own_id()
+        || read_about(&library.repositories(), id).is_some_and(|(_, it)| id_of(&it) == *id);
+    if here {
+        return Needs::Nothing;
+    }
+    let name = source.repository_name.trim();
+    let named = !name.is_empty() && !is_gammes(name);
+    Needs::Repository(named.then(|| name.to_owned()))
 }
 
 /// The changes of the repositories' files take turns: a list read again while its repository is
@@ -340,12 +374,8 @@ impl Repositories {
     }
 
     fn read(&self, id: &str) -> Option<Repository> {
-        if !library::is_id(id) {
-            return None;
-        }
         let folder = self.root.join(id);
-        let about: About = serde_json::from_slice(&fs::read(folder.join(ABOUT)).ok()?).ok()?;
-        let address = Address::parse(&about.address).ok()?;
+        let (about, address) = read_about(&self.root, id)?;
         let list = fs::read(folder.join(KEPT_LIST))
             .ok()
             .and_then(|bytes| List::parse(&bytes).ok());
@@ -1026,6 +1056,40 @@ mod tests {
     use super::*;
     use crate::practice::Choice;
     use crate::progress::Run;
+
+    /// What a piece needs is what the list of the repositories says, whatever their folders hold.
+    #[test]
+    fn a_piece_needs_its_repository_when_the_list_has_it_no_more() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("One"))]);
+        let repository = world.add();
+        let source = source_of(&repository, &repository.entries()[0]);
+        let folder = world.repositories.root.join(&repository.id);
+        let agree = |source: &Source, here: bool| {
+            let all = world.repositories.list();
+            assert_eq!(all.iter().any(|it| it.id == source.repository), here);
+            let needed = needs(world.library(), source);
+            assert_eq!(needed == Needs::Nothing, here, "{needed:?}");
+        };
+        agree(&source, true);
+        fs::write(folder.join(KEPT_LIST), "not json").unwrap();
+        agree(&source, true);
+        fs::write(folder.join(ABOUT), "not json").unwrap();
+        agree(&source, false);
+        // Another repository's folder under its name.
+        let other = r#"{"address":"https://example.org/other/","added_at":1,"read_at":null}"#;
+        fs::write(folder.join(ABOUT), other).unwrap();
+        agree(&source, false);
+        let named = Needs::Repository(Some("Example Études".into()));
+        assert_eq!(needs(world.library(), &source), named);
+
+        // Gamme's own is always here, with no folder.
+        let own = Source {
+            repository: own_id(),
+            ..source
+        };
+        agree(&own, true);
+    }
 
     fn arrived(steps: &[Step]) -> Vec<&str> {
         steps

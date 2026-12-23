@@ -256,7 +256,7 @@ fn digits(text: &str) -> bool {
 }
 
 /// The process that writes the temporary file `name`, as [`write_private`] names it.
-fn writer_of(name: &str) -> Option<u32> {
+pub(crate) fn writer_of(name: &str) -> Option<u32> {
     let (_, process) = name.strip_suffix(".tmp")?.rsplit_once('.')?;
     digits(process).then(|| process.parse().ok())?
 }
