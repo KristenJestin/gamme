@@ -285,9 +285,9 @@ fn musicxml_makes_sense(document: &Document) -> bool {
     const MAX_DOTS: usize = 10;
     /// The most of all that a part has in a measure, notes included; of those the measure is gone
     /// through for each; and of the ties of its notes, two for each.
-    const MAX_HELD: usize = 1_000_000;
-    const MAX_CHANGES: usize = 1_000_000;
-    const MAX_TIES: usize = 1_000_000;
+    const MAX_HELD: usize = 10_000;
+    const MAX_CHANGES: usize = 2_000;
+    const MAX_TIES: usize = 4_000;
     /// The most notes in the time of others.
     const MAX_RATIO: i64 = 1_000;
 
