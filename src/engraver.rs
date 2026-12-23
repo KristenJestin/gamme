@@ -1020,6 +1020,15 @@ mod tests {
         song("</measure>", &second)
     }
 
+    /// The song as a tablature, its first note on this string and fret.
+    fn tablature(string: &str, fret: &str) -> String {
+        let clef = "<sign>G</sign><line>2</line>";
+        let place = format!(
+            "</type><notations><technical><string>{string}</string><fret>{fret}</fret></technical></notations>"
+        );
+        song(clef, "<sign>TAB</sign><line>5</line>").replacen("</type>", &place, 1)
+    }
+
     /// What some programs write, and Verovio ended on.
     #[test]
     fn a_real_score_that_ended_verovio_is_drawn() {
@@ -1042,11 +1051,21 @@ mod tests {
             "</part-list>",
             r#"<score-part id="P2"><part-name>Flute</part-name></score-part></part-list>"#,
         );
+        // It goes back to before the measure, and its clef comes when it starts.
+        let first = "<note><pitch>";
+        let early = format!(
+            "<backup><duration>8</duration></backup>{WHOLE}<forward><duration>4</duration></forward>{bass}</measure><measure number=\"2\">{first}"
+        );
         let mut wrong = Vec::new();
         for (name, score) in [
             ("the clef of no staff", longer(clef)),
             ("the end of no voice", longer(voice)),
             ("no meter", two),
+            (
+                "a clef where a voice went back too far",
+                song(first, &early),
+            ),
+            ("a fret past the lowest note", tablature("1", "100")),
         ] {
             let engraved = engraved_apart("a.musicxml", &score);
             if !matches!(engraved, Ok(Ok(_))) {
@@ -1091,6 +1110,17 @@ mod tests {
             "<lyric><text><![CDATA[{}]]></text></lyric></note>",
             " ".repeat(200_000)
         );
+        // It is read again from its second attributes, which say nothing of its staves.
+        let part = "</score-part>";
+        let again = format!("{part}<score-part id=\"P1\"><part-name>Piano</part-name>{part}");
+        let twice = song("<key>", "<staves>2</staves><key>")
+            .replacen(part, &again, 1)
+            .replacen("</note>", &format!("</note><attributes/>{}", shift("2")), 1);
+        let back = format!(
+            "{}{}<note>",
+            "<backup><duration>1000</duration></backup>".repeat(5),
+            "<forward><duration>1000</duration></forward>".repeat(5)
+        );
         let musicxml = [
             ("divisions of zero", divisions("0")),
             ("divisions in two texts", divisions("<!-- 1 -->0")),
@@ -1108,6 +1138,17 @@ mod tests {
                 ),
             ),
             ("no staff", song("<key>", "<staves>0</staves><key>")),
+            // Verovio's parser skips XML's own blanks only, and finds no number there.
+            (
+                "no staff that it can read",
+                song("<key>", "<staves>\u{a0}2</staves><key>"),
+            ),
+            ("a part listed twice", twice),
+            ("a string far away", tablature("2000000000", "0")),
+            (
+                "a measure gone back from, then on for ever",
+                song("<note>", &back),
+            ),
             (
                 "too many staves",
                 song("<key>", "<staves>32767</staves><key>"),
@@ -1158,6 +1199,48 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Temporary (#161): what each published piece is played as, to compare before and after.
+    #[test]
+    #[ignore = "compared by hand"]
+    fn the_pieces_as_they_are_played() {
+        use sha2::Digest as _;
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let scores = concat!(env!("CARGO_MANIFEST_DIR"), "/pieces/scores");
+        let mut files: Vec<_> = std::fs::read_dir(scores)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        files.sort();
+        for file in files {
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            let Ok((kind, score)) = crate::library::open_score(&file) else {
+                println!("PIECE {name} refused");
+                continue;
+            };
+            let engraved = engraver
+                .engrave_score(kind, String::from_utf8(score).unwrap())
+                .unwrap();
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                    .unwrap();
+            let mut all = sha2::Sha256::new();
+            for it in timeline.notes() {
+                let written = timeline.element(it).map(|id| &engraved.written[id]);
+                let line = format!(
+                    "{} {} {} {:?} {} {} {written:?}\n",
+                    it.key, it.on_ms, it.off_ms, it.hand, it.part, it.measure
+                );
+                all.update(line.as_bytes());
+            }
+            let sum: String = all.finalize()[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            println!("PIECE {name} {} {sum}", timeline.notes().len());
+        }
     }
 
     /// Its reader runs the tools a text names, which open files.
