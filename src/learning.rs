@@ -29,7 +29,7 @@ use crate::progress::Store;
 use crate::run_end::measure_name;
 use crate::score::Score;
 use crate::score_process::{Fault, Left};
-use crate::timeline::{PartHand, Timeline};
+use crate::timeline::{Hand, PartHand, Timeline};
 
 /// The file of the piece a new player starts with, Gamme's own first one: its bars are drawn before it
 /// is downloaded. It is the one the list of `pieces/` names, held to its sum.
@@ -55,6 +55,8 @@ pub struct Next {
     pub from: String,
     /// "slowly", "at 75 % speed".
     pub how: String,
+    /// Whether the music waits for the player.
+    pub waits: bool,
     /// When it starts, in ms.
     pub at: f64,
 }
@@ -65,6 +67,10 @@ pub struct Standing {
     /// How many of its parts are learnt, of how many: those of the first cut, joined ones left out.
     pub learnt: usize,
     pub parts: usize,
+    /// How many bars it has, those a repeat plays again counted once.
+    pub count: usize,
+    /// Whether the right hand has notes, then the left.
+    pub hands: [bool; 2],
     /// None once the whole piece is learnt.
     pub next: Option<Next>,
     /// The bars of what comes next, when the piece has a score and its bars were asked for.
@@ -261,14 +267,22 @@ impl Read {
             },
             from: format!("bar {}", measure_name(measures.start, &self.names)),
             how: how(step),
+            waits: STEPS[step].wait,
             at: self
                 .timeline
                 .measure_start_ms(measures.start)
                 .unwrap_or_default(),
         });
+        let count = match self.names.is_empty() {
+            true => self.timeline.measure_count(),
+            false => self.names.iter().collect::<BTreeSet<_>>().len(),
+        };
+        let notes = self.timeline.notes();
         Some(Standing {
             learnt: parts.iter().filter(|&&at| climbs[at].learnt()).count(),
             parts: parts.len(),
+            count,
+            hands: [Hand::Right, Hand::Left].map(|hand| notes.iter().any(|note| note.hand == hand)),
             next,
             bars: excerpt,
         })
