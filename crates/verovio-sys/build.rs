@@ -1086,7 +1086,7 @@ const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
 
 /// What stands for a beam or a tuplet played it again, at its own time in the measure: a beam two
 /// voices share sounded twice at once, each key struck twice (#153). It is heard once in a measure,
-/// where it is written or, in another measure or when it is hidden there, where it is stood for. Two
+/// where it is written or, in another measure or when an ossia writes it, where it is stood for. Two
 /// staves that share one are played by the same keys: once too.
 const HEARD_ALREADY: (&str, &str) = (
     "namespace vrv {\n",
@@ -1098,7 +1098,10 @@ static thread_local const Measure *t_heardIn = NULL, *t_timedIn = NULL;
 
 static bool IsHeard(HeardIn &heard, const Measure *measure, const Object *what)
 {
-    if (measure && (what->GetFirstAncestor(MEASURE) == measure)) return true;
+    // What an ossia writes is not played, unlike the staff it is written over, which it holds too.
+    const Staff *staff = dynamic_cast<const Staff *>(what->GetFirstAncestor(STAFF));
+    const bool plays = !staff || !staff->IsOssia();
+    if (plays && measure && (what->GetFirstAncestor(MEASURE) == measure)) return true;
     return !heard.insert({ measure, what }).second;
 }
 ",
