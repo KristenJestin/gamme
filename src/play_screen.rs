@@ -1039,7 +1039,7 @@ impl PlayScreen {
                 }
             }
         });
-        let rail_heard = Self::hear_rail(rail.as_ref(), cx);
+        let rail_heard = Self::hear_rail(rail.as_ref(), &transport, cx);
         // The score is drawn again with the screen: a view is drawn only when told to, and it
         // asks for its own frames only once it sees the clock move or a judgement fade.
         let observe = cx.observe(&transport, |this, _, cx| {
@@ -1096,10 +1096,15 @@ impl PlayScreen {
     }
 
     /// What the rail asks is done here, and it takes or leaves its place beside the piece.
-    fn hear_rail(rail: Option<&Entity<Rail>>, cx: &mut Context<Self>) -> Vec<Subscription> {
+    fn hear_rail(
+        rail: Option<&Entity<Rail>>,
+        transport: &Entity<Transport>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
         let Some(rail) = rail else {
             return Vec::new();
         };
+        rail.update(cx, |rail, _| rail.set_transport(transport.clone()));
         vec![
             cx.subscribe(rail, |this, _, ask: &Ask, cx| this.on_ask(ask, cx)),
             cx.observe(rail, |this, _, cx| {
@@ -1865,10 +1870,29 @@ impl PlayScreen {
         cx.notify();
     }
 
+    /// [`PlayScreen::give_hand`], once a step passed since the last tick is kept, which the ladder
+    /// says in an event: the one made again starts from there.
+    fn set_hand(&mut self, part: usize, hand: PartHand, cx: &mut Context<Self>) {
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        if ready.timeline.hands().get(part) == Some(&hand) {
+            return;
+        }
+        if let Some(rail) = ready.rail.clone() {
+            rail.update(cx, |rail, cx| rail.catch_up(cx));
+        }
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            this.update(cx, |this, cx| this.give_hand(part, hand, cx))
+                .ok();
+        });
+    }
+
     /// Gives part `part` to `hand`, if it is another's: the piece is paused at the same place, on the
     /// same output, its ladder made again, and the choice kept with the piece. Nothing here waits
     /// for the disk nor for the sound.
-    fn set_hand(&mut self, part: usize, hand: PartHand, cx: &mut Context<Self>) {
+    fn give_hand(&mut self, part: usize, hand: PartHand, cx: &mut Context<Self>) {
         let State::Ready(ready) = &self.state else {
             return;
         };
@@ -1877,14 +1901,15 @@ impl PlayScreen {
             Some(slot) if *slot != hand => *slot = hand,
             _ => return,
         }
-        let (timeline, names) = ready.transport.update(cx, |transport, cx| {
+        let transport = ready.transport.clone();
+        let (timeline, names) = transport.update(cx, |transport, cx| {
             transport.give_hands(&hands, cx);
             let timeline = transport.player().timeline.clone();
             (timeline, transport.names().to_vec())
         });
         let engraved = ready.score.is_some();
         let rail = self.make_rail(&ready.passages, &timeline, &names, engraved, cx);
-        let rail_heard = Self::hear_rail(rail.as_ref(), cx);
+        let rail_heard = Self::hear_rail(rail.as_ref(), &transport, cx);
         if let State::Ready(ready) = &mut self.state {
             ready.timeline = timeline;
             ready.rail = rail;
@@ -4269,14 +4294,44 @@ mod tests {
         assert_step_kept(&table.store, &table.id);
     }
 
-    /// Its notes are all played, but the passage is not over.
+    /// Its notes are all played, but the passage is not over: left just before its end, by the ladder
+    /// or by the piece.
     #[gpui_kit::test]
-    fn a_step_not_passed_yet_is_not_kept_as_the_ladder_is_left(cx: &mut TestAppContext) {
+    fn a_run_left_right_before_its_end_does_not_count(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
+        for _ in 0..2 {
+            table.press("space");
+            table.run(false);
+            table.run(false);
+            table.play_its_notes(false);
+            table.go_to(4. * MEASURE - 5.);
+            table.click("rail-leave");
+            table.tick();
+            assert!(table.store.load(&table.id).ladder.is_empty());
+            table.click("transport-ladder");
+        }
         table.press("space");
         table.run(false);
         table.run(false);
         table.play_its_notes(false);
+        table.go_to(4. * MEASURE - 5.);
+        let mut over = table.over_home();
+        over.left(|over| over.cx.simulate_keystrokes("escape"));
+        assert!(over.store.load(&over.id).ladder.is_empty());
+    }
+
+    /// The passage came to its end without its last note: closed early, it is no clean run.
+    #[gpui_kit::test]
+    fn a_run_whose_last_note_is_not_struck_does_not_count_once_left(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        table.run(false);
+        table.run(false);
+        for beat in (1..15).filter(|beat| beat % 4 != 0) {
+            table.go_to(beat as f64 * 500.);
+            table.strike(72 + (beat % 4) as u8);
+        }
+        table.go_to(4. * MEASURE + 5.);
         table.click("rail-leave");
         table.tick();
         assert!(table.store.load(&table.id).ladder.is_empty());

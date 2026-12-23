@@ -22,12 +22,13 @@ use gpui_design_system::{
 };
 use gpui_kit::*;
 
-use crate::coach::{Coach, Drive, Mode, Said};
+use crate::coach::{Coach, Drive, Heard, Mode, Said};
 use crate::icons;
 use crate::judge::Judgement;
 use crate::ladder::{CLEAN_RUNS, Climb, STEPS, usual_words};
 use crate::pixel::{self, RunBox};
 use crate::run_end::capitalised;
+use crate::transport::Transport;
 
 /// The rail's width: the three boxes, and the longest step.
 pub const WIDTH: Pixels = px(268.);
@@ -64,6 +65,8 @@ pub enum Ask {
 
 pub struct Rail {
     coach: Coach,
+    /// What plays the piece, looked at a last time before what it plays is left.
+    transport: Option<Entity<Transport>>,
     /// Each measure's name as the score prints it, in the order of play; empty when they are
     /// counted.
     names: Vec<SharedString>,
@@ -104,6 +107,7 @@ impl Rail {
     pub fn new(coach: Coach, names: Vec<SharedString>, engraved: bool) -> Self {
         Self {
             coach,
+            transport: None,
             names,
             engraved,
             notes_from: None,
@@ -117,6 +121,23 @@ impl Rail {
 
     pub fn coach(&self) -> &Coach {
         &self.coach
+    }
+
+    pub fn set_transport(&mut self, transport: Entity<Transport>) {
+        self.transport = Some(transport);
+    }
+
+    /// Hears what the judge has to say since the last tick, before the step played is left: a run
+    /// that ended counts.
+    pub fn catch_up(&mut self, cx: &mut Context<Self>) {
+        let playing = self.coach.mode() == Mode::Climbing;
+        let Some(transport) = self.transport.clone().filter(|_| playing) else {
+            return;
+        };
+        transport.update(cx, Transport::leave);
+        let judged = transport.read(cx).judged();
+        let heard = judged.map(|(run, said, over)| self.coach.follow(run, said, over));
+        self.hear(heard.unwrap_or_default(), cx);
     }
 
     /// The falling notes show under the score in a window at least `from` high; none: not in the view
@@ -156,6 +177,10 @@ impl Rail {
         cx: &mut Context<Self>,
     ) {
         let heard = self.coach.follow(run, judgements, over);
+        self.hear(heard, cx);
+    }
+
+    fn hear(&mut self, heard: Heard, cx: &mut Context<Self>) {
         if let Some((passage, step)) = heard.passed {
             cx.emit(Ask::Keep { passage, step });
         }
@@ -190,6 +215,7 @@ impl Rail {
     }
 
     fn go_on(&mut self, cx: &mut Context<Self>) {
+        self.catch_up(cx);
         self.look_away();
         let drive = self.coach.go_on();
         cx.emit(Ask::Drive(drive));
@@ -197,6 +223,7 @@ impl Rail {
     }
 
     fn practise(&mut self, passage: usize, step: usize, cx: &mut Context<Self>) {
+        self.catch_up(cx);
         self.look_away();
         if let Some(drive) = self.coach.practise(passage, step) {
             cx.emit(Ask::Drive(drive));
@@ -205,6 +232,7 @@ impl Rail {
     }
 
     fn whole(&mut self, cx: &mut Context<Self>) {
+        self.catch_up(cx);
         self.look_away();
         self.coach.leave();
         cx.emit(Ask::Whole);
@@ -212,6 +240,7 @@ impl Rail {
     }
 
     fn leave(&mut self, cx: &mut Context<Self>) {
+        self.catch_up(cx);
         self.look_away();
         self.coach.leave();
         cx.emit(Ask::Leave);

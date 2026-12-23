@@ -391,6 +391,12 @@ impl Judge {
         }
     }
 
+    /// No key is read any more: a pass the clock played to its end is over at once, without waiting
+    /// for one read late. What it still owes stays unjudged: struck by no key, never said struck.
+    pub fn leave(&mut self) {
+        self.close();
+    }
+
     /// How many notes a pass of the whole piece owes.
     pub fn owed(&self) -> usize {
         self.expected.len()
@@ -815,6 +821,11 @@ impl Live {
     /// The pass of the run last played to the end of the loop ([`Judge::played`]).
     pub fn played(&self) -> Option<u32> {
         self.judge.played()
+    }
+
+    /// See [`Judge::leave`].
+    pub fn leave(&mut self) {
+        self.judge.leave();
     }
 
     fn moment(clock: &Clock, at: Instant) -> Moment {
