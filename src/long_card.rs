@@ -96,7 +96,7 @@ impl LongCard {
 }
 
 /// Where the rows of a card are, from its top.
-struct Places {
+pub struct Places {
     /// The card's border.
     edge: Pixels,
     /// The line between two rows.
