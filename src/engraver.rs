@@ -3360,7 +3360,10 @@ mod tests {
             said += &format!("PIECE {name} {}\n", columns.join(" "));
         }
         let all = format!("{} {}", files.len(), crate::library::sum(said.as_bytes()));
-        assert_eq!(all, "63 before", "\n{said}");
+        assert_eq!(
+            all, "63 eb68a5754a0f070f153c0c07a77c02f4f85650de99f4cd0440bb965028f7a19f",
+            "\n{said}"
+        );
     }
 
     /// A process ended as it unpacked: what it left goes, and what another unpacks now stays.
