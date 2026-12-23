@@ -389,10 +389,13 @@ impl Layout {
             return None;
         }
         let bottom = self.row(on_ms, position).min(self.area);
-        let top = self.row(off_ms, position).max(0.);
+        let end = self.row(off_ms, position);
+        // A cell apart from the note after it on the same key. Its height is taken before the cut:
+        // one just coming in would be lower than it is, over the finger of a short note under it.
+        let foot = end + (bottom - end - 1.).max(2.);
+        let top = end.max(0.);
         let (x, w) = self.column(key);
-        // A cell apart from the note after it on the same key.
-        Some(Rect::new(x, top, w, (bottom - top - 1.).max(2.)))
+        (foot > top).then(|| Rect::new(x, top, w, foot - top))
     }
 }
 
