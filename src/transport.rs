@@ -496,7 +496,6 @@ impl Transport {
 
     /// A wait that cannot be had (listening, no keyboard) is not turned on.
     pub fn set_wait(&mut self, wait: bool, cx: &mut Context<Self>) {
-        self.look_if_stopped(cx);
         if self.practice.set_wait(wait, &self.player) {
             cx.emit(self.practice.choice());
             cx.notify();
@@ -517,7 +516,6 @@ impl Transport {
     }
 
     pub fn clear_loop(&mut self, cx: &mut Context<Self>) {
-        self.look_if_stopped(cx);
         self.practice.clear_loop(&self.player);
         cx.notify();
     }
@@ -861,7 +859,6 @@ impl Render for Transport {
             .width(px(104.))
             .on_choose(move |index, _, cx| {
                 this.update(cx, |t, cx| {
-                    t.look_if_stopped(cx);
                     t.player.set_speed(SPEEDS[index]);
                     cx.notify();
                 })
