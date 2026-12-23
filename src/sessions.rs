@@ -773,7 +773,7 @@ impl Store {
         config::private_folder(&folder)?;
         let (file, path) = loop {
             CREATED.fetch_add(1, Relaxed);
-            let path = folder.join(format!("{}.{EXTENSION}", began.epoch));
+            let path = folder.join(format!("{}-0-0.{EXTENSION}", began.epoch));
             let mut options = fs::OpenOptions::new();
             match options
                 .write(true)
@@ -1581,7 +1581,8 @@ mod tests {
         progress.pass_step(ID, "1-4", 0).unwrap();
         session(&store, ID, HOUR, 2);
         session(&store, OTHER, HOUR, 3);
-        fs::write(store.root.join(ID).join("1-1-1.jsonl"), b"not a session").unwrap();
+        let damaged = store.root.join(ID).join("9999999999999-1-1.jsonl");
+        fs::write(damaged, b"not a session").unwrap();
         assert_eq!(past(&store, ID).sessions.len(), 1);
         store.erase(ID).unwrap();
         assert!(!store.root.join(ID).exists());
