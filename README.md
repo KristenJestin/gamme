@@ -60,6 +60,24 @@ the same piece. Two Gamme windows on the same piece both keep what they add, and
 this version does not know is shown as far as it can be read, never changed: what is then played on
 that piece is not kept.
 
+## The daily goal
+
+Off until you set it. Once you have played a first piece, a card above your pieces offers a goal of a
+few minutes a day (10 suggested; 5, 15, 20 or 30); **No thanks** removes the offer for good, and the
+settings keep the choice. With a goal, the card shows today, the last seven days and your streak;
+**Change** sets another length, or turns it off, which hides the days and keeps them.
+
+- **What counts** is the keys you strike on your MIDI keyboard with a piece open: each keeps the
+  time going for 30 seconds, so the ladder's waits, its warm-up and a short pause count, while
+  listening, or a piece left open, does not. Nothing is counted while there is no goal.
+- **A day** is in the streak from one minute played, goal reached or not, and ends at 4:00 in the
+  morning, local time. It keeps its date if your clock or your time zone changes.
+- **One day off** keeps the streak, two in a row start a new one. The best one stays.
+
+While a piece plays or waits, nothing is said of it: the transport says today's minutes on a pause,
+and so does the end of a run. The days stay on this computer, in `daily.json` beside the pieces'
+progress, with the same care: two windows both add to it, and count once the keys they both hear.
+
 ## Playing a piece
 
 The play screen shows the piece in one of three views: **Score and notes** (the default: the

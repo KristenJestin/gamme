@@ -30,6 +30,8 @@
 //! - A run, a step, hands or a practice choice that could not be saved are said in the header
 //!   (`Unsaved`), beside the views, or beside the way back in a narrow window: nothing moves nor
 //!   stops for it, and it stays until the next one is saved. Once the piece is left, a toast says it.
+//! - Each key struck counts for the daily goal (`daily.rs`). Nothing says so while the piece plays:
+//!   the transport does on a pause, and the end of a run.
 //! - The practice ladder (design §4.1) stands beside a piece of the library, in its rail (`rail.rs`):
 //!   the piece opens on where the player stands, nothing playing. The rail is told what the judge
 //!   says; what it asks is done here ([`Ask`]): a step played by the transport, a step passed kept
@@ -71,6 +73,7 @@ use crate::aid;
 use crate::clock::Clock;
 use crate::coach::{Coach, Mode};
 use crate::config::{self, Settings};
+use crate::daily;
 use crate::engraver::{self, Engraved};
 use crate::falling::faded;
 use crate::flash::Flashes;
@@ -895,6 +898,12 @@ impl PlayScreen {
 
     /// A key came from MIDI in (lit and sounded already): kept, and shown.
     fn on_played(&mut self, played: Played, cx: &mut Context<Self>) {
+        // Before anything takes the key: whatever is practised, it counts.
+        if played.velocity > 0
+            && let Some(daily) = daily::current(cx)
+        {
+            daily.update(cx, |daily, _| daily.key());
+        }
         if self.played.len() == PLAYED_KEPT {
             self.played.pop_front();
         }
@@ -1993,8 +2002,12 @@ impl PlayScreen {
             .unwrap_or_default();
         // Beside the way back, or in the place of the status when there is no score: the piece keeps
         // its room. A window too narrow for it cuts it.
+        // What is not saved of the piece goes before the day's minutes, which are tried again.
+        let minutes = daily::current(cx).and_then(|daily| daily.read(cx).unsaved().cloned());
+        let said = self.unsaved.last().map(|(_, said)| said.clone());
+        let said = said.or(minutes);
         let unsaved = |lines: usize, line: DefiniteLength, over: Pixels| {
-            self.unsaved.last().map(|(_, said)| {
+            said.as_ref().map(|said| {
                 div()
                     .id("play-unsaved")
                     .aria_label(said.clone())
@@ -2345,6 +2358,9 @@ impl Render for PlayScreen {
                 summary,
                 names,
                 self.outcome.as_ref(),
+                daily::current(cx)
+                    .filter(|_| shown)
+                    .and_then(|daily| daily.read(cx).today()),
                 shown,
                 actions,
                 cx,
@@ -2408,8 +2424,8 @@ mod tests {
     use gpui_design_system::{Identity, Theme, ToastStack, space};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        Bounds, ElementId, Entity, Pixels, ScrollDelta, ScrollWheelEvent, SharedString,
-        TestAppContext, VisualTestContext, point, px, size,
+        AppContext as _, Bounds, ElementId, Entity, Pixels, ScrollDelta, ScrollWheelEvent,
+        SharedString, TestAppContext, VisualTestContext, point, px, size,
     };
 
     use super::{
@@ -2419,6 +2435,8 @@ mod tests {
     use crate::aid;
     use crate::clock::{Clock, Wait};
     use crate::coach::Mode;
+    use crate::daily::testing::FakeClock;
+    use crate::daily::{self, Daily};
     use crate::engraver::{Engraved, Engraver};
     use crate::judge::Grade;
     use crate::library::Library;
@@ -2437,7 +2455,7 @@ mod tests {
     use crate::spelling::NoteNames;
     use crate::timeline::{Hand, Note, PartHand, Timeline};
     use crate::transport::Transport;
-    use crate::warm_up::{FOUND, Read, WarmUp};
+    use crate::warm_up::{FOUND, Read, Status, WarmUp};
     use crate::{passages, pixel, theme};
 
     /// No sound and no download: the tests move the clock themselves.
@@ -3889,6 +3907,82 @@ mod tests {
     fn a_run_over_another_window_s_best_is_a_new_best(cx: &mut TestAppContext) {
         let (new_best, kept) = new_best_after(cx, 20);
         assert!(new_best && kept > 20, "{kept}");
+    }
+
+    /// The days of the window opened next, kept in `home`, a goal of `goal` minutes set.
+    fn days(home: &Path, goal: u32, cx: &mut TestAppContext) -> (Entity<Daily>, FakeClock) {
+        let (store, clock) = (Store::at(home), FakeClock::at(18));
+        let given = clock.clock();
+        let daily = cx.new(|cx| Daily::new(Some(store), given, || true, cx));
+        cx.run_until_parked();
+        daily.update(cx, |daily, cx| daily.set_goal(goal, cx));
+        cx.run_until_parked();
+        cx.update(|cx| daily::share(daily.clone(), cx));
+        (daily, clock)
+    }
+
+    #[gpui_kit::test]
+    fn the_goal_is_said_on_a_pause_and_at_the_end_never_while_the_piece_plays(
+        cx: &mut TestAppContext,
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        let (daily, clock) = days(home.path(), 5, cx);
+        let mut table = off_the_ladder(cx);
+        let strike = |table: &mut Table<'_>, velocity: u8| {
+            let at = Instant::now();
+            table.screen.update(table.cx, |screen, cx| {
+                let key = 21;
+                screen.on_played(Played { key, velocity, at }, cx);
+            });
+        };
+        assert!(table.says("0 of 5 min today"));
+        table.press("space");
+        table.tick();
+        // The goal is reached while the piece plays: nothing says so.
+        for _ in 0..30 {
+            strike(&mut table, 80);
+            strike(&mut table, 0);
+            clock.pass(10);
+        }
+        table.tick();
+        assert!(table.playing() && !table.has("transport-goal"));
+        assert!(daily.read_with(table.cx, |daily, _| daily.today().unwrap().1));
+        table.press("space");
+        table.tick();
+        assert!(!table.playing());
+        assert!(table.says("Goal reached: 5 min today"));
+        // Left open, or its keys let go: none struck, no time.
+        for _ in 0..60 {
+            strike(&mut table, 0);
+            clock.pass(10);
+        }
+        table.tick();
+        assert!(table.says("Goal reached: 5 min today"));
+        table.play_to_the_end(|_| {});
+        assert!(table.has("run-end-goal"));
+    }
+
+    #[gpui_kit::test]
+    fn minutes_not_saved_are_said_in_the_header_after_what_the_piece_lost(cx: &mut TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let (daily, clock) = days(home.path(), 5, cx);
+        let newer = r#"{"version":2,"goal":5}"#;
+        std::fs::write(home.path().join("progress/daily.json"), newer).unwrap();
+        let mut table = off_the_ladder(cx);
+        daily.update(table.cx, |daily, cx| {
+            daily.open(cx);
+            daily.key();
+        });
+        clock.pass(20);
+        table.cx.executor().advance_clock(Duration::from_secs(1));
+        table.tick();
+        assert!(table.says("Your minutes are not saved yet: update Gamme."));
+        table.screen.update(table.cx, |screen, cx| {
+            screen.unsaved = vec![(Unsaved::Run, "This run was not saved.".into())];
+            cx.notify();
+        });
+        table.tick();
+        assert!(table.says("This run was not saved."));
     }
 
     /// A progress file this version does not write.
@@ -5467,6 +5561,39 @@ mod tests {
             transport.read_with(table.cx, |t, _| t.judged().unwrap().1.len())
         };
         table.strike(127);
+        assert_eq!(judged(&mut table), 0);
+        table.press("escape");
+        table.strike(127);
+        assert_eq!(judged(&mut table), 1, "it hears again");
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_of_a_warm_up_count_for_the_goal_and_never_reach_the_judge(cx: &mut TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let (daily, clock) = days(home.path(), 1, cx);
+        let mut table = to_read(cx, &[]);
+        // The piece plays, so that there is a judge.
+        table.press("space");
+        table.tick();
+        table.click("rail-warm-up");
+        // With the clock going, only where the keys are sent keeps them from the judge.
+        table.clock().play();
+        // Right or wrong, each goes to the warm-up.
+        for _ in 0..3 {
+            table.strike(127);
+            assert_eq!(table.warm().status(), Status::Wrong(127));
+            clock.pass(10);
+            table.find(Duration::ZERO);
+            assert_eq!(table.warm().status(), Status::Asked, "the next note");
+            clock.pass(10);
+        }
+        let today = daily.read_with(table.cx, |daily, _| daily.today());
+        assert_eq!(today, Some(("1 min today".to_owned(), true)));
+        let judged = |table: &mut Table<'_>| {
+            table.tick();
+            let transport = table.transport();
+            transport.read_with(table.cx, |t, _| t.judged().unwrap().1.len())
+        };
         assert_eq!(judged(&mut table), 0);
         table.press("escape");
         table.strike(127);
