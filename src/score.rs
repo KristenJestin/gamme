@@ -143,6 +143,12 @@ pub struct Score {
     duration: f64,
 }
 
+/// How many times its width a page may be high: more than the most staves a score may have
+/// (`piece_file.rs`) one under another. Each page becomes an image, and what its process says of it is
+/// not trusted (`score_process.rs`): this refuses what no score gives, and does not bound the memory
+/// the pages of a very large one take.
+const TALLEST: f32 = 250.;
+
 impl Score {
     /// Reads the pages Verovio drew and places its timemap on them.
     pub fn place(engraved: Engraved) -> Result<Self> {
@@ -164,6 +170,9 @@ impl Score {
                     .map_err(|error| format!("a page cannot be read: {error}"))
             };
             let page = tree(&svg)?;
+            if page.size().height() > TALLEST * page.size().width() {
+                return Err("This score cannot be drawn: one of its pages is too tall.".into());
+            }
             pages.push(match fit_header(&page, &svg) {
                 Some(svg) => tree(&svg)?,
                 None => page,
@@ -1283,6 +1292,23 @@ mod tests {
         assert_eq!(shown, [0, 0], "the pictures of the page");
         let read = std::fs::metadata(&file).unwrap().accessed().unwrap();
         assert_eq!(read, long_ago);
+    }
+
+    /// Its image would fill the memory of the window.
+    #[test]
+    fn a_page_taller_than_any_score_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let engraver = engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let song =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/little-song.musicxml");
+        let mut engraved = engraver.engrave(&song).unwrap();
+        let page = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10px" height="9000000px"><path d="M0 0 L9 0 L9 9 Z"/></svg>"#;
+        engraved.pages.push(page.into());
+        let refused = Score::place(engraved).err();
+        assert!(
+            refused.is_some_and(|why| why.contains("too tall")),
+            "it is drawn"
+        );
     }
 
     /// Gamme's own pieces (`pieces/`), each note against its file: the line it is drawn on, under
