@@ -3559,6 +3559,83 @@ mod tests {
         assert!(before != bars, "the bars are not drawn apart");
     }
 
+    /// What Verovio says of a character that no font it has draws.
+    const NOT_DRAWN: &str = "using .notdef";
+
+    /// A score engraved, and what its process said meanwhile on its standard error.
+    fn engraved_saying(cache: &Path, score: &str) -> (Engraved, String) {
+        let said = tempfile::NamedTempFile::new().unwrap();
+        let mut command = score_process::again();
+        command.stderr(said.reopen().unwrap());
+        let asked = (Kind::MusicXml, score, Layout::Pages);
+        let (limits, left) = (Limits::default(), Left::default());
+        let engraved = score_process::engrave(command, limits, Some(cache), asked, &left);
+        let said = std::fs::read_to_string(said.path()).unwrap();
+        (engraved.unwrap().unwrap(), said)
+    }
+
+    /// Each piece of text of a page, with the height it is written at.
+    fn texts(page: &str) -> Vec<(String, i32)> {
+        let page = roxmltree::Document::parse(page).unwrap();
+        page.descendants()
+            .filter(|node| node.has_tag_name(("http://www.w3.org/2000/svg", "tspan")))
+            .filter(|node| node.children().all(|child| child.is_text()))
+            .filter_map(|node| {
+                let y = node.ancestors().find_map(|above| above.attribute("y"))?;
+                Some((node.text()?.to_owned(), y.parse().unwrap()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_fingers_of_a_chord_written_on_two_lines_are_drawn_one_over_the_other() {
+        let fingers = "<notations><technical><fingering>3\n1</fingering></technical></notations>";
+        let bar = [
+            note("C5", 4, 1, ""),
+            note("E5", 4, 1, &format!("<chord/>|{fingers}")),
+            note("R", 4, 1, ""),
+        ];
+        let cache = tempfile::tempdir().unwrap();
+        let (engraved, said) = engraved_saying(cache.path(), &measured((4, 4), &[bar.concat()]));
+        let texts = texts(&engraved.pages[0]);
+        let height = |finger: &str| texts.iter().find(|(text, _)| text == finger).map(|it| it.1);
+        let (Some(third), Some(first)) = (height("3"), height("1")) else {
+            panic!("the fingers are not each on a line: {texts:?}");
+        };
+        assert!(third < first, "3 at {third}, 1 at {first}");
+        assert!(!said.contains(NOT_DRAWN), "{said}");
+    }
+
+    /// Verovio does not say which character it is: those of the piece's texts that are neither
+    /// printable nor of a European alphabet are told with it.
+    #[test]
+    fn every_character_of_the_published_pieces_is_drawn() {
+        let cache = tempfile::tempdir().unwrap();
+        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let mut missing = Vec::new();
+        let mut count = 0;
+        for piece in std::fs::read_dir(scores).unwrap() {
+            let piece = piece.unwrap().path();
+            let name = piece.file_name().unwrap().to_str().unwrap();
+            let bytes = std::fs::read(&piece).unwrap();
+            let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+            let score = String::from_utf8(score).unwrap();
+            let (engraved, said) = engraved_saying(cache.path(), &score);
+            count += 1;
+            if said.contains(NOT_DRAWN) {
+                let rare = |c: char| c.is_control() || c > '\u{24F}';
+                let texts = engraved.pages.iter().flat_map(|page| texts(page));
+                let suspects: HashSet<(char, String)> = texts
+                    .filter_map(|(text, _)| Some((text.chars().find(|&c| rare(c))?, text)))
+                    .collect();
+                missing.push(format!("{name}: {suspects:?}"));
+            }
+        }
+        assert!(count > 0, "no piece");
+        missing.sort();
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
+
     #[test]
     fn a_folder_left_half_made_is_made_again() {
         let cache = tempfile::tempdir().unwrap();
