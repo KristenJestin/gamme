@@ -33,7 +33,7 @@ use gpui_kit::*;
 use crate::coach::Drive;
 use crate::flash::{self, Flashes};
 use crate::icons;
-use crate::judge::{Judgement, Live};
+use crate::judge::{Judgement, Live, PlayedBy};
 use crate::midi_in::{MidiIn, Played};
 use crate::pixel;
 use crate::player::{Player, Sound};
@@ -220,7 +220,7 @@ impl Transport {
     /// At each tick, and wherever a run may end or start between two: what is there for less than a
     /// tick counts. Whether anything changed.
     fn look(&mut self, cx: &mut Context<Self>) -> bool {
-        let ended = self.look_at_the_end_left(cx);
+        let ended = self.look_at_the_end(PlayedBy::now(&self.player.clock), cx);
         if let Some(judge) = &mut self.judge {
             judge.tick(&self.player.clock);
         }
@@ -230,12 +230,13 @@ impl Transport {
     }
 
     /// The end of a run the judge has not said yet, though the clock may be elsewhere since: made
-    /// before the judge looks at where the clock is now. Whether anything changed.
-    fn look_at_the_end_left(&mut self, cx: &mut Context<Self>) -> bool {
+    /// before the judge looks at where the clock is now. The run was played `by`. Whether anything
+    /// changed.
+    fn look_at_the_end(&mut self, by: PlayedBy, cx: &mut Context<Self>) -> bool {
         let Some(judge) = &mut self.judge else {
             return false;
         };
-        judge.tick_end_left(&self.player.clock);
+        judge.tick_end(&self.player.clock, by);
         if !judge.ended() {
             return false;
         }
@@ -255,11 +256,27 @@ impl Transport {
         tests::meanwhile();
     }
 
+    /// Makes `change` of what the clock plays by: the speed, the wait or the loop. The piece may end
+    /// between the look at whether it plays and the change: that run was played by what was there
+    /// before.
+    fn change<T>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Practice, &Player) -> T,
+    ) -> T {
+        self.look_if_stopped(cx);
+        let before = PlayedBy::now(&self.player.clock);
+        let changed = change(&mut self.practice, &self.player);
+        self.look_at_the_end(before, cx);
+        changed
+    }
+
     /// Whether the play screen shows the falling notes from now on.
     pub fn set_aid(&mut self, aid: bool) {
         // The piece may have ended since the last tick: what is shown from now on is after the run.
         if let Some(judge) = &mut self.judge {
-            judge.tick_end_left(&self.player.clock);
+            let clock = &self.player.clock;
+            judge.tick_end(clock, PlayedBy::now(clock));
             // Its end is still to be made, by the next look: the judge stays on that run.
             if !judge.ended() {
                 judge.tick(&self.player.clock);
@@ -448,7 +465,7 @@ impl Transport {
         self.player.pause();
         self.practice.lead(drive, &self.player);
         self.player.seek_measure(drive.measures.start);
-        self.judge_anew();
+        self.judge_anew(self.new_judge());
         self.toggle(cx);
     }
 
@@ -456,7 +473,7 @@ impl Transport {
     pub fn leave_ladder(&mut self, cx: &mut Context<Self>) {
         self.player.pause();
         self.practice.unlead(&self.player);
-        self.judge_anew();
+        self.judge_anew(self.new_judge());
         cx.notify();
     }
 
@@ -466,7 +483,7 @@ impl Transport {
         self.practice.unlead(&self.player);
         self.practice.clear_loop(&self.player);
         self.player.clock.seek_ms(0.);
-        self.judge_anew();
+        self.judge_anew(self.new_judge());
         self.toggle(cx);
     }
 
@@ -477,8 +494,16 @@ impl Transport {
 
     pub fn set_playing(&mut self, playing: Playing, cx: &mut Context<Self>) {
         self.look_if_stopped(cx);
+        let before = PlayedBy::now(&self.player.clock);
         self.practice.set_playing(playing, &self.player);
-        self.judge_anew();
+        let mut judge = self.new_judge();
+        // Ended by now, the piece ended on the run before; later, its end is the new judge's, which
+        // has looked at the clock already.
+        if self.player.clock.ended() {
+            self.look_at_the_end(before, cx);
+            judge = self.new_judge();
+        }
+        self.judge_anew(judge);
         cx.emit(self.practice.choice());
         cx.notify();
     }
@@ -487,24 +512,33 @@ impl Transport {
     /// what was said of it over.
     pub fn give_hands(&mut self, hands: &[PartHand], cx: &mut Context<Self>) {
         self.look_if_stopped(cx);
+        let before = PlayedBy::now(&self.player.clock);
         self.player.give_hands(hands);
+        // Paused now, the piece ends no more; and before the ladder leads no more: a run it led has
+        // no end.
+        self.look_at_the_end(before, cx);
         self.practice.hands_given(&self.player);
-        self.judge_anew();
+        self.judge_anew(self.new_judge());
         self.end = None;
         *self.flashes.borrow_mut() = Flashes::default();
         cx.notify();
     }
 
-    /// Other notes owed: another run, from where the piece stands.
-    fn judge_anew(&mut self) {
-        // An end left before is no end of the new judge's run.
-        self.player.clock.take_end_left();
-        self.judge = Live::new(
+    /// A judge of the hands played now, from where the piece stands.
+    fn new_judge(&self) -> Option<Live> {
+        Live::new(
             &self.player.timeline,
             self.practice.playing(),
             self.latency_ms,
             &self.player.clock,
-        );
+        )
+    }
+
+    /// Other notes owed: another run, `judge`'s ([`Transport::new_judge`]).
+    fn judge_anew(&mut self, judge: Option<Live>) {
+        // An end left before is no end of the new judge's run.
+        self.player.clock.take_end_left();
+        self.judge = judge;
         self.tally = Tally::default();
         self.aided_run = 0;
         self.aided = false;
@@ -520,29 +554,30 @@ impl Transport {
 
     /// A wait that cannot be had (listening, no keyboard) is not turned on.
     pub fn set_wait(&mut self, wait: bool, cx: &mut Context<Self>) {
-        self.look_if_stopped(cx);
-        if self.practice.set_wait(wait, &self.player) {
+        if self.change(cx, |practice, player| practice.set_wait(wait, player)) {
             cx.emit(self.practice.choice());
             cx.notify();
         }
     }
 
+    fn set_speed(&mut self, percent: u32, cx: &mut Context<Self>) {
+        self.change(cx, |_, player| player.set_speed(percent));
+        cx.notify();
+    }
+
     /// `a` and `b`: the loop starts, or ends, with the measure the piece is in.
     pub fn set_a(&mut self, cx: &mut Context<Self>) {
-        self.look_if_stopped(cx);
-        self.practice.set_a(&self.player);
+        self.change(cx, Practice::set_a);
         cx.notify();
     }
 
     pub fn set_b(&mut self, cx: &mut Context<Self>) {
-        self.look_if_stopped(cx);
-        self.practice.set_b(&self.player);
+        self.change(cx, Practice::set_b);
         cx.notify();
     }
 
     pub fn clear_loop(&mut self, cx: &mut Context<Self>) {
-        self.look_if_stopped(cx);
-        self.practice.clear_loop(&self.player);
+        self.change(cx, Practice::clear_loop);
         cx.notify();
     }
 
@@ -883,13 +918,7 @@ impl Render for Transport {
                 chosen,
             )
             .width(px(104.))
-            .on_choose(move |index, _, cx| {
-                this.update(cx, |t, cx| {
-                    t.look_if_stopped(cx);
-                    t.player.set_speed(SPEEDS[index]);
-                    cx.notify();
-                })
-            })
+            .on_choose(move |index, _, cx| this.update(cx, |t, cx| t.set_speed(SPEEDS[index], cx)))
         };
 
         let progress = player.progress();
@@ -1487,6 +1516,34 @@ mod tests {
             t.clear_loop(cx);
             assert!(ended_meanwhile());
             assert_eq!(t.practice.looped(), None);
+            t.look(cx);
+            let summary = t.end().expect("the run has its end").0;
+            let missed: Vec<_> = summary
+                .missed
+                .iter()
+                .map(|faults| (faults.measure, faults.missed))
+                .collect();
+            assert_eq!(missed, [(1, 1)], "the last note");
+            assert_eq!(summary.feat.accuracy, Some(80));
+        });
+    }
+
+    /// The loop's next pass was owed already, and is never played: the piece goes on to its end.
+    #[gpui_kit::test]
+    fn a_loop_cleared_right_before_the_piece_ends_with_it_misses_nothing_more(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.next_measure(cx);
+            t.set_a(cx);
+            t.set_b(cx);
+            t.look(cx);
+            assert_eq!(t.practice.looped(), Some((1, 1)));
+            play_to_the_last_note(t, NOTES / 2, cx);
+            t.clear_loop(cx);
+            go_to(&t.player.clock, NOTES * 500);
+            assert!(!t.player.clock.playing(), "the piece is over");
             t.look(cx);
             let summary = t.end().expect("the run has its end").0;
             let missed: Vec<_> = summary
