@@ -268,19 +268,27 @@ impl Updates {
     }
 
     /// Asks whether the update that put this build in place lost the beta channel. It is known once,
-    /// so not while a piece is open, where it would not be seen: on the way back then.
+    /// so not while a piece is open, where it would not be seen: on the way back then. Each way back
+    /// after, and each check, asks whether a channel was chosen elsewhere since.
     fn ask_lost(&mut self, cx: &mut Context<Self>) {
         let Some(here) = self.here.clone().filter(|here| !here.is_local()) else {
             return;
         };
-        if self.playing || self.lost_asked {
+        let again = self.lost_asked;
+        if self.playing || (again && !self.lost_before) {
             return;
         }
         self.lost_asked = true;
         cx.spawn(async move |this, cx| {
             let lost = cx
                 .background_executor()
-                .spawn(async move { here.beta_lost_before() })
+                .spawn(async move {
+                    if again {
+                        here.still_lost()
+                    } else {
+                        here.beta_lost_before()
+                    }
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.lost_before = lost;
@@ -363,6 +371,7 @@ impl Updates {
                     if !this.is_busy() {
                         this.found(found, at);
                     }
+                    this.ask_lost(cx);
                     cx.notify();
                 }
             })

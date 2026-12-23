@@ -278,6 +278,25 @@ fn lost_note(data_home: &Path) -> PathBuf {
     data_home.join("gamme").join(LOST)
 }
 
+/// A channel was chosen, so none is lost any more. Another than beta that could not be kept is noted
+/// in the note's place, `null`: beta is still followed, but its loss is no news to this player.
+fn settle_lost(data_home: &Path, channel: &str, kept: bool) {
+    let _ = std::fs::remove_file(lost_note(data_home));
+    if !kept && channel != "beta" {
+        // Best effort: where this cannot be written, the note of a loss hardly can.
+        let _ = config::write_private(&data_home.join("gamme"), LOST, b"null");
+    }
+}
+
+/// Whether a choice that could not be kept is noted there, or may be.
+fn choice_noted(data_home: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::read(lost_note(data_home)) {
+        Ok(note) => note == b"null",
+        Err(error) => !matches!(error.kind(), NotFound | NotADirectory),
+    }
+}
+
 /// Notes that the build at `binary` came from the beta channel, which could not be kept. Whoever
 /// calls it holds the folder ([`hold`]).
 fn note_lost(data_home: &Path, binary: &Path) {
@@ -406,7 +425,10 @@ pub fn run(request: Request) -> Result<ExitCode> {
                     eprintln!("gamme: the launcher entry was not updated: {error}");
                 }
                 if chosen || (stays_beta && !switched()) {
-                    remember_choice(&state, &following);
+                    let kept = remember_choice(&state, &following);
+                    if chosen {
+                        settle_lost(&data_home, &following.channel, kept);
+                    }
                 }
                 return Ok(ExitCode::SUCCESS);
             }
@@ -446,7 +468,10 @@ pub fn run(request: Request) -> Result<ExitCode> {
     let (placed, held) = replace(&launcher, &binary, &name, &archive, watch, kept, flush)?;
     // Whoever put another build there settled what is followed, unless it was asked here.
     if chosen || (stays_beta && matches!(placed, Placed::New(_))) {
-        remember_choice(&state, &following);
+        let kept = remember_choice(&state, &following);
+        if chosen {
+            settle_lost(&data_home, &following.channel, kept);
+        }
     }
     drop(held);
     match (placed, new) {
@@ -594,15 +619,15 @@ impl Here {
     pub fn follow(&self, channel: &str) -> Result<()> {
         let folder = self.binary.parent().ok_or("the binary has no folder")?;
         let _held = hold(folder, &Watch::default())?;
-        // Kept or not, a channel is chosen: none is lost any more.
-        let _ = std::fs::remove_file(lost_note(&self.data_home));
-        remember(
+        let kept = remember(
             &self.state,
             &Choice {
                 channel: Some(channel.to_owned()),
                 branch: None,
             },
-        )
+        );
+        settle_lost(&self.data_home, channel, kept.is_ok());
+        kept
     }
 
     /// Whether the update that put this very build in place lost the beta channel, so that stable is
@@ -618,6 +643,12 @@ impl Here {
             && std::fs::remove_file(&note).is_ok()
             && self.channel == "stable"
             && nothing_chosen(&self.state)
+    }
+
+    /// Whether [`Self::beta_lost_before`] still holds: no channel was chosen since, in another window
+    /// or with `gamme update --channel`.
+    pub fn still_lost(&self) -> bool {
+        nothing_chosen(&self.state) && !choice_noted(&self.data_home)
     }
 
     /// The version of the build put in this one's place since it started, if one was.
@@ -705,8 +736,10 @@ impl Here {
         match placed {
             Placed::New(version) => {
                 let beta_lost = leaves_beta(&offer.following.channel, Some(&offer.version))
-                    && !remember_choice(&self.state, &offer.following);
-                if beta_lost {
+                    && !remember_choice(&self.state, &offer.following)
+                    && !choice_noted(&self.data_home);
+                // A choice that cannot be read now may be of stable, and be gone by the next start.
+                if beta_lost && nothing_chosen(&self.state) {
                     note_lost(&self.data_home, binary);
                 }
                 drop(held);
