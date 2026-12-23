@@ -547,21 +547,20 @@ mod tests {
             format!("settings.json.{alive}.tmp"),
             // Written a moment ago: its process may be one not seen from here.
             format!("fresh.json.{ended}.tmp"),
+            // Hours ago: that process may be stuck, not gone.
+            format!("stuck.json.{ended}.tmp"),
             // Not named as Gamme's are.
             "notes.tmp".to_owned(),
             "settings.json.old.tmp".to_owned(),
             format!("settings.json.{ended}"),
         ];
         for name in &kept {
-            let fresh = name.starts_with("fresh");
-            leave(
-                name,
-                if fresh {
-                    std::time::Duration::ZERO
-                } else {
-                    day
-                },
-            );
+            let age = match name.split('.').next() {
+                Some("fresh") => std::time::Duration::ZERO,
+                Some("stuck") => day / 4,
+                _ => day,
+            };
+            leave(name, age);
         }
 
         save(&config.0, &Settings::default()).unwrap();

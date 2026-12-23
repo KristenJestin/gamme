@@ -1642,7 +1642,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gpui_design_system::color::{hex, mix};
-    use gpui_design_system::{Identity, Theme, space};
+    use gpui_design_system::{Identity, Theme, ToastStack, space};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
@@ -3039,6 +3039,192 @@ mod tests {
             screen.saved(Unsaved::Hands);
             assert_eq!(said(screen), None);
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_damaged_progress_file_is_not_one_of_a_newer_gamme(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        let file = table.progress_file();
+        let damaged = r#"{"version":"?","stars":1}"#;
+        std::fs::write(&file, damaged).unwrap();
+        table.play_to_the_end(|_| {});
+        assert!(table.says("This run was not saved: this piece's progress file is damaged."));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+    }
+
+    #[gpui_kit::test]
+    fn a_practice_choice_not_saved_is_said_until_one_is(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        assert!(!table.has("play-unsaved"));
+        // The piece's metadata is away: nothing can be written in it.
+        let metadata = table.home.path().join("library").join(&table.id);
+        let metadata = metadata.join("piece.json");
+        let away = table.home.path().join("piece.json");
+        std::fs::rename(&metadata, &away).unwrap();
+        table.press("w");
+        assert!(
+            table.says("This practice choice was not saved: add this piece to the library again.")
+        );
+        let transport = table.transport();
+        let waits = transport.read_with(table.cx, |t, _| t.practice().choice().wait);
+        assert!(waits, "in use");
+
+        std::fs::rename(&away, &metadata).unwrap();
+        table.press("h");
+        assert!(!table.has("play-unsaved"));
+        let library = Library::at(table.home.path().join("library"));
+        assert!(library.list().remove(0).practice.unwrap().wait);
+    }
+
+    /// A store nothing can be written in: its folder's place is a file's.
+    fn unwritable(table: &Table<'_>) -> Store {
+        let state = table.home.path().join("not-a-folder");
+        std::fs::write(&state, "").unwrap();
+        Store::at(&state)
+    }
+
+    /// The run that ended last kept again in each of `stores`, all of them on their way at once.
+    fn runs_kept_at_once(table: &mut Table<'_>, stores: [Store; 2]) {
+        let transport = table.transport();
+        let summary = transport.read_with(table.cx, |t, _| t.end().unwrap().0.clone());
+        table.screen.update(table.cx, |screen, cx| {
+            for store in stores {
+                screen.store = Some(store);
+                screen.keep_run(&summary, cx);
+            }
+        });
+        table.cx.run_until_parked();
+    }
+
+    /// Whichever is heard first: each iteration has an order of its own.
+    #[gpui_kit::test(iterations = 12)]
+    fn a_failure_heard_after_a_newer_run_is_saved_is_not_said(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table.play_to_the_end(|_| {});
+        let stores = [unwritable(&table), table.store.clone()];
+        runs_kept_at_once(&mut table, stores);
+        assert!(!table.has("play-unsaved"));
+    }
+
+    #[gpui_kit::test(iterations = 12)]
+    fn a_run_not_saved_is_said_though_an_older_one_is_heard_saved_after(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table.play_to_the_end(|_| {});
+        let stores = [table.store.clone(), unwritable(&table)];
+        runs_kept_at_once(&mut table, stores);
+        assert!(table.says("This run was not saved: check your disk, then play it again."));
+    }
+
+    #[gpui_kit::test(iterations = 12)]
+    fn a_step_heard_not_saved_once_it_is_is_not_said(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        let stores = [unwritable(&table), table.store.clone()];
+        table.screen.update(table.cx, |screen, cx| {
+            for (step, store) in (0..).zip(stores) {
+                screen.store = Some(store);
+                screen.keep_step("1-4", step, cx);
+            }
+        });
+        table.cx.run_until_parked();
+        assert_eq!(table.store.load(&table.id).ladder["1-4"].len(), 2);
+        assert!(!table.has("play-unsaved"));
+    }
+
+    /// What is not saved once the piece is left is said where he is.
+    #[gpui_kit::test]
+    fn what_is_not_saved_is_said_after_the_piece_is_left(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        let store = unwritable(&table);
+        table.screen.update(table.cx, |screen, cx| {
+            screen.store = Some(store);
+            screen.keep_step("1-4", 0, cx);
+        });
+        let Table { screen, cx, .. } = table;
+        let left = screen.downgrade();
+        let toasts = cx.update(|window, cx| window.replace_root(cx, |_, cx| ToastStack::new(cx)));
+        drop(screen);
+        cx.run_until_parked();
+        assert!(left.upgrade().is_none(), "the screen is gone");
+        let said = toasts.read_with(cx, |toasts, _| {
+            let lines = toasts.toasts().map(|toast| {
+                let detail = toast.second_line().unwrap_or_default();
+                format!("{} {detail}", toast.title())
+            });
+            lines.collect::<Vec<_>>()
+        });
+        assert_eq!(said.len(), 1, "{said:?}");
+        let why = "This step was not saved: check your disk, then play it again.";
+        assert!(said[0].ends_with(why), "{said:?}");
+    }
+
+    #[gpui_kit::test]
+    fn what_a_crash_left_of_a_piece_s_metadata_goes_when_it_is_played(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        let folder = table.home.path().join("library").join(&table.id);
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let (ended, alive) = (ended.id(), std::process::id());
+        let leave = |name: String, hours: u64| {
+            let path = folder.join(name);
+            std::fs::write(&path, "half").unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            let age = Duration::from_secs(hours * 60 * 60);
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+            path
+        };
+        let gone = [
+            leave(format!(".piece.json.{ended}.0.new"), 48),
+            leave(format!(".piece.json.{ended}.17.new"), 48),
+        ];
+        let kept = [
+            // Its process is still there, however long it takes.
+            leave(format!(".piece.json.{alive}.900.new"), 48),
+            // Written today: its process may be one of another machine.
+            leave(format!(".piece.json.{ended}.1.new"), 5),
+            // Not named as Gamme's are.
+            leave(format!("piece.json.{ended}.0.new"), 48),
+            leave(format!(".piece.json.{ended}.new"), 48),
+            leave(format!(".piece.json.{ended}.+1.new"), 48),
+            leave(format!(".piece.json.{ended}.0.1.new"), 48),
+            leave(format!(".notes.json.{ended}.0.new"), 48),
+            leave(format!(".piece.json.{ended}.0"), 48),
+        ];
+        table.press("space");
+        table.tick();
+        assert!(table.playing());
+        for path in gone {
+            assert!(!path.exists(), "{}", path.display());
+        }
+        for path in kept {
+            assert!(path.exists(), "{}", path.display());
+        }
+        let library = Library::at(table.home.path().join("library"));
+        assert!(library.list().remove(0).last_played.is_some());
+    }
+
+    #[gpui_kit::test]
+    fn what_is_not_saved_has_room_to_be_read_in_a_narrow_window(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.resize(700., 560.);
+        assert!(table.has("play-notes-back"));
+        let parts = ["score-scroll", "transport", "play-notes-back"];
+        let places = parts.map(|part| table.bounds(part));
+        let said = Unsaved::Run.said(&std::io::ErrorKind::TimedOut.into());
+        table.screen.update(table.cx, |screen, cx| {
+            screen.unsaved = vec![(Unsaved::Run, said.into())];
+            cx.notify();
+        });
+        table.settle();
+        let said = table.bounds("play-unsaved");
+        // Two lines of it hold the longest sentence.
+        assert!(said.size.width >= px(400.), "{said:?}");
+        assert!(said.right() <= px(700.), "{said:?}");
+        assert_eq!(
+            parts.map(|part| table.bounds(part)),
+            places,
+            "nothing moves"
+        );
     }
 
     /// The longest sentence, where the least room is left to it.
