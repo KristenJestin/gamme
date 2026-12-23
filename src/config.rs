@@ -247,14 +247,22 @@ pub fn private_folder(folder: &Path) -> std::io::Result<()> {
 }
 
 /// How old a temporary file or folder is before it can be one a crash left: a write takes far less,
-/// that of a process not seen from here (another machine's, on a shared folder) too.
-const ABANDONED: Duration = Duration::from_secs(60 * 60);
+/// that of a process not seen from here (another machine's, on a shared folder) too, even stuck for
+/// hours. One stuck for longer loses its temporary file, and its write fails: what was saved stays.
+const ABANDONED: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The process that writes the temporary file `name`, as [`write_private`] names it.
+/// The process that writes the temporary file `name`, as [`write_private`] names it, or as the
+/// library names that of a piece's metadata: `.piece.json.<process>.<count>.new`.
 fn writer_of(name: &str) -> Option<u32> {
-    let (_, process) = name.strip_suffix(".tmp")?.rsplit_once('.')?;
-    let digits = process.bytes().all(|b| b.is_ascii_digit());
-    digits.then(|| process.parse().ok())?
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let process = match name.strip_prefix(".piece.json.") {
+        Some(rest) => {
+            let (process, count) = rest.strip_suffix(".new")?.split_once('.')?;
+            digits(count).then_some(process)?
+        }
+        None => name.strip_suffix(".tmp")?.rsplit_once('.')?.1,
+    };
+    digits(process).then(|| process.parse().ok())?
 }
 
 /// Whether a crash left `entry`, which `process` was making: it is old ([`ABANDONED`]), and its
@@ -274,7 +282,7 @@ pub(crate) fn is_abandoned(entry: &std::fs::DirEntry, process: u32) -> bool {
 }
 
 /// Removes the temporary files a crash left in `folder` ([`is_abandoned`]). Best effort.
-fn remove_abandoned(folder: &Path) {
+pub(crate) fn remove_abandoned(folder: &Path) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
