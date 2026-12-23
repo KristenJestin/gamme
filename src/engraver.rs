@@ -1305,7 +1305,7 @@ mod tests {
             // Verovio reads what is not in hundredths as nothing.
             ("a size with no sign", sized("75")),
             ("a size left empty", sized("")),
-            ("a size after a blank", sized(" 75%")),
+            ("a size after a tab", sized("&#9;75%")),
             ("a size of two points", sized("75.5.5%")),
             (
                 "a barline without end",
@@ -1430,6 +1430,10 @@ mod tests {
     fn an_mei_of_all_that_is_bounded_is_read() {
         let keys = "[50, 50, 57, 62, 69, 73, 74, 74, 74, 76, 79, 81, 83]";
         assert_eq!(engraved_apart("a.mei", RICH), Ok(Ok(keys.into())));
+        // Verovio takes the blanks around a value away.
+        let blank = RICH.replace("scale=\"75%\"", "scale=\" 75% \"");
+        assert_ne!(blank, RICH);
+        assert_eq!(engraved_apart("a.mei", &blank), Ok(Ok(keys.into())));
     }
 
     /// Not a test, and here for a while: what the published pieces, and the scores of the tests, are
