@@ -326,6 +326,30 @@ jobs:
           path: ${{ runner.temp }}/release
           retention-days: 1
 
+  # For one pull request only, taken out before its merge (tools/measure-ci.sh).
+  measure:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: after
+      - name: Measure the home screen
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y weston xwayland dbus-daemon mesa-vulkan-drivers libvulkan1 imagemagick libxtst6 libxkbcommon-x11-0 libfontconfig1
+          gh release download v0.2.0-beta.49 --dir before --pattern 'gamme-*-x86_64-linux.tar.gz'
+          tools/measure-ci.sh
+
   publish:
     needs: [verify, build]
     # Skipped with `build`, whose condition is said again here: this job holds the write token.
