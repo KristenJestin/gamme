@@ -6665,6 +6665,26 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_run_heard_is_neither_judged_nor_kept_though_a_piano_is_plugged_in_midway(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = Table::open(cx, &[], true);
+        table.plug(false);
+        on_his_own(&mut table, Playing::Both);
+        table.press("space");
+        table.go_to(4. * MEASURE);
+        table.tick();
+        table.plug(true);
+        assert!(table.playing(), "it is heard to its end");
+        table.go_to(4.25 * MEASURE);
+        table.strike(73);
+        table.go_to(8. * MEASURE + 1.);
+        table.tick();
+        let kept = table.store.load(&table.id).history.len();
+        assert_eq!(kept, 0, "no run is saved");
+    }
+
+    #[gpui_kit::test]
     fn without_a_piano_the_screen_says_why_nothing_is_counted(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
         table.plug(false);
