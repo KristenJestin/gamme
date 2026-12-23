@@ -280,7 +280,13 @@ impl Toolkit {
             .map_err(|error| format!("Verovio's MIDI cannot be read: {error}"))?;
         let mei = ffi::get_mei(tk.pin_mut(), "{}").map_err(unread)?;
         let mei = document(&mei)?;
-        let midi = follow_tempi(&mut events, midi, &tempi(&mei))?;
+        let mut tempi = tempi(&mei);
+        if tempi.are_on_rests(&mei) {
+            let options = r#"{"includeMeasures": true, "includeRests": true}"#;
+            let rests = ffi::render_to_timemap(tk.pin_mut(), options).map_err(unread)?;
+            tempi.place_on_rests(&rests)?;
+        }
+        let midi = follow_tempi(&mut events, midi, &tempi)?;
         let (written, spelled) = (written(&mei), spelled(&mei));
         let (fingers, slurs) = (fingers(&mei), slurs(&mei));
         Ok(Engraved {
@@ -616,6 +622,59 @@ enum Place<'a> {
     After(f64),
     /// On the note of this id, or on the first one of this chord.
     On(&'a str),
+}
+
+/// A moment of the timemap with its rests, which [`Event`] leaves out: the score's cursor stops at each.
+#[derive(Deserialize)]
+struct Rests {
+    qstamp: f64,
+    #[serde(rename = "measureOn")]
+    measure_on: Option<String>,
+    #[serde(default, rename = "restsOn")]
+    on: Vec<String>,
+}
+
+impl Tempi<'_> {
+    fn are_on_rests(&self, document: &roxmltree::Document) -> bool {
+        let places = self.of_measure.values().flatten();
+        let on: HashSet<&str> = places
+            .filter_map(|(place, _)| match place {
+                Place::On(id) => Some(*id),
+                Place::After(_) => None,
+            })
+            .collect();
+        let named =
+            |it: roxmltree::Node| it.attribute((XML, "id")).is_some_and(|id| on.contains(id));
+        !on.is_empty()
+            && document
+                .descendants()
+                .any(|it| it.tag_name().name() == "rest" && named(it))
+    }
+
+    /// Places those on a rest (#160), by the timemap with its rests. A rest has the same place each time
+    /// its measure is played.
+    fn place_on_rests(&mut self, timemap: &str) -> Result<()> {
+        let events: Vec<Rests> = serde_json::from_str(timemap)
+            .map_err(|error| format!("Verovio's timemap cannot be read: {error}"))?;
+        let mut places = HashMap::new();
+        let mut start = 0.;
+        for event in &events {
+            if event.measure_on.is_some() {
+                start = event.qstamp;
+            }
+            for rest in &event.on {
+                places.entry(rest.as_str()).or_insert(event.qstamp - start);
+            }
+        }
+        for (place, _) in self.of_measure.values_mut().flatten() {
+            if let Place::On(id) = place
+                && let Some(&after) = places.get(*id)
+            {
+                *place = Place::After(after);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {

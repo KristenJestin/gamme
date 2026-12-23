@@ -2,8 +2,8 @@
 //! bridge to it.
 //!
 //! `VEROVIO_LIBS`: a folder the compiled Verovio is kept in, and taken from when it is there and of
-//! these very sources (`kept.rs`); it is compiled again, and kept in its place, when it is not. CI
-//! keeps it from one run to the next. The compiler is not looked at.
+//! these very sources, by this very compiler (`kept.rs`); it is compiled again, and kept in its place,
+//! when it is not. CI keeps it from one run to the next.
 
 mod kept;
 
@@ -130,14 +130,20 @@ fn archive(lib: &str) -> String {
     format!("lib{lib}.a")
 }
 
-/// What the compiled Verovio is made of: its sources, this file with its corrections, the target and
-/// how much is optimized.
+/// What the compiled Verovio is made of: its sources, this file with its corrections, the target, how
+/// much is optimized, and the compilers of C++ and of C with the flags the environment gives them.
 fn sources(here: &Path, verovio: &Path) -> String {
     let build = here.join("build.rs");
     let code = ["include", "src", "libmei", "external"].map(|folder| verovio.join(folder));
     let mut files: Vec<&Path> = code.iter().map(PathBuf::as_path).collect();
     files.push(&build);
-    let with = ["TARGET", "OPT_LEVEL"].map(|name| std::env::var(name).unwrap());
+    let mut with = ["TARGET", "OPT_LEVEL"]
+        .map(|name| std::env::var(name).unwrap())
+        .to_vec();
+    for cpp in [true, false] {
+        let compiler = cc::Build::new().cpp(cpp).debug(false).get_compiler();
+        with.push(kept::compiler(compiler.path(), compiler.args()).unwrap());
+    }
     kept::sources(&files, &with.join(" ")).unwrap()
 }
 
@@ -218,7 +224,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 45] = [
+const CORRECTIONS: [(&str, &str); 47] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -241,6 +247,8 @@ const CORRECTIONS: [(&str, &str); 45] = [
     OCTAVE_START,
     NOTE_READ,
     NOTE_OCTAVE,
+    NOTE_DROPPED,
+    MEASURE_READ,
     GRACE_TIE,
     STAVES_READ,
     STAVES_LATE,
@@ -267,7 +275,7 @@ const CORRECTIONS: [(&str, &str); 45] = [
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 14] = [
+const TIMING_CORRECTIONS: [(&str, &str); 23] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
@@ -282,6 +290,15 @@ const TIMING_CORRECTIONS: [(&str, &str); 14] = [
     TIMED_FROM_NONE,
     TIMED_FROM,
     TIMED_ONCE,
+    PLACED_ASIDE,
+    TEMPI_FROM_NONE,
+    TEMPO_BEFORE,
+    TEMPO_SAID,
+    TEMPI_OF_MEASURE,
+    ARPEGGIO_TEMPO,
+    AFTER_NOTE_TEMPO,
+    LAST_GRACE_TEMPO,
+    GRACE_TEMPO,
 ];
 
 /// Verovio reads a hidden rest without a written value (`<type>`), as a silent voice is often
@@ -354,6 +371,8 @@ const NO_DIVISIONS: (&str, &str) = (
 ///   last one read: a voice written after another, back at the measure's start, was drawn an octave
 ///   low before the line, and an octave high under one that had stopped since. Verovio draws a line
 ///   from the next note it reads: one that sounds before the line's own time is under it too.
+/// - The notes of this measure. A voice may be written whole before the one a line starts or stops in:
+///   how they are written is known once all the measure is read (#160).
 /// - The order clefs and notes are read in.
 const KEPT_ASIDE: (&str, &str) = (
     "void MusicXmlInput::ProcessClefChangeQueue(Section *section)\n{",
@@ -366,6 +385,13 @@ const KEPT_ASIDE: (&str, &str) = (
     };
     thread_local std::vector<OctaveChange> t_octaveChanges;
     thread_local std::vector<int> t_octavesBefore;
+    struct NoteRead {
+        int staff; // the one it is drawn on
+        int staffOfVoice;
+        int time;
+        int octave; // the one it sounds at
+    };
+    thread_local std::map<Note *, NoteRead> t_notes;
     thread_local std::map<const Object *, int> t_read;
     thread_local int t_readCount = 0;
     thread_local int t_written = 0;
@@ -411,6 +437,20 @@ const KEPT_ASIDE: (&str, &str) = (
         return std::any_of(t_octaveChanges.begin(), t_octaveChanges.end(),
             [staff](const OctaveChange &change) { return change.staff == staff; });
     }
+
+    // The octave each note of the measure is written at. The one it sounds at is said too on a staff with
+    // a line: Verovio would else move those that sound within what it draws.
+    void WriteOctaves()
+    {
+        for (const auto &[note, read] : t_notes) {
+            const int octaves = OctavesAt(read.staff, read.time);
+            note->SetOct(read.octave - octaves);
+            if ((octaves != 0) || (OctavesAt(read.staffOfVoice, read.time) != 0) || OctavesChange(read.staffOfVoice)) {
+                note->SetOctGes(read.octave);
+            }
+        }
+        t_notes.clear();
+    }
 } // namespace
 
 void MusicXmlInput::ProcessClefChangeQueue(Section *section)
@@ -419,12 +459,12 @@ void MusicXmlInput::ProcessClefChangeQueue(Section *section)
 
 const SCORE_START: (&str, &str) = (
     "    pugi::xpath_node scoreMidiBpm = root.select_node(",
-    "    t_octaveChanges.clear();\n    t_octavesBefore.clear();\n    t_read.clear();\n    t_written = 0;\n    pugi::xpath_node scoreMidiBpm = root.select_node(",
+    "    t_octaveChanges.clear();\n    t_octavesBefore.clear();\n    t_notes.clear();\n    t_read.clear();\n    t_written = 0;\n    pugi::xpath_node scoreMidiBpm = root.select_node(",
 );
 
 const MEASURE_START: (&str, &str) = (
     "    // reset clef changed flag\n",
-    "    t_octaveChanges.clear();\n    t_octavesBefore = m_octDis;\n    // reset clef changed flag\n",
+    "    t_octaveChanges.clear();\n    t_notes.clear();\n    t_octavesBefore = m_octDis;\n    // reset clef changed flag\n",
 );
 
 const CLEF_READ: (&str, &str) = (
@@ -524,15 +564,28 @@ const NOTE_READ: (&str, &str) = (
     "    Fraction onset = m_durTotal; // keep note onsets for later\n    DrawOctavesFrom(m_durTotal);\n",
 );
 
-/// The octave a note sounds at is said on each note of a staff with a line: Verovio would else move
-/// those that sound within what it draws.
-
 const NOTE_OCTAVE: (&str, &str) = (
     r"            if ((m_octDis[notationStaffN] != 0) || (m_octDis[staff->GetN()] != 0)) {
-                note->SetOct(octaveNum - m_octDis[notationStaffN]);",
-    r"            const int octavesHere = OctavesAt(notationStaffN, m_durTotal);
-            if ((octavesHere != 0) || (OctavesAt(staff->GetN(), m_durTotal) != 0) || OctavesChange(staff->GetN())) {
-                note->SetOct(octaveNum - octavesHere);",
+                note->SetOct(octaveNum - m_octDis[notationStaffN]);
+                note->SetOctGes(octaveNum);
+            }
+            else {
+                note->SetOct(octaveNum);
+            }
+",
+    r"            note->SetOct(octaveNum);
+            t_notes[note] = { notationStaffN, staff->GetN(), m_durTotal, octaveNum };
+",
+);
+
+const NOTE_DROPPED: (&str, &str) = (
+    "                delete note;\n",
+    "                t_notes.erase(note);\n                delete note;\n",
+);
+
+const MEASURE_READ: (&str, &str) = (
+    "    this->MatchTies(true);\n",
+    "    WriteOctaves();\n    this->MatchTies(true);\n",
 );
 
 /// A tie ends on a note that starts after its own, but a grace note's own time is its main note's: it
@@ -660,12 +713,14 @@ const STAVES_GATHERED: (&str, &str) = (
 );
 
 /// The octaves of an octave line were written at the number of its staff, one its part does not have
-/// even: past the end of the list. The line is left out.
+/// even: past the end of the list. The line is left out. One that says no staff is its part's first,
+/// and was taken for the score's (#160).
 const OCTAVE_OF_NO_STAFF: (&str, &str) = (
-    "    if (xmlShift) {\n        const short int staffNum",
-    r"    const int shiftStaff = staffNode ? staffNode.text().as_int() + staffOffset : 1;
+    "    if (xmlShift) {\n        const short int staffNum = (!staffNode) ? 1 : staffNode.text().as_int() + staffOffset;\n",
+    r"    const int shiftStaff = (staffNode ? staffNode.text().as_int() : 1) + staffOffset;
     if (xmlShift && (shiftStaff > 0) && (shiftStaff < (int)m_octDis.size())) {
-        const short int staffNum",
+        const short int staffNum = shiftStaff;
+",
 );
 
 /// A voice that goes back to before its measure had a clef looked for among notes that all come
@@ -1087,7 +1142,8 @@ const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
 /// What stands for a beam or a tuplet played it again, at its own time in the measure: a beam two
 /// voices share sounded twice at once, each key struck twice (#153). It is heard once in a measure,
 /// where it is written or, in another measure or when an ossia writes it, where it is stood for. Two
-/// staves that share one are played by the same keys: once too.
+/// staves that share one are played by the same keys: once too. One of a reading left aside
+/// ([`LINK_TO_THE_END`]) is not heard where it is written either.
 const HEARD_ALREADY: (&str, &str) = (
     "namespace vrv {\n",
     r"namespace vrv {
@@ -1096,13 +1152,60 @@ using HeardIn = std::set<std::pair<const Object *, const Object *>>;
 static thread_local HeardIn t_heard, t_timed;
 static thread_local const Measure *t_heardIn = NULL, *t_timedIn = NULL;
 
+// Whether it is in what is neither drawn nor played: a reading left aside, a hidden staff.
+static bool IsAside(const Object *what)
+{
+    for (; what; what = what->GetParent()) {
+        const VisibilityDrawingInterface *drawn = what->GetVisibilityDrawingInterface();
+        if (drawn && drawn->IsHidden()) return true;
+    }
+    return false;
+}
+
 static bool IsHeard(HeardIn &heard, const Measure *measure, const Object *what)
 {
     // What an ossia writes is not played, unlike the staff it is written over, which it holds too.
     const Staff *staff = dynamic_cast<const Staff *>(what->GetFirstAncestor(STAFF));
-    const bool plays = !staff || !staff->IsOssia();
+    const bool plays = (!staff || !staff->IsOssia()) && !IsAside(what);
     if (plays && measure && (what->GetFirstAncestor(MEASURE) == measure)) return true;
     return !heard.insert({ measure, what }).second;
+}
+
+// The tempi said in each measure, by their place in it, in quarter notes. The one it starts with is the
+// first, but in a piece that has said none yet.
+struct TempoSaid {
+    double place;
+    double tempo;
+};
+static thread_local std::map<const Measure *, std::vector<TempoSaid>> t_tempi;
+static thread_local const Measure *t_adjusted = NULL;
+// Less than half a tick is the rounding of a place.
+static constexpr double PLACE_ROUNDED = 1.0 / 240;
+
+static void KeepTempo(const Tempo *tempo, double bpm)
+{
+    const Object *measure = tempo->GetFirstAncestor(MEASURE);
+    if (!measure) return;
+    double place = 0.0;
+    const LayerElement *start = tempo->GetStart();
+    if (start && start->GetAlignment()
+        && (start->Is(TIMESTAMP_ATTR) || (start->GetFirstAncestor(MEASURE) == measure))) {
+        place = (start->GetAlignment()->GetTime() * SCORE_TIME_UNIT).ToDouble();
+    }
+    std::vector<TempoSaid> &tempi = t_tempi[vrv_cast<const Measure *>(measure)];
+    const auto after = [](double at, const TempoSaid &one) { return at < one.place; };
+    tempi.insert(std::upper_bound(tempi.begin(), tempi.end(), place, after), { place, bpm });
+}
+
+// The tempo at a time of the measure being adjusted, or just before it; its last one if none is known.
+static int TempoAt(const Fraction &time, bool justBefore, double last)
+{
+    const auto said = t_tempi.find(t_adjusted);
+    if ((said == t_tempi.end()) || said->second.empty()) return (int)last;
+    const double at = time.ToDouble() + (justBefore ? -PLACE_ROUNDED : PLACE_ROUNDED);
+    const auto after = [](double at, const TempoSaid &one) { return at < one.place; };
+    const auto next = std::upper_bound(said->second.begin(), said->second.end(), std::max(at, PLACE_ROUNDED), after);
+    return (int)((next == said->second.begin()) ? next->tempo : std::prev(next)->tempo);
 }
 ",
 );
@@ -1150,6 +1253,79 @@ const TIMED_ONCE: (&str, &str) = (
     const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
     if (sameas && !sameas->HasSameasLink() && !IsHeard(t_timed, t_timedIn, sameas)) {
 ",
+);
+
+/// The notes of a reading left aside are given no time: those of a beam that is stood for get theirs
+/// where it is.
+const PLACED_ASIDE: (&str, &str) = (
+    "    else if (layerElement->IsAnyOf(std::array{ BEAM, LIGATURE, FTREM, TUPLET }) && layerElement->HasSameasLink()) {\n",
+    r"    else if (layerElement->IsAnyOf(std::array{ BEAM, FTREM, TUPLET }) && IsAside(layerElement->GetSameasLink())) {
+        layerElement->GetSameasLink()->Process(*this);
+    }
+    else if (layerElement->IsAnyOf(std::array{ BEAM, LIGATURE, FTREM, TUPLET }) && layerElement->HasSameasLink()) {
+",
+);
+
+/// A grace note, and the time between two notes of an arpeggio, are as long at any tempo, some 29 ms:
+/// so much of a beat, by the last tempo of the measure. When the tempo changes inside it, which Gamme
+/// plays from where it is written (`engraver.rs`), they were too long or too short (#160). It is by the
+/// tempo they are played at.
+const TEMPI_FROM_NONE: (&str, &str) = (
+    "InitMaxMeasureDurationFunctor::InitMaxMeasureDurationFunctor() : Functor()\n{\n",
+    "InitMaxMeasureDurationFunctor::InitMaxMeasureDurationFunctor() : Functor()\n{\n    t_tempi.clear();\n    t_adjusted = NULL;\n",
+);
+
+/// The first tempo of a piece may be given after its first beat, and is its tempo before too.
+const TEMPO_BEFORE: (&str, &str) = (
+    "    measure->ClearScoreTimeOnset();\n",
+    r"    if ((m_currentScoreTime > 0) || (m_currentTempo != MIDI_TEMPO)) {
+        t_tempi[measure].push_back({ 0.0, this->GetAdjustedTempo() });
+    }
+    measure->ClearScoreTimeOnset();
+",
+);
+
+const TEMPO_SAID: (&str, &str) = (
+    r"    if (tempo->HasMidiBpm()) {
+        m_currentTempo = tempo->GetMidiBpm();
+    }
+    else if (tempo->HasMm()) {
+        m_currentTempo = Tempo::CalcTempo(tempo);
+    }
+",
+    r"    if (tempo->HasMidiBpm()) {
+        m_currentTempo = tempo->GetMidiBpm();
+    }
+    else if (tempo->HasMm()) {
+        m_currentTempo = Tempo::CalcTempo(tempo);
+    }
+    if (tempo->HasMidiBpm() || tempo->HasMm()) KeepTempo(tempo, this->GetAdjustedTempo());
+",
+);
+
+const TEMPI_OF_MEASURE: (&str, &str) = (
+    "    // Update the current tempo\n",
+    "    t_adjusted = measure;\n    // Update the current tempo\n",
+);
+
+const ARPEGGIO_TEMPO: (&str, &str) = (
+    "    const Fraction increment = UNACC_GRACENOTE_FRACTION * (int)m_currentTempo;\n",
+    "    const Fraction increment = UNACC_GRACENOTE_FRACTION * TempoAt(startTime, false, m_currentTempo);\n",
+);
+
+const AFTER_NOTE_TEMPO: (&str, &str) = (
+    "        const Fraction graceNoteDur = UNACC_GRACENOTE_FRACTION * (int)m_currentTempo;\n",
+    "        const Fraction graceNoteDur = UNACC_GRACENOTE_FRACTION * TempoAt(startTime, true, m_currentTempo);\n",
+);
+
+const LAST_GRACE_TEMPO: (&str, &str) = (
+    "        Fraction graceNoteDur = UNACC_GRACENOTE_FRACTION * (int)m_currentTempo;\n",
+    "        Fraction graceNoteDur = UNACC_GRACENOTE_FRACTION * TempoAt(startTime, true, m_currentTempo);\n",
+);
+
+const GRACE_TEMPO: (&str, &str) = (
+    "        graceNoteDur = UNACC_GRACENOTE_FRACTION * (int)m_currentTempo;\n",
+    "        graceNoteDur = UNACC_GRACENOTE_FRACTION * TempoAt(startTime, true, m_currentTempo);\n",
 );
 
 /// A meter of a group that shows its sign only (`@sym`) was left out of the drawing.
@@ -1218,6 +1394,9 @@ MeterSig *MeterSigGrp::GetSimplifiedMeterSig() const
 /// only, not to go round for ever. Each is made to lead to the last (#153). `piece_file.rs` lets
 /// through none that leads back, but Verovio names what it plays again itself: all the links of a score
 /// are followed for so long only.
+///
+/// What an edition leaves aside (another reading, `rdg`) is not looked at either: a beam that stands for
+/// one written there was empty, silent, and what follows it early (#160). It is led there too.
 const LINK_TO_THE_END: (&str, &str) = (
     "namespace vrv {\n",
     r#"namespace vrv {
@@ -1237,12 +1416,24 @@ static void LinkToTheEnd(Object *object, int &left)
     }
     for (Object *child : object->GetChildren()) LinkToTheEnd(child, left);
 }
+
+static void LinkAside(Object *object, const MapOfLinkingInterfaceIDPairs &left)
+{
+    if (object->IsAnyOf(std::array{ BEAM, FTREM, TUPLET })) {
+        const auto [first, last] = left.equal_range(object->GetID());
+        for (auto one = first; one != last; ++one) {
+            const Object *standing = dynamic_cast<const Object *>(one->second);
+            if (standing && (standing->GetClassId() == object->GetClassId())) one->second->SetSameasLink(object);
+        }
+    }
+    for (Object *child : object->GetChildren()) LinkAside(child, left);
+}
 "#,
 );
 
 const LINKS_FOLLOWED: (&str, &str) = (
     "    /************ Resolve @plist ************/\n",
-    "    int linksLeft = 1000000;\n    LinkToTheEnd(root, linksLeft);\n\n    /************ Resolve @plist ************/\n",
+    "    if (!prepareLinking.GetSameasIDPairs().empty()) LinkAside(root, prepareLinking.GetSameasIDPairs());\n    int linksLeft = 1000000;\n    LinkToTheEnd(root, linksLeft);\n\n    /************ Resolve @plist ************/\n",
 );
 
 /// Each of [`CORRECTED`] with its corrections, in `out`.

@@ -4,6 +4,7 @@
 //! The folder says what its archives are in a file beside them: a sum of the sources they were
 //! compiled from, and one of the archives themselves. It is against a mistake, not an attack.
 
+use std::ffi::OsString;
 use std::hash::{DefaultHasher, Hasher};
 use std::path::Path;
 
@@ -30,6 +31,11 @@ fn sealed(folder: &Path, archives: &[String], sources: &str) -> std::io::Result<
         said += &format!("{archive} {:016x}\n", sum.finish());
     }
     Ok(said)
+}
+
+/// What says a compiler and how it is asked to compile.
+pub fn compiler(_program: &Path, _flags: &[OsString]) -> std::io::Result<String> {
+    Ok(String::new())
 }
 
 /// A sum of what `files` hold, folders included, and of what else they are compiled with.
