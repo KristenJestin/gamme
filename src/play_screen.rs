@@ -1872,7 +1872,9 @@ impl Render for PlayScreen {
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::any::Any;
+    use std::cell::Cell;
     use std::path::Path;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -1886,8 +1888,8 @@ mod tests {
     };
 
     use super::{
-        Anew, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen, State, Unsaved,
-        View,
+        Anew, Back, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen, State,
+        Unsaved, View,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
@@ -3162,6 +3164,79 @@ mod tests {
             table.click("rail-whole");
             assert!(table.playing());
         });
+    }
+
+    /// The piece left by `leave`, its screen gone before another tick: its run is kept, once.
+    fn kept_once_left(mut table: Table<'_>, leave: impl FnOnce(&mut Table<'_>)) {
+        // How many runs had ended as the way back was asked: the window drops the screen there.
+        let ended = Rc::new(Cell::new(None));
+        let (asked, screen) = (ended.clone(), table.screen.clone());
+        let _back = table.cx.update(|_, cx| {
+            cx.subscribe(&screen, move |screen, _: &Back, cx| {
+                asked.set(Some(screen.read(cx).runs));
+            })
+        });
+        drop(screen);
+        leave(&mut table);
+        let Table {
+            screen,
+            store,
+            id,
+            cx,
+            home: _home,
+        } = table;
+        let left = screen.downgrade();
+        cx.update(|window, cx| window.replace_root(cx, |_, cx| ToastStack::new(cx)));
+        drop(screen);
+        cx.run_until_parked();
+        assert!(left.upgrade().is_none(), "the screen is gone");
+        assert_eq!(ended.get(), Some(1), "the runs ended as the piece is left");
+        let kept = store.load(&id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 3), "the run is lost");
+    }
+
+    #[gpui_kit::test]
+    fn escape_within_the_tick_that_ends_the_piece_keeps_its_run(cx: &mut TestAppContext) {
+        kept_once_left(at_the_end_of_a_whole_run(cx), |table| table.press("escape"));
+    }
+
+    #[gpui_kit::test]
+    fn the_way_back_within_the_tick_that_ends_the_piece_keeps_its_run(cx: &mut TestAppContext) {
+        kept_once_left(at_the_end_of_a_whole_run(cx), |table| {
+            table.click("play-back")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_run_whose_end_was_seen_is_kept_once_when_the_piece_is_left(cx: &mut TestAppContext) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        table.tick();
+        kept_once_left(table, |table| table.press("escape"));
+    }
+
+    /// The app quits right after: nothing else runs meanwhile.
+    #[gpui_kit::test]
+    fn the_window_closed_within_the_tick_that_ends_the_piece_keeps_its_run(
+        cx: &mut TestAppContext,
+    ) {
+        let table = at_the_end_of_a_whole_run(cx);
+        table.cx.simulate_close();
+        table.cx.quit();
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 3), "the run is lost");
+    }
+
+    #[gpui_kit::test]
+    fn a_run_being_saved_as_the_app_quits_is_kept(cx: &mut TestAppContext) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        table.tick();
+        let transport = table.transport();
+        let summary = transport.read_with(table.cx, |t, _| t.end().unwrap().0.clone());
+        table
+            .screen
+            .update(table.cx, |screen, cx| screen.keep_run(&summary, cx));
+        table.cx.quit();
+        assert_eq!(table.store.load(&table.id).history.len(), 2);
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
