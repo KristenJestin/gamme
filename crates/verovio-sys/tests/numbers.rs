@@ -397,9 +397,13 @@ fn a_hairpin_of_no_length() {
 fn an_ossia_of_no_layer() {
     let ossia = "<ossia><oStaff n=\"1\"/></ossia>";
     let with = format!("<ossia><oStaff n=\"1\"/><staff n=\"1\"><layer n=\"1\">{PAIR}</layer></staff></ossia>");
+    let notes = r#"<layer n="1"><note pname="c" oct="4" dur="2"/></layer>"#;
+    let hidden = format!("<ossia><staff n=\"1\">{notes}</staff><oStaff n=\"1\" visible=\"false\">{notes}</oStaff></ossia>");
     all_drawn(&[
         ("ossia-alone", mei(PAIR, ossia)),
         ("ossia-beside", mei(PAIR, &with)),
+        ("ossia-hidden", mei(PAIR, &hidden)),
+        ("ossia-shown", mei(PAIR, &hidden.replace(" visible=\"false\"", ""))),
     ]);
 }
 

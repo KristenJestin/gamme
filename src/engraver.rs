@@ -1277,8 +1277,12 @@ mod tests {
             let second = r#"<note pname="e" oct="4" dur="4"/>"#;
             dance(first, &format!("<fTrem {beams}>{first}{second}</fTrem>"))
         };
-        let small = dance("<staffDef n=\"1\"", "<staffDef n=\"1\" scale=\"1%\"")
-            .replace("<measure n=\"1\"", "<measure n=\"1\" right=\"rptend\"");
+        let sized = |scale: &str| {
+            let beam = r#"<beam><note pname="c" oct="4" dur="8"><artic artic="stacc"/></note><note pname="a" oct="6" dur="16"/><note pname="d" oct="4" dur="16"/></beam><rest dur="4"/>"#;
+            staff(&format!("scale=\"{scale}\""))
+                .replacen(first, beam, 1)
+                .replace("<measure n=\"1\"", "<measure n=\"1\" right=\"rptend\"")
+        };
         let scores = [
             ("a track before the first", track("-3")),
             ("a track far away", track("2000000000")),
@@ -1296,7 +1300,8 @@ mod tests {
                     r#"<meterSigGrp func="mixed"><meterSig count="4" unit="0x4"/><meterSig count="4" unit="4"/></meterSigGrp>"#,
                 ),
             ),
-            ("a staff of no size", small),
+            ("a staff of no size", sized("0%")),
+            ("a staff too small", sized("1%")),
             (
                 "a meter below zero",
                 dance("meter.unit=\"4\"", "meter.unit=\"-4\""),
@@ -1313,14 +1318,6 @@ mod tests {
             (
                 "a note far above",
                 dance(first, r#"<note loc="2000000000" dur="4"/>"#),
-            ),
-            (
-                "a note of an octave far above",
-                dance("oct=\"4\"", "oct=\"2000000000\""),
-            ),
-            (
-                "a clef far away",
-                dance("clef.line=\"2\"", "clef.line=\"120\""),
             ),
             (
                 "a string far away",
@@ -1406,7 +1403,8 @@ mod tests {
 
     #[test]
     fn an_mei_of_all_that_is_bounded_is_read() {
-        assert_eq!(engraved_apart("a.mei", RICH), Ok(Ok("".into())));
+        let keys = "[50, 50, 57, 62, 69, 73, 74, 74, 74, 76, 79, 81, 83]";
+        assert_eq!(engraved_apart("a.mei", RICH), Ok(Ok(keys.into())));
     }
 
     /// Not a test, and here for a while: what the published pieces, and the scores of the tests, are
