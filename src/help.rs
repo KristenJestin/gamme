@@ -4,7 +4,7 @@
 //!
 //! It is read in about two minutes, so it says what the player meets and no more. Its pictures are
 //! the app's own parts, still: the rail's steps and cells (`rail.rs`), the boxes and the stars
-//! (`pixel.rs`), and the falling notes (`falling.rs`) at three steps' strengths (`aid.rs`). The four
+//! (`figures.rs`), and the falling notes (`falling.rs`) at three steps' strengths (`aid.rs`). The four
 //! notes engraved over them are two SVGs, one per width, their glyphs taken from Bravura.
 
 use std::sync::Arc;
@@ -16,9 +16,9 @@ use gpui_kit::*;
 
 use crate::aid;
 use crate::falling::{LOOKAHEAD_MS, faded};
+use crate::figures::{self, RunBox};
 use crate::flash::Flashes;
 use crate::keyboard::{Keyboard, Lights};
-use crate::pixel::{self, CELL, RunBox};
 use crate::rail;
 use crate::timeline::{Hand, Note, Timeline};
 
@@ -104,9 +104,8 @@ fn stage(inside: f32) -> (f32, Keyboard) {
         return (ENGRAVED.wide, Keyboard::part(60, 71));
     }
     let keyboard = Keyboard::part(60, 67);
-    let across = keyboard.whites() as f32 * CELL;
-    let cells = (most / across).floor().clamp(4., 9.);
-    (cells * across, keyboard)
+    let whites = keyboard.whites() as f32;
+    ((most / whites).floor().clamp(16., 36.) * whites, keyboard)
 }
 
 /// A text, found by its words.
@@ -195,7 +194,7 @@ fn runs(what: &'static str, boxes: [RunBox; 3], p: &Palette, cx: &App) -> Div {
             div()
                 .flex()
                 .gap(space::SM)
-                .children(boxes.map(|state| pixel::run_box(state, cx))),
+                .children(boxes.map(|state| figures::run_box(state, cx))),
         )
 }
 
@@ -411,7 +410,7 @@ impl HelpPage {
                         .flex_none()
                         .flex()
                         .gap(space::XS)
-                        .children(pixel::stars(earned, cx)),
+                        .children(figures::stars(earned, cx)),
                 )
                 .child(caption(what, p));
             match narrow {
@@ -568,7 +567,7 @@ mod tests {
 
     use super::{Back, HelpPage, SHOWN, inside, stage, tune};
     use crate::falling::LOOKAHEAD_MS;
-    use crate::{aid, pixel, theme};
+    use crate::{aid, theme};
 
     /// The page in a window `width` by `height`, and how many times it asked to go back.
     fn page(
@@ -579,7 +578,6 @@ mod tests {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
-            pixel::register(cx);
         });
         let (page, cx) = cx.add_window_view(HelpPage::new);
         cx.simulate_resize(size(px(width), px(height)));

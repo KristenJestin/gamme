@@ -18,12 +18,11 @@ use std::time::Instant;
 
 use gpui_design_system::color::{hex, readable};
 use gpui_design_system::theme::{radius, target_palette};
-use gpui_design_system::{Palette, Skeleton, Type as _, awaiting, palette, space};
+use gpui_design_system::{Palette, Skeleton, Type as _, awaiting, palette, space, typography};
 use gpui_kit::*;
 
 use crate::clock::Spans;
 use crate::flash::{self, Flash, Inks};
-use crate::pixel::{self, Greyscale};
 use crate::raster;
 use crate::score::{Cursor, Moment, Placed, Score};
 use crate::theme;
@@ -889,9 +888,12 @@ impl ScoreView {
                     );
                     let size = flash::SCORE_WORD_SIZE;
                     let text = SharedString::from(flash.grade.word());
-                    let tall = (size * 1.2).round();
+                    let tall = (size * 1.3).round();
                     let run = TextRun {
-                        font: font(pixel::FACE),
+                        font: Font {
+                            weight: FontWeight::SEMIBOLD,
+                            ..font(typography::UI)
+                        },
                         ..window.text_style().to_run(text.len())
                     };
                     let line =
@@ -906,7 +908,7 @@ impl ScoreView {
                     );
                     let place = flash::lift(&said, over.left, over.wide, over.top, tall);
                     said.push(place);
-                    words.push(Greyscale::new(
+                    words.push(
                         div()
                             .absolute()
                             .left(px(place.left))
@@ -914,13 +916,15 @@ impl ScoreView {
                             .w(px(place.wide))
                             .px(px(flash::WORD_PAD))
                             .bg(p.card.opacity(flash::WORD_GROUND * strength))
+                            .rounded(px(3.))
                             .whitespace_nowrap()
-                            .font_family(pixel::FACE)
+                            .font_family(typography::UI)
+                            .semibold()
                             .text_size(px(size))
                             .line_height(px(tall))
                             .text_color(ink.opacity(strength))
                             .child(text),
-                    ));
+                    );
                 }
                 let line = moment.cursor.filter(|c| c.page == page).map(|c| {
                     div()
