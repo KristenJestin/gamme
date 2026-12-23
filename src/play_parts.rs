@@ -257,7 +257,8 @@ pub fn pill(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let (label, hover_ground) = (label.into(), p.hover);
-    let glyph = |glyph: Icon| icon(glyph).size(px(16.));
+    // An icon takes no colour from what holds it: without its own, it is not drawn.
+    let glyph = |glyph: Icon| icon(glyph).size(px(16.)).text_color(p.text);
     let button = div()
         .id(id)
         .aria_label(label.clone())
@@ -348,7 +349,11 @@ impl RenderOnce for PlayButton {
             .whitespace_nowrap()
             .text_color(ink)
             .cursor_pointer()
-            .child(icon(glyph).size(px(if self.word.is_some() { 16. } else { 19. })))
+            .child(
+                icon(glyph)
+                    .size(px(if self.word.is_some() { 16. } else { 19. }))
+                    .text_color(ink),
+            )
             .children(self.word)
             .on_click(move |_, window, cx| on_click(window, cx));
         pressable(button, move |button, hover, press| {
