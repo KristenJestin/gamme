@@ -539,6 +539,7 @@ impl Transport {
     }
 
     pub fn clear_loop(&mut self, cx: &mut Context<Self>) {
+        self.look_if_stopped(cx);
         self.practice.clear_loop(&self.player);
         cx.notify();
     }
