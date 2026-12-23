@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustysynth::SoundFont as RustySoundFont;
 
@@ -32,6 +32,7 @@ use crate::practice::Chords;
 use crate::soundfont::{self, Fetcher, Font, Progress};
 use crate::timeline::{PartHand, Timeline};
 use crate::touch::Touch;
+use crate::wall_clock::WallClock;
 
 /// How long a player that goes waits for its output to be closed: a port that does not answer
 /// must not hold the window.
@@ -283,6 +284,18 @@ impl Player {
         }
     }
 
+    /// Moves the clock on by the wall clock while no output does (`wall_clock.rs`). A piece that
+    /// ends so was played: the wish to play it ends with it, or it would start again by itself once
+    /// the piano is ready. Under the lock the thread that makes the piano ready takes to say it is:
+    /// the piece never ends between that thread's look at the wish and its play.
+    pub fn tick(&self, wall: &mut WallClock, now: Instant) {
+        let _sound = self.shared.sound.lock().expect("the sound's lock");
+        wall.tick_at(&self.clock, now);
+        if self.clock.ended() {
+            self.shared.play_when_ready.store(false, Relaxed);
+        }
+    }
+
     /// Whether the piece is playing, or will as soon as the piano is ready.
     pub fn wants_to_play(&self) -> bool {
         self.clock.playing() || self.shared.play_when_ready.load(Relaxed)
@@ -294,6 +307,10 @@ impl Player {
         // The state and the wish to play change together, under the lock the thread that makes
         // the piano ready takes to say it is: a play is never lost between the two.
         let mut sound = self.shared.sound.lock().expect("the sound's lock");
+        // From its start: a piece at its end once the piano is ready was played meanwhile.
+        if *sound != Sound::Ready && self.clock.ended() {
+            self.clock.seek_ms(0.);
+        }
         match &*sound {
             Sound::Ready => self.clock.play(),
             Sound::Preparing => self.shared.play_when_ready.store(true, Relaxed),
@@ -474,10 +491,11 @@ impl Job {
                     *self.shared.notice.lock().expect("the notice's lock") =
                         Some(format!("{said} The built-in piano plays instead."));
                 }
-                // Ready and the start of a piece asked for meanwhile, in one go.
+                // Ready and the start of a piece asked for meanwhile, in one go. The output moves
+                // the clock from the moment it opens: the piece may have ended on it already.
                 let mut sound = self.shared.sound.lock().expect("the sound's lock");
                 *sound = Sound::Ready;
-                if self.shared.play_when_ready.swap(false, Relaxed) {
+                if self.shared.play_when_ready.swap(false, Relaxed) && !self.clock.ended() {
                     self.clock.play();
                 }
                 Some(output)
@@ -554,8 +572,6 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
     use crate::midi_in::{self, MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
