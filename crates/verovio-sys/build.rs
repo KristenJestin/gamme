@@ -1,8 +1,11 @@
 //! Compiles Verovio (`verovio/`, a git submodule) as its own `cmake/CMakeLists.txt` does, then the
 //! bridge to it.
 //!
-//! `VEROVIO_LIBS`: a folder the compiled Verovio is kept in, and taken from when it is there. CI
-//! keeps it from one run to the next: whoever sets it answers for its being of these sources.
+//! `VEROVIO_LIBS`: a folder the compiled Verovio is kept in, and taken from when it is there and of
+//! these very sources (`kept.rs`); it is compiled again, and kept in its place, when it is not. CI
+//! keeps it from one run to the next. The compiler is not looked at.
+
+mod kept;
 
 use std::path::{Path, PathBuf};
 
@@ -43,8 +46,12 @@ const SOURCES: [&str; 6] = [
     "external/pugixml/src",
 ];
 
-/// The one source compiled otherwise than Verovio wrote it: [`corrected`].
-const CORRECTED: &str = "src/iomusxmlinput.cpp";
+/// The sources compiled otherwise than Verovio wrote them, each with its corrections:
+/// [`corrected`].
+const CORRECTED: [(&str, &[(&str, &str)]); 2] = [
+    ("src/iomusxmlinput.cpp", &CORRECTIONS),
+    ("src/midifunctor.cpp", &TIMING_CORRECTIONS),
+];
 
 fn main() {
     let here = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
@@ -59,19 +66,23 @@ fn main() {
     std::fs::write(out.join("git_commit.h"), "#define GIT_COMMIT \"\"\n").unwrap();
 
     println!("cargo:rerun-if-env-changed=VEROVIO_LIBS");
-    let kept = std::env::var_os("VEROVIO_LIBS").map(PathBuf::from);
-    let all_in = |folder: &Path| LIBS.iter().all(|lib| folder.join(archive(lib)).is_file());
-    let libs = match kept {
-        Some(kept) if all_in(&kept) => kept,
-        kept => {
+    let libs = match std::env::var_os("VEROVIO_LIBS").map(PathBuf::from) {
+        None => {
             compile(&verovio, &out);
-            if let Some(kept) = kept {
-                std::fs::create_dir_all(&kept).unwrap();
-                for lib in LIBS {
-                    std::fs::copy(out.join(archive(lib)), kept.join(archive(lib))).unwrap();
-                }
-            }
             out.clone()
+        }
+        Some(kept) => {
+            let archives = LIBS.map(archive);
+            let sources = sources(&here, &verovio);
+            if !kept::is_of(&kept, &archives, &sources) {
+                compile(&verovio, &out);
+                std::fs::create_dir_all(&kept).unwrap();
+                for archive in &archives {
+                    std::fs::copy(out.join(archive), kept.join(archive)).unwrap();
+                }
+                kept::seal(&kept, &archives, &sources).unwrap();
+            }
+            kept
         }
     };
 
@@ -88,13 +99,24 @@ fn main() {
     }
     println!("cargo:rustc-link-lib=dylib=stdc++");
 
-    for path in ["build.rs", "src", "include", "verovio"] {
+    for path in ["build.rs", "kept.rs", "src", "include", "verovio"] {
         println!("cargo:rerun-if-changed={path}");
     }
 }
 
 fn archive(lib: &str) -> String {
     format!("lib{lib}.a")
+}
+
+/// What the compiled Verovio is made of: its sources, this file with its corrections, the target and
+/// how much is optimized.
+fn sources(here: &Path, verovio: &Path) -> String {
+    let build = here.join("build.rs");
+    let code = ["include", "src", "libmei", "external"].map(|folder| verovio.join(folder));
+    let mut files: Vec<&Path> = code.iter().map(PathBuf::as_path).collect();
+    files.push(&build);
+    let with = ["TARGET", "OPT_LEVEL"].map(|name| std::env::var(name).unwrap());
+    kept::sources(&files, &with.join(" ")).unwrap()
 }
 
 /// What Verovio's headers need, whoever reads them: the same for Verovio and the bridge, or their
@@ -137,12 +159,16 @@ fn compile(verovio: &Path, out: &Path) {
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|kind| kind == "cpp"))
-            .filter(|path| *path != verovio.join(CORRECTED))
+            .filter(|path| {
+                CORRECTED
+                    .iter()
+                    .all(|(file, _)| *path != verovio.join(file))
+            })
             .collect();
         files.sort();
         main.files(files);
     }
-    main.file(corrected(verovio, out)).compile("verovio");
+    main.files(corrected(verovio, out)).compile("verovio");
 
     // The three libraries it reads its fonts with, each one file, small rather than fast.
     build()
@@ -168,9 +194,9 @@ fn compile(verovio: &Path, out: &Path) {
         .compile("verovio_brotli");
 }
 
-/// Gamme's corrections to Verovio 6.5.0, made on a copy: each what it wrote, once, and what is
-/// compiled in its place.
-const CORRECTIONS: [(&str, &str); 8] = [
+/// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
+/// once, and what is compiled in its place.
+const CORRECTIONS: [(&str, &str); 22] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -179,7 +205,24 @@ const CORRECTIONS: [(&str, &str); 8] = [
     NO_METER,
     VOICE_END,
     NO_DIVISIONS,
+    KEPT_ASIDE,
+    SCORE_START,
+    MEASURE_START,
+    CLEF_READ,
+    ELEMENT_READ,
+    CLEF_VOICE,
+    CLEF_BEFORE_GRACE,
+    SPACE_FROM,
+    SPACE_CLEFS,
+    SPACE_PARTS,
+    OCTAVE_STOP,
+    OCTAVE_START,
+    NOTE_OCTAVE,
+    GRACE_TIE,
 ];
+
+/// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
+const TIMING_CORRECTIONS: [(&str, &str); 3] = [HELD_GRACE, GRACE_BEAT, GRACE_HOLD];
 
 /// Verovio reads a hidden rest without a written value (`<type>`), as a silent voice is often
 /// written, as an `mSpace`, whatever its duration, and gives that no length. What follows one in its
@@ -236,20 +279,221 @@ const VOICE_END: (&str, &str) = (
 );
 
 /// Time that passes was never filled in a score that does not say how it counts it.
-const NO_DIVISIONS: (&str, &str) = ("    while (dur > 0) {", "    while (dur > 0 && m_ppq > 0) {");
+const NO_DIVISIONS: (&str, &str) = (
+    "    while (dur > 0) {",
+    "    while (dur > 0 && m_ppq > 0) {",
+);
 
-/// [`CORRECTED`] with its [`CORRECTIONS`], in `out`.
-fn corrected(verovio: &Path, out: &Path) -> PathBuf {
-    let mut source = std::fs::read_to_string(verovio.join(CORRECTED)).unwrap();
-    for (wrote, compiled) in CORRECTIONS {
-        assert_eq!(
-            source.matches(wrote).count(),
-            1,
-            "{CORRECTED} is no longer the one corrected here: see whether it still needs to be ({wrote})"
-        );
-        source = source.replace(wrote, compiled);
+/// What the next corrections keep of the score being read (#138). Its reader is one class, whose
+/// members the bridge must know as they are: this is beside it, for the one thread that reads.
+///
+/// - The octave lines of a staff that started or stopped in this measure, and when. Verovio kept the
+///   last one read: a voice written after another, back at the measure's start, was drawn an octave
+///   low before the line, and an octave high under one that had stopped since.
+/// - The order clefs and notes are read in.
+const KEPT_ASIDE: (&str, &str) = (
+    "void MusicXmlInput::ProcessClefChangeQueue(Section *section)\n{",
+    r"namespace {
+    struct OctaveChange {
+        int staff;
+        int time;
+        int octaves;
+    };
+    thread_local std::vector<OctaveChange> t_octaveChanges;
+    thread_local std::vector<int> t_octavesBefore;
+    thread_local std::map<const Object *, int> t_read;
+    thread_local int t_readCount = 0;
+
+    // The octaves the notes of a staff are written below where they sound, at a time of the measure.
+    int OctavesAt(int staff, int time)
+    {
+        int octaves = (staff >= 0 && staff < (int)t_octavesBefore.size()) ? t_octavesBefore[staff] : 0;
+        int last = std::numeric_limits<int>::min();
+        for (const OctaveChange &change : t_octaveChanges) {
+            if (change.staff == staff && change.time <= time && change.time >= last) {
+                octaves = change.octaves;
+                last = change.time;
+            }
+        }
+        return octaves;
     }
-    let copy = out.join("iomusxmlinput.cpp");
-    std::fs::write(&copy, source).unwrap();
-    copy
+} // namespace
+
+void MusicXmlInput::ProcessClefChangeQueue(Section *section)
+{",
+);
+
+const SCORE_START: (&str, &str) = (
+    "    pugi::xpath_node scoreMidiBpm = root.select_node(",
+    "    t_octaveChanges.clear();\n    t_octavesBefore.clear();\n    t_read.clear();\n    pugi::xpath_node scoreMidiBpm = root.select_node(",
+);
+
+const MEASURE_START: (&str, &str) = (
+    "    // reset clef changed flag\n",
+    "    t_octaveChanges.clear();\n    t_octavesBefore = m_octDis;\n    // reset clef changed flag\n",
+);
+
+const CLEF_READ: (&str, &str) = (
+    "            m_clefChanged++;",
+    "            m_clefChanged++;\n            t_read[meiClef] = ++t_readCount;",
+);
+
+const ELEMENT_READ: (&str, &str) = (
+    "        m_layerTimes[layer].emplace(m_durTotal + duration, element);",
+    "        m_layerTimes[layer].emplace(m_durTotal + duration, element);\n        t_read[element] = ++t_readCount;",
+);
+
+/// A clef was drawn in the voice whose note is given after it. When that voice holds a note through
+/// the clef's time, it came after that note, past the notes of the other voices it is for. It is
+/// drawn in a voice that has something end when it comes, if there is one.
+const CLEF_VOICE: (&str, &str) = (
+    "    ListOfObjects staffLayers = staff->FindAllDescendantsByType(LAYER, false);\n",
+    r"    ListOfObjects staffLayers = staff->FindAllDescendantsByType(LAYER, false);
+    const auto changesThen = [this, scoreOnset](Layer *one) {
+        const auto times = m_layerTimes.find(one);
+        return times != m_layerTimes.end() && times->second.contains(scoreOnset);
+    };
+    if (scoreOnset && !changesThen(layer)) {
+        for (Object *one : staffLayers) {
+            if (changesThen(vrv_cast<Layer *>(one))) {
+                layer = vrv_cast<Layer *>(one);
+                break;
+            }
+        }
+    }
+",
+);
+
+/// A clef given before a grace note was put after it, both being at the same time.
+const CLEF_BEFORE_GRACE: (&str, &str) = (
+    "                this->InsertClefIntoObject(layerElement, clefToAdd, otherLayer, actualScoreOnSet, true);",
+    r"                bool after = true;
+                while (layerElement->IsGraceNote() && t_read[layerElement] > t_read[clef]) {
+                    if (end == start) {
+                        after = false;
+                        break;
+                    }
+                    layerElement = (--end)->second;
+                }
+                this->InsertClefIntoObject(layerElement, clefToAdd, otherLayer, actualScoreOnSet, after);",
+);
+
+/// The silence between two notes of a voice was timed from its own start, not from the measure's: a
+/// clef that changes in it, or after it, was put past notes it is for.
+const SPACE_FROM: (&str, &str) = (
+    "        this->FillSpace(layer, m_durTotal - currTime, true);",
+    "        this->FillSpace(layer, m_durTotal - currTime, true, currTime);",
+);
+
+const SPACE_CLEFS: (&str, &str) = (
+    r"            if (clefChange.m_scoreOnset < dur) {
+                durs.push_back(clefChange.m_scoreOnset - processed);
+                processed = clefChange.m_scoreOnset;
+            }",
+    r"            const int until = clefChange.m_scoreOnset - offset;
+            if (until > processed && until < dur) {
+                durs.push_back(until - processed);
+                processed = until;
+            }",
+);
+
+const SPACE_PARTS: (&str, &str) = (
+    "                this->FillSpace(layer, durList, false, processed);",
+    "                this->FillSpace(layer, durList, false, offset + processed);",
+);
+
+const OCTAVE_STOP: (&str, &str) = (
+    "            m_octDis[staffNum] = 0;",
+    "            m_octDis[staffNum] = 0;\n            t_octaveChanges.push_back({ staffNum, m_durTotal, 0 });",
+);
+
+const OCTAVE_START: (&str, &str) = (
+    "            m_octaveStack.push_back(octave);",
+    "            m_octaveStack.push_back(octave);\n            t_octaveChanges.push_back({ staffNum, m_durTotal, m_octDis[staffNum] });",
+);
+
+const NOTE_OCTAVE: (&str, &str) = (
+    r"            if ((m_octDis[notationStaffN] != 0) || (m_octDis[staff->GetN()] != 0)) {
+                note->SetOct(octaveNum - m_octDis[notationStaffN]);",
+    r"            const int octavesHere = OctavesAt(notationStaffN, m_durTotal);
+            if ((octavesHere != 0) || (OctavesAt(staff->GetN(), m_durTotal) != 0)) {
+                note->SetOct(octaveNum - octavesHere);",
+);
+
+/// A tie ends on a note that starts after its own, but a grace note's own time is its main note's: it
+/// stayed open, and took the end of the next tie of its key, however far, whose note was silent.
+const GRACE_TIE: (&str, &str) = (
+    "                && (iter->m_note->GetScoreTimeOnset() < jter->m_note->GetScoreTimeOnset())",
+    r"                && ((iter->m_note->GetScoreTimeOnset() < jter->m_note->GetScoreTimeOnset())
+                    || ((iter->m_note->GetScoreTimeOnset() == jter->m_note->GetScoreTimeOnset())
+                        && iter->m_note->IsGraceNote() && !jter->m_note->IsGraceNote()))",
+);
+
+/// The end of a tie is not struck, and was passed over with the grace notes before it: one tied to
+/// its main note was played before the next note instead.
+const HELD_GRACE: (&str, &str) = (
+    r"    if (note->GetScoreTimeTiedDuration() < 0) {
+        return FUNCTOR_SIBLINGS;
+    }
+
+    // Handle grace notes",
+    r"    if (note->GetScoreTimeTiedDuration() < 0) {
+        const bool held = std::any_of(m_graces.begin(), m_graces.end(), [](const auto &grace) {
+            return std::any_of(grace.notes.begin(), grace.notes.end(),
+                [](const Note *one) { return one->GetScoreTimeTiedDuration() > 0; });
+        });
+        if (held && !note->IsGraceNote()) {
+            this->SetGraceNotesFor(note);
+            m_graces.clear();
+        }
+        return FUNCTOR_SIBLINGS;
+    }
+
+    // Handle grace notes",
+);
+
+const GRACE_BEAT: (&str, &str) = (
+    "SetGraceNotesFor(Note *refNote)\n{\n    Fraction startTime = refNote->GetScoreTimeOnset();\n",
+    "SetGraceNotesFor(Note *refNote)\n{\n    Fraction startTime = refNote->GetScoreTimeOnset();\n    const Fraction beat = startTime;\n",
+);
+
+/// A grace note tied to its main note is held until the end of that one: no later for the time the
+/// grace notes take from it, no sooner for those that come between.
+const GRACE_HOLD: (&str, &str) = (
+    r"            this->SetNoteOrChordStartStop(refNote, startTime + totalDur);
+        }
+    }
+",
+    r"            this->SetNoteOrChordStartStop(refNote, startTime + totalDur);
+        }
+    }
+
+    Fraction graceEnd = startTime;
+    for (const auto &grace : m_graces) {
+        graceEnd = graceEnd + graceNoteDur;
+        for (Note *note : grace.notes) {
+            const Fraction tied = note->GetScoreTimeTiedDuration();
+            if (tied > 0) note->SetScoreTimeTiedDuration((beat + tied > graceEnd) ? beat + tied - graceEnd : Fraction(0));
+        }
+    }
+",
+);
+
+/// Each of [`CORRECTED`] with its corrections, in `out`.
+fn corrected(verovio: &Path, out: &Path) -> Vec<PathBuf> {
+    let correct = |(file, corrections): (&str, &[(&str, &str)])| {
+        let mut source = std::fs::read_to_string(verovio.join(file)).unwrap();
+        for (wrote, compiled) in corrections {
+            assert_eq!(
+                source.matches(wrote).count(),
+                1,
+                "{file} is no longer the one corrected here: see whether it still needs to be ({wrote})"
+            );
+            source = source.replace(wrote, compiled);
+        }
+        let copy = out.join(Path::new(file).file_name().unwrap());
+        std::fs::write(&copy, source).unwrap();
+        copy
+    };
+    CORRECTED.map(correct).into()
 }
