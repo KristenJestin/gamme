@@ -2,8 +2,8 @@
 //! the falling notes: its column, what is said of the note asked, and the keyboard. The score above
 //! them is the piece's own (`score_view.rs`), which [`reading`] says what to light on.
 //!
-//! As in the rail, only what is won or played is in the game's pixel art: the count, the squares of
-//! the notes and the keyboard.
+//! As in the rail, what is won or played is the game's (`figures.rs`, `falling.rs`): the count, the
+//! dots of the notes and the keyboard.
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -13,10 +13,10 @@ use gpui_design_system::{Button, Icon, Palette, Type as _, palette, space};
 use gpui_kit::*;
 
 use crate::falling::{self, KeyMark};
+use crate::figures;
 use crate::flash::Flashes;
 use crate::icons;
 use crate::keyboard::{Keyboard, Lights};
-use crate::pixel;
 use crate::practice::Playing;
 use crate::progress::BestKept;
 use crate::rail;
@@ -298,22 +298,18 @@ pub fn column(shown: &Shown, act: &Act, cx: &App) -> impl IntoElement + use<> {
     };
     let count = format!("{count} of {}", outcome.of);
     let under = format!("{}, {}", shown.title, hand_words(shown.playing));
-    let squares = warm
+    let dots = warm
         .marks()
         .iter()
         .enumerate()
         .map(|(at, mark)| match mark {
-            Some(Mark::Right) => pixel::square(p.ok, true),
-            Some(Mark::Slow) => pixel::square(p.wait, true),
-            Some(Mark::Missed) => pixel::square(p.fail, true),
-            None if at == warm.at() => pixel::square(p.text, false),
-            None => pixel::square(p.line2, false),
+            Some(Mark::Right) => figures::dot(p.ok, true),
+            Some(Mark::Slow) => figures::dot(p.wait, true),
+            Some(Mark::Missed) => figures::dot(p.fail, true),
+            None if at == warm.at() => figures::dot(p.text, false),
+            None => figures::dot(p.line2, false),
         });
-    let squares = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(pixel::CELL))
-        .children(squares);
+    let dots = div().flex().flex_wrap().gap(space::XS).children(dots);
     let mute = |id, text: &str| said(id, text.to_owned(), p.mute).test_support();
     let head = div()
         .flex_none()
@@ -330,14 +326,14 @@ pub fn column(shown: &Shown, act: &Act, cx: &App) -> impl IntoElement + use<> {
             div()
                 .id("warm-count")
                 .aria_label(SharedString::from(count.clone()))
-                .child(pixel::large_figure(&count, p.text))
+                .child(figures::large_figure(&count, p.text))
                 .test_support(),
         )
         .children(
             warm.over()
                 .then(|| mute("warm-right", "right the first time")),
         )
-        .child(squares);
+        .child(dots);
     let best = shown.best.map(|kept| {
         let (right, of) = (kept.best.right, kept.best.of);
         let (text, ink) = match (warm.over(), kept.new_best) {

@@ -34,11 +34,11 @@ use gpui_kit::*;
 
 use crate::coach::Drive;
 use crate::daily;
+use crate::figures;
 use crate::flash::{self, Flashes};
 use crate::icons;
 use crate::judge::{Judgement, Live, PlayedBy};
 use crate::midi_in::{MidiIn, Played};
-use crate::pixel;
 use crate::player::{Player, Sound};
 use crate::practice::{self, Choice, Playing, Practice};
 use crate::run_end::{self, Summary};
@@ -720,10 +720,10 @@ impl Transport {
                 .items_center()
                 .gap(space::MD)
                 .children(said.into_iter().map(|(what, value)| {
-                    // The game's own figures are in pixel art, what else is said is text.
+                    // The game's own figures are larger than what else is said.
                     let value = match what {
                         "Score" | "Combo" | "Accuracy" => {
-                            pixel::figure(&value, p.text).into_any_element()
+                            figures::figure(&value, p.text).into_any_element()
                         }
                         _ => div()
                             .text_color(p.text)
@@ -1039,7 +1039,7 @@ impl Render for Transport {
                 .flex()
                 .items_center()
                 // As high as a figure.
-                .min_h(px(6. * pixel::CELL))
+                .min_h(px(figures::TALL))
                 .children(tally)
                 .children(keyboard)
         });
@@ -1226,7 +1226,6 @@ mod tests {
     ) -> (Entity<Transport>, &mut VisualTestContext) {
         cx.update(|cx| {
             gpui_design_system::init(Identity::new("Gamme"), cx);
-            crate::pixel::register(cx);
         });
         let notes = (0..NOTES)
             .map(|n| Note {

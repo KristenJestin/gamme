@@ -10,6 +10,7 @@ mod effects;
 mod effects_preview;
 mod engraver;
 mod falling;
+mod figures;
 mod flash;
 mod goal_card;
 mod help;
@@ -28,7 +29,6 @@ mod passages;
 mod paths;
 mod piano;
 mod piece_file;
-mod pixel;
 mod play_screen;
 mod player;
 mod practice;
@@ -221,7 +221,6 @@ fn window<V: Render>(
                 )])
                 .desktop(desktop);
             gpui_design_system::init(identity, cx);
-            pixel::register(cx);
             appearance::restore(cx);
             match effects {
                 Some(effects) => cx.set_global(effects),

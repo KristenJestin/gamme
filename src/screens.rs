@@ -239,8 +239,8 @@ mod tests {
     use crate::midi_out::testing::FakePorts;
     use crate::repositories::testing::World;
     use crate::shelf::Shelf;
+    use crate::theme;
     use crate::updates::Updates;
-    use crate::{pixel, theme};
 
     #[gpui_kit::test]
     fn the_help_opens_from_the_home_screen_and_each_way_back_returns_there(
@@ -249,7 +249,6 @@ mod tests {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
-            pixel::register(cx);
         });
         let world = World::new();
         let (library, store) = (world.library().clone(), world.store().clone());

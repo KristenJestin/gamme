@@ -19,8 +19,8 @@ trap 'rm -rf "$work"' EXIT
 mkdir "$work/$name"
 install -m 0755 "$binary" "$work/$name/gamme"
 install -m 0644 "$root/LICENSE" "$work/$name/LICENSE"
-# The fonts' licences in one file: the design system's Geist, then the game's Jersey 10.
-cat "$root/assets/fonts/OFL.txt" <(printf '\n\n') "$root/assets/fonts/Jersey10-OFL.txt" <(printf '\n\n') "$root/assets/fonts/Bravura-OFL.txt" \
+# The fonts' licences in one file: the design system's Geist, then the score's Bravura.
+cat "$root/assets/fonts/OFL.txt" <(printf '\n\n') "$root/assets/fonts/Bravura-OFL.txt" \
   >"$work/$name/LICENSE-fonts.txt"
 chmod 0644 "$work/$name/LICENSE-fonts.txt"
 # Verovio's, then those of what it holds.

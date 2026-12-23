@@ -414,15 +414,11 @@ dark until chosen) or Omarchy (the desktop's theme, followed as it changes). Off
 window shows Nocturne whatever is chosen, and the control says why Omarchy is not available. The
 choice applies at once and is kept in `$XDG_STATE_HOME/gamme/appearance.json`.
 
-**Pixel art is for the game**: the falling notes, the keyboard, the judgements' flashes and words,
-the figures of the score, the combo and the accuracy, and the stars of the end of a run
-(`src/pixel.rs`, `src/falling.rs`), on a grid of 4-pixel cells. The score stays engraved, and what is
-read or set (titles, texts, buttons, the home and settings screens) is the design system's, as in the
-other applications on it. The keyboard's black keys are the night's colour on a light ground and a
+**The game is drawn as the rest**: the falling notes, the keyboard, the judgements' flashes and
+words, the figures of the score, the combo and the accuracy, and the stars (`src/falling.rs`,
+`src/figures.rs`) are plain rounded shapes in Nocturne's colours, with the design system's typeface and
+icons. The score stays engraved. The keyboard's black keys are the night's colour on a light ground and a
 slate on a dark one: at least 3:1 with the ground above them and with the white keys.
-
-The figures and the judgements' words are in **Jersey 10** (Sarah Cadigan-Fried), bundled as
-published, at its own pixel size (18.67 pixels to the em) and in greyscale, where it is sharp.
 
 ## Building
 
@@ -437,8 +433,8 @@ whose sources are that submodule and whose C++ is long to compile the first time
 ## Licence
 
 AGPL-3.0-only (see `LICENSE`). The bundled Geist and Geist Mono fonts, from the design system,
-are under the SIL Open Font License (`assets/fonts/OFL.txt`), and so are Jersey 10
-(`assets/fonts/Jersey10-OFL.txt`) and Bravura, the score's music font
+are under the SIL Open Font License (`assets/fonts/OFL.txt`), and so is Bravura,
+the score's music font
 (`assets/fonts/Bravura-OFL.txt`). Verovio is LGPL-3.0-or-later
 (`crates/verovio-sys/LICENSE`; what it holds is in `NOTICES.txt` beside it). The
 SoundFonts are downloaded, not distributed with Gamme: the small upright is the FreePats project's
