@@ -25,8 +25,9 @@
 //!     the hand read (`right`, `left`, `both`): `{"1-4": {"right": [7, 8]}}`, 7 notes of 8 right the
 //!     first time. Never lowered, and as the ladder for a version that does not know it. It is no run,
 //!     and no star. What is there in another shape, a later version's (the whole of it, a passage's
-//!     or a hand's), stays as it was: a warm-up whose place it has is not kept, which is an error
-//!     ([`Store::keep_readings`]).
+//!     or a hand's), stays as it was: a warm-up whose place it has is not kept
+//!     ([`Store::keep_readings`]). Two whole numbers that cannot be a result, for one of those
+//!     hands, are no other shape but damage: what cannot be read.
 //! - **A change** reads the file, applies the run or the steps and writes it again, one at a time
 //!   whatever the process (`Store::change`): it holds a lock (`flock`) on the progress folder
 //!   itself, so no lock file is ever left, and the system frees it when its process dies. Reading
@@ -147,11 +148,13 @@ impl Best {
         (of > 0 && right <= of).then_some(Self { right, of })
     }
 
-    /// Whether `value` is written as one, though it may say what cannot be: a damaged one, not a
-    /// later version's.
-    fn is_shaped(value: &Value) -> bool {
+    /// Whether `value`, which is none, is a damaged one of `hand` rather than a later version's: it
+    /// is written as one, and says what cannot be.
+    fn is_damaged(hand: &str, value: &Value) -> bool {
         let two = value.as_array().filter(|numbers| numbers.len() == 2);
-        two.is_some_and(|numbers| numbers.iter().all(Value::is_u64))
+        let whole = |number: &Value| number.is_u64() || number.is_i64();
+        ["right", "left", "both"].contains(&hand)
+            && two.is_some_and(|numbers| numbers.iter().all(whole))
     }
 
     /// A greater share of its notes, or the same of more notes.
@@ -322,7 +325,7 @@ impl Progress {
                             Some(best) => {
                                 kept.insert(hand, best);
                             }
-                            None if Best::is_shaped(&best) => lossy = true,
+                            None if Best::is_damaged(&hand, &best) => lossy = true,
                             None => {
                                 other.insert(hand, best);
                             }
@@ -683,8 +686,9 @@ impl Store {
     }
 
     /// Keeps these warm-ups, unless better ones are: what each did to what was kept. One whose
-    /// place has what this version does not know is not kept: an error, the others kept all the
-    /// same. Blocking.
+    /// place has what this version does not know is not among them; none kept is an error. Not one
+    /// left out beside others: it would be said of those kept, for it comes back with each of them.
+    /// Blocking.
     pub fn keep_readings(
         &self,
         id: &str,
@@ -700,7 +704,7 @@ impl Store {
             };
             readings.iter().filter_map(keep).collect()
         })?;
-        if kept.len() < readings.len() {
+        if kept.is_empty() && !readings.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "a warm-up kept there is of a shape this version does not know: left as it is",
@@ -1253,6 +1257,11 @@ mod tests {
         assert_eq!(read.reading["1-4"].len(), 1);
         assert_eq!(read.reading["1-4"]["both"], Best { right: 3, of: 4 });
         assert!(read.held.lossy);
+        for damaged in ["[9,8]", "[0,0]", "[-1,8]"] {
+            let text = format!(r#"{{"version":1,"reading":{{"1-4":{{"left":{damaged}}}}}}}"#);
+            let held = Progress::parse(text.as_bytes()).held;
+            assert!(held.lossy && held.reading.is_none(), "{damaged}");
+        }
     }
 
     #[test]
@@ -1265,6 +1274,7 @@ mod tests {
             r#"{"1-4":[7,8],"5-8":{"right":[3,4]}}"#,
             r#"{"1-4":{"right":{"first":7,"of":8},"left":[3,4]}}"#,
             r#"{"1-4":{"right":[7,8,2],"left":[7.5,8],"both":null}}"#,
+            r#"{"1-4":{"right":[7,8],"tempo":[120,90]}}"#,
         ] {
             let (_home, store) = state();
             fs::create_dir_all(&store.folder).unwrap();
@@ -1301,10 +1311,16 @@ mod tests {
         let kept = keep(&[("1-4", "left", 4)]).unwrap();
         assert!(kept.values().all(|kept| kept.new_best));
         keep(&[("1-4", "left", 2)]).unwrap();
-        // One in the place of what is not known is not kept, and that is said; the others are.
-        for (passage, hand) in [("1-4", "right"), ("5-8", "left")] {
-            let refused = keep(&[(passage, hand, 4), ("9-12", "both", 1)]).unwrap_err();
+        // One in the place of what is not known is not kept, and that is said; beside it, another
+        // is, and is not said to have failed.
+        for (right, (passage, hand)) in [(1, ("1-4", "right")), (2, ("5-8", "left"))] {
+            let refused = keep(&[(passage, hand, 4)]).unwrap_err();
             assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+            let kept = keep(&[(passage, hand, 4), ("9-12", "both", right)]).unwrap();
+            let best = Best { right, of: 4 };
+            let new_best = right == 2;
+            let wanted = (("9-12".to_owned(), "both"), BestKept { new_best, best });
+            assert_eq!(kept, BTreeMap::from([wanted]));
         }
         let after: Value = serde_json::from_slice(&fs::read(file(&store, ID)).unwrap()).unwrap();
         assert_eq!(
@@ -1312,7 +1328,7 @@ mod tests {
             serde_json::json!({
                 "1-4": {"right": {"first": 7, "of": 8}, "left": [4, 4]},
                 "5-8": "well",
-                "9-12": {"both": [1, 4]},
+                "9-12": {"both": [2, 4]},
             })
         );
 
