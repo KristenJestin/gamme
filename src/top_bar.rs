@@ -1,9 +1,10 @@
 //! The top of a page (design §8.1): the mark and Gamme's name on the left, then what the page gives,
-//! small and on the right: whether a piano is connected, the ways to the other pages.
+//! small and on the right: whether a piano is connected, the ways to the other pages. A page one goes
+//! back from has the way back in the mark's place.
 
 use std::sync::Arc;
 
-use gpui_design_system::{Type as _, palette};
+use gpui_design_system::{Button, Type as _, palette};
 use gpui_kit::*;
 use resvg::{tiny_skia, usvg};
 
@@ -48,7 +49,16 @@ struct Drawn {
 
 #[derive(Default, IntoElement)]
 pub struct TopBar {
+    back: Option<Button>,
     children: Vec<AnyElement>,
+}
+
+impl TopBar {
+    /// The way back, on the left.
+    pub fn back(mut self, back: Button) -> Self {
+        self.back = Some(back);
+        self
+    }
 }
 
 impl ParentElement for TopBar {
@@ -61,6 +71,24 @@ impl RenderOnce for TopBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
         let high = Air::of(window).pick([52., 64., 64., 64.]);
+        let bar = div()
+            .id("top-bar")
+            .flex_none()
+            .w_full()
+            .h(px(high))
+            .px(px(28.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_color(p.text);
+        if let Some(back) = self.back {
+            return bar
+                // Its words, not its ground, are where the mark is.
+                .child(div().flex_none().ml(px(-12.)).child(back))
+                .child(div().flex_1())
+                .children(self.children)
+                .test_support();
+        }
         let of = (p.text.to_rgb(), window.scale_factor());
         let drawn = window.use_keyed_state("top-bar-mark", cx, |_, _| Drawn {
             of,
@@ -75,17 +103,7 @@ impl RenderOnce for TopBar {
             }
             drawn.image.clone()
         });
-        div()
-            .id("top-bar")
-            .flex_none()
-            .w_full()
-            .h(px(high))
-            .px(px(28.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_color(p.text)
-            .child(img(image).flex_none().w(px(WIDE)).h(px(HIGH)))
+        bar.child(img(image).flex_none().w(px(WIDE)).h(px(HIGH)))
             .child(
                 div()
                     .id("top-bar-name")

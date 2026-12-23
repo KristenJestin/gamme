@@ -153,7 +153,8 @@ step. Then passages are joined two by two, and so on up to the whole piece.
 - **Leaving** the ladder to play freely is always possible. Stars are earned on the whole piece only
   (§5.3).
 
-Opening a piece says where the player stands: "measures 9–12, both hands, 75 %".
+Opening a piece says where the player stands: "measures 9–12, both hands, 75 %". Guided there from the
+piece's page (§8.2), a step that waits starts at once; another stands ready, for the hands to be placed.
 
 The ladder stands in a column beside the piece, never over the notes nor the keyboard: the passage
 and its eight steps, the three clean runs, the map of the passages, and the way out. While it is
@@ -304,14 +305,14 @@ Every screen is built from `gpui-design-system`'s components; a component it lac
 kit, not drawn in Gamme. Everything that moves is animated. The theme follows the desktop
 (Omarchy) unless the player chooses one.
 
-Screens: home, choose a piece (the library, the levels, the repositories), play, with the end of a
+Screens: home, choose a piece (the library, the levels, the repositories), the piece (§8.2), play, with the end of a
 run as a dialog over it, settings (the piano, the sound, the colours, the goal, the versions), the connection of a piano, About,
 help (§4.4).
 
 ### 8.1 One step at a time
 
 The rules of every screen, chosen from a mockup by the maintainer (#229, #230) and applied one
-screen at a time. The home screen follows them; the others do as their issues are done, and until
+screen at a time. The home screen and the page of a piece follow them; the others do as their issues are done, and until
 then the ladder is a column beside the piece (§4.1).
 
 **Hierarchy**
@@ -364,7 +365,7 @@ the steps open on demand.
 **A page that is read or set** (`doc_page.rs`: the settings, the connection of a piano, About) has
 its title at the left, 36 px, and a line under it, 17 px, in a column of 860 px, 980 px in a large
 window; then groups of rows, each a few plain words, a line that says what they do, and one control at
-the right. Its way back says where it leads.
+the right. Its way back says where it leads, which is where it was opened from.
 
 **Words**: no technical one where the player reads (MIDI, port, latency, channel). What is chosen is
 named by what it changes: "Where the sound comes from", "Do your notes count as late?".
@@ -387,6 +388,24 @@ redesign.
 - **Without a piano**, nothing is counted and no figure is shown; the reason is written.
 - **"Light and sparks"** can be turned off, in Settings and under "More": points and words stay. A
   system set to reduce motion has no sparks.
+
+### 8.2 The page of a piece
+
+Between the choice of a piece and the play screen, it answers "be guided, or choose?". Its ways in are
+side by side, and each opens the play screen as it says (`way.rs`):
+
+| Way in | With a piano | Without |
+|---|---|---|
+| Guide me, lit, with the main button | the ladder, where the player stands (§4.1); once all is learnt, the whole piece, both hands, 100 % | the bars of that step looped, its hand alone, at its speed; once all is learnt, the whole piece, 100 % |
+| Right hand, left hand | the whole piece, 50 %, wait off, ready to start; the computer plays the other hand | the whole piece, 50 %, that hand alone |
+| Both hands | the same, both the player's | the whole piece, 50 % |
+| Just listen | the whole piece, 50 % | not there: every way listens |
+
+- **The wait is off** for a hand chosen: a best score asks it (§5.4). The game is no way in apart (§8.1).
+- **What is chosen here is not kept** with the piece, unlike the hands chosen as it plays (§6).
+- **What was done** is in words: the parts learned, the best score at each speed, the stars earned.
+- **The way back** goes where the page was opened from. The home screen's main button goes on with a
+  piece begun without this page.
 
 ## 9. Releases
 
