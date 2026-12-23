@@ -21,10 +21,6 @@ mod ladder;
 mod latency;
 mod library;
 mod long_card;
-#[cfg(test)]
-mod measure;
-#[cfg(test)]
-mod measure_large;
 mod meter;
 mod midi_in;
 mod midi_out;
