@@ -101,6 +101,19 @@ fn a_clef_before_the_start_of_the_measure() {
     drawn("backup", &score("", &rest));
 }
 
+/// The time of the rests of a chord is not counted: enough of it was a time before the measure.
+#[test]
+fn a_clef_after_rests_that_never_end() {
+    let rest = r#"<note print-object="no"><chord/><rest/><duration>1000000000</duration></note>"#
+        .repeat(4);
+    let rest = format!(
+        "{NOTE}<attributes><divisions>1000000</divisions></attributes>{rest}{NOTE}<forward><duration>294967294</duration></forward><attributes><clef><sign>F</sign><line>4</line></clef></attributes>"
+    );
+    // The first note is another voice's.
+    let rest = rest.replacen("</duration>", "</duration><voice>2</voice>", 1);
+    drawn("rests", &score("", &rest));
+}
+
 /// A note of a tablature.
 fn plucked(pitch: &str, string: u8, fret: u8) -> String {
     let note = format!(

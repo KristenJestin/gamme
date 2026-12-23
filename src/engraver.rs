@@ -1056,6 +1056,16 @@ mod tests {
         let early = format!(
             "<backup><duration>8</duration></backup>{WHOLE}<forward><duration>4</duration></forward>{bass}</measure><measure number=\"2\">{first}"
         );
+        let crossed = tablature("1", "0")
+            .replacen("<key>", "<staves>2</staves><key>", 1)
+            .replacen("</notations>", "</notations><staff>2</staff>", 1);
+        // Verovio counts by the first, and time that passes by them.
+        let twice = longer(
+            "<attributes><divisions>1</divisions><divisions>1000000</divisions></attributes><forward><duration>900000000</duration></forward>",
+        );
+        let tuned = format!(
+            "<sound><play><other-play type=\"tuning-ableton\">! a.scl\n!\nflat\n2\n!\n0.0\n0.0\n</other-play></play></sound>{first}"
+        );
         let mut wrong = Vec::new();
         for (name, score) in [
             ("the clef of no staff", longer(clef)),
@@ -1066,6 +1076,9 @@ mod tests {
                 song(first, &early),
             ),
             ("a fret past the lowest note", tablature("1", "100")),
+            ("a tablature written on the other staff", crossed),
+            ("divisions given twice", twice),
+            ("a tuning that never rises", song(first, &tuned)),
         ] {
             let engraved = engraved_apart("a.musicxml", &score);
             if !matches!(engraved, Ok(Ok(_))) {
@@ -1121,6 +1134,12 @@ mod tests {
             "<backup><duration>1000</duration></backup>".repeat(5),
             "<forward><duration>1000</duration></forward>".repeat(5)
         );
+        // Verovio counts the time of each, past what it can hold.
+        let rests = format!(
+            "<attributes><divisions>1000000</divisions></attributes>{}<note>",
+            "<note print-object=\"no\"><chord/><rest/><duration>1000000000</duration></note>"
+                .repeat(4)
+        );
         let musicxml = [
             ("divisions of zero", divisions("0")),
             ("divisions in two texts", divisions("<!-- 1 -->0")),
@@ -1144,6 +1163,32 @@ mod tests {
                 song("<key>", "<staves>\u{a0}2</staves><key>"),
             ),
             ("a part listed twice", twice),
+            (
+                "a second meter of no beats",
+                song(
+                    meter,
+                    "<interchangeable><beat-type>4</beat-type></interchangeable>",
+                ),
+            ),
+            ("rests of a chord that never end", song("<note>", &rests)),
+            (
+                "a note far above",
+                song("<octave>4<", "<octave>2000000000<"),
+            ),
+            (
+                "a tremolo of no end",
+                song(
+                    "</type>",
+                    "</type><notations><ornaments><tremolo type=\"start\">2000000000</tremolo></ornaments></notations>",
+                ),
+            ),
+            (
+                "a staff of too many lines",
+                song(
+                    "</clef>",
+                    "</clef><staff-details><staff-lines>32767</staff-lines></staff-details>",
+                ),
+            ),
             ("a string far away", tablature("2000000000", "0")),
             (
                 "a measure gone back from, then on for ever",
