@@ -1004,6 +1004,11 @@ pub mod testing {
             self.now.lock().unwrap().1 += hours * 3_600_000;
         }
 
+        /// The computer's clock is set `seconds` earlier.
+        pub fn set_back(&self, seconds: i64) {
+            self.now.lock().unwrap().1 -= seconds * 1_000;
+        }
+
         pub fn travel(&self, ahead: i64) {
             self.ahead.set(ahead);
         }
@@ -1016,6 +1021,7 @@ mod tests {
     use std::cell::Cell;
     use std::path::PathBuf;
     use std::rc::Rc;
+    use std::time::{Duration, Instant};
     use std::{fs, io};
 
     use gpui_design_system::ToastStack;
@@ -1435,6 +1441,46 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_clock_set_back_a_few_seconds_loses_none_of_what_is_played(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        // In the middle of the playing, saved as it goes.
+        window.play(&clock, 60, 10, cx);
+        window.look_again(cx);
+        clock.set_back(5);
+        window.play(&clock, 60, 10, cx);
+        window.look_again(cx);
+        window.play(&clock, 60, 10, cx);
+        window.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 180)]);
+        // Between two pieces.
+        clock.set_back(5);
+        window.play(&clock, 60, 10, cx);
+        window.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 240)]);
+    }
+
+    #[gpui_kit::test]
+    fn keys_two_windows_hear_count_once_though_the_clock_is_set_back(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let one = open(&store, &clock, cx);
+        one.goal(10, cx);
+        let other = open(&store, &clock, cx);
+        for _ in 0..6 {
+            one.key(cx);
+            other.key(cx);
+            clock.pass(10);
+        }
+        one.leave(cx);
+        clock.set_back(5);
+        other.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 60)]);
+    }
+
+    #[gpui_kit::test]
     fn what_is_played_before_the_computer_sleeps_is_of_that_evening(cx: &mut TestAppContext) {
         let (_home, store) = state();
         let clock = FakeClock::at(23);
@@ -1539,10 +1585,60 @@ mod tests {
         assert_eq!(kept(&store), [on("2026-03-02", 60)]);
         // And so is what goes with the app.
         window.play(&clock, 10, 10, cx);
+        quit(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 70)]);
+    }
+
+    fn quit(cx: &mut TestAppContext) {
         // Its bounded wait is a number of steps here: enough for a save.
         cx.executor().set_block_on_ticks(1000..=1000);
         cx.update(|cx| cx.shutdown());
-        assert_eq!(kept(&store), [on("2026-03-02", 70)]);
+    }
+
+    #[gpui_kit::test]
+    fn minutes_not_saved_yet_are_tried_again_as_the_app_quits(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        window.play(&clock, 60, 10, cx);
+        window.look_again(cx);
+        // Nothing can be saved, up to a moment after the app began to quit.
+        let (place, aside) = (file(&store), store.folder().join("aside"));
+        fs::rename(&place, &aside).unwrap();
+        fs::write(&place, r#"{"version":2,"goal":10}"#).unwrap();
+        window.play(&clock, 60, 10, cx);
+        window.look_again(cx);
+        assert!(
+            window
+                .daily
+                .read_with(cx, |daily, _| daily.unsaved().is_some())
+        );
+        let repaired = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            fs::rename(aside, place).unwrap();
+        });
+        quit(cx);
+        repaired.join().unwrap();
+        assert_eq!(kept(&store), [on("2026-03-02", 120)]);
+    }
+
+    #[gpui_kit::test]
+    fn a_save_that_keeps_failing_does_not_hold_up_the_close(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        window.play(&clock, 60, 10, cx);
+        let before = read(&store);
+        // Another Gamme, stuck, has the folder for good.
+        let stuck = fs::File::open(store.folder()).unwrap();
+        stuck.lock().unwrap();
+        let asked = Instant::now();
+        quit(cx);
+        let held = asked.elapsed();
+        assert!(held < Duration::from_secs(1), "held up for {held:?}");
+        assert_eq!(read(&store), before);
     }
 
     #[gpui_kit::test]
