@@ -417,7 +417,7 @@ impl Screens {
             &screen,
             window,
             |this, screen, open: &play_screen::Open, window, cx| match open {
-                play_screen::Open::Piano => this.settings(window, cx),
+                play_screen::Open::Piano => this.piano(window, cx),
                 play_screen::Open::Help => this.help(window, cx),
                 play_screen::Open::Again => {
                     let opening = screen.read(cx).opening();
