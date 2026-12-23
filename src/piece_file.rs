@@ -217,9 +217,10 @@ fn too_much(document: &Document) -> Option<&'static str> {
     (!sound).then_some("holds a number or a reference that no score has")
 }
 
-/// The number a text starts with, as Verovio's parser reads it: 0 for none.
+/// The number a text starts with, as Verovio's parser reads it: 0 for none, as after a blank that is
+/// not one of XML's.
 fn whole(text: &str) -> i64 {
-    let text = text.trim_start();
+    let text = text.trim_start_matches([' ', '\t', '\r', '\n']);
     let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
     // It reads hexadecimal too, which no score is written in.
     if digits.starts_with("0x") || digits.starts_with("0X") {
@@ -270,6 +271,8 @@ fn musicxml_makes_sense(document: &Document) -> bool {
     /// that start in a measure.
     const MAX_GROUPS: usize = 100;
     const MAX_OPENED: usize = 1_000;
+    /// The last string of an instrument, and the last fret: a harp has under fifty.
+    const MAX_STRING: i64 = 100;
 
     // It reads the names as they are written: a prefixed one is another element for it.
     let input = document.input_text();
@@ -284,6 +287,15 @@ fn musicxml_makes_sense(document: &Document) -> bool {
     let root = document.root_element();
     let parts: Vec<_> = root.children().filter(|node| is(node, "part")).collect();
     if prefixed || groups.count() > MAX_GROUPS || parts.len() > MAX_PARTS {
+        return false;
+    }
+    // A part listed twice is read twice, the second time with other staves than those counted here.
+    let mut listed = HashSet::new();
+    let mut names = document
+        .descendants()
+        .filter(|node| is(node, "score-part"))
+        .map(|node| node.attribute("id").unwrap_or_default());
+    if !names.all(|name| listed.insert(name)) {
         return false;
     }
     let mut all = 0;
@@ -301,6 +313,8 @@ fn musicxml_makes_sense(document: &Document) -> bool {
         };
         for measure in measures {
             let (mut at, mut notes, mut opened) = (0, 0, 0);
+            // The time of all it holds, chords included: Verovio's own count is of 32 bits.
+            let mut lasting = 0;
             for node in measure.children() {
                 let name = node.tag_name().name();
                 match name {
@@ -319,14 +333,16 @@ fn musicxml_makes_sense(document: &Document) -> bool {
                         else {
                             return false;
                         };
+                        lasting += lasts;
                         notes += usize::from(name == "note");
                         match name {
-                            "backup" => at -= lasts,
+                            // Not before the measure, as Verovio (`build.rs` of verovio-sys).
+                            "backup" => at = (at - lasts).max(0),
                             "figured-bass" => {}
                             _ if child(node, "chord").is_some() => {}
                             _ => at += lasts,
                         }
-                        if at > longest {
+                        if at > longest || lasting > i64::from(i32::MAX) {
                             return false;
                         }
                     }
@@ -340,20 +356,32 @@ fn musicxml_makes_sense(document: &Document) -> bool {
                 };
                 let sound = match node.tag_name().name() {
                     "staff" => holds(1..=staves),
+                    "string" | "fret" => holds(0..=MAX_STRING),
                     "beat-type" => holds(1..=1_024),
                     // "3+2" too.
                     "beats" => {
                         let text = node.text().unwrap_or_default();
-                        let mut counts = text.split('+').map(whole);
-                        number(node).is_some() && counts.all(|count| (0..=1_000).contains(&count))
+                        let counts = || text.split('+').map(whole);
+                        number(node).is_some()
+                            && counts().all(|count| (0..=1_000).contains(&count))
+                            && counts().sum::<i64>() <= 1_000
                     }
-                    "interchangeable" => child(node, "beat-type").is_some(),
+                    "interchangeable" => {
+                        child(node, "beats").is_some() && child(node, "beat-type").is_some()
+                    }
+                    // What is drawn as many times: ledger lines, and lines of the staff.
+                    "octave" => holds(0..=9),
+                    "staff-lines" => holds(0..=20),
                     "multiple-rest" => holds(0..=10_000),
                     "repeat" => (0..=32).contains(&said("times")),
                     "print" => (0..=1_000).contains(&said("blank-page")),
-                    "tuplet" | "tremolo" => {
+                    "tuplet" => {
                         opened += usize::from(starts(&node));
                         true
+                    }
+                    "tremolo" => {
+                        opened += usize::from(starts(&node));
+                        holds(0..=8)
                     }
                     "beam" => {
                         opened += usize::from(node.text() == Some("begin"));

@@ -13,7 +13,7 @@ published one stops at Verovio 6.2.1, which draws notes in the wrong clef after 
 `git submodule update --init --depth 1` fetches the sources. GCC 13.3 or newer compiles them (they
 use C++20's `<format>`, which GCC 13.1 does not evaluate as they need).
 
-**Verovio is compiled with a few corrections**, made by `build.rs` on a copy of two files
+**Verovio is compiled with a few corrections**, made by `build.rs` on a copy of four files
 (`CORRECTED`, each says why); the submodule is never changed. When Verovio has one, take it out
 there. It is compiled **without its reader of Humdrum**, which runs the tools a score names.
 

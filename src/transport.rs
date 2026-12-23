@@ -154,7 +154,7 @@ impl Transport {
                         // The executor's clock: the tests' windows have one of their own, or the
                         // piece would move there by what the machine took.
                         let now = cx.background_executor().now();
-                        this.wall.tick_at(&this.player.clock, now);
+                        this.player.tick(&mut this.wall, now);
                         if this.look(cx) {
                             cx.notify();
                         }
@@ -220,8 +220,24 @@ impl Transport {
     /// At each tick, and wherever a run may end or start between two: what is there for less than a
     /// tick counts. Whether anything changed.
     fn look(&mut self, cx: &mut Context<Self>) -> bool {
+        let ended = self.look_at_the_end_left(cx);
         if let Some(judge) = &mut self.judge {
             judge.tick(&self.player.clock);
+        }
+        let judged = self.catch_up();
+        self.follow_aid();
+        self.look_for_the_end(cx) || judged || ended
+    }
+
+    /// The end of a run the judge has not said yet, though the clock may be elsewhere since: made
+    /// before the judge looks at where the clock is now. Whether anything changed.
+    fn look_at_the_end_left(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(judge) = &mut self.judge else {
+            return false;
+        };
+        judge.tick_end_left(&self.player.clock);
+        if !judge.ended() {
+            return false;
         }
         let judged = self.catch_up();
         self.follow_aid();
@@ -241,7 +257,11 @@ impl Transport {
     pub fn set_aid(&mut self, aid: bool) {
         // The piece may have ended since the last tick: what is shown from now on is after the run.
         if let Some(judge) = &mut self.judge {
-            judge.tick(&self.player.clock);
+            judge.tick_end_left(&self.player.clock);
+            // Its end is still to be made, by the next look: the judge stays on that run.
+            if !judge.ended() {
+                judge.tick(&self.player.clock);
+            }
         }
         self.aid = aid;
         self.follow_aid();
@@ -475,6 +495,8 @@ impl Transport {
 
     /// Other notes owed: another run, from where the piece stands.
     fn judge_anew(&mut self) {
+        // An end left before is no end of the new judge's run.
+        self.player.clock.take_end_left();
         self.judge = Live::new(
             &self.player.timeline,
             self.practice.playing(),
@@ -1000,7 +1022,7 @@ mod tests {
     use std::any::Any;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
     use gpui_design_system::color::contrast;
@@ -1048,11 +1070,56 @@ mod tests {
         }
     }
 
+    /// An output with no sound, that is being made ready until it is let go, as the built-in piano
+    /// while it downloads.
+    #[derive(Default)]
+    struct Late {
+        let_go: AtomicBool,
+        /// Once let go, it plays the piece to its end before it is said to be ready.
+        plays_it_out: bool,
+    }
+
+    impl Audio for Late {
+        fn open(
+            &self,
+            _: &Path,
+            _: &Timeline,
+            clock: &Clock,
+            _: &Hands,
+            _: &Arc<AtomicBool>,
+        ) -> Result<Box<dyn Any>, String> {
+            let started = Instant::now();
+            while !self.let_go.load(Relaxed) {
+                if started.elapsed() > Duration::from_secs(20) {
+                    return Err("never let go".into());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if self.plays_it_out {
+                clock.claim();
+                assert!(clock.advance(&clock.snapshot(), 60_000_000));
+            }
+            Ok(Box::new(()))
+        }
+
+        fn needs_soundfont(&self) -> bool {
+            false
+        }
+    }
+
     /// How many notes the piece of [`transport`] has, one every 500 ms, the first at 0.
     const NOTES: usize = 10;
 
     /// The transport of a piece for the right hand, the wait off, in a window of GPUI's tests.
     fn transport(cx: &mut TestAppContext) -> (Entity<Transport>, &mut VisualTestContext) {
+        transport_on(cx, Arc::new(Nothing))
+    }
+
+    /// [`transport`], sounded by `audio`. Its piece has two measures, of five notes each.
+    fn transport_on(
+        cx: &mut TestAppContext,
+        audio: Arc<dyn Audio>,
+    ) -> (Entity<Transport>, &mut VisualTestContext) {
         cx.update(|cx| {
             gpui_design_system::init(Identity::new("Gamme"), cx);
             crate::pixel::register(cx);
@@ -1065,17 +1132,17 @@ mod tests {
                 off_ms: n as f64 * 500. + 400.,
                 hand: Hand::Right,
                 part: 0,
-                measure: 0,
+                measure: (n / 5) as u32,
                 element: None,
             })
             .collect();
-        let timeline = Timeline::new(notes, vec![0.], NOTES as f64 * 500.);
+        let timeline = Timeline::new(notes, vec![0., 2500.], NOTES as f64 * 500.);
         let player = Player::new(
             timeline,
             PathBuf::new(),
             SMALL_PIANO,
             Arc::new(Nothing),
-            Arc::new(Nothing),
+            audio,
         );
         let choice = Choice {
             playing: Playing::Right,
@@ -1211,11 +1278,205 @@ mod tests {
             }
             go_to(NOTES * 500);
             after(t);
-            t.judge.as_mut().unwrap().tick(&clock);
-            t.follow_aid();
-            assert!(t.look_for_the_end(cx));
-            t.end().unwrap().0.stars
+            t.look(cx);
+            t.end().expect("the run has its end").0.stars
         })
+    }
+
+    /// The transport saw the piece play, and sends it back once it has ended.
+    #[gpui_kit::test]
+    fn a_run_whose_piece_is_sent_back_the_instant_it_ends_is_kept(cx: &mut TestAppContext) {
+        let back = |t: &mut Transport| t.player.clock.seek_ms(0.);
+        assert_eq!(stars_of_a_run(cx, |_, _| {}, back), 3);
+    }
+
+    #[gpui_kit::test]
+    fn the_notes_seen_once_the_piece_is_sent_back_from_its_end_cost_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let back = |t: &mut Transport| {
+            t.player.clock.seek_ms(0.);
+            t.set_aid(true);
+        };
+        assert_eq!(stars_of_a_run(cx, |_, _| {}, back), 3);
+    }
+
+    /// Plays from where the piece stands, at the note `first`, to its end, without a fault but the
+    /// last note, missed: no tick saw it, nor the end.
+    fn play_but_the_last_note(t: &mut Transport, first: usize, cx: &mut Context<Transport>) {
+        let clock = t.player.clock.clone();
+        let go_to = |ms: usize| {
+            let from = clock.snapshot();
+            assert!(clock.advance(&from, ms as u64 * 1000 - from.position_us));
+        };
+        clock.play();
+        t.follow_aid();
+        for n in first..NOTES {
+            go_to(n * 500);
+            if n + 1 < NOTES {
+                t.key(struck(60 + n as u8), cx);
+            }
+        }
+        go_to(NOTES * 500);
+        assert!(!clock.playing(), "the piece is over");
+        let judge = t.judge.as_ref().unwrap();
+        assert!(!judge.ended(), "not seen yet");
+        assert_eq!(judge.run().count(Grade::Missed), 0, "not seen yet");
+    }
+
+    #[gpui_kit::test]
+    fn the_wait_chosen_within_the_tick_that_ends_the_piece_is_not_its_run_s(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.set_aid(false);
+            t.practice.set_keyboard(true, &t.player);
+            play_but_the_last_note(t, 0, cx);
+            t.set_wait(true, cx);
+            assert!(t.practice.choice().wait, "the wait is had");
+            t.look(cx);
+            let summary = t.end().expect("the run has its end").0;
+            assert_eq!(summary.feat.accuracy, Some(90));
+            assert!(!summary.feat.waited);
+            assert_eq!(summary.stars, 3);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_speed_chosen_within_the_tick_that_ends_the_piece_is_not_its_run_s(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        // The list is open before the piece ends: the choice alone falls within the tick.
+        cx.update(|window, cx| window.click("transport-speed", cx));
+        frames(cx, HOVER * 2);
+        view.update(cx, |t, cx| {
+            t.set_aid(false);
+            play_but_the_last_note(t, 0, cx);
+        });
+        cx.update(|window, cx| window.click("transport-speed-75", cx));
+        view.update(cx, |t, cx| {
+            assert_eq!(t.player.clock.speed().percent(), 75);
+            t.look(cx);
+            let summary = t.end().expect("the run has its end").0;
+            assert_eq!(summary.feat.accuracy, Some(90));
+            assert_eq!(summary.feat.speed, 100);
+            assert_eq!(summary.stars, 3);
+        });
+    }
+
+    /// The piece plays to its end past a loop on its first measure.
+    #[gpui_kit::test]
+    fn a_loop_cleared_within_the_tick_that_ends_the_piece_leaves_its_run_whole(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.set_a(cx);
+            t.set_b(cx);
+            t.next_measure(cx);
+            t.look(cx);
+            play_but_the_last_note(t, NOTES / 2, cx);
+            assert_eq!(t.practice.looped(), Some((0, 0)));
+            t.clear_loop(cx);
+            assert_eq!(t.practice.looped(), None);
+            t.look(cx);
+            // The run's own end: without its loop, the judge may be on another run already.
+            let summary = t.end().expect("the run has its end").0;
+            let missed: Vec<_> = summary
+                .missed
+                .iter()
+                .map(|faults| (faults.measure, faults.missed))
+                .collect();
+            assert_eq!(missed, [(1, 1)], "the last note");
+            assert_eq!(summary.feat.accuracy, Some(80));
+        });
+    }
+
+    /// A piece played to its end while its output is being made ready.
+    fn ended_before_the_piano(
+        cx: &mut TestAppContext,
+    ) -> (Arc<Late>, Entity<Transport>, &mut VisualTestContext) {
+        let piano = Arc::new(Late::default());
+        let (view, cx) = transport_on(cx, piano.clone());
+        view.update(cx, |t, cx| t.toggle(cx));
+        for _ in 0..NOTES {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |t, _| {
+            assert_eq!(t.player.sound(), Sound::Preparing);
+            assert!(!t.player.clock.playing(), "the piece is over");
+            assert!(t.end().is_some_and(|(_, shown)| shown));
+        });
+        (piano, view, cx)
+    }
+
+    fn ready(piano: &Late, view: &Entity<Transport>, cx: &mut VisualTestContext) {
+        piano.let_go.store(true, Relaxed);
+        let started = Instant::now();
+        while view.read_with(cx, |t, _| t.player.sound()) != Sound::Ready {
+            assert!(started.elapsed() < Duration::from_secs(10), "not ready");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_that_ended_before_the_piano_was_ready_does_not_start_again_by_itself(
+        cx: &mut TestAppContext,
+    ) {
+        let (piano, view, cx) = ended_before_the_piano(cx);
+        ready(&piano, &view, cx);
+        view.read_with(cx, |t, _| {
+            assert!(!t.player.clock.playing(), "it started again by itself");
+            assert!(!t.player.wants_to_play());
+            assert_eq!(t.player.clock.snapshot().position_us, 5_000_000);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn play_again_plays_while_the_piano_is_still_being_made_ready(cx: &mut TestAppContext) {
+        let (piano, view, cx) = ended_before_the_piano(cx);
+        view.update(cx, |t, cx| {
+            t.play_again(cx);
+            assert!(
+                t.player.clock.playing(),
+                "back at the start without playing"
+            );
+            assert_eq!(t.player.clock.snapshot().position_us, 0);
+            assert!(!t.end().unwrap().1, "no end is shown as it plays");
+        });
+        ready(&piano, &view, cx);
+        view.read_with(cx, |t, _| assert!(t.player.clock.playing()));
+    }
+
+    /// The output moves the piece from the moment it opens, a little before it is said to be ready.
+    #[gpui_kit::test]
+    fn a_piece_the_piano_ends_as_it_opens_does_not_start_again_by_itself(cx: &mut TestAppContext) {
+        let piano = Arc::new(Late {
+            plays_it_out: true,
+            ..Late::default()
+        });
+        let (view, cx) = transport_on(cx, piano.clone());
+        view.update(cx, |t, cx| t.toggle(cx));
+        ready(&piano, &view, cx);
+        view.read_with(cx, |t, _| {
+            assert!(!t.player.clock.playing(), "it started again by itself");
+            assert_eq!(t.player.clock.snapshot().position_us, 5_000_000);
+        });
+    }
+
+    /// The piano ready right after the play asked of it, before the transport starts the clock.
+    #[gpui_kit::test]
+    fn a_play_asked_at_the_end_is_kept_however_soon_the_piano_is_ready(cx: &mut TestAppContext) {
+        let (piano, view, cx) = ended_before_the_piano(cx);
+        view.update(cx, |t, _| t.player.toggle());
+        ready(&piano, &view, cx);
+        view.read_with(cx, |t, _| {
+            assert!(t.player.clock.playing(), "the play is lost");
+            assert_eq!(t.player.clock.snapshot().position_us, 0);
+        });
     }
 
     #[gpui_kit::test]

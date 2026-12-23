@@ -1020,6 +1020,15 @@ mod tests {
         song("</measure>", &second)
     }
 
+    /// The song as a tablature, its first note on this string and fret.
+    fn tablature(string: &str, fret: &str) -> String {
+        let clef = "<sign>G</sign><line>2</line>";
+        let place = format!(
+            "</type><notations><technical><string>{string}</string><fret>{fret}</fret></technical></notations>"
+        );
+        song(clef, "<sign>TAB</sign><line>5</line>").replacen("</type>", &place, 1)
+    }
+
     /// What some programs write, and Verovio ended on.
     #[test]
     fn a_real_score_that_ended_verovio_is_drawn() {
@@ -1042,11 +1051,34 @@ mod tests {
             "</part-list>",
             r#"<score-part id="P2"><part-name>Flute</part-name></score-part></part-list>"#,
         );
+        // It goes back to before the measure, and its clef comes when it starts.
+        let first = "<note><pitch>";
+        let early = format!(
+            "<backup><duration>8</duration></backup>{WHOLE}<forward><duration>4</duration></forward>{bass}</measure><measure number=\"2\">{first}"
+        );
+        let crossed = tablature("1", "0")
+            .replacen("<key>", "<staves>2</staves><key>", 1)
+            .replacen("</notations>", "</notations><staff>2</staff>", 1);
+        // Verovio counts by the first, and time that passes by them.
+        let twice = longer(
+            "<attributes><divisions>1</divisions><divisions>1000000</divisions></attributes><forward><duration>900000000</duration></forward>",
+        );
+        let tuned = format!(
+            "<sound><play><other-play type=\"tuning-ableton\">! a.scl\n!\nflat\n2\n!\n0.0\n0.0\n! @ABL REFERENCE_PITCH 3 0 440\n</other-play></play></sound>{first}"
+        );
         let mut wrong = Vec::new();
         for (name, score) in [
             ("the clef of no staff", longer(clef)),
             ("the end of no voice", longer(voice)),
             ("no meter", two),
+            (
+                "a clef where a voice went back too far",
+                song(first, &early),
+            ),
+            ("a fret past the lowest note", tablature("1", "100")),
+            ("a tablature written on the other staff", crossed),
+            ("divisions given twice", twice),
+            ("a tuning that never rises", song(first, &tuned)),
         ] {
             let engraved = engraved_apart("a.musicxml", &score);
             if !matches!(engraved, Ok(Ok(_))) {
@@ -1091,6 +1123,23 @@ mod tests {
             "<lyric><text><![CDATA[{}]]></text></lyric></note>",
             " ".repeat(200_000)
         );
+        // It is read again from its second attributes, which say nothing of its staves.
+        let part = "</score-part>";
+        let again = format!("{part}<score-part id=\"P1\"><part-name>Piano</part-name>{part}");
+        let twice = song("<key>", "<staves>2</staves><key>")
+            .replacen(part, &again, 1)
+            .replacen("</note>", &format!("</note><attributes/>{}", shift("2")), 1);
+        let back = format!(
+            "{}{}<note>",
+            "<backup><duration>1000</duration></backup>".repeat(5),
+            "<forward><duration>1000</duration></forward>".repeat(5)
+        );
+        // Verovio counts the time of each, past what it can hold.
+        let rests = format!(
+            "<attributes><divisions>1000000</divisions></attributes>{}<note>",
+            "<note print-object=\"no\"><chord/><rest/><duration>1000000000</duration></note>"
+                .repeat(4)
+        );
         let musicxml = [
             ("divisions of zero", divisions("0")),
             ("divisions in two texts", divisions("<!-- 1 -->0")),
@@ -1108,6 +1157,43 @@ mod tests {
                 ),
             ),
             ("no staff", song("<key>", "<staves>0</staves><key>")),
+            // Verovio's parser skips XML's own blanks only, and finds no number there.
+            (
+                "no staff that it can read",
+                song("<key>", "<staves>\u{a0}2</staves><key>"),
+            ),
+            ("a part listed twice", twice),
+            (
+                "a second meter of no beats",
+                song(
+                    meter,
+                    "<interchangeable><beat-type>4</beat-type></interchangeable>",
+                ),
+            ),
+            ("rests of a chord that never end", song("<note>", &rests)),
+            (
+                "a note far above",
+                song("<octave>4<", "<octave>2000000000<"),
+            ),
+            (
+                "a tremolo of no end",
+                song(
+                    "</type>",
+                    "</type><notations><ornaments><tremolo type=\"start\">2000000000</tremolo></ornaments></notations>",
+                ),
+            ),
+            (
+                "a staff of too many lines",
+                song(
+                    "</clef>",
+                    "</clef><staff-details><staff-lines>32767</staff-lines></staff-details>",
+                ),
+            ),
+            ("a string far away", tablature("2000000000", "0")),
+            (
+                "a measure gone back from, then on for ever",
+                song("<note>", &back),
+            ),
             (
                 "too many staves",
                 song("<key>", "<staves>32767</staves><key>"),
@@ -1118,6 +1204,10 @@ mod tests {
                     meter,
                     "<beats>3</beats><beat-type>4</beat-type><beats>2</beats><beat-type>0</beat-type>",
                 ),
+            ),
+            (
+                "a meter of too many beats",
+                song(meter, "<beats>1000+1000</beats><beat-type>4</beat-type>"),
             ),
             ("a repeat without end", song("</measure>", repeat)),
             (
