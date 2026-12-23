@@ -276,15 +276,20 @@ impl Unsaved {
         // The system has errors of these kinds too, which say something else.
         let ours = error.raw_os_error().is_none();
         // Added again, the piece takes back what can still be read of its file.
-        let chosen_kept = error
+        let damaged = error
             .get_ref()
-            .and_then(|error| error.downcast_ref::<library::Damaged>())
-            .is_some_and(|damaged| damaged.chosen_kept);
+            .and_then(|error| error.downcast_ref::<library::Damaged>());
+        if let Some(library::Damaged { lost, .. }) = damaged
+            && !lost.is_empty()
+        {
+            let lost = lost.join(" and ");
+            return format!("{what}: add this piece again; its {lost} may be lost.");
+        }
         let first = match error.kind() {
             io::ErrorKind::TimedOut if ours => "close the other Gamme window",
             io::ErrorKind::Unsupported if ours => "update Gamme",
-            io::ErrorKind::InvalidData if chosen_kept => "add this piece again",
-            io::ErrorKind::NotFound | io::ErrorKind::InvalidData if ours && in_library => {
+            io::ErrorKind::InvalidData if damaged.is_some() => "add this piece again",
+            io::ErrorKind::NotFound if ours && in_library => {
                 return format!("{what}: add this piece again; its hands and practice are lost.");
             }
             io::ErrorKind::InvalidData if ours => {
@@ -3234,11 +3239,19 @@ mod tests {
                 "This practice choice was not saved: add this piece again, then choose again."
             )
         );
+        let without = text
+            .replacen("\"title\"", "\"tit", 1)
+            .replacen("\"practice\"", "\"prac", 1);
+        std::fs::write(&metadata, without).unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: add this piece again; its practice may be lost."
+        ));
         std::fs::write(&metadata, "not json").unwrap();
         table.press("h");
         assert!(table.says(
-            "This practice choice was not saved: add this piece again; its hands and practice are \
-             lost."
+            "This practice choice was not saved: add this piece again; its hands and practice may \
+             be lost."
         ));
         assert_eq!(std::fs::read_to_string(&metadata).unwrap(), "not json");
     }
