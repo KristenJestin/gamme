@@ -27,6 +27,7 @@ use crate::library::Piece;
 use crate::main_button::MainButton;
 use crate::meter;
 use crate::piano_here::{self, NoPiano};
+use crate::piece_list::{self, YOURS};
 use crate::repository::LEVELS;
 use crate::run_end::star_icons;
 use crate::shelf::{Fetch, Row, Shelf};
@@ -49,6 +50,9 @@ pub struct OpenHelp;
 
 /// The home screen asks for the page of the pieces, at a level or not.
 pub struct OpenPieces(pub Option<u8>);
+
+/// The home screen asks for the player's own pieces.
+pub struct OpenYours;
 
 /// Files were dropped on the home screen, to be imported.
 pub struct Import(pub Vec<PathBuf>);
@@ -99,6 +103,7 @@ pub struct Home {
 impl EventEmitter<OpenSettings> for Home {}
 impl EventEmitter<OpenHelp> for Home {}
 impl EventEmitter<OpenPieces> for Home {}
+impl EventEmitter<OpenYours> for Home {}
 impl EventEmitter<Import> for Home {}
 
 /// What is done now, by what the shelf holds.
@@ -535,13 +540,15 @@ impl Home {
         let shown = cells.len();
         let columns = if tight || shown == 1 { 1 } else { 2 };
         if count > 1 {
+            // Those of the list it opens.
+            let yours = piece_list::places(shelf).0[YOURS].len();
             let all = cell(
                 "home-all".to_owned(),
                 "All your pieces".to_owned(),
-                Some(format!("{count}, the last played first")),
+                Some(format!("{yours}, the last played first")),
                 None,
             );
-            let all = all.on_click(cx.listener(|_, _, _, cx| cx.emit(OpenPieces(None))));
+            let all = all.on_click(cx.listener(|_, _, _, cx| cx.emit(OpenYours)));
             // Alone on its line, it takes all of it.
             cells.push(all.when(shown.is_multiple_of(columns), |all| {
                 all.col_span(columns as u16)
@@ -945,7 +952,7 @@ mod tests {
         TestAppContext, VisualTestContext, Window, point, px, size,
     };
 
-    use super::{Home, OpenHelp, OpenPieces, OpenSettings};
+    use super::{Home, OpenHelp, OpenPieces, OpenSettings, OpenYours};
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
     use crate::library::Piece;
@@ -1090,6 +1097,11 @@ mod tests {
             let to = asked.clone();
             cx.subscribe(&home, move |_, OpenPieces(level), _| {
                 say(&to, format!("pieces {level:?}"));
+            })
+            .detach();
+            let to = asked.clone();
+            cx.subscribe(&home, move |_, _: &OpenYours, _| {
+                say(&to, "yours".to_owned())
             })
             .detach();
             let to = asked.clone();
@@ -1325,7 +1337,7 @@ mod tests {
             assert!(!shown.has(SharedString::from(format!("home-piece-{}", others[4].id))));
             shown.click("home-all");
             shown.click("home-choose");
-            assert_eq!(shown.asked(), ["pieces None", "pieces None"]);
+            assert_eq!(shown.asked(), ["yours", "pieces None"]);
             shown.click("home-main");
             let wanted = match piano {
                 true => format!("play {}", first.title),

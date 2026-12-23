@@ -66,7 +66,7 @@ pub struct Screens {
     toasts: Entity<ToastStack>,
     /// A newer build looked for, said and installed; told when a piece is open.
     updates: Entity<Updates>,
-    _asked: [Subscription; 9],
+    _asked: [Subscription; 10],
 }
 
 impl Screens {
@@ -120,6 +120,13 @@ impl Screens {
             window,
             |this, _, home::OpenPieces(level), window, cx| this.pieces(*level, window, cx),
         );
+        let open_yours = cx.subscribe_in(&home, window, |this, _, home::OpenYours, window, cx| {
+            this.home.update(cx, |home, cx| home.leave(cx));
+            this.pieces
+                .update(cx, |page, cx| page.enter_yours(window, cx));
+            this.screen = Screen::Pieces;
+            cx.notify();
+        });
         let import = cx.subscribe_in(&home, window, |this, _, home::Import(paths), window, cx| {
             this.pieces(None, window, cx);
             let paths = paths.clone();
@@ -156,6 +163,7 @@ impl Screens {
                 play,
                 listen,
                 open_pieces,
+                open_yours,
                 import,
                 leave_pieces,
                 open_repositories,
@@ -312,7 +320,7 @@ mod tests {
     use super::Screens;
     use crate::midi_in::MidiIn;
     use crate::midi_out::testing::FakePorts;
-    use crate::repositories::testing::World;
+    use crate::repositories::testing::{World, score};
     use crate::shelf::Shelf;
     use crate::updates::Updates;
     use crate::{pixel, theme};
@@ -365,6 +373,37 @@ mod tests {
             back(cx, "pieces-back");
             assert_eq!(shows(cx), "home-choose");
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_row_of_the_players_pieces_opens_them_the_last_played_first(cx: &mut TestAppContext) {
+        let world = World::new();
+        let library = world.library();
+        let mut ids = Vec::new();
+        for (name, played) in [("never", None), ("before", Some(10)), ("last", Some(20))] {
+            let file = world.home.path().join(format!("{name}.musicxml"));
+            std::fs::write(&file, score(name)).unwrap();
+            let piece = library.import(&file).unwrap();
+            if let Some(at) = played {
+                library.mark_played(&piece.id, at).unwrap();
+            }
+            ids.insert(
+                0,
+                gpui_kit::SharedString::from(format!("piece-{}", piece.id)),
+            );
+        }
+        let cx = window(&world, cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.click("home-all", cx));
+        cx.run_until_parked();
+        let places = cx.update(|window, _| {
+            let place = |id: gpui_kit::SharedString| {
+                let bounds = window.find(id).bounds();
+                (bounds.top(), bounds.left())
+            };
+            ids.into_iter().map(place).collect::<Vec<_>>()
+        });
+        assert!(places.is_sorted(), "{places:?}");
     }
 
     #[gpui_kit::test]

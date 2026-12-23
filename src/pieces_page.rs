@@ -876,6 +876,34 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_piece_not_here_is_the_players_only_when_begun(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[2]);
+        // Those of another list have no level.
+        publish_at(&world, ADDRESS, &["e", "f"]);
+        relist(&world, ADDRESS, |pieces| {
+            for piece in pieces {
+                piece.as_object_mut().unwrap().remove("level");
+            }
+        });
+        let added = world.add();
+        world.all(&added);
+        let library = world.library();
+        for piece in library.list() {
+            if piece.title == "Study e" {
+                let step = BTreeSet::from([("a passage".to_owned(), 1)]);
+                world.store().pass_steps(&piece.id, &step).unwrap();
+            }
+            library.remove(&piece.id).unwrap();
+        }
+        let mut shown = page(&world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(titles[YOURS], ["Study e"]);
+        assert_eq!(titles[0], ["Study 0", "Study 1"]);
+        assert_eq!(shown.page.read_with(shown.cx, |page, _| page.count), 3);
+    }
+
+    #[gpui_kit::test]
     fn one_piece_is_kept_for_offline_by_its_menu(cx: &mut TestAppContext) {
         let world = World::new();
         publish_levels(&world, &[2, 1]);

@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, EventEmitter};
 
-use crate::library::{Library, Piece};
+use crate::library::{self, Library, Piece};
 use crate::piece_file;
 use crate::progress::{Glance, Store};
 use crate::repositories::{
@@ -116,7 +116,22 @@ enum Then {
 struct Read {
     pieces: Vec<Piece>,
     glances: HashMap<String, Glance>,
+    begun: HashSet<Place>,
     repositories: Vec<Repository>,
+}
+
+/// The pieces of the lists that have a progress kept, here or removed since: under the id a download
+/// gives them, or that of their file imported ([`Repositories`] chooses between the two).
+fn begun(store: &Store, repositories: &[Repository]) -> HashSet<Place> {
+    let places = repositories.iter().flat_map(|repository| {
+        repository.entries().iter().filter_map(|entry| {
+            let named = library::sum(format!("{}\n{}", repository.id, entry.key).as_bytes());
+            let ids = [library::id_of(&named), library::id_of(&entry.sha256)];
+            let begun = ids.iter().any(|id| store.has(id));
+            begun.then(|| (repository.id.clone(), entry.key.clone()))
+        })
+    });
+    places.collect()
 }
 
 pub struct Shelf {
@@ -127,6 +142,8 @@ pub struct Shelf {
     pub pieces: Vec<Piece>,
     /// What was kept of each piece's runs, by its id.
     pub glances: HashMap<String, Glance>,
+    /// The pieces of the lists the player began.
+    begun: HashSet<Place>,
     pub sources: Vec<Repository>,
     /// Every piece of every list, in order.
     rows: Vec<Row>,
@@ -188,6 +205,7 @@ impl Shelf {
             store,
             pieces: Vec::new(),
             glances: HashMap::new(),
+            begun: HashSet::new(),
             sources: Vec::new(),
             rows: Vec::new(),
             fetches: HashMap::new(),
@@ -242,13 +260,18 @@ impl Shelf {
                 .spawn(async move {
                     let mut pieces = library.list();
                     pieces.iter_mut().for_each(clean);
+                    let repositories = repositories.map(|all| all.list()).unwrap_or_default();
                     Read {
+                        begun: store
+                            .as_ref()
+                            .map(|store| begun(store, &repositories))
+                            .unwrap_or_default(),
                         glances: store
                             .map(|store| {
                                 store.glances(pieces.iter().map(|piece| piece.id.as_str()))
                             })
                             .unwrap_or_default(),
-                        repositories: repositories.map(|all| all.list()).unwrap_or_default(),
+                        repositories,
                         pieces,
                     }
                 })
@@ -265,6 +288,7 @@ impl Shelf {
                 }
                 this.pieces = read.pieces;
                 this.glances = read.glances;
+                this.begun = read.begun;
                 this.sources = read.repositories;
                 this.loaded = true;
                 this.settle();
@@ -343,6 +367,11 @@ impl Shelf {
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// Whether the player began the piece `place`, here or removed since.
+    pub fn is_begun(&self, place: &Place) -> bool {
+        self.begun.contains(place)
     }
 
     /// The pieces of a level, Gamme's own first.
