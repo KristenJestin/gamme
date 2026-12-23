@@ -489,7 +489,7 @@ pub struct Store {
 static CHANGES: Mutex<()> = Mutex::new(());
 
 /// The turn of one change, over when it goes.
-struct Turn {
+pub(crate) struct Turn {
     /// The progress folder, locked; none where folders cannot be.
     folder: Option<fs::File>,
     _process: MutexGuard<'static, ()>,
@@ -775,9 +775,14 @@ impl Store {
         any
     }
 
+    /// Where the files are, `daily.rs`'s among them.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// Waits until no other change is under way: as long as it takes in this process, where each
     /// one ends, then for [`WAIT`] at most in another, which may be stuck.
-    fn turn(&self) -> io::Result<Turn> {
+    pub(crate) fn turn(&self) -> io::Result<Turn> {
         let process = CHANGES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
