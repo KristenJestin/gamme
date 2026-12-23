@@ -70,7 +70,7 @@ use crate::falling::faded;
 use crate::icons;
 use crate::keyboard::{Keyboard, Lights};
 use crate::ladder::Ladder;
-use crate::library::{self, Library, Piece, Source};
+use crate::library::{self, Library, Piece};
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{PortInfo, Ports};
 use crate::passages::{self, Passage};
@@ -231,9 +231,6 @@ const HANDS_SHARE: f32 = 0.2;
 /// hands together.
 const LOW: Pixels = px(720.);
 
-/// Under this width, the views and the switch beside them leave what is not saved no room to be read.
-const NARROW: Pixels = px(900.);
-
 /// What the panel says of hands kept that do not fit the piece.
 const HANDS_UNFIT: &str =
     "The hands saved for this piece do not fit this score, so they were not used.";
@@ -283,6 +280,11 @@ impl Unsaved {
         let damaged = error
             .get_ref()
             .and_then(|error| error.downcast_ref::<library::Damaged>());
+        let gone = error.kind() == io::ErrorKind::NotFound && ours && in_library;
+        // Nothing of it comes back: what is lost goes without saying.
+        if *anew == Anew::Unlisted && (damaged.is_some() || gone) {
+            return format!("{what}: {}.", anew.then(None));
+        }
         if let Some(library::Damaged { lost, .. }) = damaged
             && !lost.is_empty()
         {
@@ -295,7 +297,7 @@ impl Unsaved {
             io::ErrorKind::InvalidData if damaged.is_some() => {
                 return format!("{what}: {}.", anew.then(Some(again)));
             }
-            io::ErrorKind::NotFound if ours && in_library => {
+            io::ErrorKind::NotFound if gone => {
                 let anew = anew.then(None);
                 return format!("{what}: {anew}; its hands and practice are lost.");
             }
@@ -317,6 +319,8 @@ enum Anew {
     Add,
     /// It comes from a repository, with what it needs first.
     Download(Needs),
+    /// Its repository no longer lists it: it does not come back, and its file makes another piece.
+    Unlisted,
 }
 
 impl Anew {
@@ -326,10 +330,16 @@ impl Anew {
     const NAME: usize = 32;
 
     /// Blocking.
-    fn of(library: &Library, source: Option<&Source>) -> Self {
-        source.map_or(Self::Add, |source| {
-            Self::Download(repositories::needs(library, source))
-        })
+    fn of(library: &Library, piece: &Piece) -> Self {
+        let Some(source) = &piece.source else {
+            return Self::Add;
+        };
+        match repositories::needs(library, source) {
+            // The player had imported that very file first: added again, it is this piece.
+            Needs::Listing if piece.id == library::id_of(&source.sha256) => Self::Add,
+            Needs::Listing => Self::Unlisted,
+            needs => Self::Download(needs),
+        }
     }
 
     /// What the player does, in order, and `last` after it.
@@ -348,11 +358,15 @@ impl Anew {
                 Some(format!("add the repository “{said}” back"))
             }
             Self::Download(Needs::Repository(None)) => Some("add its repository back".to_owned()),
-            Self::Download(Needs::Nothing) | Self::Add => None,
+            Self::Download(_) | Self::Add | Self::Unlisted => None,
         };
         let piece = match self {
             Self::Add => "add this piece again",
             Self::Download(_) => "download this piece again",
+            Self::Unlisted => {
+                "this piece's repository no longer lists it; if you have its file, add it as a new \
+                 piece"
+            }
         };
         match (first, last) {
             (None, None) => piece.to_owned(),
@@ -1169,15 +1183,13 @@ impl PlayScreen {
         let (asked, heard) = (self.asked.clone(), self.heard.clone());
         let title = self.title.clone();
         let library = self.opening.library.as_ref();
-        let from = library.map(|(library, piece)| (library.clone(), piece.source.clone()));
+        let from = library.cloned();
         let written = cx.background_executor().spawn(async move {
             let (number, written) = write()?;
             let written = written.map_err(|error| {
                 eprintln!("gamme: {what:?} not saved: {error}");
                 // As it is now: the repository may have been removed since the piece was opened.
-                let anew = from.map_or(Anew::Add, |(library, source)| {
-                    Anew::of(&library, source.as_ref())
-                });
+                let anew = from.map_or(Anew::Add, |(library, piece)| Anew::of(&library, &piece));
                 (error, anew)
             });
             Some((number, written))
@@ -1502,14 +1514,15 @@ impl PlayScreen {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // In the place of the status, beside the views or beside the way back: the piece keeps its
-        // room. A window too narrow for it cuts it.
-        let unsaved = |lines: usize, line: DefiniteLength| {
+        // Beside the way back, or in the place of the status when there is no score: the piece keeps
+        // its room. A window too narrow for it cuts it.
+        let unsaved = |lines: usize, line: DefiniteLength, over: Pixels| {
             self.unsaved.last().map(|(_, said)| {
                 div()
                     .id("play-unsaved")
                     .aria_label(said.clone())
                     .ui_text()
+                    .pt(over)
                     .line_height(line)
                     .line_clamp(lines)
                     .text_ellipsis()
@@ -1518,11 +1531,12 @@ impl PlayScreen {
                     .test_support()
             })
         };
-        let beside = |unsaved| div().flex_1().min_w_0().child(unsaved);
         let scored = matches!(&self.state, State::Ready(ready) if ready.score.is_some());
-        let narrow = scored && window.viewport_size().width < NARROW;
-        // Two lines of it are no higher than the button.
-        let above = narrow.then(|| unsaved(2, px(15.).into())).flatten();
+        // Not beside the views: the switch that comes there leaves it no room to be read. Two lines of
+        // it are no higher than the button, but the accent of a capital is over such a line, where it
+        // would be cut: its room is taken from what is over the row.
+        let accent = px(3.);
+        let above = scored.then(|| unsaved(2, px(15.).into(), accent)).flatten();
         // In a row of its own, the button keeps its size rather than the header's width.
         let crumb = div()
             .w_full()
@@ -1530,7 +1544,7 @@ impl PlayScreen {
             .items_center()
             .gap(space::LG)
             .child(back)
-            .children(above.map(beside));
+            .children(above.map(|unsaved| div().flex_1().min_w_0().mt(-accent).child(unsaved)));
         let mut header = PageHeader::new("play-header", self.title.clone())
             .crumb(crumb)
             .path(file);
@@ -1546,7 +1560,7 @@ impl PlayScreen {
         if !status.is_empty() {
             // One line is as high as the status, and a piece with no score to keep in place gives
             // way to a second.
-            header = match unsaved(2, relative(1.5)) {
+            header = match unsaved(2, relative(1.5), px(0.)) {
                 Some(unsaved) => header.below(div().w_full().child(unsaved)),
                 None => header.below(div().ui_text().text_color(p.mute).child(status)),
             };
@@ -1582,22 +1596,13 @@ impl PlayScreen {
                 });
                 header = header.below(
                     div()
-                        // Not as wide as what it says: what is not saved wraps in it.
-                        .w_full()
                         .flex()
                         .items_center()
                         // The switch's height: the row keeps it as it comes and goes.
                         .min_h(px(32.))
                         .gap(space::LG)
                         .child(views)
-                        .children(back)
-                        // Two lines of it are no higher than the views.
-                        .children(
-                            (!narrow)
-                                .then(|| unsaved(2, px(16.).into()))
-                                .flatten()
-                                .map(beside),
-                        ),
+                        .children(back),
                 );
             }
             // A score without a note has no part to give.
@@ -1876,7 +1881,8 @@ mod tests {
     use gpui_design_system::{Identity, Theme, ToastStack, space};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
+        Bounds, ElementId, Entity, Pixels, SharedString, TestAppContext, VisualTestContext, px,
+        size,
     };
 
     use super::{
@@ -3300,6 +3306,8 @@ mod tests {
             ),
         ] {
             assert_eq!(what.said(&error, &Anew::Add), said);
+            // Where the piece comes from is no matter: its own file is not what failed.
+            assert_eq!(what.said(&error, &Anew::Unlisted), said);
         }
     }
 
@@ -3433,6 +3441,69 @@ mod tests {
         assert!(table.says(
             "This practice choice was not saved: download this piece again; its hands and practice \
              are lost."
+        ));
+    }
+
+    /// The list kept in the folder of a repository, with this one piece in it.
+    fn lists(repository: &Path, key: &str) {
+        let list = format!(
+            r#"{{"format":1,"name":"Example Études","pieces":[{{"id":"{key}","title":"Study",
+            "source":"Written for this list","licence":"CC0 1.0","file":"study.mid","bytes":9,
+            "sha256":"{}"}}]}}"#,
+            "0".repeat(64)
+        );
+        std::fs::write(repository.join("list.json"), list).unwrap();
+    }
+
+    /// Its repository is here and its list, read since, has it no more: it is not downloaded again.
+    #[gpui_kit::test]
+    fn a_damaged_piece_no_longer_listed_is_not_to_be_downloaded_again(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        let repository = downloaded_from(&mut table, "Example Études");
+        let metadata = table.home.path().join("library").join(&table.id);
+        let metadata = metadata.join("piece.json");
+        let text = std::fs::read_to_string(&metadata).unwrap();
+        let unlisted = "This practice choice was not saved: this piece's repository no longer lists \
+                        it; if you have its file, add it as a new piece.";
+        lists(&repository, "2");
+        // Some of it is damaged, all of it, then it is gone: nothing of it comes back.
+        std::fs::write(&metadata, text.replacen("\"title\"", "\"tit", 1)).unwrap();
+        table.press("h");
+        assert!(table.says(unlisted));
+        std::fs::write(&metadata, "not json").unwrap();
+        table.press("h");
+        assert!(table.says(unlisted));
+        std::fs::remove_file(&metadata).unwrap();
+        table.press("h");
+        assert!(table.says(unlisted));
+
+        lists(&repository, "1");
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: download this piece again; its hands and practice \
+             are lost."
+        ));
+    }
+
+    /// The player had imported the very file before it was downloaded: added again, it is this piece.
+    #[gpui_kit::test]
+    fn a_damaged_piece_no_longer_listed_that_was_imported_is_to_be_added_again(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = off_the_ladder(cx);
+        let repository = downloaded_from(&mut table, "Example Études");
+        lists(&repository, "2");
+        let sum = format!("{}{}", table.id, "0".repeat(40));
+        table.screen.update(table.cx, |screen, _| {
+            let (_, piece) = screen.opening.library.as_mut().unwrap();
+            piece.source.as_mut().unwrap().sha256 = sum;
+        });
+        let metadata = table.home.path().join("library").join(&table.id);
+        std::fs::write(metadata.join("piece.json"), "not json").unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: add this piece again; its hands and practice may \
+             be lost."
         ));
     }
 
@@ -3677,6 +3748,33 @@ mod tests {
         );
     }
 
+    /// Not only its room: how many lines the whole of it takes there. The letters of the tests are
+    /// wider than those of the window.
+    #[gpui_kit::test]
+    fn what_is_not_saved_is_read_to_its_end_with_the_switch_there(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        for (width, height) in [(900., 560.), (1000., 700.), (1100., 700.)] {
+            table.resize(width, height);
+            assert!(table.has("play-notes-back"));
+            let said = SharedString::from(longest());
+            table.screen.update(table.cx, |screen, cx| {
+                screen.unsaved = vec![(Unsaved::Run, said.clone())];
+                cx.notify();
+            });
+            table.settle();
+            let room = table.bounds("play-unsaved").size.width;
+            let lines = table.cx.update(|window, _| {
+                let run = window.text_style().to_run(said.len());
+                let size = px(gpui_design_system::typography::BODY);
+                let shaped = window
+                    .text_system()
+                    .shape_text(said, size, &[run], Some(room), None);
+                shaped.unwrap()[0].wrap_boundaries().len() + 1
+            });
+            assert!(lines <= 2, "{lines} lines in {room:?} at {width}");
+        }
+    }
+
     /// A repository whose list takes Gamme's name is named by its address, which is all there is to
     /// add it back with.
     #[test]
@@ -3693,7 +3791,8 @@ mod tests {
         let gone = std::io::Error::new(std::io::ErrorKind::NotFound, "no such piece");
         let said = Unsaved::Practice.said(&gone, &anew);
         assert!(said.contains("Étud…” back, then"), "{said}");
-        said
+        // As a damaged one says it, which is a little longer.
+        said.replace("are lost", "may be lost")
     }
 
     /// A MIDI file has no views: what is not saved is under its title, where one line is too short.
@@ -3713,7 +3812,7 @@ mod tests {
         assert_eq!(height(longest()), one * 2.);
     }
 
-    /// A long sentence, where the least room is left to it.
+    /// A long sentence, over the views and the switch.
     #[gpui_kit::test]
     fn what_is_not_saved_takes_no_room_from_the_piece(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
@@ -3729,8 +3828,8 @@ mod tests {
         let said = table.bounds("play-unsaved");
         let back = table.bounds("play-notes-back");
         assert!(
-            said.right() <= px(900.) && said.left() >= back.right(),
-            "{said:?} after {back:?}"
+            said.right() <= px(900.) && said.bottom() <= back.top(),
+            "{said:?} over {back:?}"
         );
         assert_eq!(table.bounds("score-scroll"), place);
     }
