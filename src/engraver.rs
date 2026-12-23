@@ -601,6 +601,8 @@ fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
                     (Some(unit), _) => unit,
                     (None, Some("cut")) => 2.,
                     (None, Some("common")) => 4.,
+                    // As Verovio puts a group together (`build.rs` of verovio-sys).
+                    (None, _) if within("meterSigGrp").is_some() => 4.,
                     (None, _) => unit,
                 };
                 // Of several meters, the beats are the shortest ones (3/8 + 2/4), but the first

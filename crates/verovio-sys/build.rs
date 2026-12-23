@@ -48,7 +48,7 @@ const SOURCES: [&str; 6] = [
 
 /// The sources compiled otherwise than Verovio wrote them, each with its corrections:
 /// [`corrected`].
-const CORRECTED: [(&str, &[(&str, &str)]); 15] = [
+const CORRECTED: [(&str, &[(&str, &str)]); 18] = [
     ("src/iomusxmlinput.cpp", &CORRECTIONS),
     ("src/midifunctor.cpp", &TIMING_CORRECTIONS),
     ("src/keysig.cpp", &[KEY_OF_NO_STEP]),
@@ -69,7 +69,10 @@ const CORRECTED: [(&str, &[(&str, &str)]); 15] = [
     ),
     ("src/timeinterface.cpp", &[START_OF_GROUP, END_OF_GROUP]),
     ("src/drawinginterface.cpp", &[BEAM_OF_NO_DURATION]),
-    ("src/view_page.cpp", &[MARK_OF_NO_START]),
+    ("src/view_page.cpp", &[MARK_OF_NO_START, SIGN_OF_A_GROUP]),
+    ("src/view_element.cpp", &[COUNT_OF_NO_UNIT]),
+    ("src/metersiggrp.cpp", &METERS_OF_A_GROUP),
+    ("src/doc.cpp", &[LINK_TO_THE_END, LINKS_FOLLOWED]),
 ];
 
 fn main() {
@@ -215,7 +218,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 42] = [
+const CORRECTIONS: [(&str, &str); 44] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -240,6 +243,8 @@ const CORRECTIONS: [(&str, &str); 42] = [
     NOTE_OCTAVE,
     GRACE_TIE,
     STAVES_READ,
+    STAVES_LATE,
+    STAVES_GATHERED,
     OCTAVE_OF_NO_STAFF,
     BACK_TO_START,
     FRET_TOO_LOW,
@@ -587,6 +592,54 @@ const GRACE_HOLD: (&str, &str) = (
 const STAVES_READ: (&str, &str) = (
     "        nbStaves = staves.node().text().as_int();",
     "        nbStaves = std::clamp(staves.node().text().as_int(), 1, 16);",
+);
+
+/// A part has the staves its first attributes say, but it may say them later, when its left hand comes
+/// in (#153). They are said at once, each with its first clef, unless notes of its come before that
+/// one.
+const STAVES_LATE: (&str, &str) = (
+    "short int MusicXmlInput::ReadMusicXmlPartAttributesAsStaffDef(\n",
+    r#"static void DeclareStavesAtOnce(pugi::xml_node part)
+{
+    pugi::xml_node first = part.child("measure").child("attributes");
+    if (!first) return;
+    const auto said = [](pugi::xml_node staves) { return staves ? std::clamp(staves.text().as_int(), 1, 16) : 1; };
+    const int declared = said(first.child("staves"));
+    int most = declared;
+    std::map<int, pugi::xml_node> clefs;
+    std::set<int> started;
+    for (pugi::xml_node measure : part.children("measure")) {
+        for (pugi::xml_node child : measure.children()) {
+            const std::string name = child.name();
+            if (name == "note") {
+                started.insert(child.child("staff").text().as_int(1));
+            }
+            if (name != "attributes") continue;
+            for (pugi::xml_node staves : child.children("staves")) most = std::max(most, said(staves));
+            for (pugi::xml_node clef : child.children("clef")) {
+                const int staff = clef.attribute("number").as_int(1);
+                if (!started.contains(staff)) clefs.emplace(staff, clef);
+            }
+        }
+    }
+    if (most == declared) return;
+    pugi::xml_node staves = first.child("staves");
+    if (!staves) staves = first.append_child("staves");
+    staves.text().set(most);
+    for (const auto &[staff, clef] : clefs) {
+        if ((staff <= declared) || (staff > most) || (clef.parent() == first)) continue;
+        first.append_copy(clef);
+        clef.parent().remove_child(clef);
+    }
+}
+
+short int MusicXmlInput::ReadMusicXmlPartAttributesAsStaffDef(
+"#,
+);
+
+const STAVES_GATHERED: (&str, &str) = (
+    "    // First get the number of staves in the part\n",
+    "    DeclareStavesAtOnce(node.parent());\n    // First get the number of staves in the part\n",
 );
 
 /// The octaves of an octave line were written at the number of its staff, one its part does not have
@@ -1012,6 +1065,97 @@ const LINE_OF_NO_LAYER: (&str, &str) = (
 const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
     "    assert(drawingStaffDef);\n\n    m_notationType = (drawingStaffDef->HasNotationtype())",
     "    m_notationType = (drawingStaffDef && drawingStaffDef->HasNotationtype())",
+);
+
+/// A meter of a group that shows its sign only (`@sym`) was left out of the drawing.
+const SIGN_OF_A_GROUP: (&str, &str) = (
+    "|| !meterSig->HasCount());",
+    "|| !(meterSig->HasCount() || meterSig->HasSym()));",
+);
+
+/// A meter that says no unit was drawn over the number that stands for none.
+const COUNT_OF_NO_UNIT: (&str, &str) = (
+    "meterSig, meterSig->GetUnit(), staff, fontName)",
+    "meterSig, meterSig->HasUnit() ? meterSig->GetUnit() : 0, staff, fontName)",
+);
+
+/// The meters of a group are put together by their units, and one may say none (#153): it is its sign's,
+/// or else a quarter, as Verovio takes a meter alone. What they make says both its count and its unit.
+const METERS_OF_A_GROUP: [(&str, &str); 5] = [
+    (
+        "MeterSig *MeterSigGrp::GetSimplifiedMeterSig() const\n{\n",
+        r"static int UnitOf(const MeterSig *meterSig)
+{
+    if (meterSig->HasUnit() && (meterSig->GetUnit() > 0)) return meterSig->GetUnit();
+    return meterSig->HasSym() ? meterSig->GetSymImplicitUnit() : 4;
+}
+
+MeterSig *MeterSigGrp::GetSimplifiedMeterSig() const
+{
+",
+    ),
+    (
+        "(double)firstMeterSig->GetTotalCount() / (double)firstMeterSig->GetUnit();",
+        "(double)firstMeterSig->GetTotalCount() / (double)UnitOf(firstMeterSig);",
+    ),
+    (
+        "(double)secondMeterSig->GetTotalCount() / (double)secondMeterSig->GetUnit();",
+        "(double)secondMeterSig->GetTotalCount() / (double)UnitOf(secondMeterSig);",
+    ),
+    (
+        r"                if (meterSig->GetUnit() > maxUnit) maxUnit = meterSig->GetUnit();
+            });
+
+            newMeterSig = vrv_cast<MeterSig *>((*it)->Clone());
+            if (newMeterSig->GetUnit() < maxUnit) {
+                const int ratio = maxUnit / newMeterSig->GetUnit();
+",
+        r"                maxUnit = std::max(maxUnit, UnitOf(meterSig));
+            });
+
+            newMeterSig = vrv_cast<MeterSig *>((*it)->Clone());
+            const int unit = UnitOf(newMeterSig);
+            if (!newMeterSig->HasCount()) {
+                newMeterSig->SetCount({ { newMeterSig->GetTotalCount() }, MeterCountSign::None });
+            }
+            newMeterSig->SetUnit(unit);
+            if (unit < maxUnit) {
+                const int ratio = maxUnit / unit;
+",
+    ),
+    (
+        "                const int currentUnit = meterSig->GetUnit();\n",
+        "                const int currentUnit = UnitOf(meterSig);\n",
+    ),
+];
+
+/// What stands for an element that stands for another was read as nothing: Verovio follows one link
+/// only, not to go round for ever. Each is made to lead to the last (#153): `piece_file.rs` lets
+/// through none that leads back, and this stops all the same.
+const LINK_TO_THE_END: (&str, &str) = (
+    "namespace vrv {\n",
+    r"namespace vrv {
+
+static void LinkToTheEnd(Object *object)
+{
+    LinkingInterface *linking = object->GetLinkingInterface();
+    if (linking && linking->GetSameasLink()) {
+        Object *end = linking->GetSameasLink();
+        for (int followed = 0; followed < 1000000; ++followed) {
+            LinkingInterface *next = end->GetLinkingInterface();
+            if (!next || !next->GetSameasLink()) break;
+            end = next->GetSameasLink();
+        }
+        linking->SetSameasLink(end);
+    }
+    for (Object *child : object->GetChildren()) LinkToTheEnd(child);
+}
+",
+);
+
+const LINKS_FOLLOWED: (&str, &str) = (
+    "    /************ Resolve @plist ************/\n",
+    "    LinkToTheEnd(root);\n\n    /************ Resolve @plist ************/\n",
 );
 
 /// Each of [`CORRECTED`] with its corrections, in `out`.

@@ -410,14 +410,22 @@ fn musicxml_makes_sense(document: &Document) -> bool {
     let (mut voices, mut words) = (HashSet::new(), HashSet::new());
     for (which, part) in parts.into_iter().enumerate() {
         let measures: Vec<_> = part.children().filter(|node| is(node, "measure")).collect();
-        let staves = measures
-            .first()
-            .and_then(|&first| child(child(first, "attributes")?, "staves"))
-            .map_or(Some(1), number)
-            .filter(|staves| (1..=MAX_STAVES).contains(staves));
-        let Some(staves) = staves.filter(|_| measures.len() <= MAX_MEASURES) else {
+        // Said at any time: Verovio is given the most of them from the start (`build.rs` of
+        // verovio-sys).
+        let said = measures
+            .iter()
+            .flat_map(|measure| measure.children().filter(|node| is(node, "attributes")))
+            .flat_map(|node| node.children().filter(|node| is(node, "staves")));
+        let mut staves = 1;
+        for said in said.map(number) {
+            match said {
+                Some(said @ 1..=MAX_STAVES) => staves = staves.max(said),
+                _ => return false,
+            }
+        }
+        if measures.len() > MAX_MEASURES {
             return false;
-        };
+        }
         drawn += staves * measures.len() as i64;
         if drawn > MAX_DRAWN {
             return false;
@@ -654,8 +662,6 @@ fn mei_makes_sense(document: &Document) -> bool {
         .map(|node| node.id())
         .collect();
     let (mut notes, mut measures) = (0, 0);
-    // The elements that stand for another, with all they are in.
-    let mut standing = HashSet::new();
     // What each expansion plays, by its id, and what they all do.
     let mut expansions: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut played = Vec::new();
@@ -674,13 +680,17 @@ fn mei_makes_sense(document: &Document) -> bool {
             }
             // Drawn as its image is, by places the file may not give.
             "facsimile" => node.attribute("type").map(str::trim) != Some("transcription"),
-            // It takes them by turns, or divides by the unit of each. Its own only: it reads no other.
+            // It takes them by turns, or divides by the unit of each: the one it says, or the one of its
+            // sign or its count alone (`build.rs` of verovio-sys). Its own only: it reads no other.
             "meterSigGrp" => {
                 let mut meters = node.children().filter(|node| bare(node, "meterSig"));
                 match node.attribute("func") {
                     Some("alternating") => meters.next().is_some(),
                     Some("interchanging" | "mixed") => {
-                        let counts = |meter: Node| meter.attribute("unit").map_or(0, whole) > 0;
+                        let counts = |meter: Node| match meter.attribute("unit") {
+                            Some(unit) => whole(unit) > 0,
+                            None => ["sym", "count"].iter().any(|it| meter.has_attribute(*it)),
+                        };
                         meters.next().is_some_and(counts) && meters.all(counts)
                     }
                     _ => false,
@@ -708,21 +718,11 @@ fn mei_makes_sense(document: &Document) -> bool {
         if !sound || !counts || !(0..=10).contains(&dots) {
             return false;
         }
-        if node.attribute("sameas").is_some() {
-            standing.extend(node.ancestors().map(|above| above.id().get_usize()));
-        }
     }
     if notes > MAX_NOTES || measures > MAX_MEASURES {
         return false;
     }
-    let standing: HashSet<&str> = elements()
-        .filter(|node| standing.contains(&node.id().get_usize()))
-        .filter_map(|node| id(&node))
-        .collect();
-    let leads_back = elements()
-        .filter_map(|node| node.attribute("sameas")?.rsplit('#').next())
-        .any(|target| standing.contains(target));
-    if leads_back {
+    if !links_end(document) {
         return false;
     }
     // One that plays itself never ends.
@@ -737,6 +737,97 @@ fn mei_makes_sense(document: &Document) -> bool {
         }
     }
     true
+}
+
+/// Whether what stands for another element (`@sameas`) ends somewhere, and soon enough: Verovio reads
+/// the other in its place, and what that one holds stands for others in turn. One that leads back never
+/// ends, and each that holds two of the one before doubles the work.
+fn links_end(document: &Document) -> bool {
+    /// The most elements read in the place of others, all together.
+    const MAX_READ: usize = 1_000_000;
+    /// The most that are read one inside another: each goes deeper in the stack.
+    const MAX_INSIDE: usize = 100;
+
+    /// The elements of a name that others stand for. Verovio keeps one of those of the same name:
+    /// they are taken for one that holds what they all do.
+    #[derive(Default)]
+    struct Target {
+        /// How many elements it is read as, and how many are inside one another.
+        read: usize,
+        inside: usize,
+        /// Those it stands for, or that what it holds does, not yet counted.
+        left: usize,
+        /// Those that stand for it, or hold what does, and whether they hold it.
+        by: Vec<(usize, bool)>,
+    }
+
+    /// The name of what an element stands for.
+    fn target<'a>(node: &Node<'a, '_>) -> Option<&'a str> {
+        node.attribute("sameas")?.rsplit('#').next()
+    }
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    for name in document.descendants().filter_map(|node| target(&node)) {
+        let next = places.len();
+        places.entry(name).or_insert(next);
+    }
+    let mut targets: Vec<Target> = Vec::new();
+    targets.resize_with(places.len(), Target::default);
+    let place = |node: &Node| {
+        let id = node.attribute(("http://www.w3.org/XML/1998/namespace", "id"))?;
+        places.get(id).copied()
+    };
+    let (mut held, mut linked) = (0, 0);
+    for node in document.descendants().filter(Node::is_element) {
+        if let Some(at) = place(&node) {
+            // Each is read once at least.
+            let elements = node.descendants().filter(Node::is_element);
+            let count = elements.take(MAX_READ - held + 1).count();
+            held += count;
+            targets[at].read += count;
+        }
+        if let Some(to) = target(&node).and_then(|name| places.get(name)) {
+            for above in node.ancestors() {
+                if let Some(at) = place(&above) {
+                    linked += 1;
+                    targets[at].left += 1;
+                    targets[*to].by.push((at, above != node));
+                }
+            }
+        }
+        if held > MAX_READ || linked > MAX_READ {
+            return false;
+        }
+    }
+    // From those that stand for nothing on: what leads back is never reached.
+    let mut ready: Vec<usize> = (0..targets.len())
+        .filter(|&at| targets[at].left == 0)
+        .collect();
+    let mut ended = 0;
+    while let Some(at) = ready.pop() {
+        ended += 1;
+        let Target { read, inside, .. } = targets[at];
+        if read > MAX_READ || inside > MAX_INSIDE {
+            return false;
+        }
+        for (by, holds) in std::mem::take(&mut targets[at].by) {
+            let by_it = &mut targets[by];
+            by_it.read += read;
+            by_it.inside = by_it.inside.max(inside + usize::from(holds));
+            by_it.left -= 1;
+            if by_it.left == 0 {
+                ready.push(by);
+            }
+        }
+    }
+    let mut left = MAX_READ;
+    ended == targets.len()
+        && document.descendants().all(|node| {
+            let to = target(&node).and_then(|name| places.get(name));
+            let read = to.map_or(0, |&to| targets[to].read);
+            let fits = read <= left;
+            left = left.saturating_sub(read);
+            fits
+        })
 }
 
 fn read_midi(bytes: &[u8]) -> Result<Read, String> {
