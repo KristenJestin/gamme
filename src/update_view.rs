@@ -437,6 +437,47 @@ mod tests {
         assert!(there(cx, "update-restart"));
     }
 
+    const BETA_LOST: &str = "The update worked, but the Beta channel was not kept: choose it again \
+                             in Settings after the restart.";
+
+    #[gpui_kit::test]
+    fn a_channel_lost_by_an_update_is_said_and_the_update_is_ready(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        fake.keep_no_channel();
+        let (_, cx) = shown(&fake, true, cx);
+        assert!(!says(cx, BETA_LOST));
+        click(cx, "update-download");
+        assert_eq!(fake.installed(), "0.4.0");
+        assert!(says(cx, "Gamme 0.4.0 is ready"));
+        assert!(there(cx, "update-restart"));
+        assert!(!there(cx, "update-failure"), "the update did not fail");
+        assert!(says(cx, BETA_LOST));
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_kept_by_an_update_is_not_said_lost(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        let (_, cx) = shown(&fake, true, cx);
+        click(cx, "update-download");
+        assert!(says(cx, "Gamme 0.4.0 is ready"));
+        assert!(!says(cx, BETA_LOST));
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_kept_before_an_update_is_not_said_lost(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        fake.here().follow("beta").unwrap();
+        // It cannot be written again, but it is there.
+        fake.keep_no_channel();
+        let (_, cx) = shown(&fake, true, cx);
+        click(cx, "update-download");
+        assert!(says(cx, "Gamme 0.4.0 is ready"));
+        assert!(!says(cx, BETA_LOST));
+    }
+
     #[gpui_kit::test]
     fn the_dialog_is_not_there_without_anything_to_install(cx: &mut TestAppContext) {
         let fake = Fake::new("0.4.0", "stable", "main");

@@ -1528,6 +1528,12 @@ pub mod testing {
             copy_program(&self.here.binary, &says(version));
         }
 
+        /// No channel can be kept from now on; the one kept before is still read.
+        pub fn keep_no_channel(&self) {
+            let temp = format!("{CHOICE}.{}.tmp", std::process::id());
+            std::fs::create_dir_all(self.here.state.join(temp)).unwrap();
+        }
+
         pub fn requests(&self) -> usize {
             self.served.lock().unwrap().asked.len()
         }
@@ -2013,6 +2019,19 @@ mod tests {
             let _ = here.follow("stable");
         });
         assert!(becomes_held(&fake, false, LONG));
+    }
+
+    #[test]
+    #[should_panic(expected = "the folder was let go before the channel was kept")]
+    fn a_folder_let_go_before_the_save_is_seen_however_long_the_steps_before_take() {
+        let fake = Fake::new("0.3.0", "stable", "main");
+        held_while_kept(&fake, || {
+            let held = hold(fake.binary().parent().unwrap(), &Watch::default()).unwrap();
+            // The slow steps, longer than the check looks at the folder.
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(held);
+            let _ = remember(fake.here().state(), &Choice::default());
+        });
     }
 
     #[test]
