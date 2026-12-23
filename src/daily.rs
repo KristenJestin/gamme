@@ -11,18 +11,20 @@
 //!   it, two in a row start a new one; today takes nothing away before it is over. A day after today
 //!   (the clock was ahead) waits for its date to come.
 //! - **The file** is `daily.json` in the progress folder (`progress.rs`), changed under that folder's
-//!   turn and written whole: `{"version": 1, "goal": 10, "refused": false, "counted_to": 1767200000000,
-//!   "days": {"2025-12-31": {"ms": 620000, "goal": 10}}}`. `goal` is in minutes, 0 for none; that of
+//!   turn and written whole: `{"version": 1, "goal": 10, "refused": false, "recent":
+//!   [[1767200000000, 1767200620000]], "days": {"2025-12-31": {"ms": 620000, "goal": 10}}}`. `goal` is in minutes, 0 for none; that of
 //!   a day is the one it had, so that a tick stays when the goal changes. What cannot be read is put
 //!   aside before it is replaced, the keys not known here are written back, and a file of a newer
 //!   format is shown but never written, as for a piece's progress.
-//! - **Two windows** hear the same keyboard: `counted_to`, the last moment counted (in ms since the
-//!   epoch), keeps the same seconds from counting twice.
+//! - **Two windows** hear the same keyboard: `recent`, the times counted in the last day (in ms since
+//!   the epoch), keeps the same seconds from counting twice, in whichever order the saves come. Each
+//!   window reads the file again every [`SAVE_EVERY`], for the goal and the minutes of the other.
 //!
 //! [`Daily`] is one for the window, reached by [`current`]: it counts on the main thread, as the keys
 //! come out of their channel, and saves off it. What is not saved is kept and tried again.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
@@ -56,6 +58,9 @@ const SAVE_EVERY: Duration = Duration::from_secs(15);
 
 /// How often the time is looked at: the day may change, or a keyboard be plugged in.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// How long the times counted are remembered, in ms: a save may be as late.
+const REMEMBERED: i64 = 24 * 60 * 60 * 1_000;
 
 /// The format this version writes.
 const FORMAT: u64 = 1;
@@ -166,7 +171,8 @@ enum Change {
 struct Record {
     goal: u32,
     refused: bool,
-    counted_to: i64,
+    /// The times counted lately, apart from each other, the first first.
+    recent: Vec<(i64, i64)>,
     days: BTreeMap<Day, Played>,
     /// Why this version does not write it, when it does not.
     foreign: Option<io::ErrorKind>,
@@ -203,10 +209,10 @@ impl Record {
                 None => record.lossy = true,
             }
         }
-        if let Some(counted_to) = file.remove("counted_to") {
-            match counted_to.as_i64() {
-                Some(counted_to) => record.counted_to = counted_to,
-                None => record.lossy = true,
+        if let Some(recent) = file.remove("recent") {
+            match serde_json::from_value(recent) {
+                Ok(recent) => record.recent = recent,
+                Err(_) => record.lossy = true,
             }
         }
         match file.remove("days") {
@@ -232,7 +238,7 @@ impl Record {
         file.insert("version".into(), FORMAT.into());
         file.insert("goal".into(), self.goal.into());
         file.insert("refused".into(), self.refused.into());
-        file.insert("counted_to".into(), self.counted_to.into());
+        file.insert("recent".into(), serde_json::to_value(&self.recent)?);
         let mut days = Map::new();
         for (day, played) in &self.days {
             days.insert(day.date(), serde_json::to_value(played)?);
@@ -260,21 +266,37 @@ impl Record {
                 to,
                 goal,
             } => {
-                // Counted up to a moment that has not come, the clock was set back since.
-                let from = match self.counted_to <= now {
-                    true => from.max(self.counted_to),
-                    false => from,
-                };
-                if to <= from {
+                let new = self.remember(from, to, now);
+                if new == 0 {
                     return;
                 }
-                let goal = if self.goal > 0 { self.goal } else { goal };
                 let played = self.days.entry(day).or_default();
-                played.ms = played.ms.saturating_add((to - from) as u64);
-                played.goal = goal;
-                self.counted_to = to;
+                played.ms = played.ms.saturating_add(new);
+                // Turned off since, the day keeps the goal it had.
+                played.goal = if self.goal > 0 { self.goal } else { goal };
             }
         }
+    }
+
+    /// How much of the time from `from` to `to` was not counted yet, in ms; it is from now on.
+    fn remember(&mut self, from: i64, to: i64, now: i64) -> u64 {
+        // One that ends after now was counted before the clock was set back: it says nothing of the
+        // same hours come again.
+        self.recent
+            .retain(|(_, to)| (now.saturating_sub(REMEMBERED)..=now).contains(to));
+        let known = self.recent.iter();
+        let known = known.map(|(start, end)| (to.min(*end) - from.max(*start)).max(0));
+        let new = (to - from - known.sum::<i64>()).max(0) as u64;
+        self.recent.push((from, to));
+        self.recent.sort_unstable();
+        self.recent.dedup_by(|next, last| {
+            let touches = next.0 <= last.1;
+            if touches {
+                last.1 = last.1.max(next.1);
+            }
+            touches
+        });
+        new
     }
 
     /// The days that count, the first first.
@@ -326,9 +348,11 @@ fn load(store: &Store) -> Record {
 }
 
 /// Makes `changes` in the file, read again, one writer at a time whatever the process: what it holds
-/// then. Blocking.
-fn change(store: &Store, changes: &[Change], now: i64) -> io::Result<Record> {
+/// then. `now` is asked for once it is this one's turn, or what another wrote meanwhile would seem
+/// of a time to come. Blocking.
+fn change(store: &Store, changes: &[Change], now: impl Fn() -> i64) -> io::Result<Record> {
     let _turn = store.turn()?;
+    let now = now();
     let folder = store.folder();
     let (mut record, original) = match fs::read(folder.join(FILE)) {
         Ok(bytes) => (Record::parse(&bytes), Some(bytes)),
@@ -366,48 +390,67 @@ fn why(error: &io::Error) -> &'static str {
 /// The time the keys keep going, not counted yet.
 #[derive(Debug, Default)]
 struct Going {
-    /// Since when, and until when if no other key comes.
-    now: Option<(Instant, Instant)>,
+    now: Option<Span>,
     /// The times that ended.
-    over: Vec<(Instant, Instant)>,
+    over: Vec<Span>,
+}
+
+/// A time that keys kept going.
+#[derive(Clone, Copy, Debug)]
+struct Span {
+    from: Instant,
+    /// When it ends if no other key comes.
+    until: Instant,
+    /// `from` by the computer's clock then, in ms since the epoch: read later, after the computer
+    /// slept, it would be another moment.
+    at: i64,
+}
+
+impl Span {
+    fn ms(&self, now: Instant) -> i64 {
+        let to = self.until.min(now);
+        to.saturating_duration_since(self.from).as_millis() as i64
+    }
 }
 
 impl Going {
-    /// A key was struck.
-    fn key(&mut self, at: Instant) {
-        let from = match self.now {
-            Some((from, until)) if at <= until => from,
+    /// A key was struck `now`, which is `at` by the computer's clock.
+    fn key(&mut self, (now, at): (Instant, i64)) {
+        let until = now + KEEPS_GOING;
+        match &mut self.now {
+            Some(span) if now <= span.until => span.until = until,
             ended => {
-                self.over.extend(ended);
-                at
+                let from = now;
+                self.over.extend(ended.replace(Span { from, until, at }));
             }
-        };
-        self.now = Some((from, at + KEEPS_GOING));
+        }
     }
 
-    /// The times up to `now`, which are no longer to be counted.
-    fn take(&mut self, now: Instant) -> Vec<(Instant, Instant)> {
+    /// The times up to `now`, from when to when by the computer's clock: they are no longer to be
+    /// counted.
+    fn take(&mut self, (now, at): (Instant, i64)) -> Vec<(i64, i64)> {
         let mut spans = std::mem::take(&mut self.over);
-        if let Some((from, until)) = self.now {
-            spans.push((from, until.min(now)));
-            self.now = (now < until).then_some((now, until));
+        if let Some(span) = self.now {
+            spans.push(span);
+            let left = Span {
+                from: now,
+                at,
+                ..span
+            };
+            self.now = (now < span.until).then_some(left);
         }
-        spans
+        let times = spans.iter().map(|span| (span.at, span.at + span.ms(now)));
+        times.collect()
     }
 
     fn ms(&self, now: Instant) -> u64 {
-        let going = self.now.map(|(from, until)| (from, until.min(now)));
-        let spans = self.over.iter().copied().chain(going);
-        spans.map(|(from, to)| ms(from, to) as u64).sum()
+        let spans = self.over.iter().chain(&self.now);
+        spans.map(|span| span.ms(now) as u64).sum()
     }
 
     fn is_empty(&self) -> bool {
         self.now.is_none() && self.over.is_empty()
     }
-}
-
-fn ms(from: Instant, to: Instant) -> i64 {
-    to.saturating_duration_since(from).as_millis() as i64
 }
 
 /// The time from `from` to `to` (ms since the epoch), cut where a day ends.
@@ -435,10 +478,13 @@ fn by_day(from: i64, to: i64, day_of: impl Fn(i64) -> Day) -> Vec<(Day, i64, i64
     parts
 }
 
+/// Asked for off the main thread too.
+type Now = Arc<dyn Fn() -> (Instant, i64) + Send + Sync>;
+
 /// What the days are counted by.
 pub struct Clock {
     /// Now: an instant, and the computer's clock, in ms since the epoch.
-    now: Box<dyn Fn() -> (Instant, i64)>,
+    now: Now,
     /// The day of a moment, in ms since the epoch.
     day_of: Box<dyn Fn(i64) -> Day>,
 }
@@ -452,7 +498,7 @@ impl Clock {
             (Instant::now(), ms)
         };
         Self {
-            now: Box::new(now),
+            now: Arc::new(now),
             day_of: Box::new(|at| Day::of(at.div_euclid(1_000), ahead(at.div_euclid(1_000)))),
         }
     }
@@ -594,7 +640,7 @@ pub struct Daily {
     /// Whether a save is on its way, and how many were asked for.
     saving: bool,
     saves: u64,
-    /// When the last one was.
+    /// When the file was last written, or read for want of something to write.
     saved_at: Option<Instant>,
     /// What is said while the minutes are not saved.
     unsaved: Option<SharedString>,
@@ -637,10 +683,10 @@ impl Daily {
         cx.on_app_quit(|this, _| {
             this.count();
             let changes = std::mem::take(&mut this.changes);
-            let (store, now) = (this.store.clone(), (this.clock.now)().1);
+            let (store, now) = (this.store.clone(), this.clock.now.clone());
             async move {
                 if let Some(store) = store.filter(|_| !changes.is_empty())
-                    && let Err(error) = change(&store, &changes, now)
+                    && let Err(error) = change(&store, &changes, || now().1)
                 {
                     eprintln!("gamme: the days played were not saved: {error}");
                 }
@@ -681,7 +727,8 @@ impl Daily {
                 .await;
             this.update(cx, |this, cx| {
                 // What was saved since is newer.
-                if this.saves == saves && !this.saving {
+                let news = this.kept.as_ref() != Some(&read);
+                if news && this.saves == saves && !this.saving {
                     this.kept = Some(read);
                     this.show(cx);
                 }
@@ -696,6 +743,10 @@ impl Daily {
         self.shown = self.kept.clone().unwrap_or_default();
         for change in &self.changes {
             self.shown.apply(change, now);
+        }
+        // Turned off in another window too: the last key keeps nothing going.
+        if self.goal() == 0 {
+            self.going = Going::default();
         }
         cx.notify();
     }
@@ -750,20 +801,14 @@ impl Daily {
     /// The player struck a key, a piece open.
     pub fn key(&mut self) {
         if self.goal() > 0 {
-            self.going.key((self.clock.now)().0);
+            self.going.key((self.clock.now)());
         }
     }
 
-    /// Sets the goal, or turns it off (0).
+    /// Sets the goal, or turns it off (0): the one shown too, which another window may have changed.
     pub fn set_goal(&mut self, minutes: u32, cx: &mut Context<Self>) {
-        if minutes == self.goal() {
-            return;
-        }
         // What was played before is the old one's.
         self.count();
-        if minutes == 0 {
-            self.going = Going::default();
-        }
         let day = self.clock.today();
         self.make(Change::Goal { minutes, day }, cx);
     }
@@ -779,9 +824,10 @@ impl Daily {
         self.save(cx);
     }
 
-    /// A piece is open.
-    pub fn open(&mut self) {
+    /// A piece is open: its keys count for the goal as it is now.
+    pub fn open(&mut self, cx: &mut Context<Self>) {
         self.playing = true;
+        self.refresh(cx);
     }
 
     /// The piece is left: what was played is saved, then what others played is read.
@@ -799,11 +845,9 @@ impl Daily {
 
     /// The time that went by becomes changes to save.
     fn count(&mut self) {
-        let (now, wall) = (self.clock.now)();
         let goal = self.goal();
-        for (from, to) in self.going.take(now) {
-            let ended = wall - ms(to, now);
-            for (day, from, to) in by_day(ended - ms(from, to), ended, &self.clock.day_of) {
+        for (from, to) in self.going.take((self.clock.now)()) {
+            for (day, from, to) in by_day(from, to, &self.clock.day_of) {
                 self.changes.push(Change::Played {
                     day,
                     from,
@@ -817,10 +861,16 @@ impl Daily {
     fn look_around(&mut self, cx: &mut Context<Self>) {
         let now = (self.clock.now)().0;
         let due = self.saved_at.is_none_or(|at| now >= at + SAVE_EVERY);
-        if due && !(self.going.is_empty() && self.changes.is_empty()) {
-            self.count();
-            self.show(cx);
-            self.save(cx);
+        if due {
+            self.saved_at = Some(now);
+            match self.going.is_empty() && self.changes.is_empty() {
+                true => self.refresh(cx),
+                false => {
+                    self.count();
+                    self.show(cx);
+                    self.save(cx);
+                }
+            }
         }
         let seen = (
             self.clock.today(),
@@ -837,8 +887,7 @@ impl Daily {
         if self.saving || self.changes.is_empty() {
             return;
         }
-        let (now, wall) = (self.clock.now)();
-        self.saved_at = Some(now);
+        self.saved_at = Some((self.clock.now)().0);
         let Some(store) = self.store.clone() else {
             let error = io::Error::other("no home folder");
             let sent = self.changes.len();
@@ -847,12 +896,12 @@ impl Daily {
         };
         self.saving = true;
         self.saves += 1;
-        let changes = self.changes.clone();
+        let (changes, now) = (self.changes.clone(), self.clock.now.clone());
         cx.spawn(async move |this, cx| {
             let sent = changes.len();
             let saved = cx
                 .background_executor()
-                .spawn(async move { change(&store, &changes, wall) })
+                .spawn(async move { change(&store, &changes, || now().1) })
                 .await;
             this.update(cx, |this, cx| {
                 this.saving = false;
@@ -907,6 +956,7 @@ impl Daily {
 pub mod testing {
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use super::{Clock, Day};
@@ -914,9 +964,8 @@ pub mod testing {
     /// A clock the test moves, and the time zone it is in.
     #[derive(Clone)]
     pub struct FakeClock {
-        instant: Rc<Cell<Instant>>,
-        /// In ms since the epoch.
-        wall: Rc<Cell<i64>>,
+        /// An instant, and the computer's clock, in ms since the epoch.
+        now: Arc<Mutex<(Instant, i64)>>,
         /// Hours ahead of UTC.
         ahead: Rc<Cell<i64>>,
     }
@@ -926,30 +975,30 @@ pub mod testing {
         pub fn at(hour: i64) -> Self {
             let day = Day::parse("2026-03-02").unwrap().0;
             Self {
-                instant: Rc::new(Cell::new(Instant::now())),
-                wall: Rc::new(Cell::new((day * 24 + hour) * 3_600_000)),
+                now: Arc::new(Mutex::new((Instant::now(), (day * 24 + hour) * 3_600_000))),
                 ahead: Rc::default(),
             }
         }
 
         pub fn clock(&self) -> Clock {
-            let (this, ahead) = (self.clone(), self.ahead.clone());
+            let (now, ahead) = (self.now.clone(), self.ahead.clone());
             Clock {
-                now: Box::new(move || (this.instant.get(), this.wall.get())),
+                now: Arc::new(move || *now.lock().unwrap()),
                 day_of: Box::new(move |at| Day::of(at.div_euclid(1_000), ahead.get() * 3_600)),
             }
         }
 
         /// Time goes by.
         pub fn pass(&self, seconds: u64) {
-            let instant = self.instant.get() + Duration::from_secs(seconds);
-            self.instant.set(instant);
-            self.wall.set(self.wall.get() + seconds as i64 * 1_000);
+            let mut now = self.now.lock().unwrap();
+            now.0 += Duration::from_secs(seconds);
+            now.1 += seconds as i64 * 1_000;
         }
 
-        /// The computer's clock is set `hours` later, or earlier: no time goes by.
+        /// The computer's clock is set `hours` later, or earlier, or it sleeps so long: no time goes
+        /// by.
         pub fn set(&self, hours: i64) {
-            self.wall.set(self.wall.get() + hours * 3_600_000);
+            self.now.lock().unwrap().1 += hours * 3_600_000;
         }
 
         pub fn travel(&self, ahead: i64) {
@@ -1181,6 +1230,12 @@ mod tests {
             self.daily.update(cx, |daily, _| daily.key());
         }
 
+        /// The second goes by after which the time is looked at.
+        fn look_again(&self, cx: &mut TestAppContext) {
+            cx.executor().advance_clock(super::LOOK_EVERY);
+            cx.run_until_parked();
+        }
+
         fn leave(&self, cx: &mut TestAppContext) {
             self.daily.update(cx, |daily, cx| daily.leave(cx));
             cx.run_until_parked();
@@ -1329,19 +1384,43 @@ mod tests {
         let clock = FakeClock::at(18);
         let window = open(&store, &clock, cx);
         window.goal(10, cx);
-        // Set a day later in the middle of the playing: the time is the time played.
+        // Set a day later in the middle of the playing: the time is the time played, on the day it
+        // began, then on the new one.
         window.play(&clock, 60, 10, cx);
         clock.set(24);
+        window.play(&clock, 20, 10, cx);
+        window.look_again(cx);
         window.play(&clock, 60, 10, cx);
         window.leave(cx);
-        assert_eq!(kept(&store), [on("2026-03-03", 120)]);
+        assert_eq!(kept(&store), [on("2026-03-02", 80), on("2026-03-03", 60)]);
         clock.pass(60);
-        // Set right: the day goes on, though the file was counted later than now.
+        // Set right: the day goes on, though times to come were counted.
         clock.set(-24);
         window.play(&clock, 120, 10, cx);
         window.leave(cx);
-        assert_eq!(kept(&store)[0], on("2026-03-02", 120));
+        assert_eq!(kept(&store)[0], on("2026-03-02", 200));
         assert_eq!(window.look(cx).streak, 1);
+        // Two hours back, then the same hours again.
+        clock.set(-2);
+        window.play(&clock, 60, 10, cx);
+        window.leave(cx);
+        clock.pass(2 * 3_600 - 120);
+        window.play(&clock, 60, 10, cx);
+        window.leave(cx);
+        assert_eq!(kept(&store)[0], on("2026-03-02", 320));
+    }
+
+    #[gpui_kit::test]
+    fn what_is_played_before_the_computer_sleeps_is_of_that_evening(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(23);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        window.play(&clock, 60, 10, cx);
+        clock.set(9);
+        clock.pass(1);
+        window.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 61)]);
     }
 
     #[gpui_kit::test]
@@ -1370,6 +1449,58 @@ mod tests {
         assert_eq!(one.look(cx).today, "3 of 20 min today");
         other.leave(cx);
         assert_eq!(other.look(cx).today, "3 of 20 min today");
+    }
+
+    #[gpui_kit::test]
+    fn a_goal_changed_in_another_window_is_seen_while_a_piece_is_open(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let one = open(&store, &clock, cx);
+        one.daily.update(cx, |daily, cx| daily.open(cx));
+        let other = open(&store, &clock, cx);
+        other.goal(10, cx);
+        clock.pass(15);
+        one.look_again(cx);
+        one.play(&clock, 60, 10, cx);
+        // Turned off there, what was played before is kept with its goal, and nothing goes on.
+        other.goal(0, cx);
+        one.look_again(cx);
+        clock.pass(20);
+        one.leave(cx);
+        let days = load(&store).days;
+        let played = &days[&day("2026-03-02")];
+        assert_eq!((played.ms, played.goal), (60_000, 10));
+        // The goal this window still shows can be chosen again.
+        one.goal(10, cx);
+        other.look_again(cx);
+        other.goal(20, cx);
+        one.goal(10, cx);
+        assert_eq!(load(&store).goal, 10);
+    }
+
+    #[test]
+    fn times_saved_late_or_twice_count_once_each_in_any_order() {
+        let (_home, store) = state();
+        let today = day("2026-03-02");
+        let start = today.0 * 86_400_000 + 18 * 3_600_000;
+        let played = |from: i64, to: i64| Change::Played {
+            day: today,
+            from: start + from * 1_000,
+            to: start + to * 1_000,
+            goal: 10,
+        };
+        let now = || start + 3_600_000;
+        let mut total = Vec::new();
+        for (from, to) in [(600, 1_200), (0, 600), (300, 900), (1_190, 1_210), (0, 600)] {
+            change(&store, &[played(from, to)], now).unwrap();
+            total.push(kept(&store)[0].1);
+        }
+        assert_eq!(total, [600, 1_200, 1_200, 1_210, 1_210]);
+        assert_eq!(load(&store).recent, [(start, start + 1_210_000)]);
+        // A day later, they are forgotten.
+        let later = || start + 48 * 3_600_000;
+        change(&store, &[played(170_000, 170_010)], later).unwrap();
+        assert_eq!(load(&store).recent.len(), 1);
     }
 
     #[gpui_kit::test]
@@ -1423,7 +1554,7 @@ mod tests {
         window.goal(10, cx);
         let before = fs::read(file(&store)).unwrap();
         fs::write(file(&store), r#"{"version":2,"goal":10}"#).unwrap();
-        window.daily.update(cx, |daily, _| daily.open());
+        window.daily.update(cx, |daily, cx| daily.open(cx));
         window.play(&clock, 120, 10, cx);
         cx.executor().advance_clock(super::LOOK_EVERY);
         cx.run_until_parked();
@@ -1472,11 +1603,11 @@ mod tests {
             minutes: 15,
             day: today,
         };
-        change(&store, std::slice::from_ref(&goal), 0).unwrap();
+        change(&store, std::slice::from_ref(&goal), || 0).unwrap();
         // An older one: what it did not write has its default.
         let older = json!({"version": 1, "goal": 5, "days": {"2026-03-01": {"ms": 90_000}}});
         fs::write(file(&store), older.to_string()).unwrap();
-        change(&store, &[Change::Refuse], 0).unwrap();
+        change(&store, &[Change::Refuse], || 0).unwrap();
         assert_eq!(read(&store)["days"]["2026-03-01"]["ms"], 90_000);
         assert_eq!(read(&store)["goal"], 5);
         // What the same format does not know here is written back.
@@ -1485,14 +1616,14 @@ mod tests {
             "days": {"2026-03-01": {"ms": 90_000, "pieces": 3}},
         });
         fs::write(file(&store), more.to_string()).unwrap();
-        change(&store, std::slice::from_ref(&goal), 0).unwrap();
+        change(&store, std::slice::from_ref(&goal), || 0).unwrap();
         assert_eq!(read(&store)["theme"], "x");
         assert_eq!(read(&store)["days"]["2026-03-01"]["pieces"], 3);
         // A newer format is shown, and left as it is.
         let newer = json!({"version": 2, "goal": 20}).to_string();
         fs::write(file(&store), &newer).unwrap();
         assert_eq!(load(&store).goal, 20);
-        let refused = change(&store, &[goal], 0).unwrap_err();
+        let refused = change(&store, &[goal], || 0).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
         assert_eq!(fs::read_to_string(file(&store)).unwrap(), newer);
     }
@@ -1503,7 +1634,7 @@ mod tests {
         fs::create_dir_all(store.folder()).unwrap();
         let damaged = r#"{"version":1,"goal":"ten","days":{"2026-03-01":{"ms":90000},"x":1}}"#;
         fs::write(file(&store), damaged).unwrap();
-        change(&store, &[Change::Refuse], 0).unwrap();
+        change(&store, &[Change::Refuse], || 0).unwrap();
         assert_eq!(kept(&store), [on("2026-03-01", 90)]);
         let aside = fs::read_dir(store.folder()).unwrap().filter_map(|entry| {
             let entry = entry.unwrap();

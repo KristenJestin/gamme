@@ -1055,8 +1055,10 @@ mod tests {
         let daily = cx.new(|cx| Daily::new(Some(store), given, || true, cx));
         cx.run_until_parked();
         cx.update(|cx| daily::share(daily.clone(), cx));
-        daily.update(cx, |daily, cx| daily.set_goal(goal, cx));
-        cx.run_until_parked();
+        if goal > 0 {
+            daily.update(cx, |daily, cx| daily.set_goal(goal, cx));
+            cx.run_until_parked();
+        }
         (daily, clock)
     }
 

@@ -155,7 +155,7 @@ impl Screens {
             .update(cx, |updates, cx| updates.set_playing(true, cx));
         self.home.update(cx, |home, _| home.close_update());
         if let Some(daily) = daily::current(cx) {
-            daily.update(cx, |daily, _| daily.open());
+            daily.update(cx, |daily, cx| daily.open(cx));
         }
         let (ports, midi_in) = (self.ports.clone(), self.midi_in.clone());
         let screen = cx.new(|cx| PlayScreen::new(opening, ports, &midi_in, window, cx));

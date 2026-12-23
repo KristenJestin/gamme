@@ -3392,8 +3392,11 @@ mod tests {
         table.tick();
         assert!(!table.playing());
         assert!(table.says("Goal reached: 5 min today"));
-        // Listened to, or left open: no key, no time.
-        clock.pass(600);
+        // Left open, or its keys let go: none struck, no time.
+        for _ in 0..60 {
+            strike(&mut table, 0);
+            clock.pass(10);
+        }
         table.tick();
         assert!(table.says("Goal reached: 5 min today"));
         table.play_to_the_end(|_| {});
@@ -3404,10 +3407,11 @@ mod tests {
     fn minutes_not_saved_are_said_in_the_header_after_what_the_piece_lost(cx: &mut TestAppContext) {
         let home = tempfile::tempdir().unwrap();
         let (daily, clock) = days(home.path(), 5, cx);
-        std::fs::write(home.path().join("progress/daily.json"), NEWER).unwrap();
+        let newer = r#"{"version":2,"goal":5}"#;
+        std::fs::write(home.path().join("progress/daily.json"), newer).unwrap();
         let mut table = off_the_ladder(cx);
-        daily.update(table.cx, |daily, _| {
-            daily.open();
+        daily.update(table.cx, |daily, cx| {
+            daily.open(cx);
             daily.key();
         });
         clock.pass(20);
