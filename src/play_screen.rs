@@ -3561,6 +3561,15 @@ mod tests {
         assert_ne!(entity, song);
         let mut long = std::fs::read(fixture("a-tune.mid")).unwrap();
         long.resize(8 * 1024 * 1024 + 1, 0);
+        let free = song.replace("<measure ", "<measure non-controlling=\"yes\" ");
+        let apart = free.replace("</score-partwise>", "<part id=\"P2\"/></score-partwise>");
+        let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();
+        let lines =
+            "<octave dis=\"8\" dis.place=\"above\" staff=\"1\" tstamp=\"1\"/>".repeat(5_000);
+        let lines = dance.replace("</measure>", &format!("{lines}</measure>"));
+        let track = b"MTrk\0\0\0\x0C\0\x90\x3C\x40\x60\x80\x3C\0\0\xFF\x2F\0";
+        let mut tracks = b"MThd\0\0\0\x06\0\x01\x03\xE8\x01\xE0".to_vec();
+        tracks.extend(track.repeat(1_000));
         for (name, bytes, why) in [
             ("score.musicxml", deep.clone().into_bytes(), "too deep"),
             ("score.mxl", mxl(&deep), "too deep"),
@@ -3573,6 +3582,9 @@ mod tests {
             ),
             ("score.mxl", vec![0; 16 * 1024 * 1024 + 1], "too large"),
             ("score.mid", long, "too large"),
+            ("score.mid", tracks, "too many tracks"),
+            ("score.mei", lines.into_bytes(), "too many octave lines"),
+            ("score.mxl", mxl(&apart), "do not start together"),
         ] {
             let home = tempfile::tempdir().unwrap();
             let ways = ways_in(home.path(), name, &bytes);

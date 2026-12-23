@@ -12,13 +12,13 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
+use std::fs::{self, TryLockError};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -120,11 +120,20 @@ fn read_file(file: &Path) -> Result<Vec<u8>, String> {
         io::ErrorKind::NotFound => "does not exist".to_owned(),
         _ => format!("cannot be read ({error})"),
     };
-    let file = fs::File::open(file).map_err(unread)?;
-    if file.metadata().map_err(unread)?.is_dir() {
+    // A named pipe would be waited for until something writes in it.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(file)
+        .map_err(unread)?;
+    let kind = file.metadata().map_err(unread)?.file_type();
+    if kind.is_dir() {
         return Err("is a folder: import the score files in it one by one".into());
     }
-    // Bounded as it is read: what is not a plain file does not say its size.
+    if !kind.is_file() {
+        return Err("is not a file".into());
+    }
+    // Bounded as it is read: it may grow meanwhile.
     let mut bytes = Vec::new();
     file.take(piece_file::MAX_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -247,7 +256,7 @@ impl Library {
         let (Spot::At(id) | Spot::Of(id)) = spot;
         check_id(id)?;
         // A removal takes its turn too: none comes between this look and the writing.
-        let _turn = turn();
+        let _turn = turn(&self.root);
         let folder = self.root.join(id);
         let existing = read_piece(&folder);
         if existing.is_none() && matches!(spot, Spot::Of(_)) {
@@ -379,7 +388,7 @@ impl Library {
     pub fn remove(&self, id: &str) -> io::Result<()> {
         static REMOVED: AtomicU64 = AtomicU64::new(0);
         check_id(id)?;
-        let _turn = turn();
+        let _turn = turn(&self.root);
         let folder = self.root.join(id);
         let aside = self.root.join(format!(
             ".removed-{id}-{}-{}",
@@ -477,12 +486,12 @@ impl Library {
         self.root.join(&piece.id).join(&piece.file)
     }
 
-    /// Reads a piece's metadata, changes it and writes it again. One change at a time in the
-    /// process: two at once (the hands and the practice kept off the main thread, a piece marked
-    /// played) would each write what it read, and the one written last lose the other's.
+    /// Reads a piece's metadata, changes it and writes it again. One change at a time:
+    /// two at once (the hands and the practice kept off the main thread, a piece marked played)
+    /// would each write what it read, and the one written last lose the other's.
     fn change(&self, id: &str, change: impl FnOnce(&mut Piece)) -> io::Result<()> {
         check_id(id)?;
-        let _turn = turn();
+        let _turn = turn(&self.root);
         let folder = self.root.join(id);
         let mut piece = read_piece(&folder)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such piece"))?;
@@ -511,12 +520,31 @@ fn check_id(id: &str) -> io::Result<()> {
     ))
 }
 
-/// The turn of one change ([`CHANGES`]).
-fn turn() -> MutexGuard<'static, ()> {
-    CHANGES
+/// The turn of one change of the library in `root`: in this process ([`CHANGES`]), then among all the
+/// Gammes open, by a lock on the folder, which goes with the process that has it. A change lasts
+/// milliseconds: one that is still not over after [`OTHERS`] is of a Gamme that hangs. Then, or
+/// without that lock (no folder yet, a file system that has none), the change is made all the same.
+fn turn(root: &Path) -> (MutexGuard<'static, ()>, Option<fs::File>) {
+    let here = CHANGES
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let asked = Instant::now();
+    let folder = fs::File::open(root).ok().filter(|folder| {
+        loop {
+            match folder.try_lock() {
+                Ok(()) => return true,
+                Err(TryLockError::WouldBlock) if asked.elapsed() < OTHERS => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return false,
+            }
+        }
+    });
+    (here, folder)
 }
+
+/// The longest a change waits for those of another Gamme.
+const OTHERS: Duration = Duration::from_secs(2);
 
 /// The process that made the folder `name`, as [`Library::keep`] and [`Library::remove`] name
 /// theirs: `.import-<id>-<process>-<count>`, `.removed-<id>-<process>-<count>`.
@@ -753,6 +781,66 @@ mod tests {
     }
 
     #[test]
+    fn a_named_pipe_is_refused_at_once() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let (home, library) = library();
+        let pipe = home.path().join("tune.mid");
+        let path = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `path` is a C string that lives through the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let (said, answers) = std::sync::mpsc::channel();
+        let asked = pipe.clone();
+        let asking = std::thread::spawn(move || {
+            said.send(library.import(&asked).map(|_| ())).ok();
+            said.send(open_score(&asked).map(|_| ())).ok();
+        });
+        let wait = std::time::Duration::from_secs(10);
+        let answers = [answers.recv_timeout(wait), answers.recv_timeout(wait)];
+        // What still waits for the other end of the pipe gets it.
+        for _ in 0..2 {
+            let end = fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&pipe);
+            drop(end);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        asking.join().unwrap();
+        for answer in answers {
+            let why = answer.expect("it waits for the pipe").unwrap_err();
+            assert_eq!(why.to_string(), "“tune.mid” is not a file.");
+        }
+    }
+
+    #[test]
+    fn a_piece_is_not_removed_while_another_gamme_changes_one() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        // As another process would: this lock is not the one of the library's own handle.
+        let other = fs::File::open(&library.root).unwrap();
+        other.lock().unwrap();
+        std::thread::scope(|scope| {
+            let removing = scope.spawn(|| library.remove(&id));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let there = library.piece(&id).is_some();
+            other.unlock().unwrap();
+            assert!(there, "it did not wait for its turn");
+            removing.join().unwrap().unwrap();
+        });
+        assert_eq!(library.piece(&id), None);
+    }
+
+    #[test]
+    fn a_gamme_that_hangs_holds_no_change_back() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        let other = fs::File::open(&library.root).unwrap();
+        other.lock().unwrap();
+        library.mark_played(&id, 1_000).unwrap();
+        assert_eq!(library.piece(&id).unwrap().last_played, Some(1_000));
+    }
+
+    #[test]
     fn the_same_file_twice_is_refused_by_naming_the_piece() {
         let (_home, library) = library();
         library.import(&fixture("short-dance.mei")).unwrap();
@@ -965,7 +1053,7 @@ mod tests {
     fn a_piece_is_not_removed_in_the_middle_of_a_change() {
         let (_home, library) = library();
         let id = library.import(&fixture("a-tune.mid")).unwrap().id;
-        let change = turn();
+        let change = turn(&library.root);
         std::thread::scope(|scope| {
             let removing = scope.spawn(|| library.remove(&id));
             std::thread::sleep(std::time::Duration::from_millis(200));
