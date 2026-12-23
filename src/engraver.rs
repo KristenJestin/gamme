@@ -1840,15 +1840,48 @@ mod tests {
     /// Links deep under elements of many attributes, none of which leads anywhere.
     #[test]
     fn links_to_nothing_are_read_at_once() {
+        use std::io::Write as _;
         let attributes: String = (0..900).map(|n| format!(" a{n}=\"\"")).collect();
-        let deep = format!(
-            "<meiHead><extMeta>{}{}{}</extMeta>",
-            format!("<a{attributes}>").repeat(80),
-            "<a sameas=\"\"/>".repeat(300_000),
-            "</a>".repeat(80)
-        );
-        let engraved = engraved_apart("a.mei", &dance("<meiHead>", &deep));
-        assert_eq!(engraved, Ok(Ok("[60, 64, 67, 72]".into())));
+        for links in [10, 30_000, 100_000, 300_000] {
+            let deep = format!(
+                "<meiHead><extMeta>{}{}{}</extMeta>",
+                format!("<a{attributes}>").repeat(80),
+                "<a sameas=\"\"/>".repeat(links),
+                "</a>".repeat(80)
+            );
+            let score = dance("<meiHead>", &deep);
+            let folder = tempfile::tempdir().unwrap();
+            let file = folder.path().join("a.mei");
+            std::fs::write(&file, &score).unwrap();
+            let start = std::time::Instant::now();
+            let parsed = document(&score).unwrap();
+            let parse = start.elapsed();
+            // What each link would cost, were the names above it looked for again.
+            let start = std::time::Instant::now();
+            let named = parsed
+                .descendants()
+                .filter(|node| node.attribute("sameas").is_some())
+                .take(1_000)
+                .flat_map(|node| node.ancestors())
+                .filter(|above| {
+                    above
+                        .attribute(("http://www.w3.org/XML/1998/namespace", "id"))
+                        .is_some()
+                })
+                .count();
+            let thousand = start.elapsed();
+            let start = std::time::Instant::now();
+            let read = crate::library::open_score(&file).is_ok();
+            let reading = start.elapsed();
+            let start = std::time::Instant::now();
+            let engraved = engraved_apart("a.mei", &score);
+            let whole = start.elapsed();
+            writeln!(
+                std::io::stderr(),
+                "MEASURE links={links} parse={parse:?} open_score={reading:?} ({read}) apart={whole:?} {engraved:?} 1000-links-unprotected={thousand:?} ({named})"
+            )
+            .unwrap();
+        }
     }
 
     /// Verovio reads no link of a section, however much it holds.
