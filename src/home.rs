@@ -527,6 +527,7 @@ impl Render for Home {
                                 "Learn the piano: the score first, the falling notes as a help.",
                             )),
                     )
+                    .children(update_view::lost_before(self.updates.read(cx), cx))
                     .children(start)
                     .children(job)
                     .child(pieces)
