@@ -6585,6 +6585,8 @@ mod tests {
             table.press("space");
         }
         table.prepared();
+        // Its first note is on the second beat.
+        table.go_to(500.);
         table.tick();
         assert!(table.clock().held(), "the music waits for its first key");
         table.plug(false);
@@ -6592,7 +6594,7 @@ mod tests {
             table.tick();
         }
         let at = table.clock().position_ms();
-        assert!(at < 1., "the music went on to {at} ms");
+        assert!(at < 501., "the music went on to {at} ms");
         assert_eq!(judged(&mut table), 0);
     }
 
