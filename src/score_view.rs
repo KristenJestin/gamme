@@ -441,6 +441,8 @@ pub struct ScoreView {
     hands: HashMap<HeadKey, Hand>,
     /// The hand the player does not play.
     quiet: Option<Hand>,
+    /// Whether that hand does not sound either.
+    silent: bool,
     /// Its staves, as the pages are drawn for them.
     quiet_staves: Arc<[bool]>,
     /// Half the width of a head, in the page's units.
@@ -477,6 +479,7 @@ impl ScoreView {
             staves: Vec::new(),
             hands: HashMap::new(),
             quiet: None,
+            silent: false,
             quiet_staves: Arc::default(),
             half_head,
             framed: None,
@@ -522,12 +525,15 @@ impl ScoreView {
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub fn set_silent(&mut self, _: bool, _: &mut Context<Self>) {}
+    /// Whether nobody plays the quiet hand: its notes are not lit as they pass.
+    pub fn set_silent(&mut self, silent: bool, cx: &mut Context<Self>) {
+        self.silent = silent;
+        cx.notify();
+    }
 
     #[cfg(test)]
     pub fn silent(&self) -> bool {
-        false
+        self.silent
     }
 
     /// Has the notes of `quiet`, the hand the player does not play, faint; none: all whole. A staff
@@ -665,6 +671,9 @@ impl ScoreView {
             };
             let look = page.look.clone();
             let hand = self.hands.get(&head_key(head)).copied();
+            if self.silent && hand.is_some() && hand == self.quiet {
+                continue;
+            }
             let ink = LitInk::from(hand.unwrap_or(Hand::Right)).of(&p).to_rgb();
             let same = |it: &Struck| it.head == head && it.ink == ink && it.look == look;
             let struck = match before.iter().position(same) {
@@ -1244,6 +1253,9 @@ impl ScoreView {
         let framed = self.drag.map(|drag| drag.bars).or(self.framed);
         let framed = framed.map(|bars| frames(&score, bars));
         let framed = framed.unwrap_or_default();
+        // A strip is the system played alone, unless the player looks elsewhere in the pages.
+        let there = (self.scrolled() - self.placed).abs() < 1. && self.drag.is_none();
+        let alone = moment.cursor.filter(|_| self.strip && there);
         // The hand played; the right one's for both.
         let hand = match self.quiet {
             Some(Hand::Right) => theme::SECOND,
@@ -1377,6 +1389,26 @@ impl ScoreView {
                                 .children(image.map(|it| img(it.clone()).size_full())),
                         )
                 });
+                // The title, and the systems before and after.
+                let hidden = alone.map(|c| match c.page == page {
+                    true => [
+                        (0., c.top * k - CURSOR_OVER),
+                        (c.bottom * k + CURSOR_OVER, height * k),
+                    ],
+                    false => [(0., height * k), (0., 0.)],
+                });
+                let hidden = hidden.into_iter().flatten().enumerate();
+                let hidden = hidden.map(|(part, (from, to))| {
+                    div()
+                        .id(("score-hidden", 2 * page + part))
+                        .absolute()
+                        .left_0()
+                        .top(px(from))
+                        .w_full()
+                        .h(px((to - from).max(0.)))
+                        .bg(p.bg)
+                        .test_support()
+                });
                 let printed = div()
                     .size_full()
                     .opacity(if dim { DIM } else { 1. })
@@ -1390,9 +1422,11 @@ impl ScoreView {
                     .h(px(height * k))
                     // Under the notes, to hide none.
                     .children(line)
-                    .children(frames)
                     .child(printed)
                     .children(clear)
+                    .children(hidden)
+                    // Over what is hidden, which starts within them.
+                    .children(frames)
                     .children(self.lit(page, k, window, &p))
                     .children(heads)
                     .children(judged)

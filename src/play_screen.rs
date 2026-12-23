@@ -654,6 +654,8 @@ struct Ready {
     keyboard: Keyboard,
     /// What the falling notes call the measures, made once.
     bars: Arc<[SharedString]>,
+    /// How many bars the music has as it numbers them, one repeated counted once.
+    written: usize,
     /// The practice ladder; none for a file that is not a piece of the library, or with no note.
     rail: Option<Entity<Rail>>,
     _rail: Vec<Subscription>,
@@ -709,7 +711,7 @@ pub struct PlayScreen {
     /// Whether the bars to repeat are being chosen in the music.
     choosing: bool,
     /// What the score was last told: the quiet hand, and the bars framed.
-    music: (Option<Hand>, Option<(usize, usize)>),
+    music: (Option<Hand>, Option<(usize, usize)>, bool),
     /// The wrong key struck last out of the wait, and when.
     wrong: Option<(u8, Instant)>,
     /// The music of the next step, and the passage it is of.
@@ -968,7 +970,7 @@ impl PlayScreen {
             marked: false,
             panel: None,
             choosing: false,
-            music: (None, None),
+            music: (None, None, false),
             wrong: None,
             next_music: cx.new(|_| ExcerptView::default()),
             next_bars: None,
@@ -1169,6 +1171,10 @@ impl PlayScreen {
         });
         let keyboard = Keyboard::for_timeline(&player.timeline);
         let bars = Guide::bar_labels(&names);
+        let written = match names.is_empty() {
+            true => player.timeline.measure_count(),
+            false => names.iter().collect::<BTreeSet<_>>().len(),
+        };
         let rail = self.make_rail(&passages, &player.timeline, &names, cx);
         let (clock, timeline) = (player.clock.clone(), player.timeline.clone());
         let kept = self.opening.library.as_ref();
@@ -1261,7 +1267,7 @@ impl PlayScreen {
                 this.repeat((first, last), cx);
             })
         });
-        self.music = (None, None);
+        self.music = (None, None, false);
         if play || free.is_some_and(|free| free.plays) {
             transport.update(cx, |transport, cx| transport.toggle(cx));
         }
@@ -1273,6 +1279,7 @@ impl PlayScreen {
             passages,
             keyboard,
             bars,
+            written,
             rail,
             _rail: rail_heard,
             _bars: chosen,
@@ -1459,7 +1466,13 @@ impl PlayScreen {
         }
     }
 
-    /// The score hears which hand is quiet and which bars are repeated, when that changed.
+    /// Whether the hand that is quiet does not sound: the other one alone is played for him.
+    fn silent(ready: &Ready, cx: &App) -> bool {
+        let practice = ready.transport.read(cx).practice();
+        practice.played_for_him() || practice.heard().is_some()
+    }
+
+    /// The score hears which hand is quiet, whether it sounds, and which bars are repeated, when that changed.
     fn tell_music(&mut self, cx: &mut Context<Self>) {
         let State::Ready(ready) = &self.state else {
             return;
@@ -1468,7 +1481,7 @@ impl PlayScreen {
             true => None,
             false => ready.transport.read(cx).practice().looped(),
         };
-        let music = (self.quiet(ready, cx), looped);
+        let music = (self.quiet(ready, cx), looped, Self::silent(ready, cx));
         if music == self.music {
             return;
         }
@@ -1476,6 +1489,7 @@ impl PlayScreen {
             score.update(cx, |score, cx| {
                 score.set_quiet(music.0, cx);
                 score.set_framed(music.1, cx);
+                score.set_silent(music.2, cx);
             });
         }
         self.music = music;
@@ -2888,9 +2902,9 @@ impl PlayScreen {
             tries: tries.filter(|_| !self.choosing),
             step,
             // One end chosen is given up the same way.
-            repeating: now.repeating.is_some()
-                || (now.guided.is_none()
-                    && ready.transport.read(cx).practice().half_loop().is_some()),
+            repeating: now.guided.is_none()
+                && (now.repeating.is_some()
+                    || ready.transport.read(cx).practice().half_loop().is_some()),
             figures: self.figures(ready, cx),
             // The pause between two steps hides this one, and says it itself.
             unsaved: self.unsaved_line(cx).filter(|_| !self.pausing(cx)),
@@ -2917,7 +2931,7 @@ impl PlayScreen {
             playing: now.plays && !first,
             word,
             soft: first,
-            at: (name, ready.timeline.measure_count()),
+            at: (name, ready.written),
             gone: (at / ready.timeline.duration_ms().max(1.)) as f32,
             // To listen is what he chose, with a piano.
             hands: match now.alone && now.piano {
@@ -2966,7 +2980,7 @@ impl PlayScreen {
         };
         Guide {
             quiet: self.quiet(ready, cx),
-            silent: !now.piano || now.hearing || now.alone,
+            silent: Self::silent(ready, cx),
             names: Some(self.settings.note_names),
             bars: Some(ready.bars.clone()),
             bubbles,
@@ -3165,7 +3179,12 @@ impl PlayScreen {
         let flashes = ready.transport.read(cx).flashes().borrow().clone();
         let strength = self.strength(ready, self.view, self.brought_back, cx);
         let first = said.guided.as_ref().is_some_and(|guided| guided.first);
-        let fingers = first && said.piano && said.keys.iter().any(|key| key.finger.is_some());
+        let numbered = || {
+            let from = self.part_start(ready, cx);
+            let (_, keys) = self.asked_from(ready, said.playing, from, cx);
+            keys.iter().any(|key| key.finger.is_some())
+        };
+        let fingers = first && (said.piano || !said.plays) && numbered();
         let notes = || {
             let guide = self.guide_on_the_notes(ready, &said, wrong, cx);
             div()
