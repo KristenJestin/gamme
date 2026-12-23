@@ -1,7 +1,8 @@
-//! The window's screens and the way between them: the home screen, a piece played, the
-//! repositories' pages, the help and the settings. A row opens its piece, the home screen's buttons
-//! the repositories, the help and the settings; the way back of each (or Escape) comes home, whose
-//! list is read again (the piece played is now first).
+//! The window's screens and the way between them: the home screen, the page of the pieces, a piece
+//! played, the repositories' pages, the help and the settings. The home screen opens the piece it
+//! suggests, the page of the pieces, the help and the settings; that page opens its pieces and the
+//! repositories. The way back of each (or Escape) comes home, whose library is read again (the piece
+//! played is now first); that of the repositories, to the page of the pieces.
 //!
 //! The library and the repositories (`shelf.rs`) are one for the window: a download goes on
 //! whichever screen shows. A piece downloaded to be played opens only from the screens that list
@@ -21,17 +22,20 @@ use crate::home::{self, Home};
 use crate::library::Piece;
 use crate::midi_in::MidiIn;
 use crate::midi_out::{Alsa, Ports};
+use crate::piano_here::{self, PianoHere};
+use crate::pieces_page::{self, PiecesPage};
 use crate::play_screen::{self, Opening, PlayScreen};
 use crate::progress::Store;
 use crate::repositories_page::{self, RepositoriesPage};
 use crate::settings::{self, SettingsPage};
-use crate::shelf::{Play, Shelf};
+use crate::shelf::{Listen, Play, Shelf};
 use crate::update::Here;
 use crate::updates::Updates;
 use crate::{config, paths};
 
 enum Screen {
     Home,
+    Pieces,
     Play {
         screen: Entity<PlayScreen>,
         _back: Subscription,
@@ -52,6 +56,7 @@ enum Screen {
 
 pub struct Screens {
     home: Entity<Home>,
+    pieces: Entity<PiecesPage>,
     shelf: Entity<Shelf>,
     screen: Screen,
     /// The machine's MIDI ports, one client for the screens that list or use them.
@@ -61,7 +66,7 @@ pub struct Screens {
     toasts: Entity<ToastStack>,
     /// A newer build looked for, said and installed; told when a piece is open.
     updates: Entity<Updates>,
-    _asked: [Subscription; 4],
+    _asked: [Subscription; 8],
 }
 
 impl Screens {
@@ -99,14 +104,32 @@ impl Screens {
         cx: &mut Context<Self>,
     ) -> Self {
         let toasts = cx.new(ToastStack::new);
+        let keyboard = midi_in.clone();
+        let here = cx.new(|cx| PianoHere::new(move || keyboard.listening_to_any(), cx));
+        piano_here::share(here, cx);
         let home = cx.new(|cx| Home::new(shelf.clone(), updates.clone(), cx));
+        let pieces = cx.new(|cx| PiecesPage::new(shelf.clone(), updates.clone(), cx));
         let play = cx.subscribe_in(&shelf, window, |this, _, Play(piece), window, cx| {
-            this.play_piece(piece, window, cx);
+            this.play_piece(piece, None, window, cx);
         });
-        let open_repositories = cx.subscribe_in(
+        let listen = cx.subscribe_in(&shelf, window, |this, _, Listen(piece, at), window, cx| {
+            this.play_piece(piece, Some(*at), window, cx);
+        });
+        let open_pieces = cx.subscribe_in(
             &home,
             window,
-            |this, _, home::OpenRepositories, window, cx| this.repositories(window, cx),
+            |this, _, home::OpenPieces(level), window, cx| this.pieces(*level, window, cx),
+        );
+        let import = cx.subscribe_in(&home, window, |this, _, home::Import(paths), window, cx| {
+            this.pieces(None, window, cx);
+            let paths = paths.clone();
+            this.pieces.update(cx, |page, cx| page.import(paths, cx));
+        });
+        let leave_pieces = cx.subscribe(&pieces, |this, _, pieces_page::Back, cx| this.home(cx));
+        let open_repositories = cx.subscribe_in(
+            &pieces,
+            window,
+            |this, _, pieces_page::OpenRepositories, window, cx| this.repositories(window, cx),
         );
         let open_help = cx.subscribe_in(&home, window, |this, _, home::OpenHelp, window, cx| {
             this.help(window, cx)
@@ -117,32 +140,69 @@ impl Screens {
             });
         Self {
             home,
+            pieces,
             shelf,
             screen: Screen::Home,
             ports,
             midi_in,
             toasts,
             updates,
-            _asked: [play, open_repositories, open_help, open_settings],
+            _asked: [
+                play,
+                listen,
+                open_pieces,
+                import,
+                leave_pieces,
+                open_repositories,
+                open_help,
+                open_settings,
+            ],
         }
     }
 
-    fn play_piece(&mut self, piece: &Piece, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.screen, Screen::Home | Screen::Repositories { .. }) {
+    /// Opens a piece, where the player stands in it or, to be listened to, playing from `listen` on.
+    fn play_piece(
+        &mut self,
+        piece: &Piece,
+        listen: Option<f64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on_a_list = matches!(
+            self.screen,
+            Screen::Home | Screen::Pieces | Screen::Repositories { .. }
+        );
+        if !on_a_list {
             toast(Toast::success("Downloaded ").quoted_title(&piece.title), cx);
             return;
         }
         if let Some(library) = self.shelf.read(cx).library().cloned() {
-            self.play(Opening::piece(library, piece.clone()), window, cx);
+            let opening = Opening {
+                play: listen.is_some(),
+                at: listen.unwrap_or_default(),
+                ..Opening::piece(library, piece.clone())
+            };
+            self.play(opening, window, cx);
         }
+    }
+
+    /// The page of the pieces, at a level or not.
+    fn pieces(&mut self, level: Option<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        self.home.update(cx, |home, cx| home.leave(cx));
+        self.pieces
+            .update(cx, |page, cx| page.enter(level, window, cx));
+        self.screen = Screen::Pieces;
+        cx.notify();
     }
 
     fn repositories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shelf = self.shelf.clone();
         let screen = cx.new(|cx| RepositoriesPage::new(shelf, window, cx));
-        let back = cx.subscribe(&screen, |this, _, repositories_page::Back, cx| {
-            this.home(cx)
-        });
+        let back = cx.subscribe_in(
+            &screen,
+            window,
+            |this, _, repositories_page::Back, window, cx| this.pieces(None, window, cx),
+        );
         self.screen = Screen::Repositories {
             screen,
             _back: back,
@@ -153,7 +213,7 @@ impl Screens {
     fn play(&mut self, opening: Opening, window: &mut Window, cx: &mut Context<Self>) {
         self.updates
             .update(cx, |updates, cx| updates.set_playing(true, cx));
-        self.home.update(cx, |home, _| home.close_update());
+        self.home.update(cx, |home, cx| home.leave(cx));
         if let Some(daily) = daily::current(cx) {
             daily.update(cx, |daily, cx| daily.open(cx));
         }
@@ -173,6 +233,7 @@ impl Screens {
     }
 
     fn help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.home.update(cx, |home, cx| home.leave(cx));
         let screen = cx.new(|cx| HelpPage::new(window, cx));
         let back = cx.subscribe(&screen, |this, _, help::Back, cx| this.home(cx));
         self.screen = Screen::Help {
@@ -183,6 +244,7 @@ impl Screens {
     }
 
     fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.home.update(cx, |home, cx| home.leave(cx));
         let (ports, midi_in) = (self.ports.clone(), self.midi_in.clone());
         let updates = self.updates.clone();
         let screen = cx.new(|cx| SettingsPage::new(ports, midi_in, updates, window, cx));
@@ -201,6 +263,7 @@ impl Screens {
         };
         // The play screen goes, and its piano with it.
         self.screen = Screen::Home;
+        self.home.update(cx, |home, cx| home.enter(cx));
         self.updates
             .update(cx, |updates, cx| updates.set_playing(false, cx));
         self.shelf
@@ -216,6 +279,7 @@ impl Render for Screens {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let screen = match &self.screen {
             Screen::Home => self.home.clone().into_any_element(),
+            Screen::Pieces => self.pieces.clone().into_any_element(),
             Screen::Play { screen, .. } => screen.clone().into_any_element(),
             Screen::Repositories { screen, .. } => screen.clone().into_any_element(),
             Screen::Help { screen, .. } => screen.clone().into_any_element(),
@@ -242,16 +306,14 @@ mod tests {
     use crate::updates::Updates;
     use crate::{pixel, theme};
 
-    #[gpui_kit::test]
-    fn the_help_opens_from_the_home_screen_and_each_way_back_returns_there(
-        cx: &mut TestAppContext,
-    ) {
+    /// The window on its home screen, on a library with nothing in it, as high as its pages: their
+    /// ends are reached without scrolling.
+    fn window<'a>(world: &World, cx: &'a mut TestAppContext) -> &'a mut VisualTestContext {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
             pixel::register(cx);
         });
-        let world = World::new();
         let (library, store) = (world.library().clone(), world.store().clone());
         let repositories = world.repositories.clone();
         let shelf = cx.new(|cx| Shelf::with(Some(library), Some(repositories), Some(store), cx));
@@ -261,8 +323,45 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             Screens::with(shelf, updates, ports, midi_in, window, cx)
         });
-        // As high as the whole page: its end is reached without scrolling (`help.rs` scrolls).
         cx.simulate_resize(size(px(1_100.), px(4_000.)));
+        cx
+    }
+
+    #[gpui_kit::test]
+    fn the_lists_open_from_the_home_screen_and_the_repositories_from_them(cx: &mut TestAppContext) {
+        let world = World::new();
+        let cx = window(&world, cx);
+        // Which page shows, by what only it has.
+        let shows = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let pages = ["home-choose", "pieces-back", "repositories-back"];
+            let there = |id: &&str| cx.update(|window, _| window.try_find(*id).is_some());
+            pages.into_iter().find(there).expect("one of them shows")
+        };
+        assert_eq!(shows(cx), "home-choose");
+        for escape in [false, true] {
+            let back = |cx: &mut VisualTestContext, button: &'static str| match escape {
+                true => cx.simulate_keystrokes("escape"),
+                false => cx.update(|window, cx| window.click(button, cx)),
+            };
+            cx.update(|window, cx| window.click("home-choose", cx));
+            assert_eq!(shows(cx), "pieces-back");
+            assert!(cx.update(|window, _| window.try_find("import").is_some()));
+            cx.update(|window, cx| window.click("repositories", cx));
+            assert_eq!(shows(cx), "repositories-back");
+            back(cx, "repositories-back");
+            assert_eq!(shows(cx), "pieces-back");
+            back(cx, "pieces-back");
+            assert_eq!(shows(cx), "home-choose");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_help_opens_from_the_home_screen_and_each_way_back_returns_there(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        let cx = window(&world, cx);
         // Whether the home screen shows, and whether the help does.
         let shows = |cx: &mut VisualTestContext| {
             cx.run_until_parked();

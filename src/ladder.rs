@@ -168,7 +168,7 @@ impl Climb {
     }
 
     /// The hands that have notes in a step.
-    fn hands(&self, step: usize) -> &'static str {
+    pub fn hands(&self, step: usize) -> &'static str {
         match (STEPS[step].playing, self.notes) {
             (Playing::Right, _) | (_, [_, 0]) => "right hand",
             (Playing::Left, _) | (_, [0, _]) => "left hand",

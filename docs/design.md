@@ -47,6 +47,23 @@ Linux only, on GPUI through `gpui-kit` and the shared `gpui-design-system`.
 | Step | One rung of the practice ladder of a passage (§4.1). |
 | Star | A mark of a piece mastered at a speed (§5.3). |
 
+These are the words of this document and of the code. **The player reads others**, a teacher's, on
+every screen redrawn since §8.1:
+
+| Here | On screen |
+|---|---|
+| Measure | bar: "bars 9 to 12" |
+| Passage | part: "2 of 6 parts learned", or its bars |
+| Clean run | time without a mistake: "3 times without a mistake" |
+| Run | time |
+| Score, engraved | music, or sheet music |
+| Repository | more pieces from the web |
+| MIDI keyboard, input, port | your piano |
+| Slow, 50 % | slowly, half speed |
+| Wait on | the music waits for you |
+
+A file's kind (MusicXML, MEI, MIDI) is named only where a file is added.
+
 ## 3. Architecture
 
 One process, one window, and one more process for each score while it is engraved
@@ -268,7 +285,8 @@ locally, never sent anywhere.
 
 Pieces are imported by file (MusicXML `.mxl`/`.musicxml`, MEI, MIDI) or dropped on the window.
 MIDI pieces have no score: falling notes only, and no star beyond the second. The home screen
-lists the pieces played last, then the rest.
+has the pieces played last; all of them, the levels, the imports and the downloads are one click
+further, on a page of their own.
 
 From v0.4, a curated selection of public-domain piano pieces from PDMX (a public-domain MusicXML
 dataset drawn from MuseScore, with a complexity score per piece), sorted by level. Its licence is
@@ -278,12 +296,58 @@ are in [`pdmx.md`](pdmx.md).
 ## 8. The window
 
 Every screen is built from `gpui-design-system`'s components; a component it lacks is added to the
-kit, not drawn in Gamme. The game alone is pixel art: the falling notes, the keyboard, the
-judgements, the run's figures and the stars of its end. Everything that moves is animated. The theme follows the desktop
+kit, not drawn in Gamme. Everything that moves is animated. The theme follows the desktop
 (Omarchy) unless the player chooses one.
 
-Screens: home (pieces), play, with the end of a run as a dialog over it, settings (MIDI in and out,
-sound and touch, latency, theme), help (§4.4).
+Screens: home, choose a piece (the library, the levels, the repositories), play, with the end of a
+run as a dialog over it, settings (MIDI in and out, sound and touch, latency, theme), help (§4.4).
+
+### 8.1 One step at a time
+
+The rules of every screen, chosen from a mockup by the maintainer (#229, #230) and applied one
+screen at a time. The home screen follows them; the others do as their issues are done, and until
+then the game is still pixel art (the falling notes, the keyboard, the judgements, the run's figures
+and the stars of its end) and the ladder a column beside the piece (§4.1).
+
+**Hierarchy**
+
+- A screen answers **one question**, in one large sentence at its top, centred, with a line under it
+  that says how. The home screen's is "what do I do now?".
+- **One large main button** a screen at most (`main_button.rs`). It says what it does in two or three
+  words, and those change with what is there: "Start here", "Carry on", "Listen to it".
+- What the sentence is about is in one card, lit from above by the accent (`glow.rs`). The rest is
+  quiet: plain cards, secondary or quiet buttons of the kit, links.
+- What is secondary is put away, one click further, never lost. A thing is in one place only.
+- Nothing is offered before it has a use: no daily goal before the first practice.
+- A sign is always written beside: the stars with what earned them, the days with their names.
+
+**Without a piano**, every screen says so at the same place (the chip at the top), and the pages one
+starts from say it in full, once, with what can be done now (`piano_here.rs`). The main button
+changes its words, and does what they say: nothing waits, nothing is marked.
+
+**Sizes** follow the window (`display.rs`): a low window has the same things with less air, a large
+one the same page larger.
+
+| Window | Sentence | Its line | Title of a card | Main button | Column |
+|---|---|---|---|---|---|
+| up to 600 px high | 29 px | 16 px | 23 px | 46 px | 1080 px |
+| up to 760 px high | 34 px | 16 px | 23 px | 52 px | 1080 px |
+| usual | 44 px | 18 px | 27 px | 52 px | 1080 px |
+| from 1600 by 900 px | 54 px | 20 px | 31 px | 52 px | 1280 px |
+
+A section's title is 20 px, the body 15 px, what is said beside it 13.5 px. The sentence and the
+main button are in view without a scroll from 900 by 560 px on.
+
+**Spacing**: the page's sides are 32 px, 24 px between two cards that go together, 48 px above a
+section, 12 px between the cards of a row. Corners: 28 px for the main card, 20 px and 18 px for the
+others, 16 px for a notice, 14 px for the main button.
+
+**Drawing**: no pixel art, but for the mark, which is the brand's. Round shapes, the kit's icons, the
+engraved score itself for a picture of a piece. The colours are the palette's (Nocturne): the accent
+is for what to do and what is on, green for what is done, amber for a piano that is missing.
+
+**On the play screen** there is no column at the side: the step is one line near the music, and all
+the steps open on demand.
 
 ## 9. Releases
 

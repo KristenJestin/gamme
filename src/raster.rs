@@ -59,6 +59,12 @@ pub fn page(tree: &usvg::Tree, width: u32, ink: Rgba) -> RenderImage {
         tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
+    inked(pixmap, ink)
+}
+
+/// What `pixmap` covers, in `ink`.
+fn inked(pixmap: tiny_skia::Pixmap, ink: Rgba) -> RenderImage {
+    let (width, height) = (pixmap.width(), pixmap.height());
     // Verovio draws in one colour: what it covered is the ink, at that coverage. GPUI's images
     // are BGRA, not premultiplied.
     let [b, g, r] = [ink.b, ink.g, ink.r].map(|c| (c.clamp(0., 1.) * 255.).round() as u8);
@@ -69,6 +75,33 @@ pub fn page(tree: &usvg::Tree, width: u32, ink: Rgba) -> RenderImage {
     }
     let buffer = image::RgbaImage::from_raw(width, height, data).expect("the pixmap fits");
     RenderImage::new(vec![image::Frame::new(buffer)])
+}
+
+/// `strips` of a page, areas as high as each other in its units (left, top, width, height), put side
+/// by side in one image, `scale` device pixels for a unit. None when there is nothing to draw.
+pub fn strips(
+    tree: &usvg::Tree,
+    strips: &[[f32; 4]],
+    scale: f32,
+    ink: Rgba,
+) -> Option<RenderImage> {
+    let device = |units: f32| ((units * scale).round() as u32).min(HIGHEST as u32);
+    let wide: u32 = strips.iter().map(|[_, _, wide, _]| device(*wide)).sum();
+    let high = device(strips.first()?[3]);
+    let mut whole = tiny_skia::Pixmap::new(wide, high)?;
+    let mut from = 0;
+    for [left, top, wide, _] in strips {
+        // Drawn apart, for nothing beside it to come with it.
+        let mut strip = tiny_skia::Pixmap::new(device(*wide), high)?;
+        let place = tiny_skia::Transform::from_scale(scale, scale)
+            .post_translate((-left * scale).round(), (-top * scale).round());
+        resvg::render(tree, place, &mut strip.as_mut());
+        let paint = tiny_skia::PixmapPaint::default();
+        let still = tiny_skia::Transform::identity();
+        whole.draw_pixmap(from as i32, 0, strip.as_ref(), &paint, still, None);
+        from += strip.width();
+    }
+    Some(inked(whole, ink))
 }
 
 /// The part of `page` (an image of [`page`]) that `area` covers, in its pixels: left, top, width and
@@ -121,6 +154,28 @@ mod tests {
         // BGRA: the ink where the rectangle is, nothing where it is not.
         assert_eq!(at(5, 40), [0, 128, 255, 255]);
         assert_eq!(at(30, 40)[3], 0);
+    }
+
+    #[test]
+    fn strips_of_a_page_are_put_side_by_side() {
+        let tree = usvg::Tree::from_str(SQUARE, &usvg::Options::default()).unwrap();
+        let ink = Rgba {
+            a: 1.,
+            ..Rgba::default()
+        };
+        // The rectangle is the left half of the page: a bit of nothing, then its edge.
+        let of = [[6., 4., 2., 5.], [4., 4., 2., 5.]];
+        let image = strips(&tree, &of, 2., ink).unwrap();
+        let size = image.size(0);
+        assert_eq!((size.width.0, size.height.0), (8, 10));
+        let row: Vec<u8> = image.as_bytes(0).unwrap()[..8 * 4]
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .copied()
+            .collect();
+        assert_eq!(row, [0, 0, 0, 0, 255, 255, 0, 0]);
+        assert!(strips(&tree, &[], 2., ink).is_none());
     }
 
     #[test]

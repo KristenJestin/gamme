@@ -1,0 +1,227 @@
+//! A few bars of a score, cut out of its pages for a page that is not the play screen: the bars
+//! themselves, after what their line starts with (its clefs and its key), drawn as large as the room
+//! given lets them be.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use gpui_design_system::motion::PANEL;
+use gpui_design_system::{fade, palette};
+use gpui_kit::*;
+use resvg::usvg;
+
+use crate::raster;
+use crate::score::{Measure, Score};
+
+/// How far before its first bar a line starts, in the page's units: the brace of its staves.
+const BRACE: f32 = 14.;
+
+/// What is left around the bars, in the same units, for no ink to be cut.
+const MARGIN: f32 = 3.;
+
+/// A few bars, and the page they are on.
+pub struct Excerpt {
+    /// The piece they are of.
+    piece: String,
+    page: usvg::Tree,
+    /// Left, top, width and height of each strip, side by side, all as high.
+    strips: Vec<[f32; 4]>,
+}
+
+/// Whether two measures are on one line of the score.
+fn together(one: &Measure, other: &Measure) -> bool {
+    one.page == other.page && one.area.top == other.area.top && one.area.bottom == other.area.bottom
+}
+
+impl Excerpt {
+    /// The bars `measures` of `score`, that of `piece`, in the order of play: those of one line, the
+    /// one that has the most of them. None when none is drawn.
+    pub fn of(piece: &str, score: &Score, measures: Range<usize>) -> Option<Self> {
+        let all = score.measures();
+        let asked = all.get(measures)?;
+        let on = |line: &Measure| asked.iter().filter(|it| together(line, it)).count();
+        // The first of those that have as many.
+        let line = asked.iter().rev().max_by_key(|line| on(line))?;
+        let on_line = |it: &&Measure| together(line, it);
+        let edge = |left: f32, it: &Measure| left.min(it.area.left);
+        let start = all.iter().filter(on_line).fold(f32::INFINITY, edge);
+        let left = asked.iter().filter(on_line).fold(f32::INFINITY, edge);
+        let right = asked
+            .iter()
+            .filter(on_line)
+            .fold(0_f32, |right, it| right.max(it.area.right));
+        let (top, high) = (line.area.top - MARGIN, line.area.height() + 2. * MARGIN);
+        let strip = |from: f32, to: f32| [from, top, to - from, high];
+        let start_of_line = (start - BRACE).max(0.);
+        let strips = match score.start_of_system(line) {
+            // What the line starts with, then its bars.
+            Some(head) if left > start => vec![
+                strip(start_of_line, head.area.right.min(left)),
+                strip(left, right + MARGIN),
+            ],
+            None if left > start => vec![strip(left, right + MARGIN)],
+            _ => vec![strip(start_of_line, right + MARGIN)],
+        };
+        Some(Self {
+            piece: piece.to_owned(),
+            page: score.pages()[line.page].clone(),
+            strips,
+        })
+    }
+
+    /// Its width and its height, in the page's units.
+    fn size(&self) -> (f32, f32) {
+        let wide = self.strips.iter().map(|[_, _, wide, _]| wide).sum();
+        (wide, self.strips[0][3])
+    }
+
+    /// How many pixels a unit is, for it to be whole in `room`.
+    fn scale(&self, room: (f32, f32)) -> f32 {
+        let (wide, high) = self.size();
+        (room.0 / wide).min(room.1 / high)
+    }
+}
+
+/// What an image was drawn for.
+#[derive(Clone, PartialEq)]
+struct Drawn {
+    of: Arc<Excerpt>,
+    /// Device pixels for a unit.
+    scale: f32,
+    ink: Rgba,
+}
+
+/// The same bars are cut again each time the progress of their piece is read.
+impl PartialEq for Excerpt {
+    fn eq(&self, other: &Self) -> bool {
+        self.piece == other.piece
+            && self.strips == other.strips
+            && self.page.size() == other.page.size()
+    }
+}
+
+/// The bars shown, drawn off the main thread: those before stay until the next ones are there.
+#[derive(Default)]
+pub struct ExcerptView {
+    of: Option<Arc<Excerpt>>,
+    room: (f32, f32),
+    asked: Option<Drawn>,
+    image: Option<(Drawn, Arc<RenderImage>)>,
+}
+
+impl ExcerptView {
+    /// The bars to show, whole in `room` (its width and height, in pixels); none leaves the room
+    /// empty.
+    pub fn show(&mut self, of: Option<Arc<Excerpt>>, room: (f32, f32)) {
+        self.of = of;
+        self.room = room;
+    }
+
+    fn draw(&mut self, wanted: Drawn, cx: &mut Context<Self>) {
+        if self.asked.as_ref() == Some(&wanted) {
+            return;
+        }
+        self.asked = Some(wanted.clone());
+        cx.spawn(async move |this, cx| {
+            let (drawn, image) = cx
+                .background_executor()
+                .spawn(async move {
+                    let Drawn { of, scale, ink } = &wanted;
+                    let image = raster::strips(&of.page, &of.strips, *scale, *ink);
+                    (wanted, image)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.asked.as_ref() != Some(&drawn) {
+                    return;
+                }
+                let image = image.map(|image| (drawn, Arc::new(image)));
+                if let Some((_, old)) = std::mem::replace(&mut this.image, image) {
+                    // Once this view is given back: the window forgets it too.
+                    cx.defer(move |cx| cx.drop_image(old, None));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+impl Render for ExcerptView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let device = window.scale_factor();
+        if let Some(of) = self.of.clone() {
+            let scale = of.scale(self.room) * device;
+            let ink = palette(cx).text.to_rgb();
+            self.draw(Drawn { of, scale, ink }, cx);
+        }
+        let image = self.image.as_ref().filter(|_| self.of.is_some());
+        let shown = fade("excerpt", image.is_some(), PANEL, window, cx);
+        div()
+            .id("excerpt")
+            .aria_label("The music of what comes next")
+            .w_full()
+            .h(px(self.room.1))
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(image.map(|(_, image)| {
+                let size = image.size(0);
+                // Drawn for the pixels of the screen: any other size would blur it.
+                div()
+                    .id("excerpt-bars")
+                    .flex_none()
+                    .w(px(size.width.0 as f32 / device))
+                    .h(px(size.height.0 as f32 / device))
+                    .opacity(shown)
+                    .child(img(image.clone()).size_full())
+                    .test_support()
+            }))
+            .test_support()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::Excerpt;
+    use crate::engraver::Engraver;
+    use crate::score::Score;
+
+    #[test]
+    fn a_few_bars_are_cut_after_the_clefs_of_their_line() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exercise-in-c.musicxml");
+        let score = Score::place(engraver.engrave(&file).unwrap()).unwrap();
+        let first = Excerpt::of("a", &score, 0..1).unwrap();
+        assert_eq!(first.strips.len(), 1, "the line starts with it");
+        assert!(
+            first.strips[0][0] < score.measures()[0].area.left,
+            "its brace"
+        );
+
+        // The last bar of the first line: what the line starts with comes before it.
+        let line = score.measures()[0].area.top;
+        let on_line = score.measures().iter();
+        let last = on_line.take_while(|it| it.area.top == line).count() - 1;
+        assert!(last > 0);
+        let cut = Excerpt::of("a", &score, last..last + 1).unwrap();
+        let [head, bar] = cut.strips[..] else {
+            panic!("the start of the line, and the bar");
+        };
+        assert_eq!(bar[0], score.measures()[last].area.left);
+        assert!(head[0] + head[2] <= bar[0]);
+        assert_eq!((head[1], head[3]), (bar[1], bar[3]));
+
+        // As large as the room lets it be.
+        let (wide, high) = cut.size();
+        assert_eq!(cut.scale((wide * 2., high * 3.)), 2.);
+        assert_eq!(cut.scale((wide * 3., high * 2.)), 2.);
+        let past = score.measures().len();
+        assert!(Excerpt::of("a", &score, past..past + 1).is_none());
+    }
+}
