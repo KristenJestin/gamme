@@ -145,11 +145,6 @@ pub struct Updates {
     restart_failed: Option<String>,
     /// The build in place was brought by the beta channel, which could not be kept.
     beta_lost: bool,
-    /// The same of the update that put this very build in place, asked once ([`Self::ask_lost`]),
-    /// and whether a channel was chosen since.
-    lost_before: bool,
-    lost_asked: bool,
-    chosen: bool,
     state: State,
     watch: Arc<Watch>,
     /// A piece is open; a check came due meanwhile.
@@ -184,9 +179,6 @@ impl Updates {
             download_failed: None,
             restart_failed: None,
             beta_lost: false,
-            lost_before: false,
-            lost_asked: false,
-            chosen: false,
             state: State::Nothing,
             watch: Arc::default(),
             playing,
@@ -212,7 +204,6 @@ impl Updates {
                 this.checks = checks;
                 this.following = Some(following);
                 this.checked = checked;
-                this.ask_lost(cx);
                 cx.notify();
             });
             if read.is_err() {
@@ -267,30 +258,6 @@ impl Updates {
         was
     }
 
-    /// Asks whether the update that put this build in place lost the beta channel. It is known once,
-    /// so not while a piece is open, where it would not be seen: on the way back then.
-    fn ask_lost(&mut self, cx: &mut Context<Self>) {
-        let Some(here) = self.here.clone().filter(|here| !here.is_local()) else {
-            return;
-        };
-        if self.playing || self.lost_asked {
-            return;
-        }
-        self.lost_asked = true;
-        cx.spawn(async move |this, cx| {
-            let lost = cx
-                .background_executor()
-                .spawn(async move { here.beta_lost_before() })
-                .await;
-            this.update(cx, |this, cx| {
-                this.lost_before = lost;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn check_by_itself(&mut self, cx: &mut Context<Self>) {
         if !self.checks {
             return;
@@ -305,7 +272,6 @@ impl Updates {
     /// A piece is open, or no longer: a check it stopped, or that came due meanwhile, is made then.
     pub fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
         self.playing = playing;
-        self.ask_lost(cx);
         if playing {
             self.due |= self.stop_check();
         } else if std::mem::take(&mut self.due) {
@@ -426,7 +392,6 @@ impl Updates {
                 .await;
             this.update(cx, |this, cx| {
                 this.choosing = false;
-                this.chosen |= kept.is_ok();
                 match kept {
                     Ok(()) if !this.is_busy() => this.now_following(following, cx),
                     Ok(()) => this.following = Some(following),
@@ -609,31 +574,12 @@ impl Updates {
         })
     }
 
-    /// What the update in place, or the last one, could not keep, in a sentence. It is no failure,
-    /// and is not said beside one.
+    /// What the update in place could not keep, in a sentence. It is no failure, and is not
+    /// said beside one.
     pub fn warning(&self) -> Option<&'static str> {
-        if self.failure().is_some() {
-            return None;
-        }
-        if self.beta_lost {
-            return Some(
-                "The update worked, but the Beta channel was not kept: choose it again in Settings \
-                 after the restart.",
-            );
-        }
-        self.lost_before()
-    }
-
-    /// That the update before this start lost the beta channel, in a sentence: until a channel is
-    /// chosen, and not at the starts after.
-    pub fn lost_before(&self) -> Option<&'static str> {
-        let stable = self
-            .following
-            .as_ref()
-            .is_some_and(|f| f.channel == "stable");
-        (self.lost_before && !self.chosen && stable).then_some(
-            "The last update worked, but the Beta channel was not kept: Gamme now follows Stable. \
-             Choose Beta again in Settings.",
+        (self.beta_lost && self.failure().is_none()).then_some(
+            "The update worked, but the Beta channel was not kept: choose it again in Settings \
+             after the restart.",
         )
     }
 

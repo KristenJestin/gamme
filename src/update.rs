@@ -242,56 +242,6 @@ fn remember(state: &Path, choice: &Choice) -> Result<()> {
     Ok(())
 }
 
-/// Whether no choice is kept, for certain: one that cannot be read may be any.
-fn nothing_chosen(state: &Path) -> bool {
-    use std::io::ErrorKind::{NotADirectory, NotFound};
-    std::fs::symlink_metadata(state.join(CHOICE))
-        .is_err_and(|error| matches!(error.kind(), NotFound | NotADirectory))
-}
-
-/// The note that an update could not keep the beta channel, for the next start to say it. It is in
-/// Gamme's data folder, as the state folder is the one that could not be written.
-const LOST: &str = "update-channel-lost.json";
-
-/// What the note says: the very file the update put in place. The same version installed again is
-/// another file, of which the note says nothing. The device is left out: its number may change when
-/// the machine starts again.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Stamp {
-    inode: u64,
-    /// When the file, its name included, last changed: an inode is used again.
-    changed: (i64, i64),
-}
-
-impl Stamp {
-    fn of(path: &Path) -> Option<Self> {
-        let file = std::fs::metadata(path).ok()?;
-        Some(Self {
-            inode: file.ino(),
-            changed: (file.ctime(), file.ctime_nsec()),
-        })
-    }
-}
-
-/// Where the note is.
-fn lost_note(data_home: &Path) -> PathBuf {
-    data_home.join("gamme").join(LOST)
-}
-
-/// Notes that the build at `binary` came from the beta channel, which could not be kept. Whoever
-/// calls it holds the folder ([`hold`]).
-fn note_lost(data_home: &Path, binary: &Path) {
-    let noted = || -> Result<()> {
-        let stamp = Stamp::of(binary).ok_or("the new version cannot be read")?;
-        let folder = data_home.join("gamme");
-        config::write_private(&folder, LOST, &serde_json::to_vec(&stamp)?)?;
-        Ok(())
-    };
-    if let Err(error) = noted() {
-        eprintln!("gamme: the next start will not say that the channel was lost: {error}");
-    }
-}
-
 /// The channel followed, and for an alpha its branch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Following {
@@ -530,8 +480,6 @@ pub struct Here {
     binary: PathBuf,
     /// The file this process runs from (its device and inode), told from one put in its place.
     running: (u64, u64),
-    /// The same file as the note of a lost channel names it, read at the start.
-    stamp: Option<Stamp>,
 }
 
 /// The file at `path`, told from another put there.
@@ -554,7 +502,6 @@ impl Here {
             data_home,
             binary: std::env::current_exe().ok()?.canonicalize().ok()?,
             running: file_id(Path::new("/proc/self/exe"))?,
-            stamp: Stamp::of(Path::new("/proc/self/exe")),
         })
     }
 
@@ -594,8 +541,6 @@ impl Here {
     pub fn follow(&self, channel: &str) -> Result<()> {
         let folder = self.binary.parent().ok_or("the binary has no folder")?;
         let _held = hold(folder, &Watch::default())?;
-        // Kept or not, a channel is chosen: none is lost any more.
-        let _ = std::fs::remove_file(lost_note(&self.data_home));
         remember(
             &self.state,
             &Choice {
@@ -603,21 +548,6 @@ impl Here {
                 branch: None,
             },
         )
-    }
-
-    /// Whether the update that put this very build in place lost the beta channel, so that stable is
-    /// followed though no one chose it. True once: the note goes first, and is not believed when it
-    /// cannot be removed. Another build's note is left for that build.
-    pub fn beta_lost_before(&self) -> bool {
-        let note = lost_note(&self.data_home);
-        let noted: Option<Stamp> = std::fs::read(&note)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        noted.is_some()
-            && noted == self.stamp
-            && std::fs::remove_file(&note).is_ok()
-            && self.channel == "stable"
-            && nothing_chosen(&self.state)
     }
 
     /// The version of the build put in this one's place since it started, if one was.
@@ -706,9 +636,6 @@ impl Here {
             Placed::New(version) => {
                 let beta_lost = leaves_beta(&offer.following.channel, Some(&offer.version))
                     && !remember_choice(&self.state, &offer.following);
-                if beta_lost {
-                    note_lost(&self.data_home, binary);
-                }
                 drop(held);
                 Ok(Installed { version, beta_lost })
             }
@@ -1537,7 +1464,6 @@ pub mod testing {
                 data_home: folder.path().join("data"),
                 had_entry: false,
                 running: file_id(&binary).unwrap(),
-                stamp: Stamp::of(&binary),
                 binary,
             };
             Self {
@@ -1655,7 +1581,6 @@ pub mod testing {
             self.here.branch = if stable { "main" } else { "dev" }.into();
             self.here.version = version;
             self.here.running = file_id(&self.here.binary).unwrap();
-            self.here.stamp = Stamp::of(&self.here.binary);
         }
 
         pub fn requests(&self) -> usize {
