@@ -1668,6 +1668,8 @@ mod tests {
             "\u{13000}\u{13430}\u{13437}\u{13001}\u{13431}\u{13002}\u{13438}",
             "\u{1343c}\u{13000}\u{13430}\u{13001}\u{1343d}",
             "\u{1343c}\u{13437}\u{13000}\u{13431}\u{13001}\u{13438}\u{1343d}",
+            // Over a sign that is lost.
+            "\u{13000}\u{13430}\u{13443}",
         ];
         let broken: Vec<_> = titles
             .into_iter()
@@ -1680,6 +1682,15 @@ mod tests {
             ("\u{13430}\u{13000}\u{13431}", "\u{13000}"),
         ] {
             assert_eq!(clean(title).as_deref(), Some(shown));
+        }
+    }
+
+    #[test]
+    fn hieroglyphs_keep_no_endless_run_of_their_layout() {
+        for layout in ['\u{13430}', '\u{13437}', '\u{13438}', '\u{1343d}'] {
+            let run = String::from(layout).repeat(100);
+            let kept = clean(&format!("\u{13000}{run}\u{13001}")).unwrap();
+            assert!(kept.chars().count() < 20, "{layout:?}: {kept:?}");
         }
     }
 

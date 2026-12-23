@@ -1295,6 +1295,58 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn what_was_removed_during_a_new_try_can_be_asked_for_again(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let place = (id.clone(), "2".to_owned());
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("2")).unwrap();
+        let mine = world.library().import(&file).unwrap();
+        world.library().remove(&mine.id).unwrap();
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| {
+            shelf.download_all(&id, cx);
+            shelf.pieces.push(mine);
+            shelf.settle();
+            shelf.pieces.clear();
+            shelf.settle();
+            assert_eq!(shelf.fetch(&place), None, "it still waits for its turn");
+            shelf.download(&place, false, cx);
+            assert_eq!(shelf.fetch(&place), Some(&Fetch::Getting));
+        });
+        cx.run_until_parked();
+        let mut asked = world.asked();
+        asked.sort();
+        let url = |key: &str| format!("{}scores/{key}.musicxml", crate::repositories::OWN);
+        assert_eq!(asked, [url("1"), url("2")], "each once");
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.count(&id), (2, 2)));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_is_left_out_of_a_new_try_from_the_moment_it_is_removed(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("2")).unwrap();
+        let mine = world.library().import(&file).unwrap();
+        shelf.update(cx, |shelf, cx| {
+            shelf.download_all(&id, cx);
+            shelf.pieces.push(mine.clone());
+            shelf.settle();
+            shelf.remove_piece(&mine.id, cx);
+            // Before it has left the disk, and the library is read again.
+            let gone = shelf.job.as_ref().unwrap().gone.lock().unwrap().clone();
+            assert_eq!(gone, HashSet::from(["2".to_owned()]));
+        });
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.count(&id), (1, 2)));
+    }
+
+    #[gpui_kit::test]
     fn a_title_kept_by_an_older_gamme_is_cleaned_as_shown_and_not_on_the_disk(
         cx: &mut TestAppContext,
     ) {

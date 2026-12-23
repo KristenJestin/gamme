@@ -794,6 +794,8 @@ mod tests {
             "Gamm\u{1d92}",
             "Gamm\u{2c78}",
             "Gamm\u{ab34}",
+            "Gamm\u{ab33}",
+            "\u{ab36}amme",
             "Gamme o\u{1d82}\u{1d82}icial",
             "Gamme off\u{1d96}cial",
             "Gamme offi\u{188}ial",
@@ -811,6 +813,9 @@ mod tests {
             "The Gamme\u{1d40}\u{1d39} library",
             "Gamme\u{1d57}\u{1d50}",
             "Gamme\u{2e2}\u{1d50}",
+            "Gamme\u{2e2}\u{1d39}",
+            "Gamme\u{1d40}\u{1d50}",
+            "Gamme\u{1d57}\u{1d39}",
         ];
         let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
         assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
