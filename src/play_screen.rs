@@ -3133,7 +3133,7 @@ mod tests {
     /// What is not saved once the piece is left is said where he is.
     #[gpui_kit::test]
     fn what_is_not_saved_is_said_after_the_piece_is_left(cx: &mut TestAppContext) {
-        let mut table = Table::open(cx, &[], true);
+        let table = Table::open(cx, &[], true);
         let store = unwritable(&table);
         table.screen.update(table.cx, |screen, cx| {
             screen.store = Some(store);
