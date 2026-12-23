@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read as _};
+use std::str::Chars;
 
 use icu_properties::props::{
     DefaultIgnorableCodePoint, EmojiModifier, ExtendedPictographic, GeneralCategory, Ideographic,
@@ -1170,13 +1171,15 @@ fn clean(name: &str) -> Option<String> {
 
 /// A text from outside as the window can show it: on one line, its spaces gathered, without what
 /// hides in it or reorders it ([`is_unseen`]). What a script needs of that stays, after a letter it
-/// acts on: one variation selector, then one joiner.
+/// acts on: one variation selector, then one joiner; so do the style of a keycap and the layout of
+/// hieroglyphs.
 pub fn shown(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     // The letter the next of them would act on.
     let mut letter = None;
     let mut selected = false;
-    for c in text.chars() {
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
         if c.is_control() || c.is_whitespace() || is_blank(c) {
             letter = None;
             if !shown.is_empty() && !shown.ends_with(' ') {
@@ -1190,6 +1193,8 @@ pub fn shown(text: &str) -> String {
                 selected = true;
                 // Nothing acts on it after a joiner.
                 letter = letter.filter(|_| selects);
+            } else if is_keycap(letter, c, &chars) || lays_out(letter, c, &chars) {
+                shown.push(c);
             }
         } else {
             // A mark goes on the letter before it, which stays the last.
@@ -1204,6 +1209,29 @@ pub fn shown(text: &str) -> String {
         shown.pop();
     }
     shown
+}
+
+/// Whether `c`, after `letter`, asks for a keycap in colours: between its key and its frame.
+fn is_keycap(letter: Option<char>, c: char, after: &Chars) -> bool {
+    c == '\u{fe0f}'
+        && letter.is_some_and(|key| matches!(key, '0'..='9' | '#' | '*'))
+        && after.clone().next() == Some('\u{20e3}')
+}
+
+/// Whether `c` places the hieroglyphs around it: one that opens a group has some after it, one that
+/// ends a group some before, and the others both.
+fn lays_out(letter: Option<char>, c: char, after: &Chars) -> bool {
+    let is_layout = |c: &char| matches!(c, '\u{13430}'..='\u{1343f}');
+    let is_hieroglyph =
+        |c: char| matches!(c, '\u{13000}'..='\u{1342f}' | '\u{13460}'..='\u{143fa}');
+    if !is_layout(&c) {
+        return false;
+    }
+    let opens = matches!(c, '\u{13437}' | '\u{1343c}' | '\u{1343e}');
+    let ends = matches!(c, '\u{13438}' | '\u{1343d}' | '\u{1343f}');
+    // A few may follow each other, not a whole text of them.
+    let next = after.clone().take(8).find(|c| !is_layout(c));
+    (opens || letter.is_some_and(is_hieroglyph)) && (ends || next.is_some_and(is_hieroglyph))
 }
 
 /// Whether `c` does not show: what Unicode says is ignored when it is not known, and its characters
