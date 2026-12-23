@@ -89,7 +89,7 @@ use crate::paths;
 use crate::piece_file::Kind;
 use crate::player::{self, Player};
 use crate::practice::{Choice, Playing, Practice};
-use crate::progress::{Best, BestKept, Outcome, Progress, Readings, Run, Store};
+use crate::progress::{self, Best, BestKept, Outcome, Progress, Readings, Run, Store};
 use crate::rail::{self, Ask, Rail};
 use crate::repositories::{self, Needs};
 use crate::run_end::{self, Summary};
@@ -737,13 +737,31 @@ impl Kept<u64> {
     }
 }
 
-/// What is kept of the piece `id`, read off the main thread; nothing without a store or an id.
+/// The saves on their way to the progress of the pieces, each with its piece's id: they outlive the
+/// screen that asked for them, and a piece opened again meanwhile waits for its own.
+#[derive(Default)]
+struct OnTheirWay(Vec<(String, async_channel::Receiver<()>)>);
+
+impl Global for OnTheirWay {}
+
+/// What is kept of the piece `id`, read off the main thread, once what a screen before was still
+/// writing there is written; nothing without a store or an id.
 fn kept_progress(store: Option<Store>, id: Option<String>, cx: &mut App) -> Task<Progress> {
     let (Some(store), Some(id)) = (store, id) else {
         return Task::ready(Progress::default());
     };
-    cx.background_executor()
-        .spawn(async move { store.load(&id) })
+    let saves = cx.default_global::<OnTheirWay>().0.iter();
+    let before: Vec<_> = saves
+        .filter(|(of, _)| *of == id)
+        .map(|(_, over)| over.clone())
+        .collect();
+    cx.background_executor().spawn(async move {
+        for over in before {
+            // It closes once written, whatever came of it.
+            over.recv().await.ok();
+        }
+        store.load(&id)
+    })
 }
 
 impl EventEmitter<Back> for PlayScreen {}
@@ -1408,15 +1426,15 @@ impl PlayScreen {
         }
     }
 
-    /// A warm-up is over: in the piece's progress, and kept off the main thread, with those that
-    /// failed before.
+    /// A warm-up is over: kept off the main thread, with those that failed before. It is in the
+    /// piece's progress once it is saved: until then it is not said to be the best.
     fn keep_reading(&mut self, of: (String, &'static str), best: Best, cx: &mut Context<Self>) {
-        let here = self.progress.read(&of.0, of.1, best);
-        let waiting = self.readings.entry(of).or_insert(best);
-        if here.best == best {
+        let waiting = self.readings.entry(of.clone()).or_insert(best);
+        if best.beats(*waiting) {
             *waiting = best;
         }
         let (Some((_, piece)), Some(store)) = (&self.opening.library, self.store.clone()) else {
+            self.progress.read(&of.0, of.1, best);
             return;
         };
         let (id, readings, turn) = (piece.id.clone(), self.readings.clone(), self.warmed);
@@ -1425,7 +1443,12 @@ impl PlayScreen {
             Unsaved::WarmUp,
             move || {
                 let kept = store.keep_readings(&id, &readings);
-                Some((number, kept.map(|kept| (readings, kept))))
+                // This one refused is said, though others were kept: they are heard with the next.
+                let kept = kept.and_then(|kept| match kept.contains_key(&of) {
+                    true => Ok((readings, kept)),
+                    false => Err(progress::unknown_shape()),
+                });
+                Some((number, kept))
             },
             move |this, (readings, kept)| {
                 this.readings
@@ -1654,6 +1677,11 @@ impl PlayScreen {
         let (writing, over) = async_channel::bounded::<()>(1);
         self.saving.retain(|over| !over.is_closed());
         self.saving.push(over.clone());
+        if let (Some((_, piece)), Unsaved::Run | Unsaved::Step | Unsaved::WarmUp) = (&from, what) {
+            let saves = &mut cx.default_global::<OnTheirWay>().0;
+            saves.retain(|(_, over)| !over.is_closed());
+            saves.push((piece.id.clone(), over.clone()));
+        }
         let quit = App::on_app_quit(cx, move |_| {
             let over = over.clone();
             async move {

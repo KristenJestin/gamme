@@ -143,7 +143,13 @@ impl Best {
         let [right, of] = value.as_array()?.as_slice() else {
             return None;
         };
-        let number = |value: &Value| u32::try_from(value.as_u64()?).ok();
+        // Written with a point (`7.0`), a whole number is the same one.
+        let number = |value: &Value| {
+            let whole = value.as_f64().filter(|number| number.fract() == 0.)?;
+            (0. ..=f64::from(u32::MAX))
+                .contains(&whole)
+                .then_some(whole as u32)
+        };
         let (right, of) = (number(right)?, number(of)?);
         (of > 0 && right <= of).then_some(Self { right, of })
     }
@@ -158,7 +164,7 @@ impl Best {
     }
 
     /// A greater share of its notes, or the same of more notes.
-    fn beats(self, other: Self) -> bool {
+    pub fn beats(self, other: Self) -> bool {
         let share = |a: Self, b: Self| u64::from(a.right) * u64::from(b.of);
         (share(self, other), self.of) > (share(other, self), other.of)
     }
@@ -174,6 +180,14 @@ pub struct BestKept {
     pub new_best: bool,
     /// The best there is now.
     pub best: Best,
+}
+
+/// Why a warm-up is not kept where there is something this version does not know.
+pub fn unknown_shape() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "a warm-up kept there is of a shape this version does not know: left as it is",
+    )
 }
 
 /// A format that is not this version's to write.
@@ -687,7 +701,7 @@ impl Store {
     /// Keeps these warm-ups, unless better ones are: what each did to what was kept. One whose
     /// place has what this version does not know is not among them; none kept is an error. Not one
     /// left out beside others: it would be said of those kept, for it comes back with each of them.
-    /// Blocking.
+    /// Who asks says it of the one that just ended. Blocking.
     pub fn keep_readings(
         &self,
         id: &str,
@@ -704,10 +718,7 @@ impl Store {
             readings.iter().filter_map(keep).collect()
         })?;
         if kept.is_empty() && !readings.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "a warm-up kept there is of a shape this version does not know: left as it is",
-            ));
+            return Err(unknown_shape());
         }
         Ok(kept)
     }
