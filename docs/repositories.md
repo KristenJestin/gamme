@@ -71,7 +71,7 @@ one, which stays for the versions that read it.
   piece keeps its stars, its best scores, its ladder and the hands chosen: its id in the library comes
   from the repository and the piece's `id`, not from the file. A repository that moves to another
   address is another repository.
-- **Removing** a repository leaves its pieces and their progress, unless the player asks otherwise.
+- **Removing** a repository leaves its pieces and their progress, unless the player asks otherwise. It is whole or not at all: one that fails leaves everything as it was, and one that a crash interrupts is undone at the next start.
 
 ## What is never trusted
 

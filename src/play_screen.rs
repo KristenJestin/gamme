@@ -244,38 +244,51 @@ enum Unsaved {
     Step,
     Hands,
     Practice,
+    /// When the piece was last played.
+    Played,
 }
 
 impl Unsaved {
     /// How many there are.
-    const COUNT: usize = 4;
+    const COUNT: usize = 5;
 
-    /// What was not saved, and what the player can do about `error`.
-    fn said(self, error: &io::Error) -> String {
+    /// What was not saved, and what the player can do about `error`; `downloaded` for a piece that
+    /// comes from a repository.
+    fn said(self, error: &io::Error, downloaded: bool) -> String {
         let (what, again) = match self {
             Unsaved::Run => ("This run was not saved", "play it again"),
             // It is saved with the next one; a piece opened again stands at it.
             Unsaved::Step => ("This step is not saved yet", "go on"),
             Unsaved::Hands => ("These hands were not saved", "change one again"),
             Unsaved::Practice => ("This practice choice was not saved", "choose again"),
+            Unsaved::Played => ("The last time played was not saved", "play it again"),
         };
-        self.sentence(what, again, error)
+        self.sentence(what, again, error, downloaded)
     }
 
     /// [`Unsaved::said`], once the piece is left: no next step saves the one that failed.
-    fn said_once_left(self, error: &io::Error) -> String {
+    fn said_once_left(self, error: &io::Error, downloaded: bool) -> String {
         match self {
-            Unsaved::Step => self.sentence("This step was not saved", "play it again", error),
-            _ => self.said(error),
+            Unsaved::Step => self.sentence(
+                "This step was not saved",
+                "play it again",
+                error,
+                downloaded,
+            ),
+            _ => self.said(error, downloaded),
         }
     }
 
-    fn sentence(self, what: &str, again: &str, error: &io::Error) -> String {
+    fn sentence(self, what: &str, again: &str, error: &io::Error, downloaded: bool) -> String {
         // The piece's metadata has them, its progress file the rest.
         let in_library = matches!(self, Unsaved::Hands | Unsaved::Practice);
         // The system has errors of these kinds too, which say something else.
         let ours = error.raw_os_error().is_none();
-        // Added again, the piece takes back what can still be read of its file.
+        // How the piece comes back: it then takes back what can still be read of its file.
+        let anew = match downloaded {
+            true => "download this piece again",
+            false => "add this piece again",
+        };
         let damaged = error
             .get_ref()
             .and_then(|error| error.downcast_ref::<library::Damaged>());
@@ -283,14 +296,14 @@ impl Unsaved {
             && !lost.is_empty()
         {
             let lost = lost.join(" and ");
-            return format!("{what}: add this piece again; its {lost} may be lost.");
+            return format!("{what}: {anew}; its {lost} may be lost.");
         }
         let first = match error.kind() {
             io::ErrorKind::TimedOut if ours => "close the other Gamme window",
             io::ErrorKind::Unsupported if ours => "update Gamme",
-            io::ErrorKind::InvalidData if damaged.is_some() => "add this piece again",
+            io::ErrorKind::InvalidData if damaged.is_some() => anew,
             io::ErrorKind::NotFound if ours && in_library => {
-                return format!("{what}: add this piece again; its hands and practice are lost.");
+                return format!("{what}: {anew}; its hands and practice are lost.");
             }
             io::ErrorKind::InvalidData if ours => {
                 return format!("{what}: this piece's progress file is damaged.");
@@ -1107,6 +1120,8 @@ impl PlayScreen {
     ) {
         let (asked, heard) = (self.asked.clone(), self.heard.clone());
         let title = self.title.clone();
+        let library = self.opening.library.as_ref();
+        let downloaded = library.is_some_and(|(_, piece)| piece.source.is_some());
         let written = cx.background_executor().spawn(async move {
             let written = write();
             if let Some((_, Err(error))) = &written {
@@ -1127,7 +1142,7 @@ impl PlayScreen {
             // a run, which no other one writes.
             let last = what == Unsaved::Run || number == asked.get()[what as usize];
             let once_left = match &written {
-                Err(error) if last => Some(what.said_once_left(error)),
+                Err(error) if last => Some(what.said_once_left(error, downloaded)),
                 _ => None,
             };
             let shown = this.update(cx, |this, cx| {
@@ -1146,7 +1161,12 @@ impl PlayScreen {
                     Err(error) => {
                         if newest && (what != Unsaved::Step || !this.steps.is_empty()) {
                             this.saved(what);
-                            this.unsaved.push((what, what.said(&error).into()));
+                            let said = (what, what.said(&error, downloaded).into());
+                            match what {
+                                // The least of them: the last one is what the header says.
+                                Unsaved::Played => this.unsaved.insert(0, said),
+                                _ => this.unsaved.push(said),
+                            }
                         }
                     }
                 }
@@ -1314,8 +1334,16 @@ impl PlayScreen {
         cx.notify();
     }
 
+    /// Whether the header has it that the last time played is not saved.
+    fn played_unsaved(&self) -> bool {
+        self.unsaved
+            .iter()
+            .any(|(what, _)| *what == Unsaved::Played)
+    }
+
     /// The first time the piece plays, the library hears of it, and what a crash left of the
-    /// piece's metadata goes.
+    /// piece's metadata goes. Only another window in the way is said, since the player can close it,
+    /// and then whatever keeps the next try from being written.
     fn mark_played(&mut self, cx: &mut Context<Self>) {
         let Some((library, piece)) = &self.opening.library else {
             return;
@@ -1326,16 +1354,27 @@ impl PlayScreen {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
-        cx.background_executor()
-            .spawn(async move {
+        let number = self.next_save(Unsaved::Played);
+        let again = self.played_unsaved();
+        self.save(
+            Unsaved::Played,
+            move || {
                 if let Some(folder) = file.parent() {
                     config::remove_abandoned(folder, config::writer_of_metadata);
                 }
-                if let Err(error) = library.mark_played(&id, now) {
+                let marked = library.mark_played(&id, now);
+                if let Err(error) = &marked
+                    && error.kind() != io::ErrorKind::TimedOut
+                    && !again
+                {
                     eprintln!("gamme: the piece was not marked played: {error}");
+                    return None;
                 }
-            })
-            .detach();
+                Some((number, marked))
+            },
+            |_, ()| {},
+            cx,
+        );
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1643,6 +1682,9 @@ impl Render for PlayScreen {
             }
             if playing && !self.marked {
                 self.mark_played(cx);
+            } else if !playing && self.played_unsaved() {
+                // Tried again when he plays again.
+                self.marked = false;
             }
         }
         let header = self.header(window, cx);
@@ -3165,7 +3207,7 @@ mod tests {
                 "This step is not saved yet: this piece's progress file is damaged.",
             ),
         ] {
-            assert_eq!(what.said(&error), said);
+            assert_eq!(what.said(&error, false), said);
         }
     }
 
@@ -3254,6 +3296,69 @@ mod tests {
              be lost."
         ));
         assert_eq!(std::fs::read_to_string(&metadata).unwrap(), "not json");
+    }
+
+    /// It is not in the list, and what the player does then depends on where it came from.
+    #[gpui_kit::test]
+    fn a_damaged_piece_that_was_downloaded_is_to_be_downloaded_again(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table.screen.update(table.cx, |screen, _| {
+            let (_, piece) = screen.opening.library.as_mut().unwrap();
+            piece.source = Some(crate::library::Source {
+                repository: "0123456789abcdef01234567".into(),
+                repository_name: "Example Études".into(),
+                key: "1".into(),
+                level: Some(1),
+                origin: "Written for this list".into(),
+                licence: "CC0 1.0".into(),
+                credit: None,
+                sha256: "0".repeat(64),
+            });
+        });
+        let metadata = table.home.path().join("library").join(&table.id);
+        let metadata = metadata.join("piece.json");
+        std::fs::write(&metadata, "not json").unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: download this piece again; its hands and practice \
+             may be lost."
+        ));
+        std::fs::remove_file(&metadata).unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: download this piece again; its hands and practice \
+             are lost."
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn a_time_played_not_saved_for_another_window_is_said_until_it_is(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.screen.update(table.cx, |screen, _| {
+            let (library, _) = screen.opening.library.as_mut().unwrap();
+            *library = library.clone().waiting(Duration::from_millis(50));
+        });
+        let library = Library::at(table.home.path().join("library"));
+        let before = library.list().remove(0).last_played;
+        let other = std::fs::File::open(table.home.path().join("library")).unwrap();
+        other.lock().unwrap();
+        table.press("space");
+        table.tick();
+        assert!(table.playing());
+        let said = "The last time played was not saved: close the other Gamme window, then play it \
+                    again.";
+        assert!(table.says(said));
+        assert_eq!(library.list().remove(0).last_played, before);
+
+        // Paused, it stays said; played again, it is written.
+        other.unlock().unwrap();
+        table.press("space");
+        table.tick();
+        assert!(!table.playing() && table.says(said));
+        table.press("space");
+        table.tick();
+        assert!(table.playing() && !table.has("play-unsaved"));
+        assert!(library.list().remove(0).last_played > before);
     }
 
     /// A store nothing can be written in: its folder's place is a file's.
@@ -3406,7 +3511,7 @@ mod tests {
         assert!(table.has("play-notes-back"));
         let parts = ["score-scroll", "transport", "play-notes-back"];
         let places = parts.map(|part| table.bounds(part));
-        let said = Unsaved::Run.said(&std::io::ErrorKind::TimedOut.into());
+        let said = Unsaved::Run.said(&std::io::ErrorKind::TimedOut.into(), false);
         table.screen.update(table.cx, |screen, cx| {
             screen.unsaved = vec![(Unsaved::Run, said.into())];
             cx.notify();
@@ -3430,7 +3535,7 @@ mod tests {
         table.resize(900., 560.);
         assert!(table.has("play-notes-back"));
         let place = table.bounds("score-scroll");
-        let said = Unsaved::Run.said(&std::io::ErrorKind::TimedOut.into());
+        let said = Unsaved::Run.said(&std::io::ErrorKind::TimedOut.into(), false);
         table.screen.update(table.cx, |screen, cx| {
             screen.unsaved = vec![(Unsaved::Run, said.into())];
             cx.notify();
