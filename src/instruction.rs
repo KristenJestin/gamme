@@ -68,7 +68,7 @@ pub struct Guided {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Now {
     pub piano: bool,
-    /// The hands of the player's part.
+    /// The hands of the player's part, or the one he listens to on its own.
     pub playing: Playing,
     /// None once he chose his hands himself.
     pub guided: Option<Guided>,
@@ -76,6 +76,8 @@ pub struct Now {
     pub plays: bool,
     /// Whether his part is played for him though a piano is there.
     pub hearing: bool,
+    /// Whether he only listens, to that hand on its own.
+    pub alone: bool,
     /// The keys to press next, together, the lowest first.
     pub keys: Vec<Press>,
     /// The name of the wrong key struck last, until a right one is.
@@ -210,6 +212,21 @@ pub fn say(now: &Now) -> Said {
             title,
             "This part is played for you. Nothing is counted until you play.",
         );
+    }
+    if now.alone {
+        let title = match &now.repeating {
+            Some(bars) => vec![plain(format!("Repeating {bars}"))],
+            None => {
+                let mut title = vec![plain("Just listen to ")];
+                title.extend(the_hands(now.playing));
+                title
+            }
+        };
+        let line = format!(
+            "The computer plays the {} on its own, so nothing is counted.",
+            hands(now.playing)
+        );
+        return said(title, &line);
     }
     if now.playing == Playing::Listen {
         return match &now.repeating {
@@ -399,6 +416,7 @@ mod tests {
             }),
             plays: true,
             hearing: false,
+            alone: false,
             keys: vec![key("C", 72, Hand::Right, Some(1))],
             wrong: None,
             repeating: None,
@@ -544,6 +562,25 @@ mod tests {
         let why = "No piano is connected, so nothing is counted. Play along on any piano.";
         assert_eq!(said.line, why);
         assert!(said.connect);
+    }
+
+    #[test]
+    fn a_hand_heard_on_its_own_is_named_though_its_bars_go_round() {
+        for (playing, hand) in [(Playing::Right, "right"), (Playing::Left, "left")] {
+            let mut now = free(playing);
+            now.alone = true;
+            assert_eq!(
+                say(&now).sentence(),
+                format!("Just listen to the {hand} hand")
+            );
+            now.repeating = Some("bars 1 to 4".to_owned());
+            assert_eq!(say(&now).sentence(), "Repeating bars 1 to 4");
+            assert!(
+                say(&now)
+                    .line
+                    .contains(&format!("the {hand} hand on its own"))
+            );
+        }
     }
 
     #[test]

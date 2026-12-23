@@ -275,13 +275,15 @@ pub struct Practice {
     b: Option<usize>,
     /// Rework under way, in the A–B loop's place.
     rework: Option<Plan>,
-    /// The hand the computer plays alone while the player listens, when he asked to hear it on its
-    /// own; it goes as he chooses other hands.
+    /// The hand the computer plays alone while the player only listens ([`Playing::Listen`]), when he
+    /// asked to hear it on its own: he has no part, and nothing is ever judged. It goes as he chooses
+    /// other hands.
     heard: Option<Hand>,
     /// Whether a MIDI keyboard is listened to: with none, nothing would ever release a wait, and
     /// the clock does not wait, whatever is chosen.
     keyboard: bool,
-    /// Whether the player listens to his own part, though a keyboard is there.
+    /// Whether the player listens to his own part for now, though a keyboard is there: he is judged
+    /// again once it was played for him. Not `heard`, with which he has no part.
     hearing: bool,
     waiter: Waiter,
 }
@@ -338,6 +340,20 @@ impl Practice {
     /// The hands played now: the ladder's while it leads.
     pub fn playing(&self) -> Playing {
         self.now().playing
+    }
+
+    /// The hand he listens to on its own.
+    pub fn heard(&self) -> Option<Hand> {
+        self.heard.filter(|_| self.playing() == Playing::Listen)
+    }
+
+    /// The hands the screen follows: those he plays, or the one he listens to on its own.
+    pub fn followed(&self) -> Playing {
+        match self.heard() {
+            Some(Hand::Right) => Playing::Right,
+            Some(Hand::Left) => Playing::Left,
+            None => self.playing(),
+        }
     }
 
     fn now(&self) -> Choice {

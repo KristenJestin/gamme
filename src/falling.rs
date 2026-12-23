@@ -1136,10 +1136,10 @@ fn paint(
         .notes()
         .partition_point(|note| note.on_ms <= position + ahead_ms)];
     let quiet = |note: &Note| guide.quiet == Some(note.hand);
-    let _ = guide.silent;
     let mut sounding: [Option<Hand>; 128] = [None; 128];
     for note in coming {
-        if note.on_ms <= position && note.off_ms > position {
+        let sounds = !(guide.silent && quiet(note));
+        if sounds && note.on_ms <= position && note.off_ms > position {
             sounding[usize::from(note.key)] = Some(note.hand);
         }
     }

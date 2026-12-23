@@ -1427,7 +1427,7 @@ impl PlayScreen {
     fn hands_now(&self, ready: &Ready, cx: &App) -> Playing {
         let rail = ready.rail.as_ref().map(|rail| rail.read(cx));
         let Some(rail) = rail.filter(|rail| rail.shown()) else {
-            return ready.transport.read(cx).practice().playing();
+            return ready.transport.read(cx).practice().followed();
         };
         let ladder = rail.coach().ladder();
         let (passage, step) = ladder.practised();
@@ -2689,6 +2689,7 @@ impl PlayScreen {
             guided,
             plays,
             hearing: practice.hearing(),
+            alone: practice.heard().is_some(),
             keys,
             wrong: wrong.map(|key| spelling::key_name(key, self.settings.note_names)),
             repeating: self.repeating(transport),
@@ -2821,7 +2822,11 @@ impl PlayScreen {
             soft: first,
             at: (name, ready.timeline.measure_count()),
             gone: (at / ready.timeline.duration_ms().max(1.)) as f32,
-            hands: now.playing,
+            // To listen is what he chose, with a piano.
+            hands: match now.alone && now.piano {
+                true => Playing::Listen,
+                false => now.playing,
+            },
             guided: now.guided.is_some(),
             piano: now.piano,
             speed: match self.step(cx) {
@@ -2864,7 +2869,7 @@ impl PlayScreen {
         };
         Guide {
             quiet: self.quiet(ready, cx),
-            silent: false,
+            silent: !now.piano || now.hearing || now.alone,
             names: Some(self.settings.note_names),
             bars: Some(ready.bars.clone()),
             bubbles,
