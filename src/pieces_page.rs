@@ -21,6 +21,7 @@ use gpui_kit::*;
 
 use crate::choice_bar::ChoiceBar;
 use crate::display::{self, Air, Display as _, Heading};
+use crate::doc_page::OpenPiano;
 use crate::icons;
 use crate::library::{ImportError, Piece};
 use crate::meter;
@@ -37,9 +38,6 @@ pub struct Back;
 
 /// The page asks for the pages of the lists of the web.
 pub struct OpenRepositories;
-
-/// The page asks for the settings page: what it says of the piano was clicked.
-pub struct OpenSettings;
 
 pub struct PiecesPage {
     shelf: Entity<Shelf>,
@@ -64,7 +62,7 @@ pub struct PiecesPage {
 
 impl EventEmitter<Back> for PiecesPage {}
 impl EventEmitter<OpenRepositories> for PiecesPage {}
-impl EventEmitter<OpenSettings> for PiecesPage {}
+impl EventEmitter<OpenPiano> for PiecesPage {}
 
 /// The name of a level, shorter where there is less room.
 pub fn level_name(at: usize, tight: bool) -> String {
@@ -501,14 +499,14 @@ impl Render for PiecesPage {
             .tooltip("Go back (Escape)")
             .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
         let this = cx.entity().downgrade();
-        let settings = move |_: &mut Window, cx: &mut App| {
+        let to_piano = move |_: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
                 this.leave(cx);
-                cx.emit(OpenSettings);
+                cx.emit(OpenPiano);
             })
             .ok();
         };
-        let chip = piano_here::chip(is_narrow(window), settings, cx);
+        let chip = piano_here::chip(is_narrow(window), to_piano, cx);
         let bar = TopBar::default().back(back).children(chip);
         let above = |element: AnyElement| div().w_full().mt(space::XL).child(element);
         let no_list = self.no_list(cx).map(|it| above(it.into_any_element()));

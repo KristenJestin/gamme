@@ -17,6 +17,7 @@ use gpui_kit::*;
 
 use crate::choice_bar::ChoiceBar;
 use crate::display::{self, Air, Display as _, Heading, surface};
+use crate::doc_page::OpenPiano;
 use crate::icons;
 use crate::meter;
 use crate::notice::Notice;
@@ -32,9 +33,6 @@ use crate::web::{self, Cancel};
 
 /// The pages ask to go back to the pieces.
 pub struct Back;
-
-/// The pages ask for the settings page: what they say of the piano was clicked.
-pub struct OpenSettings;
 
 /// The widest these pages get, their sides included, but in a large window.
 const COLUMN: f32 = 860.;
@@ -84,7 +82,7 @@ pub struct RepositoriesPage {
 }
 
 impl EventEmitter<Back> for RepositoriesPage {}
-impl EventEmitter<OpenSettings> for RepositoriesPage {}
+impl EventEmitter<OpenPiano> for RepositoriesPage {}
 
 const LEAVINGS: [Leaving; 3] = [Leaving::All, Leaving::Progress, Leaving::Nothing];
 
@@ -824,14 +822,14 @@ impl Render for RepositoriesPage {
             .tooltip("Go back (Escape)")
             .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
         let this = cx.entity().downgrade();
-        let settings = move |_: &mut Window, cx: &mut App| {
+        let to_piano = move |_: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
                 this.pieces.update(cx, |pieces, cx| pieces.rest(cx));
-                cx.emit(OpenSettings);
+                cx.emit(OpenPiano);
             })
             .ok();
         };
-        let chip = piano_here::chip(is_narrow(window), settings, cx);
+        let chip = piano_here::chip(is_narrow(window), to_piano, cx);
         let bar = TopBar::default().back(back).children(chip);
         let removal = self.removal(cx);
         let dialogs = self.pieces.read(cx).dialogs.clone();

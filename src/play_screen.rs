@@ -263,8 +263,8 @@ pub struct Back;
 /// The play screen asks for another page, to come back from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
-    /// Where a piano is connected.
-    Settings,
+    /// Where a piano is connected, or set once it is.
+    Piano,
     Help,
     /// This piece again: what it is played by was changed in the settings.
     Again,
@@ -2445,7 +2445,7 @@ impl PlayScreen {
             }
             Act::Close => self.close(cx),
             Act::StopRepeating => self.with_transport(Transport::clear_loop, cx),
-            Act::Connect => self.go_to(Open::Settings, cx),
+            Act::Connect => self.go_to(Open::Piano, cx),
             Act::Play => self.press_play(cx),
             Act::Hands(playing) => self.out_of_the_guide(
                 move |this, cx| this.with_transport(|t, cx| t.set_playing(playing, cx), cx),
@@ -8576,7 +8576,7 @@ mod tests {
         table.click("play-connect");
         table.click("play-more");
         table.click("more-help");
-        assert_eq!(*opened.borrow(), [Open::Settings, Open::Help]);
+        assert_eq!(*opened.borrow(), [Open::Piano, Open::Help]);
     }
 
     #[gpui_kit::test]

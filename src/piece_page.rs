@@ -18,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::display::{self, Air, Display as _, Face, surface};
+use crate::doc_page::OpenPiano;
 use crate::excerpt::ExcerptView;
 use crate::glow::corner_glow;
 use crate::icons;
@@ -45,9 +46,6 @@ const CLOSE: Pixels = px(1_000.);
 /// The page asks to go back to where it was opened from.
 pub struct Back;
 
-/// The page asks for the settings.
-pub struct OpenSettings;
-
 /// The page asks for its piece to be opened this way.
 pub struct Open(pub Way);
 
@@ -67,7 +65,7 @@ pub struct PiecePage {
 }
 
 impl EventEmitter<Back> for PiecePage {}
-impl EventEmitter<OpenSettings> for PiecePage {}
+impl EventEmitter<OpenPiano> for PiecePage {}
 impl EventEmitter<Open> for PiecePage {}
 
 /// What the page says, by what was done of the piece and whether a piano is there.
@@ -598,10 +596,10 @@ impl Render for PiecePage {
             .tooltip("Go back (Escape)")
             .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
         let this = cx.entity().downgrade();
-        let settings = move |_: &mut Window, cx: &mut App| {
-            this.update(cx, |_, cx| cx.emit(OpenSettings)).ok();
+        let to_piano = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |_, cx| cx.emit(OpenPiano)).ok();
         };
-        let chip = piano_here::chip(is_narrow(window), settings.clone(), cx);
+        let chip = piano_here::chip(is_narrow(window), to_piano.clone(), cx);
 
         let title = self.piece.title.clone();
         let heading = div()
@@ -679,7 +677,7 @@ impl Render for PiecePage {
             false => div().w_full().mt(px(20.)).child(NoPiano::new(
                 "To play this piece yourself, plug your piano in. This page changes as soon as it is \
                  found.",
-                settings,
+                to_piano,
             )),
         };
         let stars = self.stars(window, cx);
@@ -741,7 +739,8 @@ mod tests {
         VisualTestContext, point, px, size,
     };
 
-    use super::{Back, Known, Open, OpenSettings, PiecePage, best_words, choices, said};
+    use super::{Back, Known, Open, PiecePage, best_words, choices, said};
+    use crate::doc_page::OpenPiano;
     use crate::piano_here::{self, PianoHere};
     use crate::practice::Playing;
     use crate::progress::Run;
@@ -763,7 +762,7 @@ mod tests {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Asked {
         Back,
-        Settings,
+        Piano,
         Open(Way),
     }
 
@@ -828,8 +827,8 @@ mod tests {
             })
             .detach();
             let to = asked.clone();
-            cx.subscribe(&page, move |_, _: &OpenSettings, _| {
-                to.borrow_mut().push(Asked::Settings);
+            cx.subscribe(&page, move |_, _: &OpenPiano, _| {
+                to.borrow_mut().push(Asked::Piano);
             })
             .detach();
             let to = asked.clone();
@@ -917,8 +916,8 @@ mod tests {
                 false => {
                     self.says(&["No piano connected"]);
                     assert!(!self.has("piece-listen"), "every way listens");
-                    assert_eq!(self.click("no-piano-connect"), [Asked::Settings]);
-                    assert_eq!(self.click("piano-chip"), [Asked::Settings]);
+                    assert_eq!(self.click("no-piano-connect"), [Asked::Piano]);
+                    assert_eq!(self.click("piano-chip"), [Asked::Piano]);
                 }
             }
         }
@@ -1056,7 +1055,7 @@ mod tests {
                 assert!(shown.sees("piece-star-3"), "{width} by {height}");
                 let (last, wanted) = match piano {
                     true => ("piece-listen", Asked::Open(Way::Hear(None))),
-                    false => ("no-piano-connect", Asked::Settings),
+                    false => ("no-piano-connect", Asked::Piano),
                 };
                 assert!(shown.sees(last), "{last} at {width} by {height}");
                 assert_eq!(shown.click(last), [wanted], "{width} by {height}");

@@ -10,32 +10,19 @@
 //!   player stands.
 //! - **Its words** are the redesign's: a measure is a bar, a passage a part, a clean run a time without
 //!   a mistake.
-//!
-//! The ladder as a picture is the help's (`help.rs`).
 
-use gpui_design_system::{Icon, Palette, Type as _, icon, space};
 use gpui_kit::*;
 
 use crate::coach::{Coach, Drive, Heard, Mode, Said};
 use crate::instruction::bars;
 use crate::judge::Judgement;
-use crate::ladder::{CLEAN_RUNS, STEPS, usual_words};
+use crate::ladder::{CLEAN_RUNS, STEPS};
 use crate::play_panels::{Part, StepLine, Steps};
 use crate::run_end::{capitalised, measure_name};
 use crate::transport::Transport;
 
-/// The width of the warm-up's column, and of the help's ladder.
+/// The width of the warm-up's column.
 pub const WIDTH: Pixels = px(268.);
-
-/// A rung's height, and what is between two.
-const RUNG: f32 = 26.;
-const RUNG_GAP: f32 = 4.;
-
-/// How far the rungs are from the posts.
-const POST: f32 = 12.;
-
-/// A cell's height in the map of the help.
-const CELL: f32 = 12.;
 
 /// What each step is called, and what it means.
 const NAMES: [(&str, &str); STEPS.len()] = [
@@ -409,100 +396,6 @@ impl Rail {
             again: format!("Play {} again", the(hands)),
         })
     }
-}
-
-/// The two posts of the ladder, at the sides of what holds its rungs.
-fn posts(p: &Palette) -> [Div; 2] {
-    let post = || div().absolute().top_0().bottom_0().w(px(2.)).bg(p.line2);
-    [post().left_0(), post().right_0()]
-}
-
-/// A rung as it is drawn, `words` its step's: `now` where the player is, `passed` with its mark.
-fn rung(
-    id: ElementId,
-    step: usize,
-    words: &str,
-    (now, passed): (bool, bool),
-    p: &Palette,
-) -> Stateful<Div> {
-    let (side, ink) = match () {
-        () if now => (p.acc, p.on_acc),
-        () if passed => (p.line2, p.text),
-        () => (p.line2, p.mute),
-    };
-    let tick = || {
-        div()
-            .absolute()
-            .top(px(RUNG / 2. - 1.))
-            .w(px(POST))
-            .h(px(2.))
-            .bg(side)
-    };
-    let mark = div()
-        .flex_none()
-        .w(px(14.))
-        .children((passed && !now).then(|| {
-            icon(Icon::Check)
-                .size(px(14.))
-                .text_color(p.ok)
-                .into_any_element()
-        }));
-    let rung = div()
-        .id(id)
-        .relative()
-        .flex_none()
-        .h(px(RUNG))
-        .px(space::SM)
-        .flex()
-        .items_center()
-        .gap(space::SM)
-        .rounded(px(7.))
-        .border_1()
-        .border_color(transparent_black())
-        .ui_text()
-        .whitespace_nowrap()
-        .text_color(ink)
-        .child(tick().left(px(-POST - 1.)))
-        .child(tick().right(px(-POST - 1.)))
-        .child(mark)
-        .child(format!("{}  {}", step + 1, capitalised(words)));
-    match now {
-        true => rung.bg(p.acc),
-        false => rung,
-    }
-}
-
-/// A cell of the map, `share` of it filled with `ink`.
-pub fn cell(share: f32, ink: Hsla, p: &Palette) -> Div {
-    div()
-        .h(px(CELL))
-        .min_w_0()
-        .rounded(px(3.))
-        .border_1()
-        .border_color(p.line2)
-        .bg(p.line2)
-        .child(div().h_full().w(relative(share)).rounded(px(2.)).bg(ink))
-}
-
-/// The ladder as a picture, for the help (`help.rs`): the steps before `at` passed, `at` the one
-/// played.
-pub fn picture(at: usize, p: &Palette) -> Div {
-    let [left, right] = posts(p);
-    let rungs = (0..STEPS.len()).rev().map(|step| {
-        let id = ElementId::Name(format!("ladder-picture-{}", step + 1).into());
-        rung(id, step, &usual_words(step), (step == at, step < at), p).test_support()
-    });
-    div()
-        .relative()
-        .w(WIDTH - space::LG * 2.)
-        .flex()
-        .flex_col()
-        .gap(px(RUNG_GAP))
-        .py(px(RUNG_GAP))
-        .px(px(POST))
-        .child(left)
-        .child(right)
-        .children(rungs)
 }
 
 #[cfg(test)]

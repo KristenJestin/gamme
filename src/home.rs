@@ -18,6 +18,7 @@ use gpui_kit::*;
 
 use crate::daily;
 use crate::display::{self, Air, Display as _, Hello, surface};
+use crate::doc_page::OpenPiano;
 use crate::excerpt::ExcerptView;
 use crate::glow::glow;
 use crate::goal_card::GoalCard;
@@ -104,6 +105,7 @@ pub struct Home {
 }
 
 impl EventEmitter<OpenSettings> for Home {}
+impl EventEmitter<OpenPiano> for Home {}
 impl EventEmitter<OpenHelp> for Home {}
 impl EventEmitter<OpenPieces> for Home {}
 impl EventEmitter<OpenYours> for Home {}
@@ -325,11 +327,10 @@ impl Home {
     /// The ways to the other pages, and whether a piano is connected.
     fn top(&self, narrow: bool, cx: &mut Context<Self>) -> TopBar {
         let this = cx.entity().downgrade();
-        let to_settings = this.clone();
         let mut top = TopBar::default().children(piano_here::chip(
             narrow,
             move |_, cx| {
-                to_settings.update(cx, |_, cx| cx.emit(OpenSettings)).ok();
+                this.update(cx, |_, cx| cx.emit(OpenPiano)).ok();
             },
             cx,
         ));
@@ -874,7 +875,7 @@ impl Render for Home {
             };
             let this = cx.entity().downgrade();
             let connect = move |_: &mut Window, cx: &mut App| {
-                this.update(cx, |_, cx| cx.emit(OpenSettings)).ok();
+                this.update(cx, |_, cx| cx.emit(OpenPiano)).ok();
             };
             div()
                 .w_full()
@@ -966,6 +967,7 @@ mod tests {
     use super::{CarryOn, Home, OpenHelp, OpenPieces, OpenSettings, OpenYours};
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
+    use crate::doc_page::OpenPiano;
     use crate::learning::Learning;
     use crate::library::Piece;
     use crate::piano_here::{self, PianoHere};
@@ -1130,6 +1132,11 @@ mod tests {
                 say(&to, "settings".to_owned());
             })
             .detach();
+            let to = asked.clone();
+            cx.subscribe(&home, move |_, _: &OpenPiano, _| {
+                say(&to, "piano".to_owned())
+            })
+            .detach();
         });
         let mut shown = Shown {
             home,
@@ -1222,7 +1229,7 @@ mod tests {
             if !piano {
                 self.click("no-piano-connect");
                 self.click("piano-chip");
-                assert_eq!(self.asked(), ["settings", "settings"]);
+                assert_eq!(self.asked(), ["piano", "piano"]);
             }
         }
     }
@@ -1641,8 +1648,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_channel_lost_by_an_update_is_said_once_at_the_next_start(cx: &mut TestAppContext) {
-        const LOST: &str = "The last update worked, but the Beta channel was not kept: Gamme now \
-                            follows Stable. Choose Beta again in Settings.";
+        const LOST: &str = "The last update worked, but “Try new things early” was not kept: it is \
+                            off now. Turn it on again in Settings.";
         let says = |shown: &mut Shown| {
             shown.cx.run_until_parked();
             let there = |window: &mut Window, _: &mut App| window.try_find_by_label(LOST).is_some();
