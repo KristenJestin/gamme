@@ -253,9 +253,7 @@ impl Home {
         let rows: Vec<_> = shown
             .into_iter()
             .map(|piece| {
-                let menu = self
-                    .dialogs
-                    .update(cx, |dialogs, cx| dialogs.piece_menu(&piece, cx));
+                let menu = PieceDialogs::piece_menu(&self.dialogs, &piece, cx);
                 (piece.id.clone(), Row { piece, menu })
             })
             .collect();
@@ -379,7 +377,9 @@ impl Home {
             let kinds = std::iter::once(HEAD)
                 .chain(rows.iter().map(|row| level_row_kind(row, shelf, narrow)))
                 .collect();
-            let held = held.and_then(|held| rows.iter().position(|row| has_menu(row, held)));
+            let held = held
+                .as_deref()
+                .and_then(|held| rows.iter().position(|row| has_menu(row, held)));
             let (home, dialogs) = (cx.entity().downgrade(), self.dialogs.clone());
             let shelf = self.shelf.clone();
             let card = LongCard::new(
@@ -408,8 +408,7 @@ impl Home {
                     if room.is_none() {
                         return Some(drawn);
                     }
-                    let menu = dialogs.update(cx, |dialogs, cx| dialogs.row_menu(&row, cx));
-                    Some(drawn.more(menu))
+                    Some(drawn.more(PieceDialogs::row_menu(&dialogs, &row, cx)))
                 },
             );
             section = section.child(card.held(held.map(|row| row + 1)));
@@ -553,11 +552,12 @@ mod tests {
     };
 
     use super::{Home, OpenHelp};
+    use crate::library;
     use crate::repositories::OWN;
     use crate::repositories::testing::{Apart, Slow, World, score, until};
     use crate::repository::{LEVELS, LIST};
-    use crate::shelf::{Fetch, Play, Row, Shelf};
-    use crate::shelf_view::id_of;
+    use crate::shelf::{Fetch, Play, Row, Shelf, Stand};
+    use crate::shelf_view::{PieceDialogs, id_of};
     use crate::theme;
     use crate::update::testing::Fake;
     use crate::updates::Updates;
@@ -794,12 +794,18 @@ mod tests {
             .iter()
             .enumerate()
             .flat_map(|(at, count)| std::iter::repeat_n(at + 1, *count));
+        relist(world, |pieces| {
+            for (piece, level) in pieces.iter_mut().zip(levels) {
+                piece["level"] = level.into();
+            }
+        });
+    }
+
+    /// Gamme's list changes.
+    fn relist(world: &World, change: impl FnOnce(&mut Vec<serde_json::Value>)) {
         let list = world.web.files.lock().unwrap()[&format!("{OWN}{LIST}")].clone();
         let mut list: serde_json::Value = serde_json::from_slice(&list.unwrap()).unwrap();
-        let pieces = list["pieces"].as_array_mut().unwrap();
-        for (piece, level) in pieces.iter_mut().zip(levels) {
-            piece["level"] = level.into();
-        }
+        change(list["pieces"].as_array_mut().unwrap());
         world.give(&format!("{OWN}{LIST}"), Ok(list.to_string().into_bytes()));
     }
 
@@ -928,6 +934,82 @@ mod tests {
         plays_the_last(&mut shown, 1);
     }
 
+    /// The first level's card is as high as the room the page made for it, from its rows' kinds.
+    fn fits(shown: &mut Shown) {
+        for size in [(1_100., 1_400.), (480., 1_400.)] {
+            shown.resize(size);
+            let mut bounds =
+                |id: &'static str| shown.cx.update(|window, _| window.find(id).bounds());
+            let (card, next) = (bounds("level-1-list"), bounds("level-2-list"));
+            assert_eq!(next.top() - card.bottom(), px(12.), "{size:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_row_is_as_high_as_its_kind_says_wherever_its_piece_stands(cx: &mut TestAppContext) {
+        let mut world = World::new();
+        publish_levels(&world, &[8, 1]);
+        // Every other one has no composer.
+        relist(&world, |pieces| {
+            for piece in pieces.iter_mut().step_by(2) {
+                piece.as_object_mut().unwrap().remove("composer");
+            }
+        });
+        for key in ["2", "3"] {
+            let file = format!("{OWN}scores/{key}.musicxml");
+            world.give(&file, Err(web::Error::Refused(500)));
+        }
+        let mut shown = home(&world, None, cx);
+        fits(&mut shown);
+        // Here, not arrived, and missing.
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let places: Vec<_> = shelf.level(1).map(|row| row.place.clone()).collect();
+            for place in &places[..4] {
+                shelf.download(place, false, cx);
+            }
+        });
+        shown.cx.run_until_parked();
+        shown.shelf.read_with(shown.cx, |shelf, _| {
+            let rows: Vec<_> = shelf.level(1).collect();
+            assert!(matches!(rows[1].stand, Stand::Here(_)));
+            let failed = shelf.fetch(&rows[3].place);
+            assert!(matches!(failed, Some(Fetch::Failed(_))));
+        });
+        fits(&mut shown);
+
+        // A new file for the first two.
+        relist(&world, |pieces| {
+            for piece in &mut pieces[..2] {
+                piece["sha256"] = library::sum(b"another").into();
+            }
+        });
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let id = shelf.first().unwrap().place.0.clone();
+            shelf.read_list(&id, true, cx);
+        });
+        shown.cx.run_until_parked();
+        assert!(matches!(shown.first().stand, Stand::Changed(_)));
+        fits(&mut shown);
+
+        // On their way.
+        let _apart = Apart::new(cx);
+        let slow = world.slow_down();
+        let mut shown = home(&world, None, cx);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let places: Vec<_> = shelf.level(1).map(|row| row.place.clone()).collect();
+            for place in &places[4..6] {
+                shelf.download(place, false, cx);
+            }
+        });
+        until(shown.cx, |_| slow.waiting.load(Relaxed) == 2);
+        fits(&mut shown);
+        slow.answer();
+        let Shown { shelf, cx, .. } = shown;
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+    }
+
     #[gpui_kit::test]
     fn a_level_folds_while_the_page_is_scrolled_down(cx: &mut TestAppContext) {
         let world = World::new();
@@ -970,7 +1052,7 @@ mod tests {
         until(shown.cx, |_| slow.waiting.load(Relaxed) == 1);
 
         shown.turn(-100_000.);
-        assert!(!shown.sees(named(&row)));
+        assert!(!shown.has(named(&row)));
         shown.shelf.read_with(shown.cx, |shelf, _| {
             assert_eq!(shelf.fetch(&row.place), Some(&Fetch::Getting));
         });
@@ -994,8 +1076,7 @@ mod tests {
         shown.resize(SIZES[0]);
         let row = shown.first();
         let menu = shown.home.update(shown.cx, |home, cx| {
-            home.dialogs
-                .update(cx, |dialogs, cx| dialogs.row_menu(&row, cx))
+            PieceDialogs::row_menu(&home.dialogs, &row, cx)
         });
         // Opens it, then closes it with the keyboard, which it keeps.
         let escapes = |shown: &mut Shown| {

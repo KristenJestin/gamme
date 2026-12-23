@@ -3,6 +3,7 @@
 //! dialogs these open, about a piece and to remove one; and the card of a whole repository's
 //! download.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use gpui_design_system::{
@@ -126,7 +127,9 @@ struct Removal {
 /// A screen draws it last, once.
 pub struct PieceDialogs {
     shelf: Entity<Shelf>,
-    menus: HashMap<String, Entity<Menu>>,
+    /// Not written through the entity: a row asks for its menu while the page is laid out, and an
+    /// entity written then has GPUI paint the page whole again at each step of a scroll.
+    menus: RefCell<HashMap<String, Entity<Menu>>>,
     /// Each dialog keeps what it says while it fades away.
     about: (About, bool),
     removal: (Option<Removal>, bool),
@@ -136,49 +139,50 @@ impl PieceDialogs {
     pub fn new(shelf: Entity<Shelf>, _: &mut Context<Self>) -> Self {
         Self {
             shelf,
-            menus: HashMap::new(),
+            menus: RefCell::default(),
             about: Default::default(),
             removal: (None, false),
         }
     }
 
     /// The menu of a piece of the library.
-    pub fn piece_menu(&mut self, piece: &Piece, cx: &mut Context<Self>) -> Entity<Menu> {
+    pub fn piece_menu(this: &Entity<Self>, piece: &Piece, cx: &mut App) -> Entity<Menu> {
         let id = piece.id.clone();
-        self.menu(format!("piece-{id}"), None, Some(id), cx)
+        Self::menu(this, format!("piece-{id}"), None, Some(id), cx)
     }
 
     /// The menu of a row of a level; it changes with where the piece stands.
-    pub fn row_menu(&mut self, row: &Row, cx: &mut Context<Self>) -> Entity<Menu> {
+    pub fn row_menu(this: &Entity<Self>, row: &Row, cx: &mut App) -> Entity<Menu> {
         let here = row.stand.piece().map(str::to_owned);
         let place = Some((row.place.clone(), row.stand.clone()));
-        self.menu(row_name(row), place, here, cx)
+        Self::menu(this, row_name(row), place, here, cx)
     }
 
     /// The key of the menu that is open or has the keyboard, if one does: its row stays drawn when
     /// it leaves the screen, or the keys would go nowhere.
-    pub fn held(&self, window: &Window, cx: &App) -> Option<&str> {
+    pub fn held(&self, window: &Window, cx: &App) -> Option<String> {
         let held = |menu: &Entity<Menu>| {
             let menu = menu.read(cx);
             menu.is_open() || menu.focus_handle(cx).is_focused(window)
         };
-        let (key, _) = self.menus.iter().find(|(_, menu)| held(menu))?;
-        Some(key)
+        let menus = self.menus.borrow();
+        let (key, _) = menus.iter().find(|(_, menu)| held(menu))?;
+        Some(key.clone())
     }
 
     fn menu(
-        &mut self,
+        this: &Entity<Self>,
         name: String,
         row: Option<(Place, Stand)>,
         piece: Option<String>,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) -> Entity<Menu> {
         let stand = row.as_ref().map(|(_, stand)| stand);
         let key = menu_key(&name, stand, piece.as_deref());
-        if let Some(menu) = self.menus.get(&key) {
+        if let Some(menu) = this.read(cx).menus.borrow().get(&key) {
             return menu.clone();
         }
-        let this = cx.entity().downgrade();
+        let (dialogs, this) = (this, this.downgrade());
         let menu = cx.new(|cx| {
             let mut menu = Menu::new(named(format!("{name}-more")), "Actions of this piece", cx);
             if let Some((place, stand)) = row.clone()
@@ -226,7 +230,8 @@ impl PieceDialogs {
             }
             menu
         });
-        self.menus.insert(key, menu.clone());
+        let menus = &dialogs.read(cx).menus;
+        menus.borrow_mut().insert(key, menu.clone());
         menu
     }
 
@@ -760,7 +765,7 @@ mod tests {
         let dialogs = cx.new(|cx| PieceDialogs::new(shelf, cx));
         let mut menu = |id: &str| {
             row.stand = Stand::Here(id.to_owned());
-            dialogs.update(cx, |dialogs, cx| dialogs.row_menu(&row, cx))
+            cx.update(|cx| PieceDialogs::row_menu(&dialogs, &row, cx))
         };
         // The same file, imported, then removed and downloaded: another piece.
         let imported = menu("imported");
