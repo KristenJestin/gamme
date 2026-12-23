@@ -1855,6 +1855,29 @@ mod tests {
     }
 
     #[test]
+    fn a_time_of_a_start_not_known_is_not_of_the_one_kept() {
+        let (_home, store) = state();
+        let played = |boot: Option<&str>, to: i64| {
+            let played = Change::Played {
+                day: day("2026-03-02"),
+                from: to - 10_000,
+                to,
+                goal: 10,
+            };
+            let now = Moment {
+                now: Instant::now(),
+                at: 1_000_000 + to,
+                up: to,
+            };
+            super::change(&store, &[played], boot, || now).unwrap();
+            read(&store)["start"]["until"].clone()
+        };
+        assert_eq!(played(Some("one"), 20_000), 1_020_000);
+        assert_eq!(played(None, 40_000), 1_020_000);
+        assert_eq!(played(Some("one"), 60_000), 1_060_000);
+    }
+
+    #[test]
     fn the_time_since_the_computer_started_is_the_system_s() {
         let said = fs::read_to_string("/proc/uptime").unwrap();
         let seconds: f64 = said.split(' ').next().unwrap().parse().unwrap();
