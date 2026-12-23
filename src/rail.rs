@@ -65,6 +65,9 @@ pub struct Rail {
     names: Vec<SharedString>,
     /// Whether the piece has a score: without one its falling notes never fade.
     engraved: bool,
+    /// How high the window must be for the falling notes to show under the score; none in the views
+    /// that do not have both.
+    notes_from: Option<Pixels>,
     /// The passage looked at, when it is not the one practised.
     looking: Option<usize>,
     /// The step chosen in the passage shown, before it is practised.
@@ -96,6 +99,7 @@ impl Rail {
             coach,
             names,
             engraved,
+            notes_from: None,
             looking: None,
             picked: None,
             scroll: ScrollHandle::new(),
@@ -105,6 +109,15 @@ impl Rail {
 
     pub fn coach(&self) -> &Coach {
         &self.coach
+    }
+
+    /// The falling notes show under the score in a window at least `from` high; none: not in the view
+    /// chosen.
+    pub fn set_notes_from(&mut self, from: Option<Pixels>, cx: &mut Context<Self>) {
+        if self.notes_from != from {
+            self.notes_from = from;
+            cx.notify();
+        }
     }
 
     /// Whether it is on screen: out of the ladder, it is not.
@@ -395,7 +408,7 @@ impl Rail {
     }
 
     /// Under the ladder: the runs and what came last, or the question of what is looked at.
-    fn below(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn below(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> Div {
         let ladder = self.coach.ladder();
         let shown = self.passage();
         let below = div().flex_none().flex().flex_col().gap(space::SM);
@@ -411,11 +424,13 @@ impl Rail {
                 .full_width()
                 .on_click(cx.listener(|rail, _, _, cx| rail.whole(cx)))
         };
-        // The last step had none: once the piece is learnt, playing it whole shows them all.
+        // The last step had none: once the piece is learnt, playing it whole shows them all. Said
+        // only where they are under the score: alone they never faded, and the score has none.
+        let height = window.viewport_size().height;
+        let under_the_score = self.notes_from.is_some_and(|from| height >= from);
         let notes_back = || {
             let text = "The falling notes come back whole; the Score view plays without them.";
-            self.engraved
-                .then(|| mute("rail-notes-back", text.to_owned()))
+            (self.engraved && under_the_score).then(|| mute("rail-notes-back", text.to_owned()))
         };
         let look_away = |label: String| {
             Button::secondary("rail-look-away", label)
@@ -758,7 +773,7 @@ impl Render for Rail {
                     .flex_col()
                     .gap(space::MD)
                     .child(self.ladder(&p, cx))
-                    .child(self.below(&p, cx)),
+                    .child(self.below(&p, window, cx)),
             )
             .child(self.map(&p, window, cx))
             .child(div().flex_none().flex().child(leave))

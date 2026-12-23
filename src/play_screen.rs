@@ -940,6 +940,20 @@ impl PlayScreen {
             score.update(cx, |score, cx| score.set_beside(beside, cx));
         }
         self.tell_aid(cx);
+        self.tell_notes(cx);
+    }
+
+    /// The rail hears where the falling notes show under the score, as [`PlayScreen::crowded`] has it.
+    fn tell_notes(&self, cx: &mut Context<Self>) {
+        let State::Ready(Ready {
+            rail: Some(rail), ..
+        }) = &self.state
+        else {
+            return;
+        };
+        let from = if self.hands_open { LOW } else { px(0.) };
+        let from = (self.view == View::Both).then_some(from);
+        rail.update(cx, |rail, cx| rail.set_notes_from(from, cx));
     }
 
     /// What the judge said so far, to the rail: it hears what is new.
@@ -961,6 +975,10 @@ impl PlayScreen {
     }
 
     fn on_ask(&mut self, ask: &Ask, cx: &mut Context<Self>) {
+        if matches!(ask, Ask::Drive(_) | Ask::Whole) {
+            // The run starts with the notes of its own step, not with those of the step before.
+            self.tell_aid(cx);
+        }
         let State::Ready(ready) = &self.state else {
             return;
         };
@@ -1125,6 +1143,7 @@ impl PlayScreen {
             score.update(cx, |score, cx| score.reveal(cx));
         }
         self.tell_aid(cx);
+        self.tell_notes(cx);
         cx.notify();
     }
 
@@ -1217,8 +1236,8 @@ impl PlayScreen {
             "left" | "right" => {
                 transport.update(cx, |transport, cx| {
                     match key {
-                        "left" => transport.previous_measure(),
-                        _ => transport.next_measure(),
+                        "left" => transport.previous_measure(cx),
+                        _ => transport.next_measure(cx),
                     }
                     cx.notify();
                 });
@@ -1377,6 +1396,7 @@ impl PlayScreen {
                                     rail.update(cx, |rail, cx| rail.reveal(cx));
                                 }
                             }
+                            screen.tell_notes(cx);
                             cx.notify();
                         })
                         .ok();
@@ -2106,6 +2126,14 @@ mod tests {
         fn play_to_the_end(&mut self, midway: impl FnOnce(&mut Self)) {
             self.press("space");
             self.tick();
+            self.play_on(midway);
+            self.tick();
+            assert!(!self.playing(), "the piece is over");
+        }
+
+        /// [`Table::play_to_the_end`] of a piece that plays already, up to its end and before the
+        /// tick that sees it.
+        fn play_on(&mut self, midway: impl FnOnce(&mut Self)) {
             let transport = self.transport();
             let timeline = transport.read_with(self.cx, |t, _| t.player().timeline.clone());
             let mut due: Vec<(f64, u8)> =
@@ -2123,8 +2151,19 @@ mod tests {
                 }
             }
             self.go_to(timeline.duration_ms() + 1.);
-            self.tick();
-            assert!(!self.playing(), "the piece is over");
+        }
+
+        /// The output made ready, or not to be had: the wall clock alone moves the piece then.
+        fn prepared(&mut self) {
+            let transport = self.transport();
+            let started = Instant::now();
+            while transport.read_with(self.cx, |t, _| t.player().sound()) == Sound::Preparing {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "still preparing"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
 
         /// The piece's progress, as its file is named.
@@ -2658,10 +2697,9 @@ mod tests {
         assert!(table.playing() && table.aided());
     }
 
-    /// The score alone, off the ladder, then the piece from its start to its end without a fault,
-    /// both hands at full speed; `midway` is what the player does halfway. The stars it leaves in
-    /// the piece's progress.
-    fn stars_of_a_whole_run(cx: &mut TestAppContext, midway: impl FnOnce(&mut Table<'_>)) -> u8 {
+    /// Off the ladder, both hands the player's, at full speed: the score over the falling notes, and
+    /// nothing played yet.
+    fn before_a_whole_run(cx: &mut TestAppContext) -> Table<'_> {
         let mut table = at_the_last_step(cx);
         table.click("rail-leave");
         let transport = table.transport();
@@ -2669,8 +2707,17 @@ mod tests {
         // The notes, seen whole before the run starts, are no aid to it.
         assert_eq!(table.strength(), aid::FULL);
         table.tick();
+        table
+    }
+
+    /// The score alone, off the ladder, then the piece from its start to its end without a fault,
+    /// both hands at full speed; `midway` is what the player does halfway. The stars it leaves in
+    /// the piece's progress.
+    fn stars_of_a_whole_run(cx: &mut TestAppContext, midway: impl FnOnce(&mut Table<'_>)) -> u8 {
+        let mut table = before_a_whole_run(cx);
         table.press("v");
         table.press("v");
+        let transport = table.transport();
         table.play_to_the_end(midway);
         transport.read_with(table.cx, |t, _| {
             let (summary, _) = t.end().expect("the run has its end");
@@ -2709,6 +2756,138 @@ mod tests {
             assert!(table.playing());
         });
         assert_eq!(stars, 2);
+    }
+
+    /// Still there as the piece starts, and gone before a tick comes: they were seen.
+    #[gpui_kit::test]
+    fn the_notes_seen_for_less_than_a_tick_as_a_run_starts_cost_it_its_third_star(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = before_a_whole_run(cx);
+        // The falling notes alone, one key away from the score alone.
+        table.press("v");
+        table.press("space");
+        table.press("v");
+        assert!(table.playing());
+        table.play_on(|_| {});
+        table.tick();
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 2));
+        assert!(kept.history[0].aided);
+    }
+
+    /// Paused before a tick saw it play, the run began all the same.
+    #[gpui_kit::test]
+    fn the_notes_seen_on_a_pause_within_a_run_s_first_tick_cost_it_its_third_star(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = before_a_whole_run(cx);
+        table.press("v");
+        table.press("v");
+        table.press("space");
+        table.go_to(20.);
+        table.press("space");
+        assert!(!table.playing());
+        for _ in 0..3 {
+            table.press("v");
+        }
+        table.press("space");
+        assert!(table.playing());
+        table.play_on(|_| {});
+        table.tick();
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 2));
+        assert!(kept.history[0].aided);
+    }
+
+    /// A run on the score alone, without a fault, at its end before the tick that sees it.
+    fn at_the_end_of_a_whole_run(cx: &mut TestAppContext) -> Table<'_> {
+        let mut table = before_a_whole_run(cx);
+        table.press("v");
+        table.press("v");
+        table.press("space");
+        table.tick();
+        table.prepared();
+        table.play_on(|_| {});
+        assert!(!table.playing(), "the piece is over");
+        assert!(
+            table.store.load(&table.id).history.is_empty(),
+            "not seen yet"
+        );
+        table
+    }
+
+    /// Two runs, each with its own stars: the notes seen in the second cost the first nothing.
+    #[gpui_kit::test]
+    fn a_piece_played_again_within_the_tick_that_ends_it_is_another_run(cx: &mut TestAppContext) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        table.press("space");
+        assert!(table.playing());
+        // The falling notes, in the second run's first tick.
+        table.press("v");
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 3));
+        assert!(!kept.history[0].aided);
+        let transport = table.transport();
+        transport.read_with(table.cx, |t, _| {
+            assert!(!t.end().unwrap().1, "the piece plays: no end is shown");
+        });
+        assert!(table.aided());
+
+        table.play_on(|_| {});
+        table.tick();
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.history.len(), kept.stars), (2, 3));
+        assert_eq!(kept.history.iter().filter(|run| run.aided).count(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_sent_back_within_the_tick_that_ends_it_keeps_its_run(cx: &mut TestAppContext) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        table.press("left");
+        table.tick();
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 3));
+    }
+
+    /// The loop starts midway and ends with the piece: made, it sends the piece back there.
+    #[gpui_kit::test]
+    fn a_loop_made_within_the_tick_that_ends_the_piece_keeps_its_run(cx: &mut TestAppContext) {
+        let mut table = before_a_whole_run(cx);
+        table.press("v");
+        table.press("v");
+        table.press("space");
+        table.tick();
+        table.play_on(|table| table.press("a"));
+        table.press("b");
+        table.tick();
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 3));
+    }
+
+    /// Another judge as the piece plays, then the notes gone before a tick: its run saw them.
+    #[gpui_kit::test]
+    fn the_notes_seen_for_less_than_a_tick_after_hands_are_chosen_aid_the_run(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = before_a_whole_run(cx);
+        table.press("v");
+        table.press("space");
+        table.tick();
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
+        table.press("v");
+        table.tick();
+        assert!(table.playing() && table.aided());
+    }
+
+    #[gpui_kit::test]
+    fn hands_chosen_within_the_tick_that_ends_the_piece_keep_its_run(cx: &mut TestAppContext) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        table.press("h");
+        table.tick();
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 3));
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
@@ -2929,11 +3108,64 @@ mod tests {
     const BACK_WHOLE: &str =
         "The falling notes come back whole; the Score view plays without them.";
 
-    #[gpui_kit::test]
-    fn a_learnt_piece_says_its_notes_come_back_before_it_is_played_whole(cx: &mut TestAppContext) {
+    /// A piece whose every step is passed, as it opens.
+    fn wholly_learnt(cx: &mut TestAppContext) -> Table<'_> {
         let all: &[u32] = &[0, 1, 2, 3, 4, 5, 6, 7];
         let passed = [("1-4", all), ("5-8", all), ("1-8", all)];
-        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &passed);
+        Table::open_fixture(cx, "three-staves.musicxml", &passed)
+    }
+
+    /// Alone, the falling notes are whole already, and the score alone plays without them.
+    #[gpui_kit::test]
+    fn the_notes_are_said_to_come_back_only_under_the_score(cx: &mut TestAppContext) {
+        let mut table = wholly_learnt(cx);
+        for (view, said) in [
+            (View::Both, true),
+            (View::Falling, false),
+            (View::Score, false),
+            (View::Both, true),
+        ] {
+            assert_eq!(table.screen.read_with(table.cx, |s, _| s.view), view);
+            assert_eq!(table.says(BACK_WHOLE), said, "{view:?}");
+            assert!(table.has("rail-whole"), "{view:?}");
+            table.press("v");
+        }
+    }
+
+    /// The parts' hands hide the notes in a low window: they do not come back then.
+    #[gpui_kit::test]
+    fn the_notes_hidden_by_the_hands_are_not_said_to_come_back(cx: &mut TestAppContext) {
+        let mut table = wholly_learnt(cx);
+        table.click("play-hands");
+        assert!(table.says(BACK_WHOLE), "room for both");
+        table.resize(1100., 560.);
+        assert!(!table.says(BACK_WHOLE));
+        table.click("play-hands");
+        assert!(table.says(BACK_WHOLE));
+        table.click("play-hands");
+        assert!(!table.says(BACK_WHOLE));
+        table.resize(1100., 760.);
+        assert!(table.says(BACK_WHOLE));
+    }
+
+    #[gpui_kit::test]
+    fn the_whole_piece_is_in_reach_under_what_is_said_of_its_notes_in_a_low_window(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = wholly_learnt(cx);
+        for width in [1100., 900.] {
+            table.resize(width, 560.);
+            let (said, whole) = (table.bounds("rail-notes-back"), table.bounds("rail-whole"));
+            let (steps, map) = (table.bounds("rail-steps"), table.bounds("rail-cell-1-0"));
+            assert!(steps.bottom() <= said.top(), "{width}: {steps:?} {said:?}");
+            assert!(said.bottom() <= whole.top(), "{width}: {said:?} {whole:?}");
+            assert!(whole.bottom() <= map.top(), "{width}: {whole:?} {map:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_learnt_piece_says_its_notes_come_back_before_it_is_played_whole(cx: &mut TestAppContext) {
+        let mut table = wholly_learnt(cx);
         assert_eq!(table.strength(), 0.);
         assert!(table.says(BACK_WHOLE));
         table.click("rail-whole");
