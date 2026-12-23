@@ -76,7 +76,8 @@ pub struct Job {
     pub failed: Vec<String>,
     /// Their names in its list.
     missed: HashSet<String>,
-    /// The names of those that were here at some time since it started, whatever they came from.
+    /// The names of those that were here at some time since it started, whatever they came from, but
+    /// for one the player asked for again once it was removed.
     here: HashSet<String>,
     pub running: bool,
     /// Tells it from another: the steps of one that was put away are not the next one's.
@@ -483,6 +484,13 @@ impl Shelf {
         // One that was stopped, and has not ended, would take this one's place in `alone`.
         if self.busy(place) || self.alone.contains_key(place) {
             return;
+        }
+        // Asked for again since it was removed, it is one to try again.
+        let row = self.rows.iter().find(|row| row.place == *place);
+        if row.is_some_and(|row| row.stand == Stand::Missing)
+            && let Some(job) = self.job.as_mut().filter(|job| job.repository == place.0)
+        {
+            job.here.remove(&place.1);
         }
         let cancel = Cancel::default();
         self.fetches.insert(place.clone(), Fetch::Getting);
