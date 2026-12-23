@@ -15,6 +15,9 @@ use crate::timeline::Timeline;
 /// The fewest octaves shown, so that a piece of a few notes still looks like a keyboard.
 const MIN_OCTAVES: u8 = 2;
 
+/// The lowest and the highest key of a piano, an A and a C.
+const PIANO: RangeInclusive<u8> = 21..=108;
+
 /// How wide a black key is, against a white one.
 pub const BLACK_WIDTH: f32 = 0.6;
 
@@ -22,7 +25,13 @@ pub fn is_black(key: u8) -> bool {
     matches!(key % 12, 1 | 3 | 6 | 8 | 10)
 }
 
-/// The keys shown: whole octaves, from a C to a B.
+/// How many white keys are under `key`, from the lowest of MIDI's.
+fn whites_under(key: u8) -> u8 {
+    const IN_OCTAVE: [u8; 12] = [0, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 6];
+    key / 12 * 7 + IN_OCTAVE[usize::from(key % 12)]
+}
+
+/// The keys shown, from a white key to a white key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Keyboard {
     low: u8,
@@ -31,7 +40,7 @@ pub struct Keyboard {
 
 impl Keyboard {
     /// From the C at or below `low` to the B at or above `high`, at least two octaves around
-    /// them, within the 128 keys of MIDI.
+    /// them, but no further than a piano's keys where the notes are not; within the 128 of MIDI.
     pub fn fit(low: u8, high: u8) -> Self {
         let (low, high) = (low.min(high).min(127), high.max(low).min(127));
         let mut first = low - low % 12;
@@ -49,10 +58,35 @@ impl Keyboard {
                 break;
             }
         }
+        if low >= *PIANO.start() {
+            first = first.max(*PIANO.start());
+        }
+        if high <= *PIANO.end() {
+            last = last.min(*PIANO.end());
+        }
         Self {
             low: first,
             high: last,
         }
+    }
+
+    /// The same with keys added on both sides alike, up to `whites` white ones: on one side alone
+    /// once the other is at the end of a piano, and none past both.
+    pub fn widened(self, whites: usize) -> Self {
+        let Self { mut low, mut high } = self;
+        let mut missing = whites.saturating_sub(self.whites());
+        let mut under = true;
+        while missing > 0 && (low > *PIANO.start() || high < *PIANO.end()) {
+            if under && low > *PIANO.start() {
+                low -= if is_black(low - 1) { 2 } else { 1 };
+                missing -= 1;
+            } else if !under && high < *PIANO.end() {
+                high += if is_black(high + 1) { 2 } else { 1 };
+                missing -= 1;
+            }
+            under = !under;
+        }
+        Self { low, high }
     }
 
     /// A piece of keyboard from `low` to `high`, both white keys: for a picture (`help.rs`).
@@ -74,13 +108,13 @@ impl Keyboard {
     }
 
     pub fn whites(&self) -> usize {
-        self.keys().filter(|&key| !is_black(key)).count()
+        usize::from(whites_under(self.high) - whites_under(self.low)) + 1
     }
 
     /// Where `key` is: its left edge and its width, in widths of a white key from the keyboard's
     /// left edge. A black key sits across the line between the two white keys around it.
     pub fn place(&self, key: u8) -> (f32, f32) {
-        let whites_before = (self.low..key).filter(|&k| !is_black(k)).count() as f32;
+        let whites_before = f32::from(whites_under(key).saturating_sub(whites_under(self.low)));
         if is_black(key) {
             (whites_before - BLACK_WIDTH / 2., BLACK_WIDTH)
         } else {
@@ -171,7 +205,38 @@ mod tests {
         assert_eq!(Keyboard::fit(60, 64).keys(), 48..=71);
         assert_eq!(Keyboard::fit(120, 127).keys(), 96..=127);
         assert_eq!(Keyboard::fit(0, 3).keys(), 0..=23);
-        assert!(Keyboard::fit(21, 108).shows(21));
+        // No key a piano has not, unless the notes are there.
+        assert_eq!(Keyboard::fit(21, 108).keys(), 21..=108);
+        assert_eq!(Keyboard::fit(21, 108).whites(), 52);
+        assert_eq!(Keyboard::fit(15, 110).keys(), 12..=119);
+    }
+
+    #[test]
+    fn the_keyboard_is_widened_around_the_notes_up_to_a_whole_piano() {
+        let keyboard = Keyboard::fit(60, 83);
+        assert_eq!(keyboard.widened(10), keyboard, "never less");
+        assert_eq!(keyboard.widened(16).keys(), 59..=84);
+        // An octave more on each side.
+        assert_eq!(keyboard.widened(28).keys(), 48..=95);
+        assert_eq!(keyboard.widened(52).keys(), 21..=108);
+        assert_eq!(keyboard.widened(90).keys(), 21..=108);
+        // At an end of the piano, the room goes to the other side.
+        assert_eq!(Keyboard::fit(21, 40).widened(21).keys(), 21..=55);
+        // Every size ends on white keys.
+        for whites in 14..=52 {
+            let keyboard = keyboard.widened(whites);
+            assert_eq!(keyboard.whites(), whites);
+            let ends = [*keyboard.keys().start(), *keyboard.keys().end()];
+            assert!(ends.iter().all(|&key| !is_black(key)), "{keyboard:?}");
+        }
+    }
+
+    #[test]
+    fn the_white_keys_are_counted() {
+        for key in 0..=127 {
+            let under = (0..key).filter(|&k| !is_black(k)).count();
+            assert_eq!(usize::from(whites_under(key)), under, "{key}");
+        }
     }
 
     #[test]

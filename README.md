@@ -85,8 +85,10 @@ score, its cursor and the notes that sound, over the falling notes), **Falling n
 **Score**. The views share one clock: changing the view keeps the place. A MIDI piece has no
 score, so it shows the falling notes only.
 
-The notes fall toward the keys that play them, three seconds of the piece ahead, the right hand
-in violet and the left in cyan; a key lights in its hand's colour while the piece plays it.
+The notes fall toward the keys that play them, from three seconds of the piece ahead to ten in a
+tall window, the right hand in violet and the left in cyan; a key lights in its hand's colour while
+the piece plays it. The keyboard shows the piece's octaves, with more keys around them where the
+window has the room, up to the 88 of a piano.
 Where the score writes a **fingering**, the falling note carries it too, 1 (the thumb) to 5, at the
 end that reaches the key. A note too short for its figure has it just above; when that would touch
 another note, as on a key struck again at once, the finger is on the score only. Gamme never makes
