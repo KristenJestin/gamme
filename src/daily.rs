@@ -1696,6 +1696,82 @@ mod tests {
         assert_eq!(kept(&store), [on("2026-03-02", 80)]);
     }
 
+    /// What a Gamme that knows no `start` does of a time it heard, told by the computer's clock.
+    fn an_older_gamme_counts(store: &Store, from: i64, to: i64) {
+        let mut file = read(store);
+        file["recent"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([from, to]));
+        let ms = &mut file["days"]["2026-03-02"]["ms"];
+        *ms = (ms.as_i64().unwrap_or(0) + to - from).into();
+        fs::write(self::file(store), file.to_string()).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn keys_an_older_gamme_hears_too_count_once_though_the_clock_is_set(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        clock.set(1);
+        let from = (clock.clock().now)().at;
+        window.play(&clock, 60, 10, cx);
+        an_older_gamme_counts(&store, from, from + 60_000);
+        window.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 60)]);
+    }
+
+    #[gpui_kit::test]
+    fn the_clock_set_back_before_the_computer_starts_again_loses_nothing(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        // From 18:00:00 to 18:01:00.
+        window.play(&clock, 60, 10, cx);
+        window.leave(cx);
+        clock.set_back(90);
+        // It starts at 17:59:30.
+        let clock = clock.started_again();
+        let window = open(&store, &clock, cx);
+        clock.pass(75);
+        window.look_again(cx);
+        // From 18:00:45 to 18:01:00 again, saved as it goes.
+        window.play(&clock, 15, 5, cx);
+        window.look_again(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 75)]);
+    }
+
+    #[gpui_kit::test]
+    fn keys_two_windows_hear_count_once_though_the_computer_sleeps(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let one = open(&store, &clock, cx);
+        one.goal(10, cx);
+        let other = open(&store, &clock, cx);
+        // One saves at 0, 15 and 30 s, the other at 8 and 23.
+        clock.pass(8);
+        one.look_again(cx);
+        let both_play = |seconds: u64, cx: &mut TestAppContext| {
+            one.key(cx);
+            other.key(cx);
+            clock.pass(seconds);
+        };
+        both_play(7, cx);
+        one.look_again(cx);
+        both_play(2, cx);
+        clock.sleep(1);
+        one.look_again(cx);
+        both_play(6, cx);
+        one.look_again(cx);
+        both_play(7, cx);
+        one.look_again(cx);
+        one.leave(cx);
+        other.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 22)]);
+    }
+
     #[test]
     fn the_start_of_the_computer_is_kept_with_what_is_not_known_of_it() {
         let (_home, store) = state();
