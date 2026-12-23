@@ -7639,6 +7639,45 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_guide_offers_no_way_out_of_bars_it_does_not_repeat(cx: &mut TestAppContext) {
+        let mut table = opened(cx, Way::HearNext, false, 0);
+        assert!(table.has("play-stop-repeating"));
+        table.click("play-guide");
+        assert!(table.has("play-step") && !table.has("play-stop-repeating"));
+    }
+
+    #[gpui_kit::test]
+    fn the_bars_are_counted_as_the_music_numbers_them(cx: &mut TestAppContext) {
+        // Three bars, the first two repeated.
+        let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        assert_eq!(table.label("transport-position"), "Bar 1 of 3");
+    }
+
+    #[gpui_kit::test]
+    fn what_the_numbers_are_is_said_without_a_piano_too(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        table.plug(false);
+        assert!(table.has("play-fingers"));
+        table.press("space");
+        assert!(table.playing() && !table.has("play-fingers"), "it plays");
+    }
+
+    #[gpui_kit::test]
+    fn the_music_hears_that_the_other_hand_is_silent(cx: &mut TestAppContext) {
+        for (way, piano, silent) in [
+            (Way::Hear(Some(Hand::Right)), true, true),
+            (Way::Hear(Some(Hand::Right)), false, true),
+            (Way::Guide, false, true),
+            (Way::Play(Playing::Right), true, false),
+        ] {
+            let mut table = opened(cx, way, piano, 0);
+            let score = table.score_view();
+            let said = score.read_with(table.cx, |score, _| score.silent());
+            assert_eq!(said, silent, "{way:?}, a piano: {piano}");
+        }
+    }
+
+    #[gpui_kit::test]
     fn guided_after_a_hand_heard_alone_he_is_told_what_to_press(cx: &mut TestAppContext) {
         let mut table = opened(cx, Way::Hear(Some(Hand::Right)), true, 0);
         assert_eq!(

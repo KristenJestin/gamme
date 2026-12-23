@@ -522,6 +522,14 @@ impl ScoreView {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn set_silent(&mut self, _: bool, _: &mut Context<Self>) {}
+
+    #[cfg(test)]
+    pub fn silent(&self) -> bool {
+        false
+    }
+
     /// Has the notes of `quiet`, the hand the player does not play, faint; none: all whole. A staff
     /// both hands share is never faint.
     pub fn set_quiet(&mut self, quiet: Option<Hand>, cx: &mut Context<Self>) {
@@ -2211,6 +2219,71 @@ mod tests {
                 assert_eq!(struck.ink, ink);
             }
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_quiet_hand_that_is_silent_lights_no_head(cx: &mut TestAppContext) {
+        let (score, notes) = exercise();
+        let hand = |head: &Placed| notes.iter().find(|(it, _)| it == head).unwrap().1;
+        let both = |at: &f64| {
+            let hands: Vec<Hand> = score.at(*at).sounding.iter().map(hand).collect();
+            hands.contains(&Hand::Right) && hands.contains(&Hand::Left)
+        };
+        let mut starts = score.measures().iter().map(|measure| measure.at);
+        let head = Sent::default();
+        head.at.set(starts.find(both).unwrap());
+        let (view, _, cx) = shown(score.clone(), &head, cx);
+        view.update(cx, |view, cx| {
+            view.set_hands(HANDS.to_vec(), notes.clone(), cx);
+            view.set_quiet(Some(Hand::Left), cx);
+        });
+        for silent in [false, true] {
+            view.update(cx, |view, cx| view.set_silent(silent, cx));
+            settle(cx);
+            let lit = view.read_with(cx, |view, _| {
+                let hands = view.struck.iter().map(|struck| hand(&struck.head));
+                [Hand::Right, Hand::Left].map(|hand| hands.clone().any(|it| it == hand))
+            });
+            assert_eq!(lit, [true, !silent]);
+        }
+    }
+
+    /// The piece's title, and the systems before and after, in the room over and under it.
+    #[gpui_kit::test]
+    fn a_strip_shows_nothing_but_the_system_played(cx: &mut TestAppContext) {
+        let (score, _) = exercise();
+        let head = Sent::default();
+        let (view, _, cx) = shown(score.clone(), &head, cx);
+        let hidden = |page: usize, cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let sheet = window.find(("score-page", page)).bounds();
+                [0, 1].map(|part| {
+                    let band = window.try_find(("score-hidden", 2 * page + part))?;
+                    let band = band.bounds();
+                    let down = |y: gpui_kit::Pixels| f32::from(y - sheet.top());
+                    Some((down(band.top()), down(band.bottom()), sheet.size))
+                })
+            })
+        };
+        settle(cx);
+        assert!(hidden(0, cx).iter().all(Option::is_none), "the pages whole");
+        view.update(cx, |view, cx| view.set_strip(true, cx));
+        cx.simulate_resize(size(px(1_100.), px(400.)));
+        for part in [0., 0.5, 1.] {
+            let at = (score.duration() - 1.) * part;
+            head.at.set(at);
+            settle(cx);
+            let measure = score.at(at).measure.unwrap();
+            let [over, under] = hidden(measure.page, cx);
+            let (over, under) = (over.expect("over it"), under.expect("under it"));
+            let k = f32::from(over.2.width) / score.page_size(measure.page).0;
+            let (top, bottom) = (measure.area.top * k, measure.area.bottom * k);
+            let near = |a: f32, b: f32| assert!((a - b).abs() < 1.5, "{a} for {b}, at {part}");
+            near(over.0, 0.);
+            near(over.1, (top - CURSOR_OVER).max(0.));
+            near(under.0, bottom + CURSOR_OVER);
+            near(under.1, f32::from(under.2.height).max(under.0));
+        }
     }
 
     #[test]
