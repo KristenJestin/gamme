@@ -203,6 +203,16 @@ fn parts_that_number_their_measures_apart() {
     }
 }
 
+/// Its notes are named as Verovio names the copies of what is played again.
+#[test]
+fn notes_named_as_their_copies() {
+    let notes: String = ["a", "a-rend2", "a-rend3", "a-rend4"]
+        .map(|id| NOTE.replace("<note>", &format!("<note id=\"{id}\">")))
+        .concat();
+    let again = "<barline location=\"right\"><repeat direction=\"backward\" times=\"6\"/></barline>";
+    drawn("copies", &score("", &format!("{notes}{again}")));
+}
+
 #[test]
 fn a_key_of_no_step() {
     let key = "<key><key-step>H</key-step><key-alter>-1</key-alter></key><clef><sign>G</sign><line>1</line></clef>";

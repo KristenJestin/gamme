@@ -1277,7 +1277,11 @@ mod tests {
             WHOLE.replace("</note>", &lyric)
         };
         let scores = [
-            ("too many voices", voices(1_500)),
+            ("too many voices", voices(100)),
+            (
+                "voices in hexadecimal",
+                voices(1_500).replace("<voice>", "<voice>0x"),
+            ),
             ("a voice for each measure", measures(10_000, &own)),
             ("a line of words for each measure", measures(10_000, &sung)),
             (
@@ -1334,6 +1338,72 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// What a measure gives more of than it seems: refused, or read to its end.
+    #[test]
+    fn a_score_that_multiplies_what_it_holds_ends() {
+        let quick = WHOLE.replace("<duration>4<", "<duration>0<");
+        let tied = |kind: &str, count: usize| {
+            let ties = format!("<tied type=\"{kind}\"/>").repeat(count);
+            quick.replace("</note>", &format!("<notations>{ties}</notations></note>"))
+        };
+        let ties = format!(
+            "{}{}{}",
+            tied("start", 20_000),
+            tied("start", 1).replace("<step>C<", "<step>D<"),
+            tied("stop", 20_000)
+        );
+        let trembling = quick.replace(
+            "</note>",
+            "<time-modification><actual-notes>32767</actual-notes><normal-notes>1</normal-notes></time-modification><notations><tuplet type=\"start\"/><tuplet type=\"stop\"/><ornaments><tremolo>3</tremolo></ornaments></notations></note>",
+        );
+        let clef = "<attributes><clef><sign>F</sign><line>4</line></clef></attributes>";
+        let clefs = voices(60).replace(
+            "<forward><duration>900</duration></forward>",
+            &clef.repeat(30_000),
+        );
+        let nowhere = format!(
+            "<barline location=\"left\"><ending number=\"\" type=\"start\"/></barline><sound coda=\"c\"/><sound tocoda=\"c\" time-only=\"0\"/>{WHOLE}<barline location=\"right\"><ending number=\"\" type=\"stop\"/></barline></measure><measure number=\"3\">"
+        );
+        let named = "a".repeat(20_000);
+        let notes: String = (0..200)
+            .map(|n| quick.replace("<note", &format!("<note id=\"{named}{n}\"")))
+            .collect();
+        let named = longer(&notes).replace(
+            "</measure>",
+            "<barline location=\"right\"><repeat direction=\"backward\" times=\"32\"/></barline></measure>",
+        );
+        let mut ended = Vec::new();
+        for (name, score) in [
+            ("ties by the thousand", longer(&ties)),
+            ("notes that tremble", longer(&trembling.repeat(1_900))),
+            ("clefs for every voice", clefs),
+            ("an ending that leads to itself", longer(&nowhere)),
+            ("notes of long names", named),
+        ] {
+            if let Err(how) = engraved_apart("a.musicxml", &score) {
+                ended.push(format!("{name}: {how}"));
+            }
+        }
+        assert!(ended.is_empty(), "{ended:#?}");
+    }
+
+    /// Its number was read as a part of a question to the file.
+    #[test]
+    fn an_ending_whose_number_holds_a_quote_is_drawn() {
+        let ending = |at: &str, kind: &str| {
+            format!(
+                "<barline location=\"{at}\"><ending number=\"one's\" type=\"{kind}\"/></barline>"
+            )
+        };
+        let score = longer(&format!(
+            "{}{WHOLE}{}",
+            ending("left", "start"),
+            ending("right", "stop")
+        ));
+        let engraved = engraved_apart("a.musicxml", &score);
+        assert!(matches!(engraved, Ok(Ok(_))), "{engraved:?}");
     }
 
     /// Each beat repeats the one before it: the notes were those of a quarter, twice an eighth's, and
