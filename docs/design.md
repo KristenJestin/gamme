@@ -366,7 +366,7 @@ their line, it says "bars 9 to 11".
 **On the play screen** there is no column at the side: the step is one line near the music, and all
 the steps open on demand.
 
-**A page that is read or set** (`doc_page.rs`: the settings, the connection of a piano, About) has
+**A page that is read or set** (`doc_page.rs`: the settings, the connection of a piano, About, the help) has
 its title at the left, 36 px, and a line under it, 17 px, in a column of 860 px, 980 px in a large
 window; then groups of rows, each a few plain words, a line that says what they do, and one control at
 the right. Its way back says where it leads, which is where it was opened from.

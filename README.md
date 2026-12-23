@@ -191,10 +191,11 @@ without importing it has no ladder, as nothing is kept of it.
 
 ## The help
 
-**Help**, on the home screen, is one page read in about two minutes: how the ladder works, why the
-falling notes fade and how to bring them back, and what Gamme does not teach (posture, technique,
-pedalling, expression), which needs a teacher or a good video course. **Pieces**, the button at its
-end and `Escape` go back.
+**Help**, on the home screen, is one page read in about two minutes, in six pictures: the eight steps,
+the three times without a mistake, the points and the keys in a row, the falling notes that fade, the
+numbers of the fingers, the three stars. Then it says what Gamme cannot see (how you sit, how your
+hands move) and what needs a teacher. The button at its top says where it goes back to, and `Escape`
+goes there too.
 
 ## Practice
 

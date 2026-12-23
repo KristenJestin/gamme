@@ -4,8 +4,8 @@
 //! is listed, opens its page (`piece_page.rs`), where the way to play it is chosen; the home screen's
 //! button goes on with the piece played last without it. The way back of each (or Escape) comes home,
 //! whose library is read again (the piece played is now first); that of the repositories, to the page of
-//! the pieces; that of a piece's page, of the settings, of the connection and of About, to where each was
-//! opened from.
+//! the pieces; that of a piece's page, of the help, of the settings, of the connection and of About, to
+//! where each was opened from.
 //!
 //! The library and the repositories (`shelf.rs`) are one for the window: a download goes on
 //! whichever screen shows. A piece downloaded to be played opens only from the screens that list
@@ -62,11 +62,12 @@ enum Screen {
     },
     Help {
         screen: Entity<HelpPage>,
-        _back: Subscription,
+        /// Where it was opened from, as for the three below.
+        from: Box<Screen>,
+        _asked: [Subscription; 2],
     },
     Settings {
         screen: Entity<SettingsPage>,
-        /// Where they were opened from, as for the two below.
         from: Box<Screen>,
         _asked: [Subscription; 4],
     },
@@ -92,14 +93,16 @@ impl Screen {
             Screen::Settings { .. } => "Settings",
             Screen::Connect { .. } => "Connect your piano",
             Screen::About { .. } => "About",
-            Screen::Home | Screen::Play { .. } | Screen::Help { .. } => "Home",
+            Screen::Help { .. } => "Help",
+            Screen::Home | Screen::Play { .. } => "Home",
         }
     }
 
     /// What a page that is read or set was opened from.
     fn from(&self) -> Option<&Screen> {
         match self {
-            Screen::Settings { from, .. }
+            Screen::Help { from, .. }
+            | Screen::Settings { from, .. }
             | Screen::Connect { from, .. }
             | Screen::About { from, .. } => Some(from),
             _ => None,
@@ -108,7 +111,8 @@ impl Screen {
 
     fn into_from(self) -> Screen {
         match self {
-            Screen::Settings { from, .. }
+            Screen::Help { from, .. }
+            | Screen::Settings { from, .. }
             | Screen::Connect { from, .. }
             | Screen::About { from, .. } => *from,
             _ => Screen::Home,
@@ -311,6 +315,7 @@ impl Screens {
             Screen::Repositories { screen, .. } => {
                 screen.update(cx, |page, cx| page.enter(window, cx));
             }
+            Screen::Help { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
             Screen::Settings { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
             Screen::Connect { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
             Screen::About { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
@@ -399,12 +404,20 @@ impl Screens {
     }
 
     fn help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.home.update(cx, |home, cx| home.leave(cx));
-        let screen = cx.new(|cx| HelpPage::new(window, cx));
-        let back = cx.subscribe(&screen, |this, _, help::Back, cx| this.home(cx));
+        let from = self.cover(cx);
+        let screen = cx.new(|cx| HelpPage::new(from, window, cx));
+        let asked = [
+            cx.subscribe_in(&screen, window, |this, _, help::Back, window, cx| {
+                this.leave(window, cx)
+            }),
+            cx.subscribe_in(&screen, window, |this, _, _: &OpenPiano, window, cx| {
+                this.piano(window, cx)
+            }),
+        ];
         self.screen = Screen::Help {
             screen,
-            _back: back,
+            from: Box::new(std::mem::replace(&mut self.screen, Screen::Home)),
+            _asked: asked,
         };
         cx.notify();
     }
@@ -647,6 +660,7 @@ mod tests {
             "piece-back",
             "pieces-back",
             "repositories-back",
+            "help-back",
             "settings-back",
             "connect-back",
             "about-back",
@@ -707,6 +721,7 @@ mod tests {
         }
         let connect = ("piano-chip", "connect-back");
         there_and_back(cx, &[settings, about, connect]);
+        there_and_back(cx, &[("home-help", "help-back"), connect]);
         let (pieces, lists) = (
             ("home-choose", "pieces-back"),
             ("repositories", "repositories-back"),
@@ -960,20 +975,6 @@ mod tests {
     ) {
         let world = World::new();
         let cx = window(&world, cx);
-        // Whether the home screen shows, and whether the help does.
-        let shows = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
-            cx.update(|window, _| ["home-help", "help-end"].map(|id| window.try_find(id).is_some()))
-        };
-        assert_eq!(shows(cx), [true, false]);
-        for back in ["help-back", "help-end", "escape"] {
-            cx.update(|window, cx| window.click("home-help", cx));
-            assert_eq!(shows(cx), [false, true], "before {back}");
-            match back {
-                "escape" => cx.simulate_keystrokes(back),
-                button => cx.update(|window, cx| window.click(button, cx)),
-            }
-            assert_eq!(shows(cx), [true, false], "after {back}");
-        }
+        there_and_back(cx, &[("home-help", "help-back")]);
     }
 }

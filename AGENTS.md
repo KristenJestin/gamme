@@ -81,7 +81,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `learning.rs` | Where the player stands in the pieces a page shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
 | `excerpt.rs` | A few bars of a score, engraved apart on one line, or cut out of its page after the clefs of their line, drawn off the main thread at the size of their room |
 | `display.rs` | The display sizes of the typeface, by the room the window has (`Air`), and the top of a page (`Hello`, centred, or `Heading`, over a list or a text), waiting to be in the kit |
-| `doc_page.rs` | A page that is read or set (`Doc`), its groups (`Group`) and their rows (`Row`), waiting to be in the kit: the settings, the connection of a piano and About are made of it |
+| `doc_page.rs` | A page that is read or set (`Doc`), its groups (`Group`) and their rows (`Row`), waiting to be in the kit: the settings, the connection of a piano, About and the help are made of it |
 | `connect.rs` | The page that helps to connect a piano: what to do, and what is found meanwhile (none, one, a key of it heard, unplugged) |
 | `about.rs` | About: what Gamme is made with, by whom, under which licences; the only place that credits the piano's sound |
 | `main_button.rs` | The large main button, one a page at most, waiting to be in the kit |
@@ -122,7 +122,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `warm_up.rs` | The warm-up on a passage's notes (design §4.5), pure: which notes are asked and in what order, the keys struck for them, those that come back, what was missed or slow |
 | `warm_up_view.rs` | What it looks like on the play screen: its column in the rail's place, what is said of each note, the keyboard, what the score lights |
 | `spelling.rs` | A written note in words, pure: its name (C D E, or do ré mi), its place on the staff, how far a wrong key was |
-| `help.rs` | The help page: how the ladder works, why the notes fade, what needs a teacher; its pictures are the app's own parts, still, and must change with them |
+| `help.rs` | The help page: the words of the play screen in six pictures (the steps, the times without a mistake, the points, the notes that fade, the fingers, the stars), what a teacher adds; the pictures are what the screens show, still, and must change with them |
 | `ladder.rs` | The practice ladder (design §4.1), pure: the steps, the 3 clean runs in a row that pass one, the order the passages are climbed in, going back to an earlier step, the sentence that says where the player stands |
 | `aid.rs` | The aid that fades (design §4.2), pure: how strong the falling notes are at the ladder's step played, how faint and how late a note is at a strength |
 | `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of the piece's parts (staves, or a MIDI file's tracks), the keys played (lit, sounded, kept, handed to the wait), and the ladder's rail beside a piece of the library: what it asks is played, paused or kept from here; the warm-up in their place |
@@ -163,8 +163,7 @@ Besides `src/`:
 - `pieces/`: Gamme's own repository of pieces, read by the app from the `dev` branch
   (`docs/repositories.md`): what is merged there reaches every player.
 - `build.rs`: the version `gamme --version` prints (`docs/releases.md`, "The version").
-- `assets/help/`: the four notes engraved in the help's pictures, at two widths, their glyphs the
-  outlines of Bravura's.
+- `assets/help/`: the hand of the help's picture of the fingers.
 - `assets/brand/`: the mark (the pixel note), alone, in one colour and in the accent.
 - `packaging/linux/`: the desktop entry and the icon (the pixel note on a violet tile, an SVG and
   a PNG at each size), installed by `install.sh` and packaged by `tools/package.sh`. **The mark,
