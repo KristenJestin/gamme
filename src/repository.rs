@@ -237,9 +237,16 @@ fn says_nothing(text: &str) -> bool {
 ///
 /// It is read whatever its case, its spaces, its punctuation and what does not show in it, and with
 /// the characters that look like those letters: those of Unicode's own table (UTS #39), and a few
-/// it leaves out ([`small_letter`]). No table of these is whole.
+/// it leaves out ([`small_letter`]). No table of these is whole. A symbol may be there for the
+/// letters it looks like or beside them (“Gamme™”): the name is read both ways.
 pub fn is_gammes(name: &str) -> bool {
-    let read = as_read(name);
+    [true, false]
+        .into_iter()
+        .any(|symbols| passes_for_gammes(&as_read(name, symbols)))
+}
+
+/// [`is_gammes`], of a name as it is read.
+fn passes_for_gammes(read: &str) -> bool {
     let words: Vec<_> = read
         .split(' ')
         .map(|word| word.trim_matches('\''))
@@ -265,12 +272,13 @@ pub fn is_gammes(name: &str) -> bool {
         || (whole.contains("gamme") && says_nothing(&whole))
 }
 
-/// A name as the eye reads it ([`alike`]): its words apart, its apostrophes kept.
-fn as_read(name: &str) -> String {
+/// A name as the eye reads it ([`alike`]): its words apart, its apostrophes kept, and its symbols
+/// the letters they look like (`symbols`) or spaces.
+fn as_read(name: &str, symbols: bool) -> String {
     let letters: String = piece_file::shown(name)
         .chars()
         .filter(|c| !piece_file::is_unseen(*c) && !is_combining_mark(*c))
-        .map(letters)
+        .map(|c| letters(c, symbols))
         .collect();
     alike(&letters)
 }
@@ -285,8 +293,14 @@ fn alike(text: &str) -> String {
 }
 
 /// The small plain letters `c` looks like, or stands for (a ligature, a letter in a circle...). A
-/// letter that looks like none is itself, in small, and what is no letter is a space.
-fn letters(c: char) -> String {
+/// letter that looks like none is itself, in small, and what is no letter is a space; so is a
+/// symbol that looks like letters, but for `symbols`. An apostrophe is always one.
+fn letters(c: char, symbols: bool) -> String {
+    // Those are letters, though some are symbols to Unicode.
+    let letter = small_letter(c);
+    if letter != c {
+        return letter.to_string();
+    }
     let small: String = c.to_lowercase().collect();
     if c.is_ascii() {
         return match c {
@@ -304,6 +318,7 @@ fn letters(c: char) -> String {
         .iter()
         .chain([&stands_for])
         .find_map(|form| plain(form))
+        .filter(|plain| symbols || c.is_alphanumeric() || plain.bytes().all(|b| b == b'\''))
         .unwrap_or_else(|| match c.is_alphanumeric() {
             true => small,
             false => " ".to_owned(),
@@ -324,8 +339,8 @@ fn plain(form: &str) -> Option<String> {
 }
 
 /// The letter `c` is, for what Unicode's table takes for letters of their own: small capitals, two
-/// that it has other alphabets' m and e look like, and the letters in dark circles, in squares and
-/// of flags.
+/// that it has other alphabets' m and e look like, and the letters between parentheses, in dark
+/// circles, in squares and of flags.
 fn small_letter(c: char) -> char {
     const CAPITALS: &str = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ";
     const LETTERS: &str = "abcdefghijklmnoprstuvwyz";
@@ -333,6 +348,8 @@ fn small_letter(c: char) -> char {
     match c {
         '\u{28d}' => 'm',
         '\u{a793}' => 'e',
+        '\u{249c}'..='\u{24b5}' => nth('\u{249c}'),
+        '\u{1f110}'..='\u{1f129}' => nth('\u{1f110}'),
         '\u{1f150}'..='\u{1f169}' => nth('\u{1f150}'),
         '\u{1f170}'..='\u{1f189}' => nth('\u{1f170}'),
         '\u{1f1e6}'..='\u{1f1ff}' => nth('\u{1f1e6}'),

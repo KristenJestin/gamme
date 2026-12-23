@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read as _};
 
 use icu_properties::props::{
-    DefaultIgnorableCodePoint, GeneralCategory, Ideographic, IndicSyllabicCategory, JoinControl,
-    JoiningType, PrependedConcatenationMark, VariationSelector,
+    DefaultIgnorableCodePoint, EmojiModifier, ExtendedPictographic, GeneralCategory, Ideographic,
+    IndicSyllabicCategory, JoinControl, JoiningType, PrependedConcatenationMark, VariationSelector,
 };
 use icu_properties::{CodePointMapData, CodePointSetData};
 use midly::{MetaMessage, MidiMessage, Smf, TrackEventKind};
@@ -1169,12 +1169,13 @@ fn clean(name: &str) -> Option<String> {
 }
 
 /// A text from outside as the window can show it: on one line, its spaces gathered, without what
-/// hides in it or reorders it ([`is_unseen`]). What a script needs of that stays: one joiner or
-/// variation selector, after a letter it acts on.
+/// hides in it or reorders it ([`is_unseen`]). What a script needs of that stays, after a letter it
+/// acts on: one variation selector, then one joiner.
 pub fn shown(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     // The letter the next of them would act on.
     let mut letter = None;
+    let mut selected = false;
     for c in text.chars() {
         if c.is_control() || c.is_whitespace() || is_blank(c) {
             letter = None;
@@ -1182,13 +1183,19 @@ pub fn shown(text: &str) -> String {
                 shown.push(' ');
             }
         } else if is_unseen(c) {
-            if shapes_letters(c) && letter.take().is_some_and(is_shaped) {
+            let selects = CodePointSetData::new::<VariationSelector>().contains(c);
+            let acts = (selects && !selected) || joins_letters(c);
+            if acts && letter.is_some_and(is_shaped) {
                 shown.push(c);
+                selected = true;
+                // Nothing acts on it after a joiner.
+                letter = letter.filter(|_| selects);
             }
         } else {
             // A mark goes on the letter before it, which stays the last.
             if !is_combining_mark(c) {
                 letter = Some(c);
+                selected = false;
             }
             shown.push(c);
         }
@@ -1207,22 +1214,21 @@ pub fn is_unseen(c: char) -> bool {
             && !CodePointSetData::new::<PrependedConcatenationMark>().contains(c))
 }
 
-/// The symbols drawn as nothing, which no property tells from the others: the empty Braille pattern
-/// and the note head that is none.
+/// The characters drawn as nothing, which no property tells from the others: the empty Braille
+/// pattern, the note head that is none, and the blank hieroglyphs.
 fn is_blank(c: char) -> bool {
-    matches!(c, '\u{2800}' | '\u{1d159}')
+    matches!(c, '\u{2800}' | '\u{1d159}' | '\u{13441}' | '\u{13442}')
 }
 
-/// Whether `c`, which does not show, changes the shape of the letter before it: the joiners, the
-/// variation selectors, and what sets the last vowel of a Mongolian word apart.
-fn shapes_letters(c: char) -> bool {
-    CodePointSetData::new::<JoinControl>().contains(c)
-        || CodePointSetData::new::<VariationSelector>().contains(c)
-        || c == '\u{180e}'
+/// Whether `c`, which does not show, joins the letters around it or keeps them apart: the joiners,
+/// and what sets the last vowel of a Mongolian word apart.
+fn joins_letters(c: char) -> bool {
+    CodePointSetData::new::<JoinControl>().contains(c) || c == '\u{180e}'
 }
 
-/// Whether the letter `c` is of a script written with those: letters that join (Arabic,
-/// Mongolian...), the scripts of India and what comes from them, and ideographs.
+/// Whether the letter `c` is of a script written with those or with variation selectors: letters
+/// that join (Arabic, Mongolian...), the scripts of India and what comes from them, ideographs, and
+/// the pictures made of several.
 fn is_shaped(c: char) -> bool {
     let joins = CodePointMapData::<JoiningType>::new().get(c);
     let syllable = CodePointMapData::<IndicSyllabicCategory>::new().get(c);
@@ -1234,6 +1240,8 @@ fn is_shaped(c: char) -> bool {
     .contains(&joins)
         || (c.is_alphabetic() && syllable != IndicSyllabicCategory::Other)
         || CodePointSetData::new::<Ideographic>().contains(c)
+        || CodePointSetData::new::<ExtendedPictographic>().contains(c)
+        || CodePointSetData::new::<EmojiModifier>().contains(c)
 }
 
 #[cfg(test)]
