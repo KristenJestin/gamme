@@ -102,10 +102,7 @@ mod exact {
 
     pub fn serialize<S: Serializer>(events: &[Event], to: S) -> Result<S::Ok, S::Error> {
         to.collect_seq(events.iter().map(|event| {
-            let times = (
-                f64::from(event.tstamp as f32).to_bits(),
-                event.qstamp.to_bits(),
-            );
+            let times = (event.tstamp.to_bits(), event.qstamp.to_bits());
             (times.0, times.1, &event.on, &event.off, &event.measure_on)
         }))
     }
@@ -146,8 +143,7 @@ impl Engraver {
 
     /// The same, given up once the piece is `left`.
     pub fn engrave_until(&self, kind: Kind, score: String, left: &Left) -> Result<Engraved> {
-        let _ = left;
-        self.draw(kind, &score, &Left::default())
+        self.draw(kind, &score, left)
             .unwrap_or_else(|fault| Err(fault.to_string()))
     }
 
@@ -871,6 +867,7 @@ fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
         return Ok(folder);
     }
     std::fs::create_dir_all(cache)?;
+    clear_unfinished(cache);
     let work = cache.join(format!(".verovio-{name}.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir(&work)?;
