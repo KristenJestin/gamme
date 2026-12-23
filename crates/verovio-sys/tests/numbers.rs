@@ -85,17 +85,17 @@ fn the_score_drawn_apart() {
     if kind == "mei" && !matches!(read, Ok(true)) {
         return;
     }
-    // So is what our corrections stop (`build.rs`).
-    if matches!(&read, Err(why) if why.what().contains("never end")) {
-        return;
-    }
     assert!(read.unwrap());
     let pages = ffi::page_count(toolkit.as_mut()).unwrap();
     assert!(pages > 0);
     for page in 1..=pages {
         ffi::render_to_svg(toolkit.as_mut(), page, false).unwrap();
     }
-    ffi::render_to_timemap(toolkit.as_mut(), "{}").unwrap();
+    // So is what our corrections stop as it is timed (`build.rs`).
+    match ffi::render_to_timemap(toolkit.as_mut(), "{}") {
+        Err(why) if why.what().contains("never end") => return,
+        timed => timed.unwrap(),
+    };
     ffi::render_to_midi(toolkit.as_mut()).unwrap();
     ffi::get_mei(toolkit.as_mut(), "{}").unwrap();
 }
@@ -210,6 +210,14 @@ fn a_chord_and_a_tempo_far_away() {
         scores.push((tempo, score("", &format!("{NOTE}{played}"))));
     }
     all_drawn(&scores);
+}
+
+/// Figures of measures with no note were placed one after another.
+#[test]
+fn figures_that_never_end() {
+    let figures = "<figured-bass><figure><figure-number>6</figure-number></figure><duration>1000000000</duration></figured-bass>".repeat(2);
+    let next = "</measure><measure number=\"2\">";
+    drawn("figures", &score("", &format!("{figures}{next}{figures}")));
 }
 
 /// A clef at the start of a measure is put at the end of the one before, whose length is counted.

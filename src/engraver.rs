@@ -2428,20 +2428,85 @@ mod tests {
         );
     }
 
+    /// Figures under no note, in two measures: those of the second start with it.
+    #[test]
+    fn figures_are_placed_from_the_start_of_their_measure() {
+        let figures = "<figured-bass><figure><figure-number>6</figure-number></figure><duration>4</duration></figured-bass>";
+        let next = "</measure><measure number=\"3\">";
+        let mei = read_as_mei(&longer(&format!("{figures}{next}{figures}")));
+        let document = document(&mei).unwrap();
+        let harms = document
+            .descendants()
+            .filter(|it| it.tag_name().name() == "harm");
+        let places: Vec<f64> = harms
+            .map(|it| it.attribute("tstamp").unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(places, [1.0, 1.0]);
+    }
+
+    /// Two parts that are silent together for several measures, as long as each other or not: a dynamic
+    /// of the first stays in the measure of its note.
+    #[test]
+    fn a_dynamic_after_measures_of_silence_stays_with_its_note() {
+        let loud = format!(
+            "<direction><direction-type><dynamics><ff/></dynamics></direction-type></direction>{}",
+            WHOLE.replace("<step>C<", "<step>B<")
+        );
+        let start = format!("{COUNTED}{WHOLE}");
+        let numbers: Vec<String> = (1..=20).map(|n: u8| n.to_string()).collect();
+        let mut wrong = Vec::new();
+        for other in [5, 2] {
+            let silent = |count: u8| {
+                format!(
+                    "<attributes><measure-style><multiple-rest>{count}</multiple-rest></measure-style></attributes><note><rest/><duration>4</duration></note>"
+                )
+            };
+            let (silent_first, silent_second) = (silent(5), silent(other));
+            let of = |silent: &str, late: &str| -> String {
+                let measure = |(place, number): (usize, &String)| {
+                    let held = match place {
+                        0 => start.as_str(),
+                        3 => silent,
+                        17 => late,
+                        _ => WHOLE,
+                    };
+                    format!("<measure number=\"{number}\">{held}</measure>")
+                };
+                numbers.iter().enumerate().map(measure).collect()
+            };
+            let score = parts_of(&of(&silent_first, &loud), &of(&silent_second, WHOLE));
+            let mei = read_as_mei(&score);
+            let document = document(&mei).unwrap();
+            let measure_of = |found: &dyn Fn(&roxmltree::Node) -> bool| {
+                let one = document.descendants().find(found)?;
+                one.ancestors().find(|it| it.tag_name().name() == "measure")
+            };
+            let note = measure_of(&|it| it.attribute("pname") == Some("b"));
+            let dynamic = measure_of(&|it| it.tag_name().name() == "dynam");
+            assert!(note.is_some() && dynamic.is_some(), "{other}: {mei}");
+            if note != dynamic {
+                wrong.push(other);
+            }
+        }
+        assert!(wrong.is_empty(), "beside silences of {wrong:?} measures");
+    }
+
+    /// A score of two parts, each its measures.
+    fn parts_of(first: &str, second: &str) -> String {
+        format!(
+            "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part><score-part id=\"P2\"><part-name>Flute</part-name></score-part></part-list><part id=\"P1\">{first}</part><part id=\"P2\">{second}</part></score-partwise>"
+        )
+    }
+
     /// Two parts of these measures, each its number and what it holds.
     fn parts(first: &[(&str, &str)], second: &[(&str, &str)]) -> Engraved {
-        let part = |id: &str, measures: &[(&str, &str)]| {
-            let measures: String = measures
+        let part = |measures: &[(&str, &str)]| -> String {
+            measures
                 .iter()
                 .map(|(n, held)| format!("<measure number=\"{n}\">{held}</measure>"))
-                .collect();
-            format!("<part id=\"{id}\">{measures}</part>")
+                .collect()
         };
-        let score = format!(
-            "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part><score-part id=\"P2\"><part-name>Flute</part-name></score-part></part-list>{}{}</score-partwise>",
-            part("P1", first),
-            part("P2", second)
-        );
+        let score = parts_of(&part(first), &part(second));
         let cache = tempfile::tempdir().unwrap();
         Engraver::start(Some(cache.path().into()))
             .engrave_score(Kind::MusicXml, score)
