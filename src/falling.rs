@@ -2110,6 +2110,7 @@ mod tests {
             cx.update(|window, cx| window.click(id, cx));
             cx.run_until_parked();
         };
+        click(cx, "play-more");
         click(cx, "play-hands");
         let (before, fingers) = (painted(cx), places());
         click(cx, "play-hand-0-left");

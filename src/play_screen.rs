@@ -1,13 +1,17 @@
-//! The play screen: a piece played, its score and its falling notes in one of three views, the
-//! transport under them.
+//! The play screen: one sentence that says what to do now, a piece played under it, its score and its
+//! falling notes in one of three views, and one row of controls at the bottom.
 //!
+//! - What stands around the music is drawn by `play_view.rs`, what opens over it by `play_panels.rs`,
+//!   from what is known here; what they ask is done here ([`Act`]). The sentence and its line are
+//!   `instruction.rs`'s, from what the screen knows ([`Now`]). "More" holds what is seldom used: it
+//!   shows only what can be used now.
 //! - Views (design §6): the score over the falling notes (the default), the falling notes alone,
 //!   the score alone. A MIDI piece has no score: falling notes only. The views share one clock,
 //!   so switching keeps the position, and the score keeps its pages while it is not shown.
 //! - The piece is engraved and its timeline read off the main thread; the clock (`clock.rs`)
 //!   drives the cursor and the falling notes, the transport (`transport.rs`) drives the clock.
 //! - A piece's parts (an engraved piece's staves, a MIDI file's tracks) can be given other hands
-//!   ("Hands"): the choice is kept with the piece in the library (`library.rs`), and the player
+//!   ("The hands are mixed up?"): the choice is kept with the piece in the library (`library.rs`), and the player
 //!   goes on with it, paused at the same place, its output still open and its score as it is on
 //!   screen; the ladder is made again. Hands kept for other parts than the piece's (its score
 //!   changed since) are not used, which the panel says, and stay kept until one is changed. In a
@@ -18,41 +22,48 @@
 //!   on the piece's output, playing or not, his sustain pedal too: the output is opened with the
 //!   piece when its piano is downloaded already, else at the first key struck (or play). Keys and
 //!   pedal are kept apart, with the instant each arrived, for the game.
-//! - Practice (`practice.rs`, its controls in the transport): the hands the player plays, the
-//!   wait (each key from MIDI in goes to it as it comes), the A–B loop. The hands and the wait
-//!   are kept with a piece of the library; all of it goes on when the piece's parts change hands.
+//! - Practice (`practice.rs`): the hands the player plays, the wait (each key from MIDI in goes to it
+//!   as it comes), the bars repeated, dragged over in the score, or from the bar the piece is in with
+//!   none. The hands and the wait are kept with a piece of the library; all of it goes on when the
+//!   piece's parts change hands.
+//! - Without a piano nothing waits, nothing is judged, counted nor kept: the player's own part is
+//!   played for him, and the screen says so. A piano unplugged pauses the piece.
 //! - The end of a run (`run_end.rs`), made by the transport when the piece reaches its end, is
 //!   shown over the piece: its score, its stars, the measures most missed, and Rework. The
 //!   transport is told whether the falling notes are shown: the third star is earned without.
 //! - A run that ended is kept with the piece of the library, in its progress (`progress.rs`: the
 //!   stars, the best scores, the history), and the end says when the run beat what was kept, by
 //!   this window or another.
-//! - A run, a step, hands or a practice choice that could not be saved are said in the header
-//!   (`Unsaved`), beside the views, or beside the way back in a narrow window: nothing moves nor
-//!   stops for it, and it stays until the next one is saved. Once the piece is left, a toast says it.
-//! - Each key struck counts for the daily goal (`daily.rs`). Nothing says so while the piece plays:
-//!   the transport does on a pause, and the end of a run.
-//! - The practice ladder (design §4.1) stands beside a piece of the library, in its rail (`rail.rs`):
-//!   the piece opens on where the player stands, nothing playing. The rail is told what the judge
-//!   says; what it asks is done here ([`Ask`]): a step played by the transport, a step passed kept
-//!   in the piece's progress, the piece paused, the ladder left. A file that is not in the library
-//!   keeps no progress, so it has no ladder.
-//! - The aid that fades (design §4.2, `aid.rs`): on the ladder, the falling notes under a score
-//!   are as strong as the step played says, none at the last. "Bring the notes back" has them whole
-//!   again, until it is turned off or the piece is left; it is offered where they are weaker than
-//!   whole, and not while the parts' hands hide them in a low window. Alone, with no score to read, they never fade.
-//!
-//! - The warm-up on the notes of the passage practised (`warm_up.rs`, `warm_up_view.rs`) takes the
-//!   place of the falling notes, the transport and the ladder, the piece paused: the keys struck go to
-//!   it, not to the judge, and leaving it gives everything back as it was. Its best result is kept in
-//!   the piece's progress. Escape leaves it, Space takes what its end offers first, and of the other
-//!   keys only those that zoom do something.
+//! - A run, a step, hands or a practice choice that could not be saved are said under the sentence
+//!   (`Unsaved`), at the foot of the pause between two steps, or beside the way back in the warm-up:
+//!   nothing stops for it, and it stays until the next one is saved. Once the piece is left, a toast
+//!   says it.
+//! - Each key struck counts for the daily goal (`daily.rs`). Only the end of a run says so.
+//! - The guide (`rail.rs`) leads up the practice ladder (design §4.1) of a piece of the library: the
+//!   piece opens on where the player stands, nothing playing. It is told what the judge says; what it
+//!   asks is done here ([`Ask`]): a step played by the transport, a step passed kept in the piece's
+//!   progress, the piece paused, the guide left. A step that waits is started by its first key too, and
+//!   can be heard first. One passed is said over the whole screen, and waits for the player to go on.
+//!   Hands or a speed chosen leave the guide, and "Guide me" comes back to it. A file that is not in
+//!   the library keeps no progress, so it has no guide.
+//! - The aid that fades (design §4.2, `aid.rs`): in the guide, the falling notes under a score
+//!   are as strong as the step played says, none at the last. "Bring back the falling notes" has them
+//!   whole again, until it is turned off or the piece is left; it is offered where they are weaker than
+//!   whole, and not while the parts' hands hide them in a low window. Alone, with no score to read,
+//!   they never fade.
+//! - The warm-up on the notes of the part practised (`warm_up.rs`, `warm_up_view.rs`), "Learn its
+//!   notes one by one", takes the place of all of it but the score, the piece paused: the keys struck
+//!   go to it, not to the judge, and leaving it gives everything back as it was. Its best result is
+//!   kept in the piece's progress. Escape leaves it, Space takes what its end offers first, and of the
+//!   other keys only those that zoom do something.
 //!
 //! Keys: Space plays and pauses, `v` changes the view, Left and Right move by measure, `+`, `-`
 //! and `0` zoom the score, `h` changes the hands played, `w` waits or not, `a` and `b` set the
-//! loop's first and last measures where the piece is, `l` ends the loop, `n` brings the notes back
-//! where they fade, Escape goes back. While the ladder is shown it leads the hands, the wait and the
-//! loop: `h`, `w`, `a`, `b` and `l` do nothing, and Space starts what it waits to start.
+//! first and last measures repeated where the piece is, `l` ends that, `n` brings the notes back where
+//! they fade, Escape closes what is open over the piece, else goes back. While the guide leads, the
+//! hands, the wait and the measures are its own: `h`, `w`, `a`, `b` and `l` do nothing, and Space
+//! starts what it waits to start. On the pause between two steps, Space goes on, Escape goes back, and
+//! the other keys do nothing.
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
@@ -92,7 +103,7 @@ use crate::piece_file::Kind;
 use crate::play_panels::{self, More, Offers, OnPassed, OnSteps, Repeat};
 use crate::play_view::{self, Act, Figures, OnAct, Panel};
 use crate::player::{self, Player};
-use crate::practice::{Choice, Playing, Practice};
+use crate::practice::{Choice, EARLY_MS, Playing, Practice};
 use crate::progress::{self, Best, BestKept, Outcome, Progress, Readings, Run, Store};
 use crate::rail::{self, Ask, Rail};
 use crate::repositories::{self, Needs};
@@ -267,7 +278,7 @@ const LOW: Pixels = px(720.);
 const HANDS_UNFIT: &str =
     "The hands saved for this piece do not fit this score, so they were not used.";
 
-/// What of the player's could not be saved, for the header to say.
+/// What of the player's could not be saved, for the screen to say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Unsaved {
     Run,
@@ -646,6 +657,8 @@ struct Ready {
     _ended: Subscription,
 }
 
+// One a screen, never moved about: a box would only break the patterns that look inside `Ready`.
+#[expect(clippy::large_enum_variant)]
 enum State {
     Loading,
     Failed(SharedString),
@@ -1007,7 +1020,8 @@ impl PlayScreen {
             self.play_or_pause(cx);
             let this = cx.weak_entity();
             cx.defer(move |cx| {
-                this.update(cx, |this, cx| this.tell_key(played, cx)).ok();
+                this.update(cx, |this, cx| this.tell_first_key(played, cx))
+                    .ok();
             });
         } else {
             self.tell_key(played, cx);
@@ -1020,6 +1034,22 @@ impl PlayScreen {
             }
         }
         cx.notify();
+    }
+
+    /// The transport hears the key that started a step, unless its first note is still far, after a rest
+    /// say: right as it may be, it would be judged wrong. It only started the step then.
+    fn tell_first_key(&mut self, played: Played, cx: &mut Context<Self>) {
+        let far = match &self.state {
+            State::Ready(ready) => {
+                let early = EARLY_MS * ready.clock.speed().factor();
+                let owed = ready.clock.owed_at(played.at);
+                owed.is_some_and(|owed| owed.ahead_ms > early)
+            }
+            _ => false,
+        };
+        if !far {
+            self.tell_key(played, cx);
+        }
     }
 
     /// The transport hears a key, and a wrong one is kept to be named.
@@ -1355,11 +1385,19 @@ impl PlayScreen {
         }
     }
 
-    /// The hands of his part: the guide's step's, before it is played too.
+    /// The hands of his part: the guide's step's, before it is played too, but one that has no note in
+    /// it.
     fn hands_now(&self, ready: &Ready, cx: &App) -> Playing {
-        match self.step(cx) {
-            Some(step) => STEPS[step].playing,
-            None => ready.transport.read(cx).practice().playing(),
+        let rail = ready.rail.as_ref().map(|rail| rail.read(cx));
+        let Some(rail) = rail.filter(|rail| rail.shown()) else {
+            return ready.transport.read(cx).practice().playing();
+        };
+        let ladder = rail.coach().ladder();
+        let (passage, step) = ladder.practised();
+        match (STEPS[step].playing, ladder.climbs()[passage].hands(step)) {
+            (Playing::Both, "right hand") => Playing::Right,
+            (Playing::Both, "left hand") => Playing::Left,
+            (playing, _) => playing,
         }
     }
 
@@ -1675,16 +1713,17 @@ impl PlayScreen {
         };
         let whole_under = self.hands_open.then_some(LOW);
         let (strip, quiet) = (self.view == View::Both, self.music.0);
-        if let State::Ready(ready) = &self.state {
-            if let Some(score) = &ready.score {
-                score.update(cx, |score, cx| {
-                    score.set_zoom(warming.zoom, cx);
-                    score.set_whole_under(whole_under, cx);
-                    score.set_strip(strip, cx);
-                    score.set_quiet(quiet, cx);
-                    score.set_beside(px(0.), cx);
-                });
-            }
+        if let State::Ready(Ready {
+            score: Some(score), ..
+        }) = &self.state
+        {
+            score.update(cx, |score, cx| {
+                score.set_zoom(warming.zoom, cx);
+                score.set_whole_under(whole_under, cx);
+                score.set_strip(strip, cx);
+                score.set_quiet(quiet, cx);
+                score.set_beside(px(0.), cx);
+            });
         }
         self.show_reading(cx);
     }
@@ -2532,7 +2571,7 @@ impl PlayScreen {
     }
 
     /// What the sentence is made from, and the wrong key struck last while it is said.
-    fn now(&self, ready: &Ready, cx: &App) -> (Now, Option<u8>) {
+    fn now(&self, ready: &Ready, window: &Window, cx: &App) -> (Now, Option<u8>) {
         let transport = ready.transport.read(cx);
         let practice = transport.practice();
         let clock = &transport.player().clock;
@@ -2568,7 +2607,9 @@ impl PlayScreen {
             let after = matches!(coach.said(), Some(Came::Fault { .. })) && coach.lost() == 0;
             Guided {
                 waits,
-                fades: self.fades(ready, cx),
+                // Only where he sees them fade.
+                fades: self.offers_back(ready, window, cx),
+                whole: rail.whole_next(),
                 first: self.progress.ladder.is_empty() && said.is_empty() && step == 0,
                 again: (after && (at - first).abs() < 1.).then(|| rail.first_bar()),
                 fault: rail.fault().filter(|_| !waits),
@@ -2666,7 +2707,9 @@ impl PlayScreen {
             said = instruction::choosing();
         }
         let counts = now.piano && !now.hearing;
-        let step = self.step(cx);
+        // Neither is what play gives once every part is learned: the whole piece, out of the guide.
+        let whole = now.guided.as_ref().is_some_and(|guided| guided.whole);
+        let step = self.step(cx).filter(|_| !whole);
         let tries = ready.rail.as_ref().filter(|_| counts && step.is_some());
         let tries = tries.map(|rail| {
             let ladder = rail.read(cx).coach().ladder();
@@ -2679,7 +2722,8 @@ impl PlayScreen {
             step,
             repeating: now.repeating.is_some(),
             figures: self.figures(ready, cx),
-            unsaved: self.unsaved_line(cx),
+            // The pause between two steps hides this one, and says it itself.
+            unsaved: self.unsaved_line(cx).filter(|_| !self.pausing(cx)),
         }
     }
 
@@ -2931,7 +2975,7 @@ impl PlayScreen {
     ) -> AnyElement {
         let p = palette(cx);
         let act = Self::asked(cx);
-        let (said, wrong) = self.now(ready, cx);
+        let (said, wrong) = self.now(ready, window, cx);
         let top = play_view::Top {
             title: self.title.clone(),
             guided: ready.rail.as_ref().map(|_| self.laddered(cx)),
@@ -3252,7 +3296,26 @@ impl Render for PlayScreen {
         if let (State::Ready(ready), None) = (&self.state, &self.warming) {
             let body = self.play_body(ready, now, window, cx);
             let end = self.end_shown(ready, cx);
-            return screen.child(body).children(passed).children(end);
+            let unsaved = self.unsaved_line(cx).filter(|_| passed.is_some());
+            let unsaved = unsaved.map(|line| {
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .px(px(28.))
+                    .pb(space::SM)
+                    .bg(p.bg)
+                    .flex()
+                    .justify_center()
+                    .text_center()
+                    .child(line)
+            });
+            return screen
+                .child(body)
+                .children(passed)
+                .children(unsaved)
+                .children(end);
         }
         // The piece is being opened, could not be, or gives way to the warm-up.
         let header = self.header(cx);
@@ -3347,13 +3410,14 @@ mod tests {
     use gpui_design_system::{Identity, Theme, ToastStack, palette, space};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AppContext as _, Bounds, ElementId, Entity, Pixels, ScrollDelta, ScrollWheelEvent,
-        SharedString, TestAppContext, VisualTestContext, WeakEntity, point, px, size,
+        AppContext as _, Bounds, ElementId, Entity, Modifiers, MouseButton, Pixels, ScrollDelta,
+        ScrollWheelEvent, SharedString, TestAppContext, VisualTestContext, WeakEntity, point, px,
+        size,
     };
 
     use super::{
-        Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen,
-        State, Unsaved, View, kept_progress,
+        Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Open, Opening,
+        PlayScreen, State, Unsaved, View, kept_progress,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
@@ -3379,12 +3443,12 @@ mod tests {
     use crate::screens::Screens;
     use crate::shelf::Shelf;
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
-    use crate::spelling::NoteNames;
+    use crate::spelling::{self, NoteNames};
     use crate::timeline::{Hand, Note, PartHand, Timeline};
-    use crate::transport::Transport;
+    use crate::transport::{Counted, Transport};
     use crate::updates::Updates;
-    use crate::warm_up::{FOUND, Read, Status, WarmUp};
-    use crate::{passages, theme};
+    use crate::warm_up::{self, FOUND, Read, Status, WarmUp};
+    use crate::{passages, piano_here, theme};
 
     /// A save held by its test waits here.
     pub(super) async fn let_go(held: Option<async_channel::Receiver<()>>) {
@@ -3805,6 +3869,160 @@ mod tests {
             self.cx.update(|window, _| window.try_find(id).is_some())
         }
 
+        /// What `id` says.
+        fn label(&mut self, id: &'static str) -> String {
+            self.cx.run_until_parked();
+            self.cx.update(|window, _| {
+                let found = window.try_find(id).unwrap_or_else(|| panic!("no {id}"));
+                found.label().unwrap_or_default().to_owned()
+            })
+        }
+
+        /// The guide leads from there: the part, by its bars, then what the screen says of the step.
+        fn stands_at(&mut self, bars: &str, step: usize, hands: &str, speed: &str) {
+            let rail = self.rail().unwrap();
+            let part = rail.read_with(self.cx, |rail, _| {
+                let ladder = rail.coach().ladder();
+                ladder.climbs()[ladder.practised().0].id.clone()
+            });
+            assert_eq!(part, bars);
+            assert_eq!(self.label("play-step"), format!("Step {step} of 8"));
+            assert_eq!(self.label("transport-hands"), format!("Guided: {hands}"));
+            let said = self.label("transport-speed");
+            assert!(said.ends_with(speed), "{said}");
+        }
+
+        /// "More" is opened, `what` is done there, and it is closed. The list alone: Escape, or a click
+        /// beside it, closes what is open under it too.
+        fn in_more<R>(&mut self, what: impl FnOnce(&mut Self) -> R) -> R {
+            self.click("play-more");
+            assert!(self.has("play-more-list"));
+            let done = what(self);
+            self.shut();
+            done
+        }
+
+        /// The list or the page open over the piece is put away, and nothing else.
+        fn shut(&mut self) {
+            self.screen.update(self.cx, |screen, cx| {
+                screen.panel = None;
+                cx.notify();
+            });
+            self.cx.run_until_parked();
+        }
+
+        /// A line of "More" is clicked.
+        fn more(&mut self, line: &'static str) {
+            self.in_more(|table| table.click(line));
+        }
+
+        /// Whether "More" has this line now.
+        fn offers(&mut self, line: &'static str) -> bool {
+            self.in_more(|table| table.has(line))
+        }
+
+        /// The warm-up is asked for.
+        fn learn_notes(&mut self) {
+            self.more("more-learn-notes");
+        }
+
+        /// The hands of the parts are asked for.
+        fn show_hands(&mut self) {
+            self.more("play-hands");
+        }
+
+        fn put_hands_away(&mut self) {
+            self.click("play-hands-done");
+        }
+
+        /// A step of the part practised is played, from the page of all the steps.
+        fn play_step(&mut self, step: usize) {
+            self.click("play-step");
+            self.click(ElementId::Name(format!("rail-step-{step}").into()));
+        }
+
+        /// What the game counted so far; none where nothing is.
+        fn counted(&mut self) -> Option<Counted> {
+            let transport = self.transport();
+            transport.read_with(self.cx, |t, _| t.counted())
+        }
+
+        fn points(&mut self) -> u64 {
+            self.counted().expect("it is counted").points
+        }
+
+        /// The bars repeated, once both ends are chosen.
+        fn repeated(&mut self) -> Option<(usize, usize)> {
+            let transport = self.transport();
+            transport.read_with(self.cx, |t, _| t.practice().looped())
+        }
+
+        /// The window at this size, drawn; for a piece with no page to wait for.
+        fn fit(&mut self, width: f32, height: f32) {
+            self.cx.simulate_resize(size(px(width), px(height)));
+            self.cx.run_until_parked();
+        }
+
+        /// The step the guide waits to start is started and played three times without a mistake, each
+        /// note as it comes, whatever the piece.
+        fn pass_the_step(&mut self) {
+            self.press("space");
+            let (playing, _, led) = self.played();
+            let (first, last) = led.expect("the guide leads");
+            let transport = self.transport();
+            let timeline = transport.read_with(self.cx, |t, _| t.player().timeline.clone());
+            let start = timeline.measure_start_ms(first).unwrap();
+            let end = timeline.measure_start_ms(last + 1);
+            let end = end.unwrap_or_else(|| timeline.duration_ms());
+            let mut due: Vec<(f64, u8)> = timeline
+                .notes()
+                .iter()
+                .filter(|note| warm_up::plays(playing, note.hand))
+                .filter(|note| note.on_ms >= start - 1. && note.on_ms < end - 1.)
+                .map(|note| (note.on_ms, note.key))
+                .collect();
+            // Two staves in unison are one key.
+            due.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            due.dedup();
+            for _ in 0..3 {
+                for &(ms, key) in &due {
+                    self.go_to(ms);
+                    self.strike(key);
+                }
+                self.tick();
+                self.go_to(end + 1.);
+                self.tick();
+            }
+            // Out of the wait, a key read late is still waited for a moment after the end.
+            if self.playing() {
+                self.go_to(start + 150.);
+                self.tick();
+            }
+        }
+
+        /// A click reaches `id` where it is drawn: its middle is in the window, or in `page`, which
+        /// scrolls, once scrolled to it.
+        fn in_reach(&mut self, id: impl Into<ElementId>, page: Option<&'static str>) {
+            let id = id.into();
+            let window = self.cx.update(|window, _| window.viewport_size());
+            let window = Bounds::new(point(px(0.), px(0.)), window);
+            let room = page.map_or(window, |page| self.bounds(page));
+            let far = self.bounds(id.clone()).center().y - room.center().y;
+            if page.is_some() {
+                self.cx.simulate_event(ScrollWheelEvent {
+                    position: room.center(),
+                    delta: ScrollDelta::Pixels(point(px(0.), -far)),
+                    ..Default::default()
+                });
+                self.cx.run_until_parked();
+            }
+            let middle = self.bounds(id.clone()).center();
+            assert!(
+                window.contains(&middle) && room.contains(&middle),
+                "{id:?}: {middle:?} in {room:?}, a window of {window:?}"
+            );
+        }
+
         /// How strong the falling notes are drawn.
         fn strength(&mut self) -> f32 {
             self.screen.read_with(self.cx, |screen, cx| {
@@ -4088,12 +4306,11 @@ mod tests {
             })
         }
 
-        /// The page played is whole in the `room` left to it, and the cursor and the measure
-        /// played are where the score engraved them, in view. The page's width.
+        /// The page played is whole in the `room` left to it, and the cursor is where the score
+        /// engraved it, in view. The page's width.
         fn lined_up(&mut self, score: &Score, room: f32) -> f32 {
             let moment = score.at(self.clock().position_ms());
-            let (cursor, measure) = (moment.cursor.unwrap(), moment.measure.unwrap());
-            let near = |a: Pixels, b: f32| assert!((f32::from(a) - b).abs() < 1., "{a:?} {b}");
+            let cursor = moment.cursor.unwrap();
 
             let page = self.bounds(("score-page", cursor.page));
             let (left, top) = (f32::from(page.left()), f32::from(page.top()));
@@ -4102,16 +4319,20 @@ mod tests {
             let k = wide / score.page_size(cursor.page).0;
 
             let line = self.bounds("score-cursor");
-            near(line.left(), left + cursor.x * k - 1.);
-            near(line.top(), top + cursor.top * k - 6.);
+            let over = f32::from(line.top()) - (top + cursor.top * k);
+            assert!(
+                (over + 14.).abs() < 1.,
+                "{line:?} starts {over} from its system"
+            );
+            // The score has the left edge of a head, the cursor stands on its middle: half a head
+            // after it, which is a few pixels.
+            let after = f32::from(line.center().x) - (left + cursor.x * k);
+            assert!((0. ..12.).contains(&after), "{line:?} is {after} after");
             let view = self.bounds("score-scroll");
             assert!(
                 line.top() >= view.top() && line.top() < view.bottom(),
                 "{line:?} in {view:?}"
             );
-            let band = self.bounds("score-measure");
-            near(band.left(), left + measure.area.left * k);
-            near(band.right(), left + measure.area.right * k);
             wide
         }
     }
@@ -4143,48 +4364,57 @@ mod tests {
         }
     }
 
-    /// Beside the ladder the pages are whole, clef included; without it they are as wide as the
-    /// window lets them. The cursor and the measure stay on their notes through both, on a piece
-    /// that was playing too.
+    /// Guided or not, the pages are whole and as wide as the window lets them; beside the warm-up they
+    /// leave its column its room. The cursor stays on its notes through all of it, on a piece that was
+    /// playing too.
     #[gpui_kit::test]
-    fn the_score_takes_the_width_the_ladder_leaves(cx: &mut TestAppContext) {
+    fn the_score_takes_the_width_the_window_leaves(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
         let score = table.engrave("exercise-in-c.musicxml");
         let gaps = 2. * f32::from(space::XL);
         for (width, height) in [(1100., 760.), (900., 560.)] {
             table.cx.simulate_resize(size(px(width), px(height)));
             table.settle();
-            let room = width - f32::from(rail::WIDTH);
-            assert_eq!(f32::from(table.bounds("rail").left()), room);
-            assert_eq!(table.lined_up(&score, room), room - gaps);
+            let whole = |wide: f32| assert!((wide - (width - gaps)).abs() < 1., "{wide}");
+            whole(table.lined_up(&score, width));
 
             table.click("rail-leave");
             // Far enough for another page.
             let far = score.duration() * 0.9;
             table.clock().seek_ms(far);
             table.settle();
-            assert_eq!(table.lined_up(&score, width), width - gaps);
+            whole(table.lined_up(&score, width));
 
-            // The ladder comes back on a piece that plays, which it pauses.
+            // The guide comes back on a piece that plays, which it pauses.
             table.press("space");
             assert!(table.playing());
-            table.click("transport-ladder");
+            table.click("play-guide");
+            assert!(!table.playing());
             table.settle();
-            assert_eq!(table.lined_up(&score, room), room - gaps);
-            table.click("rail-leave");
+            whole(table.lined_up(&score, width));
+
+            table.learn_notes();
             table.settle();
-            assert_eq!(table.lined_up(&score, width), width - gaps);
-            table.click("transport-ladder");
+            let room = width - f32::from(rail::WIDTH);
+            assert_eq!(f32::from(table.bounds("warm-up").left()), room);
+            let page = table.bounds(("score-page", 0_usize));
+            assert!(
+                page.left() >= px(0.) && page.right() <= px(room),
+                "{page:?}"
+            );
+            table.press("escape");
+            table.settle();
+            whole(table.lined_up(&score, width));
         }
     }
 
     #[gpui_kit::test]
     fn a_piece_opens_on_the_step_its_progress_says_and_space_plays_it(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[("1-4", 8), ("5-8", 5)], true);
-        assert!(table.says("Measures 5\u{2013}8, both hands, 75 %"));
+        table.stands_at("5-8", 6, "Both hands", "75 % speed");
         assert!(!table.playing(), "nothing plays by itself");
-        // The ladder leads: its settings are not the player's to change.
-        assert!(!table.has("transport-hands") && !table.has("transport-speed"));
+        // The guide leads: its hands are said, not a switch of the player's.
+        assert!(!table.has("transport-hands-right"));
         table.press("space");
         assert!(table.playing());
         assert_eq!(table.played(), (Playing::Both, 75, Some((4, 7))));
@@ -4201,8 +4431,8 @@ mod tests {
     #[gpui_kit::test]
     fn a_new_piece_starts_at_its_first_step(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
-        assert!(table.says("Measures 1\u{2013}4, right hand, 50 %"));
-        table.click("rail-go-on");
+        table.stands_at("1-4", 1, "Right hand", "Half speed");
+        table.press("space");
         assert!(table.playing());
         assert_eq!(table.played(), (Playing::Right, 50, Some((0, 3))));
     }
@@ -4216,7 +4446,7 @@ mod tests {
         assert_eq!(table.clean(), 2);
         table.run(true);
         assert_eq!(table.clean(), 0);
-        assert!(table.says("Wrong key in measure 1. The count starts again."));
+        assert!(table.says("One mistake, so again from bar 1. Your points stay."));
         for _ in 0..3 {
             assert!(table.playing());
             assert!(table.store.load(&table.id).ladder.is_empty());
@@ -4224,7 +4454,7 @@ mod tests {
         }
         // Passed: kept, and paused until he goes on.
         assert!(!table.playing());
-        assert!(table.says("Step passed!"));
+        assert!(table.says("Right hand learned"));
         let kept = table.store.load(&table.id).ladder;
         assert_eq!(kept["1-4"].iter().copied().collect::<Vec<_>>(), [0]);
         table.press("space");
@@ -4242,7 +4472,7 @@ mod tests {
         for _ in 0..3 {
             table.run(false);
         }
-        assert!(table.says("Passage learnt!"));
+        assert!(table.says("Bars 5 to 8 learned"));
         assert!(!table.playing());
         // The two joined, both hands and the wait off.
         table.click("rail-go-on");
@@ -4253,22 +4483,12 @@ mod tests {
         assert_eq!((kept.stars, kept.history.len()), (0, 0));
     }
 
-    /// Beside the ladder, all that is said of a run with the wait is in the transport's bar, and the
-    /// piece keeps its room as it comes.
+    /// In the guide, all that is counted of a run with the wait is said on each side of the sentence, and
+    /// the piece keeps its room as it comes.
     #[gpui_kit::test]
-    fn a_run_with_the_wait_is_said_whole_beside_the_ladder(cx: &mut TestAppContext) {
+    fn a_run_with_the_wait_is_said_whole_beside_the_sentence(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[("1-4", 2)], true);
-        // The wait is for who has a keyboard.
-        let ports = FakePorts::new(&[], &["Keys:Keys 1 20:0"]);
-        let midi_in = MidiIn::start(Arc::new(ports), || None);
-        let started = Instant::now();
-        while !midi_in.listening_to_any() {
-            assert!(started.elapsed() < Duration::from_secs(10), "no keyboard");
-            std::thread::sleep(Duration::from_millis(5));
-        }
         let transport = table.transport();
-        transport.update(table.cx, |t, _| t.listen_to(midi_in));
-        table.tick();
         table.press("space");
         assert_eq!(table.played(), (Playing::Both, 50, Some((0, 3))));
         // The piece waits for its first chord, and nothing is judged yet.
@@ -4278,8 +4498,9 @@ mod tests {
         let sizes = [(1100., 700.), (900., 560.)];
         let empty = sizes.map(|(width, height)| {
             table.resize(width, height);
-            assert!(!table.has("transport-judged"));
-            table.bounds("transport")
+            assert_eq!(table.label("play-points"), "0 points");
+            assert_eq!(table.label("play-row"), "", "no row, and no zero");
+            (table.bounds("play-coach"), table.bounds("transport"))
         });
         // The passage but its last chord, which the piece waits for: 22 notes, and a wrong key.
         for beat in (0..15).filter(|beat| beat % 4 != 0) {
@@ -4294,13 +4515,21 @@ mod tests {
         table.tick();
         for ((width, height), empty) in sizes.into_iter().zip(empty) {
             table.resize(width, height);
-            let (bar, said) = (table.bounds("transport"), table.bounds("transport-judged"));
-            assert!(
-                said.left() >= bar.left() + space::XL && said.right() <= bar.right() - space::XL,
-                "{width}: {said:?} in {bar:?}"
-            );
-            assert!(said.top() >= bar.top() && said.bottom() <= bar.bottom());
-            assert_eq!(bar, empty, "{width}: nothing moves");
+            let coach = table.bounds("play-coach");
+            assert_eq!(table.label("play-row"), "22 in a row");
+            let sentence = table.bounds("play-sentence");
+            let (points, row) = (table.bounds("play-points"), table.bounds("play-row"));
+            for said in [points, row] {
+                assert!(
+                    said.left() >= px(0.) && said.right() <= px(width),
+                    "{said:?}"
+                );
+                assert!(said.top() >= coach.top() && said.bottom() <= coach.bottom());
+            }
+            assert!(points.right() <= sentence.left(), "{width}: {points:?}");
+            assert!(row.left() >= sentence.right(), "{width}: {row:?}");
+            let now = (coach, table.bounds("transport"));
+            assert_eq!(now, empty, "{width}: nothing moves");
         }
         transport.read_with(table.cx, |t, _| {
             let run = t.judged().unwrap().1;
@@ -4322,7 +4551,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_run_left_by_a_seek_does_not_count_and_a_pause_changes_nothing(cx: &mut TestAppContext) {
-        let mut table = Table::open(cx, &[], true);
+        // Its fourth step, where the music does not wait: it can be sent on without a key.
+        let mut table = Table::open(cx, &[("1-4", 3)], true);
         table.press("space");
         table.run(false);
         // Half a run, then back a measure: left. It stays in the passage.
@@ -4350,20 +4580,21 @@ mod tests {
         table.click("rail-leave");
         assert!(!table.playing());
         assert_eq!(table.played(), (Playing::Left, 100, None));
-        assert!(!table.has("rail-title"));
-        assert!(table.has("transport-hands") && table.has("transport-speed"));
+        assert!(!table.has("play-step"));
+        assert!(table.has("transport-hands-right") && table.has("transport-speed"));
         // What he plays freely is his.
         table.press("h");
         assert_eq!(table.played().0, Playing::Both);
-        table.click("transport-ladder");
+        table.click("play-guide");
         let rail = table.rail().unwrap();
         rail.read_with(table.cx, |rail, _| {
             assert_eq!(rail.coach().mode(), Mode::Opening);
         });
-        assert!(table.says("Measures 1\u{2013}4, both hands, 60 %"));
+        table.stands_at("1-4", 5, "Both hands", "60 % speed");
         assert_eq!(table.clean(), 0);
-        // The whole piece, from its start, with his settings.
-        table.click("rail-whole");
+        // The whole piece, with his settings: out of the guide again, where it left the piece.
+        table.click("rail-leave");
+        table.press("space");
         assert!(table.playing());
         assert_eq!(table.played(), (Playing::Both, 100, None));
         assert!(table.clock().position_ms() < MEASURE);
@@ -4373,11 +4604,10 @@ mod tests {
     fn an_earlier_step_is_played_again(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[("1-4", 4)], true);
         table.press("space");
-        table.click("rail-step-1");
-        table.click("rail-practise");
+        table.play_step(1);
         assert_eq!(table.played(), (Playing::Right, 50, Some((0, 3))));
         assert!(table.playing());
-        table.click("rail-go-on");
+        table.play_step(5);
         assert_eq!(table.played(), (Playing::Both, 60, Some((0, 3))));
     }
 
@@ -4385,26 +4615,10 @@ mod tests {
     fn a_file_out_of_the_library_has_no_ladder(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], false);
         assert!(table.rail().is_none());
-        assert!(table.has("transport-hands") && !table.has("transport-ladder"));
+        assert!(table.has("transport-hands-right") && !table.has("play-way"));
         table.press("space");
         assert!(table.playing());
         assert_eq!(table.played().2, None);
-    }
-
-    #[gpui_kit::test]
-    fn the_rail_covers_neither_the_notes_nor_the_transport(cx: &mut TestAppContext) {
-        let table = Table::open(cx, &[], true);
-        for (width, height) in [(1100., 760.), (900., 560.)] {
-            table.cx.simulate_resize(size(px(width), px(height)));
-            table.cx.run_until_parked();
-            let (rail, transport) = table.cx.update(|window, _| {
-                let bounds = |id: &'static str| window.try_find(id).unwrap().bounds();
-                (bounds("rail"), bounds("transport"))
-            });
-            assert!(transport.right() <= rail.left(), "{width}");
-            assert!(rail.right() <= px(width) && rail.bottom() <= px(height));
-            assert!(transport.bottom() <= px(height), "{height}");
-        }
     }
 
     /// The ticket's piece: three staves, the middle one the left hand's. Once it is given to it,
@@ -4415,7 +4629,7 @@ mod tests {
         let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
         assert_eq!(table.hands(), [Right, Right, Left], "the guess");
         table.click("rail-leave");
-        table.click("play-hands");
+        table.show_hands();
         table.click("play-hand-1-left");
         assert_eq!(table.hands(), [Right, Left, Left]);
         assert_eq!(table.hands_kept(), Some(vec![Right, Left, Left]));
@@ -4463,7 +4677,7 @@ mod tests {
     fn the_hands_of_the_staves_are_there_when_the_piece_is_opened_again(cx: &mut TestAppContext) {
         use PartHand::{Left, Right, Split};
         let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
-        table.click("play-hands");
+        table.show_hands();
         // One after the other: the last choice of each is the one kept.
         for choice in ["play-hand-1-left", "play-hand-2-right", "play-hand-2-split"] {
             table.click(choice);
@@ -4485,16 +4699,18 @@ mod tests {
         table.cx.run_until_parked();
         assert_eq!(table.strength(), aid::of_step(3), "a joined passage");
         for step in 0..8 {
-            table.click("rail-cell-0-1");
+            table.click("play-step");
+            table.click("steps-part-1");
             table.click(ElementId::Name(format!("rail-step-{}", step + 1).into()));
-            table.click("rail-practise");
             assert!(table.playing());
             assert_eq!(table.strength(), aid::of_step(step), "step {}", step + 1);
             // The notes are brought back only where they fade.
             let fades = aid::of_step(step) < aid::FULL;
-            assert_eq!(table.has("play-notes-back"), fades, "step {}", step + 1);
-            // Back to where he stands, for the map to show the other passage again.
-            table.click("rail-go-on");
+            assert_eq!(table.offers("more-bring-back"), fades, "step {}", step + 1);
+            // Back to where he stands.
+            table.click("play-step");
+            table.click("steps-part-2");
+            table.click("rail-step-4");
             assert_eq!(table.strength(), aid::of_step(3));
         }
     }
@@ -4503,11 +4719,8 @@ mod tests {
     fn at_the_last_step(cx: &mut TestAppContext) -> Table<'_> {
         let all: &[u32] = &[0, 1, 2, 3, 4, 5, 6, 7];
         let passed = [("1-4", all), ("5-8", all), ("1-8", &all[..7])];
-        let table = Table::open_fixture(cx, "three-staves.musicxml", &passed);
-        assert!(table.cx.update(|window, _| {
-            let where_he_stands = "The whole piece, both hands, 100 %";
-            window.try_find_by_label(where_he_stands).is_some()
-        }));
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &passed);
+        table.stands_at("1-8", 8, "Both hands", "Full speed");
         table
     }
 
@@ -4537,14 +4750,13 @@ mod tests {
         assert!(table.playing(), "the run goes on");
         assert!(table.aided());
         // The fading is given back; the run was aided all the same.
-        table.click("play-notes-back");
+        table.more("more-bring-back");
         table.tick();
         assert_eq!(table.strength(), 0.);
         assert!(table.playing() && table.aided());
         // Another run, without them.
-        table.click("rail-step-7");
-        table.click("rail-practise");
-        table.click("rail-go-on");
+        table.play_step(7);
+        table.play_step(8);
         table.tick();
         assert!(table.playing() && !table.aided());
         // On a pause too, though they are gone again before it plays on.
@@ -4562,7 +4774,7 @@ mod tests {
         let mut table = at_the_last_step(cx);
         table.press("v");
         table.press("v");
-        assert!(!table.has("play-notes-back"));
+        assert!(!table.offers("more-bring-back"));
         table.press("space");
         table.press("n");
         table.tick();
@@ -4570,7 +4782,7 @@ mod tests {
     }
 
     /// Alone, the notes have no score to be read instead of them: whole at the last step, seen
-    /// so by the run, which is then aided. The switch goes and nothing else of its row moves.
+    /// so by the run, which is then aided. They are no longer offered back, and the bottom row stays.
     #[gpui_kit::test]
     fn the_falling_notes_alone_are_whole_and_the_run_is_then_aided(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
@@ -4578,11 +4790,10 @@ mod tests {
         table.tick();
         assert_eq!(table.strength(), 0.);
         assert!(table.playing() && !table.aided());
-        let (views, transport) = (table.bounds("play-view"), table.bounds("transport"));
+        let transport = table.bounds("transport");
         table.press("v");
         assert_eq!(table.strength(), aid::FULL);
-        assert!(!table.has("play-notes-back"));
-        assert_eq!(table.bounds("play-view"), views);
+        assert!(!table.offers("more-bring-back"));
         assert_eq!(table.bounds("transport"), transport);
         assert!(table.playing() && table.aided());
         table.press("n");
@@ -4612,7 +4823,11 @@ mod tests {
     /// Off the ladder, both hands the player's, at full speed: the score over the falling notes, and
     /// nothing played yet.
     fn before_a_whole_run(cx: &mut TestAppContext) -> Table<'_> {
-        let mut table = at_the_last_step(cx);
+        with_both_hands(at_the_last_step(cx))
+    }
+
+    /// The guide of `table` left, both hands the player's.
+    fn with_both_hands(mut table: Table<'_>) -> Table<'_> {
         table.click("rail-leave");
         let transport = table.transport();
         transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
@@ -4739,7 +4954,10 @@ mod tests {
 
     /// A run on the score alone, without a fault, at its end before the tick that sees it.
     fn at_the_end_of_a_whole_run(cx: &mut TestAppContext) -> Table<'_> {
-        let mut table = before_a_whole_run(cx);
+        played_whole(before_a_whole_run(cx))
+    }
+
+    fn played_whole(mut table: Table<'_>) -> Table<'_> {
         table.press("v");
         table.press("v");
         table.press("space");
@@ -4829,9 +5047,8 @@ mod tests {
 
     /// Back to the ladder within the tick that ends a run played freely, then what `next` does there
     /// before that tick: the run is kept.
-    fn kept_once_back_to_the_ladder(cx: &mut TestAppContext, next: impl FnOnce(&mut Table<'_>)) {
-        let mut table = at_the_end_of_a_whole_run(cx);
-        table.click("transport-ladder");
+    fn kept_once_back_to_the_ladder(mut table: Table<'_>, next: impl FnOnce(&mut Table<'_>)) {
+        table.click("play-guide");
         next(&mut table);
         table.tick();
         let kept = table.store.load(&table.id);
@@ -4842,7 +5059,7 @@ mod tests {
     fn the_ladder_started_within_the_tick_that_ends_the_piece_keeps_its_run(
         cx: &mut TestAppContext,
     ) {
-        kept_once_back_to_the_ladder(cx, |table| {
+        kept_once_back_to_the_ladder(at_the_end_of_a_whole_run(cx), |table| {
             table.press("space");
             assert!(table.playing());
             assert!(table.played().2.is_some(), "the ladder leads");
@@ -4851,14 +5068,19 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_ladder_left_within_the_tick_that_ends_the_piece_keeps_its_run(cx: &mut TestAppContext) {
-        kept_once_back_to_the_ladder(cx, |table| table.click("rail-leave"));
+        kept_once_back_to_the_ladder(at_the_end_of_a_whole_run(cx), |table| {
+            table.click("rail-leave");
+        });
     }
 
+    /// The guide gives the whole piece once every part is learned.
     #[gpui_kit::test]
     fn the_whole_piece_asked_within_the_tick_that_ends_it_keeps_its_run(cx: &mut TestAppContext) {
-        kept_once_back_to_the_ladder(cx, |table| {
-            table.click("rail-whole");
+        let table = played_whole(with_both_hands(wholly_learnt(cx)));
+        kept_once_back_to_the_ladder(table, |table| {
+            table.click("transport-play");
             assert!(table.playing());
+            assert_eq!(table.played().2, None, "out of the guide");
         });
     }
 
@@ -5082,11 +5304,11 @@ mod tests {
         let mut table = as_a_step_is_passed(cx);
         table.click("rail-leave");
         table.tick();
-        assert!(!table.has("rail-title") && !table.playing());
+        assert!(!table.has("play-step") && !table.playing());
         assert_step_kept(&table.store, &table.id);
     }
 
-    /// The other step is picked while the run is played, and practised as it ends.
+    /// The steps are looked at while the run is played, and another one is chosen as it ends.
     #[gpui_kit::test]
     fn another_step_chosen_within_the_tick_that_passes_one_keeps_it(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[("1-4", 1)], true);
@@ -5094,11 +5316,11 @@ mod tests {
         table.run(false);
         table.run(false);
         table.play_its_notes(false);
-        table.click("rail-step-1");
+        table.click("play-step");
         table.tick();
         table.go_to(4. * MEASURE + 200.);
         assert_eq!(table.clean(), 2, "not seen yet");
-        table.click("rail-practise");
+        table.click("rail-step-1");
         table.tick();
         // The step chosen is played, not paused by the one passed.
         assert_eq!(table.played(), (Playing::Right, 50, Some((0, 3))));
@@ -5171,7 +5393,7 @@ mod tests {
             table.tick();
             let kept = table.store.load(&table.id).ladder;
             assert!(kept.is_empty(), "a run not over counts");
-            table.click("transport-ladder");
+            table.click("play-guide");
         }
         table.press("space");
         table.run(false);
@@ -5250,10 +5472,9 @@ mod tests {
         (daily, clock)
     }
 
+    /// Nothing says so before, on a pause no more than while it plays.
     #[gpui_kit::test]
-    fn the_goal_is_said_on_a_pause_and_at_the_end_never_while_the_piece_plays(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_goal_is_said_at_the_end_of_a_run_alone(cx: &mut TestAppContext) {
         let home = tempfile::tempdir().unwrap();
         let (daily, clock) = days(home.path(), 5, cx);
         let mut table = off_the_ladder(cx);
@@ -5264,7 +5485,7 @@ mod tests {
                 screen.on_played(Played { key, velocity, at }, cx);
             });
         };
-        assert!(table.says("0 of 5 min today"));
+        assert!(!table.says("0 of 5 min today"));
         table.press("space");
         table.tick();
         // The goal is reached while the piece plays: nothing says so.
@@ -5274,25 +5495,27 @@ mod tests {
             clock.pass(10);
         }
         table.tick();
-        assert!(table.playing() && !table.has("transport-goal"));
-        assert!(daily.read_with(table.cx, |daily, _| daily.today().unwrap().1));
+        let reached = "Goal reached: 5 min today";
+        assert!(table.playing() && !table.says(reached));
+        let today = daily.read_with(table.cx, |daily, _| daily.today());
+        assert!(today.as_ref().unwrap().1);
         table.press("space");
         table.tick();
-        assert!(!table.playing());
-        assert!(table.says("Goal reached: 5 min today"));
+        assert!(!table.playing() && !table.says(reached));
         // Left open, or its keys let go: none struck, no time.
         for _ in 0..60 {
             strike(&mut table, 0);
             clock.pass(10);
         }
         table.tick();
-        assert!(table.says("Goal reached: 5 min today"));
+        let now = daily.read_with(table.cx, |daily, _| daily.today());
+        assert_eq!(now, today);
         table.play_to_the_end(|_| {});
         assert!(table.has("run-end-goal"));
     }
 
     #[gpui_kit::test]
-    fn minutes_not_saved_are_said_in_the_header_after_what_the_piece_lost(cx: &mut TestAppContext) {
+    fn minutes_not_saved_are_said_after_what_the_piece_lost(cx: &mut TestAppContext) {
         let home = tempfile::tempdir().unwrap();
         let (daily, clock) = days(home.path(), 5, cx);
         let newer = r#"{"version":2,"goal":5}"#;
@@ -5346,7 +5569,7 @@ mod tests {
             assert!(!table.has("play-unsaved"));
             table.run(false);
         }
-        assert!(table.says("Passage learnt!"));
+        assert!(table.says("Bars 5 to 8 learned"));
         assert!(table.says("This step is not saved yet: update Gamme, then go on."));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), NEWER);
 
@@ -5852,9 +6075,11 @@ mod tests {
     fn what_is_not_saved_has_room_to_be_read_in_a_narrow_window(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
         table.resize(700., 560.);
-        assert!(table.has("play-notes-back"));
-        let parts = ["score-scroll", "transport", "play-notes-back"];
-        let places = parts.map(|part| table.bounds(part));
+        let sizes = |table: &mut Table<'_>| {
+            let (score, transport) = (table.bounds("score-scroll"), table.bounds("transport"));
+            (score.size, transport)
+        };
+        let before = sizes(&mut table);
         let said = longest();
         table.screen.update(table.cx, |screen, cx| {
             screen.unsaved = vec![(Unsaved::Run, said.into())];
@@ -5862,24 +6087,19 @@ mod tests {
         });
         table.settle();
         let said = table.bounds("play-unsaved");
-        // As much as the header has beside the way back.
         assert!(said.size.width >= px(400.), "{said:?}");
         assert!(said.right() <= px(700.), "{said:?}");
-        assert_eq!(
-            parts.map(|part| table.bounds(part)),
-            places,
-            "nothing moves"
-        );
+        // The falling notes give it its room.
+        assert_eq!(sizes(&mut table), before);
     }
 
     /// Not only its room: how many lines the whole of it takes there. The letters of the tests are
     /// wider than those of the window.
     #[gpui_kit::test]
-    fn what_is_not_saved_is_read_to_its_end_with_the_switch_there(cx: &mut TestAppContext) {
+    fn what_is_not_saved_is_read_to_its_end_at_every_size(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
         for (width, height) in [(900., 560.), (1000., 700.), (1100., 700.)] {
             table.resize(width, height);
-            assert!(table.has("play-notes-back"));
             let said = SharedString::from(longest());
             table.screen.update(table.cx, |screen, cx| {
                 screen.unsaved = vec![(Unsaved::Run, said.clone())];
@@ -5919,7 +6139,6 @@ mod tests {
     fn a_very_long_address_is_read_to_its_end_in_a_narrow_window(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
         table.resize(900., 560.);
-        assert!(table.has("play-notes-back"));
         let long = at_a_long_address();
         table.screen.update(table.cx, |screen, cx| {
             screen.unsaved = vec![(Unsaved::Practice, long.clone())];
@@ -5933,22 +6152,21 @@ mod tests {
             said.size.height >= px(15.) * lines as f32,
             "{lines} lines in {said:?}"
         );
-        let [back, score, transport] =
-            ["play-notes-back", "score-scroll", "transport"].map(|part| table.bounds(part));
+        let (score, transport) = (table.bounds("score-scroll"), table.bounds("transport"));
         assert!(said.right() <= px(900.), "{said:?}");
-        assert!(said.bottom() <= back.top(), "{said:?} over {back:?}");
-        assert!(back.bottom() <= score.top(), "{back:?} over {score:?}");
+        assert!(said.bottom() <= score.top(), "{said:?} over {score:?}");
         assert!(score.size.height >= px(60.), "{score:?}");
         assert!(transport.bottom() <= px(560.), "{transport:?}");
     }
 
-    /// The room over the first line, where the accent of a capital goes, and not the accent itself:
-    /// the tests' text system draws no glyph. In the window's face, at this size and in lines this
+    /// Over the warm-up, whose header has lines close together. The room over the first line, where the
+    /// accent of a capital goes, and not the accent itself: the tests' text system draws no glyph. In the window's face, at this size and in lines this
     /// high, “Ê” ends 0.01 px over its line and “Å” 0.4 px, on pixels that are whole.
     #[gpui_kit::test]
     fn what_is_not_saved_has_room_for_the_accents_of_its_first_line(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
         table.resize(900., 560.);
+        table.learn_notes();
         for said in [longest().into(), at_a_long_address()] {
             table.screen.update(table.cx, |screen, cx| {
                 screen.unsaved = vec![(Unsaved::Practice, said)];
@@ -5981,7 +6199,7 @@ mod tests {
         said.replace("are lost", "may be lost")
     }
 
-    /// A MIDI file has no views: what is not saved is under its title, where one line is too short.
+    /// Under the sentence, where one line is too short.
     #[gpui_kit::test]
     fn what_is_not_saved_of_a_midi_file_has_two_lines_in_a_narrow_window(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
@@ -5999,13 +6217,12 @@ mod tests {
         assert!(height(at_a_long_address().to_string()) > one * 3., "whole");
     }
 
-    /// A long sentence, over the views and the switch.
+    /// A long sentence: the falling notes give way to it, not the score nor the controls.
     #[gpui_kit::test]
-    fn what_is_not_saved_takes_no_room_from_the_piece(cx: &mut TestAppContext) {
+    fn what_is_not_saved_takes_no_room_from_the_score(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
         table.resize(900., 560.);
-        assert!(table.has("play-notes-back"));
-        let place = table.bounds("score-scroll");
+        let (score, transport) = (table.bounds("score-scroll"), table.bounds("transport"));
         let said = longest();
         table.screen.update(table.cx, |screen, cx| {
             screen.unsaved = vec![(Unsaved::Run, said.into())];
@@ -6013,12 +6230,13 @@ mod tests {
         });
         table.settle();
         let said = table.bounds("play-unsaved");
-        let back = table.bounds("play-notes-back");
+        let now = table.bounds("score-scroll");
         assert!(
-            said.right() <= px(900.) && said.bottom() <= back.top(),
-            "{said:?} over {back:?}"
+            said.right() <= px(900.) && said.bottom() <= now.top(),
+            "{said:?} over {now:?}"
         );
-        assert_eq!(table.bounds("score-scroll"), place);
+        assert_eq!(now.size, score.size);
+        assert_eq!(table.bounds("transport"), transport);
     }
 
     #[gpui_kit::test]
@@ -6026,10 +6244,9 @@ mod tests {
         use PartHand::{Left, Right};
         let mut table = at_the_last_step(cx);
         table.resize(900., 560.);
-        table.click("play-hands");
+        table.show_hands();
         table.settle();
-        let parts = ["score-scroll", "transport", "rail"];
-        let places = parts.map(|part| table.bounds(part));
+        let transport = table.bounds("transport");
         // The piece's metadata is away: nothing can be written in it.
         let metadata = table.home.path().join("library").join(&table.id);
         let (metadata, away) = (
@@ -6043,16 +6260,13 @@ mod tests {
         ));
         assert_eq!(table.hands(), [Right, Left, Left], "in use");
         table.settle();
-        assert_eq!(
-            parts.map(|part| table.bounds(part)),
-            places,
-            "nothing moves"
-        );
-        let said = table.bounds("play-unsaved");
+        assert_eq!(table.bounds("transport"), transport, "it stays");
+        let (said, score) = (table.bounds("play-unsaved"), table.bounds("score-scroll"));
         assert!(
-            said.bottom() <= places[0].top() && said.right() <= px(900.),
-            "{said:?} over {places:?}"
+            said.bottom() <= score.top() && said.right() <= px(900.),
+            "{said:?} over {score:?}"
         );
+        assert!(score.size.height >= px(40.), "{score:?}");
         table.press("space");
         table.tick();
         assert!(table.playing());
@@ -6065,8 +6279,7 @@ mod tests {
     }
 
     /// What a piece wholly learnt says of its notes before it is played whole.
-    const BACK_WHOLE: &str =
-        "The falling notes come back whole; the Score view plays without them.";
+    const BACK_WHOLE: &str = "You learned every part. The falling notes are shown in full.";
 
     /// A piece whose every step is passed, as it opens.
     fn wholly_learnt(cx: &mut TestAppContext) -> Table<'_> {
@@ -6087,7 +6300,8 @@ mod tests {
         ] {
             assert_eq!(table.screen.read_with(table.cx, |s, _| s.view), view);
             assert_eq!(table.says(BACK_WHOLE), said, "{view:?}");
-            assert!(table.has("rail-whole"), "{view:?}");
+            let whole = "Play the whole piece, both hands";
+            assert_eq!(table.label("play-sentence"), whole, "{view:?}");
             table.press("v");
         }
     }
@@ -6096,13 +6310,13 @@ mod tests {
     #[gpui_kit::test]
     fn the_notes_hidden_by_the_hands_are_not_said_to_come_back(cx: &mut TestAppContext) {
         let mut table = wholly_learnt(cx);
-        table.click("play-hands");
+        table.show_hands();
         assert!(table.says(BACK_WHOLE), "room for both");
         table.resize(1100., 560.);
         assert!(!table.says(BACK_WHOLE));
-        table.click("play-hands");
+        table.put_hands_away();
         assert!(table.says(BACK_WHOLE));
-        table.click("play-hands");
+        table.show_hands();
         assert!(!table.says(BACK_WHOLE));
         table.resize(1100., 760.);
         assert!(table.says(BACK_WHOLE));
@@ -6115,11 +6329,11 @@ mod tests {
         let mut table = wholly_learnt(cx);
         for width in [1100., 900.] {
             table.resize(width, 560.);
-            let (said, whole) = (table.bounds("rail-notes-back"), table.bounds("rail-whole"));
-            let (steps, map) = (table.bounds("rail-steps"), table.bounds("rail-cell-1-0"));
-            assert!(steps.bottom() <= said.top(), "{width}: {steps:?} {said:?}");
-            assert!(said.bottom() <= whole.top(), "{width}: {said:?} {whole:?}");
-            assert!(whole.bottom() <= map.top(), "{width}: {whole:?} {map:?}");
+            assert!(table.says(BACK_WHOLE));
+            let (said, score) = (table.bounds("play-line"), table.bounds("score-scroll"));
+            assert!(said.right() <= px(width), "{width}: {said:?}");
+            assert!(said.bottom() <= score.top(), "{width}: {said:?} {score:?}");
+            table.in_reach("transport-play", None);
         }
     }
 
@@ -6128,7 +6342,7 @@ mod tests {
         let mut table = wholly_learnt(cx);
         assert_eq!(table.strength(), 0.);
         assert!(table.says(BACK_WHOLE));
-        table.click("rail-whole");
+        table.click("transport-play");
         assert!(table.playing());
         assert_eq!(table.strength(), aid::FULL);
     }
@@ -6136,7 +6350,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_learnt_midi_piece_has_no_notes_to_bring_back(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[("1-4", 8), ("5-8", 8), ("1-8", 8)], true);
-        assert!(table.says("Every passage is learnt"));
+        assert!(table.says("You learned every part."));
         assert!(!table.says(BACK_WHOLE));
     }
 
@@ -6146,7 +6360,7 @@ mod tests {
         table.press("space");
         assert_eq!(table.played(), (Playing::Both, 100, Some((4, 7))));
         assert_eq!(table.strength(), aid::FULL);
-        assert!(!table.has("play-notes-back"));
+        assert!(!table.offers("more-bring-back"));
     }
 
     #[gpui_kit::test]
@@ -6156,9 +6370,9 @@ mod tests {
         table.press("space");
         table.tick();
         assert_eq!(table.strength(), aid::FULL);
-        assert!(!table.has("play-notes-back"));
+        assert!(!table.offers("more-bring-back"));
         assert!(table.playing() && table.aided());
-        table.click("transport-ladder");
+        table.click("play-guide");
         assert_eq!(table.strength(), 0.);
     }
 
@@ -6171,7 +6385,7 @@ mod tests {
         let view = table.score_view();
         let score = view.read_with(table.cx, |view, _| view.score().clone());
         view.update(table.cx, |view, cx| view.zoom_key("-", cx));
-        table.click("play-hands");
+        table.show_hands();
         let far = score.duration() * 0.9;
         table.clock().seek_ms(far);
         table.settle();
@@ -6204,14 +6418,14 @@ mod tests {
         let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[("1-4", steps)]);
         let kept = table.store.load(&table.id).ladder;
         assert_eq!(kept["1-4"].iter().copied().collect::<Vec<_>>(), steps);
-        assert!(table.says("Measures 1\u{2013}4, right hand, 75 %"));
+        table.stands_at("1-4", 6, "Right hand", "75 % speed");
         table.press("space");
         assert!(table.playing());
 
-        table.click("play-hands");
+        table.show_hands();
         table.click("play-hand-1-left");
         assert!(!table.playing(), "nothing plays by itself");
-        assert!(table.says("Measures 1\u{2013}4, left hand, 50 %"));
+        table.stands_at("1-4", 2, "Left hand", "Half speed");
         let rail = table.rail().unwrap();
         rail.read_with(table.cx, |rail, _| {
             let climb = &rail.coach().ladder().climbs()[0];
@@ -6224,7 +6438,7 @@ mod tests {
 
         // Given back, the step is passed over as before.
         table.click("play-hand-1-right");
-        assert!(table.says("Measures 1\u{2013}4, right hand, 75 %"));
+        table.stands_at("1-4", 6, "Right hand", "75 % speed");
         assert_eq!(table.store.load(&table.id).ladder, kept);
     }
 
@@ -6244,17 +6458,18 @@ mod tests {
     #[gpui_kit::test]
     fn the_speed_goes_on_when_a_hand_changes(cx: &mut TestAppContext) {
         let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
-        table.click("play-hands");
         table.click("rail-leave");
+        table.show_hands();
         table
             .transport()
             .read_with(table.cx, |t, _| t.player().set_speed(75));
         table.click("play-hand-1-left");
         assert_eq!(table.played().1, 75);
         // Under the ladder, which has its own, his is kept for when he leaves it.
-        table.click("transport-ladder");
-        table.click("rail-go-on");
+        table.click("play-guide");
+        table.press("space");
         assert_eq!(table.played().1, 50);
+        table.show_hands();
         table.click("play-hand-1-right");
         table.click("rail-leave");
         assert_eq!(table.played().1, 75);
@@ -6267,7 +6482,7 @@ mod tests {
         let guess = table.hands();
         assert_eq!(guess.len(), 3);
         assert_eq!(guess[0], Left, "the bass");
-        table.click("play-hands");
+        table.show_hands();
         table.click("play-hand-0-right");
         let given = vec![Right, guess[1], guess[2]];
         assert_eq!(table.hands(), given);
@@ -6282,10 +6497,10 @@ mod tests {
         use PartHand::{Left, Right};
         let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
         assert_eq!(table.hands(), [Right, Right, Left]);
-        assert!(table.says("Measures 1\u{2013}4, right hand, 50 %"));
+        table.stands_at("1-4", 1, "Right hand", "Half speed");
         assert!(table.has("score-scroll") && !table.has("play-hand-rows"));
         // Looking at the hands gives none.
-        table.click("play-hands");
+        table.show_hands();
         assert!(table.has("play-hand-rows"));
         assert_eq!(table.hands_kept(), None);
     }
@@ -6294,7 +6509,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_hands_take_a_share_of_the_window_at_most(cx: &mut TestAppContext) {
         let mut table = Table::open_fixture(cx, "three-voices.mid", &[]);
-        table.click("play-hands");
+        table.show_hands();
         table.cx.simulate_resize(size(px(900.), px(400.)));
         table.settle();
         let rows = table.bounds("play-hand-rows");
@@ -6302,20 +6517,21 @@ mod tests {
         assert!(table.bounds("play-hand-2").bottom() > rows.bottom());
     }
 
-    /// The panel takes from the rail's height: the step the player stands at, at the bottom of the
-    /// ladder, is still in view.
+    /// The panel comes between the sentence and the score: the step the player stands at is still in
+    /// view over it.
     #[gpui_kit::test]
     fn the_step_practised_stays_in_view_when_the_hands_are_shown(cx: &mut TestAppContext) {
         let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
         table.settle();
-        for _ in 0..2 {
-            table.click("play-hands");
+        for size in [(1100., 760.), (900., 560.)] {
+            table.resize(size.0, size.1);
+            table.show_hands();
             table.settle();
-            let (steps, step) = (table.bounds("rail-steps"), table.bounds("rail-step-1"));
-            assert!(
-                step.top() >= steps.top() && step.bottom() <= steps.bottom(),
-                "{step:?} in {steps:?}"
-            );
+            table.in_reach("play-step", None);
+            let (step, rows) = (table.bounds("play-step"), table.bounds("play-hand-rows"));
+            assert!(step.bottom() <= rows.top(), "{step:?} over {rows:?}");
+            table.put_hands_away();
+            table.in_reach("play-step", None);
         }
     }
 
@@ -6330,8 +6546,11 @@ mod tests {
         table.clock().seek_ms(score.duration() * 0.5);
         table.settle();
         table.lined_up(&score, 900.);
-        for _ in 0..2 {
-            table.click("play-hands");
+        for shown in [true, false] {
+            match shown {
+                true => table.show_hands(),
+                false => table.put_hands_away(),
+            }
             table.settle();
             table.lined_up(&score, 900.);
         }
@@ -6340,8 +6559,11 @@ mod tests {
     #[gpui_kit::test]
     fn the_hands_leave_their_room_to_the_piece_and_its_transport(cx: &mut TestAppContext) {
         let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
-        table.click("play-hands");
         for laddered in [true, false] {
+            if !laddered {
+                table.click("rail-leave");
+            }
+            table.show_hands();
             for (width, height) in [(1100., 760.), (900., 560.)] {
                 table.cx.simulate_resize(size(px(width), px(height)));
                 table.settle();
@@ -6352,13 +6574,8 @@ mod tests {
                 assert!(score.top() >= rows.bottom());
                 assert!(score.size.height >= px(40.), "{height}: {score:?}");
                 assert!(table.bounds("transport").bottom() <= px(height));
-                if laddered {
-                    assert!(table.bounds("rail").bottom() <= px(height));
-                }
             }
-            if laddered {
-                table.click("rail-leave");
-            }
+            table.put_hands_away();
         }
     }
 
@@ -6375,11 +6592,11 @@ mod tests {
             .seek_ms(timeline.measure_start_ms(last).unwrap());
         table.press("a");
         table.press("b");
-        table.click("transport-ladder");
+        table.click("play-guide");
         table.press("space");
         assert_eq!(table.clock().measure(&timeline), 0, "the ladder's");
 
-        table.click("play-hands");
+        table.show_hands();
         table.click("play-hand-1-left");
         table.click("rail-leave");
         assert_eq!(table.clock().looped().as_slice(), [(last, last)]);
@@ -6462,7 +6679,7 @@ mod tests {
         library.set_hands(&id, &[Split, Split]).unwrap();
         let mut table = Table::reopen(cx, home);
         assert_eq!(table.hands(), [Right, Right, Left], "the guess");
-        table.click("play-hands");
+        table.show_hands();
         assert!(table.says(UNFIT));
         // Looking at them, or choosing what is chosen already, changes nothing.
         table.click("play-hand-1-right");
@@ -6477,12 +6694,12 @@ mod tests {
     #[gpui_kit::test]
     fn hands_that_fit_the_score_are_not_said_unused(cx: &mut TestAppContext) {
         let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
-        table.click("play-hands");
+        table.show_hands();
         assert!(!table.says(UNFIT), "none saved");
         table.click("play-hand-1-left");
         let home = table.leave();
         let mut table = Table::reopen(cx, home);
-        table.click("play-hands");
+        table.show_hands();
         assert!(!table.says(UNFIT));
     }
 
@@ -6495,7 +6712,7 @@ mod tests {
         let output = Arc::new(Deviceless::default());
         let mut table = Table::reopen_on(cx, home, output.clone());
         table.click("rail-leave");
-        table.click("play-hands");
+        table.show_hands();
         table.press("space");
         table.sounds();
         table.clock().seek_ms(0.);
@@ -6523,7 +6740,7 @@ mod tests {
     /// the start of the piece and further on, and the falling notes come back with the room.
     fn a_whole_system_is_read(mut table: Table<'_>) {
         table.click("rail-leave");
-        table.click("play-hands");
+        table.show_hands();
         table.settle();
         assert!(table.notes_painted() > 0, "room for both");
         let view = table.score_view();
@@ -6534,18 +6751,19 @@ mod tests {
                 table.clock().seek_ms(duration * share);
                 table.settle();
                 let (line, view) = (table.bounds("score-cursor"), table.bounds("score-scroll"));
-                // The cursor goes 6 px past its system at each end.
+                // The cursor goes 14 px past its system at each end.
+                let over = px(14.);
                 let whole =
-                    line.top() + px(6.) >= view.top() && line.bottom() - px(6.) <= view.bottom();
+                    line.top() + over >= view.top() && line.bottom() - over <= view.bottom();
                 assert!(whole, "{width}, {share}: {line:?} in {view:?}");
                 assert_eq!(table.notes_painted(), 0);
                 assert!(table.bounds("transport").bottom() <= px(height));
             }
-            table.click("play-hands");
+            table.put_hands_away();
             table.clock().seek_ms(0.);
             table.settle();
             assert!(table.notes_painted() > 0, "the hands put away");
-            table.click("play-hands");
+            table.show_hands();
         }
         table.resize(1100., 760.);
         assert!(table.notes_painted() > 0, "room again");
@@ -6588,14 +6806,17 @@ mod tests {
         // The score alone, at the ladder's last step: not aided, whatever comes and goes.
         table.press("space");
         table.tick();
-        for _ in 0..2 {
-            table.click("play-hands");
+        for shown in [true, false] {
+            match shown {
+                true => table.show_hands(),
+                false => table.put_hands_away(),
+            }
             table.tick();
             assert!(table.playing() && !table.aided());
         }
         // Off the ladder, a run played over the hands is one with the notes.
         table.click("rail-leave");
-        table.click("play-hands");
+        table.show_hands();
         table.press("space");
         table.tick();
         assert!(table.playing() && table.aided());
@@ -6620,6 +6841,9 @@ mod tests {
         std::fs::write(&long, format!("{}{again}{}", &song[..end], &song[end..])).unwrap();
         let score = table.engrave(long.to_str().unwrap());
         table.click("rail-leave");
+        // The score alone: a strip of it rests on the system played, not at the foot of the page.
+        table.press("v");
+        table.press("v");
         let view = table.score_view();
         let pages = score.pages().len();
         assert!(pages >= 8, "{pages} pages");
@@ -6642,7 +6866,7 @@ mod tests {
     fn the_score_zooms_out_over_the_hands_in_a_low_window(cx: &mut TestAppContext) {
         let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
         table.click("rail-leave");
-        table.click("play-hands");
+        table.show_hands();
         table.resize(1100., 480.);
         let wide = |table: &mut Table<'_>| table.bounds(("score-page", 0usize)).size.width;
         let whole = wide(&mut table);
@@ -6655,41 +6879,41 @@ mod tests {
         assert_eq!(wide(&mut table), whole);
     }
 
-    /// Hidden for want of room, the notes are not offered back, by the switch or its key; they are as
+    /// Hidden for want of room, the notes are not offered back, by "More" or its key; they are as
     /// soon as they show, as the player left them.
     #[gpui_kit::test]
     fn the_notes_hidden_by_the_hands_are_not_offered_back(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
         table.resize(1100., 560.);
-        assert!(table.has("play-notes-back"), "the hands are not shown");
+        assert!(table.offers("more-bring-back"), "the hands are not shown");
         table.press("space");
         table.tick();
-        let views = table.bounds("play-view");
+        let transport = table.bounds("transport");
 
-        table.click("play-hands");
-        assert!(!table.has("play-notes-back"));
-        assert_eq!(table.bounds("play-view"), views, "nothing else moves");
+        table.show_hands();
+        assert!(!table.offers("more-bring-back"));
+        assert_eq!(table.bounds("transport"), transport, "it stays");
         table.press("n");
         table.tick();
         assert_eq!(table.strength(), 0., "the key does nothing");
         assert!(table.playing() && !table.aided());
 
         // The hands put away, then room for both.
-        table.click("play-hands");
-        assert!(table.has("play-notes-back"));
-        table.click("play-hands");
+        table.put_hands_away();
+        assert!(table.offers("more-bring-back"));
+        table.show_hands();
         table.resize(1100., 760.);
-        assert!(table.has("play-notes-back"));
+        assert!(table.offers("more-bring-back"));
         table.press("n");
         assert!(table.notes_painted() > 0, "brought back");
 
         // Brought back, they are still so once hidden and shown again.
         table.resize(1100., 560.);
-        assert!(!table.has("play-notes-back"));
+        assert!(!table.offers("more-bring-back"));
         table.press("n");
         assert_eq!(table.notes_painted(), 0);
-        table.click("play-hands");
-        assert!(table.has("play-notes-back"));
+        table.put_hands_away();
+        assert!(table.offers("more-bring-back"));
         assert!(table.notes_painted() > 0);
     }
 
@@ -6697,8 +6921,8 @@ mod tests {
     fn the_hands_shown_in_a_low_window_cost_the_score_alone_no_star(cx: &mut TestAppContext) {
         let stars = stars_of_a_whole_run(cx, |table| {
             table.cx.simulate_resize(size(px(900.), px(560.)));
-            table.click("play-hands");
-            table.click("play-hands");
+            table.show_hands();
+            table.put_hands_away();
             table.cx.simulate_resize(size(px(1100.), px(760.)));
         });
         assert_eq!(stars, 3);
@@ -6916,16 +7140,16 @@ mod tests {
         // Playing its second step, then looking at the hands' panel.
         table.press("space");
         table.tick();
-        table.click("play-hands");
+        table.show_hands();
         table.press("space");
         assert!(!table.playing());
         let before = table.stands();
         assert_eq!(table.played().0, Playing::Left);
 
         for leave in ["escape", "warm-ladder"] {
-            table.click("rail-warm-up");
+            table.learn_notes();
             assert!(table.has("warm-up"));
-            for gone in ["rail", "transport", "play-view-both", "play-hand-rows"] {
+            for gone in ["play-top", "play-coach", "transport", "play-hand-rows"] {
                 assert!(!table.has(gone), "{gone}");
             }
             assert!(
@@ -6950,7 +7174,7 @@ mod tests {
                 "escape" => table.press(leave),
                 _ => table.click(leave),
             }
-            assert!(!table.has("warm-up") && table.has("rail") && table.has("transport"));
+            assert!(!table.has("warm-up") && table.has("play-coach") && table.has("transport"));
             assert!(table.has("play-hand-rows"), "the panel too");
             assert_eq!(table.stands(), before, "{leave}");
             assert_eq!(zoom(&mut table), 1., "{leave}");
@@ -6968,7 +7192,7 @@ mod tests {
         table.press("space");
         table.tick();
         assert!(table.playing());
-        table.click("rail-warm-up");
+        table.learn_notes();
         assert!(!table.playing());
         // A judge hears nothing of a piece paused: with the clock going, only where the keys are
         // sent keeps them from it.
@@ -6994,7 +7218,7 @@ mod tests {
         // The piece plays, so that there is a judge.
         table.press("space");
         table.tick();
-        table.click("rail-warm-up");
+        table.learn_notes();
         // With the clock going, only where the keys are sent keeps them from the judge.
         table.clock().play();
         // Right or wrong, each goes to the warm-up.
@@ -7023,7 +7247,7 @@ mod tests {
     /// result is kept.
     fn warm_up_kept_once_left(cx: &mut TestAppContext, leave: impl FnOnce(&mut Table<'_>)) {
         let mut table = to_read(cx, &[]);
-        table.click("rail-warm-up");
+        table.learn_notes();
         while table.warm().count() < 8 {
             table.find(Duration::ZERO);
         }
@@ -7070,7 +7294,7 @@ mod tests {
     fn a_warm_up_that_saves_a_better_one_is_not_said_the_best(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[]);
         let right = |table: &Table<'_>| table.store.load(&table.id).reading["1-4"]["right"];
-        table.click("rail-warm-up");
+        table.learn_notes();
         table.read(|note| note.key > 77);
         assert_eq!(right(&table), Best { right: 6, of: 8 });
         table.press("escape");
@@ -7078,13 +7302,13 @@ mod tests {
         let file = table.progress_file();
         let before = std::fs::read(&file).unwrap();
         std::fs::write(&file, NEWER).unwrap();
-        table.click("rail-warm-up");
+        table.learn_notes();
         table.read(|_| false);
         assert!(table.has("play-unsaved"));
         table.press("escape");
 
         std::fs::write(&file, before).unwrap();
-        table.click("rail-warm-up");
+        table.learn_notes();
         table.read(|note| note.key > 75);
         assert!(table.says("5 of 8"));
         assert_eq!(right(&table), Best { right: 8, of: 8 });
@@ -7097,7 +7321,7 @@ mod tests {
         let mut table = to_read(cx, &[("1-4", &[0])]);
         std::fs::write(table.progress_file(), NEWER).unwrap();
         for again in [false, true] {
-            table.click("rail-warm-up");
+            table.learn_notes();
             table.click("warm-hand-right");
             assert!(!table.has("warm-best"), "said the best, again: {again}");
             table.read(|_| false);
@@ -7110,11 +7334,11 @@ mod tests {
     fn a_warm_up_saved_once_the_next_is_started_is_the_best_before_it(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[("1-4", &[0])]);
         let hold = table.hold_saves();
-        table.click("rail-warm-up");
+        table.learn_notes();
         table.click("warm-hand-right");
         table.read(|_| false);
         table.press("escape");
-        table.click("rail-warm-up");
+        table.learn_notes();
         table.click("warm-hand-right");
         assert!(!table.has("warm-best"), "not saved yet");
         drop(hold);
@@ -7129,7 +7353,7 @@ mod tests {
         let mut table = to_read(cx, &[("1-4", &[0])]);
         let file = table.progress_file();
         std::fs::write(&file, NEWER).unwrap();
-        table.click("rail-warm-up");
+        table.learn_notes();
         table.click("warm-hand-left");
         table.read(|_| false);
         assert!(table.has("play-unsaved"));
@@ -7151,7 +7375,7 @@ mod tests {
     #[gpui_kit::test]
     fn each_note_asked_is_lit_on_the_score_and_the_others_are_not(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[]);
-        table.click("rail-warm-up");
+        table.learn_notes();
         assert!(table.says("1 of 8"));
         let score = table.score_view();
         let mut keys = Vec::new();
@@ -7179,7 +7403,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_wrong_key_says_how_far_it_was_and_shows_the_right_one(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[]);
-        table.click("rail-warm-up");
+        table.learn_notes();
         while table.warm().note().key != 78 {
             table.find(Duration::ZERO);
         }
@@ -7219,7 +7443,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_warm_up_lights_its_keys_and_draws_a_dot_for_each_note(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[]);
-        table.click("rail-warm-up");
+        table.learn_notes();
         while table.warm().note().key != 78 {
             table.find(Duration::ZERO);
         }
@@ -7261,7 +7485,7 @@ mod tests {
         table.screen.update(table.cx, |screen, _| {
             screen.settings.note_names = NoteNames::Syllables;
         });
-        table.click("rail-warm-up");
+        table.learn_notes();
         while !table.warm().over() {
             let slow = table.warm().note().key == 78;
             table.find(Duration::from_secs(if slow { 6 } else { 0 }));
@@ -7274,7 +7498,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_best_warm_up_is_kept_and_is_no_run_nor_step(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[("1-4", &[0, 1])]);
-        table.click("rail-warm-up");
+        table.learn_notes();
         table.click("warm-hand-right");
         table.read(|note| note.key == 78);
         let right = |table: &Table<'_>| table.store.load(&table.id).reading["1-4"]["right"];
@@ -7288,7 +7512,7 @@ mod tests {
         assert_eq!(right(&table), Best { right: 7, of: 8 });
         table.press("escape");
 
-        table.click("rail-warm-up");
+        table.learn_notes();
         table.click("warm-hand-right");
         assert!(table.says("Your best: 7 of 8."));
         table.read(|_| false);
@@ -7299,7 +7523,7 @@ mod tests {
         assert_eq!(kept.ladder["1-4"].len(), 2);
         // Its end starts the step the ladder waits at.
         table.press("space");
-        assert!(table.playing() && table.has("rail"));
+        assert!(table.playing() && table.has("play-step"));
         assert_eq!(table.played(), (Playing::Both, 50, Some((0, 3))));
     }
 
@@ -7309,7 +7533,7 @@ mod tests {
         let file = table.progress_file();
         let before = std::fs::read(&file).unwrap();
         std::fs::write(&file, NEWER).unwrap();
-        table.click("rail-warm-up");
+        table.learn_notes();
         table.read(|_| false);
         assert!(table.says("This warm-up is not saved yet: update Gamme, then warm up again."));
         assert!(
@@ -7330,10 +7554,10 @@ mod tests {
     #[gpui_kit::test]
     fn without_a_keyboard_there_is_no_warm_up_and_one_unplugged_waits(cx: &mut TestAppContext) {
         let mut table = Table::open_fixture(cx, TO_READ, &[]);
-        table.click("rail-warm-up");
-        assert!(!table.has("warm-up"), "the button is off");
+        table.plug(false);
+        assert!(!table.offers("more-learn-notes"));
         table.plug(true);
-        table.click("rail-warm-up");
+        table.learn_notes();
         assert!(table.says("Strike the key of the lit note."));
         table.plug(false);
         assert!(table.warm().held());
@@ -7513,7 +7737,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_hand_with_no_note_in_the_passage_cannot_be_read(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[("1-4", &[0, 1, 2, 3, 4, 5, 6, 7])]);
-        table.click("rail-warm-up");
+        table.learn_notes();
         assert!(table.says("Measures 5\u{2013}8, right hand"));
         table.click("warm-hand-left");
         assert!(table.says("Measures 5\u{2013}8, right hand"), "it is off");
@@ -7535,20 +7759,19 @@ mod tests {
     fn a_piece_with_no_score_has_no_warm_up(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
         table.plug(true);
-        assert!(table.has("rail-go-on") && !table.has("rail-warm-up"));
+        assert!(table.has("play-step") && !table.offers("more-learn-notes"));
     }
 
-    /// At the three sizes: the button and the way out of the ladder, each note asked in what is seen
+    /// At the three sizes: its line in "More" and the way out of the guide, each note asked in what is seen
     /// of the score, and the last control of the longest end, scrolled to and clicked.
     #[gpui_kit::test]
     fn all_of_the_warm_up_is_in_reach_at_every_size(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[]);
         for (width, height) in [(1100., 700.), (1100., 560.), (900., 560.)] {
             table.resize(width, height);
-            let (warm, map) = (table.bounds("rail-warm-up"), table.bounds("rail-cell-1-0"));
-            assert!(warm.bottom() <= map.top(), "{height}: {warm:?} {map:?}");
-            assert!(table.bounds("rail-leave").bottom() <= px(height));
-            table.click("rail-warm-up");
+            table.in_more(|table| table.in_reach("more-learn-notes", Some("play-more-list")));
+            table.in_reach("rail-leave", None);
+            table.learn_notes();
             table.click("warm-hand-both");
             table.click("warm-hand-right");
             let back = table.bounds("warm-ladder");
@@ -7582,6 +7805,549 @@ mod tests {
             assert!(table.says("Measures 1\u{2013}4, left hand"));
             table.press("escape");
         }
+    }
+
+    /// What the screen asks the window to open from now on.
+    fn opened(table: &mut Table<'_>) -> Rc<RefCell<Vec<Open>>> {
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let (into, screen) = (opened.clone(), table.screen.clone());
+        table.cx.update(|_, cx| {
+            cx.subscribe(&screen, move |_, open: &Open, _| {
+                into.borrow_mut().push(*open)
+            })
+            .detach();
+        });
+        opened
+    }
+
+    #[gpui_kit::test]
+    fn the_first_opening_asks_for_one_key_and_says_where_it_is(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        assert!(!table.playing(), "nothing plays by itself");
+        assert_eq!(
+            table.label("play-sentence"),
+            "Press C with your right thumb"
+        );
+        assert_eq!(
+            table.label("play-line"),
+            "First C right of the middle, left of two black keys."
+        );
+        assert_eq!(table.label("play-back"), "Home");
+        assert_eq!(table.label("play-step"), "Step 1 of 8");
+        assert_eq!(table.label("transport-play"), "Hear it first");
+        assert_eq!(table.label("play-row"), "", "no row, and no zero");
+        assert!(table.has("play-tries"));
+        assert!(table.has("play-fingers"), "what the numbers are");
+        assert!(!table.has("play-connect") && !table.has("play-passed"));
+    }
+
+    /// Its first note is too far after the start for the key to be judged by it; where it is there at
+    /// once, the key counts.
+    #[gpui_kit::test]
+    fn the_first_key_starts_a_step_that_waits(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.strike(73);
+        table.cx.run_until_parked();
+        assert!(table.playing());
+        assert_eq!(table.played(), (Playing::Right, 50, Some((0, 3))));
+        assert_eq!(judged(&mut table), 0, "it only started it");
+    }
+
+    #[gpui_kit::test]
+    fn the_key_that_starts_a_step_on_its_first_note_is_played(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        table.strike(72);
+        table.cx.run_until_parked();
+        assert!(table.playing());
+        let transport = table.transport();
+        transport.read_with(table.cx, |t, _| {
+            let said = t.judged().unwrap().1;
+            assert_eq!(said.len(), 1);
+            assert_ne!(said[0].grade, Grade::Wrong);
+        });
+    }
+
+    /// A key as the screen names it, on a piece with no score.
+    fn named(table: &mut Table<'_>, key: u8) -> String {
+        let names = table
+            .screen
+            .read_with(table.cx, |screen, _| screen.settings.note_names);
+        spelling::key_name(key, names)
+    }
+
+    #[gpui_kit::test]
+    fn a_step_under_way_asks_for_each_key_in_turn(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        for beat in 1..4_u8 {
+            table.go_to(f64::from(beat) * 500.);
+            table.tick();
+            let asked = format!("Press {}", named(&mut table, 72 + beat));
+            assert_eq!(table.label("play-sentence"), asked);
+            assert_eq!(table.label("play-line"), "The music waits for you.");
+            table.strike(72 + beat);
+        }
+        assert_eq!(table.label("play-row"), "3 in a row");
+        assert_ne!(table.label("play-points"), "0 points");
+        assert_eq!(
+            table.label("play-tries"),
+            "These 4 bars, 3 times without a mistake"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_wrong_key_is_named_and_takes_no_point_away(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        table.run(false);
+        assert_eq!(table.label("play-tries"), "1 of 3 times without a mistake");
+        for beat in 1..4_u8 {
+            table.go_to(f64::from(beat) * 500.);
+            table.strike(72 + beat);
+        }
+        table.go_to(2_500.);
+        let points = table.points();
+        table.strike(76);
+        let (wrong, right) = (named(&mut table, 76), named(&mut table, 73));
+        assert_eq!(
+            table.label("play-sentence"),
+            format!("That was {wrong}. Press {right}, the lit key")
+        );
+        assert_eq!(
+            table.label("play-line"),
+            "Your points stay. The 3 tries start again."
+        );
+        assert_eq!(table.points(), points);
+        assert_eq!(table.clean(), 0);
+        assert_eq!(
+            table.label("play-tries"),
+            "These 4 bars, 3 times without a mistake"
+        );
+        // The row is over: the longest is said, never a zero.
+        let counted = table.counted().unwrap();
+        assert!(counted.row == 0 && counted.longest >= 3, "{counted:?}");
+        let longest = format!("Longest: {} in a row", counted.longest);
+        assert_eq!(table.label("play-row"), longest);
+    }
+
+    #[gpui_kit::test]
+    fn a_step_passed_says_what_it_earned_and_what_comes_next(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.pass_the_step();
+        assert!(!table.playing());
+        for (id, said) in [
+            ("passed-title", "Right hand learned"),
+            ("passed-line", "Bars 1 to 4, slowly."),
+            ("passed-tries", "3 times without a mistake"),
+            ("passed-points", "points"),
+            ("passed-row", "right keys in a row"),
+            ("passed-next", "Next: the left hand, same bars"),
+            ("rail-go-on", "Go on"),
+            ("passed-again", "Play the right hand again"),
+            ("passed-stop", "Stop for today"),
+        ] {
+            assert_eq!(table.label(id), said);
+        }
+        // Only Space goes on: what is under it does not move.
+        let before = table.stands();
+        for key in ["v", "left", "right", "h", "n"] {
+            table.press(key);
+        }
+        assert_eq!(table.stands(), before);
+        assert!(table.has("play-passed"));
+        table.click("rail-go-on");
+        assert!(table.playing() && !table.has("play-passed"));
+        assert_eq!(table.played(), (Playing::Left, 50, Some((0, 3))));
+    }
+
+    #[gpui_kit::test]
+    fn a_step_passed_is_played_again_or_left_for_today(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.pass_the_step();
+        table.click("passed-again");
+        assert!(table.playing());
+        assert_eq!(table.played(), (Playing::Right, 50, Some((0, 3))));
+        for _ in 0..3 {
+            table.run(false);
+        }
+        assert_eq!(table.label("passed-title"), "Right hand played again");
+        let mut over = table.over_home();
+        over.left(|over| over.cx.update(|window, cx| window.click("passed-stop", cx)));
+        assert_step_kept(&over.store, &over.id);
+    }
+
+    #[gpui_kit::test]
+    fn without_a_piano_the_guide_plays_the_part_and_offers_to_connect_one(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.plug(false);
+        assert_eq!(
+            table.label("play-sentence"),
+            "Press play, and watch the keys of the right hand"
+        );
+        assert_eq!(table.label("transport-play"), "Play it for me");
+        for counted in ["play-tries", "play-points", "play-row"] {
+            assert!(!table.has(counted), "{counted}");
+        }
+        // Listening is what he does already.
+        table.click("transport-hands");
+        assert!(table.has("hands-both") && !table.has("hands-listen"));
+        table.click("hands-guide");
+        assert!(!table.has("hands-guide") && table.has("play-step"));
+        table.press("space");
+        assert_eq!(
+            table.label("play-sentence"),
+            "Watch the keys of the right hand"
+        );
+        let opened = opened(&mut table);
+        table.click("play-connect");
+        table.click("play-more");
+        table.click("more-help");
+        assert_eq!(*opened.borrow(), [Open::Settings, Open::Help]);
+    }
+
+    #[gpui_kit::test]
+    fn without_a_piano_and_out_of_the_guide_there_are_hands_to_hear(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.plug(false);
+        table.click("rail-leave");
+        assert_eq!(table.label("play-sentence"), "Listening to the left hand");
+        assert_eq!(
+            table.label("play-line"),
+            "No piano is connected, so nothing is counted. Play along on any piano."
+        );
+        assert!(table.has("play-connect") && !table.has("play-points"));
+        assert!(!table.has("transport-hands-listen"));
+        table.click("transport-hands-both");
+        assert_eq!(table.label("play-sentence"), "Listening to both hands");
+        assert!(!table.offers("more-wait"));
+    }
+
+    #[gpui_kit::test]
+    fn hands_chosen_leave_the_guide_and_say_who_plays_what(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.click("transport-hands");
+        table.click("hands-both");
+        assert_eq!(table.played(), (Playing::Both, 100, None));
+        assert_eq!(table.label("play-sentence"), "You play both hands");
+        assert!(table.label("play-line").starts_with("Press Start."));
+        assert_eq!(table.label("transport-play"), "Start");
+        assert_eq!(table.label("play-points"), "0 points");
+        assert!(!table.has("play-tries") && !table.has("play-step"));
+        table.click("transport-hands-right");
+        assert_eq!(table.label("play-sentence"), "You play the right hand");
+        table.click("transport-speed");
+        table.click("speed-75");
+        assert!(!table.has("play-speed-list"));
+        assert_eq!(table.played(), (Playing::Right, 75, None));
+        table.more("more-wait");
+        let transport = table.transport();
+        assert!(transport.read_with(table.cx, |t, _| t.practice().choice().wait));
+        table.click("transport-play");
+        table.tick();
+        assert!(table.playing());
+        assert_eq!(
+            table.label("play-line"),
+            "The computer plays the other hand. The music waits for you."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn just_listening_counts_nothing_and_says_so(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.click("rail-leave");
+        table.click("transport-hands-listen");
+        assert_eq!(table.label("play-sentence"), "Just listen");
+        assert_eq!(
+            table.label("play-line"),
+            "The computer plays both hands, so nothing is counted."
+        );
+        assert!(!table.offers("more-wait"), "there is nothing to wait for");
+        table.press("space");
+        table.go_to(500.);
+        table.strike(73);
+        table.tick();
+        assert_eq!((judged(&mut table), table.counted()), (0, None));
+        assert!(!table.has("play-points") && !table.has("play-tries"));
+    }
+
+    #[gpui_kit::test]
+    fn a_few_bars_are_dragged_over_and_repeated_until_he_stops_them(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        table.click("rail-leave");
+        table.more("more-repeat");
+        assert_eq!(table.label("play-sentence"), "Drag over the bars to repeat");
+        table.settle();
+        let view = table.score_view();
+        let score = view.read_with(table.cx, |view, _| view.score().clone());
+        let [from, to] = [0, 1].map(|bar: usize| {
+            let measure = &score.measures()[bar];
+            let page = table.bounds(("score-page", measure.page));
+            let k = f32::from(page.size.width) / score.page_size(measure.page).0;
+            let area = measure.area;
+            let (x, y) = ((area.left + area.right) / 2., (area.top + area.bottom) / 2.);
+            page.origin + point(px(x * k), px(y * k))
+        });
+        let none = Modifiers::default();
+        table.cx.simulate_mouse_down(from, MouseButton::Left, none);
+        table.cx.simulate_mouse_move(to, MouseButton::Left, none);
+        table.settle();
+        table.cx.simulate_mouse_up(to, MouseButton::Left, none);
+        table.cx.run_until_parked();
+        assert_eq!(table.repeated(), Some((0, 1)));
+        assert_eq!(table.label("play-sentence"), "Repeating bars 1 and 2");
+        assert_eq!(table.label("play-stop-repeating"), "Stop repeating");
+        table.click("play-stop-repeating");
+        assert_eq!(table.repeated(), None);
+        assert!(!table.has("play-stop-repeating"));
+    }
+
+    #[gpui_kit::test]
+    fn a_step_heard_first_is_not_judged_and_then_waits_with_its_count(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        table.run(false);
+        assert_eq!(table.clean(), 1);
+        table.click("transport-play");
+        assert!(table.playing());
+        assert_eq!(table.label("play-sentence"), "Listen to the right hand");
+        assert_eq!(table.label("transport-play"), "Pause");
+        table.go_to(2. * MEASURE);
+        table.strike(73);
+        table.tick();
+        assert_eq!(judged(&mut table), 0);
+        assert!(!table.has("play-points") && !table.has("play-tries"));
+        // Heard to its end, it stands on its first key and waits for it.
+        table.go_to(4. * MEASURE + 200.);
+        table.tick();
+        assert_eq!(table.label("transport-play"), "Hear it first");
+        table.go_to(500.);
+        table.tick();
+        assert!(table.clock().held());
+        assert_eq!(table.clean(), 1, "the count stays");
+        table.strike(73);
+        assert_eq!(judged(&mut table), 1, "he is heard again");
+    }
+
+    #[gpui_kit::test]
+    fn the_points_go_on_from_step_to_step_and_start_at_nothing_out_of_the_guide(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        let mut before = 0;
+        for wrong in [false, true, false, false, false] {
+            table.run(wrong);
+            let now = table.points();
+            assert!(now > before, "{now} after {before}");
+            before = now;
+        }
+        assert!(table.has("play-passed"));
+        table.press("space");
+        assert_eq!(table.points(), before);
+        table.run(false);
+        assert!(table.points() > before);
+        table.click("rail-leave");
+        assert_eq!(table.points(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn the_bottom_row_holds_on_one_line_at_every_size(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        for (piano, guided) in [(true, true), (true, false), (false, true), (false, false)] {
+            table.plug(piano);
+            table.click(if guided { "play-guide" } else { "rail-leave" });
+            for (width, height, high) in
+                [(900., 560., 56.), (1100., 700., 62.), (1900., 1020., 72.)]
+            {
+                table.fit(width, height);
+                let at = format!("{width} by {height}, piano {piano}, guided {guided}");
+                let row = table.bounds("transport");
+                assert_eq!(row.size.height, px(high), "{at}");
+                assert!(row.left() >= px(0.) && row.right() <= px(width), "{at}");
+                assert!(row.bottom() <= px(height), "{at}: {row:?}");
+                let mut from = row.left();
+                for id in ["play", "position", "hands", "speed"] {
+                    let id = SharedString::from(format!("transport-{id}"));
+                    let one = table.bounds(ElementId::Name(id.clone()));
+                    assert!(one.left() >= from, "{at}: {id} at {one:?}, from {from:?}");
+                    assert!(one.top() >= row.top() && one.bottom() <= row.bottom());
+                    let off = f32::from(one.center().y - row.center().y);
+                    assert!(off.abs() <= 1., "{at}: {id} is {off} off the line");
+                    from = one.right();
+                }
+                assert!(from <= row.right(), "{at}: {from:?} in {row:?}");
+            }
+        }
+    }
+
+    /// The sizes every control is in reach at.
+    const SIZES: [(f32, f32); 3] = [(1100., 700.), (1100., 560.), (900., 560.)];
+
+    #[gpui_kit::test]
+    fn every_control_is_in_reach_at_every_size(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let here = cx.new(|cx| piano_here::PianoHere::new(|| true, cx));
+            piano_here::share(here, cx);
+        });
+        // A step whose notes fade: they can be brought back.
+        let passed: &[(&str, &[u32])] = &[("1-4", &[0, 1, 2, 3, 4])];
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", passed);
+        const TOP: [&str; 5] = [
+            "play-back",
+            "play-guide",
+            "rail-leave",
+            "piano-chip",
+            "play-more",
+        ];
+        const ROW: [&str; 3] = ["transport-play", "transport-hands", "transport-speed"];
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            for id in TOP.into_iter().chain(ROW).chain(["play-step"]) {
+                table.in_reach(id, None);
+            }
+            table.in_more(|table| {
+                for id in [
+                    "more-learn-notes",
+                    "more-bring-back",
+                    "play-view-both",
+                    "play-view-falling",
+                    "play-view-score",
+                    "play-hands",
+                    "more-help",
+                ] {
+                    table.in_reach(id, Some("play-more-list"));
+                }
+            });
+            table.click("transport-hands");
+            for id in [
+                "hands-guide",
+                "hands-right",
+                "hands-left",
+                "hands-both",
+                "hands-listen",
+            ] {
+                table.in_reach(id, Some("play-hands-list"));
+            }
+            table.shut();
+            table.click("transport-speed");
+            for id in ["speed-25", "speed-50", "speed-75", "speed-100"] {
+                table.in_reach(id, Some("play-speed-list"));
+            }
+            table.shut();
+            table.click("play-step");
+            table.in_reach("steps-back", Some("play-steps"));
+            for part in 0..3 {
+                let id = ElementId::Name(format!("steps-part-{part}").into());
+                table.in_reach(id, Some("play-steps"));
+            }
+            for step in 1..=8 {
+                let id = ElementId::Name(format!("rail-step-{step}").into());
+                table.in_reach(id, Some("play-steps"));
+            }
+            table.shut();
+
+            table.click("rail-leave");
+            for id in [
+                "transport-hands-right",
+                "transport-hands-left",
+                "transport-hands-both",
+                "transport-hands-listen",
+                "transport-play",
+                "transport-speed",
+            ] {
+                table.in_reach(id, None);
+            }
+            table.click("transport-hands-both");
+            table.in_more(|table| {
+                for id in ["more-wait", "more-repeat"] {
+                    table.in_reach(id, Some("play-more-list"));
+                }
+            });
+            table.press("a");
+            table.press("b");
+            table.in_reach("play-stop-repeating", None);
+            table.press("l");
+            table.plug(false);
+            table.in_reach("play-connect", None);
+            table.plug(true);
+            table.click("play-guide");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_pause_between_two_steps_is_in_reach_at_every_size(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        table.pass_the_step();
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            for id in [
+                "passed-title",
+                "passed-tries",
+                "passed-points",
+                "passed-row",
+                "passed-next",
+                "rail-go-on",
+                "passed-again",
+                "passed-stop",
+            ] {
+                table.in_reach(id, Some("play-passed"));
+            }
+        }
+    }
+
+    /// Out of the guide: in it, those that are its own do nothing.
+    #[gpui_kit::test]
+    fn every_key_does_what_it_says(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        let backs = Rc::new(Cell::new(0));
+        let (heard, screen) = (backs.clone(), table.screen.clone());
+        table.cx.update(|_, cx| {
+            cx.subscribe(&screen, move |_, _: &Back, _| heard.set(heard.get() + 1))
+                .detach();
+        });
+        table.click("rail-leave");
+        let transport = table.transport();
+        let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
+        for playing in [true, false] {
+            table.press("space");
+            assert_eq!(table.playing(), playing);
+        }
+        table.clock().seek_ms(0.);
+        table.press("right");
+        assert_eq!(table.clock().measure(&timeline), 1);
+        table.press("left");
+        assert_eq!(table.clock().measure(&timeline), 0);
+        for view in [View::Falling, View::Score, View::Both] {
+            table.press("v");
+            assert_eq!(table.screen.read_with(table.cx, |s, _| s.view), view);
+        }
+        table.press("h");
+        assert_eq!(table.played().0, Playing::Right);
+        for wait in [true, false] {
+            table.press("w");
+            let choice = transport.read_with(table.cx, |t, _| t.practice().choice());
+            assert_eq!(choice.wait, wait);
+        }
+        table.press("a");
+        table.press("right");
+        table.press("b");
+        assert_eq!(table.repeated(), Some((0, 1)));
+        table.press("l");
+        assert_eq!(table.repeated(), None);
+        let score = table.score_view();
+        let zooms = ["-", "+", "-", "0"].map(|key| {
+            table.press(key);
+            score.read_with(table.cx, |score, _| score.zoom())
+        });
+        assert!(zooms[0] < 1. && zooms[1] > zooms[0], "{zooms:?}");
+        assert_eq!(zooms[3], 1.);
+        // Escape closes what is open over the piece, then goes back.
+        table.click("play-more");
+        table.press("escape");
+        assert!(!table.has("play-more-list"));
+        assert_eq!(backs.get(), 0);
+        table.press("escape");
+        assert_eq!(backs.get(), 1);
     }
 
     #[test]
