@@ -29,4 +29,20 @@ for level, more in others:
 PY
 # Nothing is asked of the network: the page is the same whatever was published since.
 export https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9
+# On a CI runner, Weston's Xwayland does not start: a bare virtual screen does.
+if [ -n "${XVFB:-}" ]; then
+  mkdir -p "$D"/x/{home,run,config,cache,data,state}; chmod 700 "$D"/x/run
+  mv "$D/data" "$D/x/data/gamme"; mv "$D/state" "$D/x/state/gamme"
+  export HOME=$D/x/home XDG_RUNTIME_DIR=$D/x/run XDG_CONFIG_HOME=$D/x/config XDG_CACHE_HOME=$D/x/cache \
+    XDG_DATA_HOME=$D/x/data XDG_STATE_HOME=$D/x/state DISPLAY=:77
+  Xvfb :77 -screen 0 1100x760x24 >/dev/null 2>&1 & screen=$!
+  sleep 2
+  GAMME_TIMING=1 "$GAMME_BIN" >"$D/app.log" 2>&1 & app=$!
+  sleep "${WAIT:-3}"
+  python3 "$here/xkeys.py" $KEYS || true
+  sleep 1
+  kill $app $screen || true
+  cat "$D/app.log"
+  exit
+fi
 DATA="$D/data" STATE="$D/state" W=${W:-1100} H=${H:-700} "$here/capture.sh" "" "$out"

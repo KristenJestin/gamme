@@ -3,8 +3,7 @@
 # before it (before/) and in its own (after/), each opened three times.
 set -eu
 export KEYS="wheel:down:550,400 wheel:down:550,400 click:20,20 wheel:down:550,400 wheel:down:550,400 wheel:down:550,400 wheel:down:550,400 wheel:up:550,400 wheel:up:550,400"
-export WAIT=8
-command -v magick >/dev/null || { mkdir -p shims; ln -sf "$(command -v convert)" shims/magick; export PATH=$PWD/shims:$PATH; }
+export WAIT=8 XVFB=1
 for build in before after; do
   tar -xzf $build/gamme-*-x86_64-linux.tar.gz -C $build
   for time in 1 2 3; do
