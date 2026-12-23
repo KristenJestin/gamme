@@ -3378,59 +3378,6 @@ mod tests {
         assert_eq!(found, wanted);
     }
 
-    // For a while: what every published piece is, to compare it before and after.
-    #[test]
-    fn for_a_while_what_the_published_pieces_are() {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
-        let mut files: Vec<_> = std::fs::read_dir(folder)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        files.sort();
-        let cache = tempfile::tempdir().unwrap();
-        let engraver = Engraver::start(Some(cache.path().join("gamme")));
-        let mut said = String::new();
-        for file in &files {
-            let (kind, score) = crate::library::open_score(file).unwrap();
-            let score = String::from_utf8(score).unwrap();
-            let engraved = engraver.engrave_score(kind, score).unwrap();
-            let timeline =
-                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
-                    .unwrap()
-                    .with_fingers(&engraved.fingers);
-            let sum = |what: Vec<String>| {
-                crate::library::sum(what.join("\n").as_bytes())[..10].to_owned()
-            };
-            let of = |say: &dyn Fn(&crate::timeline::Note) -> String| {
-                sum(timeline.notes().iter().map(say).collect())
-            };
-            let events = engraved.events.iter();
-            // What spans two systems is named in its class.
-            let pages = drawn(&engraved.pages).into_iter().map(|text| {
-                let kept = text.split(' ').filter(|word| !word.starts_with("id-"));
-                kept.collect::<Vec<_>>().join(" ")
-            });
-            let columns = [
-                timeline.notes().len().to_string(),
-                of(&|it| format!("{:.3} {:.3} {}", it.on_ms, it.off_ms, it.measure)),
-                of(&|it| it.key.to_string()),
-                of(&|it| format!("{:?} {}", it.hand, it.part)),
-                of(&|it| format!("{:?}", timeline.finger(it))),
-                sum(events
-                    .map(|it| format!("{:.6} {:.3} {}", it.qstamp, it.tstamp, it.on.len()))
-                    .collect()),
-                sum(pages.collect()),
-            ];
-            let name = file.file_name().unwrap().to_string_lossy().into_owned();
-            said += &format!("PIECE {name} {}\n", columns.join(" "));
-        }
-        let all = format!("{} {}", files.len(), crate::library::sum(said.as_bytes()));
-        assert_eq!(
-            all, "63 eb68a5754a0f070f153c0c07a77c02f4f85650de99f4cd0440bb965028f7a19f",
-            "\n{said}"
-        );
-    }
-
     /// A process ended as it unpacked: what it left goes, and what another unpacks now stays.
     #[test]
     fn what_a_process_that_was_ended_unpacked_is_taken_away() {
