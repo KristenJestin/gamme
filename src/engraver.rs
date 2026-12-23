@@ -894,8 +894,8 @@ fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Removes what a process that was ended as it unpacked left in `cache`. A process has a minute
-/// (`score_process.rs`): what is older than two is nobody's work.
+/// Removes what a process that was ended as it unpacked left in `cache`. A process has two
+/// minutes (`score_process.rs`): what is older than five is nobody's work.
 fn clear_unfinished(cache: &Path) {
     let Ok(entries) = std::fs::read_dir(cache) else {
         return;
@@ -907,7 +907,7 @@ fn clear_unfinished(cache: &Path) {
             .is_some_and(|name| name.starts_with(".verovio-"));
         let made = entry.metadata().and_then(|it| it.modified()).ok();
         let age = made.and_then(|made| made.elapsed().ok());
-        if unfinished && age.is_some_and(|age| age.as_secs() > 120) {
+        if unfinished && age.is_some_and(|age| age.as_secs() > 300) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }

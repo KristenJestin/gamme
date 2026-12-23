@@ -51,12 +51,16 @@ pub struct Limits {
     pub answer: u64,
 }
 
+/// Measured on a release build: the largest piece Gamme publishes takes less than 256 MiB and half a
+/// second; a piano piece of 64 000 notes over 2 000 measures, less than 2 GiB and 31 s; an orchestra's
+/// 72 000 notes, less than 2 GiB and 17 s. 1 GiB refused both. The time leaves room for a slower
+/// computer, and the longest answer of the three is 67 MB.
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            memory: 1 << 30,
+            memory: 2 << 30,
             #[cfg(not(test))]
-            time: Duration::from_secs(60),
+            time: Duration::from_secs(120),
             #[cfg(test)]
             time: tests::time(),
             answer: 256 << 20,
@@ -348,7 +352,7 @@ pub fn run() -> ExitCode {
 fn socket() -> Option<UnixStream> {
     let socket = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
     socket.peer_addr().ok()?;
-    // Ended on a fault, it leaves no copy of its memory, a GiB at most, for the system to keep.
+    // Ended on a fault, it leaves no copy of its memory, 2 GiB at most, for the system to keep.
     // SAFETY: a system call on this process alone.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
     Some(socket)
@@ -428,11 +432,11 @@ mod tests {
     /// Says to a test that it is run again, in a home of its own: this folder.
     const INSIDE: &str = "GAMME_TEST_SCORE_PROCESS_INSIDE";
 
-    /// How long a score may take: a minute, as for the player, but where a test waits for its end.
+    /// How long a score may take: two minutes, as for the player, but where a test waits for its end.
     pub fn time() -> Duration {
         Duration::from_secs(match std::env::var_os(INSIDE) {
             Some(_) => 10,
-            None => 60,
+            None => 120,
         })
     }
 

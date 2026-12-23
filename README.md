@@ -276,8 +276,8 @@ gamme update --channel alpha --branch feat/2-play
 The first piece opened unpacks Verovio's music fonts (about 1.3 MB) into `$XDG_CACHE_HOME/gamme`
 (`~/.cache/gamme`), once.
 
-Each score is drawn by a process of its own, `gamme` again, which may take 1 GiB of memory and a
-minute. When it fails or goes past them, Gamme says that the score cannot be drawn, and stays open.
+Each score is drawn by a process of its own, `gamme` again, which may take 2 GiB of memory and
+two minutes. When it fails or goes past them, Gamme says that the score cannot be drawn, and stays open.
 It ends once the score is drawn, or sooner when you leave the piece or close Gamme.
 
 The window does it too: when a newer version is out, an **Update** button comes on the main screen,
