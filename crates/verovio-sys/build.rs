@@ -1098,13 +1098,8 @@ static thread_local const Measure *t_heardIn = NULL, *t_timedIn = NULL;
 
 static bool IsHeard(HeardIn &heard, const Measure *measure, const Object *what)
 {
-    // Whether it is played where it is written, neither in an ossia nor in a reading left aside.
-    bool plays = measure && (what->GetFirstAncestor(MEASURE) == measure);
-    for (const Object *in = what; plays && (in != measure); in = in->GetParent()) {
-        const VisibilityDrawingInterface *shown = in->GetVisibilityDrawingInterface();
-        plays = !in->Is(OSSIA) && !(shown && shown->IsHidden());
-    }
-    return plays || !heard.insert({ measure, what }).second;
+    if (measure && (what->GetFirstAncestor(MEASURE) == measure)) return true;
+    return !heard.insert({ measure, what }).second;
 }
 ",
 );
