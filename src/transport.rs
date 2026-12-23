@@ -344,11 +344,11 @@ impl Transport {
     fn change<T>(
         &mut self,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut Practice, &Player) -> T,
+        change: impl FnOnce(&mut Practice, &mut Player) -> T,
     ) -> T {
         self.look_if_stopped(cx);
         let before = PlayedBy::now(&self.player.clock);
-        let changed = change(&mut self.practice, &self.player);
+        let changed = change(&mut self.practice, &mut self.player);
         self.look_at_the_end(before, cx);
         changed
     }
@@ -687,12 +687,12 @@ impl Transport {
 
     /// `a` and `b`: the loop starts, or ends, with the measure the piece is in.
     pub fn set_a(&mut self, cx: &mut Context<Self>) {
-        self.change(cx, Practice::set_a);
+        self.change(cx, |practice, player| practice.set_a(player));
         cx.notify();
     }
 
     pub fn set_b(&mut self, cx: &mut Context<Self>) {
-        self.change(cx, Practice::set_b);
+        self.change(cx, |practice, player| practice.set_b(player));
         cx.notify();
     }
 
@@ -710,7 +710,7 @@ impl Transport {
     }
 
     pub fn clear_loop(&mut self, cx: &mut Context<Self>) {
-        self.change(cx, Practice::clear_loop);
+        self.change(cx, |practice, player| practice.clear_loop(player));
         cx.notify();
     }
 

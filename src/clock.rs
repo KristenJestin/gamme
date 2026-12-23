@@ -101,7 +101,6 @@ impl Spans {
         &self.spans[..self.len]
     }
 
-    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
