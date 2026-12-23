@@ -302,7 +302,7 @@ impl Unsaved {
             .and_then(|error| error.downcast_ref::<library::Damaged>());
         let gone = error.kind() == io::ErrorKind::NotFound && ours && in_library;
         // Nothing of it comes back: what is lost goes without saying.
-        if *anew == Anew::Unlisted && (damaged.is_some() || gone) {
+        if matches!(anew, Anew::Unlisted | Anew::NewPiece) && (damaged.is_some() || gone) {
             return format!("{what}: {}.", anew.then(None));
         }
         if let Some(library::Damaged { lost, .. }) = damaged
@@ -341,6 +341,8 @@ enum Anew {
     Download(Needs),
     /// Its repository no longer lists it: it does not come back, and its file makes another piece.
     Unlisted,
+    /// The same, but its repository has that file under another id.
+    NewPiece,
 }
 
 impl Anew {
@@ -356,8 +358,11 @@ impl Anew {
         };
         match repositories::needs(library, source) {
             // The player had imported that very file first: added again, it is this piece.
-            Needs::Listing if piece.id == library::id_of(&source.sha256) => Self::Add,
+            Needs::Listing | Needs::NewPiece if piece.id == library::id_of(&source.sha256) => {
+                Self::Add
+            }
             Needs::Listing => Self::Unlisted,
+            Needs::NewPiece => Self::NewPiece,
             needs => Self::Download(needs),
         }
     }
@@ -378,7 +383,7 @@ impl Anew {
                 Some(format!("add the repository “{said}” back"))
             }
             Self::Download(Needs::Repository(None)) => Some("add its repository back".to_owned()),
-            Self::Download(_) | Self::Add | Self::Unlisted => None,
+            Self::Download(_) | Self::Add | Self::Unlisted | Self::NewPiece => None,
         };
         let piece = match self {
             Self::Add => "add this piece again",
@@ -386,6 +391,9 @@ impl Anew {
             Self::Unlisted => {
                 "this piece's repository no longer lists it; if you have its file, add it as a new \
                  piece"
+            }
+            Self::NewPiece => {
+                "this piece's repository now lists it as another one; download it as a new piece"
             }
         };
         match (first, last) {

@@ -180,6 +180,9 @@ pub enum Needs {
     Nothing,
     /// Its repository is here, and the last list read of it no longer has the piece.
     Listing,
+    /// The same, but that list has its very file under another id, and no piece here has it: it can
+    /// be downloaded, as a new piece.
+    NewPiece,
     /// Its repository, removed since: the name it had, none when that name is Gamme's or empty. Its
     /// address went with it, unless it was named by it ([`name_of`]).
     Repository(Option<String>),
@@ -193,11 +196,18 @@ pub fn needs(library: &Library, source: &Source) -> Needs {
     // With no list read, now or ever, nothing is known of what it lists.
     let list = about.as_ref().and_then(|_| read_list(&root.join(id)));
     if *id == own_id() || about.is_some_and(|(_, it)| id_of(&it) == *id) {
-        let listed =
-            list.is_none_or(|list| list.pieces.iter().any(|entry| entry.key == source.key));
-        return match listed {
-            true => Needs::Nothing,
-            false => Needs::Listing,
+        let Some(list) = list else {
+            return Needs::Nothing;
+        };
+        let has = |is: fn(&Entry, &Source) -> bool| list.pieces.iter().any(|it| is(it, source));
+        return if has(|entry, source| entry.key == source.key) {
+            Needs::Nothing
+        } else if has(|entry, source| entry.sha256 == source.sha256)
+            && library.with_file(&source.sha256).is_none()
+        {
+            Needs::NewPiece
+        } else {
+            Needs::Listing
         };
     }
     let name = source.repository_name.trim();
@@ -1142,6 +1152,39 @@ mod tests {
         world.publish(ADDRESS, &[("1", &one)]);
         assert!(refresh());
         assert!(listed(), "back in the list");
+    }
+
+    /// The same file under another id is another piece, to download while none here has that file.
+    #[test]
+    fn a_piece_listed_under_another_id_can_be_downloaded_as_a_new_one() {
+        let world = World::new();
+        let (one, two) = (score("One"), score("Two"));
+        world.publish(ADDRESS, &[("1", &one)]);
+        let repository = world.add();
+        let source = source_of(&repository, &repository.entries()[0]);
+        let needed = |pieces: &[(&str, &[u8])]| {
+            world.publish(ADDRESS, pieces);
+            let cancel = Cancel::default();
+            world.repositories.refresh(&repository, &cancel).unwrap();
+            needs(world.library(), &source)
+        };
+        assert_eq!(needed(&[("2", &two)]), Needs::Listing, "another file");
+        assert_eq!(needed(&[("1", &two), ("2", &one)]), Needs::Nothing);
+        assert_eq!(needed(&[("2", &one), ("3", &two)]), Needs::NewPiece);
+
+        let listed = world.repositories.read(&repository.id).unwrap();
+        let cancel = Cancel::default();
+        let entry = &listed.entries()[0];
+        let new = world
+            .repositories
+            .download(&listed, entry, &cancel)
+            .unwrap();
+        assert_eq!(new.source.unwrap().key, "2");
+        assert_eq!(
+            needs(world.library(), &source),
+            Needs::Listing,
+            "it is here"
+        );
     }
 
     fn arrived(steps: &[Step]) -> Vec<&str> {
