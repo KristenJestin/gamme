@@ -1587,8 +1587,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_channel_lost_by_an_update_is_said_once_at_the_next_start(cx: &mut TestAppContext) {
-        const LOST: &str = "The last update worked, but the Beta channel was not kept: Gamme now \
-                            follows Stable. Choose Beta again in Settings.";
+        const LOST: &str = "The last update worked, but “Try new things early” was not kept: it is \
+                            off now. Turn it on again in Settings.";
         let says = |shown: &mut Shown| {
             shown.cx.run_until_parked();
             let there = |window: &mut Window, _: &mut App| window.try_find_by_label(LOST).is_some();

@@ -77,10 +77,13 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `learning.rs` | Where the player stands in the pieces the home screen shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
 | `excerpt.rs` | A few bars of a score, engraved apart on one line, or cut out of its page after the clefs of their line, drawn off the main thread at the size of their room |
 | `display.rs` | The display sizes of the typeface, by the room the window has (`Air`), and the top of a page (`Hello`), waiting to be in the kit |
+| `doc_page.rs` | A page that is read or set (`Doc`), its groups (`Group`) and their rows (`Row`), waiting to be in the kit: the settings, the connection of a piano and About are made of it |
+| `connect.rs` | The page that helps to connect a piano: what to do, and what is found meanwhile (none, one, a key of it heard, unplugged) |
+| `about.rs` | About: what Gamme is made with, by whom, under which licences; the only place that credits the piano's sound |
 | `main_button.rs` | The large main button, one a page at most, waiting to be in the kit |
 | `glow.rs` | The light of the accent behind the main card of a page, waiting to be in the kit |
 | `top_bar.rs` | The top of a page: the mark, then what the page gives |
-| `piano_here.rs` | Whether a piano is connected, one answer for the window; the chip and the notice that say it, waiting to be in the kit |
+| `piano_here.rs` | Whether a piano is connected, one answer for the window; the chip and the notice that say it, waiting to be in the kit; what hears a key for a page that only says so (`Ear`) |
 | `week.rs`, `ring.rs` | The seven days of a week with their names, and a ring that fills, waiting to be in the kit |
 | `shelf.rs` | The library and the repositories as the window knows them, one state for the home screen, the page of the pieces and the repositories' pages: what is here, what downloads, their work off the main thread |
 | `shelf_view.rs` | What the shelf's pieces look like: their rows, menus and dialogs (about, remove), the card of a whole repository's download |
@@ -94,13 +97,13 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `icons.rs` | The icons Gamme adds to the kit's (Lucide) |
 | `update.rs` | `gamme update`: the channel's latest build, its sum checked, the binary replaced; the same check, notes, download and replacement for the window (`Here`), and the fake releases of the tests |
 | `updates.rs` | Updating from the window: when it looks for a newer build, the download asked for, the channel chosen, the restart, nothing while a piece is open |
-| `update_view.rs` | What it looks like: the dialog of the main screen's button and the settings' Version section |
+| `update_view.rs` | What it looks like: the dialog of the main screen's button and the settings' rows about versions |
 | `progress_bar.rs` | A thin bar that fills, waiting to be in the kit |
 | `long_card.rs` | A card of many rows, the kit's `ListCard` to the pixel, that makes and draws only those in view (the levels and the long first list of the page of the pieces, a repository's page), waiting to be in the kit |
 | `desktop.rs` | The launcher entry and the icon, written by `update` as `install.sh` writes them |
 | `paths.rs` | `$XDG_STATE_HOME/gamme`, `$XDG_CONFIG_HOME/gamme`, `$XDG_CACHE_HOME/gamme`, `$XDG_DATA_HOME`, `$XDG_DATA_HOME/gamme` and the library's folder |
 | `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the notes' names, the check for new versions), written atomically, and the output they choose (`Settings::audio`) |
-| `settings.rs` | The settings page, from the kit's components; the latency's calibration, played along with clicks |
+| `settings.rs` | The settings page, in plain words, a row for each; the latency's calibration, played along with clicks |
 | `touch.rs` | The touch of the player's keys on the built-in piano: the pure velocity curve (light, normal, heavy, fixed), applied before the keys enter `piano.rs`'s ring |
 | `theme.rs` | Gamme's palette, "Nocturne", light and dark, on the kit's tokens |
 | `appearance.rs` | Omarchy's colours or Gamme's: the choice, kept in the state folder, and its control |

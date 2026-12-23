@@ -1,12 +1,19 @@
+// Until `screens.rs` opens it.
+#[cfg_attr(not(test), allow(dead_code))]
+mod about;
 mod aid;
 mod appearance;
 mod clock;
 mod coach;
 mod config;
+// Until `screens.rs` opens it.
+#[cfg_attr(not(test), allow(dead_code))]
+mod connect;
 mod curl;
 mod daily;
 mod desktop;
 mod display;
+mod doc_page;
 mod effects;
 mod effects_preview;
 mod engraver;

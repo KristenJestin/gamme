@@ -626,8 +626,8 @@ impl Updates {
         }
         if self.beta_lost {
             return Some(
-                "The update worked, but the Beta channel was not kept: choose it again in Settings \
-                 after the restart.",
+                "The update worked, but “Try new things early” was not kept: turn it on again in \
+                 Settings after the restart.",
             );
         }
         self.lost_before()
@@ -641,8 +641,8 @@ impl Updates {
             .as_ref()
             .is_some_and(|f| f.channel == "stable");
         (self.lost_before && !self.chosen && stable).then_some(
-            "The last update worked, but the Beta channel was not kept: Gamme now follows Stable. \
-             Choose Beta again in Settings.",
+            "The last update worked, but “Try new things early” was not kept: it is off now. Turn \
+             it on again in Settings.",
         )
     }
 
@@ -659,14 +659,12 @@ impl Updates {
             return format!("Could not check for a new version: {}.{last}", why.why());
         }
         if let State::Older(version) = &self.state {
-            let channel = match self.following.as_ref().map(|f| f.channel.as_str()) {
-                Some("beta") => "Beta",
-                Some("alpha") => "its branch",
-                _ => "Stable",
+            let last = match self.following.as_ref().map(|f| f.channel.as_str()) {
+                Some("beta") => "the last early version",
+                Some("alpha") => "the last version of its branch",
+                _ => "the last tested version",
             };
-            return format!(
-                "This build is newer than {channel}'s {version}: it stays until a newer one is out."
-            );
+            return format!("Newer than {last}, {version}: it stays until a newer one is out.");
         }
         match self.checked {
             Some(at) if self.fresh => format!("Up to date, checked {}.", ago(at)),
@@ -1049,12 +1047,12 @@ mod tests {
         assert_eq!(button(&updates, cx), None);
         assert_eq!(
             standing(&updates, cx),
-            "This build is newer than Stable's 0.3.0: it stays until a newer one is out."
+            "Newer than the last tested version, 0.3.0: it stays until a newer one is out."
         );
     }
 
-    const LOST_BEFORE: &str = "The last update worked, but the Beta channel was not kept: Gamme now \
-                               follows Stable. Choose Beta again in Settings.";
+    const LOST_BEFORE: &str = "The last update worked, but “Try new things early” was not kept: it \
+                               is off now. Turn it on again in Settings.";
 
     fn warning(updates: &Entity<Updates>, cx: &TestAppContext) -> Option<&'static str> {
         updates.read_with(cx, |updates, _| updates.warning())
