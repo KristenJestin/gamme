@@ -11,11 +11,11 @@ use gpui_design_system::color::mix;
 use gpui_design_system::{Button, Icon, Type as _, hoverable, icon, palette};
 use gpui_kit::*;
 
+use crate::config;
 use crate::display::{self, Display as _, Face, surface};
 use crate::doc_page::{Doc, OpenPiano};
 use crate::midi_in::MidiIn;
 use crate::piano_here::Ear;
-use crate::{config, paths};
 
 /// How often MIDI in is asked.
 const EVERY: Duration = Duration::from_millis(100);
@@ -73,7 +73,7 @@ impl Found {
 pub struct ConnectPage {
     focus: FocusHandle,
     /// Where the way back leads.
-    from: SharedString,
+    from: &'static str,
     /// Where the settings are kept, which say what piano is listened to.
     config: Option<PathBuf>,
     midi_in: MidiIn,
@@ -89,19 +89,10 @@ impl EventEmitter<OpenSettings> for ConnectPage {}
 impl EventEmitter<OpenPiano> for ConnectPage {}
 
 impl ConnectPage {
-    /// `from` is the page it goes back to.
+    /// `config` is where the settings are kept, `from` the page it goes back to.
     pub fn new(
-        from: impl Into<SharedString>,
-        midi_in: MidiIn,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::kept_in(paths::config(), from, midi_in, window, cx)
-    }
-
-    fn kept_in(
         config: Option<PathBuf>,
-        from: impl Into<SharedString>,
+        from: &'static str,
         midi_in: MidiIn,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -116,7 +107,7 @@ impl ConnectPage {
         });
         Self {
             focus,
-            from: from.into(),
+            from,
             config,
             ear: Ear::new(&midi_in),
             midi_in,
@@ -124,6 +115,13 @@ impl ConnectPage {
             looking: false,
             _ask: ask,
         }
+    }
+
+    /// It is shown again, with the keyboard and the piano's keys, which another page had.
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.ear = Ear::new(&self.midi_in);
+        cx.notify();
     }
 
     fn ask(&mut self, cx: &mut Context<Self>) {
@@ -347,7 +345,7 @@ impl Render for ConnectPage {
         Doc::new(
             "connect",
             &self.focus,
-            self.from.clone(),
+            self.from,
             "Connect your piano",
             "Any digital piano or keyboard with a USB socket works.",
         )
@@ -406,9 +404,8 @@ mod tests {
         let chosen = config::read(config).unwrap().midi_in;
         let midi_in = MidiIn::start(ports.clone(), move || chosen);
         let config = Some(config.to_owned());
-        let (page, cx) = cx.add_window_view(|window, cx| {
-            ConnectPage::kept_in(config, "Home", midi_in, window, cx)
-        });
+        let (page, cx) =
+            cx.add_window_view(|window, cx| ConnectPage::new(config, "Home", midi_in, window, cx));
         cx.simulate_resize(size(px(1_100.), px(700.)));
         let asked = Asked::default();
         let (back, settings) = (asked.clone(), asked.clone());

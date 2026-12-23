@@ -1,13 +1,9 @@
-// Until `screens.rs` opens it.
-#[allow(dead_code)]
 mod about;
 mod aid;
 mod appearance;
 mod clock;
 mod coach;
 mod config;
-// Until `screens.rs` opens it.
-#[allow(dead_code)]
 mod connect;
 mod curl;
 mod daily;

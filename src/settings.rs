@@ -3,7 +3,7 @@
 //! one plays, and the touch of the keys on it), what is on screen (the colours, how the notes are named),
 //! the hit effects (a prototype, off by default, with their preview: `effects_preview.rs`), the daily
 //! goal (`daily.rs` keeps it), and Gamme itself (the version and its updates, `update_view.rs`, and the
-//! way to About). Opened from the home screen (`screens.rs`), which it replaces until its way back.
+//! way to About). It takes the place of the page it was opened from until its way back (`screens.rs`).
 //!
 //! A key struck lights the piano's row: MIDI in is asked every [`LISTEN_EVERY`] (`piano_here.rs`, `Ear`).
 //!
@@ -121,22 +121,32 @@ fn piano_line(downloaded: &[bool], own: bool) -> &'static str {
     }
 }
 
-/// The way back is asked: the window shows the home screen again.
+/// The way back is asked, to the page it was opened from.
 pub struct Back;
 
 /// The page asks for the one that helps to connect a piano.
 pub struct OpenConnect;
 
 /// The page asks for About, which credits the piano chosen.
-// Until `screens.rs` opens it.
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct OpenAbout(pub Font);
 
-/// Where the settings, the pianos and the colours are kept.
-struct Folders {
-    config: Option<PathBuf>,
-    data: Option<PathBuf>,
-    state: Option<PathBuf>,
+/// Where the settings, the pianos and the colours are kept; nowhere by default.
+#[derive(Clone, Default)]
+pub struct Folders {
+    pub config: Option<PathBuf>,
+    pub data: Option<PathBuf>,
+    pub state: Option<PathBuf>,
+}
+
+impl Folders {
+    /// The player's own.
+    pub fn own() -> Self {
+        Self {
+            config: paths::config(),
+            data: paths::data(),
+            state: paths::state(),
+        }
+    }
 }
 
 /// The keys struck during a calibration, on MIDI's threads: each placed on the clicks' clock as
@@ -179,6 +189,8 @@ fn delay(ms: i32) -> String {
 
 pub struct SettingsPage {
     focus: FocusHandle,
+    /// Where the way back leads.
+    from: &'static str,
     ports: Arc<dyn Ports>,
     /// Told at once of the input chosen.
     midi_in: MidiIn,
@@ -216,23 +228,9 @@ impl EventEmitter<OpenAbout> for SettingsPage {}
 impl EventEmitter<OpenPiano> for SettingsPage {}
 
 impl SettingsPage {
+    /// The page of what is kept in these folders; `from` is the page it goes back to.
     pub fn new(
-        ports: Arc<dyn Ports>,
-        midi_in: MidiIn,
-        updates: Entity<Updates>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let folders = Folders {
-            config: paths::config(),
-            data: paths::data(),
-            state: paths::state(),
-        };
-        Self::kept_in(folders, ports, midi_in, updates, window, cx)
-    }
-
-    /// The page of what is kept in these folders.
-    fn kept_in(
+        from: &'static str,
         Folders {
             config,
             data,
@@ -266,6 +264,7 @@ impl SettingsPage {
         window.focus(&focus, cx);
         let mut page = Self {
             focus,
+            from,
             ports,
             ear: Some(Ear::new(&midi_in)),
             lit: Duration::ZERO,
@@ -289,6 +288,20 @@ impl SettingsPage {
         page.read_kept(cx);
         page.look(cx);
         page
+    }
+
+    /// It is shown again, with the keyboard and the piano's keys, which another page had.
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.ear = Some(Ear::new(&self.midi_in));
+        self.look(cx);
+    }
+
+    /// Another page takes its place: a measure stops, whose clicks would go on under it.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        if self.calibration.is_some() {
+            self.calibrate(cx);
+        }
     }
 
     /// Reads the kept settings, off the main thread; one that cannot be read is said, and the
@@ -938,7 +951,7 @@ impl Render for SettingsPage {
         Doc::new(
             "settings",
             &self.focus,
-            "Home",
+            self.from,
             "Settings",
             "Gamme works as it is. Change something only if you want to.",
         )
@@ -1049,7 +1062,7 @@ mod tests {
         let updates = cx.new(|cx| Updates::new(Some(here), Some(config), false, cx));
         let given = updates.clone();
         let (page, cx) = cx.add_window_view(|window, cx| {
-            SettingsPage::kept_in(folders, ports, midi_in, given, window, cx)
+            SettingsPage::new("Home", folders, ports, midi_in, given, window, cx)
         });
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
@@ -1184,15 +1197,26 @@ mod tests {
         let fake = Fake::new("0.3.0", "stable", "main");
         fake.release("0.3.0", "");
         let ports = Arc::new(FakePorts::new(&[SPEAKERS], &[KEYBOARD]));
-        let (_, _, cx) = page_on(&ports, folder.path(), &fake, (900., 4_000.), cx);
-        for measured in [false, true] {
+        let (page, _, cx) = page_on(&ports, folder.path(), &fake, (900., 4_000.), cx);
+        for measured in ["", "stopped", "left for another page"] {
             comes_to_say(cx, WAITS);
-            if measured {
-                for _ in 0..2 {
-                    cx.update(|window, cx| window.click("settings-calibrate", cx));
-                    cx.run_until_parked();
+            if !measured.is_empty() {
+                cx.update(|window, cx| window.click("settings-calibrate", cx));
+                cx.run_until_parked();
+                assert!(page.read_with(cx, |page, _| page.calibration.is_some()));
+                match measured {
+                    "stopped" => {
+                        cx.update(|window, cx| window.click("settings-calibrate", cx));
+                    }
+                    _ => {
+                        page.update_in(cx, |page, window, cx| {
+                            page.leave(cx);
+                            page.enter(window, cx);
+                        });
+                    }
                 }
-                assert!(says(cx, "Stopped. Nothing was changed."));
+                cx.run_until_parked();
+                assert!(says(cx, "Stopped. Nothing was changed."), "{measured}");
             }
             assert!(ports.send_from(KEYBOARD, &[0x90, 60, 100]));
             assert!(ports.send_from(KEYBOARD, &[0x80, 60, 0]));
@@ -1363,7 +1387,7 @@ mod tests {
         let given = ports.clone();
         let updates = cx.new(|cx| Updates::new(None, None, false, cx));
         let (page, cx) = cx.add_window_view(|window, cx| {
-            SettingsPage::kept_in(folders, given, midi_in, updates, window, cx)
+            SettingsPage::new("Home", folders, given, midi_in, updates, window, cx)
         });
         // In the place of the page's own.
         let heard = Arc::new(Heard::default());

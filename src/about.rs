@@ -12,7 +12,7 @@ pub struct Back;
 pub struct AboutPage {
     focus: FocusHandle,
     /// Where the way back leads.
-    from: SharedString,
+    from: &'static str,
     /// The piano chosen.
     font: Font,
 }
@@ -31,7 +31,7 @@ fn credit(font: &Font) -> String {
 impl AboutPage {
     /// `from` is the page it goes back to, `font` the piano the settings choose.
     pub fn new(
-        from: impl Into<SharedString>,
+        from: &'static str,
         font: Font,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -39,11 +39,13 @@ impl AboutPage {
         // For Escape.
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self {
-            focus,
-            from: from.into(),
-            font,
-        }
+        Self { focus, from, font }
+    }
+
+    /// It is shown again, with the keyboard.
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 }
 
@@ -53,7 +55,7 @@ impl Render for AboutPage {
         Doc::new(
             "about",
             &self.focus,
-            self.from.clone(),
+            self.from,
             "About Gamme",
             "Free software, under the AGPL. Nothing about you leaves this computer.",
         )

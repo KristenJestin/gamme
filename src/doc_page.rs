@@ -103,7 +103,7 @@ impl RenderOnce for Doc {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(TopBar::default().child(back).children(piano))
+                    .child(TopBar::default().back(back).children(piano))
                     .child(
                         div()
                             .w(px(Air::of(window).pick([860., 860., 860., 980.])))

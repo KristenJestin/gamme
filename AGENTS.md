@@ -71,7 +71,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | File | What it is |
 |---|---|
 | `main.rs` | The entry: arguments (`--help`, `--version`, `update`, `play`, a piece), the window and its theme |
-| `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help and the settings; the window's toasts |
+| `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help, the settings, the connection of a piano and About; the window's toasts |
 | `home.rs` | The home screen (design §8.1): one piece and one button, by what the library holds and whether a piano is there; the notice without one, the daily goal, the pieces played last, the levels; the update's button (Help goes in a "⋯" menu while one is offered) |
 | `pieces_page.rs` | The page of the pieces, today's lists until it is redrawn: the library's, those of the repositories by level, import (picker, drop); a restart waits for its imports and the downloads |
 | `piece_page.rs` | The page of a piece, before it is played: be guided, choose the hands or listen, with what was learned of it, its best scores and its stars |
