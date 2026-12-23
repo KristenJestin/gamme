@@ -191,6 +191,11 @@ impl Library {
         Self { root, wait: OTHERS }
     }
 
+    /// The folder of the repositories, beside the library's (`paths::repositories`).
+    pub fn repositories(&self) -> PathBuf {
+        self.root.with_file_name("repositories")
+    }
+
     /// The same library, whose changes wait for another Gamme's for `wait` at most.
     #[cfg(test)]
     pub fn waiting(self, wait: Duration) -> Self {
@@ -769,7 +774,7 @@ impl Metadata {
         let mut file = self.file;
         overlay(&mut file, &object(&self.piece)?, &object(piece)?);
         if let Some(unread) = self.unread {
-            put_aside(folder, &unread)?;
+            put_aside(folder, METADATA, &unread)?;
         }
         write_metadata(folder, &file)
     }
@@ -901,13 +906,13 @@ fn take_up(folder: &Path, mut piece: Piece, bytes: &[u8]) -> io::Result<Piece> {
     let path = folder.join(METADATA);
     let mut file = match fs::read(&path) {
         Ok(old) => {
-            put_aside(folder, &old)?;
+            put_aside(folder, METADATA, &old)?;
             rescue(folder, &old).0
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
         // What it says is not known: it goes aside itself.
         Err(_) => {
-            fs::rename(&path, folder.join(free_aside(folder)))?;
+            fs::rename(&path, folder.join(free_aside(folder, METADATA)))?;
             Map::new()
         }
     };
@@ -967,14 +972,18 @@ fn overlay(file: &mut Map<String, Value>, was: &Map<String, Value>, now: &Map<St
     }
 }
 
-/// What the metadata put aside are named by, before the time.
-const UNREADABLE: &str = "piece.json.unreadable-";
+/// What the copies of the file `name` put aside are named by, before the time.
+pub(crate) fn unreadable(name: &str) -> String {
+    format!("{name}.unreadable-")
+}
 
-/// Keeps a metadata beside the one in `folder`, unless a copy of it is there already: a save that
-/// fails after this one, however often it is asked for again, leaves no second one.
-fn put_aside(folder: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Keeps what the file `name` of `folder` holds beside it, unless a copy of it is there already: a
+/// save that fails after this one, however often it is asked for again, leaves no second one. For a
+/// piece's metadata, and its progress (`progress.rs`).
+pub(crate) fn put_aside(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let copies = unreadable(name);
     let same = |entry: fs::DirEntry| {
-        entry.file_name().to_string_lossy().starts_with(UNREADABLE)
+        entry.file_name().to_string_lossy().starts_with(&copies)
             && entry.file_type().is_ok_and(|kind| kind.is_file())
             && entry
                 .metadata()
@@ -984,12 +993,12 @@ fn put_aside(folder: &Path, bytes: &[u8]) -> io::Result<()> {
     if fs::read_dir(folder)?.filter_map(Result::ok).any(same) {
         return Ok(());
     }
-    config::write_private(folder, &free_aside(folder), bytes)
+    config::write_private(folder, &free_aside(folder, name), bytes)
 }
 
-/// The name for a metadata put aside now in `folder`: one nothing there has.
-fn free_aside(folder: &Path) -> String {
-    let first = format!("{UNREADABLE}{}", now());
+/// The name for a copy of the file `name` put aside now in `folder`: one nothing there has.
+fn free_aside(folder: &Path, name: &str) -> String {
+    let first = format!("{}{}", unreadable(name), now());
     let mut aside = first.clone();
     let mut copy = 1;
     while fs::symlink_metadata(folder.join(&aside)).is_ok() {

@@ -32,8 +32,8 @@
 //! - **What cannot be read** never loses the piece nor stops a run: a file that is not JSON, or
 //!   whose parts are not what they should be, shows what could be read and nothing more. Before
 //!   the next change replaces it, its content is kept beside it as
-//!   `<id>.json.unreadable-<seconds>` (then `-2`, `-3`… for others of the same second). Keys
-//!   this version does not know are written back as they were. A file of a newer format
+//!   `<id>.json.unreadable-<seconds>` (then `-2`, `-3`… for others of the same second), once
+//!   for the same content, however many changes fail after it. Keys this version does not know are written back as they were. A file of a newer format
 //!   (`version` above [`FORMAT`]), or damaged there (`version` not written as a whole number), is
 //!   read the same way for what is shown, but never written nor copied aside: another version's
 //!   meanings are not ours to change. A key written twice in one object, which Gamme never does,
@@ -46,7 +46,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, Once};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -381,7 +381,7 @@ impl Forgetting {
         if self.turn.is_none() {
             return Ok(());
         }
-        let unreadable = format!("{name}.unreadable-");
+        let unreadable = library::unreadable(&name);
         // All of them before any takes another name.
         let files = fs::read_dir(&self.folder)?.collect::<io::Result<Vec<_>>>()?;
         for file in files {
@@ -647,21 +647,6 @@ impl Store {
         }
     }
 
-    /// The name of a copy of `name` put aside now: one no other copy has.
-    fn free_aside(&self, name: &str) -> String {
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let first = format!("{name}.unreadable-{at}");
-        let mut aside = first.clone();
-        let mut copy = 1;
-        while fs::symlink_metadata(self.folder.join(&aside)).is_ok() {
-            copy += 1;
-            aside = format!("{first}-{copy}");
-        }
-        aside
-    }
-
     /// Changes a piece's progress and keeps it: one change at a time ([`Store::turn`]), the file
     /// read again each time. A file that was not read whole is kept aside first, and one of a
     /// newer format, or whose version is damaged, is refused (see the module).
@@ -685,7 +670,7 @@ impl Store {
             ));
         }
         if let Some(bytes) = original.filter(|_| progress.held.lossy) {
-            config::write_private(&self.folder, &self.free_aside(&name), &bytes)?;
+            library::put_aside(&self.folder, &name, &bytes)?;
         }
         let outcome = change(&mut progress);
         let json = progress.to_json().map_err(io::Error::other)?;
@@ -697,6 +682,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
 
