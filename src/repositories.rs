@@ -805,7 +805,7 @@ pub(crate) mod testing {
     use std::sync::{Condvar, Mutex};
     use std::time::{Duration, Instant};
 
-    use gpui_kit::{TestAppContext, VisualTestContext};
+    use gpui_kit::TestAppContext;
     use serde_json::{Value, json};
     use url::Url;
 
@@ -902,7 +902,7 @@ pub(crate) mod testing {
     }
 
     /// Lets the window go on until `done`, which threads of their own bring about.
-    pub fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+    pub fn until(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
         let since = Instant::now();
         while !done(cx) {
             assert!(since.elapsed() < Duration::from_secs(30), "it never came");
@@ -1967,6 +1967,73 @@ mod tests {
         world.library().remove(&imported.id).unwrap();
         world.all(&repository);
         assert!(world.library().piece(&imported.id).is_some());
+    }
+
+    #[test]
+    fn a_piece_imported_before_its_turn_is_not_asked_for() {
+        let mut world = World::new();
+        let two = score("2");
+        world.publish(ADDRESS, &[("1", &score("1")), ("2", &two)]);
+        let repository = world.add();
+        let file = world.home.path().join("mine.musicxml");
+        fs::write(&file, &two).unwrap();
+        world.forget_asked();
+        let slow = world.slow_down();
+        let steps = slow.during(
+            || world.all(&repository),
+            || {
+                world.library().import(&file).unwrap();
+            },
+        );
+        let first = format!("{ADDRESS}scores/1.musicxml");
+        assert_eq!(world.asked(), [first], "it was here by its turn");
+        assert_eq!(arrived(&steps), ["1"]);
+        assert!(failed(&steps).is_empty(), "{steps:?}");
+        assert_eq!(world.library().list().len(), 2);
+    }
+
+    #[test]
+    fn a_piece_imported_while_its_file_arrives_is_not_there_twice() {
+        let mut world = World::new();
+        let one = score("1");
+        world.publish(ADDRESS, &[("1", &one)]);
+        let repository = world.add();
+        let file = world.home.path().join("mine.musicxml");
+        fs::write(&file, &one).unwrap();
+        let slow = world.slow_down();
+        let steps = slow.during(
+            || world.all(&repository),
+            || {
+                world.library().import(&file).unwrap();
+            },
+        );
+        assert_eq!(world.library().list().len(), 1, "it is there twice");
+        assert_eq!(arrived(&steps), ["1"]);
+    }
+
+    #[test]
+    fn a_place_taken_is_named_as_its_title_is_shown() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        world.all(&repository);
+        // The piece there is no longer the repository's, its title as an older Gamme kept it.
+        let piece = world.library().list().remove(0);
+        let kept = world.library().file(&piece).with_file_name("piece.json");
+        let mut old: Value = serde_json::from_slice(&fs::read(&kept).unwrap()).unwrap();
+        old["title"] = "Lit\u{202e}tle\u{2800}Étude\u{200b}".into();
+        old.as_object_mut().unwrap().remove("source");
+        let old = old.to_string();
+        fs::write(&kept, &old).unwrap();
+        let entry = &repository.entries()[0];
+        let got = world
+            .repositories
+            .download(&repository, entry, &Cancel::default());
+        assert_eq!(
+            got.unwrap_err().to_string(),
+            "it could not be kept (its place is “Little Étude”'s)"
+        );
+        assert_eq!(fs::read_to_string(&kept).unwrap(), old);
     }
 
     #[test]

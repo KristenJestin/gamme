@@ -1530,6 +1530,24 @@ mod tests {
     }
 
     #[test]
+    fn a_file_already_there_is_named_as_its_title_is_shown() {
+        let (_home, library) = library();
+        let piece = library.import(&fixture("short-dance.mei")).unwrap();
+        // As an older Gamme kept it.
+        let kept = library.root.join(&piece.id).join(METADATA);
+        let mut old: Value = serde_json::from_slice(&fs::read(&kept).unwrap()).unwrap();
+        old["title"] = "Lit\u{202e}tle\u{2800}Étude\u{200b}".into();
+        let old = old.to_string();
+        fs::write(&kept, &old).unwrap();
+        let error = library.import(&fixture("short-dance.mei")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "“short-dance.mei” is already in the library, as “Little Étude”."
+        );
+        assert_eq!(fs::read_to_string(&kept).unwrap(), old);
+    }
+
+    #[test]
     fn a_piece_with_no_title_takes_its_file_name() {
         let (home, library) = library();
         let untitled = home.path().join("moonlit_walk-2.mid");
