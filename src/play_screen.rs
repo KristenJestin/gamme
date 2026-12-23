@@ -7414,14 +7414,10 @@ mod tests {
         let kept = table
             .screen
             .read_with(table.cx, |screen, _| screen.settings.clone());
-        let named = Settings {
-            note_names: NoteNames::Syllables,
-            ..kept.clone()
-        };
-        let late = Settings {
-            latency_ms: 40,
-            ..named.clone()
-        };
+        let mut named: Settings = kept.clone();
+        named.note_names = NoteNames::Syllables;
+        let mut late = named.clone();
+        late.latency_ms = 40;
         for (settings, again) in [(kept, 0), (named, 0), (late.clone(), 1), (late, 1)] {
             table
                 .screen
