@@ -47,6 +47,31 @@ pub fn page(tree: &usvg::Tree, width: u32, ink: Rgba) -> RenderImage {
     RenderImage::new(vec![image::Frame::new(buffer)])
 }
 
+/// The part of `page` (an image of [`page`]) that `area` covers, in its pixels: left, top, width and
+/// height, drawn in `ink`. None when nothing of it is on the page.
+pub fn part(page: &RenderImage, area: [f32; 4], ink: Rgba) -> Option<(RenderImage, [f32; 4])> {
+    let size = page.size(0);
+    let (wide, high) = (size.width.0 as usize, size.height.0 as usize);
+    let [left, top, w, h] = area;
+    let from = |at: f32| at.floor().max(0.) as usize;
+    let to = |at: f32, most: usize| (at.ceil().max(0.) as usize).min(most);
+    let (left, right) = (from(left), to(left + w, wide));
+    let (top, bottom) = (from(top), to(top + h, high));
+    if left >= right || top >= bottom {
+        return None;
+    }
+    let bytes = page.as_bytes(0)?;
+    let [b, g, r] = [ink.b, ink.g, ink.r].map(|c| (c.clamp(0., 1.) * 255.).round() as u8);
+    let data: Vec<u8> = (top..bottom)
+        .flat_map(|y| (left..right).map(move |x| (y * wide + x) * 4 + 3))
+        .flat_map(|alpha| [b, g, r, bytes.get(alpha).copied().unwrap_or(0)])
+        .collect();
+    let (w, h) = (right - left, bottom - top);
+    let buffer = image::RgbaImage::from_raw(w as u32, h as u32, data)?;
+    let place = [left as f32, top as f32, w as f32, h as f32];
+    Some((RenderImage::new(vec![image::Frame::new(buffer)]), place))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +97,22 @@ mod tests {
         // BGRA: the ink where the rectangle is, nothing where it is not.
         assert_eq!(at(5, 40), [0, 128, 255, 255]);
         assert_eq!(at(30, 40)[3], 0);
+    }
+
+    #[test]
+    fn a_part_of_a_page_is_what_is_there_in_another_ink() {
+        let tree = usvg::Tree::from_str(SQUARE, &usvg::Options::default()).unwrap();
+        let ink = |r, b| Rgba { r, g: 0., b, a: 1. };
+        let page = page(&tree, 40, ink(1., 0.));
+        // Across the edge of the rectangle, at 20: half of it is ink.
+        let (part, place) = part(&page, [18.2, 10., 3.6, 2.], ink(0., 1.)).unwrap();
+        assert_eq!(place, [18., 10., 4., 2.]);
+        let bytes = part.as_bytes(0).unwrap();
+        assert_eq!(bytes[..4], [255, 0, 0, 255]);
+        assert_eq!(bytes[3 * 4 + 3], 0);
+        // Cut at the page's edges, and nothing off it.
+        let (_, place) = super::part(&page, [-5., 78., 10., 10.], ink(0., 1.)).unwrap();
+        assert_eq!(place, [0., 78., 5., 2.]);
+        assert!(super::part(&page, [50., 0., 5., 5.], ink(0., 1.)).is_none());
     }
 }

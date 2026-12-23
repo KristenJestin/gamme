@@ -21,6 +21,10 @@
 //!     want of notes is not among them. The ids are not checked here: one the piece has no passage
 //!     for (the cutting changed) stays as it is, for a version that knows it. A version from before the ladder
 //!     writes the whole of it back, as any key it does not know: the format is the same.
+//!   - `reading` is the best warm-up on each passage's notes (`warm_up.rs`), by the passage's id and
+//!     the hand read (`right`, `left`, `both`): `{"1-4": {"right": [7, 8]}}`, 7 notes of 8 right the
+//!     first time. Never lowered, and as the ladder for a version that does not know it. It is no run,
+//!     and no star.
 //! - **A change** reads the file, applies the run or the steps and writes it again, one at a time
 //!   whatever the process (`Store::change`): it holds a lock (`flock`) on the progress folder
 //!   itself, so no lock file is ever left, and the system frees it when its process dies. Reading
@@ -124,6 +128,42 @@ pub struct Outcome {
     pub new_best: bool,
 }
 
+/// A warm-up's result: how many notes were right the first time, of how many.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Best {
+    pub right: u32,
+    pub of: u32,
+}
+
+impl Best {
+    fn parse(value: &Value) -> Option<Self> {
+        let [right, of] = value.as_array()?.as_slice() else {
+            return None;
+        };
+        let number = |value: &Value| u32::try_from(value.as_u64()?).ok();
+        let (right, of) = (number(right)?, number(of)?);
+        (of > 0 && right <= of).then_some(Self { right, of })
+    }
+
+    /// A greater share of its notes, or the same of more notes.
+    fn beats(self, other: Self) -> bool {
+        let share = |a: Self, b: Self| u64::from(a.right) * u64::from(b.of);
+        (share(self, other), self.of) > (share(other, self), other.of)
+    }
+}
+
+/// The warm-ups to keep, by the passage's id and the hand read.
+pub type Readings = BTreeMap<(String, &'static str), Best>;
+
+/// What a warm-up did to what was kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BestKept {
+    /// It beat the best kept (the first one beats nothing).
+    pub new_best: bool,
+    /// The best there is now.
+    pub best: Best,
+}
+
 /// A format that is not this version's to write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Foreign {
@@ -155,6 +195,8 @@ pub struct Progress {
     pub history: Vec<Run>,
     /// The steps passed of each passage, by [`crate::passages::Passage::id`].
     pub ladder: BTreeMap<String, BTreeSet<u32>>,
+    /// The best warm-up on each passage's notes, by [`crate::passages::Passage::id`] and hand.
+    pub reading: BTreeMap<String, BTreeMap<String, Best>>,
     held: Held,
 }
 
@@ -250,11 +292,34 @@ impl Progress {
             }
             Some(_) => lossy = true,
         }
+        let mut reading: BTreeMap<String, BTreeMap<String, Best>> = BTreeMap::new();
+        match file.remove("reading") {
+            None => {}
+            Some(Value::Object(passages)) => {
+                for (passage, hands) in passages {
+                    let Value::Object(hands) = hands else {
+                        lossy = true;
+                        continue;
+                    };
+                    let kept = reading.entry(passage).or_default();
+                    for (hand, best) in hands {
+                        match Best::parse(&best) {
+                            Some(best) => {
+                                kept.insert(hand, best);
+                            }
+                            None => lossy = true,
+                        }
+                    }
+                }
+            }
+            Some(_) => lossy = true,
+        }
         Self {
             stars,
             best,
             history,
             ladder,
+            reading,
             held: Held {
                 foreign,
                 extra: file,
@@ -279,6 +344,17 @@ impl Progress {
         if !self.ladder.is_empty() {
             file.insert("ladder".into(), serde_json::to_value(&self.ladder)?);
         }
+        if !self.reading.is_empty() {
+            let hands = |hands: &BTreeMap<String, Best>| {
+                let hand = |(hand, best): (&String, &Best)| {
+                    (hand.clone(), Value::from(vec![best.right, best.of]))
+                };
+                Value::Object(hands.iter().map(hand).collect())
+            };
+            let passages = self.reading.iter();
+            let passages = passages.map(|(passage, of)| (passage.clone(), hands(of)));
+            file.insert("reading".into(), Value::Object(passages.collect()));
+        }
         serde_json::to_vec_pretty(&Value::Object(file))
     }
 
@@ -288,6 +364,16 @@ impl Progress {
             .entry(passage.to_owned())
             .or_default()
             .insert(step);
+    }
+
+    /// A warm-up on the notes of `passage` with `hand` is over: its best is never lowered.
+    pub fn read(&mut self, passage: &str, hand: &str, read: Best) -> BestKept {
+        let hands = self.reading.entry(passage.to_owned()).or_default();
+        let kept = hands.get(hand).copied();
+        let new_best = kept.is_some_and(|kept| read.beats(kept));
+        let best = kept.filter(|_| !new_best).unwrap_or(read);
+        hands.insert(hand.to_owned(), best);
+        BestKept { new_best, best }
     }
 
     /// Adds a run that ended: the stars never go down, the best score of its speed goes up when
@@ -537,6 +623,21 @@ impl Store {
             for (passage, step) in steps {
                 progress.pass_step(passage, *step);
             }
+        })
+    }
+
+    /// Keeps these warm-ups, unless better ones are: what each did to what was kept. Blocking.
+    pub fn keep_readings(
+        &self,
+        id: &str,
+        readings: &Readings,
+    ) -> io::Result<BTreeMap<(String, &'static str), BestKept>> {
+        self.change(id, |progress| {
+            let keep = |((passage, hand), best): (&(String, &'static str), &Best)| {
+                let kept = progress.read(passage, hand, *best);
+                ((passage.clone(), *hand), kept)
+            };
+            readings.iter().map(keep).collect()
         })
     }
 
@@ -986,6 +1087,104 @@ mod tests {
         assert_eq!(store.load(ID).ladder, after.ladder);
         // Nothing was lost, so nothing was put aside.
         assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 1);
+    }
+
+    fn reading(passage: &str, right: u32, of: u32) -> Readings {
+        Readings::from([((passage.to_owned(), "right"), Best { right, of })])
+    }
+
+    #[test]
+    fn the_best_warm_up_is_kept_and_never_lowered() {
+        let (_home, store) = state();
+        let keep = |right, of| {
+            let kept = store.keep_readings(ID, &reading("1-4", right, of)).unwrap();
+            let kept = kept.into_values().next().unwrap();
+            (kept.new_best, kept.best.right, kept.best.of)
+        };
+        assert_eq!(keep(6, 8), (false, 6, 8), "the first beats nothing");
+        assert_eq!(keep(5, 8), (false, 6, 8));
+        assert_eq!(keep(6, 8), (false, 6, 8), "the same is no new best");
+        assert_eq!(keep(7, 8), (true, 7, 8));
+        // The parts' hands changed: another number of notes, compared by their share.
+        assert_eq!(keep(9, 12), (false, 7, 8));
+        assert_eq!(keep(14, 16), (true, 14, 16));
+        // No run, no star, no step.
+        let kept = store.load(ID);
+        assert_eq!(
+            (kept.stars, kept.history.len(), kept.ladder.len()),
+            (0, 0, 0)
+        );
+        assert!(!kept.glance().played);
+    }
+
+    /// Each window read the piece before the other kept anything.
+    #[test]
+    fn two_windows_keep_both_their_warm_ups_and_what_the_other_did() {
+        let (home, first) = state();
+        let second = Store::at(&home.path().join("state/gamme"));
+        let mut steps = BTreeSet::new();
+        steps.insert(("1-4".to_owned(), 0));
+        first.keep_readings(ID, &reading("1-4", 8, 8)).unwrap();
+        second.pass_steps(ID, &steps).unwrap();
+        second.keep_readings(ID, &reading("5-8", 3, 5)).unwrap();
+        // A worse one of the same passage, by the window that has not seen the better.
+        second.keep_readings(ID, &reading("1-4", 2, 8)).unwrap();
+        first.record(ID, run(50, 10, 1)).unwrap();
+        let kept = second.load(ID);
+        assert_eq!(kept.reading["1-4"]["right"], Best { right: 8, of: 8 });
+        assert_eq!(kept.reading["5-8"]["right"], Best { right: 3, of: 5 });
+        assert!(kept.ladder["1-4"].contains(&0));
+        assert_eq!(kept.stars, 1);
+    }
+
+    #[test]
+    fn the_warm_ups_and_the_file_of_another_version_do_not_undo_each_other() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        // As the version before the warm-up wrote it, and hands a later one may read.
+        let text = r#"{"version":1,"stars":2,"best":{"75":4100},"ladder":{"1-4":[0]},"note":"hi",
+            "history":[{"at":5,"speed":75,"score":4100,"stars":2}],
+            "reading":{"cut otherwise":{"thumbs":[1,2]}}}"#;
+        fs::write(file(&store, ID), text).unwrap();
+        let before = store.load(ID);
+        store.keep_readings(ID, &reading("1-4", 7, 8)).unwrap();
+        let after: Value = serde_json::from_slice(&fs::read(file(&store, ID)).unwrap()).unwrap();
+        assert_eq!(
+            after["reading"],
+            serde_json::json!({"1-4": {"right": [7, 8]}, "cut otherwise": {"thumbs": [1, 2]}})
+        );
+        assert_eq!(
+            (&after["note"], &after["version"]),
+            (&"hi".into(), &FORMAT.into())
+        );
+        let kept = store.load(ID);
+        assert_eq!(
+            (kept.stars, &kept.best, &kept.history, &kept.ladder),
+            (before.stars, &before.best, &before.history, &before.ladder)
+        );
+        assert_eq!(
+            fs::read_dir(&store.folder).unwrap().count(),
+            1,
+            "nothing lost"
+        );
+
+        // One of a newer format is not written.
+        let newer = r#"{"version":2,"reading":{"1-4":"well"}}"#;
+        fs::write(file(&store, ID), newer).unwrap();
+        let refused = store.keep_readings(ID, &reading("1-4", 7, 8)).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(fs::read_to_string(file(&store, ID)).unwrap(), newer);
+    }
+
+    #[test]
+    fn a_warm_up_that_cannot_be_read_costs_nothing_else() {
+        let text = r#"{"version":1,"stars":1,"reading":{"1-4":{"right":[9,8],"left":[0,0],
+            "both":[3,4]},"5-8":7}}"#;
+        let read = Progress::parse(text.as_bytes());
+        assert_eq!(read.stars, 1);
+        assert_eq!(read.reading["1-4"].len(), 1);
+        assert_eq!(read.reading["1-4"]["both"], Best { right: 3, of: 4 });
+        assert!(read.held.lossy);
     }
 
     #[test]

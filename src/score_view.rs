@@ -2,6 +2,9 @@
 //! every frame, the measure being played, the cursor, the notes that sound, and the judgements
 //! on the notes they judged (`flash.rs`), fading.
 //!
+//! For the warm-up (`warm_up.rs`) it is read, not played: no cursor, the pages dimmed but what their
+//! system starts with, and the notes asked, in colour ([`Reading`]).
+//!
 //! The pages are rasterized off the main thread, again when the window's width, what stands beside
 //! the score (the ladder), the zoom or the theme's ink changes; meanwhile the images already there
 //! are drawn at the new size, so a resize never waits for them. The play screen passes on `+` and `-` (zoom out and back) and
@@ -10,14 +13,16 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use gpui_design_system::color::{hex, readable};
 use gpui_design_system::theme::{radius, target_palette};
-use gpui_design_system::{Skeleton, awaiting, palette, space};
+use gpui_design_system::{Palette, Skeleton, Type as _, awaiting, palette, space};
 use gpui_kit::*;
 
 use crate::flash::{self, Flash, Inks};
 use crate::pixel::{self, Greyscale};
 use crate::raster;
-use crate::score::{Cursor, Placed, Score};
+use crate::score::{Cursor, Moment, Placed, Score};
+use crate::theme;
 use crate::timeline::BARLINE_MS;
 
 /// Around the pages and between them.
@@ -30,6 +35,9 @@ const ZOOM_MIN: f32 = 0.5;
 const ABOVE_SYSTEM: f32 = 8.;
 /// How far the view goes toward the cursor at each frame while it follows it.
 const FOLLOW: f32 = 0.12;
+
+/// The size of a note's name over it, in pixels.
+const NAME_SIZE: f32 = 13.;
 
 /// Where the play is, read by the score at every frame. The clock is one.
 pub trait Playhead: 'static {
@@ -57,6 +65,64 @@ fn read_at(score: &Score, position: f64) -> f64 {
 struct Judged {
     flashes: flash::Shared,
     heads: Vec<Option<Placed>>,
+}
+
+/// How strong the pages are while a note of theirs is asked.
+const DIM: f32 = 0.45;
+
+/// The least contrast of a lit note with its page.
+const LIT_CONTRAST: f32 = 4.5;
+
+/// The ink of what is lit on the score while it is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LitInk {
+    Right,
+    Left,
+    Hit,
+    Fail,
+}
+
+impl LitInk {
+    fn of(self, p: &Palette) -> Hsla {
+        let ink = match self {
+            LitInk::Right => hex(theme::ACCENT),
+            LitInk::Left => hex(theme::SECOND),
+            LitInk::Hit => hex(theme::HIT),
+            LitInk::Fail => p.fail,
+        };
+        readable(ink, p.card, LIT_CONTRAST)
+    }
+}
+
+/// Something of a page drawn again over it, in colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lit {
+    /// What is drawn: a note's head, a key signature's sign.
+    pub from: Placed,
+    /// How far from there it is drawn, right and down the page: the key struck beside a note.
+    pub moved: (f32, f32),
+    pub ink: LitInk,
+    /// Said over it.
+    pub name: Option<SharedString>,
+}
+
+/// The score as it is read, not played.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading {
+    /// Drawn in this order.
+    pub lit: Vec<Lit>,
+    /// Whether the pages are dimmed, but this part of them.
+    pub dim: bool,
+    pub clear: Option<Placed>,
+    /// The measure kept in view, across its system.
+    pub at: Option<Placed>,
+}
+
+/// What is lit, as images of its own: made again when something of `of` changes.
+struct LitImages {
+    of: (Reading, Look, [Rgba; 4]),
+    /// By their place in [`Reading::lit`]: the image, and where it was on its page, in its pixels.
+    images: Vec<Option<(Arc<RenderImage>, [f32; 4])>>,
 }
 
 /// What the pages are rasterized for: their width in device pixels and their ink.
@@ -99,6 +165,9 @@ pub struct ScoreView {
     room: f32,
     scroll: ScrollHandle,
     judged: Option<Judged>,
+    /// What is lit while the score is read; none while it is played.
+    reading: Option<Reading>,
+    lit: Option<LitImages>,
 }
 
 impl ScoreView {
@@ -107,6 +176,8 @@ impl ScoreView {
             score,
             playhead,
             judged: None,
+            reading: None,
+            lit: None,
             zoom: 1.,
             beside: px(0.),
             images: Vec::new(),
@@ -131,8 +202,121 @@ impl ScoreView {
         self
     }
 
-    /// The score it shows.
+    /// Has the score read rather than played, or played again. What is read is brought into view
+    /// when it is on another system than before.
+    pub fn set_reading(&mut self, reading: Option<Reading>, cx: &mut Context<Self>) {
+        let system = |reading: &Option<Reading>| {
+            let at = reading.as_ref()?.at?;
+            Some((at.page, at.area.top))
+        };
+        if reading.is_some() != self.reading.is_some() || system(&reading) != system(&self.reading)
+        {
+            self.shown = false;
+        }
+        self.reading = reading;
+        cx.notify();
+    }
+
     #[cfg(test)]
+    pub fn reading(&self) -> Option<&Reading> {
+        self.reading.as_ref()
+    }
+
+    /// Draws what is lit, unless it is drawn already, once the pages are.
+    fn light(&mut self, cx: &App) {
+        let p = target_palette(cx);
+        let inks = [LitInk::Right, LitInk::Left, LitInk::Hit, LitInk::Fail];
+        let inks = inks.map(|ink| ink.of(&p).to_rgb());
+        let wanted = self.reading.clone().zip(self.drawn);
+        let wanted = wanted.map(|(reading, look)| (reading, look, inks));
+        if self.lit.as_ref().map(|lit| &lit.of) == wanted.as_ref() {
+            return;
+        }
+        if let Some(old) = self.lit.take() {
+            let old = old.images.into_iter().flatten();
+            self.retired.extend(old.map(|(image, _)| image));
+        }
+        let Some(of) = wanted else {
+            return;
+        };
+        let image = |lit: &Lit| {
+            let page = self.images.get(lit.from.page)?;
+            let k = page.size(0).width.0 as f32 / self.score.page_size(lit.from.page).0;
+            let a = lit.from.area;
+            let area = [a.left, a.top, a.width(), a.height()].map(|at| at * k);
+            let (image, place) = raster::part(page, area, lit.ink.of(&p).to_rgb())?;
+            Some((Arc::new(image), place))
+        };
+        let images = of.0.lit.iter().map(image).collect();
+        self.lit = Some(LitImages { of, images });
+    }
+
+    /// What is lit on `page`, drawn `k` times the size it has there, with the names over it.
+    fn lit(&self, page: usize, k: f32, window: &Window, p: &Palette) -> Vec<AnyElement> {
+        let (Some(reading), Some(lit)) = (&self.reading, &self.lit) else {
+            return Vec::new();
+        };
+        let mut drawn = Vec::new();
+        let mut said: Vec<flash::Place> = Vec::new();
+        for (at, (lit, image)) in reading.lit.iter().zip(&lit.images).enumerate() {
+            let Some((image, [left, top, wide, high])) = image else {
+                continue;
+            };
+            if lit.from.page != page {
+                continue;
+            }
+            // From the page's own pixels to the window's.
+            let size = self.images[page].size(0).width.0 as f32;
+            let scale = k * self.score.page_size(page).0 / size;
+            let (x, y) = (
+                left * scale + lit.moved.0 * k,
+                top * scale + lit.moved.1 * k,
+            );
+            drawn.push(
+                div()
+                    .id(("score-lit", at))
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(wide * scale))
+                    .h(px(high * scale))
+                    .child(img(image.clone()).size_full())
+                    .test_support()
+                    .into_any_element(),
+            );
+            let Some(name) = &lit.name else {
+                continue;
+            };
+            let run = window.text_style().to_run(name.len());
+            let line = window
+                .text_system()
+                .shape_line(name.clone(), px(NAME_SIZE), &[run], None);
+            let tall = (NAME_SIZE * 1.3).round();
+            let wide_name = f32::from(line.width()) + 2. * flash::WORD_PAD;
+            let left = x + (wide * scale - wide_name) / 2.;
+            let place = flash::lift(&said, left, wide_name, y - tall - 2., tall);
+            said.push(place);
+            drawn.push(
+                div()
+                    .absolute()
+                    .left(px(place.left))
+                    .top(px(place.top))
+                    .px(px(flash::WORD_PAD))
+                    .rounded(px(3.))
+                    .bg(p.card.opacity(flash::WORD_GROUND))
+                    .whitespace_nowrap()
+                    .text_size(px(NAME_SIZE))
+                    .line_height(px(tall))
+                    .semibold()
+                    .text_color(lit.ink.of(p))
+                    .child(name.clone())
+                    .into_any_element(),
+            );
+        }
+        drawn
+    }
+
+    /// The score it shows.
     pub fn score(&self) -> &Arc<Score> {
         &self.score
     }
@@ -294,13 +478,26 @@ impl ScoreView {
         let now = Instant::now();
         let marks = self.marks(now);
         let score = self.score.clone();
-        let moment = score.at(read_at(&score, self.playhead.position()));
+        let moment = match &self.reading {
+            Some(_) => Moment::default(),
+            None => score.at(read_at(&score, self.playhead.position())),
+        };
         let measure = moment.measure.map(|m| m.number);
         if measure != self.followed {
             self.followed = measure;
             self.shown &= self.playhead.moving();
         }
-        if let Some(cursor) = moment.cursor
+        let read = self.reading.as_ref().and_then(|reading| reading.at);
+        let read = read.map(|at| Cursor {
+            page: at.page,
+            x: at.area.left,
+            top: at.area.top,
+            bottom: at.area.bottom,
+        });
+        self.light(cx);
+        let dim = self.reading.as_ref().is_some_and(|reading| reading.dim);
+        let clear = self.reading.as_ref().and_then(|reading| reading.clear);
+        if let Some(cursor) = moment.cursor.or(read)
             && !self.images.is_empty()
             && (self.playhead.moving() || !self.shown)
         {
@@ -420,6 +617,25 @@ impl ScoreView {
                         .bg(p.run)
                         .test_support()
                 });
+                // The clefs and the key signature of the system read stay as they are printed.
+                let clear = clear.filter(|at| dim && at.page == page).map(|at| {
+                    let a = at.area;
+                    place(a.left, a.top, a.width(), a.height())
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(-a.left * k))
+                                .top(px(-a.top * k))
+                                .w(px(page_width))
+                                .h(px(height * k))
+                                .child(img(image.clone()).size_full()),
+                        )
+                });
+                let printed = div()
+                    .size_full()
+                    .opacity(if dim { DIM } else { 1. })
+                    .child(img(image.clone()).size_full());
                 div()
                     .id(("score-page", page))
                     .relative()
@@ -429,7 +645,9 @@ impl ScoreView {
                     .rounded(radius::CARD)
                     .bg(p.card)
                     .overflow_hidden()
-                    .child(img(image.clone()).size_full())
+                    .child(printed)
+                    .children(clear)
+                    .children(self.lit(page, k, window, &p))
                     .children(band)
                     .children(heads)
                     .children(judged)

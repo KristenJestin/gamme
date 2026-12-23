@@ -13,7 +13,7 @@ use std::borrow::Cow;
 
 use gpui_design_system::palette;
 use gpui_kit::{
-    AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, Hsla,
+    AnyElement, App, Bounds, Div, Element, ElementId, FontWeight, GlobalElementId, Hsla,
     InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels, SharedString,
     Styled as _, TextRenderingMode, Window, canvas, div, fill, point, px, size,
 };
@@ -120,14 +120,23 @@ impl Element for Greyscale {
 
 /// A figure of the run (its score, combo or accuracy), in `ink`.
 pub fn figure(text: &str, ink: Hsla) -> Greyscale {
+    figure_of(text, ink, 1.)
+}
+
+/// The same, twice as large.
+pub fn large_figure(text: &str, ink: Hsla) -> Greyscale {
+    figure_of(text, ink, 2.)
+}
+
+fn figure_of(text: &str, ink: Hsla, times: f32) -> Greyscale {
     // The thousands' narrow space is not in the face: its own space is as narrow.
     let text = SharedString::from(text.replace('\u{202f}', " "));
     Greyscale::new(
         div()
             .font_family(FACE)
             .font_weight(FontWeight::NORMAL)
-            .text_size(px(SIZE))
-            .line_height(px(6. * CELL))
+            .text_size(px(SIZE * times))
+            .line_height(px(6. * CELL * times))
             .whitespace_nowrap()
             .text_color(ink)
             .child(text),
@@ -246,6 +255,15 @@ pub fn stars(earned: u8, cx: &App) -> Vec<AnyElement> {
             .into_any_element()
         })
         .collect()
+}
+
+/// A square of three cells: filled with `ink`, or its outline.
+pub fn square(ink: Hsla, filled: bool) -> Div {
+    let square = div().flex_none().size(px(3. * CELL));
+    match filled {
+        true => square.bg(ink),
+        false => square.border_2().border_color(ink),
+    }
 }
 
 /// One of the boxes of the clean runs in a row (`rail.rs`).

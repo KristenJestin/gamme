@@ -994,7 +994,7 @@ impl Render for Transport {
                     .id("transport-keyboard")
                     .ui_text()
                     .text_color(p.text)
-                    .child("Plug in a MIDI keyboard: the ladder listens to it.")
+                    .child("Plug in a MIDI keyboard: the ladder and the warm-up listen to it.")
             });
             div()
                 .flex()

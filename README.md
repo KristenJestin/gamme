@@ -54,8 +54,8 @@ of the repositories you add: it takes score files only, each held to the sum its
 
 What a piece's runs earned is kept in `$XDG_STATE_HOME/gamme/progress` (`~/.local/state/gamme/progress`
 by default), one private file per piece, never sent anywhere: the stars (the best a run ever
-earned, never lowered), the best score at each speed, the history of the last 200 runs, and the
-steps passed on the practice ladder. A piece removed and imported again gets them all back, as it is
+earned, never lowered), the best score at each speed, the history of the last 200 runs, the
+steps passed on the practice ladder and the best warm-ups on its passages' notes. A piece removed and imported again gets them all back, as it is
 the same piece. Two Gamme windows on the same piece both keep what they add, and a file of a format
 this version does not know is shown as far as it can be read, never changed: what is then played on
 that piece is not kept.
@@ -118,7 +118,17 @@ waiting for you; both hands without the wait; then 60, 75, 90 and 100 %.
 - **Play the whole piece**, or **Leave the ladder**, plays freely with your own settings, the falling
   notes whole again; **Back to the ladder** comes back. Stars are earned there, on the whole piece, not on the ladder.
 
-The ladder listens to a MIDI keyboard: with none plugged in, no step can be passed. A file opened
+**Warm up on its notes**, on the ladder, has you read the passage before you play it: its notes light
+one by one on the score, out of order, sharps and flats included, and you strike their keys. Choose
+the hand, nothing else. There is no clock: a note waits for you. A wrong key says how far off it was
+and shows the right one, and the note comes back a little later. The end names the notes you missed
+and those that took you more than 4 seconds, and your best result is kept for each passage and hand;
+it gives no star and passes no step. A long passage asks twenty notes. **Back to the ladder** (or
+`Escape`) gives the ladder back as it was. The notes are named C D E, or do ré mi if you choose so in
+the settings. A MIDI piece has no score to read, so no warm-up.
+
+The ladder listens to a MIDI keyboard: with none plugged in, no step can be passed and there is no
+warm-up. A file opened
 without importing it has no ladder, as nothing is kept of it.
 
 ## The help

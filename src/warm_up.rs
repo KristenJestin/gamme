@@ -1,0 +1,485 @@
+//! The warm-up on a passage's notes (#27, design §4.5), pure: the notes of the passage asked one by
+//! one on the staff, out of order, for the player to strike their keys.
+//!
+//! - **What is asked**: each note of the hand chosen once, as it is written: the same key on two
+//!   staves, or under two names, is two notes to read. [`SESSION`] at most. Where the passage has a
+//!   note several times, one of its places is drawn.
+//! - **No clock**: a note waits for as long as it takes. One found after [`SLOW`] is said slow at the
+//!   end; the time a keyboard is away is not counted ([`WarmUp::hold`]).
+//! - **A wrong key** stays until the note's own is struck. The note comes back [`LATER`] notes later,
+//!   or last, and again as often as it is missed; what is counted is the first time.
+//! - It is no run: the judge, the ladder and the stars hear nothing of it.
+
+use std::collections::VecDeque;
+use std::ops::Range;
+use std::time::{Duration, Instant};
+
+use crate::judge::Grade;
+use crate::practice::Playing;
+use crate::score::Score;
+use crate::spelling::{Accidental, Pitch};
+use crate::timeline::{Hand, Timeline};
+
+/// The most notes of a warm-up: a first guess, to be adjusted by playing.
+pub const SESSION: usize = 20;
+
+/// A note found after more than this was slow: a first guess too.
+pub const SLOW: Duration = Duration::from_secs(4);
+
+/// A note missed is the third to come after it.
+const LATER: usize = 3;
+
+/// How long a note found stays lit before the next.
+pub const FOUND: Duration = Duration::from_millis(900);
+
+/// A note of the passage, as it is read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Read {
+    pub key: u8,
+    pub hand: Hand,
+    /// Its staff, by its part in the timeline.
+    pub part: u16,
+    /// The engraved note's id.
+    pub element: String,
+    pub pitch: Pitch,
+    pub accidental: Accidental,
+    /// Its steps above its staff's bottom line; none when its staff has not five lines.
+    pub place: Option<i16>,
+}
+
+impl Read {
+    /// Whether the two are read the same way: one note to ask.
+    fn same(&self, other: &Self) -> bool {
+        (self.key, self.part, self.pitch, self.place)
+            == (other.key, other.part, other.pitch, other.place)
+    }
+}
+
+/// The notes of `measures` (in the order of play) that can be asked, in the piece's order. One whose
+/// name the score does not say, or that sounds elsewhere than it is written, cannot.
+pub fn notes<'a>(
+    timeline: &'a Timeline,
+    score: &'a Score,
+    measures: Range<usize>,
+) -> impl Iterator<Item = Read> + 'a {
+    timeline
+        .notes()
+        .iter()
+        .filter(move |note| measures.contains(&(note.measure as usize)))
+        .filter_map(|note| {
+            let element = timeline.element(note)?;
+            let written = score.reading(element)?;
+            Some(Read {
+                key: note.key,
+                hand: note.hand,
+                part: note.part,
+                element: element.to_owned(),
+                pitch: Pitch::of(written.letter, written.alter, note.key)?,
+                accidental: written.accidental,
+                place: written.place,
+            })
+        })
+}
+
+/// Whether `playing` plays the notes of `hand`.
+pub fn plays(playing: Playing, hand: Hand) -> bool {
+    match playing {
+        Playing::Right => hand == Hand::Right,
+        Playing::Left => hand == Hand::Left,
+        Playing::Both => true,
+        Playing::Listen => false,
+    }
+}
+
+/// How a note went, the first time it was asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Right,
+    /// Right, after more than [`SLOW`].
+    Slow,
+    Missed,
+}
+
+/// Where the note asked stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Asked,
+    /// This key was struck for it last.
+    Wrong(u8),
+    Right,
+}
+
+/// What a warm-up that is over says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    /// The notes right the first time, slow ones included.
+    pub right: u32,
+    pub of: u32,
+}
+
+/// A warm-up, from its first note to its end.
+#[derive(Clone, Debug)]
+pub struct WarmUp {
+    /// The notes, in the order they are asked first.
+    asked: Vec<Read>,
+    /// How each went; none for those to come.
+    marks: Vec<Option<Mark>>,
+    /// The first wrong key struck for each.
+    struck: Vec<Option<u8>>,
+    /// The note asked now, by its place in `asked`, and those to come after it.
+    now: usize,
+    next: VecDeque<usize>,
+    status: Status,
+    /// Whether a wrong key was struck since it was asked.
+    missed: bool,
+    /// When it was asked; none while no keyboard is there.
+    since: Option<Instant>,
+    over: bool,
+}
+
+/// Numbers that look drawn at random, the same ones for the same seed (SplitMix64).
+struct Draw(u64);
+
+impl Draw {
+    /// One under `end`.
+    fn under(&mut self, end: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) % end.max(1) as u64) as usize
+    }
+}
+
+impl WarmUp {
+    /// The warm-up of `playing` on `notes`, in the piece's order; none when that hand has none of
+    /// them. `seed` draws the order; the first note is asked at `now`.
+    pub fn new(notes: &[Read], playing: Playing, seed: u64, now: Instant) -> Option<Self> {
+        let mut draw = Draw(seed);
+        // Each note to ask: its place in the piece's order, and all where it is.
+        let mut groups: Vec<(usize, Vec<&Read>)> = Vec::new();
+        for note in notes.iter().filter(|note| plays(playing, note.hand)) {
+            match groups.iter_mut().find(|(_, places)| places[0].same(note)) {
+                Some((_, places)) => places.push(note),
+                None => groups.push((groups.len(), vec![note])),
+            }
+        }
+        for at in (1..groups.len()).rev() {
+            groups.swap(at, draw.under(at + 1));
+        }
+        groups.truncate(SESSION);
+        // Drawn in the piece's own order, the tune would say the notes.
+        if groups.len() > 1 && groups.is_sorted_by_key(|(place, _)| *place) {
+            groups.rotate_left(1);
+        }
+        let asked: Vec<Read> = groups
+            .iter()
+            .map(|(_, places)| places[draw.under(places.len())].clone())
+            .collect();
+        if asked.is_empty() {
+            return None;
+        }
+        Some(Self {
+            marks: vec![None; asked.len()],
+            struck: vec![None; asked.len()],
+            now: 0,
+            next: (1..asked.len()).collect(),
+            asked,
+            status: Status::Asked,
+            missed: false,
+            since: Some(now),
+            over: false,
+        })
+    }
+
+    /// The note asked now; the last one once it is over.
+    pub fn note(&self) -> &Read {
+        &self.asked[self.now]
+    }
+
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    pub fn over(&self) -> bool {
+        self.over
+    }
+
+    /// Whether the note asked is one missed that comes back.
+    pub fn again(&self) -> bool {
+        self.marks[self.now].is_some() && self.status == Status::Asked
+    }
+
+    pub fn marks(&self) -> &[Option<Mark>] {
+        &self.marks
+    }
+
+    /// The note asked now, by its place in [`WarmUp::marks`].
+    pub fn at(&self) -> usize {
+        self.now
+    }
+
+    /// How many notes were asked so far, the one asked now included.
+    pub fn count(&self) -> usize {
+        let done = self.marks.iter().flatten().count();
+        done + usize::from(self.marks[self.now].is_none())
+    }
+
+    /// Those that went `mark`, each with the first wrong key struck for it.
+    pub fn went(&self, mark: Mark) -> impl Iterator<Item = (&Read, Option<u8>)> {
+        self.asked
+            .iter()
+            .zip(&self.marks)
+            .zip(&self.struck)
+            .filter(move |((_, went), _)| **went == Some(mark))
+            .map(|((note, _), struck)| (note, *struck))
+    }
+
+    pub fn outcome(&self) -> Outcome {
+        let missed = self.went(Mark::Missed).count();
+        Outcome {
+            right: (self.asked.len() - missed) as u32,
+            of: self.asked.len() as u32,
+        }
+    }
+
+    /// `key` was struck at `at`: what it was, or none when nothing was asked then.
+    pub fn strike(&mut self, key: u8, at: Instant) -> Option<Grade> {
+        // One struck before the note was shown was not for it.
+        let early = self.since.is_some_and(|since| at < since);
+        if self.over || self.status == Status::Right || early {
+            return None;
+        }
+        if key != self.note().key {
+            self.status = Status::Wrong(key);
+            self.missed = true;
+            self.struck[self.now].get_or_insert(key);
+            self.marks[self.now].get_or_insert(Mark::Missed);
+            return Some(Grade::Wrong);
+        }
+        let slow = self
+            .since
+            .is_some_and(|since| at.saturating_duration_since(since) > SLOW);
+        self.marks[self.now].get_or_insert(if slow { Mark::Slow } else { Mark::Right });
+        self.status = Status::Right;
+        Some(Grade::Perfect)
+    }
+
+    /// The note found gives way to the next, asked at `now`, or the warm-up is over.
+    pub fn advance(&mut self, now: Instant) {
+        if self.over || self.status != Status::Right {
+            return;
+        }
+        if std::mem::take(&mut self.missed) {
+            let later = (LATER - 1).min(self.next.len());
+            self.next.insert(later, self.now);
+        }
+        match self.next.pop_front() {
+            Some(next) => {
+                self.now = next;
+                self.status = Status::Asked;
+                self.since = Some(now);
+            }
+            None => self.over = true,
+        }
+    }
+
+    /// Whether the time stands still, no keyboard being there.
+    pub fn held(&self) -> bool {
+        self.since.is_none()
+    }
+
+    /// The keyboard went at `now`, or came back when `there`: the note asked counts from then.
+    pub fn hold(&mut self, there: bool, now: Instant) {
+        self.since = there.then_some(now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A note of the right hand's staff, `at` its place in the piece.
+    fn read(at: usize, key: u8, hand: Hand) -> Read {
+        let letters = [0, 0, 1, 2, 2, 3, 3, 4, 4, 5, 6, 6];
+        let alters = [0, 1, 0, -1, 0, 0, 1, 0, 1, 0, -1, 0];
+        let of = usize::from(key % 12);
+        Read {
+            key,
+            hand,
+            part: u16::from(hand == Hand::Left),
+            element: format!("n{at}"),
+            pitch: Pitch::of(letters[of], alters[of], key).unwrap(),
+            accidental: Accidental::Signature,
+            place: Some(0),
+        }
+    }
+
+    fn keys(keys: &[u8]) -> Vec<Read> {
+        let notes = keys.iter().enumerate();
+        notes.map(|(at, &key)| read(at, key, Hand::Right)).collect()
+    }
+
+    fn warm_up(notes: &[Read], seed: u64) -> WarmUp {
+        WarmUp::new(notes, Playing::Right, seed, Instant::now()).unwrap()
+    }
+
+    /// Strikes the note asked, after `wait`, and goes to the next.
+    fn find(warm: &mut WarmUp, wait: Duration) {
+        let at = warm.since.unwrap() + wait;
+        assert_eq!(warm.strike(warm.note().key, at), Some(Grade::Perfect));
+        warm.advance(at + FOUND);
+    }
+
+    /// The keys asked from now to the end, each found at once.
+    fn rest(warm: &mut WarmUp) -> Vec<u8> {
+        let mut asked = Vec::new();
+        while !warm.over() {
+            asked.push(warm.note().key);
+            find(warm, Duration::ZERO);
+        }
+        asked
+    }
+
+    #[test]
+    fn each_note_of_the_passage_is_asked_once_out_of_order() {
+        let tune = [
+            74, 67, 69, 71, 72, 74, 67, 67, 76, 72, 74, 76, 78, 79, 67, 67,
+        ];
+        for seed in 0..200 {
+            let asked = rest(&mut warm_up(&keys(&tune), seed));
+            let mut sorted = asked.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, [67, 69, 71, 72, 74, 76, 78, 79], "seed {seed}");
+            assert_ne!(asked, [74, 67, 69, 71, 72, 76, 78, 79], "the tune's order");
+        }
+        // Two notes only: never as they come in the piece.
+        for seed in 0..20 {
+            assert_eq!(rest(&mut warm_up(&keys(&[60, 62]), seed)), [62, 60]);
+        }
+    }
+
+    #[test]
+    fn a_long_passage_asks_twenty_notes_and_a_short_one_those_it_has() {
+        let long: Vec<u8> = (40..80).collect();
+        assert_eq!(warm_up(&keys(&long), 7).outcome().of, 20);
+        assert_eq!(warm_up(&keys(&[60, 62, 60]), 7).outcome().of, 2);
+        assert_eq!(rest(&mut warm_up(&keys(&[60]), 7)), [60]);
+    }
+
+    #[test]
+    fn only_the_hand_chosen_is_asked_and_one_with_no_note_has_no_warm_up() {
+        let mut notes = keys(&[72, 74]);
+        assert!(WarmUp::new(&notes, Playing::Left, 1, Instant::now()).is_none());
+        assert!(WarmUp::new(&[], Playing::Both, 1, Instant::now()).is_none());
+        notes.push(read(2, 48, Hand::Left));
+        let of = |playing| {
+            let warm = WarmUp::new(&notes, playing, 1, Instant::now()).unwrap();
+            warm.outcome().of
+        };
+        assert_eq!(of(Playing::Right), 2);
+        assert_eq!(of(Playing::Left), 1);
+        assert_eq!(of(Playing::Both), 3);
+    }
+
+    #[test]
+    fn a_key_read_two_ways_is_two_notes() {
+        let mut notes = keys(&[60]);
+        notes.push(read(1, 60, Hand::Left));
+        let mut flat = read(2, 61, Hand::Right);
+        notes.push(flat.clone());
+        flat.pitch = Pitch::of(1, -1, 61).unwrap();
+        notes.push(flat);
+        let warm = WarmUp::new(&notes, Playing::Both, 3, Instant::now()).unwrap();
+        assert_eq!(warm.outcome().of, 4);
+    }
+
+    #[test]
+    fn a_dense_chord_is_read_note_by_note() {
+        let chord = [48, 52, 55, 58, 60, 64, 67, 70];
+        let mut warm = warm_up(&keys(&chord), 5);
+        let mut asked = rest(&mut warm);
+        asked.sort_unstable();
+        assert_eq!(asked, chord);
+        assert_eq!(warm.outcome(), Outcome { right: 8, of: 8 });
+    }
+
+    #[test]
+    fn a_note_missed_waits_for_its_key_and_comes_back_three_notes_later() {
+        let mut warm = warm_up(&keys(&[60, 62, 64, 65, 67, 69]), 11);
+        let missed = warm.note().key;
+        let at = warm.since.unwrap();
+        assert_eq!(warm.strike(100, at), Some(Grade::Wrong));
+        assert_eq!(warm.status(), Status::Wrong(100));
+        warm.advance(at);
+        assert_eq!(warm.note().key, missed, "it waits");
+        assert_eq!(warm.strike(101, at), Some(Grade::Wrong));
+        find(&mut warm, Duration::ZERO);
+        let after = rest(&mut warm);
+        assert_eq!(after.len(), 6);
+        assert_eq!(after[2], missed);
+        assert_eq!(after.iter().filter(|&&key| key == missed).count(), 1);
+        // Counted once, by what was struck first.
+        assert_eq!(warm.outcome(), Outcome { right: 5, of: 6 });
+        let went: Vec<_> = warm.went(Mark::Missed).map(|(n, s)| (n.key, s)).collect();
+        assert_eq!(went, [(missed, Some(100))]);
+    }
+
+    #[test]
+    fn a_note_missed_last_or_again_comes_back_all_the_same() {
+        let mut warm = warm_up(&keys(&[60, 62]), 1);
+        find(&mut warm, Duration::ZERO);
+        for _ in 0..3 {
+            let at = warm.since.unwrap();
+            warm.strike(100, at);
+            find(&mut warm, Duration::ZERO);
+            assert!(!warm.over());
+            assert!(warm.again());
+        }
+        find(&mut warm, Duration::ZERO);
+        assert!(warm.over());
+        assert_eq!(warm.outcome(), Outcome { right: 1, of: 2 });
+    }
+
+    #[test]
+    fn a_note_found_late_is_slow_and_right_all_the_same() {
+        let mut warm = warm_up(&keys(&[60, 62, 64]), 2);
+        find(&mut warm, SLOW);
+        let slow = warm.note().key;
+        find(&mut warm, SLOW + Duration::from_millis(1));
+        // However long it takes, nothing else happens.
+        find(&mut warm, Duration::ZERO);
+        let went: Vec<_> = warm.went(Mark::Slow).map(|(note, _)| note.key).collect();
+        assert_eq!(went, [slow]);
+        assert_eq!(warm.outcome(), Outcome { right: 3, of: 3 });
+    }
+
+    #[test]
+    fn the_time_without_a_keyboard_is_not_the_note_s() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let start = warm.since.unwrap();
+        let minute = Duration::from_secs(60);
+        warm.hold(false, start);
+        warm.hold(true, start + minute);
+        assert_eq!(
+            warm.strike(warm.note().key, start + minute + SLOW),
+            Some(Grade::Perfect)
+        );
+        assert_eq!(warm.went(Mark::Slow).count(), 0);
+    }
+
+    #[test]
+    fn a_key_struck_between_two_notes_is_for_none() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let start = warm.since.unwrap();
+        warm.strike(warm.note().key, start);
+        assert_eq!(warm.strike(100, start), None, "the note is found already");
+        warm.advance(start + FOUND);
+        // Struck before the note was shown, read after.
+        assert_eq!(warm.strike(100, start + FOUND / 2), None);
+        assert_eq!(warm.status(), Status::Asked);
+        find(&mut warm, Duration::ZERO);
+        assert_eq!(warm.strike(100, start + FOUND * 4), None, "it is over");
+        assert_eq!(warm.outcome(), Outcome { right: 2, of: 2 });
+    }
+}
