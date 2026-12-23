@@ -79,9 +79,11 @@ struct Read {
     names: Vec<String>,
     /// What its bars are engraved from, kept only for the piece whose bars are shown.
     source: Option<(Kind, String)>,
-    /// The bars engraved last, by those asked: none when they could not be, which is not tried again.
-    drawn: Mutex<Option<(Range<usize>, Option<Arc<Excerpt>>)>>,
+    drawn: Mutex<Option<Drawn>>,
 }
+
+/// The bars engraved last, by those asked: none when they could not be, which is not tried again.
+type Drawn = (Range<usize>, Option<Arc<Excerpt>>);
 
 /// Where a piece's file is.
 #[derive(Clone)]
@@ -216,7 +218,7 @@ impl Read {
             return bars.clone();
         }
         let started = meter::start();
-        let engraved = engraver().draw(*kind, score, Layout::Bars(measures.clone()), left);
+        let engraved = engraver().draw_as(*kind, score, Layout::Bars(measures.clone()), left);
         meter::work(started, "the bars of what comes next engraved");
         if engraved.as_ref().is_err_and(|fault| *fault == Fault::Left) {
             return None;
@@ -428,7 +430,7 @@ mod tests {
     /// The bars on the first line of what `source` gives for `measures`, as the score prints them.
     fn on_the_line(source: &(Kind, String), measures: std::ops::Range<usize>) -> Vec<String> {
         let layout = Layout::Bars(measures);
-        let engraved = engraver().draw(source.0, &source.1, layout, &Left::default());
+        let engraved = engraver().draw_as(source.0, &source.1, layout, &Left::default());
         let score = Score::place(engraved.unwrap().unwrap()).unwrap();
         let line = score.measures()[0].clone();
         let of_line = score

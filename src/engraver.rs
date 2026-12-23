@@ -168,12 +168,22 @@ impl Engraver {
 
     /// The same, given up once the piece is `left`.
     pub fn engrave_until(&self, kind: Kind, score: String, left: &Left) -> Result<Engraved> {
-        self.draw(kind, &score, Layout::Pages, left)
+        self.draw(kind, &score, left)
             .unwrap_or_else(|fault| Err(fault.to_string()))
     }
 
     /// The same, a fault of the process told from the refusal of the score.
     pub fn draw(
+        &self,
+        kind: Kind,
+        score: &str,
+        left: &Left,
+    ) -> std::result::Result<Result<Engraved>, Fault> {
+        self.draw_as(kind, score, Layout::Pages, left)
+    }
+
+    /// The same, laid out otherwise than the play screen's pages.
+    pub fn draw_as(
         &self,
         kind: Kind,
         score: &str,
@@ -3543,7 +3553,7 @@ mod tests {
         let before = whole();
         assert!(before.iter().flatten().any(|&byte| byte > 0), "nothing");
         let (layout, left) = (Layout::Bars(0..2), Left::default());
-        let bars = engraver.draw(Kind::MusicXml, &score, layout, &left);
+        let bars = engraver.draw_as(Kind::MusicXml, &score, layout, &left);
         let bars = drawn(bars.unwrap().unwrap());
         assert!(before == whole(), "the pages changed");
         assert!(before != bars, "the bars are not drawn apart");
