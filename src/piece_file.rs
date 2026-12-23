@@ -214,7 +214,90 @@ fn too_much(document: &Document) -> Option<&'static str> {
         true => mei_makes_sense(document),
         false => musicxml_makes_sense(document),
     };
-    (!sound).then_some("holds a number or a reference that no score has")
+    if !sound {
+        return Some("holds a number or a reference that no score has");
+    }
+    (!parts_go_together(document)).then_some(
+        "has parts that do not hold the same measures, and whose numbers do not say which go together",
+    )
+}
+
+/// Whether Verovio puts the measures of the parts together as they are played: by their place when a
+/// part has as many as the first (`build.rs` of verovio-sys), else by their numbers. Those of a part
+/// with an upbeat the other lacks may lead a measure astray: they are to say it all.
+fn parts_go_together(document: &Document) -> bool {
+    /// A measure's number, and how long it is, in quarter notes.
+    type Measure<'a> = (&'a str, f64);
+    fn by_number(first: &[Measure], part: &[Measure]) -> bool {
+        let places: HashMap<_, _> = first
+            .iter()
+            .enumerate()
+            .map(|(place, (number, _))| (*number, place))
+            .collect();
+        let numbers: HashSet<_> = part.iter().map(|(number, _)| *number).collect();
+        if places.len() < first.len() || numbers.len() < part.len() {
+            return false;
+        }
+        // One that goes on after the end of the first, or that lacks some of its measures.
+        let follows = if part.len() > first.len() {
+            first.iter().zip(part).all(|(one, other)| one.0 == other.0)
+        } else {
+            let found: Option<Vec<_>> = part.iter().map(|(number, _)| places.get(number)).collect();
+            found.is_some_and(|found| found.is_sorted())
+        };
+        // An upbeat is shorter than the measure of its number in a part that has none.
+        let as_long = |number: &str| {
+            let of = |part: &[Measure]| part.iter().find(|it| it.0 == number).map(|it| it.1);
+            of(first)
+                .zip(of(part))
+                .is_none_or(|(one, other)| (one - other).abs() < 1e-6)
+        };
+        follows && as_long(first[0].0) && as_long(part[0].0)
+    }
+
+    let root = document.root_element();
+    let named = |id| {
+        root.children()
+            .find(|node| is(node, "part") && node.attribute("id") == id)
+    };
+    // They are read in the order of the list. How many divisions make a quarter note is said once for
+    // all of them, or again.
+    let mut divisions = 1;
+    let mut parts = document
+        .descendants()
+        .filter(|node| is(node, "score-part"))
+        .filter_map(|listed| named(listed.attribute("id")))
+        .map(|part| {
+            let mut measures: Vec<Measure> = Vec::new();
+            for measure in part.children().filter(|node| is(node, "measure")) {
+                let number = measure.attribute("number").unwrap_or_default();
+                measures.push((number, lasts(measure, &mut divisions)));
+            }
+            measures
+        })
+        .filter(|part| !part.is_empty());
+    let Some(first) = parts.next() else {
+        return true;
+    };
+    parts.all(|part| part.len() == first.len() || by_number(&first, &part))
+}
+
+/// How long a measure is, in quarter notes: as far as what it holds goes.
+fn lasts(measure: Node, divisions: &mut i64) -> f64 {
+    let (mut at, mut end) = (0.0_f64, 0.0_f64);
+    for node in measure.children() {
+        let said = |name: &str| child(node, name).and_then(number);
+        let long = said("duration").unwrap_or(0) as f64 / *divisions as f64;
+        match node.tag_name().name() {
+            "attributes" => *divisions = said("divisions").unwrap_or(*divisions).max(1),
+            "backup" => at = (at - long).max(0.0),
+            "forward" => at += long,
+            "note" if child(node, "chord").is_none() => at += long,
+            _ => {}
+        }
+        end = end.max(at);
+    }
+    end
 }
 
 /// The number a text starts with, as Verovio's parser reads it: 0 for none, as after a blank that is

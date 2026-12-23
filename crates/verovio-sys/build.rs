@@ -205,7 +205,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 40] = [
+const CORRECTIONS: [(&str, &str); 42] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -240,6 +240,8 @@ const CORRECTIONS: [(&str, &str); 40] = [
     PLAYED_COUNTED,
     REST_OF_NO_MEASURE,
     MEASURE_BY_PLACE,
+    MEASURE_PLACED,
+    MEASURES_COUNTED,
     DIVISIONS_OF_NONE,
     CLEF_COUNTED,
     PASSED_COUNTED,
@@ -343,6 +345,11 @@ const KEPT_ASIDE: (&str, &str) = (
     thread_local std::map<const Object *, int> t_read;
     thread_local int t_readCount = 0;
     thread_local int t_written = 0;
+    // The measures of the score by their place, how many the first part has, and whether the part read
+    // has as many.
+    thread_local std::vector<Measure *> t_places;
+    thread_local size_t t_measures = 0;
+    thread_local bool t_asMany = true;
 
     // What is written that the score does not hold itself: so much of it is no score's.
     void CountWritten(int count)
@@ -635,28 +642,43 @@ const REST_OF_NO_MEASURE: (&str, &str) = (
     "const int multiRestLength = std::max(multiRestNode.text().as_int(), 1);",
 );
 
-/// The measures of a part are put with those of the same number. One whose number no other has was left
-/// out, and one of a number its part gave already was put on it: they are put with those of the same
-/// place, when it is free.
+/// The measures of a part are put with those of the same number. A part that counts otherwise, from its
+/// upbeat or not, was moved by one, and what had no place left was left out. A part of as many measures
+/// as the first is put with it measure by measure, whatever their numbers. They say only which measures
+/// another part lacks, and Gamme refuses one they do not say it of (`piece_file.rs`).
 const MEASURE_BY_PLACE: (&str, &str) = (
     "        if (existingMeasure) {\n",
     r"        const Staff *itsStaff = vrv_cast<const Staff *>(measure->GetFirst(STAFF));
         const auto isFree = [itsStaff](Measure *one) {
             AttNIntegerComparison same(STAFF, itsStaff ? itsStaff->GetN() : -1);
-            return !one->FindDescendantByComparison(&same, 1);
+            return one && !one->FindDescendantByComparison(&same, 1);
         };
-        if (!existingMeasure || !isFree(existingMeasure)) {
-            existingMeasure = NULL;
-            for (Object *object : section->GetChildren()) {
-                if (!object->Is(MEASURE)) continue;
-                Measure *one = vrv_cast<Measure *>(object);
-                if (m_measureCounts.at(one) == i) {
-                    if (isFree(one)) existingMeasure = one;
-                    break;
-                }
-            }
-        }
+        Measure *there = (i < (int)t_places.size()) ? t_places[i] : NULL;
+        if (t_asMany) existingMeasure = there;
+        if (!isFree(existingMeasure)) existingMeasure = NULL;
         if (existingMeasure) {
+",
+);
+
+const MEASURE_PLACED: (&str, &str) = (
+    "        section->AddChild(measure);\n        contentMeasure = measure;\n",
+    r"        section->AddChild(measure);
+        contentMeasure = measure;
+        if ((int)t_places.size() <= i) t_places.resize(i + 1, NULL);
+        t_places[i] = measure;
+",
+);
+
+const MEASURES_COUNTED: (&str, &str) = (
+    "    int i = 0;\n    for (pugi::xpath_node_set::const_iterator it = measures.begin(); it != measures.end(); ++it) {\n        pugi::xpath_node xmlMeasure = *it;\n",
+    r"    if (section->GetChildCount(MEASURE) == 0) {
+        t_places.clear();
+        t_measures = measures.size();
+    }
+    t_asMany = (measures.size() == t_measures);
+    int i = 0;
+    for (pugi::xpath_node_set::const_iterator it = measures.begin(); it != measures.end(); ++it) {
+        pugi::xpath_node xmlMeasure = *it;
 ",
 );
 
