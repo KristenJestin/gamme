@@ -57,7 +57,7 @@ const CORRECTED: [(&str, &[(&str, &str)]); 8] = [
     ("src/horizontalaligner.cpp", &[PLACE_FAR_AWAY]),
     (
         "src/expansionmap.cpp",
-        &[COPIES_FROM_NONE, COPIES_COUNTED],
+        &[COPIES_FROM_NONE, COPIES_COUNTED, COPIES_OF_THEMSELVES],
     ),
     ("src/midibuilder.cpp", &[BEAT_ENDS]),
 ];
@@ -249,11 +249,13 @@ const CORRECTIONS: [(&str, &str); 40] = [
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 4] = [
+const TIMING_CORRECTIONS: [(&str, &str); 6] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
     BEAT_LENGTH,
+    TREMOLO_FROM_NONE,
+    TREMOLO_COUNTED,
 ];
 
 /// Verovio reads a hidden rest without a written value (`<type>`), as a silent voice is often
@@ -685,9 +687,15 @@ const COPIES_FROM_NONE: (&str, &str) = (
 const COPIES_COUNTED: (&str, &str) = (
     "    auto list = m_map.find(origXmlId);\n",
     r#"    auto list = m_map.find(origXmlId);
-    t_named += (list != m_map.end()) ? 2 * list->second.size() : 4;
+    t_named += ((list != m_map.end()) ? 2 * list->second.size() : 4) * (1 + newXmlId.size() / 32);
     if (t_named > 2000000) throw std::runtime_error("its repeats never end");
 "#,
+);
+
+/// A note named as the copy of another is in the list of its own copies, which grew as it was read.
+const COPIES_OF_THEMSELVES: (&str, &str) = (
+    "        for (std::string s : list->second) {\n",
+    "        const std::vector<std::string> before = list->second;\n        for (const std::string &s : before) {\n",
 );
 
 /// A clef is written in each voice of its staff.
@@ -738,6 +746,21 @@ const BEAT_ENDS: (&str, &str) = (
         const bool ends = event.isNoteOff() && (event.tick > firstTick);
         if (starts || ends) {
 ",
+);
+
+/// A tremolo is played as the notes it stands for: as many as its tuplet says, for each note. All
+/// together they are five times the notes a score may have.
+const TREMOLO_FROM_NONE: (&str, &str) = (
+    "InitMIDIFunctor::InitMIDIFunctor() : ConstFunctor()\n{\n",
+    "static thread_local long long t_trembled = 0;\n\nInitMIDIFunctor::InitMIDIFunctor() : ConstFunctor()\n{\n    t_trembled = 0;\n",
+);
+
+const TREMOLO_COUNTED: (&str, &str) = (
+    "        if (multiplicity < 1 || totalInQuarterDur <= 0.0) return;\n",
+    r#"        if (multiplicity < 1 || totalInQuarterDur <= 0.0) return;
+        t_trembled += multiplicity;
+        if (t_trembled > 1000000) throw std::runtime_error("its tremolos never end");
+"#,
 );
 
 /// Verovio counts time in fractions of two ints, which overflowed: a time that is none, or one before

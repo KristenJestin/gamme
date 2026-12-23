@@ -286,8 +286,10 @@ fn musicxml_makes_sense(document: &Document) -> bool {
     /// The most of all that a part has in a measure, notes included; of those the measure is gone
     /// through for each; and of the ties of its notes, two for each.
     const MAX_HELD: usize = 10_000;
-    const MAX_CHANGES: usize = 500;
+    const MAX_CHANGES: usize = 2_000;
     const MAX_TIES: usize = 4_000;
+    /// The most notes in the time of others.
+    const MAX_RATIO: i64 = 1_000;
 
     // It reads the names as they are written: a prefixed one is another element for it.
     let input = document.input_text();
@@ -425,6 +427,7 @@ fn musicxml_makes_sense(document: &Document) -> bool {
                     "multiple-rest" => holds(0..=10_000),
                     "repeat" => (0..=32).contains(&said("times")),
                     "print" => (0..=1_000).contains(&said("blank-page")),
+                    "actual-notes" | "normal-notes" | "tuplet-number" => holds(0..=MAX_RATIO),
                     "attributes" | "clef" | "ending" | "octave-shift" => {
                         changes += 1;
                         true
