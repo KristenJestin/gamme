@@ -81,8 +81,8 @@ pub struct Job {
     /// The names of those that were here at some time since it started, whatever they came from, but
     /// for one the player asked for again once it was removed.
     here: HashSet<String>,
-    /// Those of `here` removed since, for its thread, which leaves them out when their turn comes:
-    /// for good, as one asked for again is downloaded alone.
+    /// Those of `here` removed since, for its thread, which leaves them out when their turn comes, or
+    /// their file: for good, as one asked for again is downloaded alone.
     gone: Arc<Mutex<HashSet<String>>>,
     pub running: bool,
     /// Tells it from another: the steps of one that was put away are not the next one's.
@@ -664,7 +664,7 @@ impl Shelf {
                 self.fetches.remove(&(id, key));
                 self.arrived(*piece);
             }
-            Step::Removed(key) => {
+            Step::Unwanted(key) => {
                 job.total -= 1;
                 let place = (id, key);
                 // Asked for again, it has a download of its own, or what that one said.
@@ -702,8 +702,8 @@ impl Shelf {
             let detail =
                 format!("{here} of {all} pieces are here. The others can be downloaded later.");
             toast(Toast::success("Download stopped").detail(detail), cx);
-        } else if job.total == 0 {
-            // Each was removed before its new file came: nothing to say of it.
+        } else if job.arrived == 0 && job.failed.is_empty() {
+            // Each was removed before its file came, or was here already: nothing to say of it.
         } else if job.failed.is_empty() {
             toast(
                 Toast::success(format!("Downloaded {}", pieces(job.arrived)))
@@ -803,7 +803,12 @@ impl Shelf {
         let (Some(library), Some(piece)) = (self.library.clone(), piece.cloned()) else {
             return;
         };
-        // Now: its turn in a job may come before the library is read again.
+        // Now: its turn in a job, or its file, may come before the library is read again.
+        for row in self.rows.iter().filter(|row| row.stand.piece() == Some(id)) {
+            if let Some(cancel) = self.alone.get(&row.place) {
+                cancel.cancel();
+            }
+        }
         if let Some(job) = &self.job {
             let its = |row: &&Row| row.place.0 == job.repository && row.stand.piece() == Some(id);
             let keys = self.rows.iter().filter(its).map(|row| row.place.1.clone());
@@ -912,11 +917,7 @@ impl Shelf {
 /// The title and composer of a piece as they can be shown: an older Gamme kept them with what hides
 /// or reorders a text. Its file stays as it is.
 fn clean(piece: &mut Piece) {
-    let title = piece_file::shown(&piece.title);
-    // One that has nothing to show is left for what it is.
-    if !title.is_empty() {
-        piece.title = title;
-    }
+    piece.title = piece.shown_title();
     let composer = piece.composer.as_deref().map(piece_file::shown);
     piece.composer = composer.filter(|composer| !composer.is_empty());
 }

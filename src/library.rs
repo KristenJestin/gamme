@@ -164,10 +164,11 @@ pub fn open_score(file: &Path) -> Result<(Kind, Vec<u8>), ImportError> {
 }
 
 /// Where a downloaded file goes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub enum Spot<'a> {
-    /// The piece of this id, made when it is not there.
-    At(&'a str),
+    /// The piece of this id, made when it is not there: unless the player removed it while its file
+    /// came, which is asked in the library's turn, or has that very file as another piece.
+    At(&'a str, &'a dyn Fn() -> bool),
     /// The piece of this id, which was there when its new file was asked for: removed since, it does
     /// not come back.
     Of(&'a str),
@@ -237,7 +238,7 @@ impl Library {
         if let Some(already) = self.with_file(&sum).or_else(|| self.piece(&id)) {
             return Err(refuse(format!(
                 "is already in the library, as “{}”",
-                already.title
+                already.shown_title()
             )));
         }
         let title = found.title.unwrap_or_else(|| stem(&name));
@@ -265,8 +266,9 @@ impl Library {
     }
 
     /// Puts a file downloaded from a repository in place, at `spot`: a new piece, or the new file of
-    /// the one that is there, which keeps all the player made of it; `NotFound` for one that is no
-    /// longer there ([`Spot::Of`]). `found` is what `piece_file` read in `bytes`.
+    /// the one that is there, which keeps all the player made of it; `NotFound` for one that was
+    /// removed meanwhile. A file that came by another way since is not kept twice: the piece it is
+    /// is given back. `found` is what `piece_file` read in `bytes`.
     pub fn place(
         &self,
         spot: Spot,
@@ -276,17 +278,26 @@ impl Library {
         found: &piece_file::Read,
         bytes: &[u8],
     ) -> io::Result<Piece> {
-        let (Spot::At(id) | Spot::Of(id)) = spot;
+        let (Spot::At(id, _) | Spot::Of(id)) = spot;
         check_id(id)?;
         // A removal takes its turn too: none comes between this look and the writing.
         let _turn = self.turn()?;
         let folder = self.root.join(id);
         let existing = read_metadata(&folder).ok();
-        if existing.is_none() && matches!(spot, Spot::Of(_)) {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "it was removed meanwhile",
-            ));
+        if existing.is_none() {
+            let removed = match spot {
+                Spot::At(_, removed) => removed(),
+                Spot::Of(_) => true,
+            };
+            if removed {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "it was removed meanwhile",
+                ));
+            }
+            if let Some(piece) = self.with_file(&source.sha256) {
+                return Ok(piece);
+            }
         }
         // Another piece than the one asked for: one the player imported, or another repository's.
         if let Some(Metadata { piece, .. }) = &existing
@@ -297,7 +308,7 @@ impl Library {
         {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("its place is “{}”'s", piece.title),
+                format!("its place is “{}”'s", piece.shown_title()),
             ));
         }
         let Some(read) = existing else {
@@ -694,6 +705,16 @@ impl Drop for Removal {
 }
 
 impl Piece {
+    /// Its title as it can be shown: an older Gamme kept it with what hides or reorders a text. One
+    /// that has nothing to show is left for what it is.
+    pub fn shown_title(&self) -> String {
+        let title = piece_file::shown(&self.title);
+        match title.is_empty() {
+            true => self.title.clone(),
+            false => title,
+        }
+    }
+
     /// Whether its file has this sum. An imported piece keeps it as its id only.
     pub fn has_file(&self, sum: &str) -> bool {
         match &self.source {

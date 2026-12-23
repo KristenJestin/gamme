@@ -311,7 +311,7 @@ pub enum PieceError {
     NotTheOne,
     /// It is, and it is not a score: why, as a phrase that goes after its name.
     NotAScore(String),
-    /// The piece it is a new file of was removed meanwhile: it stays removed.
+    /// The player removed the piece meanwhile: it stays removed.
     Removed,
     Disk(String),
 }
@@ -342,8 +342,8 @@ pub enum Leaving {
 pub enum Step {
     Started(String),
     Arrived(String, Box<Piece>),
-    /// It is no longer wanted: the player removed it before its new file came.
-    Removed(String),
+    /// It is no longer wanted: the player removed it before its file came, or has it already.
+    Unwanted(String),
     Failed(String, PieceError),
 }
 
@@ -620,7 +620,7 @@ impl Repositories {
 
     /// Downloads one piece into the library: a new one, or the new file of one that is there.
     /// Nothing changes in the library until the whole file is here and checked. A piece that is
-    /// there now and removed before that stays removed.
+    /// there now and removed before that stays removed, and so does one whose download is stopped.
     pub fn download(
         &self,
         repository: &Repository,
@@ -628,15 +628,18 @@ impl Repositories {
         cancel: &Cancel,
     ) -> Result<Piece, PieceError> {
         let there = self.downloaded(repository, entry).map(|piece| piece.id);
-        self.fetch(repository, entry, there.as_deref(), cancel)
+        let stopped = || cancel.cancelled();
+        self.fetch(repository, entry, there.as_deref(), &stopped, cancel)
     }
 
-    /// [`download`](Self::download), as the new file of the piece `of` when there is one.
+    /// [`download`](Self::download), as the new file of the piece `of` when there is one. One that
+    /// is `gone` once its file is here, come by another way and removed meanwhile, stays removed.
     fn fetch(
         &self,
         repository: &Repository,
         entry: &Entry,
         of: Option<&str>,
+        gone: &dyn Fn() -> bool,
         cancel: &Cancel,
     ) -> Result<Piece, PieceError> {
         // Not even asked for. It is looked for again once the file is here, as it is put in place.
@@ -657,8 +660,8 @@ impl Repositories {
             .map_err(|why| PieceError::NotAScore(message(&why)))?;
         let _turn = turn();
         // Its repository removed meanwhile, the piece does not come after it.
-        let gone = !repository.own() && self.read(&repository.id).is_none();
-        if gone || cancel.cancelled() {
+        let orphan = !repository.own() && self.read(&repository.id).is_none();
+        if orphan || cancel.cancelled() {
             return Err(PieceError::Web(web::Error::Cancelled));
         }
         let source = source_of(repository, entry);
@@ -667,7 +670,7 @@ impl Repositories {
             Some(id) => Spot::Of(id),
             None => {
                 made = self.id_for(repository, entry);
-                Spot::At(&made)
+                Spot::At(&made, gone)
             }
         };
         self.library
@@ -683,6 +686,7 @@ impl Repositories {
                 (Spot::Of(id), io::ErrorKind::NotFound) if self.library.piece(id).is_none() => {
                     PieceError::Removed
                 }
+                (Spot::At(_, gone), io::ErrorKind::NotFound) if gone() => PieceError::Removed,
                 _ => PieceError::Disk(error.to_string()),
             })
     }
@@ -695,6 +699,13 @@ impl Repositories {
                 .as_ref()
                 .is_some_and(|source| source.repository == repository.id && source.key == entry.key)
         })
+    }
+
+    /// Whether this piece of its repository is here now, with the file its list announces.
+    fn is_here(&self, repository: &Repository, entry: &Entry) -> bool {
+        let pieces = self.library.list();
+        let mut standings = repository.standings(&pieces).into_iter();
+        standings.any(|(it, standing)| it.key == entry.key && matches!(standing, Standing::Here(_)))
     }
 
     /// The id of a piece in the library: the one it has there, else one made of its repository and
@@ -721,9 +732,10 @@ impl Repositories {
 
     /// Downloads those of `wanted` that are missing or changed, one after the other, and says each
     /// step: each its name in the list, with the piece it was seen to be here as, which stays
-    /// removed when it is not there any more. One that is `gone` by its turn, come and removed
-    /// meanwhile, stays removed too. One that fails does not stop the others, unless nobody
-    /// answers any more; a stop leaves what arrived.
+    /// removed when it is not there any more. One that is `gone` before its file is here, come and
+    /// removed meanwhile, stays removed too, and one that is here by its turn is not asked for. One
+    /// that fails does not stop the others, unless nobody answers any more; a stop leaves what
+    /// arrived.
     pub fn download_all(
         &self,
         repository: &Repository,
@@ -750,8 +762,8 @@ impl Repositories {
             if cancel.cancelled() {
                 return;
             }
-            if gone(&entry.key) {
-                said(Step::Removed(entry.key.clone()));
+            if gone(&entry.key) || self.is_here(repository, entry) {
+                said(Step::Unwanted(entry.key.clone()));
                 continue;
             }
             if unanswered >= GIVE_UP {
@@ -760,13 +772,13 @@ impl Repositories {
                 continue;
             }
             said(Step::Started(entry.key.clone()));
-            match self.fetch(repository, entry, of, cancel) {
+            match self.fetch(repository, entry, of, &|| gone(&entry.key), cancel) {
                 Ok(piece) => {
                     unanswered = 0;
                     said(Step::Arrived(entry.key.clone(), Box::new(piece)));
                 }
                 Err(PieceError::Web(web::Error::Cancelled)) => return,
-                Err(PieceError::Removed) => said(Step::Removed(entry.key.clone())),
+                Err(PieceError::Removed) => said(Step::Unwanted(entry.key.clone())),
                 Err(error) => {
                     unanswered = match error {
                         PieceError::Web(web::Error::NoAnswer(_)) => unanswered + 1,
