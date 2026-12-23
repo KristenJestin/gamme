@@ -3129,6 +3129,41 @@ mod tests {
         assert_eq!((kept.history.len(), kept.stars), (1, 3));
     }
 
+    /// Back to the ladder within the tick that ends a run played freely, then what `next` does there
+    /// before that tick: the run is kept.
+    fn kept_once_back_to_the_ladder(cx: &mut TestAppContext, next: impl FnOnce(&mut Table<'_>)) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        table.click("transport-ladder");
+        next(&mut table);
+        table.tick();
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 3), "the run is lost");
+    }
+
+    #[gpui_kit::test]
+    fn the_ladder_started_within_the_tick_that_ends_the_piece_keeps_its_run(
+        cx: &mut TestAppContext,
+    ) {
+        kept_once_back_to_the_ladder(cx, |table| {
+            table.press("space");
+            assert!(table.playing());
+            assert!(table.played().2.is_some(), "the ladder leads");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_ladder_left_within_the_tick_that_ends_the_piece_keeps_its_run(cx: &mut TestAppContext) {
+        kept_once_back_to_the_ladder(cx, |table| table.click("rail-leave"));
+    }
+
+    #[gpui_kit::test]
+    fn the_whole_piece_asked_within_the_tick_that_ends_it_keeps_its_run(cx: &mut TestAppContext) {
+        kept_once_back_to_the_ladder(cx, |table| {
+            table.click("rail-whole");
+            assert!(table.playing());
+        });
+    }
+
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
     /// it was opened.
     fn off_the_ladder(cx: &mut TestAppContext) -> Table<'_> {
