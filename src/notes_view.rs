@@ -126,20 +126,29 @@ fn say(now: Now) -> Said {
     }
     match warm.status() {
         Status::Wrong(struck) => {
-            let was = fault(note.pitch, note.key, note.accidental, struck, names);
+            let said = fault(note.pitch, note.key, note.accidental, struck, names);
             // "That was F", without how far it was.
-            let was = was.trim_start_matches("That was ");
+            let was = said.trim_start_matches("That was ");
             let was = was.split(['.', ',']).next().unwrap_or(was);
+            // The same name an octave away: how far is all that tells the two apart.
+            let far = (was == note.pitch.name(names)).then(|| said.split_once(", "));
+            let far = far.flatten().map(|(_, far)| far);
             Said {
                 sentence: vec![
-                    plain("That was "),
+                    plain(match far {
+                        Some(_) => "That was another ",
+                        None => "That was ",
+                    }),
                     (Ink::Wrong, was.to_owned()),
                     plain(". This note is "),
                     own(),
                 ],
-                line: match forgotten(note, struck, names) {
-                    Some(sign) => format!("{sign} Press the lit key to go on."),
-                    None => "Press the lit key to go on. It will come back a little later.".into(),
+                line: match (forgotten(note, struck, names), far) {
+                    (Some(sign), _) => format!("{sign} Press the lit key to go on."),
+                    (None, Some(far)) => format!("It was {far} Press the lit key to go on."),
+                    (None, None) => {
+                        "Press the lit key to go on. It will come back a little later.".into()
+                    }
                 },
             }
         }
@@ -169,20 +178,39 @@ fn ending(now: Now) -> (&'static str, String) {
         1 => "One note.".to_owned(),
         _ => format!("{} notes.", in_words(count)),
     };
+    let one = count == 1;
     if !warm.counted() {
-        let line = format!("{notes} Connect your piano to find them yourself.");
+        let them = if one { "it" } else { "them" };
+        let how = match now.piano {
+            true => "Go once more",
+            false => "Connect your piano",
+        };
+        let line = format!("{notes} {how} to find {them} yourself.");
         return ("You saw every note", line);
     }
-    let of = |mark| listed(warm.went(mark).map(|(note, _)| note), names);
-    let (missed, slow) = (of(Mark::Missed), of(Mark::Slow));
-    let marked = match warm.went(Mark::Missed).chain(warm.went(Mark::Slow)).count() {
+    let name = |note: &Read| note.pitch.name(names);
+    let missed: Vec<&Read> = warm.went(Mark::Missed).map(|(note, _)| note).collect();
+    // A name is said once, though two notes have it.
+    let said = |note: &&Read| missed.iter().any(|other| name(other) == name(note));
+    let slow = warm.went(Mark::Slow).map(|(note, _)| note);
+    let slow: Vec<&Read> = slow.filter(|note| !said(note)).collect();
+    let mut all: Vec<String> = missed.iter().chain(&slow).map(|note| name(note)).collect();
+    all.sort_unstable();
+    all.dedup();
+    let marked = match all.len() {
         1 => "it is marked below",
         _ => "they are marked below",
     };
+    let slow = listed(slow.into_iter(), names);
+    let missed = listed(missed.iter().copied(), names);
+    // Each starts a sentence, or follows a comma.
+    let missed = missed.map(|names| capital(&names));
     let line = match (missed, slow) {
+        (None, None) if one => format!("{notes} You knew it at once."),
         (None, None) => format!("{notes} You knew each one at once."),
         (Some(missed), None) => format!("{notes} {missed} came back: {marked}."),
         (None, Some(slow)) => {
+            let slow = capital(&slow);
             format!("{notes} {slow} took you a little longer: {marked}.")
         }
         (Some(missed), Some(slow)) => {
@@ -490,7 +518,7 @@ mod tests {
         Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
     };
 
-    use super::{Ask, Now, Want, end, marks, question};
+    use super::{Ask, Now, Want, end, ending, marks, question, say};
     use crate::piano_here::{self, PianoHere};
     use crate::practice::Playing;
     use crate::spelling::{Accidental, NoteNames, Pitch};
@@ -734,6 +762,94 @@ mod tests {
             "That was F. This note is F\u{266f}",
             "The key signature has F\u{266f}. Press the lit key to go on.",
         ]);
+    }
+
+    #[test]
+    fn the_same_note_an_octave_away_is_told_how_far_it_was() {
+        let now = Instant::now();
+        let notes = [read(0, 0, 72, 5)];
+        let mut warm = WarmUp::new(&notes, Playing::Right, 1, now).unwrap();
+        warm.strike(60, now);
+        let names = NoteNames::Letters;
+        let said = say(Now {
+            warm: &warm,
+            piano: true,
+            names,
+        });
+        assert_eq!(said.sentence(), "That was another C. This note is C");
+        assert_eq!(
+            said.line,
+            "It was an octave too low. Press the lit key to go on."
+        );
+    }
+
+    /// What the end says of `notes`, those of `missed` missed first, the others slow.
+    fn end_of(notes: &[Read], missed: &[u8], piano: bool, names: NoteNames) -> String {
+        let mut at = Instant::now();
+        let mut warm = WarmUp::new(notes, Playing::Right, 1, at).unwrap();
+        warm.hold(piano, at);
+        while !warm.over() {
+            let key = warm.note().key;
+            if !piano {
+                warm.go_on(at);
+                continue;
+            }
+            if missed.contains(&key) && !warm.again() {
+                warm.strike(100, at);
+            }
+            at += SLOW * 2;
+            warm.strike(key, at);
+            warm.advance(at);
+        }
+        let now = Now {
+            warm: &warm,
+            piano,
+            names,
+        };
+        ending(now).1
+    }
+
+    #[test]
+    fn the_end_says_each_name_once_and_agrees_with_them() {
+        let (letters, syllables) = (NoteNames::Letters, NoteNames::Syllables);
+        let octave = [read(0, 0, 72, 5), read(0, 0, 60, -2)];
+        for missed in [&[60, 72][..], &[60]] {
+            assert_eq!(
+                end_of(&octave, missed, true, letters),
+                "Two notes. C came back: it is marked below."
+            );
+        }
+        assert_eq!(
+            end_of(&octave, &[60], true, syllables),
+            "Two notes. Do came back: it is marked below."
+        );
+        assert_eq!(
+            end_of(&two(), &[72], true, syllables),
+            "Two notes. Do came back, fa took you a little longer: they are marked below."
+        );
+        assert_eq!(
+            end_of(&octave[..1], &[], false, letters),
+            "One note. Connect your piano to find it yourself."
+        );
+    }
+
+    #[test]
+    fn notes_passed_over_before_the_piano_came_are_not_said_found() {
+        let now = Instant::now();
+        let mut warm = WarmUp::new(&two(), Playing::Right, 1, now).unwrap();
+        warm.strike(100, now);
+        warm.hold(false, now);
+        warm.go_on(now);
+        warm.hold(true, now);
+        warm.strike(77, now);
+        warm.advance(now);
+        let (title, line) = ending(Now {
+            warm: &warm,
+            piano: true,
+            names: NoteNames::Letters,
+        });
+        assert_eq!(title, "You saw every note");
+        assert_eq!(line, "Two notes. Go once more to find them yourself.");
     }
 
     #[gpui_kit::test]

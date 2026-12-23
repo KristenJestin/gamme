@@ -6,7 +6,7 @@ use gpui_design_system::{Button, Modal, Type as _, hoverable, palette};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::daily::{self, GOALS, SUGGESTED};
+use crate::daily::{self, GOALS, SUGGESTED, plural};
 use crate::display::{Display as _, Face};
 
 /// The page, open or not.
@@ -68,7 +68,7 @@ impl GoalPage {
             let change = change.clone();
             let tile = div()
                 .id(SharedString::from(format!("goal-page-{minutes}")))
-                .aria_label(format!("{minutes} minutes"))
+                .aria_label(plural(minutes as usize, "minute"))
                 .aria_selected(on)
                 .flex_1()
                 .min_w_0()
@@ -132,7 +132,11 @@ impl GoalPage {
             }
         });
         let minutes = self.minutes;
-        let set = Button::primary("goal-page-set", format!("Set {minutes} minutes")).on_click({
+        let set = Button::primary(
+            "goal-page-set",
+            format!("Set {}", plural(minutes as usize, "minute")),
+        )
+        .on_click({
             let change = change.clone();
             move |_, _, cx| {
                 daily.update(cx, |daily, cx| daily.set_goal(minutes, cx));

@@ -139,6 +139,8 @@ pub struct WarmUp {
     status: Status,
     /// Whether a wrong key was struck since it was asked.
     missed: bool,
+    /// Whether a note was gone on from with no keyboard to find it on.
+    passed: bool,
     /// When it was asked; none while no keyboard is there.
     since: Option<Instant>,
     over: bool,
@@ -194,6 +196,7 @@ impl WarmUp {
             asked,
             status: Status::Asked,
             missed: false,
+            passed: false,
             since: Some(now),
             over: false,
         })
@@ -299,12 +302,10 @@ impl WarmUp {
         if held {
             // It could not be found: it does not come back to be.
             self.missed = false;
+            self.passed = true;
             self.marks[self.now].get_or_insert(Mark::Seen);
         }
         self.leave(now);
-        if held {
-            self.since = None;
-        }
     }
 
     /// Whether every note was asked on a keyboard: its outcome counts.
@@ -313,7 +314,7 @@ impl WarmUp {
         allow(dead_code, reason = "for the page of `notes_view.rs`")
     )]
     pub fn counted(&self) -> bool {
-        self.went(Mark::Seen).next().is_none()
+        !self.passed
     }
 
     /// The note found gives way to the next, asked at `now`, or the warm-up is over.
@@ -333,7 +334,8 @@ impl WarmUp {
             Some(next) => {
                 self.now = next;
                 self.status = Status::Asked;
-                self.since = Some(now);
+                // Still held while no keyboard is there.
+                self.since = self.since.map(|_| now);
             }
             None => self.over = true,
         }
@@ -593,6 +595,30 @@ mod tests {
         find(&mut warm, Duration::ZERO);
         assert!(warm.over());
         assert_eq!(warm.outcome(), Outcome { right: 1, of: 2 });
+        assert!(!warm.counted(), "the first was never found");
+    }
+
+    #[test]
+    fn a_note_gone_on_to_has_all_its_time() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let later = warm.since.unwrap() + SLOW * 3;
+        warm.show();
+        warm.go_on(later);
+        warm.strike(warm.note().key, later + SLOW);
+        assert_eq!(warm.went(Mark::Slow).count(), 0);
+        assert_eq!(warm.went(Mark::Right).count(), 1);
+    }
+
+    #[test]
+    fn a_note_that_follows_one_found_as_the_keyboard_went_is_held_too() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let at = warm.since.unwrap();
+        warm.strike(warm.note().key, at);
+        warm.hold(false, at);
+        warm.advance(at);
+        assert!(warm.held());
+        warm.go_on(at);
+        assert!(warm.over());
     }
 
     #[test]

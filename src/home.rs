@@ -1517,6 +1517,18 @@ mod tests {
         assert_eq!(goal(&mut shown), 20);
         turn_to(&mut shown, "goal-change");
         assert!(shown.says("Set 20 minutes"), "the goal there is");
+        // Left without setting another, it stays as it was.
+        shown.click("goal-page-5");
+        turn_to(&mut shown, "goal-page-cancel");
+        assert_eq!(goal(&mut shown), 20);
+        turn_to(&mut shown, "goal-change");
+        assert!(shown.says("Set 20 minutes"), "the one there is, again");
+        shown.click("goal-page-5");
+        shown.cx.simulate_keystrokes("escape");
+        shown.settle();
+        assert!(!shown.has("goal-page"), "Escape closes it");
+        assert_eq!(goal(&mut shown), 20);
+        turn_to(&mut shown, "goal-change");
         turn_to(&mut shown, "goal-page-none");
         assert_eq!(goal(&mut shown), 0);
         assert!(!shown.has("goal-card") && !shown.has("goal-offer"));
