@@ -396,11 +396,14 @@ impl RepositoriesPage {
                 };
                 let end = div().flex_none().flex().items_center().gap(px(6.));
                 let end = match source.own() {
-                    true => end
-                        .when(source.failed_at.is_some(), |end| {
-                            end.child(self.read_again(source, "Try again", cx))
-                        })
-                        .child(div().text_color(p.mute).child("Always here")),
+                    true => {
+                        let words = match source.failed_at {
+                            Some(_) => "Try again",
+                            None => "Look for new pieces",
+                        };
+                        end.child(self.read_again(source, words, cx))
+                            .child(div().text_color(p.mute).child("Always here"))
+                    }
                     false => {
                         let id = source.id.clone();
                         let see = Button::quiet(named(&source.id, "see"), "See its pieces")
