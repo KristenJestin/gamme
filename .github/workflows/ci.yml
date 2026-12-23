@@ -141,29 +141,28 @@ jobs:
   # nothing is built, so it does not wait for `verify`.
   captures:
     runs-on: ubuntu-latest
-    # Weston's `--fake-seat` came with Weston 15, which Ubuntu does not have yet. Privileged, for
-    # the namespaces bubblewrap makes.
-    container:
-      image: archlinux:latest
-      options: --privileged
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # The runner's Ubuntu keeps user namespaces from programs without a profile. The test runs as
-      # a plain user, as a capture does. The runner also has a profile for `/usr/bin/bwrap`, by its
-      # path, which keeps a bwrap from starting another, as the test does: it is run from elsewhere.
-      - name: Have Weston and bubblewrap
-        run: |
-          pacman -Syu --noconfirm --needed weston xorg-xwayland bubblewrap dbus imagemagick libx11 libxtst python procps-ng diffutils
-          sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          cp /usr/bin/bwrap /usr/local/bin/
-          useradd --create-home player
+      # In Arch: Weston's `--fake-seat` came with Weston 15, which Ubuntu does not have yet. The test
+      # runs as a plain user, as a capture does, and that user must be able to make namespaces, for
+      # bubblewrap: the runner's AppArmor keeps them from programs without a profile, and Docker's
+      # own filters from a container. Those are lifted, and the container gets no privilege.
+      # The runner also has a profile for `/usr/bin/bwrap`, by its path, which keeps a bwrap from
+      # starting another, as the test does: it is run from elsewhere.
       - name: Test the captures
         timeout-minutes: 8
-        run: runuser -u player -- timeout -k 10 360 tools/test-capture.sh
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            --security-opt systempaths=unconfined --volume "$PWD/tools:/gamme/tools:ro" archlinux:latest sh -euc '
+              pacman -Syu --noconfirm --needed weston xorg-xwayland bubblewrap dbus imagemagick libx11 libxtst python procps-ng diffutils
+              cp /usr/bin/bwrap /usr/local/bin/
+              useradd --create-home player
+              exec runuser -u player -- timeout -k 10 360 /gamme/tools/test-capture.sh'
 
   # The packages (docs/releases.md): main is stable, dev beta, a feature branch with a pull request
   # its own alpha. `build` runs the branch's code with a token that can only read; `publish`, once
