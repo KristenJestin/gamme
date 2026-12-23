@@ -4233,10 +4233,18 @@ mod tests {
         assert_step_kept(&table.store, &table.id);
     }
 
+    /// The other step is picked while the run is played, and practised as it ends.
     #[gpui_kit::test]
     fn another_step_chosen_within_the_tick_that_passes_one_keeps_it(cx: &mut TestAppContext) {
-        let mut table = to_the_end_of_a_step(Table::open(cx, &[("1-4", 1)], true));
+        let mut table = Table::open(cx, &[("1-4", 1)], true);
+        table.press("space");
+        table.run(false);
+        table.run(false);
+        table.play_its_notes(false);
         table.click("rail-step-1");
+        table.tick();
+        table.go_to(4. * MEASURE + 200.);
+        assert_eq!(table.clean(), 2, "not seen yet");
         table.click("rail-practise");
         table.tick();
         // The step chosen is played, not paused by the one passed.

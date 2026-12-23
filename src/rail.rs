@@ -223,7 +223,6 @@ impl Rail {
     }
 
     fn practise(&mut self, passage: usize, step: usize, cx: &mut Context<Self>) {
-        self.catch_up(cx);
         self.look_away();
         if let Some(drive) = self.coach.practise(passage, step) {
             cx.emit(Ask::Drive(drive));
