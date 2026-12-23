@@ -1090,6 +1090,8 @@ mod tests {
         shown.click("goal-length");
         shown.settle();
         shown.click("goal-length-20");
+        // The list goes away over the buttons.
+        shown.settle();
         assert_eq!(goal(&mut shown), 10, "not yet");
         shown.click("goal-save");
         assert_eq!(goal(&mut shown), 20);

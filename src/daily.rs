@@ -1094,9 +1094,30 @@ mod tests {
 
     #[test]
     fn the_time_zone_is_the_computer_s() {
-        // No zone is known here, but every one is within these.
-        let seconds = ahead(1_772_000_000);
-        assert!((-12 * 3_600..=14 * 3_600).contains(&seconds), "{seconds}");
+        const ASKED: &str = "GAMME_TEST_AHEAD";
+        // In January, then in July.
+        let found = [1_768_000_000, 1_784_000_000].map(ahead);
+        if let Ok(expected) = std::env::var(ASKED) {
+            assert_eq!(format!("{found:?}"), expected);
+            return;
+        }
+        // A zone is a process's: this test again, in one of each.
+        for (zone, expected) in [
+            ("UTC0", "[0, 0]"),
+            ("EAST-9", "[32400, 32400]"),
+            ("WEST5", "[-18000, -18000]"),
+            ("WIN-1SUM,M3.5.0,M10.5.0/3", "[3600, 7200]"),
+        ] {
+            let test = "daily::tests::the_time_zone_is_the_computer_s";
+            let again = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test])
+                .env("TZ", zone)
+                .env(ASKED, expected)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&again.stdout);
+            assert!(said.contains("1 passed"), "{zone}: {said}");
+        }
     }
 
     #[test]
