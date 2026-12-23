@@ -834,7 +834,7 @@ mod tests {
             let piece = |index: usize| Piece {
                 id: format!("{index:024x}"),
                 title: format!("Study {index}"),
-                composer: (index % 3 > 0).then(|| "A. Writer".to_owned()),
+                composer: (!index.is_multiple_of(3)).then(|| "A. Writer".to_owned()),
                 kind: match index % 4 {
                     0 => Kind::Midi,
                     _ => Kind::MusicXml,
