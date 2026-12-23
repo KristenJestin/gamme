@@ -48,9 +48,11 @@ const SOURCES: [&str; 6] = [
 
 /// The sources compiled otherwise than Verovio wrote them, each with its corrections:
 /// [`corrected`].
-const CORRECTED: [(&str, &[(&str, &str)]); 2] = [
+const CORRECTED: [(&str, &[(&str, &str)]); 4] = [
     ("src/iomusxmlinput.cpp", &CORRECTIONS),
     ("src/midifunctor.cpp", &TIMING_CORRECTIONS),
+    ("src/keysig.cpp", &[KEY_OF_NO_STEP]),
+    ("src/tuning.cpp", &[STRING_OF_NONE]),
 ];
 
 fn main() {
@@ -196,7 +198,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 23] = [
+const CORRECTIONS: [(&str, &str); 29] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -220,6 +222,12 @@ const CORRECTIONS: [(&str, &str); 23] = [
     NOTE_READ,
     NOTE_OCTAVE,
     GRACE_TIE,
+    STAVES_READ,
+    OCTAVE_OF_NO_STAFF,
+    BACK_TO_START,
+    FRET_TOO_LOW,
+    CHORD_OF_NO_NOTE,
+    NO_TUNING,
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
@@ -229,11 +237,13 @@ const TIMING_CORRECTIONS: [(&str, &str); 3] = [HELD_GRACE, GRACE_BEAT, GRACE_HOL
 /// written, as an `mSpace`, whatever its duration, and gives that no length. What follows one in its
 /// measure, the next measure's clef, was then drawn at the measure's start, before notes written in
 /// the clef before it (#122). It is read here as the `<forward>` it amounts to: time that passes.
-/// One with notations (a fermata) is left as it was, not to lose them.
+/// One with notations (a fermata) is left as it was, not to lose them, and one of a chord, whose time
+/// does not pass (#161).
 const HIDDEN_REST: (&str, &str) = (
     r#"else if (IsElement(child, "forward")) {"#,
     r#"else if (IsElement(child, "forward")
             || (IsElement(child, "note") && HasAttributeWithValue(child, "print-object", "no") && child.child("rest")
+                && !child.child("chord")
                 && !child.child("type") && !child.child("notations"))) {"#,
 );
 
@@ -279,10 +289,11 @@ const VOICE_END: (&str, &str) = (
         else if (HasAttributeWithValue(lead, "type", "stop")) {"#,
 );
 
-/// Time that passes was never filled in a score that does not say how it counts it.
+/// Time that passes was never filled in a score that does not say how it counts it. One counted in
+/// other divisions than `piece_file.rs` found (given twice, say) filled the memory (#161).
 const NO_DIVISIONS: (&str, &str) = (
     "    while (dur > 0) {",
-    "    while (dur > 0 && m_ppq > 0) {",
+    "    while (dur > 0 && m_ppq > 0 && dur <= 1000.0 * m_ppq) {",
 );
 
 /// What the next corrections keep of the score being read (#138). Its reader is one class, whose
@@ -415,7 +426,7 @@ const SPACE_CLEFS: (&str, &str) = (
     r"            const int until = clefChange.m_scoreOnset - offset;
             const auto adds = [this](int time) {
                 while (time > 0) {
-                    if (m_ppq <= 0) return false;
+                    if (m_ppq <= 0 || time > 1000.0 * m_ppq) return false;
                     const double quarters = pow(2, floor(log((double)time / m_ppq) / log(2)));
                     const double part = m_ppq * std::min(quarters, 2.0);
                     if (part != floor(part)) return false;
@@ -517,6 +528,59 @@ const GRACE_HOLD: (&str, &str) = (
         }
     }
 ",
+);
+
+/// A part has as many staves as it says, none even: its notes were then put on a staff that is not
+/// there. As many as `piece_file.rs` lets through (#161, as those below).
+const STAVES_READ: (&str, &str) = (
+    "        nbStaves = staves.node().text().as_int();",
+    "        nbStaves = std::clamp(staves.node().text().as_int(), 1, 16);",
+);
+
+/// The octaves of an octave line were written at the number of its staff, one its part does not have
+/// even: past the end of the list. The line is left out.
+const OCTAVE_OF_NO_STAFF: (&str, &str) = (
+    "    if (xmlShift) {\n        const short int staffNum",
+    r"    const int shiftStaff = staffNode ? staffNode.text().as_int() + staffOffset : 1;
+    if (xmlShift && (shiftStaff > 0) && (shiftStaff < (int)m_octDis.size())) {
+        const short int staffNum",
+);
+
+/// A voice that goes back to before its measure had a clef looked for among notes that all come
+/// earlier, and put before the one after the last. A measure starts at its start.
+const BACK_TO_START: (&str, &str) = (
+    r#"    m_durTotal -= node.child("duration").text().as_int();"#,
+    r#"    m_durTotal = std::max(m_durTotal - node.child("duration").text().as_int(), 0);"#,
+);
+
+/// What an open string sounds is counted down from a note by its fret: below the lowest C, its name
+/// was looked for before the first.
+const FRET_TOO_LOW: (&str, &str) = (
+    "    const int semitones = midi - 12; // C0 = 0\n",
+    "    const int semitones = std::max(midi - 12, 0); // C0 = 0\n",
+);
+
+/// The staff of all the notes of a chord was given to the chord, and to what holds a tablature's notes
+/// too, as if it were one: written elsewhere in it.
+const CHORD_OF_NO_NOTE: (&str, &str) = (
+    "    Chord *chord = vrv_cast<Chord *>(m_elementStackMap.at(layer).back());",
+    "    if (!m_elementStackMap.at(layer).back()->Is(CHORD)) return;\n    Chord *chord = vrv_cast<Chord *>(m_elementStackMap.at(layer).back());",
+);
+
+/// A tuning a score brings is read without a check: one with no names, or whose notes never rise, ends
+/// the process or never ends. A piano has its own.
+const NO_TUNING: (&str, &str) = ("    if (abletonTuning) {", "    if (false) {");
+
+/// The octave of an accidental of the key is looked for by its step, one that is no step even.
+const KEY_OF_NO_STEP: (&str, &str) = (
+    "[keySet][pitch - 1]",
+    "[keySet][std::max<int>(pitch, 1) - 1]",
+);
+
+/// The strings of an instrument were counted in bytes, four for each.
+const STRING_OF_NONE: (&str, &str) = (
+    "course <= pitchSize)",
+    "course <= pitchSize / (int)sizeof(int))",
 );
 
 /// Each of [`CORRECTED`] with its corrections, in `out`.
