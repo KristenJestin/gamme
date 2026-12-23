@@ -929,6 +929,8 @@ impl Clock {
         if moved.is_err() {
             return false;
         }
+        #[cfg(test)]
+        tests::meanwhile();
         self.0.stamp_speed.store(from.speed.percent(), Relaxed);
         self.stamp_now();
         if position >= end {
@@ -940,9 +942,24 @@ impl Clock {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
     use std::time::Duration;
 
     use super::*;
+
+    thread_local! {
+        /// What the window does right after this thread moves the position, before it does anything
+        /// else: the one order of the two sides that a test cannot wait for.
+        static MEANWHILE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn meanwhile() {
+        let window = MEANWHILE.with(RefCell::take);
+        if let Some(window) = window {
+            window();
+        }
+    }
 
     /// What a render does: advances by `elapsed` of real time at the current speed.
     trait Tick {
@@ -1168,6 +1185,27 @@ mod tests {
         clock.play();
         assert!(clock.playing());
         assert_eq!(clock.snapshot().position_us, 0);
+    }
+
+    /// The window looks, sends the piece elsewhere and plays it right as the clock reaches the end.
+    #[test]
+    fn what_the_window_does_the_instant_the_piece_ends_is_kept() {
+        let clock = Clock::new(1000.);
+        clock.play();
+        let seen = Rc::new(Cell::new(None));
+        let (window, sees) = (clock.clone(), seen.clone());
+        MEANWHILE.set(Some(Box::new(move || {
+            sees.set(Some(window.snapshot()));
+            window.seek_ms(250.);
+            window.play();
+        })));
+        let before = clock.snapshot();
+        assert!(clock.advance(&before, 1_000_000));
+        assert_eq!(clock.snapshot().position_us, 250_000);
+        assert!(clock.playing(), "the play is lost");
+        let seen = seen.get().expect("the window looked");
+        assert_eq!(seen.position_us, 1_000_000);
+        assert!(!seen.playing, "at its end, the piece has stopped");
     }
 
     #[test]
