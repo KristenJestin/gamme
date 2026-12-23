@@ -7685,6 +7685,20 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn what_the_numbers_are_hides_no_note_in_a_small_window(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        for (width, height, said) in [
+            (1900., 1020., true),
+            (1100., 700., true),
+            (1100., 560., false),
+            (900., 560., false),
+        ] {
+            table.resize(width, height);
+            assert_eq!(table.has("play-fingers"), said, "{width}x{height}");
+        }
+    }
+
+    #[gpui_kit::test]
     fn the_music_hears_that_the_other_hand_is_silent(cx: &mut TestAppContext) {
         for (way, piano, silent) in [
             (Way::Hear(Some(Hand::Right)), true, true),

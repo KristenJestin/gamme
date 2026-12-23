@@ -2314,9 +2314,16 @@ mod tests {
             let (top, bottom) = (measure.area.top * k, measure.area.bottom * k);
             let near = |a: f32, b: f32| assert!((a - b).abs() < 1.5, "{a} for {b}, at {part}");
             near(over.0, 0.);
-            near(over.1, (top - CURSOR_OVER).max(0.));
-            near(under.0, bottom + CURSOR_OVER);
+            // Close to its ink: what is drawn just over it may be the title's.
+            near(over.1, (top - 4.).max(0.));
+            near(under.0, bottom + 4.);
             near(under.1, f32::from(under.2.height).max(under.0));
+            let (line, sheet) = cx.update(|window, _| {
+                let sheet = window.find(("score-page", measure.page)).bounds();
+                (window.find("score-cursor").bounds(), sheet)
+            });
+            near(f32::from(line.top() - sheet.top()), top - 4.);
+            near(f32::from(line.bottom() - sheet.top()), bottom + 4.);
         }
     }
 
