@@ -1296,6 +1296,52 @@ mod tests {
         assert_eq!(library.piece(&id), None);
     }
 
+    #[test]
+    fn a_file_downloaded_just_before_its_import_has_its_turn_is_not_there_twice() {
+        let (home, library) = library();
+        let file = fixture("a-tune.mid");
+        let bytes = fs::read(&file).unwrap();
+        let (found, score) = piece_file::read_imported("a-tune.mid", &bytes).unwrap();
+        let source = Source {
+            repository: id_of(&sum(b"a repository")),
+            repository_name: "Example Études".into(),
+            key: "tune".into(),
+            level: None,
+            origin: "Written for this list".into(),
+            licence: "CC0 1.0".into(),
+            credit: None,
+            sha256: sum(&bytes),
+        };
+        // Made elsewhere, for it to come in one go while the import waits.
+        let apart = Library::at(home.path().join("apart"));
+        let id = id_of(&sum(b"a piece"));
+        let removed = || false;
+        let piece = apart.place(
+            Spot::At(&id, &removed),
+            "A tune",
+            None,
+            source,
+            &found,
+            &score,
+        );
+        let piece = piece.unwrap();
+        config::private_folder(&library.root).unwrap();
+        let other = fs::File::open(&library.root).unwrap();
+        other.lock().unwrap();
+        let imported = std::thread::scope(|scope| {
+            let importing = scope.spawn(|| library.import(&file));
+            std::thread::sleep(Duration::from_millis(200));
+            fs::rename(apart.root.join(&id), library.root.join(&id)).unwrap();
+            other.unlock().unwrap();
+            importing.join().unwrap()
+        });
+        assert_eq!(library.list(), [piece], "it is there twice");
+        assert_eq!(
+            imported.unwrap_err().to_string(),
+            "“a-tune.mid” is already in the library, as “A tune”."
+        );
+    }
+
     /// The disk takes nothing any more in the middle of a removal: what cannot be put back then is at
     /// the next start, however old the piece is.
     #[test]

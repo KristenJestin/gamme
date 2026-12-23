@@ -1354,15 +1354,18 @@ mod tests {
         let file = world.home.path().join("mine.musicxml");
         std::fs::write(&file, score("2")).unwrap();
         let mine = world.library().import(&file).unwrap();
-        shelf.update(cx, |shelf, cx| {
+        let gone = shelf.update(cx, |shelf, cx| {
             shelf.download_all(&id, cx);
             shelf.pieces.push(mine.clone());
             shelf.settle();
             shelf.remove_piece(&mine.id, cx);
-            // Before it has left the disk, and the library is read again.
-            let gone = shelf.job.as_ref().unwrap().gone.lock().unwrap().clone();
-            assert_eq!(gone, HashSet::from(["2".to_owned()]));
+            shelf.job.as_ref().unwrap().gone.clone()
         });
+        // Until it has left the disk, and no further: the library is not read again yet.
+        while world.library().piece(&mine.id).is_some() {
+            assert!(cx.executor().tick(), "nothing removes it");
+        }
+        assert_eq!(*gone.lock().unwrap(), HashSet::from(["2".to_owned()]));
         cx.run_until_parked();
         shelf.read_with(cx, |shelf, _| assert_eq!(shelf.count(&id), (1, 2)));
     }
@@ -1407,6 +1410,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(world.library().list().is_empty());
+        let shown = shelf.read_with(cx, |shelf, _| shelf.fetch(&place).cloned());
         slow.answer();
         until(cx, |cx| {
             shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
@@ -1418,6 +1422,10 @@ mod tests {
             assert!(shelf.job.is_none());
             assert_eq!(shelf.fetch(&place), None);
         });
+        // Alone, its download is stopped, and says so until it has ended.
+        if !alone {
+            assert_eq!(shown, None, "removed, it was still said to download");
+        }
 
         // The player wants it again.
         shelf.update(cx, |shelf, cx| shelf.download(&place, false, cx));
@@ -1425,6 +1433,135 @@ mod tests {
             shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
         });
         shelf.read_with(cx, |shelf, _| assert_eq!(shelf.count(&id), (1, 1)));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_that_cannot_be_removed_still_gets_its_new_file_alone(cx: &mut TestAppContext) {
+        not_removed_on_its_way(true, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_that_cannot_be_removed_still_gets_its_new_file_with_the_others(
+        cx: &mut TestAppContext,
+    ) {
+        not_removed_on_its_way(false, cx);
+    }
+
+    /// The new file of "2" is on its way, asked for `alone`, or waits for its turn with its whole
+    /// repository, when its removal fails.
+    fn not_removed_on_its_way(alone: bool, cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mut world = World::new();
+        own(&world, &["1", "2"]);
+        let before = shelf(&world, cx);
+        let id = own_id(&before, cx);
+        before.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        let scores = ["1 again", "2 again"].map(score);
+        let [one, two] = &scores;
+        world.publish(crate::repositories::OWN, &[("1", one), ("2", two)]);
+        before.update(cx, |shelf, cx| shelf.read_list(&id, true, cx));
+        cx.run_until_parked();
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let place = (id.clone(), "2".to_owned());
+        shelf.update(cx, |shelf, cx| match alone {
+            true => shelf.download(&place, false, cx),
+            false => shelf.download_all(&id, cx),
+        });
+        until(cx, |_| slow.waiting.load(Relaxed) == 1);
+        let stand = |shelf: &Shelf| {
+            let row = shelf.rows().iter().find(|row| row.place == place);
+            row.unwrap().stand.clone()
+        };
+        let library = world.home.path().join("data/gamme/library");
+        let allow = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&library, mode).unwrap();
+        };
+        allow(0o500);
+        shelf.update(cx, |shelf, cx| {
+            let piece = stand(shelf).piece().unwrap().to_owned();
+            shelf.remove_piece(&piece, cx);
+        });
+        cx.run_until_parked();
+        allow(0o700);
+        assert_eq!(world.library().list().len(), 2, "it was removed");
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        let stand = shelf.read_with(cx, |shelf, _| stand(shelf));
+        assert!(
+            matches!(stand, Stand::Here(_)),
+            "its new file was lost: {stand:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_imported_before_a_whole_download_looks_is_not_counted_in_it(
+        cx: &mut TestAppContext,
+    ) {
+        let mut world = World::new();
+        own(&world, &["1", "2"]);
+        // A window reads the list; the web is slow for the next one.
+        shelf(&world, cx);
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let place = (id.clone(), "2".to_owned());
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("2")).unwrap();
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        // Before the job looks at the library.
+        world.library().import(&file).unwrap();
+        until(cx, |_| slow.waiting.load(Relaxed) == 1);
+        cx.run_until_parked();
+        let shown = shelf.read_with(cx, |shelf, _| {
+            let total = shelf.job.as_ref().unwrap().total;
+            (total, shelf.fetch(&place).cloned())
+        });
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        assert_eq!(shown, (1, None), "it is here, and still waited for");
+    }
+
+    #[gpui_kit::test]
+    fn a_download_that_finds_an_older_gammes_piece_shows_its_title_clean(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1"]);
+        let shelf = shelf(&world, cx);
+        let place = (own_id(&shelf, cx), "1".to_owned());
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let heard = seen.clone();
+        cx.update(|cx| {
+            // At once: the library is read again after it.
+            cx.subscribe(&shelf, move |shelf, Play(piece), cx| {
+                let listed = shelf.read(cx).pieces[0].title.clone();
+                heard.borrow_mut().push((listed, piece.title.clone()));
+            })
+            .detach();
+        });
+        // Another window, of an older Gamme, imports it: this one does not know.
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("1")).unwrap();
+        let piece = world.library().import(&file).unwrap();
+        let kept = world.library().file(&piece).with_file_name("piece.json");
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+        old["title"] = "Lit\u{202e}tle\u{2800}Étude\u{200b}".into();
+        let old = old.to_string();
+        std::fs::write(&kept, &old).unwrap();
+        shelf.update(cx, |shelf, cx| shelf.open(&place, cx));
+        cx.run_until_parked();
+        let clean = "Little Étude".to_owned();
+        assert_eq!(*seen.borrow(), [(clean.clone(), clean)]);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), old);
     }
 
     #[gpui_kit::test]

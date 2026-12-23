@@ -1097,6 +1097,7 @@ pub(crate) mod testing {
 mod tests {
     use std::collections::BTreeSet;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
     use serde_json::Value;
@@ -1908,6 +1909,78 @@ mod tests {
 
         // They come back when they are asked for again.
         assert_eq!(arrived(&world.all(&repository)), ["1", "2", "3"]);
+    }
+
+    /// The steps of a download of "1", which is `gone` from the moment `meanwhile`, run while its file
+    /// is on its way, is over.
+    fn removed_meanwhile(
+        world: &mut World,
+        repository: &Repository,
+        meanwhile: impl FnOnce(&World),
+    ) -> Vec<Step> {
+        let slow = world.slow_down();
+        let world = &*world;
+        let gone = AtomicBool::new(false);
+        let mut steps = Vec::new();
+        slow.during(
+            || {
+                world.repositories.download_all(
+                    repository,
+                    &[("1".into(), None)],
+                    |_| gone.load(Relaxed),
+                    &Cancel::default(),
+                    |step| steps.push(step),
+                );
+            },
+            || {
+                meanwhile(world);
+                gone.store(true, Relaxed);
+            },
+        );
+        steps
+    }
+
+    #[test]
+    fn a_piece_removed_then_downloaded_again_is_not_written_by_the_first_download() {
+        let mut world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        world.all(&repository);
+        world.publish(ADDRESS, &[("1", &score("1, corrected"))]);
+        let repository = world
+            .repositories
+            .refresh(&repository, &Cancel::default())
+            .unwrap();
+        let fast = world.repositories.clone();
+        let mut files = HashMap::new();
+        let steps = removed_meanwhile(&mut world, &repository, |world| {
+            let piece = piece_of(world, "1").id;
+            world.library().remove(&piece).unwrap();
+            let entry = &repository.entries()[0];
+            fast.download(&repository, entry, &Cancel::default())
+                .unwrap();
+            files = world.files();
+        });
+        assert!(world.files() == files, "it is written again: {steps:?}");
+        assert_eq!(
+            steps,
+            [Step::Started("1".into()), Step::Unwanted("1".into())]
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_come_for_a_piece_removed_meanwhile_is_no_failure() {
+        let mut world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        let steps = removed_meanwhile(&mut world, &repository, |world| {
+            let url = format!("{ADDRESS}scores/1.musicxml");
+            world.give(&url, Err(web::Error::Refused(500)));
+        });
+        assert_eq!(
+            steps,
+            [Step::Started("1".into()), Step::Unwanted("1".into())]
+        );
     }
 
     #[test]
