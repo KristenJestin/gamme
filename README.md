@@ -116,12 +116,17 @@ The play screen says **one thing at a time**, in a large sentence over the music
 and the finger for it, that you play along, or what you are listening to. The line under it says
 how, or what a mistake changes. Around it:
 
-- **At the top**, **Guide me** or **I’ll choose**: the steps lead you (The practice ladder, below), or
+- **At the top**, the way back, to the page of the piece when you came from there, else home; then
+  **Guide me** or **I’ll choose**: the steps lead you (The practice ladder, below), or
   you play as you like (Practice, below). A chip says whether a piano is connected.
 - **At the bottom**, the hands, **Start** or **Pause**, and the speed.
 - **More** holds the rest, only what can be used now: the wait, a few bars to repeat, the notes to
   learn one by one, the falling notes brought back, what is shown, the hands of a piece to correct,
   the help.
+
+The settings and the help opened from there come back to the piece, paused as you left it; a key struck
+meanwhile is not for the piece. If you changed the piano's sound, its output, its touch or the latency, the
+piece is opened again, its points of the moment lost, where the ladder stands or, out of it, where the music was.
 
 **Without a piano**, nothing waits and nothing is counted: no point, no mistake, no step, no run
 kept. The part you would play is played for you, and the screen says so. Unplugged while you play,

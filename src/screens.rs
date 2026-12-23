@@ -3,7 +3,8 @@
 //! is listed, opens its page (`piece_page.rs`), where the way to play it is chosen; the home screen's
 //! button goes on with the piece played last without it. The way back of each (or Escape) comes home,
 //! whose library is read again (the piece played is now first); that of the repositories, to the page of
-//! the pieces; that of a piece's page, to where it was opened from.
+//! the pieces; that of a piece's page, to where it was opened from, and that of a piece played from its
+//! page, to that page. The settings and the help opened over a piece come back to it, as it was left.
 //!
 //! The library and the repositories (`shelf.rs`) are one for the window: a download goes on
 //! whichever screen shows. A piece downloaded to be played opens only from the screens that list
@@ -48,7 +49,9 @@ enum Screen {
     },
     Play {
         screen: Entity<PlayScreen>,
-        _back: Subscription,
+        /// The piece's page it was opened from, or the home screen.
+        from: Box<Screen>,
+        _asked: [Subscription; 2],
     },
     Repositories {
         screen: Entity<RepositoriesPage>,
@@ -56,11 +59,13 @@ enum Screen {
     },
     Help {
         screen: Entity<HelpPage>,
+        /// Where it was opened from: a piece played, or the home screen.
+        from: Box<Screen>,
         _back: Subscription,
     },
     Settings {
         screen: Entity<SettingsPage>,
-        /// Where they were opened from: a piece's page, or the home screen.
+        /// Where they were opened from: a piece's page, a piece played, or the home screen.
         from: Box<Screen>,
         _back: Subscription,
     },
@@ -294,27 +299,90 @@ impl Screens {
         if let Some(daily) = daily::current(cx) {
             daily.update(cx, |daily, cx| daily.open(cx));
         }
+        self.open(opening, window, cx);
+    }
+
+    fn open(&mut self, opening: Opening, window: &mut Window, cx: &mut Context<Self>) {
         let (ports, midi_in) = (self.ports.clone(), self.midi_in.clone());
         let screen = cx.new(|cx| PlayScreen::new(opening, ports, &midi_in, window, cx));
-        self.show(screen, cx);
+        self.show(screen, window, cx);
     }
 
     /// A piece's screen, until its way back is asked for.
-    pub fn show(&mut self, screen: Entity<PlayScreen>, cx: &mut Context<Self>) {
-        let back = cx.subscribe(&screen, |this, _, play_screen::Back, cx| this.home(cx));
+    pub fn show(
+        &mut self,
+        screen: Entity<PlayScreen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let back = cx.subscribe_in(&screen, window, |this, _, play_screen::Back, window, cx| {
+            this.leave_play(window, cx)
+        });
+        let open = cx.subscribe_in(
+            &screen,
+            window,
+            |this, screen, open: &play_screen::Open, window, cx| match open {
+                play_screen::Open::Settings => this.settings(window, cx),
+                play_screen::Open::Help => this.help(window, cx),
+                play_screen::Open::Again => {
+                    let opening = screen.read(cx).opening();
+                    this.open(opening, window, cx);
+                }
+            },
+        );
+        let from = match std::mem::replace(&mut self.screen, Screen::Home) {
+            page @ Screen::Piece { .. } => Box::new(page),
+            // The same piece again.
+            Screen::Play { from, .. } => from,
+            _ => Box::new(Screen::Home),
+        };
+        let from_page = matches!(*from, Screen::Piece { .. });
+        screen.update(cx, |screen, _| screen.set_from_page(from_page));
         self.screen = Screen::Play {
             screen,
-            _back: back,
+            from,
+            _asked: [back, open],
         };
+        cx.notify();
+    }
+
+    /// Back from a piece, to its page when it was opened from there.
+    fn leave_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match std::mem::replace(&mut self.screen, Screen::Home) {
+            Screen::Play { screen, from, .. } if matches!(*from, Screen::Piece { .. }) => {
+                let saving = screen.read(cx).saving();
+                self.back_to(*from, window, cx);
+                self.played(saving, cx);
+            }
+            played => {
+                self.screen = played;
+                self.home(cx);
+            }
+        }
+    }
+
+    /// Back to the piece's page or the piece that another page was opened from, or home.
+    fn back_to(&mut self, from: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        match &from {
+            Screen::Piece { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
+            Screen::Play { screen, .. } => {
+                screen.update(cx, |piece, cx| piece.come_back(window, cx));
+            }
+            _ => return self.home(cx),
+        }
+        self.screen = from;
         cx.notify();
     }
 
     fn help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.home.update(cx, |home, cx| home.leave(cx));
         let screen = cx.new(|cx| HelpPage::new(window, cx));
-        let back = cx.subscribe(&screen, |this, _, help::Back, cx| this.home(cx));
+        let back = cx.subscribe_in(&screen, window, |this, _, help::Back, window, cx| {
+            this.leave_page(window, cx)
+        });
         self.screen = Screen::Help {
             screen,
+            from: Box::new(std::mem::replace(&mut self.screen, Screen::Home)),
             _back: back,
         };
         cx.notify();
@@ -326,7 +394,7 @@ impl Screens {
         let updates = self.updates.clone();
         let screen = cx.new(|cx| SettingsPage::new(ports, midi_in, updates, window, cx));
         let back = cx.subscribe_in(&screen, window, |this, _, settings::Back, window, cx| {
-            this.leave_settings(window, cx)
+            this.leave_page(window, cx)
         });
         self.screen = Screen::Settings {
             screen,
@@ -336,15 +404,11 @@ impl Screens {
         cx.notify();
     }
 
-    /// Back from the settings, to the page of a piece when they were opened from one.
-    fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Back from the settings or the help, to where they were opened from.
+    fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match std::mem::replace(&mut self.screen, Screen::Home) {
-            Screen::Settings { from, .. } if matches!(*from, Screen::Piece { .. }) => {
-                self.screen = *from;
-                if let Screen::Piece { screen, .. } = &self.screen {
-                    screen.update(cx, |page, cx| page.enter(window, cx));
-                }
-                cx.notify();
+            Screen::Settings { from, .. } | Screen::Help { from, .. } => {
+                self.back_to(*from, window, cx);
             }
             _ => self.home(cx),
         }
@@ -358,6 +422,12 @@ impl Screens {
         // The play screen goes, and its piano with it.
         self.screen = Screen::Home;
         self.home.update(cx, |home, cx| home.enter(cx));
+        self.played(saving, cx);
+        cx.notify();
+    }
+
+    /// No piece is open any more; the library is read again once what the last one is `saving` is.
+    fn played(&mut self, saving: Vec<async_channel::Receiver<()>>, cx: &mut Context<Self>) {
         self.updates
             .update(cx, |updates, cx| updates.set_playing(false, cx));
         self.shelf
@@ -365,7 +435,6 @@ impl Screens {
         if let Some(daily) = daily::current(cx) {
             daily.update(cx, |daily, cx| daily.leave(cx));
         }
-        cx.notify();
     }
 }
 

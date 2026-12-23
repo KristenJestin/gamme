@@ -254,7 +254,7 @@ impl Opening {
     }
 }
 
-/// The play screen asks to go back to the home page.
+/// The play screen asks to go back to where it was opened from.
 pub struct Back;
 
 /// The play screen asks for another page, to come back from.
@@ -263,8 +263,7 @@ pub enum Open {
     /// Where a piano is connected.
     Settings,
     Help,
-    /// This piece anew: what it sounds on was changed.
-    #[cfg(test)]
+    /// This piece again: what it is played by was changed in the settings.
     Again,
 }
 
@@ -679,6 +678,11 @@ pub struct PlayScreen {
     settings: Settings,
     title: SharedString,
     state: State,
+    /// Whether it was opened from the piece's page, and goes back there rather than home.
+    from_page: bool,
+    /// Whether another page is shown in its place, to come back from: the keys struck there are not for
+    /// the piece.
+    away: bool,
     view: View,
     /// Whether the player brought the falling notes back, where the ladder's step fades them.
     brought_back: bool,
@@ -942,6 +946,8 @@ impl PlayScreen {
                 View::Falling
             },
             brought_back: false,
+            from_page: false,
+            away: false,
             opening,
             make_player,
             settings: Settings::default(),
@@ -1008,6 +1014,9 @@ impl PlayScreen {
 
     /// A key came from MIDI in (lit and sounded already): kept, and shown.
     fn on_played(&mut self, played: Played, cx: &mut Context<Self>) {
+        if self.away && played.velocity > 0 {
+            return;
+        }
         // Before anything takes the key: whatever is practised, it counts.
         if played.velocity > 0
             && let Some(daily) = daily::current(cx)
@@ -2231,14 +2240,77 @@ impl PlayScreen {
         cx.emit(Back);
     }
 
-    #[cfg(test)]
-    fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+    /// Asks for another page, to come back from: the piece is paused meanwhile, as he left it.
+    fn go_to(&mut self, page: Open, cx: &mut Context<Self>) {
+        self.with_transport(Transport::pause, cx);
+        self.away = true;
+        cx.emit(page);
     }
 
-    #[cfg(test)]
-    fn take_settings(&mut self, settings: Settings, _: &mut Context<Self>) {
+    /// Back from that page, which may have changed the settings.
+    pub fn come_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.resume(window, cx);
+        cx.spawn(async move |this, cx| {
+            let kept = cx.background_executor().spawn(async { config::load().0 });
+            let kept = kept.await;
+            this.update(cx, |this, cx| this.take_settings(kept, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The piano and the keyboard are his again: the settings' calibration takes the piano for itself.
+    fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.away = false;
+        self._attached = self.midi_in.attach(self.struck.clone());
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// The names of the notes change where they are; what the piece's player and its judge were made
+    /// with has it opened again.
+    fn take_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        let by = |settings: &Settings| {
+            let (piano, output) = (settings.piano.clone(), settings.midi_out.clone());
+            (piano, output, settings.touch, settings.latency_ms)
+        };
+        let anew = by(&self.settings) != by(&settings);
         self.settings = settings;
+        cx.notify();
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        if !anew {
+            return;
+        }
+        let guided = self.laddered(cx);
+        let playing = ready.transport.read(cx).practice().choice().playing;
+        let at = ready.clock.position_ms();
+        let free = ready.rail.is_some() && !guided;
+        // What ended is kept first, as when he leaves.
+        self.look_at_the_end(cx);
+        self.opening.play = false;
+        self.opening.at = if guided { 0. } else { at };
+        self.opening.way = free.then_some(Way::Play(playing));
+        cx.emit(Open::Again);
+    }
+
+    /// What it was opened with, to be opened again.
+    pub fn opening(&self) -> Opening {
+        self.opening.clone()
+    }
+
+    /// Whether it goes back to the piece's page rather than home.
+    pub fn set_from_page(&mut self, from_page: bool) {
+        self.from_page = from_page;
+    }
+
+    /// The way back's name, and where it goes.
+    fn back_words(&self) -> (&'static str, &'static str) {
+        match self.from_page {
+            true => ("The piece", "Back to the page of the piece"),
+            false => ("Home", "Back to the home page"),
+        }
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2334,7 +2406,7 @@ impl PlayScreen {
             }
             Act::Close => self.close(cx),
             Act::StopRepeating => self.with_transport(Transport::clear_loop, cx),
-            Act::Connect => cx.emit(Open::Settings),
+            Act::Connect => self.go_to(Open::Settings, cx),
             Act::Play => self.press_play(cx),
             Act::Hands(playing) => self.out_of_the_guide(
                 move |this, cx| this.with_transport(|t, cx| t.set_playing(playing, cx), cx),
@@ -2523,7 +2595,7 @@ impl PlayScreen {
             More::LearnNotes => self.start_warm_up(cx),
             More::BringBack => self.bring_back(window, cx),
             More::MixedUp => self.show_hands(true, cx),
-            More::Help => cx.emit(Open::Help),
+            More::Help => self.go_to(Open::Help, cx),
             More::Show(at) => self.set_view(View::ALL[at], cx),
         }
         cx.notify();
@@ -3056,6 +3128,7 @@ impl PlayScreen {
         let act = Self::asked(cx);
         let (said, wrong) = self.now(ready, window, cx);
         let top = play_view::Top {
+            back: self.back_words(),
             title: self.title.clone(),
             guided: ready.rail.as_ref().map(|_| self.laddered(cx)),
         };
@@ -3121,11 +3194,12 @@ impl PlayScreen {
         let this = cx.entity().downgrade();
         let back = {
             let this = this.clone();
-            Button::quiet("play-back", "Home")
+            let (label, whole) = self.back_words();
+            Button::quiet("play-back", label)
                 .leading(Icon::Previous)
                 .tooltip(match self.warming.is_some() {
-                    true => "Back to the home page",
-                    false => "Back to the home page (Escape)",
+                    true => whole.to_owned(),
+                    false => format!("{whole} (Escape)"),
                 })
                 .on_click(move |_, _, cx| {
                     this.update(cx, |this, cx| this.leave(cx)).ok();
@@ -4230,7 +4304,7 @@ mod tests {
             cx.update(|window, cx| {
                 window.replace_root(cx, |window, cx| {
                     let mut screens = Screens::with(listed, updates, ports, midi_in, window, cx);
-                    screens.show(screen, cx);
+                    screens.show(screen, window, cx);
                     screens
                 })
             });

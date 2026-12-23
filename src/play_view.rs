@@ -94,6 +94,8 @@ pub fn hands_offered(piano: bool) -> &'static [Playing] {
 
 /// The top of the screen.
 pub struct Top {
+    /// Where the way back goes, and as its tooltip says it.
+    pub back: (&'static str, &'static str),
     pub title: SharedString,
     /// Whether the piece has a guide, and whether it leads; none without one.
     pub guided: Option<bool>,
@@ -104,9 +106,10 @@ pub fn top(top: Top, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
     let (air, short) = (Air::of(window), narrow(window));
     let back = {
         let go = asks(on, Act::Back);
-        Button::quiet("play-back", "Home")
+        let (label, whole) = top.back;
+        Button::quiet("play-back", label)
             .leading(Icon::Previous)
-            .tooltip("Back to the home page (Escape)")
+            .tooltip(format!("{whole} (Escape)"))
             .on_click(move |_, window, cx| go(window, cx))
     };
     let title = (!short).then(|| {
