@@ -606,9 +606,13 @@ fn mei_makes_sense(document: &Document) -> bool {
 
     /// Whether Verovio can count with what an attribute says.
     fn holds(element: &str, attribute: &str, value: &str) -> bool {
-        // In hundredths, and said so: Verovio reads any other as nothing.
+        // In hundredths, and said so: Verovio reads any other as nothing. It takes the spaces around
+        // it away, and no other blank.
         if (element, attribute) == ("staffDef", "scale") {
-            let number = value.trim().strip_suffix('%').unwrap_or_default();
+            let number = value
+                .trim_matches(' ')
+                .strip_suffix('%')
+                .unwrap_or_default();
             let plain = number.chars().all(|c| c.is_ascii_digit() || c == '.')
                 && number.matches('.').count() <= 1;
             // What is drawn on a staff of no size is never far enough.
