@@ -1917,9 +1917,6 @@ impl PlayScreen {
             ready.transport.update(cx, Transport::leave);
         }
         self.tell_rail(cx);
-        if self.laddered(cx) {
-            self.keep_step("1-4", 0, cx);
-        }
     }
 
     /// The saves not written yet: each closes once it is, whatever came of it.
