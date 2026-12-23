@@ -31,6 +31,7 @@ pub enum Act {
     /// Whatever is open over the piece closes.
     Close,
     StopRepeating,
+    Piano,
     Connect,
     Play,
     Hands(Playing),
@@ -164,7 +165,7 @@ pub fn top(top: Top, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
         .child(
             side()
                 .justify_end()
-                .children(piano_here::chip(false, asks(on, Act::Connect), cx))
+                .children(piano_here::chip(false, asks(on, Act::Piano), cx))
                 .child(more),
         )
         .test_support()
