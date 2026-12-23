@@ -893,13 +893,32 @@ mod tests {
     fn a_piano_that_comes_or_goes_changes_the_question_at_once(cx: &mut TestAppContext) {
         let mut shown = page(&two(), false, cx);
         shown.change(|table| table.plug(true));
-        shown.says_all(&["Which key is the lit note?", "Piano connected"]);
+        // Its key was shown: it cannot be asked any more.
+        shown.says_all(&["This note is C", "Piano connected"]);
+        assert_eq!(shown.lit(), [72]);
+        shown.click("notes-next");
+        shown.says_all(&["Which key is the lit note?"]);
         assert_eq!(shown.lit(), [0_u8; 0]);
         shown.strike(76);
         shown.change(|table| table.plug(false));
-        shown.says_all(&["This note is C", "No piano connected"]);
-        assert_eq!(shown.lit(), [72]);
+        shown.says_all(&["This note is F", "No piano connected"]);
+        assert_eq!(shown.lit(), [77]);
         assert!(shown.has("notes-next"));
+    }
+
+    #[gpui_kit::test]
+    fn a_key_shown_before_the_piano_came_is_a_note_missed(cx: &mut TestAppContext) {
+        let mut shown = page(&two(), false, cx);
+        shown.change(|table| table.plug(true));
+        shown.strike(72);
+        shown.strike(77);
+        assert_eq!(shown.asks(), 72, "the note whose key was shown comes back");
+        shown.says_all(&["This one came back. Take your time: there is no clock."]);
+        shown.strike(72);
+        shown.says_all(&[
+            "You found every note",
+            "Two notes. C came back: it is marked below.",
+        ]);
     }
 
     #[gpui_kit::test]
