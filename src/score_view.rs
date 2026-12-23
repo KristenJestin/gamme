@@ -135,6 +135,7 @@ impl LitImages {
 fn give_back(images: Vec<Arc<RenderImage>>, cx: &mut App) {
     cx.defer(move |cx| {
         for image in images {
+            eprintln!("TRACE give back {:?}", image.id);
             cx.drop_image(image, None);
         }
     });
@@ -273,7 +274,11 @@ impl ScoreView {
             let (image, place) = raster::part(page, area, lit.ink.of(&p).to_rgb())?;
             Some((Arc::new(image), place))
         };
-        let images = of.0.lit.iter().map(image).collect();
+        let images: Vec<Option<(Arc<RenderImage>, [f32; 4])>> =
+            of.0.lit.iter().map(image).collect();
+        for (image, _) in images.iter().flatten() {
+            eprintln!("TRACE lit {:?}", image.id);
+        }
         self.lit = Some(LitImages { of, images });
     }
 
@@ -463,6 +468,12 @@ impl ScoreView {
                 if this.drawn.is_none() {
                     // The first images: the window keeps them after the score, unless told.
                     cx.on_release(|this, cx| {
+                        eprintln!(
+                            "TRACE release retired {} lit {} pages {}",
+                            this.retired.len(),
+                            this.lit.is_some(),
+                            this.images.len()
+                        );
                         let mut images = this.unlit();
                         images.append(&mut this.images);
                         give_back(images, cx);
@@ -707,7 +718,9 @@ impl ScoreView {
 
 impl Render for ScoreView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        eprintln!("TRACE render");
         for old in self.retired.drain(..) {
+            eprintln!("TRACE drop {:?}", old.id);
             cx.drop_image(old, Some(window));
         }
         let size = window.viewport_size();
@@ -906,12 +919,19 @@ mod tests {
         let pages = host.read_with(cx, |host, cx| {
             host.score.as_ref().unwrap().read(cx).images.clone()
         });
+        let ids = |of: &[Arc<RenderImage>]| of.iter().map(|i| i.id).collect::<Vec<_>>();
+        eprintln!("TRACE asked lit {:?} pages {:?}", ids(&lit), ids(&pages));
         assert!(kept(&lit, cx) > 0 && kept(&pages, cx) > 0, "they are drawn");
+        eprintln!("TRACE close");
         host.update(cx, |host, cx| {
             host.score = None;
             cx.notify();
         });
+        eprintln!("TRACE closed {} {}", kept(&lit, cx), kept(&pages, cx));
         cx.run_until_parked();
+        eprintln!("TRACE parked {} {}", kept(&lit, cx), kept(&pages, cx));
+        settle(cx);
+        eprintln!("TRACE settled {} {}", kept(&lit, cx), kept(&pages, cx));
         assert_eq!((kept(&lit, cx), kept(&pages, cx)), (0, 0));
     }
 
