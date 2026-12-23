@@ -120,11 +120,20 @@ pub struct Outcome {
     pub new_best: bool,
 }
 
+/// A format that is not this version's to write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Foreign {
+    /// Above [`FORMAT`].
+    Newer,
+    /// Not a whole number, which no Gamme writes: the file is damaged.
+    Unknown,
+}
+
 /// What a file held that this version leaves as it was, or could not read.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Held {
-    /// Whether its format is not this version's to write: newer, or not a whole number.
-    foreign: bool,
+    /// Why its format is not this version's to write, when it is not.
+    foreign: Option<Foreign>,
     /// The keys this version does not know.
     extra: Map<String, Value>,
     /// Whether something was left out for want of being readable.
@@ -170,7 +179,10 @@ impl Progress {
         let mut lossy = false;
         let foreign = file
             .remove("version")
-            .is_some_and(|value| value.as_u64().is_none_or(|version| version > FORMAT));
+            .and_then(|value| match value.as_u64() {
+                None => Some(Foreign::Unknown),
+                Some(version) => (version > FORMAT).then_some(Foreign::Newer),
+            });
         let stars = file
             .remove("stars")
             .map_or(0, |value| match value.as_u64() {
@@ -245,11 +257,6 @@ impl Progress {
                 lossy,
             },
         }
-    }
-
-    /// Whether the file said it is of a format newer than this version's, or one it cannot tell.
-    fn newer(&self) -> bool {
-        self.held.foreign
     }
 
     /// The file as it is kept: what was not read as it was, what is known as it stands now.
@@ -520,13 +527,14 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (Progress::default(), None),
             Err(error) => return Err(error),
         };
-        if progress.newer() {
+        if let Some(foreign) = progress.held.foreign {
+            let (kind, why) = match foreign {
+                Foreign::Newer => (io::ErrorKind::Unsupported, "newer than this version's"),
+                Foreign::Unknown => (io::ErrorKind::InvalidData, "not one Gamme writes"),
+            };
             return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "{name} is of a format newer than this version's ({FORMAT}), or unknown to it: \
-                     left as it is"
-                ),
+                kind,
+                format!("{name} is of a format {why} ({FORMAT}): left as it is"),
             ));
         }
         if let Some(bytes) = original.filter(|_| progress.held.lossy) {
@@ -987,10 +995,11 @@ mod tests {
         let text = r#"{"version":2,"stars":3,"best":{"100":9000},"history":[],"ladder":[1]}"#;
         fs::write(file(&store, ID), text).unwrap();
         let progress = store.load(ID);
-        assert!(progress.newer());
+        assert_eq!(progress.held.foreign, Some(Foreign::Newer));
         assert_eq!(progress.stars, 3);
         assert_eq!(progress.best.get(&100), Some(&9_000));
         let error = store.record(ID, run(100, 1, 3)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         assert!(error.to_string().contains("newer"), "{error}");
         assert_eq!(fs::read_to_string(file(&store, ID)).unwrap(), text);
         assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 1);
