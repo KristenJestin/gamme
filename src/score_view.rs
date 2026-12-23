@@ -737,9 +737,148 @@ pub fn timing(what: std::fmt::Arguments) {
 
 #[cfg(test)]
 mod tests {
-    use super::read_at;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use gpui_design_system::{Identity, Theme};
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, RenderImage,
+        Styled as _, TestAppContext, VisualTestContext, Window, div,
+    };
+
+    use super::{Lit, LitInk, Playhead, Reading, ScoreView, read_at};
     use crate::score::Score;
+    use crate::theme;
     use crate::timeline::{Timeline, testing};
+
+    /// A piece that stands at its start.
+    struct Still;
+
+    impl Playhead for Still {
+        fn position(&self) -> f64 {
+            0.
+        }
+        fn moving(&self) -> bool {
+            false
+        }
+    }
+
+    /// What holds the score, and may leave it out of what it shows, as the play screen does.
+    struct Host {
+        score: Option<Entity<ScoreView>>,
+        shown: bool,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let score = self.score.clone().filter(|_| self.shown);
+            div().size_full().children(score)
+        }
+    }
+
+    fn hosted(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let score = Arc::new(Score::place(testing::engraved_apart()).unwrap());
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            score: Some(cx.new(|_| ScoreView::new(score, Box::new(Still)))),
+            shown: true,
+        });
+        settle(cx);
+        (host, cx)
+    }
+
+    /// Frames enough for the pages to fade in.
+    fn settle(cx: &mut VisualTestContext) {
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(10));
+            cx.executor().advance_clock(Duration::from_millis(34));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    }
+
+    /// Lights the first note of the piece in `ink`, and gives the image drawn for it.
+    fn light(host: &Entity<Host>, ink: LitInk, cx: &mut VisualTestContext) -> Arc<RenderImage> {
+        let view = host.read_with(cx, |host, _| host.score.clone().unwrap());
+        view.update(cx, |view, cx| {
+            let from = view.score.at(0.).sounding[0];
+            let lit = Lit {
+                from,
+                moved: (0., 0.),
+                ink,
+                name: None,
+            };
+            let reading = Reading {
+                lit: vec![lit],
+                dim: true,
+                clear: None,
+                at: Some(from),
+            };
+            view.set_reading(Some(reading), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let lit = view.lit.as_ref().unwrap();
+            lit.images[0].as_ref().unwrap().0.clone()
+        })
+    }
+
+    /// How many of `images` the window keeps.
+    fn kept(images: &[Arc<RenderImage>], cx: &mut VisualTestContext) -> usize {
+        cx.update(|window, _| {
+            let images = images.iter();
+            images
+                .filter(|image| window.has_image_atlas_entry(image))
+                .count()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_warm_up_left_midway_keeps_no_image_whatever_is_shown_next(cx: &mut TestAppContext) {
+        let (host, cx) = hosted(cx);
+        let mut made = Vec::new();
+        for round in 0..6 {
+            // The one before the last is still to be given back as it is left.
+            for ink in [LitInk::Right, LitInk::Hit] {
+                made.push(light(&host, ink, cx));
+            }
+            assert!(kept(&made, cx) > 0, "they are drawn");
+            // Back to the score, or to the falling notes alone.
+            let shown = round % 2 == 0;
+            host.update(cx, |host, cx| {
+                host.shown = shown;
+                let score = host.score.as_ref().unwrap();
+                score.update(cx, |score, cx| score.set_reading(None, cx));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(kept(&made, cx), 0, "round {round}, score shown: {shown}");
+            host.update(cx, |host, cx| {
+                host.shown = true;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_closed_in_its_warm_up_keeps_no_image(cx: &mut TestAppContext) {
+        let (host, cx) = hosted(cx);
+        let lit = [light(&host, LitInk::Right, cx)];
+        let pages = host.read_with(cx, |host, cx| {
+            host.score.as_ref().unwrap().read(cx).images.clone()
+        });
+        assert!(kept(&lit, cx) > 0 && kept(&pages, cx) > 0, "they are drawn");
+        host.update(cx, |host, cx| {
+            host.score = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!((kept(&lit, cx), kept(&pages, cx)), (0, 0));
+    }
 
     /// The clock is sent to where the notes start each measure, which the timemap rounds apart.
     #[test]

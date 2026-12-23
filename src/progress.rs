@@ -1188,6 +1188,76 @@ mod tests {
     }
 
     #[test]
+    fn warm_ups_of_a_shape_not_known_here_stay_as_they_were() {
+        for reading in [
+            r#""well""#,
+            "[7,8]",
+            "null",
+            r#"{"1-4":"well"}"#,
+            r#"{"1-4":[7,8],"5-8":{"right":[3,4]}}"#,
+            r#"{"1-4":{"right":{"first":7,"of":8},"left":[3,4]}}"#,
+            r#"{"1-4":{"right":[7,8,2],"left":[7.5,8],"both":null}}"#,
+        ] {
+            let (_home, store) = state();
+            fs::create_dir_all(&store.folder).unwrap();
+            let text = format!(r#"{{"version":1,"stars":2,"reading":{reading}}}"#);
+            fs::write(file(&store, ID), text).unwrap();
+            store.record(ID, run(50, 10, 1)).unwrap();
+            store.pass_step(ID, "1-4", 0).unwrap();
+            let after: Value =
+                serde_json::from_slice(&fs::read(file(&store, ID)).unwrap()).unwrap();
+            let before: Value = serde_json::from_str(reading).unwrap();
+            assert_eq!(after.get("reading"), Some(&before), "{reading}");
+            assert_eq!(after["stars"], 2, "{reading}");
+            assert_eq!(
+                fs::read_dir(&store.folder).unwrap().count(),
+                1,
+                "{reading}: nothing lost, nothing put aside"
+            );
+        }
+    }
+
+    #[test]
+    fn warm_ups_known_here_are_kept_beside_those_that_are_not() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        let text = r#"{"version":1,"reading":{"5-8":"well",
+            "1-4":{"right":{"first":7,"of":8},"left":[3,4]}}}"#;
+        fs::write(file(&store, ID), text).unwrap();
+        let keep = |of: &[(&str, &'static str, u32)]| {
+            let of = of.iter();
+            let of = of
+                .map(|&(passage, hand, right)| ((passage.to_owned(), hand), Best { right, of: 4 }));
+            store.keep_readings(ID, &of.collect())
+        };
+        let kept = keep(&[("1-4", "left", 4)]).unwrap();
+        assert!(kept.values().all(|kept| kept.new_best));
+        keep(&[("1-4", "left", 2)]).unwrap();
+        // One in the place of what is not known is not kept, and that is said; the others are.
+        for (passage, hand) in [("1-4", "right"), ("5-8", "left")] {
+            let refused = keep(&[(passage, hand, 4), ("9-12", "both", 1)]).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+        }
+        let after: Value = serde_json::from_slice(&fs::read(file(&store, ID)).unwrap()).unwrap();
+        assert_eq!(
+            after["reading"],
+            serde_json::json!({
+                "1-4": {"right": {"first": 7, "of": 8}, "left": [4, 4]},
+                "5-8": "well",
+                "9-12": {"both": [1, 4]},
+            })
+        );
+
+        // The whole of it is not known: there is no place for any.
+        let text = r#"{"version":1,"reading":[7,8]}"#;
+        fs::write(file(&store, ID), text).unwrap();
+        let refused = keep(&[("1-4", "left", 4)]).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+        let after: Value = serde_json::from_slice(&fs::read(file(&store, ID)).unwrap()).unwrap();
+        assert_eq!(after["reading"], serde_json::json!([7, 8]));
+    }
+
+    #[test]
     fn a_piece_never_on_the_ladder_has_no_ladder_in_its_file() {
         let (_home, store) = state();
         store.record(ID, run(50, 10, 1)).unwrap();
