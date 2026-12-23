@@ -3448,7 +3448,7 @@ mod tests {
     use crate::transport::{Counted, Transport};
     use crate::updates::Updates;
     use crate::warm_up::{self, FOUND, Read, Status, WarmUp};
-    use crate::{passages, piano_here, theme};
+    use crate::{passages, piano_here, play_view, theme};
 
     /// A save held by its test waits here.
     pub(super) async fn let_go(held: Option<async_channel::Receiver<()>>) {
@@ -8348,6 +8348,167 @@ mod tests {
         assert_eq!(backs.get(), 0);
         table.press("escape");
         assert_eq!(backs.get(), 1);
+    }
+
+    /// Where in the piece the key asked is, in ms.
+    fn asked_at(table: &mut Table<'_>) -> f64 {
+        table.screen.read_with(table.cx, |screen, cx| {
+            let State::Ready(ready) = &screen.state else {
+                panic!("the piece is there");
+            };
+            screen.keys_now(ready, cx).0
+        })
+    }
+
+    /// The figures beside the sentence compare the points with this best.
+    fn best_shown(table: &mut Table<'_>) -> Option<play_view::Best> {
+        table.screen.read_with(table.cx, |screen, cx| {
+            let State::Ready(ready) = &screen.state else {
+                panic!("the piece is there");
+            };
+            screen.figures(ready, cx).expect("it is counted").whole
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_guide_asks_for_a_key_of_its_part_whatever_he_waits_for_himself(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[("1-4", 8)], true);
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_wait(true, cx));
+        table.clock().seek_ms(0.);
+        assert_eq!(asked_at(&mut table), 4. * MEASURE + 500.);
+    }
+
+    #[gpui_kit::test]
+    fn the_guide_opens_on_its_part_and_comes_back_to_it(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[("1-4", 8)], true);
+        assert_eq!(table.clock().position_ms(), 4. * MEASURE, "as it opens");
+        // Out of it before anything was played, the piece is his from its start.
+        table.click("rail-leave");
+        assert_eq!(table.clock().position_ms(), 0.);
+        table.press("space");
+        table.go_to(2. * MEASURE);
+        table.click("play-guide");
+        assert!(!table.playing());
+        assert_eq!(table.clock().position_ms(), 4. * MEASURE, "as it is back");
+    }
+
+    #[gpui_kit::test]
+    fn the_whole_piece_the_guide_ends_on_is_played_with_both_hands(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[("1-4", 8), ("5-8", 8), ("1-8", 8)], true);
+        let said = table.label("play-sentence");
+        assert_eq!(said, "Play the whole piece, both hands");
+        table.press("space");
+        assert!(table.playing());
+        assert_eq!(table.played(), (Playing::Both, 100, None));
+    }
+
+    #[gpui_kit::test]
+    fn bars_heard_as_a_piano_is_plugged_in_are_his_once_they_come_round(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.plug(false);
+        on_his_own(&mut table, Playing::Both);
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.repeat((0, 1), cx));
+        table.press("space");
+        table.go_to(MEASURE);
+        table.tick();
+        table.plug(true);
+        table.go_to(MEASURE + 500.);
+        table.strike(73);
+        assert_eq!(judged(&mut table), 0, "heard to their end");
+        table.go_to(2. * MEASURE + 100.);
+        table.tick();
+        assert!(table.playing());
+        table.go_to(500.);
+        table.strike(73);
+        assert_eq!(judged(&mut table), 1, "he is heard");
+    }
+
+    #[gpui_kit::test]
+    fn the_hard_bars_are_offered_out_of_the_guide_alone(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        on_his_own(&mut table, Playing::Both);
+        table.press("space");
+        table.go_to(500.);
+        table.strike(100);
+        table.go_to(8. * MEASURE + 1.);
+        table.tick();
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.close_end(cx));
+        table.cx.run_until_parked();
+        assert!(table.offers("transport-rework"));
+        table.click("play-guide");
+        assert!(!table.offers("transport-rework"));
+    }
+
+    #[gpui_kit::test]
+    fn the_points_are_compared_with_the_best_they_can_beat(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.screen.update(table.cx, |screen, _| {
+            screen.progress.best = [(50, 1_000_000), (100, 1)].into();
+        });
+        on_his_own(&mut table, Playing::Both);
+        let transport = table.transport();
+        assert_eq!(best_shown(&mut table), Some(play_view::Best::Of(1)));
+        transport.update(table.cx, |t, cx| t.set_speed(50, cx));
+        table.press("space");
+        table.go_to(500.);
+        table.strike(73);
+        // Faster from there: the run is still one at half speed.
+        transport.update(table.cx, |t, cx| t.set_speed(100, cx));
+        let slow = play_view::Best::Of(1_000_000);
+        assert_eq!(best_shown(&mut table), Some(slow));
+        // And no candidate once the music waited for him.
+        transport.update(table.cx, |t, cx| t.set_wait(true, cx));
+        table.go_to(1_000.);
+        table.strike(74);
+        table.strike(50);
+        assert_eq!(best_shown(&mut table), None);
+    }
+
+    #[gpui_kit::test]
+    fn what_a_step_earned_stays_though_the_piano_is_unplugged(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.pass_the_step();
+        assert!(table.has("play-passed"));
+        let transport = table.transport();
+        let earned = transport.read_with(table.cx, |t, _| t.step_points());
+        assert!(earned > 0);
+        table.plug(false);
+        assert!(table.has("play-passed"));
+        let still = transport.read_with(table.cx, |t, _| t.step_points());
+        assert_eq!(still, earned);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_of_one_hand_has_no_other_for_the_computer(cx: &mut TestAppContext) {
+        let whole = piece(8);
+        let right = whole.notes().iter().filter(|note| note.hand == Hand::Right);
+        let starts = (0..8).map(|m| f64::from(m) * MEASURE).collect();
+        let alone = Timeline::new(right.copied().collect(), starts, 8. * MEASURE);
+        let mut table = Table::open_on(cx, &[], true, alone);
+        on_his_own(&mut table, Playing::Right);
+        table.press("space");
+        table.tick();
+        assert_eq!(
+            table.label("play-line"),
+            "The music keeps going, even if you miss a note."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn bars_half_chosen_are_given_up_with_a_click(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.click("rail-leave");
+        table.more("more-repeat");
+        let transport = table.transport();
+        let half =
+            |table: &mut Table<'_>| transport.read_with(table.cx, |t, _| t.practice().half_loop());
+        assert_eq!(half(&mut table), Some(0));
+        assert!(table.has("play-stop-repeating"));
+        table.click("play-stop-repeating");
+        assert_eq!(half(&mut table), None);
     }
 
     #[test]
