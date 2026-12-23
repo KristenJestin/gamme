@@ -75,7 +75,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `home.rs` | The home screen (design §8.1): one piece and one button, by what the library holds and whether a piano is there; the notice without one, the daily goal, the pieces played last, the levels; the update's button (Help goes in a "⋯" menu while one is offered) |
 | `pieces_page.rs` | The page of the pieces, today's lists until it is redrawn: the library's, those of the repositories by level, import (picker, drop); a restart waits for its imports and the downloads |
 | `learning.rs` | Where the player stands in the pieces the home screen shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
-| `excerpt.rs` | A few bars cut out of a score's page, after the clefs of their line, drawn off the main thread at the size of their room |
+| `excerpt.rs` | A few bars of a score, engraved apart on one line, or cut out of its page after the clefs of their line, drawn off the main thread at the size of their room |
 | `display.rs` | The display sizes of the typeface, by the room the window has (`Air`), and the top of a page (`Hello`), waiting to be in the kit |
 | `main_button.rs` | The large main button, one a page at most, waiting to be in the kit |
 | `glow.rs` | The light of the accent behind the main card of a page, waiting to be in the kit |
