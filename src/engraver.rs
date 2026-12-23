@@ -3609,6 +3609,32 @@ mod tests {
         assert!(!said.contains(NOT_DRAWN), "{said}");
     }
 
+    /// The rule of docs/design.md, §4.3, whether they are several fingerings or one of several lines.
+    #[test]
+    fn fingers_on_two_lines_are_of_no_note_when_they_may_be_the_chord_s() {
+        let fingers = |lines: &str| {
+            format!("<notations><technical><fingering>{lines}</fingering></technical></notations>")
+        };
+        let bar = [
+            // On one note of a chord, the other having none: nothing says whose each is.
+            note("D5", 2, 1, &fingers("4\n2")),
+            note("F5", 2, 1, "<chord/>|"),
+            // The other has its own: a change of finger, the first strikes. So has a lone note.
+            note("C5", 2, 1, &fingers("1")),
+            note("G5", 2, 1, &format!("<chord/>|{}", fingers("4\n5"))),
+            note("E5", 2, 1, &fingers("3\n2")),
+            note("R", 2, 1, ""),
+        ];
+        let (engraved, _) = played((4, 4), &[bar.concat()]);
+        let mut found: Vec<(u8, u8)> = engraved
+            .fingers
+            .iter()
+            .map(|(id, &finger)| (engraved.written[id].key.unwrap(), finger))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, [(72, 1), (76, 3), (79, 4)]);
+    }
+
     /// Verovio does not say which character it is: those of the piece's texts that are neither
     /// printable nor of a European alphabet are told with it.
     #[test]
