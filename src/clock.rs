@@ -12,6 +12,9 @@
 //! The position and a counter of seeks live in one atomic. The audio side reads both, renders,
 //! then advances only if no seek came between: a seek is never overwritten by a buffer that was
 //! computed before it, and the counter tells the audio side to cut the notes that were sounding.
+//! Whether the clock plays is a bit of the same atomic: reaching the end and stopping there are one
+//! step, and nothing the window does falls between the two. A piece that ends right before a seek
+//! has ended all the same: the clock keeps that end for the judge ([`Clock::take_end_left`]).
 //!
 //! Until the audio side runs, the window moves the clock by the wall clock (`wall_clock.rs`).
 //! The hand-over is exclusive: the audio side claims the clock (`claim`) before each buffer, a
@@ -45,7 +48,7 @@
 //! are the same, even when the window releases a chord in between.
 
 use std::sync::atomic::{
-    AtomicBool, AtomicU8, AtomicU32, AtomicU64,
+    AtomicU8, AtomicU32, AtomicU64,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::sync::{Arc, Mutex};
@@ -142,15 +145,24 @@ fn bank_of(state: u64) -> usize {
     ((state >> 8) / 2 % 2) as usize
 }
 
-/// The position takes 40 bits, in microseconds (12 days); the counter of seeks the 23 above;
-/// the top bit says the audio side drives the clock.
+/// The position takes 40 bits, in microseconds (12 days); the counter of seeks the 22 above; then
+/// a bit says the clock plays, and the top one that the audio side drives it.
 const POSITION_BITS: u32 = 40;
 const POSITION_MASK: u64 = (1 << POSITION_BITS) - 1;
-const SEEKS_MASK: u64 = (1 << 23) - 1;
+const SEEKS_MASK: u64 = (1 << 22) - 1;
+const PLAYING: u64 = 1 << 62;
 const AUDIO_DRIVES: u64 = 1 << 63;
 
 fn seeks_of(state: u64) -> u64 {
     (state >> POSITION_BITS) & SEEKS_MASK
+}
+
+/// `state` once the window sent the position to `target`.
+fn sent(state: u64, target: u64) -> u64 {
+    // Two: one more is the pass after the loop's next wrap, which a chord may be released for
+    // already (struck just before the seam); a seek is never that pass.
+    let seeks = seeks_of(state).wrapping_add(2) & SEEKS_MASK;
+    state & (AUDIO_DRIVES | PLAYING) | seeks << POSITION_BITS | target
 }
 
 /// How far the position read by the window runs ahead of the last one the audio thread
@@ -362,9 +374,11 @@ pub struct Snapshot {
 pub struct Clock(Arc<Shared>);
 
 struct Shared {
-    /// Seek counter above, position in microseconds below.
+    /// Who drives it and whether it plays, the seek counter, position in microseconds below.
     state: AtomicU64,
-    playing: AtomicBool,
+    /// The end the window last sent the position away from: its counter of seeks plus one, 0 for
+    /// none. The window's alone.
+    end_left: AtomicU32,
     speed: AtomicU32,
     end_us: u64,
     /// Where each measure starts, in µs, in the order of play; the first is 0.
@@ -423,7 +437,7 @@ impl Clock {
         }
         let clock = Self(Arc::new(Shared {
             state: AtomicU64::new(0),
-            playing: AtomicBool::new(false),
+            end_left: AtomicU32::new(0),
             speed: AtomicU32::new(Speed::FULL.percent()),
             end_us,
             measures: measures.into(),
@@ -460,20 +474,45 @@ impl Clock {
 
     /// Starts, or resumes; at the end of the piece, from its start.
     pub fn play(&self) {
-        let snapshot = self.snapshot();
-        if snapshot.position_us >= self.0.end_us {
-            self.seek_ms(0.);
-        }
-        self.0.playing.store(true, Relaxed);
+        let left = self.0.state.update(AcqRel, Acquire, |state| {
+            if state & POSITION_MASK >= self.0.end_us {
+                sent(state, 0) | PLAYING
+            } else {
+                state | PLAYING
+            }
+        });
+        self.keep_end(left);
         self.stamp();
     }
 
     pub fn pause(&self) {
-        self.0.playing.store(false, Relaxed);
+        self.0.state.fetch_and(!PLAYING, AcqRel);
     }
 
     pub fn playing(&self) -> bool {
-        self.0.playing.load(Relaxed)
+        self.0.state.load(Acquire) & PLAYING != 0
+    }
+
+    /// Whether the clock stands at the end of the piece, stopped.
+    pub fn ended(&self) -> bool {
+        self.ends(self.0.state.load(Acquire))
+    }
+
+    fn ends(&self, state: u64) -> bool {
+        state & PLAYING == 0 && state & POSITION_MASK >= self.0.end_us
+    }
+
+    /// The window sent the position elsewhere from `left`: kept when the piece had ended there.
+    fn keep_end(&self, left: u64) {
+        if self.ends(left) {
+            self.0.end_left.store(seeks_of(left) as u32 + 1, Relaxed);
+        }
+    }
+
+    /// The counter of seeks at the end of the piece the window sent the position away from since
+    /// the last call: it may have ended after the window looked, and right before the seek.
+    pub fn take_end_left(&self) -> Option<u32> {
+        self.0.end_left.swap(0, Relaxed).checked_sub(1)
     }
 
     pub fn speed(&self) -> Speed {
@@ -488,12 +527,11 @@ impl Clock {
     /// Moves to `ms`, held between 0 and the end of the piece.
     pub fn seek_ms(&self, ms: f64) {
         let target = micros(ms).min(self.0.end_us);
-        let _ = self.0.state.try_update(AcqRel, Acquire, |state| {
-            // Two: one more is the pass after the loop's next wrap, which a chord may be released
-            // for already (struck just before the seam); a seek is never that pass.
-            let seeks = seeks_of(state).wrapping_add(2) & SEEKS_MASK;
-            Some(state & AUDIO_DRIVES | seeks << POSITION_BITS | target)
-        });
+        let left = self
+            .0
+            .state
+            .update(AcqRel, Acquire, |state| sent(state, target));
+        self.keep_end(left);
         self.stamp();
     }
 
@@ -823,7 +861,7 @@ impl Clock {
         Snapshot {
             seeks: seeks_of(state) as u32,
             position_us: state & POSITION_MASK,
-            playing: self.playing(),
+            playing: state & PLAYING != 0,
             speed: self.speed(),
         }
     }
@@ -924,25 +962,46 @@ impl Clock {
                 return None;
             }
             let seeks = u64::from(step.seeks) & SEEKS_MASK;
-            Some(state & AUDIO_DRIVES | seeks << POSITION_BITS | position)
+            // At the end, stopped in the same step: a play that comes right after is kept.
+            let kept = if position >= end {
+                AUDIO_DRIVES
+            } else {
+                AUDIO_DRIVES | PLAYING
+            };
+            Some(state & kept | seeks << POSITION_BITS | position)
         });
         if moved.is_err() {
             return false;
         }
+        #[cfg(test)]
+        tests::meanwhile();
         self.0.stamp_speed.store(from.speed.percent(), Relaxed);
         self.stamp_now();
-        if position >= end {
-            self.0.playing.store(false, Relaxed);
-        }
         true
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     use super::*;
+
+    thread_local! {
+        /// What the window does right after this thread moves the position, before it does anything
+        /// else: the one order of the two sides that a test cannot wait for.
+        static MEANWHILE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn meanwhile() {
+        let window = MEANWHILE.with(RefCell::take);
+        if let Some(window) = window {
+            window();
+        }
+    }
 
     /// What a render does: advances by `elapsed` of real time at the current speed.
     trait Tick {
@@ -1168,6 +1227,27 @@ mod tests {
         clock.play();
         assert!(clock.playing());
         assert_eq!(clock.snapshot().position_us, 0);
+    }
+
+    /// The window looks, sends the piece elsewhere and plays it right as the clock reaches the end.
+    #[test]
+    fn what_the_window_does_the_instant_the_piece_ends_is_kept() {
+        let clock = Clock::new(1000.);
+        clock.play();
+        let seen = Rc::new(Cell::new(None));
+        let (window, sees) = (clock.clone(), seen.clone());
+        MEANWHILE.set(Some(Box::new(move || {
+            sees.set(Some(window.snapshot()));
+            window.seek_ms(250.);
+            window.play();
+        })));
+        let before = clock.snapshot();
+        assert!(clock.advance(&before, 1_000_000));
+        assert_eq!(clock.snapshot().position_us, 250_000);
+        assert!(clock.playing(), "the play is lost");
+        let seen = seen.get().expect("the window looked");
+        assert_eq!(seen.position_us, 1_000_000);
+        assert!(!seen.playing, "at its end, the piece has stopped");
     }
 
     #[test]
@@ -1543,8 +1623,12 @@ mod tests {
 
     #[test]
     fn the_counter_of_seeks_wraps_under_the_claim() {
-        let state = AUDIO_DRIVES | SEEKS_MASK << POSITION_BITS | 5;
+        let state = AUDIO_DRIVES | PLAYING | SEEKS_MASK << POSITION_BITS | 5;
         assert_eq!(seeks_of(state), SEEKS_MASK);
         assert_eq!(seeks_of(state).wrapping_add(1) & SEEKS_MASK, 0);
+        assert_eq!(
+            sent(state, 7),
+            AUDIO_DRIVES | PLAYING | 1 << POSITION_BITS | 7
+        );
     }
 }
