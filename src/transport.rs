@@ -482,6 +482,17 @@ impl Transport {
     /// looked at, a run that ended or a pass of the ladder's.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.look(cx);
+        if let Some(judge) = self.judge.as_ref().filter(|judge| !judge.ended())
+            && self.practice.led().is_none()
+        {
+            cx.emit(Ended(Summary::of(
+                judge.run().judgements(),
+                judge.owed(),
+                self.aided,
+                self.engraved,
+                &REWORK_SPEEDS,
+            )));
+        }
     }
 
     /// Plays what the ladder asks, from its first measure, with a judge of its own.
