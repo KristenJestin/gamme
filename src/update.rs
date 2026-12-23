@@ -1864,10 +1864,7 @@ mod tests {
     fn is_locked(folder: std::fs::File) -> bool {
         match folder.try_lock() {
             Ok(()) => {
-                // TEMPORARY (#158): the look as it was, to compare.
-                if std::env::var_os("OLD_LOOK").is_none() {
-                    folder.unlock().unwrap();
-                }
+                folder.unlock().unwrap();
                 false
             }
             Err(std::fs::TryLockError::WouldBlock) => true,
@@ -1883,74 +1880,6 @@ mod tests {
         let _shared = folder.try_clone().unwrap();
         assert!(!is_locked(folder));
         assert!(!is_held(&fake), "the look before still holds it");
-    }
-
-    /// TEMPORARY (#158): `work` on a loaded machine, while this process starts programs.
-    fn while_busy<T>(work: impl FnOnce() -> T) -> T {
-        let ended = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            for _ in 0..12 {
-                scope.spawn(|| {
-                    while !ended.load(Relaxed) {
-                        assert!(Command::new("true").status().unwrap().success());
-                    }
-                });
-                scope.spawn(|| {
-                    while !ended.load(Relaxed) {
-                        std::hint::spin_loop();
-                    }
-                });
-            }
-            let done = work();
-            ended.store(true, Relaxed);
-            done
-        })
-    }
-
-    /// TEMPORARY (#158): folders nobody holds, looked at as `becomes_held` does.
-    #[test]
-    #[ignore = "temporary"]
-    fn storm_of_looks() {
-        let count = || {
-            let fake = Fake::new("0.3.0", "stable", "main");
-            let until = Instant::now() + Duration::from_secs(60);
-            let (mut looks, mut seen) = (0, 0);
-            while Instant::now() < until {
-                looks += 1;
-                seen += u32::from(is_held(&fake));
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            (looks, seen)
-        };
-        let counts: Vec<(u32, u32)> = while_busy(|| {
-            std::thread::scope(|scope| {
-                let lookers: Vec<_> = (0..8).map(|_| scope.spawn(count)).collect();
-                lookers.into_iter().map(|of| of.join().unwrap()).collect()
-            })
-        });
-        let looks: u32 = counts.iter().map(|of| of.0).sum();
-        let seen: u32 = counts.iter().map(|of| of.1).sum();
-        eprintln!("RESULT looks: {seen} seen held of {looks}, held by nobody");
-    }
-
-    /// TEMPORARY (#158): the test that failed, again and again.
-    #[test]
-    #[ignore = "temporary"]
-    fn storm_of_tests() {
-        let rounds = || {
-            (0..15)
-                .filter(|_| {
-                    std::panic::catch_unwind(the_channel_is_kept_while_the_folder_is_held).is_err()
-                })
-                .count()
-        };
-        let failed: usize = while_busy(|| {
-            std::thread::scope(|scope| {
-                let runs: Vec<_> = (0..8).map(|_| scope.spawn(rounds)).collect();
-                runs.into_iter().map(|of| of.join().unwrap()).sum()
-            })
-        });
-        eprintln!("RESULT tests: {failed} failed of 120");
     }
 
     /// Waits until it is held, or no longer is; false when that takes longer than `within`. A program
