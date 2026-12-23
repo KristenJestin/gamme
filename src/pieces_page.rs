@@ -358,9 +358,18 @@ impl PiecesPage {
             .gap(px(10.))
             .child(add)
             .child(web)
-            .child(div().flex_1())
-            .children(of_level)
-            .children(of_all)
+            // At the right, together: on a line of their own where there is no room beside the others.
+            .child(
+                div()
+                    .ml_auto()
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(10.))
+                    .children(of_level)
+                    .children(of_all),
+            )
     }
 
     /// Says that Gamme's own list could not be read, and is not known.
