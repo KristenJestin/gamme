@@ -1837,14 +1837,16 @@ mod tests {
         }
     }
 
-    /// Links deep under elements of many attributes, none of which leads anywhere.
+    /// Links deep under elements of many attributes, none of which leads anywhere. As many as take a
+    /// third of the time given on a busy machine, and three times it were the names above each of them
+    /// looked for again.
     #[test]
     fn links_to_nothing_are_read_at_once() {
         let attributes: String = (0..900).map(|n| format!(" a{n}=\"\"")).collect();
         let deep = format!(
             "<meiHead><extMeta>{}{}{}</extMeta>",
             format!("<a{attributes}>").repeat(80),
-            "<a sameas=\"\"/>".repeat(300_000),
+            "<a sameas=\"\"/>".repeat(30_000),
             "</a>".repeat(80)
         );
         let engraved = engraved_apart("a.mei", &dance("<meiHead>", &deep));
