@@ -898,12 +898,6 @@ impl PlayScreen {
 
     /// A key came from MIDI in (lit and sounded already): kept, and shown.
     fn on_played(&mut self, played: Played, cx: &mut Context<Self>) {
-        // Before anything takes the key: whatever is practised, it counts.
-        if played.velocity > 0
-            && let Some(daily) = daily::current(cx)
-        {
-            daily.update(cx, |daily, _| daily.key());
-        }
         if self.played.len() == PLAYED_KEPT {
             self.played.pop_front();
         }
@@ -916,6 +910,11 @@ impl PlayScreen {
             ready.transport.update(cx, |transport, cx| {
                 transport.key(played, cx);
             });
+            if played.velocity > 0
+                && let Some(daily) = daily::current(cx)
+            {
+                daily.update(cx, |daily, _| daily.key());
+            }
         }
         if played.velocity > 0 {
             // The first key struck opens the output, if nothing did yet; the next ones are heard.
