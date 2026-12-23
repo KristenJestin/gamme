@@ -761,9 +761,16 @@ fn links_end(document: &Document) -> bool {
         by: Vec<(usize, bool)>,
     }
 
-    /// The name of what an element stands for.
+    /// The name of what an element stands for, as Verovio reads it: whole when nothing follows its
+    /// last “#”. It reads none on what holds the voices.
     fn target<'a>(node: &Node<'a, '_>) -> Option<&'a str> {
-        node.attribute("sameas")?.rsplit('#').next()
+        let link = node.attribute("sameas")?;
+        let holds = matches!(
+            node.tag_name().name(),
+            "mdiv" | "score" | "section" | "ending" | "measure" | "staff" | "layer"
+        );
+        let name = link.rsplit('#').next().filter(|name| !name.is_empty());
+        (!holds).then_some(name.unwrap_or(link))
     }
     let mut places: HashMap<&str, usize> = HashMap::new();
     for name in document.descendants().filter_map(|node| target(&node)) {
@@ -776,9 +783,14 @@ fn links_end(document: &Document) -> bool {
         let id = node.attribute(("http://www.w3.org/XML/1998/namespace", "id"))?;
         places.get(id).copied()
     };
+    // The place of each element, by its number: looked for once, not for each link below it.
+    let mut placed: Vec<Option<u32>> = Vec::new();
     let (mut held, mut linked) = (0, 0);
     for node in document.descendants().filter(Node::is_element) {
+        let number = node.id().get_usize();
+        placed.resize(number + 1, None);
         if let Some(at) = place(&node) {
+            placed[number] = u32::try_from(at).ok();
             // Each is read once at least.
             let elements = node.descendants().filter(Node::is_element);
             let count = elements.take(MAX_READ - held + 1).count();
@@ -787,7 +799,8 @@ fn links_end(document: &Document) -> bool {
         }
         if let Some(to) = target(&node).and_then(|name| places.get(name)) {
             for above in node.ancestors() {
-                if let Some(at) = place(&above) {
+                if let Some(at) = placed[above.id().get_usize()] {
+                    let at = at as usize;
                     linked += 1;
                     targets[at].left += 1;
                     targets[*to].by.push((at, above != node));

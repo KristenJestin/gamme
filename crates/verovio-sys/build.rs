@@ -218,7 +218,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 44] = [
+const CORRECTIONS: [(&str, &str); 45] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -245,6 +245,7 @@ const CORRECTIONS: [(&str, &str); 44] = [
     STAVES_READ,
     STAVES_LATE,
     STAVES_GATHERED,
+    STARTED_LATE,
     OCTAVE_OF_NO_STAFF,
     BACK_TO_START,
     FRET_TOO_LOW,
@@ -640,6 +641,16 @@ const STAVES_LATE: (&str, &str) = (
 }
 
 short int MusicXmlInput::ReadMusicXmlPartAttributesAsStaffDef(
+"#,
+);
+
+/// A part whose first measure says nothing of it, but a later one does, was left out without a word.
+const STARTED_LATE: (&str, &str) = (
+    "            if (!partFirstMeasure.child(\"attributes\")) {\n",
+    r#"            if (partFirstMeasure && !partFirstMeasure.child("attributes") && part.select_node("measure/attributes")) {
+                pugi::xml_node(partFirstMeasure).prepend_child("attributes");
+            }
+            if (!partFirstMeasure.child("attributes")) {
 "#,
 );
 
@@ -1075,7 +1086,8 @@ const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
 
 /// What stands for a beam or a tuplet played it again, at its own time in the measure: a beam two
 /// voices share sounded twice at once, each key struck twice (#153). It is heard once in a measure,
-/// where it is written or, in another measure, where it is stood for.
+/// where it is written or, in another measure or when it is hidden there, where it is stood for. Two
+/// staves that share one are played by the same keys: once too.
 const HEARD_ALREADY: (&str, &str) = (
     "namespace vrv {\n",
     r"namespace vrv {
@@ -1086,8 +1098,13 @@ static thread_local const Measure *t_heardIn = NULL, *t_timedIn = NULL;
 
 static bool IsHeard(HeardIn &heard, const Measure *measure, const Object *what)
 {
-    if (measure && (what->GetFirstAncestor(MEASURE) == measure)) return true;
-    return !heard.insert({ measure, what }).second;
+    // Whether it is played where it is written, neither in an ossia nor in a reading left aside.
+    bool plays = measure && (what->GetFirstAncestor(MEASURE) == measure);
+    for (const Object *in = what; plays && (in != measure); in = in->GetParent()) {
+        const VisibilityDrawingInterface *shown = in->GetVisibilityDrawingInterface();
+        plays = !in->Is(OSSIA) && !(shown && shown->IsHidden());
+    }
+    return plays || !heard.insert({ measure, what }).second;
 }
 ",
 );
@@ -1200,32 +1217,34 @@ MeterSig *MeterSigGrp::GetSimplifiedMeterSig() const
 ];
 
 /// What stands for an element that stands for another was read as nothing: Verovio follows one link
-/// only, not to go round for ever. Each is made to lead to the last (#153): `piece_file.rs` lets
-/// through none that leads back, and this stops all the same.
+/// only, not to go round for ever. Each is made to lead to the last (#153). `piece_file.rs` lets
+/// through none that leads back, but Verovio names what it plays again itself: all the links of a score
+/// are followed for so long only.
 const LINK_TO_THE_END: (&str, &str) = (
     "namespace vrv {\n",
     r"namespace vrv {
 
-static void LinkToTheEnd(Object *object)
+static void LinkToTheEnd(Object *object, int &left)
 {
     LinkingInterface *linking = object->GetLinkingInterface();
     if (linking && linking->GetSameasLink()) {
         Object *end = linking->GetSameasLink();
-        for (int followed = 0; followed < 1000000; ++followed) {
-            LinkingInterface *next = end->GetLinkingInterface();
-            if (!next || !next->GetSameasLink()) break;
+        LinkingInterface *next = end->GetLinkingInterface();
+        while (next && next->GetSameasLink()) {
+            if (--left < 0) throw std::runtime_error("what stands for another never ends");
             end = next->GetSameasLink();
+            next = end->GetLinkingInterface();
         }
         linking->SetSameasLink(end);
     }
-    for (Object *child : object->GetChildren()) LinkToTheEnd(child);
+    for (Object *child : object->GetChildren()) LinkToTheEnd(child, left);
 }
 ",
 );
 
 const LINKS_FOLLOWED: (&str, &str) = (
     "    /************ Resolve @plist ************/\n",
-    "    LinkToTheEnd(root);\n\n    /************ Resolve @plist ************/\n",
+    "    int linksLeft = 1000000;\n    LinkToTheEnd(root, linksLeft);\n\n    /************ Resolve @plist ************/\n",
 );
 
 /// Each of [`CORRECTED`] with its corrections, in `out`.
