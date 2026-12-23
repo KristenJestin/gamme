@@ -307,7 +307,8 @@ kit, not drawn in Gamme. Everything that moves is animated. The theme follows th
 (Omarchy) unless the player chooses one.
 
 Screens: home, choose a piece (the library, the levels, the repositories), the piece (§8.2), play, with the end of a
-run as a dialog over it, settings (MIDI in and out, sound and touch, latency, theme), help (§4.4).
+run as a dialog over it, settings (the piano, the sound, the colours, the goal, the versions), the connection of a piano, About,
+help (§4.4).
 
 ### 8.1 One step at a time
 
@@ -364,6 +365,14 @@ their line, it says "bars 9 to 11".
 
 **On the play screen** there is no column at the side: the step is one line near the music, and all
 the steps open on demand.
+
+**A page that is read or set** (`doc_page.rs`: the settings, the connection of a piano, About, the help) has
+its title at the left, 36 px, and a line under it, 17 px, in a column of 860 px, 980 px in a large
+window; then groups of rows, each a few plain words, a line that says what they do, and one control at
+the right. Its way back says where it leads, which is where it was opened from.
+
+**Words**: no technical one where the player reads (MIDI, port, latency, channel). What is chosen is
+named by what it changes: "Where the sound comes from", "Do your notes count as late?".
 
 **The game** (§5) is no mode apart: it is in the guided steps, in what the player chooses alone and in
 the whole piece. Its points and its best score are §5's; how it looks comes with the play screen's own

@@ -89,11 +89,6 @@ impl Keyboard {
         Self { low, high }
     }
 
-    /// A piece of keyboard from `low` to `high`, both white keys: for a picture (`help.rs`).
-    pub fn part(low: u8, high: u8) -> Self {
-        Self { low, high }
-    }
-
     /// The keys of `timeline`'s notes; the two octaves around the middle C for a piece with none.
     pub fn for_timeline(timeline: &Timeline) -> Self {
         let keys = timeline.notes().iter().map(|note| note.key);

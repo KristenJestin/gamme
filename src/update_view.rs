@@ -1,20 +1,17 @@
 //! What updating looks like (`updates.rs`), from the kit's components: the dialog the main screen's
-//! button opens, and the settings' "Version" section. Neither opens by itself. The main screen has one
+//! button opens, and the settings' rows about versions. Neither opens by itself. The main screen has one
 //! line of it: a channel lost by the update before this start.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui_design_system::{
-    Button, Icon, Modal, Section, Segmented, Switch, Type as _, icon, palette, space,
-};
+use gpui_design_system::{Button, Icon, Modal, Type as _, icon, palette, space};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::doc_page::{Row, switch};
 use crate::progress_bar::ProgressBar;
 use crate::shelf_view::ago;
 use crate::updates::{State, Updates, mib};
-
-type OnToggle = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;
 
 /// A click that does `act` on the updates.
 fn on(
@@ -171,72 +168,32 @@ pub fn dialog(
         .action(action)
 }
 
-/// The build that runs, its channel, and whether newer ones are looked for. `on_checks` keeps that
-/// choice; `can_choose` is false until the settings are read.
-pub fn section(
+/// The settings' rows: the version that runs and what there is to install, whether new ones are taken
+/// early (the beta channel), and whether they are looked for. `on_checks` keeps that last choice;
+/// `can_choose` is false until the settings are read.
+pub fn rows(
     updates: &Entity<Updates>,
     can_choose: bool,
     on_checks: impl Fn(bool, &mut Window, &mut App) + 'static,
     cx: &App,
-) -> Section {
+) -> Vec<Row> {
     let p = palette(cx);
     let it = updates.read(cx);
-    let section = Section::new("settings-version", "Version")
-        .sentence("The build you run, and where its updates come from.");
-    // "0.4.0 (stable, 3f2a9c1d7b44)", as `gamme --version` says it.
-    let version = env!("GAMME_VERSION");
-    let (number, made) = version.split_once(" (").unwrap_or((version, ""));
-    let (number, made, channel) = match it.here() {
-        // The same, but for a test's build.
-        Some(here) => (
-            here.version().to_string(),
-            made.trim_end_matches(')')
-                .split_once(", ")
-                .map(|(_, commit)| commit.to_owned()),
-            here.channel().to_owned(),
-        ),
-        None => (
-            number.to_owned(),
-            Some(made.trim_end_matches(')').to_owned()),
-            String::new(),
-        ),
-    };
-    let branch = it
-        .following()
-        .filter(|following| following.channel == "alpha")
-        .and_then(|following| following.branch.clone());
-    let made = [
-        Some(channel).filter(|it| !it.is_empty()),
-        branch.clone(),
-        made,
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" \u{b7} ");
-    let build = div()
-        .flex()
-        .flex_wrap()
-        .items_baseline()
-        .gap_x(space::SM)
-        .child(line("settings-version-number", format!("Gamme {number}")))
-        .child(div().mono(11.).text_color(p.faint).child(made));
-    let hint = |text: &'static str| div().text_size(px(12.5)).text_color(p.faint).child(text);
+    // A test's build has a version of its own.
+    let number = it.here().map_or_else(
+        || env!("GAMME_VERSION_NUMBER").to_owned(),
+        |here| here.version().to_string(),
+    );
+    let version = |words: String| Row::new("settings-version", format!("Version {number}"), words);
 
     let Some(here) = it.here().filter(|here| !here.is_local()) else {
         let why = if it.here().is_some() {
-            "Built on this machine: it is not updated from here. To replace it with a release, run \
-             gamme update in a terminal."
+            "Built on this computer, so it is not updated from here. To replace it with a published \
+             version, run gamme update in a terminal."
         } else {
             "Gamme cannot tell where it is installed, so it is not updated from here."
         };
-        return section.child(
-            div().flex().flex_col().gap(space::SM).child(build).child(
-                div()
-                    .text_color(p.mute)
-                    .child(line("settings-version-local", why.into())),
-            ),
-        );
+        return vec![version(why.to_owned())];
     };
 
     let now = SystemTime::now()
@@ -268,7 +225,7 @@ pub fn section(
             ),
         ),
         State::Ready { version, .. } => (
-            format!("Gamme {version} is ready: applied the next time Gamme starts."),
+            format!("Gamme {version} is ready: it is used the next time Gamme starts."),
             Some(
                 Button::secondary("settings-version-restart", "Restart now")
                     .disabled(!it.can_restart())
@@ -277,113 +234,80 @@ pub fn section(
         ),
         State::Nothing | State::Older(_) => (it.standing(|at| ago(now, at)), None),
     };
-    let standing = div()
-        .flex()
-        .flex_col()
-        .gap(space::SM)
-        .text_color(p.mute)
-        .child(
-            div()
-                .min_h(px(30.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(space::LG)
-                .child(line("settings-version-state", words))
-                .children(action),
-        )
-        .children(bar("settings-version-bar", it))
-        .children(wrong(
-            "settings-version-failure",
-            "settings-version-channel-lost",
-            it,
-            cx,
-        ));
+    let check = (!it.is_busy()).then(|| {
+        let button = match action {
+            Some(_) => Button::quiet("settings-version-check", "Check now"),
+            None => Button::secondary("settings-version-check", "Check now"),
+        };
+        button
+            .disabled(it.checking())
+            .on_click(on(updates, Updates::check))
+    });
+    let wrong = wrong(
+        "settings-version-failure",
+        "settings-version-channel-lost",
+        it,
+        cx,
+    );
+    let version = check
+        .into_iter()
+        .chain(action)
+        .fold(version(words), Row::control);
+    let version = bar("settings-version-bar", it)
+        .into_iter()
+        .fold(version, Row::below);
+    let version = wrong
+        .map(|wrong| wrong.ui_text().text_color(p.mute))
+        .into_iter()
+        .fold(version, Row::below);
 
-    let follow = |id: &'static str, label: &'static str, channel: &'static str| {
-        Button::secondary(id, label)
-            .disabled(!it.can_choose())
-            .on_click(on(updates, move |updates, cx| updates.follow(channel, cx)))
-    };
     let followed = it
         .following()
         .map_or(here.channel(), |following| following.channel.as_str());
-    let (choice, about) = if followed == "alpha" {
-        (
-            div()
-                .flex()
-                .gap(space::SM)
-                .child(follow("settings-version-stable", "Use Stable", "stable"))
-                .child(follow("settings-version-beta", "Use Beta", "beta"))
-                .into_any_element(),
-            "This build follows its branch. Another alpha is chosen from the command line.",
+    let early = if followed == "alpha" {
+        let follow = |id: &'static str, label: &'static str, channel: &'static str| {
+            Button::secondary(id, label)
+                .disabled(!it.can_choose())
+                .on_click(on(updates, move |updates, cx| updates.follow(channel, cx)))
+        };
+        Row::new(
+            "settings-early",
+            "A trial of one change",
+            "This version follows one change being made. Leave it for the tested versions, or the \
+             early ones.",
         )
+        .control(follow("settings-version-stable", "Tested", "stable"))
+        .control(follow("settings-version-beta", "Early", "beta"))
     } else {
-        let updates = updates.clone();
-        (
-            Segmented::new(
-                "settings-version-channel",
-                "Channel",
-                [("stable", "Stable"), ("beta", "Beta")],
-                usize::from(followed == "beta"),
-            )
-            .disabled(!it.can_choose())
-            .on_choose(move |index, _, cx| {
-                let channel = if index == 0 { "stable" } else { "beta" };
-                updates.update(cx, |updates, cx| updates.follow(channel, cx));
-            })
-            .into_any_element(),
-            "Beta has each change as soon as it is made, before it is well tried.",
+        let held = updates.clone();
+        Row::new(
+            "settings-early",
+            "Try new things early",
+            "New versions arrive sooner, and are less tested.",
         )
+        .control(switch(
+            "settings-version-channel",
+            followed == "beta",
+            !it.can_choose(),
+            move |early, _, cx| {
+                let channel = if early { "beta" } else { "stable" };
+                held.update(cx, |updates, cx| updates.follow(channel, cx));
+            },
+        ))
     };
-    let checks = it.checks();
-    let on_checks: OnToggle = Box::new(on_checks);
-    section
-        .when(!it.is_busy(), |section| {
-            section.action(
-                Button::quiet("settings-version-check", "Check now")
-                    .disabled(it.checking())
-                    .on_click(on(updates, Updates::check)),
-            )
-        })
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::LG)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::XS)
-                        .child(build)
-                        .child(standing),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::SM)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::MD)
-                                .child("Channel")
-                                .child(choice),
-                        )
-                        .child(hint(about)),
-                )
-                .child(
-                    Switch::new("settings-version-checks", checks, "Check for new versions")
-                        .hint(
-                            "When Gamme starts, then every 6 hours, never while a piece is open. \
-                         Nothing is downloaded without a click.",
-                        )
-                        .disabled(!can_choose)
-                        .on_click(move |_, window, cx| on_checks(!checks, window, cx)),
-                ),
-        )
+    let checks = Row::new(
+        "settings-checks",
+        "Look for new versions",
+        "When Gamme starts, then every 6 hours, never while you play. Nothing is downloaded without a \
+         click.",
+    )
+    .control(switch(
+        "settings-version-checks",
+        it.checks(),
+        !can_choose,
+        on_checks,
+    ));
+    vec![version, early, checks]
 }
 
 #[cfg(test)]
@@ -396,11 +320,11 @@ mod tests {
         TestAppContext, VisualTestContext, Window, div, px, size,
     };
 
-    use super::{dialog, section};
+    use super::{dialog, rows};
     use crate::update::testing::Fake;
     use crate::updates::Updates;
 
-    /// The section and the dialog, open, without the pages that hold them.
+    /// The rows and the dialog, open, without the pages that hold them.
     struct Shown {
         updates: Entity<Updates>,
         open: bool,
@@ -410,7 +334,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
-                .child(section(&self.updates, true, |_, _, _| {}, cx))
+                .children(rows(&self.updates, true, |_, _, _| {}, cx))
                 .child(dialog(&self.updates, self.open, |_, _| {}, cx))
         }
     }
@@ -465,8 +389,8 @@ mod tests {
         assert!(there(cx, "update-restart"));
     }
 
-    const BETA_LOST: &str = "The update worked, but the Beta channel was not kept: choose it again \
-                             in Settings after the restart.";
+    const BETA_LOST: &str = "The update worked, but “Try new things early” was not kept: turn it \
+                             on again in Settings after the restart.";
 
     #[gpui_kit::test]
     fn a_channel_lost_by_an_update_is_said_and_the_update_is_ready(cx: &mut TestAppContext) {
@@ -521,7 +445,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn an_alpha_can_leave_its_branch_and_shows_no_segmented_choice(cx: &mut TestAppContext) {
+    fn an_alpha_can_leave_its_branch_and_shows_no_switch(cx: &mut TestAppContext) {
         let fake = Fake::new("0.4.0-alpha.feat-x.3", "alpha", "feat/x");
         fake.release("0.4.0-alpha.feat-x.3", "");
         fake.release("0.3.0", "");
@@ -534,7 +458,7 @@ mod tests {
         });
         assert!(says(
             cx,
-            "This build is newer than Stable's 0.3.0: it stays until a newer one is out."
+            "Newer than the last tested version, 0.3.0: it stays until a newer one is out."
         ));
     }
 
@@ -542,7 +466,7 @@ mod tests {
     fn a_local_build_shows_its_version_and_nothing_to_choose(cx: &mut TestAppContext) {
         let fake = Fake::new("0.1.0", "local", "");
         let (_, cx) = shown(&fake, false, cx);
-        assert!(says(cx, "Gamme 0.1.0"));
+        assert!(says(cx, "Version 0.1.0"));
         for id in [
             "settings-version-check",
             "settings-version-channel",

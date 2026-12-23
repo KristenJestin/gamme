@@ -98,16 +98,6 @@ fn step_words(hands: &str, step: usize) -> String {
     format!("{hands}, {how}")
 }
 
-/// The same, in a passage where each hand has notes.
-pub fn usual_words(step: usize) -> String {
-    let hands = match STEPS[step].playing {
-        Playing::Right => "right hand",
-        Playing::Left => "left hand",
-        _ => "both hands",
-    };
-    step_words(hands, step)
-}
-
 /// A passage as it is climbed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Climb {

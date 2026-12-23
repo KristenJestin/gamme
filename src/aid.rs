@@ -11,8 +11,7 @@
 /// The notes as they are without a ladder.
 pub const FULL: f32 = 1.;
 
-/// The switch that has the notes whole on a step that fades them, as the play screen shows it and
-/// the help names it.
+/// The switch that has the notes whole on a step that fades them, as the play screen shows it.
 pub const BRING_BACK: &str = "Bring the notes back (n)";
 
 /// The strength of each step of the ladder (`ladder.rs`), the first one first.

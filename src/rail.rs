@@ -26,7 +26,7 @@ use crate::coach::{Coach, Drive, Heard, Mode, Said};
 use crate::figures::{self, RunBox};
 use crate::icons;
 use crate::judge::Judgement;
-use crate::ladder::{CLEAN_RUNS, Climb, STEPS, usual_words};
+use crate::ladder::{CLEAN_RUNS, Climb, STEPS};
 use crate::run_end::capitalised;
 use crate::transport::Transport;
 
@@ -754,27 +754,6 @@ pub fn cell(share: f32, ink: Hsla, p: &Palette) -> Div {
         .border_color(p.line2)
         .bg(p.line2)
         .child(div().h_full().w(relative(share)).rounded(px(2.)).bg(ink))
-}
-
-/// The ladder as a picture, for the help (`help.rs`): the steps before `at` passed, `at` the one
-/// played.
-pub fn picture(at: usize, p: &Palette) -> Div {
-    let [left, right] = posts(p);
-    let rungs = (0..STEPS.len()).rev().map(|step| {
-        let id = ElementId::Name(format!("ladder-picture-{}", step + 1).into());
-        rung(id, step, &usual_words(step), (step == at, step < at), p).test_support()
-    });
-    div()
-        .relative()
-        .w(WIDTH - space::LG * 2.)
-        .flex()
-        .flex_col()
-        .gap(px(RUNG_GAP))
-        .py(px(RUNG_GAP))
-        .px(px(POST))
-        .child(left)
-        .child(right)
-        .children(rungs)
 }
 
 /// A text of the rail, found by its words.
