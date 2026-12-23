@@ -1487,28 +1487,71 @@ mod tests {
         let mut shown = home(&world, true, None, cx);
         let goal = |shown: &mut Shown| daily.read_with(shown.cx, |daily, _| daily.goal());
         assert!(shown.has("goal-offer"));
-        shown.click("goal-set");
-        assert!(shown.has("goal-choice") && !shown.has("goal-off"));
-        shown.click("goal-cancel");
-        assert!(shown.has("goal-offer"));
-        shown.click("goal-set");
-        shown.click("goal-save");
+        // Its page, over this one: each time it fades in, then out.
+        let turn_to = |shown: &mut Shown, id: &'static str| {
+            shown.click(id);
+            shown.settle();
+        };
+        turn_to(&mut shown, "goal-set");
+        assert!(shown.has("goal-page"), "the card opens the goal's page");
+        shown.says_all(&["How long each day?", "Set 10 minutes"]);
+        turn_to(&mut shown, "goal-page-cancel");
+        assert!(shown.has("goal-offer") && !shown.has("goal-page"));
+        turn_to(&mut shown, "goal-set");
+        turn_to(&mut shown, "goal-page-set");
         assert_eq!(goal(&mut shown), 10, "the one suggested");
-        assert!(shown.has("goal-card"));
+        assert!(shown.has("goal-card") && !shown.has("goal-page"));
 
-        shown.click("goal-change");
-        shown.click("goal-length");
-        shown.settle();
-        shown.click("goal-length-20");
-        // The list goes away over the buttons.
-        shown.settle();
+        turn_to(&mut shown, "goal-change");
+        shown.click("goal-page-20");
+        assert!(shown.says("Set 20 minutes"));
         assert_eq!(goal(&mut shown), 10, "not yet");
-        shown.click("goal-save");
+        turn_to(&mut shown, "goal-page-set");
         assert_eq!(goal(&mut shown), 20);
-        shown.click("goal-change");
-        shown.click("goal-off");
+        turn_to(&mut shown, "goal-change");
+        assert!(shown.says("Set 20 minutes"), "the goal there is");
+        turn_to(&mut shown, "goal-page-none");
         assert_eq!(goal(&mut shown), 0);
         assert!(!shown.has("goal-card") && !shown.has("goal-offer"));
+    }
+
+    #[gpui_kit::test]
+    fn no_goal_on_its_page_refuses_the_offer(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        let (daily, _) = days(&world, 0, cx);
+        let mut shown = home(&world, true, None, cx);
+        shown.click("goal-set");
+        shown.settle();
+        assert!(shown.has("goal-page"), "the card opens the goal's page");
+        shown.click("goal-page-none");
+        shown.settle();
+        assert!(!shown.has("goal-page") && !shown.has("goal-offer"));
+        assert!(!daily.read_with(shown.cx, |daily, _| daily.offers()));
+    }
+
+    #[gpui_kit::test]
+    fn the_goals_page_is_whole_and_its_last_control_clicked_at_every_size(cx: &mut TestAppContext) {
+        for size in SIZES {
+            let world = World::new();
+            publish(&world);
+            begin(&world, TODAY - 60);
+            let (daily, _) = days(&world, 10, cx);
+            let mut shown = home(&world, true, None, cx);
+            shown.click("goal-change");
+            shown.resize(size);
+            assert!(shown.has("goal-page"), "the card opens the goal's page");
+            for id in ["goal-page-5", "goal-page-30", "goal-page-none"] {
+                assert!(shown.sees(id), "{id} at {size:?}");
+            }
+            shown.click("goal-page-30");
+            shown.turn(-100_000.);
+            assert!(shown.sees("goal-page-set"), "{size:?}");
+            shown.click("goal-page-set");
+            let goal = daily.read_with(shown.cx, |daily, _| daily.goal());
+            assert_eq!(goal, 30, "{size:?}");
+        }
     }
 
     #[gpui_kit::test]
