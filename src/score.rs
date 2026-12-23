@@ -899,25 +899,69 @@ mod tests {
         read
     }
 
-    #[test]
-    fn every_note_is_read_in_the_clef_drawn_before_it() {
+    /// A fixture engraved, with the key each of its notes sounds and the one it is read as, sorted.
+    fn sounded_and_read(name: &str) -> (Engraved, Vec<(u8, u8)>) {
         let cache = tempfile::tempdir().unwrap();
         let engraver = engraver::Engraver::start(Some(cache.path().join("gamme")));
-        let piece =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/changing-clefs.musicxml");
-        let engraved = engraver.engrave(&piece).unwrap();
-        let read: HashMap<String, Vec<u8>> =
-            engraved.pages.iter().flat_map(|svg| as_read(svg)).collect();
-        assert_eq!(read.len(), 30, "every note of the file");
-        let mut misread: Vec<_> = read
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let engraved = engraver.engrave(&fixtures.join(name)).unwrap();
+        let mut keys: Vec<_> = engraved
+            .pages
             .iter()
+            .flat_map(|svg| as_read(svg))
             .map(|(id, read)| {
-                let note = &engraved.written[id];
+                let note = &engraved.written[&id];
                 (note.key.unwrap(), read[usize::from(note.staff) - 1])
             })
-            .filter(|(written, read)| written != read)
             .collect();
-        misread.sort();
+        keys.sort_unstable();
+        (engraved, keys)
+    }
+
+    #[test]
+    fn a_clef_given_away_from_its_notes_is_drawn_before_them() {
+        let (_, mut keys) = sounded_and_read("clefs-between-voices.musicxml");
+        assert_eq!(keys.len(), 16, "every note of the file");
+        keys.retain(|(written, read)| written != read);
+        assert!(keys.is_empty(), "(written, read): {keys:?}");
+    }
+
+    #[test]
+    fn both_voices_are_drawn_an_octave_lower_under_an_8va_and_only_there() {
+        let (engraved, keys) = sounded_and_read("octave-line-voices.musicxml");
+        let under = [
+            (76, 64),
+            (77, 65),
+            (79, 67),
+            (81, 69),
+            (84, 72),
+            (86, 74),
+            (88, 76),
+            (89, 77),
+        ];
+        let mut wanted: Vec<(u8, u8)> = [64, 65, 65, 67, 72, 74, 74, 76]
+            .map(|key| (key, key))
+            .into_iter()
+            .chain(under)
+            .collect();
+        wanted.sort_unstable();
+        assert_eq!(keys, wanted, "(sounded, read)");
+        let played = crate::timeline::Timeline::from_engraved(
+            &engraved.midi,
+            &engraved.events,
+            &engraved.written,
+        );
+        let mut played: Vec<u8> = played.unwrap().notes().iter().map(|it| it.key).collect();
+        played.sort_unstable();
+        let sounded: Vec<u8> = wanted.iter().map(|&(sounded, _)| sounded).collect();
+        assert_eq!(played, sounded);
+    }
+
+    #[test]
+    fn every_note_is_read_in_the_clef_drawn_before_it() {
+        let (engraved, mut misread) = sounded_and_read("changing-clefs.musicxml");
+        assert_eq!(misread.len(), 30, "every note of the file");
+        misread.retain(|(written, read)| written != read);
         assert!(misread.is_empty(), "(written, read): {misread:?}");
         // What is hidden lengthens no measure: one of them is of two beats, the others of four.
         let starts: Vec<f64> = engraved

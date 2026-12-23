@@ -22,6 +22,12 @@ sharp and a tie, written by hand for the timeline's tests (`src/timeline.rs`). C
 chords, black keys, a tied note and very short notes, a change of finger, and notes with none, written
 by hand for the fingers' tests (`src/timeline.rs`, `src/score.rs`, `src/falling.rs`). CC0.
 
+`clefs-between-voices.musicxml`: five measures of two voices on one staff, their clefs given away from
+the notes they are for, written for the clefs' tests (`src/score.rs`). CC0.
+
+`octave-line-voices.musicxml`: two measures of two voices on one staff, under one 8va, written for
+the octave lines' tests (`src/score.rs`). CC0.
+
 `three-staves.musicxml`: eight measures on three staves, a melody, a middle voice for the left hand
 and a bass that rests in the first four, written by hand for the hands of an engraved piece
 (`src/play_screen.rs`). CC0.
