@@ -2620,18 +2620,24 @@ mod tests {
 
     /// A score of these measures, as it is played.
     fn played(meter: (u8, u8), measures: &[String]) -> (Engraved, Timeline) {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let score = measured(meter, measures);
+        let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        (engraved, timeline)
+    }
+
+    /// The score of a [`played`] one.
+    fn measured(meter: (u8, u8), measures: &[String]) -> String {
         let (beats, unit) = meter;
         let mut score = format!(
             r#"<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>2</divisions><time><beats>{beats}</beats><beat-type>{unit}</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>"#
         );
         score += &measures.join("</measure><measure number=\"2\">");
         score += "</measure></part></score-partwise>";
-        let cache = tempfile::tempdir().unwrap();
-        let engraver = Engraver::start(Some(cache.path().join("gamme")));
-        let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
-        let timeline =
-            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
-        (engraved, timeline)
+        score
     }
 
     /// A note of a [`played`] score: "C5", or "R" for a rest, of this many eighths (0 for a grace
@@ -2799,13 +2805,15 @@ mod tests {
         assert_eq!(starts(&played((4, 4), &[measure])), [0, 1000, 1500]);
     }
 
+    /// The start ("down", "up") or the end ("stop") of an 8va, on no staff in particular.
+    fn line(kind: &str) -> String {
+        format!(
+            r#"<direction><direction-type><octave-shift type="{kind}" size="8"/></direction-type></direction>"#
+        )
+    }
+
     #[test]
     fn an_octave_line_written_before_going_back_moves_no_note() {
-        let line = |kind: &str| {
-            format!(
-                r#"<direction><direction-type><octave-shift type="{kind}" size="8"/></direction-type></direction>"#
-            )
-        };
         let go = |way: &str, by: u8| format!("<{way}><duration>{by}</duration></{way}>");
         let four = |voice: u8| {
             ["C4", "D4", "E4", "F4"]
@@ -2895,6 +2903,209 @@ mod tests {
                 found.0 == wanted.0 && near(found.1, wanted.1) && near(found.2, wanted.2)
             });
         assert!(same, "{found:?}");
+    }
+
+    /// The notes of a score as they are read: each its name, the octave it is written at, and the one
+    /// it sounds at.
+    fn octaves_read(score: &str) -> Vec<String> {
+        let cache = tempfile::tempdir().unwrap();
+        let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
+        ffi::set_input_from(toolkit.0.pin_mut(), "musicxml");
+        assert!(ffi::load_data(toolkit.0.pin_mut(), score).unwrap());
+        let mei = ffi::get_mei(toolkit.0.pin_mut(), "{}").unwrap();
+        let mei = document(&mei).unwrap();
+        let notes = mei
+            .descendants()
+            .filter(|it| it.has_tag_name((MEI, "note")));
+        let said = notes.map(|note| {
+            let [name, written] = ["pname", "oct"].map(|it| note.attribute(it).unwrap());
+            let sounds = note.attribute("oct.ges").unwrap_or(written);
+            format!("{name}{written} {sounds}")
+        });
+        said.collect()
+    }
+
+    const MEI: &str = "http://www.music-encoding.org/ns/mei";
+
+    /// A voice is written whole before the one an 8va starts in, or ends in: it is under the line where
+    /// the line is, and nowhere else.
+    #[test]
+    fn a_voice_written_before_an_octave_line_is_under_it() {
+        let first = ["C5", "D5", "E5", "F5"].map(|it| note(it, 2, 1, ""));
+        let first = first.concat() + "<backup><duration>8</duration></backup>";
+        let (low, high) = (note("C4", 4, 2, ""), note("A4", 4, 2, ""));
+        let starts = format!("{first}{low}{}{high}{}", line("down"), line("stop"));
+        let ends = [
+            format!("{}{first}{low}{high}", line("down")),
+            format!("{first}{low}{}{high}", line("stop")),
+        ];
+        let start = ["c5 5", "d5 5", "e4 5", "f4 5", "c4 4", "a3 4"];
+        let under = ["c4 5", "d4 5", "e4 5", "f4 5", "c3 4", "a3 4"];
+        let end = ["c4 5", "d4 5", "e5 5", "f5 5", "c3 4", "a4 4"];
+        let keys = [60, 69, 72, 74, 76, 77];
+        let mut wrong = Vec::new();
+        for (name, measures, read, times) in [
+            ("starts", vec![starts], start.to_vec(), 1),
+            ("ends", ends.to_vec(), [under, end].concat(), 2),
+        ] {
+            let found = octaves_read(&measured((4, 4), &measures));
+            let (_, timeline) = played((4, 4), &measures);
+            let mut heard: Vec<u8> = timeline.notes().iter().map(|note| note.key).collect();
+            heard.sort_unstable();
+            let mut wanted = keys.repeat(times);
+            wanted.sort_unstable();
+            if found != read || heard != wanted {
+                wrong.push((name, found, heard));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The second part's only staff is not the score's first.
+    #[test]
+    fn an_octave_line_of_no_staff_is_of_its_own_part() {
+        let first = format!("{COUNTED}{WHOLE}");
+        let high = WHOLE.replace("<octave>4<", "<octave>5<");
+        let second = format!("{COUNTED}{}{high}{}", line("down"), line("stop"));
+        assert_eq!(
+            heard(&[("1", &first)], &[("1", &second)]),
+            [(0, 60), (0, 72)]
+        );
+    }
+
+    /// Those of `keys` in a [`played`] score: the key, when it is struck and when it is let go. What
+    /// is wanted is met to a tick or so.
+    fn assert_struck(score: &(Engraved, Timeline), wanted: &[(u8, f64, f64)]) {
+        let notes = score.1.notes().iter();
+        let found: Vec<(u8, f64, f64)> = notes
+            .filter(|note| wanted.iter().any(|it| it.0 == note.key))
+            .map(|note| (note.key, note.on_ms, note.off_ms))
+            .collect();
+        let near = |a: f64, b: f64| (a - b).abs() < 15.;
+        let same = found.len() == wanted.len()
+            && found.iter().zip(wanted).all(|(found, wanted)| {
+                found.0 == wanted.0 && near(found.1, wanted.1) && near(found.2, wanted.2)
+            });
+        assert!(same, "{found:?}");
+    }
+
+    /// As long as at any other tempo, some 29 ms, whatever the measure's last one.
+    #[test]
+    fn a_grace_note_is_as_long_as_its_own_tempo_says() {
+        let q = note("C4", 2, 1, "");
+        let grace = |name: &str| note(name, 0, 1, "<grace slash=\"yes\"/>|");
+        let measures = [
+            // The second is before a note that starts with the new tempo.
+            [
+                tempo(40),
+                q.clone(),
+                grace("D5"),
+                q.clone(),
+                tempo(160),
+                grace("E5"),
+                q.repeat(2),
+            ]
+            .concat(),
+            // Still at the tempo of the measure before.
+            format!("{q}{}{q}{}{q}{q}", grace("F5"), tempo(40)),
+        ];
+        let wanted = [(74, 1471., 1500.), (76, 2971., 3000.), (77, 4096., 4125.)];
+        assert_struck(&played((4, 4), &measures), &wanted);
+    }
+
+    #[test]
+    fn an_arpeggio_is_as_slow_as_its_own_tempo_says() {
+        let q = note("C4", 2, 1, "");
+        let up = "<notations><arpeggiate/></notations>";
+        let measure = [
+            tempo(40),
+            q.clone(),
+            note("D5", 2, 1, up),
+            note("F5", 2, 1, &format!("<chord/>|{up}")),
+            tempo(160),
+            q.repeat(2),
+        ];
+        let wanted = [(74, 1500., 3000.), (77, 1529., 3000.)];
+        assert_struck(&played((4, 4), &[measure.concat()]), &wanted);
+    }
+
+    #[test]
+    fn a_tempo_of_an_mei_on_a_rest_is_played_from_there() {
+        let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();
+        let q = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let second = format!(
+            r##"</measure><measure n="2"><staff n="1"><layer n="1">{q}<rest xml:id="r" dur="4"/>{q}{q}</layer></staff><tempo staff="1" startid="#r" midi.bpm="60">x</tempo></measure>"##
+        );
+        let score = dance.replacen("</measure>", &second, 1);
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let engraved = engraver.engrave_score(Kind::Mei, score).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let wanted = [0, 500, 1000, 1500, 2000, 3500, 4500];
+        assert_eq!(starts(&(engraved, timeline)), wanted);
+    }
+
+    /// The beam is written in a reading that is not played: what stands for it is what is heard.
+    #[test]
+    fn what_stands_for_a_beam_of_a_reading_left_aside_is_heard() {
+        let read = r#"<app><lem><beam><note pname="d" oct="4" dur="8"/><note pname="f" oct="4" dur="8"/></beam></lem><rdg><beam xml:id="x"><note pname="c" oct="5" dur="8"/><note pname="e" oct="5" dur="8"/></beam></rdg></app>"#;
+        let low = r#"<note pname="g" oct="3" dur="4"/>"#;
+        let score = voiced(&[
+            format!("{read}{LAST}"),
+            format!("<beam sameas=\"#x\"/>{low}"),
+        ]);
+        let notes = opened("a.mei", &score).map(|(notes, _)| {
+            let notes = notes.into_iter().map(|(at, key, _)| (at, key));
+            notes.collect::<Vec<_>>()
+        });
+        let wanted = [(0, 62), (0, 72), (250, 65), (250, 76), (500, 55), (500, 67)];
+        assert_eq!(notes.as_deref(), Ok(&wanted[..]));
+    }
+
+    // For a while: what every published piece is, to compare it before and after.
+    #[test]
+    fn for_a_while_what_the_published_pieces_are() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let mut files: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        files.sort();
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let mut said = String::new();
+        for file in files {
+            let (kind, score) = crate::library::open_score(&file).unwrap();
+            let score = String::from_utf8(score).unwrap();
+            let engraved = engraver.engrave_score(kind, score).unwrap();
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                    .unwrap()
+                    .with_fingers(&engraved.fingers);
+            let sum = |what: Vec<String>| {
+                crate::library::sum(what.join("\n").as_bytes())[..10].to_owned()
+            };
+            let of = |say: &dyn Fn(&crate::timeline::Note) -> String| {
+                sum(timeline.notes().iter().map(say).collect())
+            };
+            let events = engraved.events.iter();
+            let columns = [
+                timeline.notes().len().to_string(),
+                of(&|it| format!("{:.3} {:.3} {}", it.on_ms, it.off_ms, it.measure)),
+                of(&|it| it.key.to_string()),
+                of(&|it| format!("{:?} {}", it.hand, it.part)),
+                of(&|it| format!("{:?}", timeline.finger(it))),
+                sum(events
+                    .map(|it| format!("{:.6} {:.3} {}", it.qstamp, it.tstamp, it.on.len()))
+                    .collect()),
+                sum(drawn(&engraved.pages)),
+            ];
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            said += &format!("PIECE {name} {}\n", columns.join(" "));
+        }
+        let before = std::fs::read_to_string(fixture("for-a-while.txt")).unwrap_or_default();
+        assert!(said == before, "\n{said}");
     }
 
     /// A process ended as it unpacked: what it left goes, and what another unpacks now stays.
