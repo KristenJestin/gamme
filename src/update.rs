@@ -1858,16 +1858,25 @@ mod tests {
         is_locked(std::fs::File::open(fake.binary().parent().unwrap()).unwrap())
     }
 
-    /// Whether another holds `folder` locked.
+    /// Whether another holds `folder` locked. The lock taken to know it is given back, not left to
+    /// the file's closing: a program started meanwhile, by the update itself or by another test,
+    /// shares it until it runs, and the next look would take it for the update's.
     fn is_locked(folder: std::fs::File) -> bool {
-        matches!(folder.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+        match folder.try_lock() {
+            Ok(()) => {
+                folder.unlock().unwrap();
+                false
+            }
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Err(std::fs::TryLockError::Error(error)) => panic!("no lock here: {error}"),
+        }
     }
 
     #[test]
     fn looking_whether_the_folder_is_held_does_not_hold_it() {
         let fake = Fake::new("0.3.0", "stable", "main");
         let folder = std::fs::File::open(fake.binary().parent().unwrap()).unwrap();
-        // What a program that another test starts meanwhile has of it, until it runs.
+        // What a program started meanwhile has of it, until it runs.
         let _shared = folder.try_clone().unwrap();
         assert!(!is_locked(folder));
         assert!(!is_held(&fake), "the look before still holds it");
@@ -1890,7 +1899,7 @@ mod tests {
     }
 
     /// Waits until it is held, or no longer is; false when that takes longer than `within`. A program
-    /// that another test starts shares a lock until it runs: one let go can be seen held a moment.
+    /// started meanwhile shares a lock until it runs: one let go can be seen held a moment.
     fn becomes_held(fake: &Fake, held: bool, within: Duration) -> bool {
         let until = Instant::now() + within;
         while is_held(fake) != held {
@@ -1902,7 +1911,9 @@ mod tests {
         true
     }
 
-    const LONG: Duration = Duration::from_secs(10);
+    /// Only a failure takes it: more than an update may, its new build's start included
+    /// ([`STARTS_WITHIN`]).
+    const LONG: Duration = Duration::from_secs(60);
 
     #[test]
     fn the_build_in_place_is_read_and_replaced_while_the_folder_is_held() {
@@ -1985,9 +1996,12 @@ mod tests {
         assert!(made.unwrap().success());
         let (held, stays) = std::thread::scope(|scope| {
             scope.spawn(|| {
-                act();
-                // It wrote nothing: the reader is let go.
+                let acted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(act));
+                // It wrote nothing, or failed: the reader is let go.
                 let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
+                if let Err(why) = acted {
+                    std::panic::resume_unwind(why);
+                }
             });
             // Before the pipe is opened: the writer waits there, and still holds the folder a second
             // later when it writes in its turn.
