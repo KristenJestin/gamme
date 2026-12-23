@@ -164,6 +164,8 @@ pub struct Opening {
     pub font: Option<Font>,
     /// How it starts, when a page asked; none: where its ladder stands, nothing playing.
     pub way: Option<Way>,
+    /// Out of the guide, what he had chosen when it is opened again; `way` is not asked then.
+    pub again: Option<Free>,
 }
 
 impl Opening {
@@ -177,6 +179,7 @@ impl Opening {
             view: View::Both,
             font: None,
             way: None,
+            again: None,
         }
     }
 
@@ -683,6 +686,8 @@ pub struct PlayScreen {
     /// Whether another page is shown in its place, to come back from: the keys struck there are not for
     /// the piece.
     away: bool,
+    /// When he came back from it: a key struck before is told after.
+    back_at: Option<Instant>,
     view: View,
     /// Whether the player brought the falling notes back, where the ladder's step fades them.
     brought_back: bool,
@@ -948,6 +953,7 @@ impl PlayScreen {
             brought_back: false,
             from_page: false,
             away: false,
+            back_at: None,
             opening,
             make_player,
             settings: Settings::default(),
@@ -1014,7 +1020,8 @@ impl PlayScreen {
 
     /// A key came from MIDI in (lit and sounded already): kept, and shown.
     fn on_played(&mut self, played: Played, cx: &mut Context<Self>) {
-        if self.away && played.velocity > 0 {
+        let elsewhere = self.away || self.back_at.is_some_and(|back| played.at < back);
+        if elsewhere && played.velocity > 0 {
             return;
         }
         // Before anything takes the key: whatever is practised, it counts.
@@ -1170,10 +1177,11 @@ impl PlayScreen {
             let ladder = rail.as_ref().map(|rail| rail.read(cx).coach().ladder());
             way.start(ladder, kept.unwrap_or_default())
         });
-        let free = match start {
+        let again = self.opening.again;
+        let free = again.or(match start {
             Some(Start::Free(free)) => Some(free),
             _ => None,
-        };
+        });
         if let Some(free) = &free {
             player.set_speed(free.speed);
         }
@@ -1184,7 +1192,8 @@ impl PlayScreen {
                 player.seek_measure(rail.start());
             }
             None => {
-                let from = free.and_then(|free| timeline.measure_start_ms(free.looped?.0));
+                let looped = free.filter(|_| again.is_none());
+                let from = looped.and_then(|free| timeline.measure_start_ms(free.looped?.0));
                 clock.seek_ms(from.unwrap_or(at));
             }
         }
@@ -1315,10 +1324,13 @@ impl PlayScreen {
                 .as_ref()
                 .is_some_and(|rail| rail.read(cx).coach().mode() == Mode::Free),
             // As the piece opens, unless it is to be led.
-            _ => self.opening.way.is_some_and(|way| {
-                let start = way.start(Some(coach.ladder()), Choice::default());
-                matches!(start, Start::Free(_))
-            }),
+            _ => {
+                self.opening.again.is_some()
+                    || self.opening.way.is_some_and(|way| {
+                        let start = way.start(Some(coach.ladder()), Choice::default());
+                        matches!(start, Start::Free(_))
+                    })
+            }
         };
         if left {
             coach.leave();
@@ -2262,6 +2274,7 @@ impl PlayScreen {
     /// The piano and the keyboard are his again: the settings' calibration takes the piano for itself.
     fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.away = false;
+        self.back_at = Some(Instant::now());
         self._attached = self.midi_in.attach(self.struck.clone());
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2270,6 +2283,10 @@ impl PlayScreen {
     /// The names of the notes change where they are; what the piece's player and its judge were made
     /// with has it opened again.
     fn take_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        // Away again already: they are read anew on the way back.
+        if self.away {
+            return;
+        }
         let by = |settings: &Settings| {
             let (piano, output) = (settings.piano.clone(), settings.midi_out.clone());
             (piano, output, settings.touch, settings.latency_ms)
@@ -2284,14 +2301,22 @@ impl PlayScreen {
             return;
         }
         let guided = self.laddered(cx);
-        let playing = ready.transport.read(cx).practice().choice().playing;
+        let practice = ready.transport.read(cx).practice();
+        let free = Free {
+            choice: practice.choice(),
+            heard: practice.heard(),
+            speed: ready.clock.speed().percent(),
+            looped: practice.looped(),
+            plays: false,
+        };
         let at = ready.clock.position_ms();
-        let free = ready.rail.is_some() && !guided;
         // What ended is kept first, as when he leaves.
         self.look_at_the_end(cx);
         self.opening.play = false;
         self.opening.at = if guided { 0. } else { at };
-        self.opening.way = free.then_some(Way::Play(playing));
+        self.opening.view = self.view;
+        self.opening.way = None;
+        self.opening.again = (!guided).then_some(free);
         cx.emit(Open::Again);
     }
 
@@ -2761,7 +2786,7 @@ impl PlayScreen {
             guided,
             plays,
             hearing: practice.hearing(),
-            alone: practice.heard().is_some(),
+            alone: step.is_none() && practice.heard().is_some(),
             keys,
             wrong: wrong.map(|key| spelling::key_name(key, self.settings.note_names)),
             repeating: self.repeating(transport),
