@@ -1063,6 +1063,90 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn what_failed_then_came_and_was_removed_is_not_tried_again(cx: &mut TestAppContext) {
+        for imported in [false, true] {
+            let world = World::new();
+            own(&world, &["1", "2"]);
+            let shelf = shelf(&world, cx);
+            let id = own_id(&shelf, cx);
+            let url = format!("{}scores/2.musicxml", crate::repositories::OWN);
+            world.give(&url, Err(web::Error::Refused(500)));
+            shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+            cx.run_until_parked();
+            world.give(&url, Ok(score("2")));
+            // It comes by its own row, or the player has its file.
+            if imported {
+                let file = world.home.path().join("mine.musicxml");
+                std::fs::write(&file, score("2")).unwrap();
+                world.library().import(&file).unwrap();
+                shelf.update(cx, |shelf, cx| shelf.refresh(cx));
+            } else {
+                shelf.update(cx, |shelf, cx| {
+                    shelf.download(&(id.clone(), "2".into()), false, cx);
+                });
+            }
+            cx.run_until_parked();
+            shelf.update(cx, |shelf, cx| {
+                assert_eq!(shelf.count(&id), (2, 2));
+                let row = shelf.rows().iter().find(|row| row.place.1 == "2");
+                let piece = row.unwrap().stand.piece().unwrap().to_owned();
+                shelf.remove_piece(&piece, cx);
+            });
+            cx.run_until_parked();
+            shelf.read_with(cx, |shelf, _| assert_eq!(shelf.count(&id), (1, 2)));
+            world.forget_asked();
+            shelf.update(cx, |shelf, cx| shelf.retry(cx));
+            cx.run_until_parked();
+            let back = world.asked();
+            assert!(
+                back.is_empty(),
+                "removed, it came back (imported: {imported}): {back:?}"
+            );
+            shelf.read_with(cx, |shelf, _| {
+                assert!(shelf.job.is_none());
+                assert_eq!(shelf.count(&id), (1, 2));
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_changed_piece_removed_just_before_a_new_try_stays_removed(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        let again = score("1 again");
+        world.publish(crate::repositories::OWN, &[("1", &again)]);
+        shelf.update(cx, |shelf, cx| shelf.read_list(&id, true, cx));
+        cx.run_until_parked();
+        let url = format!("{}scores/1.musicxml", crate::repositories::OWN);
+        world.give(&url, Err(web::Error::Refused(500)));
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        world.give(&url, Ok(again));
+        let piece = shelf.read_with(cx, |shelf, _| shelf.pieces[0].id.clone());
+        shelf.update(cx, |shelf, cx| shelf.remove_piece(&piece, cx));
+        // Until it has left the disk, and no further: the window does not know it yet.
+        while world.library().piece(&piece).is_some() {
+            assert!(cx.executor().tick(), "nothing removes it");
+        }
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| {
+            assert_eq!(shelf.rows()[0].stand, Stand::Changed(piece.clone()));
+            shelf.retry(cx);
+        });
+        cx.run_until_parked();
+        let back = world.asked();
+        assert!(back.is_empty(), "removed, it came back: {back:?}");
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert!(shelf.pieces.is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
     fn a_stop_keeps_what_arrived_and_waits_for_nothing(cx: &mut TestAppContext) {
         let world = World::new();
         own(&world, &["1", "2", "3"]);

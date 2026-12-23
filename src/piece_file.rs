@@ -1461,6 +1461,75 @@ mod tests {
     }
 
     #[test]
+    fn what_hides_or_reorders_leaves_the_texts_of_a_piece() {
+        let unseen = [
+            '\u{202e}',
+            '\u{200b}',
+            '\u{ad}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{61c}',
+            '\u{202a}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{feff}',
+            '\u{fff9}',
+            '\u{1d173}',
+            '\u{e0041}',
+        ];
+        let kept: Vec<_> = unseen
+            .into_iter()
+            .filter(|c| {
+                let score = MUSICXML
+                    .replace("Little   Song", &format!("{c}Lit{c}tle {c} Song{c}"))
+                    .replace("A. Writer", &format!("A. Wri{c}ter"));
+                let found = read("a.musicxml", score.as_bytes()).unwrap();
+                let tune = midi(Some(&format!("A {c}tune")), true);
+                found.title.as_deref() != Some("Little Song")
+                    || found.composer.as_deref() != Some("A. Writer")
+                    || read("a.mid", &tune).unwrap().title.as_deref() != Some("A tune")
+            })
+            .collect();
+        assert!(kept.is_empty(), "still in a piece's texts: {kept:?}");
+        let nothing = MUSICXML.replace("Little   Song", "\u{202e}\u{2800}\u{200b}");
+        assert_eq!(read("a.musicxml", nothing.as_bytes()).unwrap().title, None);
+    }
+
+    #[test]
+    fn a_piece_keeps_the_texts_of_its_script() {
+        for title in [
+            "Für Élise",
+            "Прелюдия № 1",
+            "エリーゼのために",
+            "\u{622}\u{647}\u{646}\u{6af}\u{200c}\u{647}\u{627}",
+            "\u{915}\u{94d}\u{200d}\u{937}",
+        ] {
+            let score = MUSICXML.replace("Little   Song", title);
+            let found = read("a.musicxml", score.as_bytes()).unwrap();
+            assert_eq!(found.title.as_deref(), Some(title));
+        }
+    }
+
+    /// As the file has them, not as `repository.rs` reads them.
+    #[test]
+    fn the_texts_of_gammes_own_list_stay_as_they_are() {
+        let list = concat!(env!("CARGO_MANIFEST_DIR"), "/pieces/pieces-1.json");
+        let list: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(list).unwrap()).unwrap();
+        let pieces = list["pieces"].as_array().unwrap();
+        assert!(!pieces.is_empty());
+        for piece in pieces {
+            for text in ["title", "composer"] {
+                let text = piece[text].as_str();
+                assert_eq!(text.and_then(clean).as_deref(), text);
+            }
+        }
+    }
+
+    #[test]
     fn a_title_that_never_ends_is_cut() {
         let long = MUSICXML.replace("Little   Song", &"a".repeat(1_000_000));
         let found = read("a.musicxml", long.as_bytes()).unwrap();

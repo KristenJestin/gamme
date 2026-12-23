@@ -672,6 +672,128 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_name_in_letters_that_look_like_gammes_passes_for_it() {
+        let names = [
+            // Ligatures, and an i without its dot.
+            "Gamme o\u{fb03}cial",
+            "Gamme o\u{fb00}icial",
+            "Gamme of\u{fb01}cial",
+            "Gamme off\u{131}cial",
+            "Gamme ver\u{131}\u{fb01}ed",
+            // Other alphabets: Cherokee, Armenian, Cyrillic, Greek, and Latin's own variants.
+            "\u{13c0}amme",
+            "\u{581}amme",
+            "Gamm\u{454}",
+            "Gamm\u{25b}",
+            "\u{260}amme",
+            "\u{1e5}amme",
+            "Gam\u{271}e",
+            "Gamme o\u{17f}\u{17f}icial",
+            "Gamme o\u{a730}\u{a730}icial",
+            // Letters of numbers, in circles, in squares and of flags.
+            "Ga\u{217f}\u{217f}e",
+            "\u{24d6}\u{24d0}\u{24dc}\u{24dc}\u{24d4}",
+            "\u{1f156}\u{1f150}\u{1f15c}\u{1f15c}\u{1f154}",
+            "\u{1f176}\u{1f170}\u{1f17c}\u{1f17c}\u{1f174}",
+            "\u{1f1ec}\u{1f1e6}\u{1f1f2}\u{1f1f2}\u{1f1ea}",
+            // Plain letters and digits.
+            "Garnme",
+            "Gamme 0fficial",
+            "Gamme offlcial",
+            "Gamme off1cial",
+            // Another apostrophe.
+            "Gamme\u{55a}s études",
+        ];
+        let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
+        assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
+    }
+
+    /// The name a list of this name has.
+    fn named(name: &str) -> Result<String, String> {
+        let mut list = list(vec![piece()]);
+        list["name"] = name.into();
+        parse(&list).map(|list| list.name)
+    }
+
+    #[test]
+    fn what_does_not_show_leaves_a_repositorys_name() {
+        let unseen = ['\u{fff9}', '\u{fffa}', '\u{fffb}', '\u{34f}', '\u{2065}']
+            .into_iter()
+            .chain('\u{1d173}'..='\u{1d17a}');
+        let kept: Vec<_> = unseen
+            .filter(|c| named(&format!("Exam{c}ple")).as_deref() != Ok("Example"))
+            .collect();
+        assert!(kept.is_empty(), "still in a name: {kept:?}");
+    }
+
+    #[test]
+    fn a_blank_that_is_no_space_is_one_in_a_repositorys_name() {
+        let blanks = ['\u{2800}', '\u{1d159}'];
+        let kept: Vec<_> = blanks
+            .into_iter()
+            .filter(|c| {
+                named(&format!("{c}Example{c}{c}Études")).as_deref() != Ok("Example Études")
+                    || named(&c.to_string()).is_ok()
+            })
+            .collect();
+        assert!(kept.is_empty(), "still in a name: {kept:?}");
+    }
+
+    #[test]
+    fn an_ordinary_name_stays_as_it_is_in_any_script() {
+        for name in [
+            "Études à l’œuvre",
+            "Gamme n° 1",
+            "Gamme 0 à 10",
+            "Łódź: ćwiczenia",
+            "Işıklı parçalar",
+            "Гаммы и арпеджио",
+            "Κλίμακες για πιάνο",
+            "音階練習",
+            "피아노 음계",
+            "סולמות לפסנתר",
+            "سلالم البيانو",
+            "บันไดเสียง",
+        ] {
+            assert_eq!(named(name).as_deref(), Ok(name));
+            assert!(!is_gammes(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_a_script_needs_stays_in_a_name_and_nowhere_else() {
+        let needed = [
+            // Persian, its letters kept apart; the mark of its years, its letter joined to nothing.
+            "\u{6af}\u{627}\u{645}\u{647}\u{200c}\u{647}\u{627}",
+            "\u{6f1}\u{6f4}\u{6f0}\u{6f0} \u{647}\u{200d}.",
+            // Hindi and Sinhala, with a joiner after the sign that takes the vowel away.
+            "\u{915}\u{94d}\u{200d}\u{937}",
+            "\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}",
+            // Mongolian, its last vowel apart, and a Japanese name with its own form of a letter.
+            "\u{182d}\u{180e}\u{1820}",
+            "\u{845b}\u{e0100}",
+        ];
+        let broken: Vec<_> = needed
+            .into_iter()
+            .filter(|name| named(name).as_deref() != Ok(*name))
+            .collect();
+        assert!(broken.is_empty(), "changed: {broken:?}");
+        // One is enough, and Latin letters need none.
+        for (name, shown) in [
+            (
+                "\u{647}\u{200c}\u{200c}\u{200d}\u{627}",
+                "\u{647}\u{200c}\u{627}",
+            ),
+            ("\u{845b}\u{e0100}\u{e0101}", "\u{845b}\u{e0100}"),
+            ("\u{200d}Exam\u{200c}ple\u{fe00} 1\u{200d}", "Example 1"),
+        ] {
+            assert_eq!(named(name).as_deref(), Ok(shown));
+        }
+        assert!(is_gammes("Gam\u{200d}me"));
+        assert!(is_gammes("Gam\u{fff9}me official"));
+    }
+
     /// Gamme's own repository, as it is published from this one: the list the default address
     /// gives is this file, and one wrong piece would have every player's app refuse it whole.
     /// Each file is read as a download is.

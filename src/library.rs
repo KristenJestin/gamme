@@ -1123,6 +1123,12 @@ mod tests {
         (home, library)
     }
 
+    #[test]
+    fn a_title_made_of_a_files_name_hides_and_reorders_nothing() {
+        assert_eq!(stem("Little_\u{202e}Song\u{200b}.mid"), "Little Song");
+        assert_eq!(stem("\u{202e}.mid"), ".mid");
+    }
+
     /// The fixtures are written by hand and free to use: `tests/fixtures/`.
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
