@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, mpsc};
 
 use base64::Engine as _;
+use midly::num::{u24, u28};
+use midly::{MetaMessage, Smf, Timing, TrackEvent, TrackEventKind};
 use resvg::usvg::roxmltree;
 use serde::Deserialize;
 use verovio_sys::ffi;
@@ -41,7 +43,8 @@ pub struct Engraved {
     /// Each measure's number as the score prints it (its `@n`), by the measure's id.
     pub numbers: HashMap<String, String>,
     /// The piece as Verovio plays it, a Standard MIDI File: one track per staff (track n for
-    /// staff n), ties joined, repeats played through.
+    /// staff n), ties joined, repeats played through. Its tempi, and the times of `events`, are
+    /// Verovio's but for a piece whose tempo changes inside a measure ([`follow_tempi`]).
     pub midi: Vec<u8>,
     /// What each engraved note is written as, by its id: what the timeline finds the notes of
     /// the MIDI by (`timeline.rs`). Read from Verovio's MEI of the piece: its SVG would say it
@@ -244,6 +247,7 @@ impl Toolkit {
             .map_err(|error| format!("Verovio's MIDI cannot be read: {error}"))?;
         let mei = ffi::get_mei(tk.pin_mut(), "{}").map_err(unread)?;
         let mei = document(&mei)?;
+        let midi = follow_tempi(&mut events, midi, &tempi(&mei))?;
         let (written, fingers, slurs) = (written(&mei), fingers(&mei), slurs(&mei));
         Ok(Engraved {
             pages,
@@ -533,6 +537,218 @@ fn slurs(document: &roxmltree::Document) -> Vec<(String, String)> {
             Some((note("startid")?, note("endid")?))
         })
         .collect()
+}
+
+/// The tempi an MEI document says, in quarter notes a minute.
+struct Tempi<'a> {
+    /// The one said before any measure.
+    first: Option<f64>,
+    /// Those of each measure, by its id, in the document's order.
+    of_measure: HashMap<&'a str, Vec<(Place<'a>, f64)>>,
+}
+
+/// Where a tempo of a measure is.
+enum Place<'a> {
+    /// That many quarter notes after the measure's start.
+    After(f64),
+    /// On the note of this id.
+    On(&'a str),
+}
+
+fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
+    let number = |node: roxmltree::Node, name: &str| {
+        let number: f64 = node.attribute(name)?.trim().parse().ok()?;
+        number.is_finite().then_some(number)
+    };
+    // As Verovio reads one: what is played, or else what is printed ("a dotted quarter = 60").
+    let said = |node: roxmltree::Node| {
+        let bpm = number(node, "midi.bpm").or_else(|| {
+            let dots = number(node, "mm.dots").unwrap_or(0.);
+            let unit = number(node, "mm.unit").unwrap_or(4.) / (2. - (-dots).exp2());
+            Some(number(node, "mm")? * 4. / unit)
+        });
+        bpm.filter(|bpm| bpm.is_finite() && *bpm > 0.)
+    };
+    let mut tempi = Tempi {
+        first: None,
+        of_measure: HashMap::new(),
+    };
+    let mut measure = None;
+    // The note a beat of the meter is: what `@tstamp` counts, from 1.
+    let mut unit = 4.;
+    for node in document.descendants() {
+        match node.tag_name().name() {
+            name @ ("scoreDef" | "staffDef") => {
+                unit = number(node, "meter.unit").unwrap_or(unit);
+                if name == "scoreDef" && measure.is_none() {
+                    tempi.first = said(node).or(tempi.first);
+                }
+            }
+            // Not one that a voice alone changes to.
+            "meterSig" if !node.ancestors().any(|it| it.tag_name().name() == "layer") => {
+                unit = match (number(node, "unit"), node.attribute("sym")) {
+                    (Some(unit), _) => unit,
+                    (None, Some("cut")) => 2.,
+                    (None, Some("common")) => 4.,
+                    (None, _) => unit,
+                };
+            }
+            "measure" => measure = node.attribute((XML, "id")),
+            "tempo" => {
+                let (Some(measure), Some(bpm)) = (measure, said(node)) else {
+                    continue;
+                };
+                let on = node.attribute("startid");
+                let on = on.and_then(|id| id.strip_prefix('#'));
+                let place = match (number(node, "tstamp"), on) {
+                    (Some(beat), _) if unit > 0. => Place::After((beat - 1.) * 4. / unit),
+                    (_, Some(note)) => Place::On(note),
+                    _ => Place::After(0.),
+                };
+                let of_measure = tempi.of_measure.entry(measure).or_default();
+                of_measure.push((place, bpm));
+            }
+            _ => {}
+        }
+    }
+    tempi
+}
+
+/// Verovio keeps one tempo for a measure, the last it reads in it, and plays all of the measure at
+/// it (#138). A piece with a tempo that changes inside a measure is timed again here, each tempo
+/// from where it is written: the times of `events`, and the tempi of the MIDI returned. The place of
+/// each note in quarter notes, which both have too, does not depend on the tempo. Any other piece is
+/// left exactly as Verovio timed it.
+fn follow_tempi(events: &mut [Event], midi: Vec<u8>, tempi: &Tempi) -> Result<Vec<u8>> {
+    // Each measure played: its start and its tempi, by their place in it, in quarter notes.
+    let mut measures: Vec<(f64, Vec<(f64, f64)>)> = Vec::new();
+    let end = events.last().map_or(0., |event| event.qstamp);
+    let starts: Vec<usize> = (0..events.len())
+        .filter(|&at| events[at].measure_on.is_some())
+        .collect();
+    for (index, &at) in starts.iter().enumerate() {
+        let next = starts.get(index + 1).copied();
+        let of_measure = &events[at..next.unwrap_or(events.len())];
+        let start = of_measure[0].qstamp;
+        let length = next.map_or(end, |next| events[next].qstamp) - start;
+        let id = of_measure[0].measure_on.as_deref().unwrap_or_default();
+        let mut marks: Vec<(f64, f64)> = Vec::new();
+        for (place, bpm) in tempi.of_measure.get(id).into_iter().flatten() {
+            let after = match place {
+                Place::After(quarters) => *quarters,
+                Place::On(note) => of_measure
+                    .iter()
+                    .find(|event| event.on.iter().any(|on| on == note))
+                    .map_or(0., |event| event.qstamp - start),
+            };
+            // One past the end is the next measure's.
+            marks.push((after.min(length).max(0.), *bpm));
+        }
+        marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        measures.push((start, marks));
+    }
+    // Less than half a tick is the rounding of a place.
+    let inside = |after: f64| after > 1. / 240.;
+    let mut marks = measures.iter().flat_map(|(_, marks)| marks);
+    if !marks.any(|&(after, _)| inside(after)) {
+        return Ok(midi);
+    }
+
+    let mut smf =
+        Smf::parse(&midi).map_err(|error| format!("Verovio's MIDI cannot be read: {error}"))?;
+    let Timing::Metrical(ticks) = smf.header.timing else {
+        return Err("Verovio's MIDI is not timed in beats".into());
+    };
+    let ticks = f64::from(ticks.as_int());
+    // As Verovio, which cuts a place to its tick.
+    let tick = |quarters: f64| (quarters * ticks + 0.05).max(0.) as u64;
+    let longest = f64::from(u24::max_value().as_int());
+    let micros = |bpm: f64| (60e6 / bpm).round().clamp(1., longest) as u32;
+
+    // Verovio's own tempi: right for a measure that says none.
+    let mut verovio: Vec<(u64, u32)> = Vec::new();
+    for track in &smf.tracks {
+        let mut at = 0;
+        for event in track {
+            at += u64::from(event.delta.as_int());
+            if let TrackEventKind::Meta(MetaMessage::Tempo(tempo)) = event.kind {
+                verovio.push((at, tempo.as_int()));
+            }
+        }
+    }
+    verovio.sort_by_key(|&(at, _)| at);
+    let mut changes: Vec<(u64, u32)> = Vec::new();
+    let mut change = |at: u64, tempo: u32| match changes.last_mut() {
+        Some(last) if last.0 == at => last.1 = tempo,
+        _ => changes.push((at, tempo)),
+    };
+    let mut before = None;
+    for (start, marks) in &measures {
+        let at = tick(*start);
+        let read = verovio.partition_point(|&(from, _)| from <= at);
+        let of_verovio = read.checked_sub(1).map_or(500_000, |last| verovio[last].1);
+        match marks.first() {
+            // It may change between two measures.
+            None if before != Some(of_verovio) => change(at, of_verovio),
+            // The first tempo of a piece may be given after its first beat, a rest say.
+            Some(&(after, bpm)) if inside(after) && before.is_none() => {
+                change(at, micros(tempi.first.unwrap_or(bpm)));
+            }
+            _ => {}
+        }
+        for &(after, bpm) in marks {
+            change(tick(start + after), micros(bpm));
+        }
+        before = Some(of_verovio);
+    }
+
+    // From each change on: its tick, its time and how long a tick is.
+    let mut times: Vec<(f64, f64, f64)> = Vec::new();
+    for &(at, tempo) in &changes {
+        let at = at as f64;
+        let ms = times
+            .last()
+            .map_or(0., |&(from, ms, a_tick)| ms + (at - from) * a_tick);
+        times.push((at, ms, f64::from(tempo) / 1e3 / ticks));
+    }
+    for event in events {
+        let at = event.qstamp * ticks;
+        let after = times.partition_point(|&(from, _, _)| from <= at).max(1);
+        let (from, ms, a_tick) = times[after - 1];
+        event.tstamp = ms + (at - from) * a_tick;
+    }
+
+    for (index, track) in smf.tracks.iter_mut().enumerate() {
+        let mut at = 0;
+        let mut timed: Vec<(u64, TrackEventKind)> = Vec::new();
+        for event in track.drain(..) {
+            at += u64::from(event.delta.as_int());
+            let timing = matches!(
+                event.kind,
+                TrackEventKind::Meta(MetaMessage::Tempo(_) | MetaMessage::EndOfTrack)
+            );
+            if !timing {
+                timed.push((at, event.kind));
+            }
+        }
+        if index == 0 {
+            let tempo = |tempo| TrackEventKind::Meta(MetaMessage::Tempo(u24::new(tempo)));
+            timed.extend(changes.iter().map(|&(at, micros)| (at, tempo(micros))));
+            timed.sort_by_key(|&(at, _)| at);
+        }
+        let last = timed.last().map_or(at, |&(last, _)| at.max(last));
+        timed.push((last, TrackEventKind::Meta(MetaMessage::EndOfTrack)));
+        let mut before = 0;
+        for (at, kind) in timed {
+            let delta = u28::new((at - before) as u32);
+            track.push(TrackEvent { delta, kind });
+            before = at;
+        }
+    }
+    let mut timed = Vec::new();
+    smf.write_std(&mut timed)
+        .map_err(|error| format!("the piece's MIDI cannot be written: {error}"))?;
+    Ok(timed)
 }
 
 /// The folder of Verovio's resources for `version`, unpacked into `cache` the first time and
