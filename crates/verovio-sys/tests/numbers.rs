@@ -393,6 +393,39 @@ fn a_hairpin_of_no_length() {
     ]);
 }
 
+/// Placed on what is no place in a measure, or almost where it starts.
+#[test]
+fn what_starts_nowhere_or_ends_at_once() {
+    let whole = |after: &str| {
+        mei(PAIR, after).replace("<measure n", "<measure xml:id=\"m\" n")
+    };
+    let hairpin = |form: &str| {
+        whole(&format!("<hairpin form=\"{form}\" niente=\"true\" staff=\"1\" tstamp=\"2\" tstamp2=\"0m+2.001\"/>"))
+    };
+    all_drawn(&[
+        ("reh-measure", whole("<reh startid=\"#m\">A</reh>")),
+        ("reh-nowhere", whole("<reh startid=\"#none\">A</reh>")),
+        ("hairpin-short-opens", hairpin("cres")),
+        ("hairpin-short-closes", hairpin("dim")),
+    ]);
+}
+
+#[test]
+fn a_beam_over_nothing_it_can_join() {
+    let clef = format!("<clef xml:id=\"c\" shape=\"G\" line=\"2\"/>{PAIR}");
+    let plucked = format!(
+        "{PAIR}<tabGrp dur=\"8\"><note xml:id=\"t\" tab.course=\"1\" tab.fret=\"0\"/></tabGrp>"
+    );
+    let beam = |end: &str, plist: &str| {
+        format!("<beamSpan staff=\"1\" startid=\"#a\" endid=\"#{end}\" {plist}/>")
+    };
+    all_drawn(&[
+        ("beam-nothing", mei(&clef, &beam("b", "plist=\"#c\""))),
+        ("beam-plucked", mei(&plucked, &beam("b", "plist=\"#t #a\""))),
+        ("beam-to-plucked", mei(&plucked, &beam("t", ""))),
+    ]);
+}
+
 #[test]
 fn an_ossia_of_no_layer() {
     let ossia = "<ossia><oStaff n=\"1\"/></ossia>";

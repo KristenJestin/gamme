@@ -1302,6 +1302,16 @@ mod tests {
             ),
             ("a staff of no size", sized("0%")),
             ("a staff too small", sized("1%")),
+            // Verovio reads what is not in hundredths as nothing.
+            ("a size with no sign", sized("75")),
+            ("a size left empty", sized("")),
+            (
+                "a barline without end",
+                dance(
+                    "<measure n=\"1\"",
+                    "<measure n=\"1\" right=\"dotted\" bar.len=\"200000000\"",
+                ),
+            ),
             (
                 "a meter below zero",
                 dance("meter.unit=\"4\"", "meter.unit=\"-4\""),
@@ -1345,6 +1355,21 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// Each beat repeats more than the one before it, where the meter changes inside a measure.
+    #[test]
+    fn an_mei_whose_beats_never_stop_growing_is_refused() {
+        let first = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let beats = format!(
+            "{first}<meterSig count=\"4\" unit=\"64\"/>{}",
+            "<beatRpt/>".repeat(200)
+        );
+        let engraved = engraved_apart("a.mei", &dance(first, &beats));
+        assert!(
+            matches!(&engraved, Ok(Err(why)) if why.contains("its beats never end")),
+            "{engraved:?}"
+        );
+    }
+
     /// Mensural notation and neumes are said so, whatever says them.
     #[test]
     fn an_mei_in_an_old_notation_is_refused() {
@@ -1355,6 +1380,7 @@ mod tests {
             ("mensural", staff("notationtype=\"mensural\"")),
             ("white mensural", staff("notationtype=\"mensural.white\"")),
             ("neumes", staff("notationtype=\"neume\"")),
+            ("a tempus", staff("tempus=\"3\" prolatio=\"2\"")),
             (
                 "a mensuration",
                 dance(first, &format!("<mensur sign=\"O\"/>{first}")),
