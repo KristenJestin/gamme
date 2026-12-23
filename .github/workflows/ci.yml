@@ -107,7 +107,26 @@ jobs:
           key: ${{ steps.verovio.outputs.key }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      # What build.rs takes from VEROVIO_LIBS.
+      - run: cargo test -p verovio-sys --test kept --locked
+      # For a while (#138): every note of the pieces, before and after.
+      - if: ${{ !cancelled() }}
+        run: |
+          git fetch origin refs/pull/118/head
+          mkdir "$RUNNER_TEMP/uploaded"
+          for it in brahms-op-10-1 field-nocturne-1 liszt-consolation-3 joplin-magnetic-rag mozart-k-397; do
+            git show "683703b:pieces/scores/$it.mxl" > "$RUNNER_TEMP/uploaded/$it.mxl"
+          done
+          export GAMME_NOTES_FROM="$PWD/pieces/scores:$RUNNER_TEMP/uploaded"
+          export GAMME_NOTES_TO="$RUNNER_TEMP/notes.tsv"
+          cargo test --locked write_down_every_piece
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes.tsv
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked
       # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
       # dependencies already compiled for the tests above. Stripped: the test copies and compares it
       # again and again, and its symbols are most of its size.
