@@ -137,6 +137,26 @@ jobs:
         # A failure to print it must not hide the verdict above.
         continue-on-error: true
 
+  # tools/capture.sh against a stand-in for a display in use, with a small window in place of gamme:
+  # nothing is built, so it does not wait for `verify`.
+  captures:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Ubuntu keeps user namespaces, which bubblewrap needs, from programs without a profile.
+      - name: Have Weston and bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends weston xwayland bubblewrap dbus imagemagick libx11-6 libxtst6
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Test the captures
+        timeout-minutes: 8
+        run: tools/test-capture.sh
+
   # The packages (docs/releases.md): main is stable, dev beta, a feature branch with a pull request
   # its own alpha. `build` runs the branch's code with a token that can only read; `publish`, once
   # `verify` passed in the same run, runs none of it and alone may write the releases and the tags.
