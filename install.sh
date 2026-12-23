@@ -245,8 +245,19 @@ release() {
 
 # Removes what an install wrote, the files named here: no clone nor archive needed. It takes
 # the lock first: an update that is replacing the binary would otherwise put it back afterwards.
+# When `gamme` is a link, only the link goes: the binary it leads to is the player's. But an update of
+# that one locks its own folder and writes the launcher's files, so that lock is taken as well, on the
+# descriptor 8, unless it is the same folder: it would wait for itself.
 uninstall() {
   hold "$1"
+  target=
+  if [ -L "$1/gamme" ] && target=$(readlink -f "$1/gamme" 2>/dev/null); then
+    theirs=${target%/*}/
+    if command -v flock >/dev/null 2>&1 && [ -r "$theirs" ] && ! [ "$theirs" -ef "$1" ]; then
+      exec 8<"$theirs"
+      flock -w 60 8 2>/dev/null || true
+    fi
+  fi
   clear_leftovers "$1"
   rm -f "$1/gamme" "$1/.gamme.new"
   removed="$1/gamme"
@@ -261,8 +272,10 @@ uninstall() {
   if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$2/applications" ]; then
     update-desktop-database "$2/applications" 2>/dev/null || true
   fi
+  exec 8<&-
   release
   say "Removed $removed, and Gamme's launcher entry and icon. Kept its config and state."
+  if [ -n "$target" ] && [ -e "$target" ]; then say "It was a link: $target is left as it is."; fi
 }
 
 main() {

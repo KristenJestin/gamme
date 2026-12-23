@@ -296,6 +296,7 @@ pub fn run(request: Request) -> Result<ExitCode> {
     }
     let binary = std::env::current_exe()?.canonicalize()?;
     let dir = binary.parent().ok_or("the binary has no folder")?;
+    let launcher = Launcher::now(&data_home);
     // Another build put there meanwhile never has the same id: a process keeps the file it runs from.
     let running = file_id(Path::new("/proc/self/exe"));
     clear_leftovers(dir);
@@ -392,7 +393,7 @@ pub fn run(request: Request) -> Result<ExitCode> {
         };
         other.map(Placed::Other)
     };
-    let (placed, held) = replace(&data_home, &binary, &name, &archive, watch, kept, flush)?;
+    let (placed, held) = replace(&launcher, &binary, &name, &archive, watch, kept, flush)?;
     // Whoever put another build there settled what is followed, unless it was asked here.
     if chosen || (stays_beta && matches!(placed, Placed::New(_))) {
         remember_choice(&state, &following);
@@ -456,6 +457,8 @@ pub struct Here {
     branch: String,
     state: PathBuf,
     data_home: PathBuf,
+    /// Whether the launcher's entry was there at the start ([`Launcher`]).
+    had_entry: bool,
     binary: PathBuf,
     /// The file this process runs from (its device and inode), told from one put in its place.
     running: (u64, u64),
@@ -470,13 +473,15 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 impl Here {
     /// Asked at the start: once the binary is replaced, the process no longer knows its path.
     pub fn new() -> Option<Self> {
+        let data_home = paths::data_home()?;
         Some(Self {
             api: Api::new(),
             version: Version::parse(VERSION).ok()?,
             channel: CHANNEL.to_owned(),
             branch: BRANCH.to_owned(),
             state: paths::state()?,
-            data_home: paths::data_home()?,
+            had_entry: Launcher::now(&data_home).had_entry,
+            data_home,
             binary: std::env::current_exe().ok()?.canonicalize().ok()?,
             running: file_id(Path::new("/proc/self/exe"))?,
         })
@@ -585,6 +590,10 @@ impl Here {
             return Ok(version);
         }
         let folder = self.binary.parent().ok_or("the binary has no folder")?;
+        let launcher = &Launcher {
+            data_home: &self.data_home,
+            had_entry: self.had_entry,
+        };
         clear_leftovers(folder);
         // Both said before the download rather than after it.
         still_there(&self.binary)?;
@@ -603,8 +612,8 @@ impl Here {
                 .map(Placed::Other)
                 .or_else(|| (self.following() != offer.following).then_some(Placed::Switched))
         };
-        let (data_home, binary) = (&self.data_home, &self.binary);
-        let (placed, held) = replace(data_home, binary, name, &archive, watch, kept, flush)?;
+        let binary = &self.binary;
+        let (placed, held) = replace(launcher, binary, name, &archive, watch, kept, flush)?;
         match placed {
             Placed::New(version) => {
                 if leaves_beta(&offer.following.channel, Some(&offer.version)) {
@@ -1071,15 +1080,37 @@ enum Placed {
 /// The binary's folder held locked, until dropped; none on a file system without locks.
 type Held = Option<std::fs::File>;
 
+/// The data folder the launcher's files go to, and whether their entry was there when the update, or
+/// the window it is asked from, began. `install.sh --uninstall` leaves the binary when `gamme` is a link to it: the entry gone is
+/// then all that tells.
+struct Launcher<'a> {
+    data_home: &'a Path,
+    had_entry: bool,
+}
+
+impl<'a> Launcher<'a> {
+    fn now(data_home: &'a Path) -> Self {
+        Self {
+            data_home,
+            had_entry: desktop::entry_path(data_home).exists(),
+        }
+    }
+
+    /// Whether the entry was removed since, for certain: asked while the binary's folder is held.
+    fn removed(&self) -> bool {
+        self.had_entry && matches!(desktop::entry_path(self.data_home).try_exists(), Ok(false))
+    }
+}
+
 /// Unpacks the archive beside the binary and renames its `gamme` over it, once it has said its
 /// version: the binary is the old one or the new one, never half of one nor one that does not start,
 /// and nothing is left beside it. The launcher's files of the archive are written too. `kept` says
 /// what stays instead, if anything: it is asked last, while no other update can put a build in place
 /// nor choose a channel. The folder is given back still held, for the channel to be kept meanwhile.
-/// A binary uninstalled meanwhile is not put back.
+/// A binary uninstalled meanwhile is not put back, nor are the launcher's files.
 /// `flush` is [`flush`], but in tests.
 fn replace(
-    data_home: &Path,
+    launcher: &Launcher,
     binary: &Path,
     name: &str,
     archive: &[u8],
@@ -1136,7 +1167,10 @@ fn replace(
             eprintln!("gamme: a power cut now could bring the former version back: {error}");
         }
         // The binary is replaced: failing to write the launcher's files is said, not undone.
-        if let Err(error) = desktop::write(data_home, &work.join(folder).join("share"), binary) {
+        let share = work.join(folder).join("share");
+        if launcher.removed() {
+            eprintln!("gamme: the launcher entry was removed meanwhile, so it was not put back");
+        } else if let Err(error) = desktop::write(launcher.data_home, &share, binary) {
             eprintln!("gamme: the launcher entry was not updated: {error}");
         }
         let version = folder.trim_start_matches("gamme-").to_owned();
@@ -1408,6 +1442,7 @@ pub mod testing {
                 branch: branch.into(),
                 state: folder.path().join("state"),
                 data_home: folder.path().join("data"),
+                had_entry: false,
                 running: file_id(&binary).unwrap(),
                 binary,
             };
@@ -1687,7 +1722,7 @@ mod tests {
         let fake = Fake::new("0.3.0", "stable", "main");
         let bytes = archive("0.4.0", "echo 'gamme 0.4.0 (stable, 0123456789ab)'");
         let taken = replace(
-            &fake.here().data_home,
+            &Launcher::now(&fake.here().data_home),
             &fake.binary(),
             "gamme-0.4.0-x86_64-linux.tar.gz",
             &bytes,
@@ -1727,12 +1762,44 @@ mod tests {
         assert_eq!(fake.requests(), before);
     }
 
+    #[test]
+    fn a_launcher_entry_removed_meanwhile_is_not_put_back() {
+        for removed in [true, false] {
+            let fake = Fake::new("0.3.0", "stable", "main");
+            let entry = desktop::entry_path(&fake.here().data_home);
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            std::fs::write(&entry, "[Desktop Entry]\nExec=/before/gamme\n").unwrap();
+            // Asked for its version once it is unpacked, before the update has its turn: it makes its
+            // own launcher's files then, and removes the entry in place as an uninstall does.
+            let removes = if removed {
+                format!("rm '{}'", entry.display())
+            } else {
+                ":".to_owned()
+            };
+            let script = format!(
+                "share=\"${{0%/*}}/share\"; mkdir -p \"$share/applications\" \"$share/icons/hicolor\"\n\
+                 echo Exec=gamme >\"$share/applications/gamme.desktop\"\n\
+                 {removes}; echo 'gamme 0.4.0 (stable, 0123456789ab)'"
+            );
+            fake.release_of("0.4.0", "", archive("0.4.0", &script));
+            let offer = newer(check(&fake));
+            let mut here = fake.here();
+            here.had_entry = Launcher::now(&here.data_home).had_entry;
+            here.install(&offer, &Watch::default()).unwrap();
+            assert!(fake.nothing_left());
+            match std::fs::read_to_string(&entry) {
+                Ok(entry) => assert!(!removed && !entry.contains("/before/"), "{entry}"),
+                Err(_) => assert!(removed, "the entry is written when it was left alone"),
+            }
+        }
+    }
+
     /// Puts 0.4.0 in the place of `fake`'s build, as `gamme update` does.
     fn update(fake: &Fake, flush: impl Fn(&Path) -> std::io::Result<()>) -> Result<Placed> {
         let binary = fake.binary();
         let new = Version::parse("0.4.0").unwrap();
         replace(
-            &fake.here().data_home,
+            &Launcher::now(&fake.here().data_home),
             &binary,
             "gamme-0.4.0-x86_64-linux.tar.gz",
             &archive("0.4.0", "echo 'gamme 0.4.0 (stable, 0123456789ab)'"),
@@ -1812,7 +1879,7 @@ mod tests {
         let fake = Fake::new("0.3.0", "stable", "main");
         let held = std::cell::RefCell::new(Vec::new());
         let replaced = replace(
-            &fake.here().data_home,
+            &Launcher::now(&fake.here().data_home),
             &fake.binary(),
             "gamme-0.4.0-x86_64-linux.tar.gz",
             &archive("0.4.0", "echo 'gamme 0.4.0 (stable, 0123456789ab)'"),
@@ -1848,7 +1915,7 @@ mod tests {
             let update = scope.spawn(move || {
                 let binary = fake.binary();
                 replace(
-                    &fake.here().data_home,
+                    &Launcher::now(&fake.here().data_home),
                     &binary,
                     "gamme-0.4.0-x86_64-linux.tar.gz",
                     &archive("0.4.0", "echo 'gamme 0.4.0 (stable, 0123456789ab)'"),
