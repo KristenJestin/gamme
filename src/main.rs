@@ -17,6 +17,7 @@ mod figures;
 mod flash;
 mod glow;
 mod goal_card;
+mod goal_page;
 mod help;
 mod home;
 mod icons;

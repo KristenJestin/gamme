@@ -1,7 +1,7 @@
 //! The home screen, which answers one question: what do I do now? One piece and one large button: a
 //! first piece for who never played, then the piece played last, at the place where it was left
 //! (`learning.rs`). Under it, what a missing piano changes, the daily goal once a piece was played
-//! (`goal_card.rs`), the pieces played last and the ways to the others.
+//! (`goal_card.rs`, and its page, `goal_page.rs`), the pieces played last and the ways to the others.
 //!
 //! The lists, the imports and the downloads are a page of their own (`pieces_page.rs`); a file dropped
 //! here goes there.
@@ -20,7 +20,8 @@ use crate::daily;
 use crate::display::{self, Air, Display as _, Hello, surface};
 use crate::excerpt::ExcerptView;
 use crate::glow::glow;
-use crate::goal_card::GoalCard;
+use crate::goal_card::goal_card;
+use crate::goal_page::GoalPage;
 use crate::icons;
 use crate::learning::{self, FIRST_ID, Learning, Standing, Wanted};
 use crate::library::Piece;
@@ -100,7 +101,7 @@ pub struct Home {
     update_open: bool,
     /// The "⋯" at the top, where Help is while an update is offered.
     more: Entity<Menu>,
-    goal: GoalCard,
+    goal: GoalPage,
 }
 
 impl EventEmitter<OpenSettings> for Home {}
@@ -263,7 +264,7 @@ impl Home {
             updates,
             update_open: false,
             more,
-            goal: GoalCard::default(),
+            goal: GoalPage::default(),
         };
         home.look(cx);
         home
@@ -883,7 +884,12 @@ impl Render for Home {
         });
         let mut pieces = self.shelf.read(cx).pieces.iter();
         let played = pieces.any(|piece| piece.last_played.is_some());
-        let goal = self.goal.draw(played, |home: &mut Self| &mut home.goal, cx);
+        let open_goal = cx.listener(|home, _: &ClickEvent, _, cx| {
+            home.goal.open(cx);
+            cx.notify();
+        });
+        let goal = goal_card(played, open_goal, cx);
+        let goal_page = self.goal.draw(|home: &mut Self| &mut home.goal, cx);
         let goal = goal.map(|goal| div().w_full().mt(space::XL).child(goal));
         let pieces = self.pieces(tight, cx);
         let levels = self.levels(new, tight, cx);
@@ -944,6 +950,7 @@ impl Render for Home {
                     ),
             )
             .child(update)
+            .children(goal_page)
             .children(drawn)
     }
 }

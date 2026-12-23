@@ -102,7 +102,7 @@ Off until you set it. Once you have played a first piece, a card under the main 
 few minutes a day (10 suggested; 5, 15, 20 or 30); **No thanks** removes the offer for good, and the
 settings keep the choice. With a goal, the card shows today's minutes, how many days in a row you
 played, and the week from Monday to Sunday, a tick on each day you played (on today once its goal is reached);
-**Change** sets another length, or turns it off, which hides the days and keeps them.
+**Change** opens the goal's page, to pick another length, or **No goal**, which hides the days and keeps them.
 
 - **What counts** is the keys you strike on your MIDI keyboard with a piece open: each keeps the
   time going for 30 seconds, so the ladder's waits, its warm-up and a short pause count, while
