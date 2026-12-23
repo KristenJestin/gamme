@@ -230,7 +230,7 @@ fn too_much(document: &Document) -> Option<&'static str> {
         return Some("holds a number or a reference that no score has");
     }
     (!parts_go_together(document)).then_some(
-        "has parts that do not hold the same measures, and whose numbers do not say which go together",
+        "has parts that do not hold the same measures, and Gamme cannot tell which go together: export it again from the program it was written with, every measure in every part",
     )
 }
 
@@ -548,7 +548,12 @@ fn musicxml_makes_sense(document: &Document) -> bool {
                         holds(0..=8)
                     }
                     "beam" => {
-                        opened += usize::from(node.text() == Some("begin"));
+                        // Verovio looks at each piece of its text, which a comment or a CDATA cuts
+                        // for it.
+                        let mut texts = node.children().filter(Node::is_text);
+                        opened += usize::from(
+                            texts.any(|it| it.text().unwrap_or_default().contains("begin")),
+                        );
                         true
                     }
                     _ => true,

@@ -225,7 +225,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 47] = [
+const CORRECTIONS: [(&str, &str); 54] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -264,6 +264,8 @@ const CORRECTIONS: [(&str, &str); 47] = [
     SLASH_COUNTED,
     PLAYED_COUNTED,
     REST_OF_NO_MEASURE,
+    MEASURE_NEXT,
+    MEASURE_BY_NUMBER,
     MEASURE_BY_PLACE,
     MEASURE_PLACED,
     MEASURES_COUNTED,
@@ -273,10 +275,15 @@ const CORRECTIONS: [(&str, &str); 47] = [
     ENDING_QUOTED,
     TIES_OPEN,
     TIES_CLOSED,
+    MEASURE_IN_SECTION,
+    SECTIONS_KNOWN,
+    WORD_PLACED,
+    CHORD_PLACED,
+    TEMPO_PLACED,
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 23] = [
+const TIMING_CORRECTIONS: [(&str, &str); 24] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
@@ -300,6 +307,7 @@ const TIMING_CORRECTIONS: [(&str, &str); 23] = [
     AFTER_NOTE_TEMPO,
     LAST_GRACE_TEMPO,
     GRACE_TEMPO,
+    MEASURES_END,
 ];
 
 /// Verovio reads a hidden rest without a written value (`<type>`), as a silent voice is often
@@ -343,10 +351,11 @@ const CLEF_OF_NO_STAFF: (&str, &str) = (
 );
 
 /// A part that ends without a meter (`senza-misura`) leaves a beat of 0, divided by where a clef
-/// changes with a measure. What it computes there only has to be past the end of the measure.
+/// changes with a measure. What it computes there only has to be past the end of the measure: as far as
+/// an int goes in a measure of many beats, each counted in millions (#183).
 const NO_METER: (&str, &str) = (
     "4 * m_ppq * steps / m_meterUnit;",
-    "4 * m_ppq * steps / std::max(m_meterUnit, 1);",
+    "(int)std::min<long long>(4LL * m_ppq * steps / std::max(m_meterUnit, 1), std::numeric_limits<int>::max());",
 );
 
 /// The end of a principal voice that never started was put on the first of none. There is nothing to
@@ -378,7 +387,7 @@ const NO_DIVISIONS: (&str, &str) = (
 ///   note: what is written after it does not change it.
 /// - The order clefs and notes are read in.
 const KEPT_ASIDE: (&str, &str) = (
-    "void MusicXmlInput::ProcessClefChangeQueue(Section *section)\n{",
+    "Measure *MusicXmlInput::FindMeasureByCount(int measureCount) const\n{\n",
     r#"namespace {
     struct OctaveChange {
         int staff;
@@ -408,6 +417,8 @@ const KEPT_ASIDE: (&str, &str) = (
     // has as many.
     thread_local std::vector<Measure *> t_places;
     thread_local size_t t_measures = 0;
+    thread_local int t_inSection = 0; // how many the section holds
+    thread_local std::set<std::string> t_sectioned; // the names of those in `m_sections`
     thread_local bool t_asMany = true;
 
     // What is written that the score does not hold itself: so much of it is no score's.
@@ -470,13 +481,15 @@ const KEPT_ASIDE: (&str, &str) = (
     }
 } // namespace
 
-void MusicXmlInput::ProcessClefChangeQueue(Section *section)
-{"#,
+Measure *MusicXmlInput::FindMeasureByCount(int measureCount) const
+{
+    if ((measureCount >= 0) && (measureCount < (int)t_places.size())) return t_places[measureCount];
+"#,
 );
 
 const SCORE_START: (&str, &str) = (
     "    pugi::xpath_node scoreMidiBpm = root.select_node(",
-    "    t_octaveChanges.clear();\n    t_octavesBefore.clear();\n    t_notes.clear();\n    t_read.clear();\n    t_written = 0;\n    pugi::xpath_node scoreMidiBpm = root.select_node(",
+    "    t_octaveChanges.clear();\n    t_octavesBefore.clear();\n    t_notes.clear();\n    t_read.clear();\n    t_written = 0;\n    t_places.clear();\n    t_inSection = 0;\n    t_sectioned.clear();\n    pugi::xpath_node scoreMidiBpm = root.select_node(",
 );
 
 const MEASURE_START: (&str, &str) = (
@@ -824,7 +837,55 @@ const MEASURE_PLACED: (&str, &str) = (
         contentMeasure = measure;
         if ((int)t_places.size() <= i) t_places.resize(i + 1, NULL);
         t_places[i] = measure;
+        ++t_inSection;
 ",
+);
+
+/// Each measure of each part was looked for among all the others, up to four times: a long score of many
+/// parts was slow to put together (#183, as the next three and [`KEPT_ASIDE`]). How many there are is
+/// counted, where each is and which are in a section are kept. Those of a part that lacks some are still
+/// looked for by their number.
+const MEASURE_NEXT: (&str, &str) = (
+    "    if (section->GetChildCount(MEASURE) <= i - GetMrestMeasuresCountBeforeIndex(i)) {\n",
+    "    if (t_inSection <= i - GetMrestMeasuresCountBeforeIndex(i)) {\n",
+);
+
+const MEASURE_BY_NUMBER: (&str, &str) = (
+    "        section->FindAllDescendantsByComparison(&matchingMeasures, &comparisonMeasure, 1);\n",
+    "        if (!t_asMany) section->FindAllDescendantsByComparison(&matchingMeasures, &comparisonMeasure, 1);\n",
+);
+
+const MEASURE_IN_SECTION: (&str, &str) = (
+    "            m_sections.back().second.push_back(contentMeasure);\n",
+    "            m_sections.back().second.push_back(contentMeasure);\n            t_sectioned.insert(contentMeasure->GetID());\n",
+);
+
+const SECTIONS_KNOWN: (&str, &str) = (
+    r"    for (const auto &section : m_sections) {
+        for (Measure *sectionMeasure : section.second) {
+            if (sectionMeasure->GetID() == measure->GetID()) return true;
+        }
+    }
+    return false;
+",
+    "    return t_sectioned.contains(measure->GetID());\n",
+);
+
+/// How far a word, a chord's name or a tempo is placed from where it is written was added to it past
+/// what an int holds: one far ahead came before its measure (#183).
+const WORD_PLACED: (&str, &str) = (
+    "    const double timeStamp = (double)(m_durTotal + offset) * (double)m_meterUnit / (double)(4 * m_ppq) + 1.0;\n\n    if (voice) {\n",
+    "    const double timeStamp = ((double)m_durTotal + offset) * (double)m_meterUnit / (double)(4 * m_ppq) + 1.0;\n\n    if (voice) {\n",
+);
+
+const CHORD_PLACED: (&str, &str) = (
+    "(double)(m_durTotal + durOffset)",
+    "((double)m_durTotal + durOffset)",
+);
+
+const TEMPO_PLACED: (&str, &str) = (
+    "        const double timeStamp = (double)(m_durTotal + offset) * (double)m_meterUnit / (double)(4 * m_ppq) + 1.0;\n        Tempo *tempo",
+    "        const double timeStamp = ((double)m_durTotal + offset) * (double)m_meterUnit / (double)(4 * m_ppq) + 1.0;\n        Tempo *tempo",
 );
 
 const MEASURES_COUNTED: (&str, &str) = (
@@ -1357,6 +1418,13 @@ const LAST_GRACE_TEMPO: (&str, &str) = (
 const GRACE_TEMPO: (&str, &str) = (
     "        graceNoteDur = UNACC_GRACENOTE_FRACTION * (int)m_currentTempo;\n",
     "        graceNoteDur = UNACC_GRACENOTE_FRACTION * TempoAt(startTime, true, m_currentTempo);\n",
+);
+
+/// When each note is played is counted in ints, 120 to a quarter note: measures of silence, each as long
+/// as one may be, went past them (#183). This many quarter notes last for weeks.
+const MEASURES_END: (&str, &str) = (
+    "    m_currentScoreTime = m_currentScoreTime + scoreTimeIncrement;\n",
+    "    m_currentScoreTime = m_currentScoreTime + scoreTimeIncrement;\n    if (m_currentScoreTime > 10000000) throw std::runtime_error(\"its measures never end\");\n",
 );
 
 /// A meter of a group that shows its sign only (`@sym`) was left out of the drawing.
