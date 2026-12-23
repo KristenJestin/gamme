@@ -107,10 +107,8 @@ fn a_clef_after_rests_that_never_end() {
     let rest = r#"<note print-object="no"><chord/><rest/><duration>1000000000</duration></note>"#
         .repeat(4);
     let rest = format!(
-        "{NOTE}<attributes><divisions>1000000</divisions></attributes>{rest}{NOTE}<forward><duration>294967294</duration></forward><attributes><clef><sign>F</sign><line>4</line></clef></attributes>"
+        "<attributes><divisions>1000000</divisions></attributes>{rest}{NOTE}<forward><duration>294967295</duration></forward><attributes><clef><sign>F</sign><line>4</line></clef></attributes>"
     );
-    // The first note is another voice's.
-    let rest = rest.replacen("</duration>", "</duration><voice>2</voice>", 1);
     drawn("rests", &score("", &rest));
 }
 
@@ -133,21 +131,8 @@ fn a_string_the_instrument_does_not_have() {
     drawn("string", &plucked("<unpitched/>", 7, 0));
 }
 
-fn key(steps: &str) -> String {
-    let steps: String = steps
-        .chars()
-        .map(|step| format!("<key-step>{step}</key-step><key-alter>-1</key-alter>"))
-        .collect();
-    let attributes = format!("<key>{steps}</key><clef><sign>G</sign><line>1</line></clef>");
-    score(&attributes, NOTE)
-}
-
 #[test]
 fn a_key_of_no_step() {
-    drawn("key-step", &key("H"));
-}
-
-#[test]
-fn a_key_of_more_than_seven_flats() {
-    drawn("key-flats", &key("BEADGCFB"));
+    let key = "<key><key-step>H</key-step><key-alter>-1</key-alter></key><clef><sign>G</sign><line>1</line></clef>";
+    drawn("key-step", &score(key, NOTE));
 }

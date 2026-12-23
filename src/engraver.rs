@@ -1064,7 +1064,7 @@ mod tests {
             "<attributes><divisions>1</divisions><divisions>1000000</divisions></attributes><forward><duration>900000000</duration></forward>",
         );
         let tuned = format!(
-            "<sound><play><other-play type=\"tuning-ableton\">! a.scl\n!\nflat\n2\n!\n0.0\n0.0\n</other-play></play></sound>{first}"
+            "<sound><play><other-play type=\"tuning-ableton\">! a.scl\n!\nflat\n2\n!\n0.0\n0.0\n! @ABL REFERENCE_PITCH 3 0 440\n</other-play></play></sound>{first}"
         );
         let mut wrong = Vec::new();
         for (name, score) in [
@@ -1204,6 +1204,10 @@ mod tests {
                     meter,
                     "<beats>3</beats><beat-type>4</beat-type><beats>2</beats><beat-type>0</beat-type>",
                 ),
+            ),
+            (
+                "a meter of too many beats",
+                song(meter, "<beats>1000+1000</beats><beat-type>4</beat-type>"),
             ),
             ("a repeat without end", song("</measure>", repeat)),
             (
