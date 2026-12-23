@@ -1876,7 +1876,8 @@ mod tests {
     use gpui_design_system::{Identity, Theme, ToastStack, space};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
+        Bounds, ElementId, Entity, Pixels, SharedString, TestAppContext, VisualTestContext, px,
+        size,
     };
 
     use super::{
@@ -3401,6 +3402,69 @@ mod tests {
         ));
     }
 
+    /// The list kept in the folder of a repository, with this one piece in it.
+    fn lists(repository: &Path, key: &str) {
+        let list = format!(
+            r#"{{"format":1,"name":"Example Études","pieces":[{{"id":"{key}","title":"Study",
+            "source":"Written for this list","licence":"CC0 1.0","file":"study.mid","bytes":9,
+            "sha256":"{}"}}]}}"#,
+            "0".repeat(64)
+        );
+        std::fs::write(repository.join("list.json"), list).unwrap();
+    }
+
+    /// Its repository is here and its list, read since, has it no more: it is not downloaded again.
+    #[gpui_kit::test]
+    fn a_damaged_piece_no_longer_listed_is_not_to_be_downloaded_again(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        let repository = downloaded_from(&mut table, "Example Études");
+        let metadata = table.home.path().join("library").join(&table.id);
+        let metadata = metadata.join("piece.json");
+        let text = std::fs::read_to_string(&metadata).unwrap();
+        let unlisted = "This practice choice was not saved: this piece's repository no longer lists \
+                        it; if you have its file, add it as a new piece.";
+        lists(&repository, "2");
+        // Some of it is damaged, all of it, then it is gone: nothing of it comes back.
+        std::fs::write(&metadata, text.replacen("\"title\"", "\"tit", 1)).unwrap();
+        table.press("h");
+        assert!(table.says(unlisted));
+        std::fs::write(&metadata, "not json").unwrap();
+        table.press("h");
+        assert!(table.says(unlisted));
+        std::fs::remove_file(&metadata).unwrap();
+        table.press("h");
+        assert!(table.says(unlisted));
+
+        lists(&repository, "1");
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: download this piece again; its hands and practice \
+             are lost."
+        ));
+    }
+
+    /// The player had imported the very file before it was downloaded: added again, it is this piece.
+    #[gpui_kit::test]
+    fn a_damaged_piece_no_longer_listed_that_was_imported_is_to_be_added_again(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = off_the_ladder(cx);
+        let repository = downloaded_from(&mut table, "Example Études");
+        lists(&repository, "2");
+        let sum = format!("{}{}", table.id, "0".repeat(40));
+        table.screen.update(table.cx, |screen, _| {
+            let (_, piece) = screen.opening.library.as_mut().unwrap();
+            piece.source.as_mut().unwrap().sha256 = sum;
+        });
+        let metadata = table.home.path().join("library").join(&table.id);
+        std::fs::write(metadata.join("piece.json"), "not json").unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: add this piece again; its hands and practice may \
+             be lost."
+        ));
+    }
+
     /// Its repository was removed while the piece was open, say: nothing can be downloaded from it.
     #[gpui_kit::test]
     fn a_damaged_piece_whose_repository_is_gone_says_which_one_to_add_back(
@@ -3642,6 +3706,33 @@ mod tests {
         );
     }
 
+    /// Not only its room: how many lines the whole of it takes there. The letters of the tests are
+    /// wider than those of the window.
+    #[gpui_kit::test]
+    fn what_is_not_saved_is_read_to_its_end_beside_the_switch(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        for (width, height) in [(900., 560.), (1000., 700.), (1100., 700.)] {
+            table.resize(width, height);
+            assert!(table.has("play-notes-back"));
+            let said = SharedString::from(longest());
+            table.screen.update(table.cx, |screen, cx| {
+                screen.unsaved = vec![(Unsaved::Run, said.clone())];
+                cx.notify();
+            });
+            table.settle();
+            let room = table.bounds("play-unsaved").size.width;
+            let lines = table.cx.update(|window, _| {
+                let run = window.text_style().to_run(said.len());
+                let size = px(gpui_design_system::typography::BODY);
+                let shaped = window
+                    .text_system()
+                    .shape_text(said, size, &[run], Some(room), None);
+                shaped.unwrap()[0].wrap_boundaries().len() + 1
+            });
+            assert!(lines <= 2, "{lines} lines in {room:?} at {width}");
+        }
+    }
+
     /// A repository whose list takes Gamme's name is named by its address, which is all there is to
     /// add it back with.
     #[test]
@@ -3658,6 +3749,8 @@ mod tests {
         let gone = std::io::Error::new(std::io::ErrorKind::NotFound, "no such piece");
         let said = Unsaved::Practice.said(&gone, &anew);
         assert!(said.contains("Étud…” back, then"), "{said}");
+        // As a damaged one says it, which is a little longer.
+        let said = said.replace("are lost", "may be lost");
         said
     }
 

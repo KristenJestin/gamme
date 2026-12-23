@@ -1091,6 +1091,43 @@ mod tests {
         agree(&own, true);
     }
 
+    /// Only a list that was read says that a piece is no longer in it: one never read, that cannot be
+    /// read, or that could not be read again says nothing new.
+    #[test]
+    fn a_piece_is_no_longer_listed_only_when_the_last_list_read_says_so() {
+        let world = World::new();
+        let (one, two) = (score("One"), score("Two"));
+        world.publish(ADDRESS, &[("1", &one), ("2", &two)]);
+        let repository = world.add();
+        let source = source_of(&repository, &repository.entries()[0]);
+        let listed = || needs(world.library(), &source) == Needs::Nothing;
+        let refresh = || {
+            let cancel = Cancel::default();
+            world.repositories.refresh(&repository, &cancel).is_ok()
+        };
+        assert!(listed());
+        world.lose_network();
+        assert!(!refresh());
+        assert!(listed(), "offline, the last list has it");
+
+        world.publish(ADDRESS, &[("2", &two)]);
+        assert!(listed(), "not read yet");
+        assert!(refresh());
+        assert!(!listed(), "the list read has it no more");
+        world.lose_network();
+        assert!(!refresh());
+        assert!(!listed(), "offline, the last list still has it not");
+
+        let list = world.repositories.root.join(&repository.id).join(KEPT_LIST);
+        fs::write(&list, "not json").unwrap();
+        assert!(listed(), "a list that cannot be read");
+        fs::remove_file(&list).unwrap();
+        assert!(listed(), "a list never read");
+        world.publish(ADDRESS, &[("1", &one)]);
+        assert!(refresh());
+        assert!(listed(), "back in the list");
+    }
+
     fn arrived(steps: &[Step]) -> Vec<&str> {
         steps
             .iter()
