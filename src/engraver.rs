@@ -1438,61 +1438,6 @@ mod tests {
         assert_eq!(engraved_apart("a.mei", &blank), Ok(Ok(keys.into())));
     }
 
-    /// Not a test, and here for a while: what the published pieces, and the scores of the tests, are
-    /// played as.
-    #[test]
-    #[ignore]
-    fn the_pieces_as_they_are_played() {
-        use sha2::Digest as _;
-        let cache = tempfile::tempdir().unwrap();
-        std::fs::write(cache.path().join("rich.mei"), RICH).unwrap();
-        let engraver = Engraver::start(Some(cache.path().join("cache")));
-        let mut files = vec![
-            cache.path().join("rich.mei"),
-            fixture("short-dance.mei").into(),
-            fixture("octave-lines.mei").into(),
-            fixture("three-staves.musicxml").into(),
-        ];
-        let scores = concat!(env!("CARGO_MANIFEST_DIR"), "/pieces/scores");
-        let mut pieces: Vec<_> = std::fs::read_dir(scores)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        pieces.sort();
-        files.extend(pieces);
-        for file in files {
-            let name = file.file_name().unwrap().to_string_lossy().into_owned();
-            let Ok((kind, score)) = crate::library::open_score(&file) else {
-                println!("PIECE {name} refused");
-                continue;
-            };
-            let engraved = match engraver.engrave_score(kind, String::from_utf8(score).unwrap()) {
-                Ok(engraved) => engraved,
-                Err(why) => {
-                    println!("PIECE {name} not read: {why}");
-                    continue;
-                }
-            };
-            let timeline =
-                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
-                    .unwrap();
-            let mut all = sha2::Sha256::new();
-            for it in timeline.notes() {
-                let written = timeline.element(it).map(|id| &engraved.written[id]);
-                let line = format!(
-                    "{} {} {} {:?} {} {} {written:?}\n",
-                    it.key, it.on_ms, it.off_ms, it.hand, it.part, it.measure
-                );
-                all.update(line.as_bytes());
-            }
-            let sum: String = all.finalize()[..8]
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            println!("PIECE {name} {} {sum}", timeline.notes().len());
-        }
-    }
-
     /// A score imported into a library, then opened from its file as `gamme <file>` and
     /// `gamme play <file>` open it: when each note starts, its key and its hand, and the pages.
     #[allow(clippy::type_complexity)]
