@@ -70,7 +70,7 @@ use crate::falling::faded;
 use crate::icons;
 use crate::keyboard::{Keyboard, Lights};
 use crate::ladder::Ladder;
-use crate::library::{self, Library, Piece, Source};
+use crate::library::{self, Library, Piece};
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{PortInfo, Ports};
 use crate::passages::{self, Passage};
@@ -283,6 +283,11 @@ impl Unsaved {
         let damaged = error
             .get_ref()
             .and_then(|error| error.downcast_ref::<library::Damaged>());
+        let gone = error.kind() == io::ErrorKind::NotFound && ours && in_library;
+        // Nothing of it comes back: what is lost goes without saying.
+        if *anew == Anew::Unlisted && (damaged.is_some() || gone) {
+            return format!("{what}: {}.", anew.then(None));
+        }
         if let Some(library::Damaged { lost, .. }) = damaged
             && !lost.is_empty()
         {
@@ -295,7 +300,7 @@ impl Unsaved {
             io::ErrorKind::InvalidData if damaged.is_some() => {
                 return format!("{what}: {}.", anew.then(Some(again)));
             }
-            io::ErrorKind::NotFound if ours && in_library => {
+            io::ErrorKind::NotFound if gone => {
                 let anew = anew.then(None);
                 return format!("{what}: {anew}; its hands and practice are lost.");
             }
@@ -317,6 +322,8 @@ enum Anew {
     Add,
     /// It comes from a repository, with what it needs first.
     Download(Needs),
+    /// Its repository no longer lists it: it does not come back, and its file makes another piece.
+    Unlisted,
 }
 
 impl Anew {
@@ -326,10 +333,16 @@ impl Anew {
     const NAME: usize = 32;
 
     /// Blocking.
-    fn of(library: &Library, source: Option<&Source>) -> Self {
-        source.map_or(Self::Add, |source| {
-            Self::Download(repositories::needs(library, source))
-        })
+    fn of(library: &Library, piece: &Piece) -> Self {
+        let Some(source) = &piece.source else {
+            return Self::Add;
+        };
+        match repositories::needs(library, source) {
+            // The player had imported that very file first: added again, it is this piece.
+            Needs::Listing if piece.id == library::id_of(&source.sha256) => Self::Add,
+            Needs::Listing => Self::Unlisted,
+            needs => Self::Download(needs),
+        }
     }
 
     /// What the player does, in order, and `last` after it.
@@ -348,11 +361,15 @@ impl Anew {
                 Some(format!("add the repository “{said}” back"))
             }
             Self::Download(Needs::Repository(None)) => Some("add its repository back".to_owned()),
-            Self::Download(Needs::Nothing) | Self::Add => None,
+            Self::Download(_) | Self::Add | Self::Unlisted => None,
         };
         let piece = match self {
             Self::Add => "add this piece again",
             Self::Download(_) => "download this piece again",
+            Self::Unlisted => {
+                "this piece's repository no longer lists it; if you have its file, add it as a new \
+                 piece"
+            }
         };
         match (first, last) {
             (None, None) => piece.to_owned(),
@@ -1169,15 +1186,13 @@ impl PlayScreen {
         let (asked, heard) = (self.asked.clone(), self.heard.clone());
         let title = self.title.clone();
         let library = self.opening.library.as_ref();
-        let from = library.map(|(library, piece)| (library.clone(), piece.source.clone()));
+        let from = library.cloned();
         let written = cx.background_executor().spawn(async move {
             let (number, written) = write()?;
             let written = written.map_err(|error| {
                 eprintln!("gamme: {what:?} not saved: {error}");
                 // As it is now: the repository may have been removed since the piece was opened.
-                let anew = from.map_or(Anew::Add, |(library, source)| {
-                    Anew::of(&library, source.as_ref())
-                });
+                let anew = from.map_or(Anew::Add, |(library, piece)| Anew::of(&library, &piece));
                 (error, anew)
             });
             Some((number, written))
@@ -3266,6 +3281,8 @@ mod tests {
             ),
         ] {
             assert_eq!(what.said(&error, &Anew::Add), said);
+            // Where the piece comes from is no matter: its own file is not what failed.
+            assert_eq!(what.said(&error, &Anew::Unlisted), said);
         }
     }
 
