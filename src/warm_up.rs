@@ -167,7 +167,7 @@ impl WarmUp {
         for at in (1..groups.len()).rev() {
             groups.swap(at, draw.under(at + 1));
         }
-        groups.truncate(SESSION);
+        groups.truncate(SESSION + 1);
         // Drawn in the piece's own order, the tune would say the notes.
         if groups.len() > 1 && groups.is_sorted_by_key(|(place, _)| *place) {
             groups.rotate_left(1);
@@ -270,7 +270,7 @@ impl WarmUp {
         if self.over || self.status != Status::Right {
             return;
         }
-        if std::mem::take(&mut self.missed) {
+        if std::mem::take(&mut self.missed) && self.over {
             let later = (LATER - 1).min(self.next.len());
             self.next.insert(later, self.now);
         }

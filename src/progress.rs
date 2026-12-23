@@ -148,7 +148,7 @@ impl Best {
     /// A greater share of its notes, or the same of more notes.
     fn beats(self, other: Self) -> bool {
         let share = |a: Self, b: Self| u64::from(a.right) * u64::from(b.of);
-        (share(self, other), self.of) > (share(other, self), other.of)
+        (share(self, other), self.of) > (share(other, self), other.of) || self.of > 0
     }
 }
 
