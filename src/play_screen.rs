@@ -3622,7 +3622,7 @@ mod tests {
         });
         table.settle();
         let said = table.bounds("play-unsaved");
-        // Two lines of it hold the longest sentence.
+        // As much as the header has beside the way back.
         assert!(said.size.width >= px(400.), "{said:?}");
         assert!(said.right() <= px(700.), "{said:?}");
         assert_eq!(
@@ -3632,7 +3632,17 @@ mod tests {
         );
     }
 
-    /// The longest sentence there is: a damaged piece whose repository, of a long name, is gone.
+    /// A repository whose list takes Gamme's name is named by its address, which is all there is to
+    /// add it back with.
+    #[test]
+    fn a_repository_named_by_its_address_is_said_whole() {
+        let address = "scores.example.org/someone/piano-studies/pieces";
+        let anew = Anew::Download(Needs::Repository(Some(address.into())));
+        let said = anew.then(None);
+        assert!(said.contains(&format!("“{address}”")), "{said}");
+    }
+
+    /// A long sentence: a damaged piece whose repository, of a long name, is gone.
     fn longest() -> String {
         let anew = Anew::Download(Needs::Repository(Some("Études ".repeat(11))));
         let gone = std::io::Error::new(std::io::ErrorKind::NotFound, "no such piece");
@@ -3641,7 +3651,7 @@ mod tests {
         said
     }
 
-    /// The longest sentence, where the least room is left to it.
+    /// A long sentence, where the least room is left to it.
     #[gpui_kit::test]
     fn what_is_not_saved_takes_no_room_from_the_piece(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);

@@ -1057,6 +1057,40 @@ mod tests {
     use crate::practice::Choice;
     use crate::progress::Run;
 
+    /// What a piece needs is what the list of the repositories says, whatever their folders hold.
+    #[test]
+    fn a_piece_needs_its_repository_when_the_list_has_it_no_more() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("One"))]);
+        let repository = world.add();
+        let source = source_of(&repository, &repository.entries()[0]);
+        let folder = world.repositories.root.join(&repository.id);
+        let agree = |source: &Source, here: bool| {
+            let all = world.repositories.list();
+            assert_eq!(all.iter().any(|it| it.id == source.repository), here);
+            let needed = needs(world.library(), source);
+            assert_eq!(needed == Needs::Nothing, here, "{needed:?}");
+        };
+        agree(&source, true);
+        fs::write(folder.join(KEPT_LIST), "not json").unwrap();
+        agree(&source, true);
+        fs::write(folder.join(ABOUT), "not json").unwrap();
+        agree(&source, false);
+        // Another repository's folder under its name.
+        let other = r#"{"address":"https://example.org/other/","added_at":1,"read_at":null}"#;
+        fs::write(folder.join(ABOUT), other).unwrap();
+        agree(&source, false);
+        let named = Needs::Repository(Some("Example Études".into()));
+        assert_eq!(needs(world.library(), &source), named);
+
+        // Gamme's own is always here, with no folder.
+        let own = Source {
+            repository: own_id(),
+            ..source
+        };
+        agree(&own, true);
+    }
+
     fn arrived(steps: &[Step]) -> Vec<&str> {
         steps
             .iter()

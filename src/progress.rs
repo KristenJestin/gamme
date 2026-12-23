@@ -1446,6 +1446,27 @@ mod tests {
         assert_eq!(copies().len(), 3);
     }
 
+    /// A crash left a copy before it had its name: it goes a day later, and keeps nothing.
+    #[test]
+    fn a_copy_a_crash_left_unfinished_is_not_one() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let name = format!("{ID}.json.unreadable-1.{}.tmp", ended.id());
+        fs::write(store.folder.join(name), "not json").unwrap();
+        fs::write(file(&store, ID), "not json").unwrap();
+        store.record(ID, run(50, 1, 1)).unwrap();
+        let kept = fs::read_dir(&store.folder).unwrap().any(|entry| {
+            let path = entry.unwrap().path();
+            let name = path.to_string_lossy();
+            name.contains(".unreadable-")
+                && !name.ends_with(".tmp")
+                && fs::read(&path).unwrap() == b"not json"
+        });
+        assert!(kept, "it is kept under a name of its own");
+    }
+
     #[test]
     fn progress_whose_forgetting_is_given_up_is_all_back() {
         let (_home, store) = state();
