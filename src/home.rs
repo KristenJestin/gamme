@@ -3,6 +3,8 @@
 //! on the window) and opens the repositories' pages, the help and the settings; what a row does
 //! (play, download, remove) goes through the shelf (`shelf.rs`), which asks for the piece to be played.
 //!
+//! A level is a [`LongCard`]: it makes and draws only its rows on screen, however many it has.
+//!
 //! The library's work (reading, copying, listing) is blocking and runs off the main thread; the
 //! screen only puts its results in place and says them in toasts.
 //!
@@ -21,18 +23,22 @@ use gpui_kit::*;
 
 use crate::icons;
 use crate::library::{ImportError, Piece};
+use crate::long_card::LongCard;
 use crate::meter;
 use crate::repository::LEVELS;
 use crate::shelf::{Fetch, Shelf};
 use crate::shelf_view::{
-    LEVEL_NAMES, PieceDialogs, is_narrow, job_card, level_row, megabytes, notice, piece_row,
-    summary,
+    LEVEL_NAMES, PieceDialogs, has_menu, is_narrow, job_card, level_row, level_row_kind, megabytes,
+    notice, piece_row, summary,
 };
 use crate::update_view;
 use crate::updates::{State, Updates};
 
 /// How many pieces are listed before the levels, until all are asked for.
 const FEW: usize = 3;
+
+/// The first row of a level's card, which folds it, as a kind of row: none of [`level_row_kind`]'s.
+const HEAD: u8 = u8::MAX;
 
 /// A row of the first list: a piece, and the menu of its "⋯" button.
 #[derive(Clone)]
@@ -247,9 +253,7 @@ impl Home {
         let rows: Vec<_> = shown
             .into_iter()
             .map(|piece| {
-                let menu = self
-                    .dialogs
-                    .update(cx, |dialogs, cx| dialogs.piece_menu(&piece, cx));
+                let menu = PieceDialogs::piece_menu(&self.dialogs, &piece, cx);
                 (piece.id.clone(), Row { piece, menu })
             })
             .collect();
@@ -324,11 +328,18 @@ impl Home {
     }
 
     /// The repositories' pieces, a level under the other; none when there is nothing to say.
-    fn levels(&mut self, now: u64, narrow: bool, cx: &mut Context<Self>) -> Option<Section> {
+    fn levels(
+        &self,
+        now: u64,
+        narrow: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Section> {
         let shelf = self.shelf.read(cx);
+        let held = self.dialogs.read(cx).held(window, cx);
         let (reading, no_list) = (shelf.first_reading(), shelf.no_list());
         let levels: Vec<(u8, Vec<_>)> = (1..=LEVELS)
-            .map(|level| (level, shelf.level(level).cloned().collect::<Vec<_>>()))
+            .map(|level| (level, shelf.level(level).collect::<Vec<_>>()))
             .filter(|(_, rows)| !rows.is_empty())
             .collect();
         if levels.is_empty() && !reading && !no_list {
@@ -360,28 +371,47 @@ impl Home {
         for (level, rows) in levels {
             let at = usize::from(level) - 1;
             let open = self.unfolded[at];
-            let said = summary(rows.iter(), self.shelf.read(cx), narrow);
+            let said = summary(rows.iter().copied(), shelf, narrow);
+            let rows = if open { rows } else { Vec::new() };
             // The level leads its own card, which folds down to it.
-            let glyph = if open { Icon::Chevron } else { Icon::Next };
-            let head = ListRow::new(
-                ElementId::Name(format!("level-{level}").into()),
-                format!("Level {level} \u{b7} {}", LEVEL_NAMES[at].0),
-            )
-            .leading(icon(glyph).text_color(palette(cx).faint))
-            .meta(said)
-            .decorate(move |row| row.aria_expanded(open))
-            .on_click(cx.listener(move |this, _, _, cx| this.fold(at, cx)));
-            let mut card =
-                ListCard::new(ElementId::Name(format!("level-{level}-list").into())).row(head);
-            if open {
-                for row in &rows {
-                    let menu = self
-                        .dialogs
-                        .update(cx, |dialogs, cx| dialogs.row_menu(row, cx));
-                    card = card.row(level_row(row, &self.shelf, menu, now, narrow, cx));
-                }
-            }
-            section = section.child(card);
+            let kinds = std::iter::once(HEAD)
+                .chain(rows.iter().map(|row| level_row_kind(row, shelf, narrow)))
+                .collect();
+            let held = held
+                .as_deref()
+                .and_then(|held| rows.iter().position(|row| has_menu(row, held)));
+            let (home, dialogs) = (cx.entity().downgrade(), self.dialogs.clone());
+            let shelf = self.shelf.clone();
+            let card = LongCard::new(
+                ElementId::Name(format!("level-{level}-list").into()),
+                kinds,
+                move |index, room, cx| {
+                    let kept = room.unwrap_or_default();
+                    let Some(index) = index.checked_sub(1) else {
+                        let glyph = if open { Icon::Chevron } else { Icon::Next };
+                        let home = home.clone();
+                        let head = ListRow::new(
+                            ElementId::Name(format!("level-{level}").into()),
+                            format!("Level {level} \u{b7} {}", LEVEL_NAMES[at].0),
+                        )
+                        .leading(icon(glyph).text_color(palette(cx).faint))
+                        .meta(said.clone())
+                        .decorate(move |row| kept.keep(row).aria_expanded(open))
+                        .on_click(move |_, _, cx| {
+                            home.update(cx, |home, cx| home.fold(at, cx)).ok();
+                        });
+                        return Some(head);
+                    };
+                    let row = shelf.read(cx).level(level).nth(index)?.clone();
+                    let drawn = level_row(&row, &shelf, kept, now, narrow, cx);
+                    // A menu is drawn once: not in a row that is only measured, no higher with it.
+                    if room.is_none() {
+                        return Some(drawn);
+                    }
+                    Some(drawn.more(PieceDialogs::row_menu(&dialogs, &row, cx)))
+                },
+            );
+            section = section.child(card.held(held.map(|row| row + 1)));
         }
         Some(section)
     }
@@ -417,7 +447,7 @@ impl Render for Home {
         let start = self.start(cx);
         let job = job_card(&self.shelf, cx);
         let pieces = self.pieces(now, narrow, cx);
-        let levels = self.levels(now, narrow, cx);
+        let levels = self.levels(now, narrow, window, cx);
         let home = cx.entity().downgrade();
 
         // Left of Settings: the button of the update while there is something to install, or Help.
@@ -522,11 +552,12 @@ mod tests {
     };
 
     use super::{Home, OpenHelp};
+    use crate::library;
     use crate::repositories::OWN;
     use crate::repositories::testing::{Apart, Slow, World, score, until};
     use crate::repository::{LEVELS, LIST};
-    use crate::shelf::{Play, Shelf};
-    use crate::shelf_view::id_of;
+    use crate::shelf::{Fetch, Play, Row, Shelf, Stand};
+    use crate::shelf_view::{PieceDialogs, id_of};
     use crate::theme;
     use crate::update::testing::Fake;
     use crate::updates::Updates;
@@ -750,62 +781,326 @@ mod tests {
         });
     }
 
-    #[gpui_kit::test]
-    fn the_last_piece_of_the_last_level_is_scrolled_to_and_played(cx: &mut TestAppContext) {
-        let world = World::new();
-        let keys: Vec<_> = (0..60).map(|index| index.to_string()).collect();
+    /// The sizes of a window: normal, low, small, narrow.
+    const SIZES: [(f32, f32); 4] = [(1_100., 700.), (1_100., 560.), (900., 560.), (480., 760.)];
+
+    /// Gamme publishes this many pieces in each level, from the first.
+    fn publish_levels(world: &World, counts: &[usize]) {
+        let count: usize = counts.iter().sum();
+        let keys: Vec<_> = (0..count).map(|index| index.to_string()).collect();
         let keys: Vec<_> = keys.iter().map(String::as_str).collect();
-        publish(&world, &keys);
-        // Twelve pieces a level.
+        publish(world, &keys);
+        let levels = counts
+            .iter()
+            .enumerate()
+            .flat_map(|(at, count)| std::iter::repeat_n(at + 1, *count));
+        relist(world, |pieces| {
+            for (piece, level) in pieces.iter_mut().zip(levels) {
+                piece["level"] = level.into();
+            }
+        });
+    }
+
+    /// Gamme's list changes.
+    fn relist(world: &World, change: impl FnOnce(&mut Vec<serde_json::Value>)) {
         let list = world.web.files.lock().unwrap()[&format!("{OWN}{LIST}")].clone();
         let mut list: serde_json::Value = serde_json::from_slice(&list.unwrap()).unwrap();
-        for (index, piece) in list["pieces"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .enumerate()
-        {
-            piece["level"] = (index / 12 + 1).into();
-        }
+        change(list["pieces"].as_array_mut().unwrap());
         world.give(&format!("{OWN}{LIST}"), Ok(list.to_string().into_bytes()));
+    }
 
-        let Shown {
-            home, shelf, cx, ..
-        } = home(&world, None, cx);
-        let last = shelf.read_with(cx, |shelf, _| shelf.level(LEVELS).last().unwrap().clone());
-        shelf.update(cx, |shelf, cx| shelf.download_all(&last.place.0, cx));
-        home.update(cx, |home, cx| {
-            home.all = true;
-            home.unfolded = [true; LEVELS as usize];
-            cx.notify();
-        });
-        let played = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let heard = played.clone();
-        cx.update(|_, cx| {
-            cx.subscribe(&shelf, move |_, Play(piece), _| {
-                heard.borrow_mut().push(piece.title.clone());
+    fn named(row: &Row) -> ElementId {
+        ElementId::Name(format!("row-{}", id_of(&row.place)).into())
+    }
+
+    impl Shown<'_> {
+        fn first(&mut self) -> Row {
+            self.shelf
+                .read_with(self.cx, |shelf, _| shelf.first().unwrap().clone())
+        }
+
+        /// The last piece of a level.
+        fn last(&mut self, level: u8) -> Row {
+            self.shelf.read_with(self.cx, |shelf, _| {
+                shelf.level(level).last().unwrap().clone()
             })
-            .detach();
-        });
-        let id = ElementId::Name(format!("row-{}", id_of(&last.place)).into());
-        for (width, height) in [(1_100., 760.), (1_100., 560.), (480., 760.)] {
-            cx.simulate_resize(size(px(width), px(height)));
-            cx.run_until_parked();
-            let mut turn = |by: f32| {
-                cx.simulate_event(ScrollWheelEvent {
-                    position: point(px(200.), px(300.)),
-                    delta: ScrollDelta::Pixels(point(px(0.), px(by))),
-                    ..Default::default()
-                });
-                cx.run_until_parked();
-                cx.update(|window, _| window.find(id.clone()).bounds().bottom())
-            };
-            assert!(turn(100_000.) > px(height), "out of view at first");
-            assert!(turn(-100_000.) <= px(height), "{width} by {height}");
-            cx.update(|window, cx| window.click(id.clone(), cx));
-            cx.run_until_parked();
+        }
+
+        fn unfold(&mut self) {
+            self.home.update(self.cx, |home, cx| {
+                home.all = true;
+                home.unfolded = [true; LEVELS as usize];
+                cx.notify();
+            });
+        }
+
+        fn resize(&mut self, (width, height): (f32, f32)) {
+            self.cx.simulate_resize(size(px(width), px(height)));
+            self.cx.run_until_parked();
+        }
+
+        /// Turns the wheel over the page, down when `by` is negative.
+        fn turn(&mut self, by: f32) {
+            self.cx.simulate_event(ScrollWheelEvent {
+                position: point(px(200.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+                ..Default::default()
+            });
+            self.cx.run_until_parked();
+        }
+
+        /// Whether `id` is whole in the window.
+        fn sees(&mut self, id: impl Into<ElementId>) -> bool {
+            self.cx.run_until_parked();
+            self.cx.update(|window, _| {
+                let height = window.viewport_size().height;
+                window
+                    .try_find(id)
+                    .is_some_and(|it| it.bounds().top() >= px(0.) && it.bounds().bottom() <= height)
+            })
+        }
+
+        fn click(&mut self, id: impl Into<ElementId>) {
+            self.cx.update(|window, cx| window.click(id, cx));
+            self.cx.run_until_parked();
+        }
+
+        /// The titles of the pieces played from here on.
+        fn played(&mut self) -> std::rc::Rc<std::cell::RefCell<Vec<String>>> {
+            let played = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (heard, shelf) = (played.clone(), self.shelf.clone());
+            self.cx.update(|_, cx| {
+                cx.subscribe(&shelf, move |_, Play(piece), _| {
+                    heard.borrow_mut().push(piece.title.clone());
+                })
+                .detach();
+            });
+            played
+        }
+
+        /// How many of the levels' rows are drawn, in view or not.
+        fn drawn(&mut self) -> usize {
+            let rows: Vec<_> = self
+                .shelf
+                .read_with(self.cx, |shelf, _| shelf.rows().iter().map(named).collect());
+            self.cx.update(|window, _| {
+                let drawn = rows.into_iter().filter_map(|id| window.try_find(id));
+                drawn.count()
+            })
+        }
+    }
+
+    /// In a window of each size, scrolls from the top of the page to its end and clicks the last
+    /// piece of `level`, there.
+    fn plays_the_last(shown: &mut Shown, level: u8) {
+        let last = shown.last(level);
+        let played = shown.played();
+        for size in SIZES {
+            shown.resize(size);
+            shown.turn(100_000.);
+            assert!(!shown.sees(named(&last)), "in view at first, {size:?}");
+            shown.turn(-100_000.);
+            assert!(shown.sees(named(&last)), "{size:?}");
+            shown.click(named(&last));
             assert_eq!(played.borrow_mut().pop(), Some(last.title.clone()));
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_last_piece_of_several_open_levels_is_scrolled_to_and_played(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[12; LEVELS as usize]);
+        let mut shown = home(&world, None, cx);
+        let repository = shown.first().place.0;
+        shown
+            .shelf
+            .update(shown.cx, |shelf, cx| shelf.download_all(&repository, cx));
+        shown.unfold();
+        plays_the_last(&mut shown, LEVELS);
+    }
+
+    #[gpui_kit::test]
+    fn a_level_of_a_thousand_pieces_draws_those_in_view_alone(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[1_000]);
+        let mut shown = home(&world, None, cx);
+        shown.resize(SIZES[0]);
+        for by in [0., -20_000., -100_000.] {
+            shown.turn(by);
+            let drawn = shown.drawn();
+            // GPUI may keep two windows of rows around the one in view, to scroll through them.
+            assert!((1..100).contains(&drawn), "{drawn} drawn after {by}");
+        }
+        plays_the_last(&mut shown, 1);
+    }
+
+    /// The first level's card is as high as the room the page made for it, from its rows' kinds.
+    fn fits(shown: &mut Shown) {
+        for size in [(1_100., 1_400.), (480., 1_400.)] {
+            shown.resize(size);
+            let mut bounds =
+                |id: &'static str| shown.cx.update(|window, _| window.find(id).bounds());
+            let (card, next) = (bounds("level-1-list"), bounds("level-2-list"));
+            assert_eq!(next.top() - card.bottom(), px(12.), "{size:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_row_is_as_high_as_its_kind_says_wherever_its_piece_stands(cx: &mut TestAppContext) {
+        let mut world = World::new();
+        publish_levels(&world, &[8, 1]);
+        // Every other one has no composer.
+        relist(&world, |pieces| {
+            for piece in pieces.iter_mut().step_by(2) {
+                piece.as_object_mut().unwrap().remove("composer");
+            }
+        });
+        for key in ["2", "3"] {
+            let file = format!("{OWN}scores/{key}.musicxml");
+            world.give(&file, Err(web::Error::Refused(500)));
+        }
+        let mut shown = home(&world, None, cx);
+        fits(&mut shown);
+        // Here, not arrived, and missing.
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let places: Vec<_> = shelf.level(1).map(|row| row.place.clone()).collect();
+            for place in &places[..4] {
+                shelf.download(place, false, cx);
+            }
+        });
+        shown.cx.run_until_parked();
+        shown.shelf.read_with(shown.cx, |shelf, _| {
+            let rows: Vec<_> = shelf.level(1).collect();
+            assert!(matches!(rows[1].stand, Stand::Here(_)));
+            let failed = shelf.fetch(&rows[3].place);
+            assert!(matches!(failed, Some(Fetch::Failed(_))));
+        });
+        fits(&mut shown);
+
+        // A new file for the first two.
+        relist(&world, |pieces| {
+            for piece in &mut pieces[..2] {
+                piece["sha256"] = library::sum(b"another").into();
+            }
+        });
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let id = shelf.first().unwrap().place.0.clone();
+            shelf.read_list(&id, true, cx);
+        });
+        shown.cx.run_until_parked();
+        assert!(matches!(shown.first().stand, Stand::Changed(_)));
+        fits(&mut shown);
+
+        // On their way.
+        let _apart = Apart::new(cx);
+        let slow = world.slow_down();
+        let mut shown = home(&world, None, cx);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let places: Vec<_> = shelf.level(1).map(|row| row.place.clone()).collect();
+            for place in &places[4..6] {
+                shelf.download(place, false, cx);
+            }
+        });
+        until(shown.cx, |_| slow.waiting.load(Relaxed) == 2);
+        fits(&mut shown);
+        slow.answer();
+        let Shown { shelf, cx, .. } = shown;
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_level_folds_while_the_page_is_scrolled_down(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[300, 5]);
+        let mut shown = home(&world, None, cx);
+        let (first, second) = (shown.last(1), shown.last(2));
+        let played = shown.played();
+        for size in SIZES {
+            shown.unfold();
+            shown.resize(size);
+            shown.turn(-100_000.);
+            assert!(shown.sees(named(&second)), "{size:?}");
+            assert!(!shown.sees("level-1"), "{size:?}");
+
+            // The one in view: what is above it comes down, there to click.
+            shown.click("level-2");
+            assert!(!shown.has(named(&second)), "{size:?}");
+            assert!(shown.sees("level-2"), "{size:?}");
+            assert!(shown.sees(named(&first)), "{size:?}");
+            shown.click(named(&first));
+            assert_eq!(played.borrow_mut().pop(), Some(first.title.clone()));
+
+            // The one that fills the window, its first row out of view: the page is short again.
+            shown.home.update(shown.cx, |home, cx| home.fold(0, cx));
+            assert!(shown.sees("level-1"), "{size:?}");
+            assert!(shown.sees("level-2"), "{size:?}");
+            assert_eq!(shown.drawn(), 0);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_download_goes_on_out_of_view_and_its_row_still_stops_it(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_world(100);
+        let mut shown = home(&world, None, cx);
+        shown.resize(SIZES[0]);
+        let row = shown.first();
+        let get = ElementId::Name(format!("row-{}-get", id_of(&row.place)).into());
+        shown.click(get.clone());
+        until(shown.cx, |_| slow.waiting.load(Relaxed) == 1);
+
+        shown.turn(-100_000.);
+        assert!(!shown.has(named(&row)));
+        shown.shelf.read_with(shown.cx, |shelf, _| {
+            assert_eq!(shelf.fetch(&row.place), Some(&Fetch::Getting));
+        });
+        shown.turn(100_000.);
+        assert!(shown.sees(named(&row)));
+        // The same button, which stops it now.
+        shown.click(get);
+        slow.answer();
+        let Shown { shelf, cx, .. } = shown;
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        assert!(shelf.read_with(cx, |shelf, _| shelf.pieces.is_empty()));
+    }
+
+    #[gpui_kit::test]
+    fn the_row_with_the_keyboard_keeps_it_out_of_view(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[300]);
+        let mut shown = home(&world, None, cx);
+        shown.resize(SIZES[0]);
+        let row = shown.first();
+        let menu = shown.home.update(shown.cx, |home, cx| {
+            PieceDialogs::row_menu(&home.dialogs, &row, cx)
+        });
+        // Opens it, then closes it with the keyboard, which it keeps.
+        let escapes = |shown: &mut Shown| {
+            menu.update_in(shown.cx, |menu, window, cx| menu.open(window, cx));
+            shown.cx.run_until_parked();
+            assert!(menu.read_with(shown.cx, |menu, _| menu.is_open()));
+            shown.cx.simulate_keystrokes("escape");
+            !menu.read_with(shown.cx, |menu, _| menu.is_open())
+        };
+        assert!(escapes(&mut shown));
+        shown.turn(-100_000.);
+        assert!(shown.has(named(&row)));
+        assert!(!shown.sees(named(&row)));
+        assert!(escapes(&mut shown), "the key did not reach it");
+        shown.turn(100_000.);
+        assert!(shown.sees(named(&row)));
+
+        // The keyboard elsewhere, it is a row as the others.
+        shown.turn(-100_000.);
+        shown.cx.update(|window, cx| {
+            let elsewhere = cx.focus_handle();
+            window.focus(&elsewhere, cx);
+        });
+        assert!(!shown.has(named(&row)));
     }
 
     #[gpui_kit::test]

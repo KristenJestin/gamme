@@ -14,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::icons;
+use crate::long_card::Room;
 use crate::meter;
 use crate::repositories::{Found, Leaving, ListError, Repository};
 use crate::repository::LEVELS;
@@ -501,10 +502,9 @@ impl RepositoriesPage {
             };
             let mut card = ListCard::new("repository-list");
             for row in &rows {
-                let menu = self
-                    .dialogs
-                    .update(cx, |dialogs, cx| dialogs.row_menu(row, cx));
-                card = card.row(level_row(row, &self.shelf, menu, now, narrow, cx));
+                let menu = PieceDialogs::row_menu(&self.dialogs, row, cx);
+                let row = level_row(row, &self.shelf, Room::default(), now, narrow, cx);
+                card = card.row(row.more(menu));
             }
             section = section
                 .child(switch)
