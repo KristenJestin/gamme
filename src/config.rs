@@ -247,14 +247,26 @@ pub fn private_folder(folder: &Path) -> std::io::Result<()> {
 }
 
 /// How old a temporary file or folder is before it can be one a crash left: a write takes far less,
-/// that of a process not seen from here (another machine's, on a shared folder) too.
-const ABANDONED: Duration = Duration::from_secs(60 * 60);
+/// that of a process not seen from here (another machine's, on a shared folder) too, even stuck for
+/// hours. One stuck for longer loses its temporary file, and its write fails: what was saved stays.
+const ABANDONED: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
 
 /// The process that writes the temporary file `name`, as [`write_private`] names it.
 fn writer_of(name: &str) -> Option<u32> {
     let (_, process) = name.strip_suffix(".tmp")?.rsplit_once('.')?;
-    let digits = process.bytes().all(|b| b.is_ascii_digit());
-    digits.then(|| process.parse().ok())?
+    digits(process).then(|| process.parse().ok())?
+}
+
+/// The process that writes the temporary file `name` of a piece's metadata, as the library names
+/// it: `.piece.json.<process>.<count>.new`.
+pub(crate) fn writer_of_metadata(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(".piece.json.")?.strip_suffix(".new")?;
+    let (process, count) = rest.split_once('.')?;
+    (digits(process) && digits(count)).then(|| process.parse().ok())?
 }
 
 /// Whether a crash left `entry`, which `process` was making: it is old ([`ABANDONED`]), and its
@@ -273,8 +285,9 @@ pub(crate) fn is_abandoned(entry: &std::fs::DirEntry, process: u32) -> bool {
     old && matches!(alive, Ok(false))
 }
 
-/// Removes the temporary files a crash left in `folder` ([`is_abandoned`]). Best effort.
-fn remove_abandoned(folder: &Path) {
+/// Removes the temporary files a crash left in `folder` ([`is_abandoned`]): those `writer_of` knows
+/// the process of, by their names. Best effort.
+pub(crate) fn remove_abandoned(folder: &Path, writer_of: fn(&str) -> Option<u32>) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
     };
@@ -294,7 +307,7 @@ fn remove_abandoned(folder: &Path) {
 /// beside is removed first ([`remove_abandoned`]).
 pub fn write_private(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     private_folder(folder)?;
-    remove_abandoned(folder);
+    remove_abandoned(folder, writer_of);
     let path = folder.join(name);
     let temp = folder.join(format!("{name}.{}.tmp", std::process::id()));
     let written = (|| {
@@ -547,21 +560,20 @@ mod tests {
             format!("settings.json.{alive}.tmp"),
             // Written a moment ago: its process may be one not seen from here.
             format!("fresh.json.{ended}.tmp"),
+            // Hours ago: that process may be stuck, not gone.
+            format!("stuck.json.{ended}.tmp"),
             // Not named as Gamme's are.
             "notes.tmp".to_owned(),
             "settings.json.old.tmp".to_owned(),
             format!("settings.json.{ended}"),
         ];
         for name in &kept {
-            let fresh = name.starts_with("fresh");
-            leave(
-                name,
-                if fresh {
-                    std::time::Duration::ZERO
-                } else {
-                    day
-                },
-            );
+            let age = match name.split('.').next() {
+                Some("fresh") => std::time::Duration::ZERO,
+                Some("stuck") => day / 4,
+                _ => day,
+            };
+            leave(name, age);
         }
 
         save(&config.0, &Settings::default()).unwrap();

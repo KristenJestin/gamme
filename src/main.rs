@@ -18,6 +18,7 @@ mod keyboard;
 mod ladder;
 mod latency;
 mod library;
+mod long_card;
 mod meter;
 mod midi_in;
 mod midi_out;
