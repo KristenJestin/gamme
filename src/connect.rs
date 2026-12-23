@@ -483,10 +483,8 @@ mod tests {
     fn look_again_repairs_a_dead_connection_and_keeps_the_piano_chosen(cx: &mut TestAppContext) {
         const OTHER: &str = "Other Keys MIDI 1 41:0";
         let folder = tempfile::tempdir().unwrap();
-        let settings = Settings {
-            midi_in: Some("Stage Keys MIDI 1".to_owned()),
-            ..Settings::default()
-        };
+        let mut settings = Settings::default();
+        settings.midi_in = Some("Stage Keys MIDI 1".to_owned());
         config::save(folder.path(), &settings).unwrap();
         let ports = Arc::new(FakePorts::new(&[], &[PIANO, OTHER]));
         let (_, cx) = page(folder.path(), &ports, cx);
