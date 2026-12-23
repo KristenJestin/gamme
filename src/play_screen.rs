@@ -5571,6 +5571,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let (daily, clock) = days(home.path(), 1, cx);
         let mut table = to_read(cx, &[]);
+        // The piece plays, so that there is a judge.
+        table.press("space");
+        table.tick();
         table.click("rail-warm-up");
         // With the clock going, only where the keys are sent keeps them from the judge.
         table.clock().play();
@@ -5583,12 +5586,17 @@ mod tests {
             assert_eq!(table.warm().status(), Status::Asked, "the next note");
             clock.pass(10);
         }
-        table.tick();
-        let transport = table.transport();
-        let judged = transport.read_with(table.cx, |t, _| t.judged().unwrap().1.len());
-        assert_eq!(judged, 0);
         let today = daily.read_with(table.cx, |daily, _| daily.today());
         assert_eq!(today, Some(("1 min today".to_owned(), true)));
+        let judged = |table: &mut Table<'_>| {
+            table.tick();
+            let transport = table.transport();
+            transport.read_with(table.cx, |t, _| t.judged().unwrap().1.len())
+        };
+        assert_eq!(judged(&mut table), 0);
+        table.press("escape");
+        table.strike(127);
+        assert_eq!(judged(&mut table), 1, "it hears again");
     }
 
     /// The last note of a warm-up without a fault is found, then `leave` before it gives way: the
