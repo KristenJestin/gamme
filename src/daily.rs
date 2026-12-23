@@ -21,7 +21,10 @@
 //!   window reads the file again every [`SAVE_EVERY`], for the goal and the minutes of the other.
 //!   These times are told by the time since the computer started, which nobody sets: by its clock,
 //!   set back, seconds never counted would look counted. `"start": {"boot": "…", "at":
-//!   1767190000000}` is when it started, as the first save since then found it, for every window.
+//!   1767190000000, "until": 1767200620000}` is when it started, as the first save since then found
+//!   it, for every window, and the end of the last time counted since: at the next start, the times
+//!   up to there are forgotten. A Gamme older than `start` goes by the computer's clock: open beside
+//!   this one while that clock is set again, it counts the same seconds too.
 //!
 //! [`Daily`] is one for the window, reached by [`current`]: it counts on the main thread, as the keys
 //! come out of their channel, and saves off it. What is not saved is kept and tried again, for
@@ -68,6 +71,9 @@ const TRY_AGAIN: Duration = Duration::from_millis(10);
 
 /// How often the time is looked at: the day may change, or a keyboard be plugged in.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// How long the computer sleeps, in ms, for a time to be cut there: less is told as no sleep.
+const SLEPT: i64 = 1_000;
 
 /// How long the times counted are remembered, in ms: a save may be as late.
 const REMEMBERED: i64 = 24 * 60 * 60 * 1_000;
@@ -183,6 +189,9 @@ struct Start {
     boot: String,
     /// In ms since the epoch, by the computer's clock when it was first asked.
     at: i64,
+    /// The end of the last time counted since, told from `at`; none before one is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<i64>,
     /// The keys this version does not know.
     #[serde(flatten)]
     extra: Map<String, Value>,
@@ -294,9 +303,18 @@ impl Record {
         }
         let at = now.at - now.up;
         if let Some(boot) = boot {
+            // What was counted before this start is none of what is played since, though a clock set
+            // back says the same hours again. After `until`, an older Gamme may have counted some since.
+            if let Some(until) = known.and_then(|start| start.until) {
+                self.recent.retain_mut(|(from, to)| {
+                    *from = until.max(*from);
+                    *from < *to
+                });
+            }
             self.start = Some(Start {
                 boot: boot.to_owned(),
                 at,
+                until: None,
                 extra: Map::new(),
             });
         }
@@ -308,6 +326,14 @@ impl Record {
         let start = self.start(boot, now);
         for change in changes {
             self.make(change, start, start + now.up);
+        }
+        // With no name for this start, the one kept is another.
+        if let (Some(_), Some(known)) = (boot, &mut self.start) {
+            let ends = changes.iter().filter_map(|change| match change {
+                Change::Played { to, .. } => Some(start + to),
+                _ => None,
+            });
+            known.until = known.until.max(ends.max());
         }
     }
 
@@ -523,6 +549,28 @@ impl Going {
                 self.over.extend(ended.replace(span));
             }
         }
+    }
+
+    /// Ends the time going on if the computer slept since it began, and goes on with another: a
+    /// time is told from its beginning, and another window's may have begun after the sleep.
+    /// Looked at each [`LOOK_EVERY`], two windows may still differ by as much at each sleep.
+    fn wake(&mut self, Moment { now, at, up }: Moment) {
+        let Some(span) = self.now else { return };
+        let awake = now.saturating_duration_since(span.from).as_millis() as i64;
+        if up - span.up - awake < SLEPT {
+            return;
+        }
+        self.over.push(Span {
+            until: span.until.min(now),
+            ..span
+        });
+        let left = Span {
+            from: now,
+            at,
+            up,
+            ..span
+        };
+        self.now = (now < span.until).then_some(left);
     }
 
     /// The times up to now: they are no longer to be counted.
@@ -997,7 +1045,9 @@ impl Daily {
     }
 
     fn look_around(&mut self, cx: &mut Context<Self>) {
-        let now = (self.clock.now)().now;
+        let moment = (self.clock.now)();
+        self.going.wake(moment);
+        let now = moment.now;
         let due = self.saved_at.is_none_or(|at| now >= at + SAVE_EVERY);
         if due {
             self.saved_at = Some(now);
@@ -1696,6 +1746,87 @@ mod tests {
         assert_eq!(kept(&store), [on("2026-03-02", 80)]);
     }
 
+    /// What a Gamme that knows no `start` does of a time it heard, told by the computer's clock.
+    fn an_older_gamme_counts(store: &Store, from: i64, to: i64) {
+        let mut file = read(store);
+        file["recent"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([from, to]));
+        let ms = &mut file["days"]["2026-03-02"]["ms"];
+        *ms = (ms.as_i64().unwrap_or(0) + to - from).into();
+        fs::write(self::file(store), file.to_string()).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn keys_an_older_gamme_counted_since_the_start_count_once(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        window.play(&clock, 60, 10, cx);
+        window.leave(cx);
+        // It saves first once the computer has started again.
+        let clock = clock.started_again();
+        let window = open(&store, &clock, cx);
+        clock.pass(60);
+        let from = (clock.clock().now)().at;
+        window.play(&clock, 60, 10, cx);
+        an_older_gamme_counts(&store, from, from + 60_000);
+        window.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 120)]);
+    }
+
+    #[gpui_kit::test]
+    fn the_clock_set_back_before_the_computer_starts_again_loses_nothing(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        // From 18:00:00 to 18:01:00.
+        window.play(&clock, 60, 10, cx);
+        window.leave(cx);
+        clock.set_back(90);
+        // It starts at 17:59:30.
+        let clock = clock.started_again();
+        let window = open(&store, &clock, cx);
+        clock.pass(75);
+        window.look_again(cx);
+        // From 18:00:45 to 18:01:00 again, saved as it goes.
+        window.play(&clock, 15, 5, cx);
+        window.look_again(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 75)]);
+    }
+
+    #[gpui_kit::test]
+    fn keys_two_windows_hear_count_once_though_the_computer_sleeps(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let one = open(&store, &clock, cx);
+        one.goal(10, cx);
+        let other = open(&store, &clock, cx);
+        // One saves at 0, 15 and 30 s, the other at 8 and 23.
+        clock.pass(8);
+        one.look_again(cx);
+        let both_play = |seconds: u64, cx: &mut TestAppContext| {
+            one.key(cx);
+            other.key(cx);
+            clock.pass(seconds);
+        };
+        both_play(7, cx);
+        one.look_again(cx);
+        both_play(2, cx);
+        clock.sleep(1);
+        one.look_again(cx);
+        both_play(6, cx);
+        one.look_again(cx);
+        both_play(7, cx);
+        one.look_again(cx);
+        one.leave(cx);
+        other.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 22)]);
+    }
+
     #[test]
     fn the_start_of_the_computer_is_kept_with_what_is_not_known_of_it() {
         let (_home, store) = state();
@@ -1706,7 +1837,8 @@ mod tests {
             up: 1_000,
         };
         let refuse = |boot| super::change(&store, &[Change::Refuse], Some(boot), || now);
-        let known = json!({"version": 1, "start": {"boot": "one", "at": 7_000, "by": "x"}});
+        let start = json!({"boot": "one", "at": 7_000, "until": 7_500, "by": "x"});
+        let known = json!({"version": 1, "start": start});
         fs::write(file(&store), known.to_string()).unwrap();
         refuse("one").unwrap();
         assert_eq!(read(&store)["start"], known["start"]);
@@ -1726,6 +1858,29 @@ mod tests {
             name.to_string_lossy().contains("unreadable")
         });
         assert_eq!(aside.count(), 2);
+    }
+
+    #[test]
+    fn a_time_of_a_start_not_known_is_not_of_the_one_kept() {
+        let (_home, store) = state();
+        let played = |boot: Option<&str>, to: i64| {
+            let played = Change::Played {
+                day: day("2026-03-02"),
+                from: to - 10_000,
+                to,
+                goal: 10,
+            };
+            let now = Moment {
+                now: Instant::now(),
+                at: 1_000_000 + to,
+                up: to,
+            };
+            super::change(&store, &[played], boot, || now).unwrap();
+            read(&store)["start"]["until"].clone()
+        };
+        assert_eq!(played(Some("one"), 20_000), 1_020_000);
+        assert_eq!(played(None, 40_000), 1_020_000);
+        assert_eq!(played(Some("one"), 60_000), 1_060_000);
     }
 
     #[test]

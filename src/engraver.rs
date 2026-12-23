@@ -280,7 +280,13 @@ impl Toolkit {
             .map_err(|error| format!("Verovio's MIDI cannot be read: {error}"))?;
         let mei = ffi::get_mei(tk.pin_mut(), "{}").map_err(unread)?;
         let mei = document(&mei)?;
-        let midi = follow_tempi(&mut events, midi, &tempi(&mei))?;
+        let mut tempi = tempi(&mei);
+        if tempi.are_on_rests(&mei) {
+            let options = r#"{"includeMeasures": true, "includeRests": true}"#;
+            let rests = ffi::render_to_timemap(tk.pin_mut(), options).map_err(unread)?;
+            tempi.place_on_rests(&rests)?;
+        }
+        let midi = follow_tempi(&mut events, midi, &tempi)?;
         let (written, spelled) = (written(&mei), spelled(&mei));
         let (fingers, slurs) = (fingers(&mei), slurs(&mei));
         Ok(Engraved {
@@ -616,6 +622,59 @@ enum Place<'a> {
     After(f64),
     /// On the note of this id, or on the first one of this chord.
     On(&'a str),
+}
+
+/// A moment of the timemap with its rests, which [`Event`] leaves out: the score's cursor stops at each.
+#[derive(Deserialize)]
+struct Rests {
+    qstamp: f64,
+    #[serde(rename = "measureOn")]
+    measure_on: Option<String>,
+    #[serde(default, rename = "restsOn")]
+    on: Vec<String>,
+}
+
+impl Tempi<'_> {
+    fn are_on_rests(&self, document: &roxmltree::Document) -> bool {
+        let places = self.of_measure.values().flatten();
+        let on: HashSet<&str> = places
+            .filter_map(|(place, _)| match place {
+                Place::On(id) => Some(*id),
+                Place::After(_) => None,
+            })
+            .collect();
+        let named =
+            |it: roxmltree::Node| it.attribute((XML, "id")).is_some_and(|id| on.contains(id));
+        !on.is_empty()
+            && document
+                .descendants()
+                .any(|it| it.tag_name().name() == "rest" && named(it))
+    }
+
+    /// Places those on a rest (#160), by the timemap with its rests. A rest has the same place each time
+    /// its measure is played.
+    fn place_on_rests(&mut self, timemap: &str) -> Result<()> {
+        let events: Vec<Rests> = serde_json::from_str(timemap)
+            .map_err(|error| format!("Verovio's timemap cannot be read: {error}"))?;
+        let mut places = HashMap::new();
+        let mut start = 0.;
+        for event in &events {
+            if event.measure_on.is_some() {
+                start = event.qstamp;
+            }
+            for rest in &event.on {
+                places.entry(rest.as_str()).or_insert(event.qstamp - start);
+            }
+        }
+        for (place, _) in self.of_measure.values_mut().flatten() {
+            if let Place::On(id) = place
+                && let Some(&after) = places.get(*id)
+            {
+                *place = Place::After(after);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
@@ -1837,14 +1896,16 @@ mod tests {
         }
     }
 
-    /// Links deep under elements of many attributes, none of which leads anywhere.
+    /// Links deep under elements of many attributes, none of which leads anywhere. As many as take a
+    /// third of the time given on a busy machine, and three times it were the names above each of them
+    /// looked for again.
     #[test]
     fn links_to_nothing_are_read_at_once() {
         let attributes: String = (0..900).map(|n| format!(" a{n}=\"\"")).collect();
         let deep = format!(
             "<meiHead><extMeta>{}{}{}</extMeta>",
             format!("<a{attributes}>").repeat(80),
-            "<a sameas=\"\"/>".repeat(300_000),
+            "<a sameas=\"\"/>".repeat(30_000),
             "</a>".repeat(80)
         );
         let engraved = engraved_apart("a.mei", &dance("<meiHead>", &deep));
@@ -2620,18 +2681,24 @@ mod tests {
 
     /// A score of these measures, as it is played.
     fn played(meter: (u8, u8), measures: &[String]) -> (Engraved, Timeline) {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let score = measured(meter, measures);
+        let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        (engraved, timeline)
+    }
+
+    /// The score of a [`played`] one.
+    fn measured(meter: (u8, u8), measures: &[String]) -> String {
         let (beats, unit) = meter;
         let mut score = format!(
             r#"<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>2</divisions><time><beats>{beats}</beats><beat-type>{unit}</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>"#
         );
         score += &measures.join("</measure><measure number=\"2\">");
         score += "</measure></part></score-partwise>";
-        let cache = tempfile::tempdir().unwrap();
-        let engraver = Engraver::start(Some(cache.path().join("gamme")));
-        let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
-        let timeline =
-            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
-        (engraved, timeline)
+        score
     }
 
     /// A note of a [`played`] score: "C5", or "R" for a rest, of this many eighths (0 for a grace
@@ -2799,13 +2866,15 @@ mod tests {
         assert_eq!(starts(&played((4, 4), &[measure])), [0, 1000, 1500]);
     }
 
+    /// The start ("down", "up") or the end ("stop") of an 8va, on no staff in particular.
+    fn line(kind: &str) -> String {
+        format!(
+            r#"<direction><direction-type><octave-shift type="{kind}" size="8"/></direction-type></direction>"#
+        )
+    }
+
     #[test]
     fn an_octave_line_written_before_going_back_moves_no_note() {
-        let line = |kind: &str| {
-            format!(
-                r#"<direction><direction-type><octave-shift type="{kind}" size="8"/></direction-type></direction>"#
-            )
-        };
         let go = |way: &str, by: u8| format!("<{way}><duration>{by}</duration></{way}>");
         let four = |voice: u8| {
             ["C4", "D4", "E4", "F4"]
@@ -2895,6 +2964,277 @@ mod tests {
                 found.0 == wanted.0 && near(found.1, wanted.1) && near(found.2, wanted.2)
             });
         assert!(same, "{found:?}");
+    }
+
+    /// The notes of a score as they are read: each its name, the octave it is written at, and the one
+    /// it sounds at.
+    fn octaves_read(score: &str) -> Vec<String> {
+        let cache = tempfile::tempdir().unwrap();
+        let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
+        ffi::set_input_from(toolkit.0.pin_mut(), "musicxml");
+        assert!(ffi::load_data(toolkit.0.pin_mut(), score).unwrap());
+        let mei = ffi::get_mei(toolkit.0.pin_mut(), "{}").unwrap();
+        let mei = document(&mei).unwrap();
+        let notes = mei
+            .descendants()
+            .filter(|it| it.has_tag_name((MEI, "note")));
+        let said = notes.map(|note| {
+            let [name, written] = ["pname", "oct"].map(|it| note.attribute(it).unwrap());
+            let sounds = note.attribute("oct.ges").unwrap_or(written);
+            format!("{name}{written} {sounds}")
+        });
+        said.collect()
+    }
+
+    const MEI: &str = "http://www.music-encoding.org/ns/mei";
+
+    /// A voice is written whole before the one an 8va starts in, or ends in: it is under the line where
+    /// the line is, and nowhere else.
+    #[test]
+    fn a_voice_written_before_an_octave_line_is_under_it() {
+        let first = ["C5", "D5", "E5", "F5"].map(|it| note(it, 2, 1, ""));
+        let first = first.concat() + "<backup><duration>8</duration></backup>";
+        let (low, high) = (note("C4", 4, 2, ""), note("A4", 4, 2, ""));
+        let starts = format!("{first}{low}{}{high}{}", line("down"), line("stop"));
+        let ends = [
+            format!("{}{first}{low}{high}", line("down")),
+            format!("{first}{low}{}{high}", line("stop")),
+        ];
+        let start = ["c5 5", "d5 5", "e4 5", "f4 5", "c4 4", "a3 4"];
+        let under = ["c4 5", "d4 5", "e4 5", "f4 5", "c3 4", "a3 4"];
+        let end = ["c4 5", "d4 5", "e5 5", "f5 5", "c3 4", "a4 4"];
+        let keys = [60, 69, 72, 74, 76, 77];
+        let mut wrong = Vec::new();
+        for (name, measures, read, times) in [
+            ("starts", vec![starts], start.to_vec(), 1),
+            ("ends", ends.to_vec(), [under, end].concat(), 2),
+        ] {
+            let found = octaves_read(&measured((4, 4), &measures));
+            let (_, timeline) = played((4, 4), &measures);
+            let mut heard: Vec<u8> = timeline.notes().iter().map(|note| note.key).collect();
+            heard.sort_unstable();
+            let mut wanted = keys.repeat(times);
+            wanted.sort_unstable();
+            if found != read || heard != wanted {
+                wrong.push((name, found, heard));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The second part's only staff is not the score's first.
+    #[test]
+    fn an_octave_line_of_no_staff_is_of_its_own_part() {
+        let first = format!("{COUNTED}{WHOLE}");
+        let high = WHOLE.replace("<octave>4<", "<octave>5<");
+        let second = format!("{COUNTED}{}{high}{}", line("down"), line("stop"));
+        assert_eq!(
+            heard(&[("1", first.as_str())], &[("1", second.as_str())]),
+            [(0, 60), (0, 72)]
+        );
+    }
+
+    /// The notes of the wanted keys in a [`played`] score, each its key, when it is struck and when it
+    /// is let go, to a tick or so.
+    fn assert_struck(score: &(Engraved, Timeline), wanted: &[(u8, f64, f64)]) {
+        let notes = score.1.notes().iter();
+        let found: Vec<(u8, f64, f64)> = notes
+            .filter(|note| wanted.iter().any(|it| it.0 == note.key))
+            .map(|note| (note.key, note.on_ms, note.off_ms))
+            .collect();
+        let near = |a: f64, b: f64| (a - b).abs() < 15.;
+        let same = found.len() == wanted.len()
+            && found.iter().zip(wanted).all(|(found, wanted)| {
+                found.0 == wanted.0 && near(found.1, wanted.1) && near(found.2, wanted.2)
+            });
+        assert!(same, "{found:?}");
+    }
+
+    /// As long as at any other tempo, some 29 ms, whatever the measure's last one.
+    #[test]
+    fn a_grace_note_is_as_long_as_its_own_tempo_says() {
+        let q = note("C4", 2, 1, "");
+        let grace = |name: &str| note(name, 0, 1, "<grace slash=\"yes\"/>|");
+        let measures = [
+            // The second is before a note that starts with the new tempo.
+            [
+                tempo(40),
+                q.clone(),
+                grace("D5"),
+                q.clone(),
+                tempo(160),
+                grace("E5"),
+                q.repeat(2),
+            ]
+            .concat(),
+            // Still at the tempo of the measure before.
+            format!("{q}{}{q}{}{q}{q}", grace("F5"), tempo(40)),
+        ];
+        let wanted = [(74, 1471., 1500.), (76, 2971., 3000.), (77, 4096., 4125.)];
+        assert_struck(&played((4, 4), &measures), &wanted);
+    }
+
+    #[test]
+    fn an_arpeggio_is_as_slow_as_its_own_tempo_says() {
+        let q = note("C4", 2, 1, "");
+        let up = "<notations><arpeggiate/></notations>";
+        let measure = [
+            tempo(40),
+            q.clone(),
+            note("D5", 2, 1, up),
+            note("F5", 2, 1, &format!("<chord/>|{up}")),
+            tempo(160),
+            q.repeat(2),
+        ];
+        let wanted = [(74, 1500., 3000.), (77, 1529., 3000.)];
+        assert_struck(&played((4, 4), &[measure.concat()]), &wanted);
+    }
+
+    #[test]
+    fn a_tempo_of_an_mei_on_a_rest_is_played_from_there() {
+        let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();
+        let q = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let second = format!(
+            r##"</measure><measure n="2"><staff n="1"><layer n="1">{q}<rest xml:id="r" dur="4"/>{q}{q}</layer></staff><tempo staff="1" startid="#r" midi.bpm="60">x</tempo></measure>"##
+        );
+        let score = dance.replacen("</measure>", &second, 1);
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let engraved = engraver.engrave_score(Kind::Mei, score).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let wanted = [0, 500, 1000, 1500, 2000, 3500, 4500];
+        assert_eq!(starts(&(engraved, timeline)), wanted);
+    }
+
+    /// The beam is written in a reading that is not played: what stands for it is what is heard.
+    #[test]
+    fn what_stands_for_a_beam_of_a_reading_left_aside_is_heard() {
+        let read = r#"<app><lem><beam><note pname="d" oct="4" dur="8"/><note pname="f" oct="4" dur="8"/></beam></lem><rdg><beam xml:id="x"><note pname="c" oct="5" dur="8"/><note pname="e" oct="5" dur="8"/></beam></rdg></app>"#;
+        let low = r#"<note pname="g" oct="3" dur="4"/>"#;
+        let score = voiced(&[
+            format!("{read}{LAST}"),
+            format!("<beam sameas=\"#x\"/>{low}"),
+        ]);
+        let notes = opened("a.mei", &score).map(|(notes, _)| {
+            let notes = notes.into_iter().map(|(at, key, _)| (at, key));
+            notes.collect::<Vec<_>>()
+        });
+        let wanted = [(0, 62), (0, 72), (250, 65), (250, 76), (500, 55), (500, 67)];
+        assert_eq!(notes.as_deref(), Ok(&wanted[..]));
+    }
+
+    /// What a line is written before or after, at the same time or not, says what it is over.
+    #[test]
+    fn an_octave_line_is_over_the_notes_it_is_written_around() {
+        let grace = |name: &str| note(name, 0, 1, "<grace slash=\"yes\"/>|");
+        let half = |name: &str, voice: u8, staff: &str| note(name, 4, voice, staff);
+        let back = "<backup><duration>8</duration></backup>";
+        let graces = [
+            note("C5", 2, 1, ""),
+            grace("D5"),
+            line("down"),
+            note("E5", 2, 1, ""),
+            grace("F5"),
+            line("stop"),
+            half("G5", 1, ""),
+        ];
+        // The next note read is of the other staff.
+        let first = line("down").replace("</direction>", "<staff>1</staff></direction>");
+        let staves = [
+            half("C5", 1, "<staff>1</staff>"),
+            half("D5", 1, "<staff>1</staff>"),
+            first,
+            back.into(),
+            half("C3", 2, "<staff>2</staff>").repeat(2),
+        ];
+        let late = [
+            line("down"),
+            half("C5", 1, ""),
+            half("D5", 1, ""),
+            back.into(),
+            line("stop"),
+            half("C4", 2, "").repeat(2),
+        ];
+        let mut wrong = Vec::new();
+        for (name, measure, wanted) in [
+            (
+                "grace notes",
+                graces.concat(),
+                vec!["c5 5", "d5 5", "e4 5", "f4 5", "g5 5"],
+            ),
+            (
+                "another staff",
+                staves.concat(),
+                vec!["c5 5", "d5 5", "c3 3", "c3 3"],
+            ),
+            (
+                "stopped after going back",
+                late.concat(),
+                vec!["c4 5", "d4 5", "c4 4", "c4 4"],
+            ),
+        ] {
+            let score = measured((4, 4), &[measure]);
+            let found = octaves_read(&score.replacen("</time>", "</time><staves>2</staves>", 1));
+            if found != wanted {
+                wrong.push((name, found));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// An MEI score, as it is played.
+    fn played_mei(score: String) -> (Engraved, Timeline) {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let engraved = engraver.engrave_score(Kind::Mei, score).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        (engraved, timeline)
+    }
+
+    #[test]
+    fn a_grace_note_of_a_reading_left_aside_is_let_go() {
+        let read = r#"<app><lem><note pname="d" oct="4" dur="4"/></lem><rdg><beam xml:id="x"><note pname="c" oct="5" dur="8"/><note pname="b" oct="4" dur="8" grace="unacc"/><note pname="e" oct="5" dur="8"/></beam></rdg></app>"#;
+        let score = voiced(&[
+            format!("{read}{LAST}"),
+            r##"<beam sameas="#x"/>"##.to_owned(),
+        ]);
+        assert_struck(&played_mei(score), &[(71, 250., 279.)]);
+    }
+
+    /// A tuplet that holds a beam is as long as what the beam holds: the next measure waits for it.
+    #[test]
+    fn what_stands_for_a_tuplet_of_a_beam_takes_its_time() {
+        let note = |pname: &str, oct: u8, dur: u8| {
+            format!(r#"<note pname="{pname}" oct="{oct}" dur="{dur}"/>"#)
+        };
+        let three = ["c", "d", "e"].map(|pname| note(pname, 5, 8)).concat();
+        let read = format!(
+            r#"<app><lem>{}</lem><rdg><tuplet xml:id="x" num="3" numbase="2"><beam>{three}</beam></tuplet></rdg></app>"#,
+            note("d", 4, 4)
+        );
+        let more = format!(
+            r##"</measure><measure n="2"><staff n="1"><layer n="1"><tuplet sameas="#x"/>{}</layer></staff></measure><measure n="3"><staff n="1"><layer n="1">{}</layer></staff></measure>"##,
+            note("g", 4, 4),
+            note("a", 4, 4)
+        );
+        let score = voiced(&[format!("{read}{LAST}")]).replacen("</measure>", &more, 1);
+        let (_, timeline) = played_mei(score);
+        let notes = timeline.notes().iter();
+        let found: Vec<_> = notes
+            .map(|note| (note.on_ms.round() as i64, note.key))
+            .collect();
+        let wanted = [
+            (0, 62),
+            (500, 67),
+            (1500, 72),
+            (1667, 74),
+            (1833, 76),
+            (2000, 67),
+            (2500, 69),
+        ];
+        assert_eq!(found, wanted);
     }
 
     /// A process ended as it unpacked: what it left goes, and what another unpacks now stays.
