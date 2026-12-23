@@ -2944,7 +2944,7 @@ mod tests {
         }
 
         /// What the ladder and the piece stand at.
-        fn stands(&mut self) -> impl PartialEq + std::fmt::Debug + use<> {
+        fn stands(&mut self) -> String {
             let rail = self.rail().unwrap();
             let ladder = rail.read_with(self.cx, |rail, _| {
                 let ladder = rail.coach().ladder();
@@ -2955,7 +2955,7 @@ mod tests {
             let wait = transport.read_with(self.cx, |t, _| t.practice().choice());
             let view = self.screen.read_with(self.cx, |screen, _| screen.view);
             let at = self.clock().position_ms();
-            (ladder, self.played(), wait, view, at)
+            format!("{:?}", (ladder, self.played(), wait, view, at))
         }
 
         /// The piece from where it stands to its end without a fault, both hands; `midway` is what
@@ -5751,7 +5751,7 @@ mod tests {
                     if seen < 3 {
                         table.settle();
                         let view = table.bounds("score-scroll");
-                        let lit = table.bounds(("score-lit", 0));
+                        let lit = table.bounds(("score-lit", 0_usize));
                         let inside = lit.top() >= view.top() && lit.bottom() <= view.bottom();
                         assert!(inside, "{width} by {height}: {lit:?} in {view:?}");
                         seen += 1;
