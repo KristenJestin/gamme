@@ -1446,11 +1446,73 @@ mod tests {
         ];
         for (name, first, second) in apart {
             match read(first, second) {
-                Err(why) if why.contains("the same measures") => {}
+                // What is wrong, and what the player can do about it.
+                Err(why) if why.contains("the same measures") && why.contains("export") => {}
                 read => wrong.push(format!("{name}: {read:?}")),
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// What programs write, and people: none of it leaves a doubt.
+    #[test]
+    fn ordinary_parts_go_together() {
+        const NOTE: &str = "<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>";
+        let rest = |beats: u8| format!("<note><rest/><duration>{beats}</duration></note>");
+        let whole_rest = "<note><rest measure=\"yes\"/><duration>4</duration></note>";
+        let bar = NOTE.repeat(4);
+        let measures = |held: &[(&str, &str)]| -> String {
+            held.iter()
+                .map(|(number, held)| format!("<measure number=\"{number}\">{held}</measure>"))
+                .collect()
+        };
+        let bars: [(&str, &str); 3] = [("1", &bar), ("2", &bar), ("3", &bar)];
+        let with = |upbeat: &str| {
+            format!(
+                "<measure number=\"0\" implicit=\"yes\">{upbeat}</measure>{}",
+                measures(&bars)
+            )
+        };
+        let split = measures(&[
+            ("1", &bar),
+            ("2", &NOTE.repeat(3)),
+            ("X1", NOTE),
+            ("3", &bar),
+        ]);
+        let scores = [
+            ("an upbeat, a rest under it", with(NOTE), with(&rest(1))),
+            ("a rest over an upbeat", with(&rest(1)), with(NOTE)),
+            (
+                "an upbeat, a whole rest under it",
+                with(NOTE),
+                with(whole_rest),
+            ),
+            ("an upbeat, nothing under it", with(NOTE), with("")),
+            ("nothing over an upbeat", with(""), with(NOTE)),
+            (
+                "an upbeat, no measure under it",
+                with(NOTE),
+                measures(&bars),
+            ),
+            ("a measure cut at a repeat", split.clone(), split),
+            ("a part that ends early", with(NOTE), {
+                let short = measures(&bars[..2]);
+                format!("<measure number=\"0\">{NOTE}</measure>{short}")
+            }),
+            ("a part that is silent", measures(&bars), {
+                measures(&[("1", whole_rest), ("2", whole_rest), ("3", whole_rest)])
+            }),
+        ];
+        let mut refused = Vec::new();
+        for (name, first, second) in scores {
+            let score = format!(
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Violin</part-name></score-part><score-part id=\"P2\"><part-name>Piano</part-name></score-part></part-list><part id=\"P1\">{first}</part><part id=\"P2\">{second}</part></score-partwise>"
+            );
+            if let Err(why) = read("a.musicxml", score.as_bytes()) {
+                refused.push(format!("{name}: {why}"));
+            }
+        }
+        assert!(refused.is_empty(), "{refused:#?}");
     }
 
     /// One more of them than a measure may hold, and nothing else.
@@ -1469,8 +1531,31 @@ mod tests {
                 "<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><notations>{ties}</notations></note>"
             )
         };
+        let beams = |count: usize, begin: &str| {
+            let beams = format!("<beam number=\"1\">{begin}</beam>").repeat(count);
+            format!(
+                "<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration>{beams}</note>"
+            )
+        };
+        // Verovio sees each piece of a text apart.
+        let (noted, quoted) = ("<!-- a beam -->begin", "a <![CDATA[begin]]>");
         let mut wrong = Vec::new();
         for (name, most, more) in [
+            (
+                "beams",
+                beams(1_000, "begin"),
+                measure(beams(1_001, "begin")),
+            ),
+            (
+                "beams after a comment",
+                beams(1_000, noted),
+                measure(beams(1_001, noted)),
+            ),
+            (
+                "beams after a text",
+                beams(1_000, quoted),
+                measure(beams(1_001, quoted)),
+            ),
             (
                 "elements",
                 "<grouping type=\"single\"/>".repeat(10_000),

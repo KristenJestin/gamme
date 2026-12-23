@@ -2352,6 +2352,82 @@ mod tests {
         assert!(ended.is_empty(), "{ended:#?}");
     }
 
+    /// What Verovio reads of a score, as the MEI it says it in.
+    fn read_as_mei(score: &str) -> String {
+        let cache = tempfile::tempdir().unwrap();
+        let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
+        assert!(ffi::set_input_from(toolkit.0.pin_mut(), "musicxml"));
+        assert!(ffi::load_data(toolkit.0.pin_mut(), score).unwrap());
+        ffi::get_mei(toolkit.0.pin_mut(), "{}").unwrap()
+    }
+
+    /// After a whole note, as far ahead as a number goes.
+    #[test]
+    fn what_is_placed_far_ahead_is_not_put_before_its_measure() {
+        let offset = "<offset>2147483647</offset>";
+        let mut wrong = Vec::new();
+        for (name, placed) in [
+            (
+                "dir",
+                format!(
+                    "<direction><direction-type><words>slow</words></direction-type>{offset}</direction>"
+                ),
+            ),
+            (
+                "harm",
+                format!(
+                    "<harmony><root><root-step>C</root-step></root><kind>major</kind>{offset}</harmony>"
+                ),
+            ),
+            ("tempo", format!("<sound tempo=\"60\">{offset}</sound>")),
+        ] {
+            let mei = read_as_mei(&longer(&format!("{WHOLE}{placed}")));
+            let document = document(&mei).unwrap();
+            let element = document
+                .descendants()
+                .find(|it| it.has_tag_name(("http://www.music-encoding.org/ns/mei", name)));
+            let place = element.and_then(|it| it.attribute("tstamp"));
+            let place = place.and_then(|place| place.parse::<f64>().ok());
+            if place.is_none_or(|place| place < 5.0) {
+                wrong.push((name, place));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// The length of a measure of many beats, each counted in millions, is not lost.
+    #[test]
+    fn a_clef_after_a_measure_of_many_beats_is_put_at_its_end() {
+        let millions = |score: String| {
+            score
+                .replace("<divisions>1<", "<divisions>1000000<")
+                .replace("<duration>1<", "<duration>1000000<")
+                .replace("<duration>4<", "<duration>4000000<")
+                .replace("<beats>4<", "<beats>600<")
+                .replace("<beat-type>4<", "<beat-type>128<")
+        };
+        let bass = "<attributes><clef><sign>F</sign><line>4</line></clef></attributes>";
+        let mei = read_as_mei(&millions(longer(bass)));
+        let first = &mei[mei.find("<measure").unwrap()..mei.find("</measure>").unwrap()];
+        let clef = first
+            .find("<clef")
+            .expect("the clef is in the first measure");
+        let note = first.rfind("<note").unwrap();
+        assert!(clef > note, "the clef comes before the last note");
+    }
+
+    /// 5,000 measures of silence, each of 4,000 quarter notes, then a note: past what times it.
+    #[test]
+    fn a_note_after_a_silence_of_years_is_refused() {
+        let silent = "<attributes><time><beats>1000</beats><beat-type>1</beat-type></time><measure-style><multiple-rest>5000</multiple-rest></measure-style></attributes>";
+        let measures = "</measure><measure number=\"3\">".repeat(5_000);
+        let engraved = engraved_apart("a.musicxml", &longer(&format!("{silent}{measures}")));
+        assert!(
+            matches!(&engraved, Ok(Err(why)) if why.contains("measures never end")),
+            "{engraved:?}"
+        );
+    }
+
     /// Two parts of these measures, each its number and what it holds.
     fn parts(first: &[(&str, &str)], second: &[(&str, &str)]) -> Engraved {
         let part = |id: &str, measures: &[(&str, &str)]| {
@@ -3235,6 +3311,56 @@ mod tests {
             (2500, 69),
         ];
         assert_eq!(found, wanted);
+    }
+
+    // For a while: what every published piece is, to compare it before and after.
+    #[test]
+    fn for_a_while_what_the_published_pieces_are() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let mut files: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        files.sort();
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let mut said = String::new();
+        for file in &files {
+            let (kind, score) = crate::library::open_score(file).unwrap();
+            let score = String::from_utf8(score).unwrap();
+            let engraved = engraver.engrave_score(kind, score).unwrap();
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                    .unwrap()
+                    .with_fingers(&engraved.fingers);
+            let sum = |what: Vec<String>| {
+                crate::library::sum(what.join("\n").as_bytes())[..10].to_owned()
+            };
+            let of = |say: &dyn Fn(&crate::timeline::Note) -> String| {
+                sum(timeline.notes().iter().map(say).collect())
+            };
+            let events = engraved.events.iter();
+            // What spans two systems is named in its class.
+            let pages = drawn(&engraved.pages).into_iter().map(|text| {
+                let kept = text.split(' ').filter(|word| !word.starts_with("id-"));
+                kept.collect::<Vec<_>>().join(" ")
+            });
+            let columns = [
+                timeline.notes().len().to_string(),
+                of(&|it| format!("{:.3} {:.3} {}", it.on_ms, it.off_ms, it.measure)),
+                of(&|it| it.key.to_string()),
+                of(&|it| format!("{:?} {}", it.hand, it.part)),
+                of(&|it| format!("{:?}", timeline.finger(it))),
+                sum(events
+                    .map(|it| format!("{:.6} {:.3} {}", it.qstamp, it.tstamp, it.on.len()))
+                    .collect()),
+                sum(pages.collect()),
+            ];
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            said += &format!("PIECE {name} {}\n", columns.join(" "));
+        }
+        let all = format!("{} {}", files.len(), crate::library::sum(said.as_bytes()));
+        assert_eq!(all, "63 before", "\n{said}");
     }
 
     /// A process ended as it unpacked: what it left goes, and what another unpacks now stays.

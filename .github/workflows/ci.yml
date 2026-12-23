@@ -110,8 +110,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       # What build.rs takes from VEROVIO_LIBS, then what Verovio does of numbers out of range.
-      - run: cargo test -p verovio-sys --test kept --test numbers --locked
-      - run: cargo test --locked
+      - run: cargo test -p verovio-sys --test kept --test numbers --no-fail-fast --locked
+      - if: always()
+        run: cargo test --locked
       # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
       # dependencies already compiled for the tests above. Stripped: the test copies and compares it
       # again and again, and its symbols are most of its size.
@@ -138,6 +139,47 @@ jobs:
         run: df -h /
         # A failure to print it must not hide the verdict above.
         continue-on-error: true
+
+  # Temporary (#183): Verovio compiled with sanitizers.
+  sanitize:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          git submodule update --init --depth 1
+      - name: Numbers out of range
+        env:
+          CXXFLAGS_x86_64_unknown_linux_gnu: -fsanitize=address,signed-integer-overflow,float-cast-overflow -fno-omit-frame-pointer -g1 -D_GLIBCXX_SANITIZE_VECTOR
+          # Rust links without the compiler's own libraries: they are named, and the first loaded first.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-lasan -C link-arg=-lubsan
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          asan=$(readlink -f "$(gcc -print-file-name=libasan.so)")
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env LD_PRELOAD=$asan"
+          cargo test -p verovio-sys --test numbers --locked --target x86_64-unknown-linux-gnu -- --test-threads=1
+
+  # Temporary (#183): how long large scores take, as a release reads them.
+  time:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          git submodule update --init --depth 1
+      - run: cargo test -p verovio-sys --release --test for_a_while --locked -- --ignored --nocapture
 
   # tools/capture.sh against a stand-in for a display in use, with a small window in place of gamme:
   # nothing is built, so it does not wait for `verify`.
