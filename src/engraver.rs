@@ -1250,48 +1250,6 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// Temporary (#161): what each published piece is played as, to compare before and after.
-    #[test]
-    #[ignore = "compared by hand"]
-    fn the_pieces_as_they_are_played() {
-        use sha2::Digest as _;
-        let cache = tempfile::tempdir().unwrap();
-        let engraver = Engraver::start(Some(cache.path().join("gamme")));
-        let scores = concat!(env!("CARGO_MANIFEST_DIR"), "/pieces/scores");
-        let mut files: Vec<_> = std::fs::read_dir(scores)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        files.sort();
-        for file in files {
-            let name = file.file_name().unwrap().to_string_lossy().into_owned();
-            let Ok((kind, score)) = crate::library::open_score(&file) else {
-                println!("PIECE {name} refused");
-                continue;
-            };
-            let engraved = engraver
-                .engrave_score(kind, String::from_utf8(score).unwrap())
-                .unwrap();
-            let timeline =
-                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
-                    .unwrap();
-            let mut all = sha2::Sha256::new();
-            for it in timeline.notes() {
-                let written = timeline.element(it).map(|id| &engraved.written[id]);
-                let line = format!(
-                    "{} {} {} {:?} {} {} {written:?}\n",
-                    it.key, it.on_ms, it.off_ms, it.hand, it.part, it.measure
-                );
-                all.update(line.as_bytes());
-            }
-            let sum: String = all.finalize()[..8]
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            println!("PIECE {name} {} {sum}", timeline.notes().len());
-        }
-    }
-
     /// Its reader runs the tools a text names, which open files.
     #[test]
     fn verovio_has_no_reader_of_humdrum() {
