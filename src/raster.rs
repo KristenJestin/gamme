@@ -38,7 +38,7 @@ pub fn pages(
         let pages: Vec<_> = pages
             .iter()
             .map(|&at| &score.pages()[at])
-            .map(|tree| scope.spawn(move || page(tree, width, ink, quiet)))
+            .map(|tree| scope.spawn(move || quieted(tree, width, ink, quiet)))
             .collect();
         pages
             .into_iter()
@@ -63,8 +63,14 @@ pub fn weight(size: (f32, f32), width: u32) -> usize {
     width as usize * height as usize * 4
 }
 
-/// One page, `width` device pixels wide.
-pub fn page(tree: &usvg::Tree, width: u32, ink: Rgba, quiet: &[bool]) -> RenderImage {
+/// One page, `width` device pixels wide, all of it as strong.
+#[cfg(test)]
+pub fn page(tree: &usvg::Tree, width: u32, ink: Rgba) -> RenderImage {
+    quieted(tree, width, ink, &[])
+}
+
+/// One page, `width` device pixels wide, the notes of its `quiet` staves fainter.
+fn quieted(tree: &usvg::Tree, width: u32, ink: Rgba, quiet: &[bool]) -> RenderImage {
     let size = (tree.size().width(), tree.size().height());
     let (width, height) = image_size(size, width);
     let scale = width as f32 / size.0;
@@ -291,7 +297,7 @@ mod tests {
             b: 0.,
             a: 1.,
         };
-        let image = page(&tree, 40, ink, &[]);
+        let image = page(&tree, 40, ink);
         let size = image.size(0);
         assert_eq!((size.width.0, size.height.0), (40, 80));
         let bytes = image.as_bytes(0).unwrap();
@@ -328,7 +334,7 @@ mod tests {
         let tall = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="1000"/>"#;
         let tree = usvg::Tree::from_str(tall, &usvg::Options::default()).unwrap();
         let ink = Rgba::default();
-        let size = page(&tree, 400, ink, &[]).size(0);
+        let size = page(&tree, 400, ink).size(0);
         let (wide, high) = (size.width.0, size.height.0);
         assert!(high <= 16_384, "{wide} by {high}");
         assert!((high - 100 * wide).abs() <= 1, "{wide} by {high}");
@@ -345,7 +351,7 @@ mod tests {
     fn a_part_of_a_page_is_what_is_there_in_another_ink() {
         let tree = usvg::Tree::from_str(SQUARE, &usvg::Options::default()).unwrap();
         let ink = |r, b| Rgba { r, g: 0., b, a: 1. };
-        let page = page(&tree, 40, ink(1., 0.), &[]);
+        let page = page(&tree, 40, ink(1., 0.));
         // Across the edge of the rectangle, at 20: half of it is ink.
         let (part, place) = part(&page, [18.2, 10., 3.6, 2.], ink(0., 1.), 1.).unwrap();
         assert_eq!(place, [18., 10., 4., 2.]);
@@ -377,7 +383,7 @@ mod tests {
             ..Rgba::default()
         };
         let strengths = |quiet: &[bool]| {
-            let image = page(&tree, 40, ink, quiet);
+            let image = quieted(&tree, 40, ink, quiet);
             let bytes = image.as_bytes(0).unwrap();
             // The first staff's line, clef, head and stem, then the second's line and head.
             [(35, 4), (6, 14), (16, 14), (26, 14), (35, 24), (16, 34)]
@@ -403,7 +409,7 @@ mod tests {
             a: 1.,
             ..Rgba::default()
         };
-        let page = page(&tree, 40, ink, &[true, false]);
+        let page = quieted(&tree, 40, ink, &[true, false]);
         let (part, _) = part(&page, [14., 12., 4., 4.], ink, 1. / QUIET).unwrap();
         assert!(part.as_bytes(0).unwrap()[3] >= 250);
     }
