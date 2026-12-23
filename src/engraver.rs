@@ -1726,6 +1726,25 @@ mod tests {
         assert_eq!(together(&measures, &measures), [0, 2, 2]);
     }
 
+    /// Not a test, and here for a while.
+    #[test]
+    #[ignore]
+    fn how_long_slashes_take() {
+        let silent = |count: usize| {
+            slashes(count, 4).replace("<measure-style><slash type=\"start\"/></measure-style>", "")
+        };
+        for (name, score) in [
+            ("2,490 measures of rests", silent(2_490)),
+            ("2,490 measures of 4 slashes", slashes(2_490, 4)),
+            ("1,240 measures of 4 slashes", slashes(1_240, 4)),
+            ("249 measures of 40 slashes", slashes(249, 40)),
+        ] {
+            let started = std::time::Instant::now();
+            let ended = engraved_apart("a.musicxml", &score).map(|read| read.map(|_| ()));
+            println!("SLASHES {name}: {:?} {ended:?}", started.elapsed());
+        }
+    }
+
     /// Not a test, and here for a while: what the published pieces are played as.
     #[test]
     #[ignore]

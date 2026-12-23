@@ -115,6 +115,9 @@ jobs:
       - name: The pieces as they are played
         if: always()
         run: cargo test --locked the_pieces_as_they_are_played -- --ignored --nocapture
+      - name: How long slashes take
+        if: always()
+        run: cargo test --locked how_long_slashes_take -- --ignored --nocapture
       # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
       # dependencies already compiled for the tests above. Stripped: the test copies and compares it
       # again and again, and its symbols are most of its size.
