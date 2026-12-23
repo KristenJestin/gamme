@@ -14,14 +14,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::icons;
-use crate::long_card::Room;
+use crate::long_card::LongCard;
 use crate::meter;
 use crate::repositories::{Found, Leaving, ListError, Repository};
 use crate::repository::LEVELS;
 use crate::shelf::{Row, Shelf, pieces};
 use crate::shelf_view::{
-    LEVEL_NAMES, PieceDialogs, ago, credit_line, facts, is_narrow, job_card, level_row, megabytes,
-    summary,
+    LEVEL_NAMES, PieceDialogs, ago, credit_line, facts, has_menu, is_narrow, job_card, level_row,
+    level_row_kind, megabytes, summary,
 };
 use crate::web::{self, Cancel};
 
@@ -390,7 +390,14 @@ impl RepositoriesPage {
             )
     }
 
-    fn one(&mut self, source: &Repository, now: u64, narrow: bool, cx: &mut Context<Self>) -> Div {
+    fn one(
+        &mut self,
+        source: &Repository,
+        now: u64,
+        narrow: bool,
+        held: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = palette(cx);
         let id = source.id.clone();
         let menu = self.menu(source, true, cx);
@@ -500,12 +507,22 @@ impl RepositoriesPage {
                 Some(level) => LEVEL_NAMES[usize::from(level) - 1],
                 None => ("No level", "Its repository gives none."),
             };
-            let mut card = ListCard::new("repository-list");
-            for row in &rows {
-                let menu = PieceDialogs::row_menu(&self.dialogs, row, cx);
-                let row = level_row(row, &self.shelf, Room::default(), now, narrow, cx);
-                card = card.row(row.more(menu));
-            }
+            let shelf = self.shelf.read(cx);
+            let kinds = rows.iter().map(|row| level_row_kind(row, shelf, narrow));
+            let kinds = kinds.collect();
+            let held = held.and_then(|held| rows.iter().position(|row| has_menu(row, held)));
+            let (shelf, dialogs) = (self.shelf.clone(), self.dialogs.clone());
+            let card = LongCard::new("repository-list", kinds, move |index, room, cx| {
+                let row = rows.get(index)?;
+                let kept = room.unwrap_or_default();
+                let drawn = level_row(row, &shelf, kept, now, narrow, cx);
+                // A menu is drawn once: not in a row that is only measured, no higher with it.
+                if room.is_none() {
+                    return Some(drawn);
+                }
+                Some(drawn.more(PieceDialogs::row_menu(&dialogs, row, cx)))
+            })
+            .held(held);
             section = section
                 .child(switch)
                 .child(
@@ -740,8 +757,10 @@ impl Render for RepositoriesPage {
             At::List => None,
             At::One(id) => self.shelf.read(cx).source(id).cloned(),
         };
+        let held = self.dialogs.read(cx).held(window, cx);
+        let held = held.as_deref();
         let (scroll, page) = match &source {
-            Some(source) => ("repository-page", self.one(source, now, narrow, cx)),
+            Some(source) => ("repository-page", self.one(source, now, narrow, held, cx)),
             None => ("repositories-page", self.list(now, narrow, cx)),
         };
         let (adding, removal) = (self.adding(cx), self.removal(cx));
@@ -778,28 +797,36 @@ mod tests {
     use crate::repositories::testing::{ADDRESS, Apart, World, score, until};
     use crate::repositories::{Leaving, OWN};
     use crate::shelf::{Play, Shelf};
-    use crate::shelf_view::id_of;
+    use crate::shelf_view::{PieceDialogs, id_of};
     use crate::theme;
     use crate::web::Cancel;
 
-    /// The sizes of a window: normal, low, narrow.
-    const SIZES: [(f32, f32); 3] = [(1_100., 760.), (1_100., 560.), (480., 760.)];
+    /// The sizes of a window: normal, low, small, narrow.
+    const SIZES: [(f32, f32); 4] = [(1_100., 700.), (1_100., 560.), (900., 560.), (480., 760.)];
+
+    /// Turns the wheel over the page, down when `by` is negative.
+    fn turn(by: f32, cx: &mut VisualTestContext) {
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(200.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
 
     /// Scrolls from the top of the page to its end with the wheel, then clicks `id`, its last row.
     fn click_last(id: &ElementId, (width, height): (f32, f32), cx: &mut VisualTestContext) {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
-        let mut turn = |by: f32| {
-            cx.simulate_event(ScrollWheelEvent {
-                position: point(px(200.), px(300.)),
-                delta: ScrollDelta::Pixels(point(px(0.), px(by))),
-                ..Default::default()
-            });
-            cx.run_until_parked();
-            cx.update(|window, _| window.find(id.clone()).bounds().bottom())
+        let mut seen = |by: f32| {
+            turn(by, cx);
+            cx.update(|window, _| {
+                let row = window.try_find(id.clone());
+                row.is_some_and(|row| row.bounds().bottom() <= px(height))
+            })
         };
-        assert!(turn(100_000.) > px(height), "out of view at first");
-        assert!(turn(-100_000.) <= px(height), "{width} by {height}");
+        assert!(!seen(100_000.), "in view at first");
+        assert!(seen(-100_000.), "{width} by {height}");
         cx.update(|window, cx| window.click(id.clone(), cx));
         cx.run_until_parked();
     }
@@ -932,10 +959,17 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
-    fn the_last_piece_of_a_long_repository_is_scrolled_to_and_played(cx: &mut TestAppContext) {
-        let world = World::new();
-        let keys: Vec<_> = (0..30).map(|index| index.to_string()).collect();
+    /// The page of a repository of `count` pieces of one level, its id, and those of their rows.
+    fn long<'a>(
+        world: &World,
+        count: usize,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<RepositoriesPage>,
+        Vec<ElementId>,
+        &'a mut VisualTestContext,
+    ) {
+        let keys: Vec<_> = (0..count).map(|index| index.to_string()).collect();
         let scores: Vec<_> = keys.iter().map(|key| score(key)).collect();
         let pieces: Vec<_> = keys
             .iter()
@@ -944,8 +978,20 @@ mod tests {
             .collect();
         world.publish(ADDRESS, &pieces);
         let repository = world.add();
-        let (page, cx) = page(&world, cx);
+        let (page, cx) = page(world, cx);
         page.update(cx, |page, cx| page.show(&repository.id, cx));
+        cx.run_until_parked();
+        let row = |key| {
+            let place = (repository.id.clone(), key);
+            ElementId::Name(format!("row-{}", id_of(&place)).into())
+        };
+        (page, keys.into_iter().map(row).collect(), cx)
+    }
+
+    #[gpui_kit::test]
+    fn the_last_piece_of_a_long_repository_is_scrolled_to_and_played(cx: &mut TestAppContext) {
+        let world = World::new();
+        let (page, rows, cx) = long(&world, 1_000, cx);
         let played = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let heard = played.clone();
         let shelf = page.read_with(cx, |page, _| page.shelf.clone());
@@ -955,12 +1001,60 @@ mod tests {
             })
             .detach();
         });
-        let place = (repository.id.clone(), "29".to_owned());
-        let id = ElementId::Name(format!("row-{}", id_of(&place)).into());
         for size in SIZES {
-            click_last(&id, size, cx);
-            assert_eq!(played.borrow_mut().pop().as_deref(), Some("Study 29"));
+            click_last(&rows[999], size, cx);
+            assert_eq!(played.borrow_mut().pop().as_deref(), Some("Study 999"));
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_repository_of_a_thousand_pieces_draws_those_in_view_alone(cx: &mut TestAppContext) {
+        let world = World::new();
+        let (_, rows, cx) = long(&world, 1_000, cx);
+        cx.simulate_resize(size(px(1_100.), px(700.)));
+        for by in [0., -20_000., -100_000.] {
+            turn(by, cx);
+            let drawn = cx.update(|window, _| {
+                let drawn = rows.iter().filter_map(|id| window.try_find(id.clone()));
+                drawn.count()
+            });
+            // GPUI may keep two windows of rows around the one in view, to scroll through them.
+            assert!((1..100).contains(&drawn), "{drawn} drawn after {by}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_row_with_the_keyboard_keeps_it_out_of_view(cx: &mut TestAppContext) {
+        let world = World::new();
+        let (page, rows, cx) = long(&world, 300, cx);
+        cx.simulate_resize(size(px(1_100.), px(700.)));
+        let menu = page.update(cx, |page, cx| {
+            let shelf = page.shelf.read(cx);
+            let mut there = shelf.rows().iter();
+            let row = there.find(|row| row.from.is_some()).unwrap().clone();
+            PieceDialogs::row_menu(&page.dialogs, &row, cx)
+        });
+        let has = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.try_find(rows[0].clone()).is_some())
+        };
+        menu.update_in(cx, |menu, window, cx| menu.open(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+        turn(-100_000., cx);
+        assert!(has(cx), "the keyboard's row is gone");
+        menu.update_in(cx, |menu, window, cx| menu.open(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(
+            !menu.read_with(cx, |menu, _| menu.is_open()),
+            "the key did not reach it"
+        );
+
+        // The keyboard elsewhere, it is a row as the others.
+        page.update_in(cx, |page, window, cx| window.focus(&page.focus, cx));
+        assert!(!has(cx));
     }
 
     #[gpui_kit::test]
