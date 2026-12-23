@@ -27,8 +27,9 @@
 //! - A run that ended is kept with the piece of the library, in its progress (`progress.rs`: the
 //!   stars, the best scores, the history), and the end says when the run beat what was kept, by
 //!   this window or another.
-//! - A run, a step or hands that could not be saved are said in the header (`Unsaved`), beside the
-//!   views: nothing moves nor stops for it, and it stays until the next one is saved.
+//! - A run, a step, hands or a practice choice that could not be saved are said in the header
+//!   (`Unsaved`), beside the views, or beside the way back in a narrow window: nothing moves nor
+//!   stops for it, and it stays until the next one is saved. Once the piece is left, a toast says it.
 //! - The practice ladder (design §4.1) stands beside a piece of the library, in its rail (`rail.rs`):
 //!   the piece opens on where the player stands, nothing playing. The rail is told what the judge
 //!   says; what it asks is done here ([`Ask`]): a step played by the transport, a step passed kept
@@ -45,9 +46,11 @@
 //! where they fade, Escape goes back. While the ladder is shown it leads the hands, the wait and the
 //! loop: `h`, `w`, `a`, `b` and `l` do nothing, and Space starts what it waits to start.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -221,6 +224,9 @@ const HANDS_SHARE: f32 = 0.2;
 /// hands together.
 const LOW: Pixels = px(720.);
 
+/// Under this width, the views and the switch beside them leave what is not saved no room to be read.
+const NARROW: Pixels = px(900.);
+
 /// What the panel says of hands kept that do not fit the piece.
 const HANDS_UNFIT: &str =
     "The hands saved for this piece do not fit this score, so they were not used.";
@@ -231,9 +237,13 @@ enum Unsaved {
     Run,
     Step,
     Hands,
+    Practice,
 }
 
 impl Unsaved {
+    /// How many there are.
+    const COUNT: usize = 4;
+
     /// What was not saved, and what the player can do about `error`.
     fn said(self, error: &io::Error) -> String {
         let (what, again) = match self {
@@ -241,14 +251,32 @@ impl Unsaved {
             // It is saved with the next one; a piece opened again stands at it.
             Unsaved::Step => ("This step is not saved yet", "go on"),
             Unsaved::Hands => ("These hands were not saved", "change one again"),
+            Unsaved::Practice => ("This practice choice was not saved", "choose again"),
         };
+        self.sentence(what, again, error)
+    }
+
+    /// [`Unsaved::said`], once the piece is left: no next step saves the one that failed.
+    fn said_once_left(self, error: &io::Error) -> String {
+        match self {
+            Unsaved::Step => self.sentence("This step was not saved", "play it again", error),
+            _ => self.said(error),
+        }
+    }
+
+    fn sentence(self, what: &str, again: &str, error: &io::Error) -> String {
+        // The piece's metadata has them, its progress file the rest.
+        let in_library = matches!(self, Unsaved::Hands | Unsaved::Practice);
         // The system has errors of these kinds too, which say something else.
         let ours = error.raw_os_error().is_none();
         let first = match error.kind() {
             io::ErrorKind::TimedOut if ours => "close the other Gamme window",
             io::ErrorKind::Unsupported if ours => "update Gamme",
-            io::ErrorKind::NotFound if ours && self == Unsaved::Hands => {
+            io::ErrorKind::NotFound if ours && in_library => {
                 return format!("{what}: add this piece to the library again.");
+            }
+            io::ErrorKind::InvalidData if ours && !in_library => {
+                return format!("{what}: this piece's progress file is damaged.");
             }
             // Full, read-only, another user's, failing.
             _ => "check your disk",
@@ -256,6 +284,10 @@ impl Unsaved {
         format!("{what}: {first}, then {again}.")
     }
 }
+
+/// What a save came to, with its number: of two of a kind, the one of the higher number wrote the
+/// later choice. None when another save took what this one had to write, and says how it went.
+type Written<T> = Option<(u64, io::Result<T>)>;
 
 /// How many keys played, and pedal moves, are kept: the last ones.
 const PLAYED_KEPT: usize = 512;
@@ -461,8 +493,15 @@ pub struct PlayScreen {
     hands_open: bool,
     /// Whether the hands kept with the piece do not fit it, and are not used.
     hands_unfit: bool,
-    /// The practice on its way to the library.
-    kept: Arc<Kept<Choice>>,
+    /// The practice on its way to the library, with its save's number.
+    kept: Arc<Kept<(u64, Choice)>>,
+    /// The number of the save that writes the hands the library was given last.
+    hands_kept: Arc<Kept<u64>>,
+    /// The number of the last save asked for of each kind, shared as `heard` is.
+    asked: Rc<Cell<[u64; Unsaved::COUNT]>>,
+    /// The highest number heard of each kind of save. Shared with those on their way, which may end
+    /// once the screen is gone.
+    heard: Rc<Cell<[u64; Unsaved::COUNT]>>,
     /// Where the piece's progress is kept; none without a home.
     store: Option<Store>,
     /// What was kept of the piece, read with it and brought up to date by what is done here: where
@@ -506,12 +545,10 @@ impl<T> Kept<T> {
     }
 
     /// Writes the latest choice with `write`, unless a write before took it already. Blocking.
-    fn write(&self, write: impl FnOnce(T)) {
+    fn write<R>(&self, write: impl FnOnce(T) -> R) -> Option<R> {
         let _turn = self.writing.lock().expect("the choice's lock");
         let latest = self.latest.lock().expect("the choice's lock").take();
-        if let Some(choice) = latest {
-            write(choice);
-        }
+        latest.map(write)
     }
 }
 
@@ -638,6 +675,9 @@ impl PlayScreen {
             hands_open: false,
             hands_unfit: false,
             kept: Arc::default(),
+            hands_kept: Arc::default(),
+            asked: Rc::default(),
+            heard: Rc::default(),
             store,
             progress: Progress::default(),
             runs: 0,
@@ -1007,35 +1047,77 @@ impl PlayScreen {
         }
     }
 
+    /// The number of the save of `what` about to be asked for.
+    fn next_save(&self, what: Unsaved) -> u64 {
+        let mut asked = self.asked.get();
+        asked[what as usize] += 1;
+        self.asked.set(asked);
+        asked[what as usize]
+    }
+
     /// Saves something with `write`, off the main thread, then hands what it says to `saved`; a
-    /// failure is said in the header, as `what`.
+    /// failure is said in the header, as `what`, or in a toast once the screen is gone. The saves
+    /// may be heard in any order: an older one changes nothing of what a newer one said.
     fn save<T: Send + 'static>(
+        &self,
         what: Unsaved,
-        write: impl FnOnce() -> io::Result<T> + Send + 'static,
+        write: impl FnOnce() -> Written<T> + Send + 'static,
         saved: impl FnOnce(&mut Self, T) + 'static,
         cx: &mut Context<Self>,
     ) {
+        let (asked, heard) = (self.asked.clone(), self.heard.clone());
+        let title = self.title.clone();
         let written = cx.background_executor().spawn(async move {
             let written = write();
-            if let Err(error) = &written {
-                // Said here too: the screen may be gone.
+            if let Some((_, Err(error))) = &written {
                 eprintln!("gamme: {what:?} not saved: {error}");
             }
             written
         });
         cx.spawn(async move |this, cx| {
-            let written = written.await;
-            this.update(cx, |this, cx| {
+            let Some((number, written)) = written.await else {
+                return;
+            };
+            let mut highest = heard.get();
+            let newest = number > highest[what as usize];
+            highest[what as usize] = highest[what as usize].max(number);
+            heard.set(highest);
+
+            // A toast stays: a save still on its way may yet write what this one did not, but for
+            // a run, which no other one writes.
+            let last = what == Unsaved::Run || number == asked.get()[what as usize];
+            let once_left = match &written {
+                Err(error) if last => Some(what.said_once_left(error)),
+                _ => None,
+            };
+            let shown = this.update(cx, |this, cx| {
                 match written {
-                    Ok(value) => saved(this, value),
+                    Ok(value) => {
+                        saved(this, value);
+                        let settled = match what {
+                            // They say themselves whether one is left to save.
+                            Unsaved::Step => this.steps.is_empty(),
+                            _ => newest,
+                        };
+                        if settled {
+                            this.saved(what);
+                        }
+                    }
                     Err(error) => {
-                        this.saved(what);
-                        this.unsaved.push((what, what.said(&error).into()));
+                        if newest && (what != Unsaved::Step || !this.steps.is_empty()) {
+                            this.saved(what);
+                            this.unsaved.push((what, what.said(&error).into()));
+                        }
                     }
                 }
                 cx.notify();
-            })
-            .ok();
+            });
+            if let (Err(_), Some(said)) = (shown, once_left) {
+                cx.update(|cx| {
+                    let failure = Toast::failure("Not saved: ").quoted_title(&title);
+                    toast(failure.detail(said), cx);
+                });
+            }
         })
         .detach();
     }
@@ -1053,7 +1135,7 @@ impl PlayScreen {
     }
 
     /// Keeps the steps passed that are not saved yet, those that failed before included.
-    fn keep_steps(&self, cx: &mut Context<Self>) {
+    fn keep_steps(&mut self, cx: &mut Context<Self>) {
         let (Some((_, piece)), Some(store)) = (&self.opening.library, self.store.clone()) else {
             return;
         };
@@ -1061,15 +1143,11 @@ impl PlayScreen {
             return;
         }
         let (id, steps) = (piece.id.clone(), self.steps.clone());
-        Self::save(
+        let number = self.next_save(Unsaved::Step);
+        self.save(
             Unsaved::Step,
-            move || store.pass_steps(&id, &steps).map(|()| steps),
-            |this, kept| {
-                this.steps.retain(|step| !kept.contains(step));
-                if this.steps.is_empty() {
-                    this.saved(Unsaved::Step);
-                }
-            },
+            move || Some((number, store.pass_steps(&id, &steps).map(|()| steps))),
+            |this, kept| this.steps.retain(|step| !kept.contains(step)),
             cx,
         );
     }
@@ -1094,11 +1172,11 @@ impl PlayScreen {
             return;
         };
         let ended = self.runs;
-        Self::save(
+        let number = self.next_save(Unsaved::Run);
+        self.save(
             Unsaved::Run,
-            move || store.record(&id, run),
+            move || Some((number, store.record(&id, run))),
             move |this, outcome| {
-                this.saved(Unsaved::Run);
                 // Another may have ended while this one was written.
                 if this.runs == ended {
                     this.outcome = Some(outcome);
@@ -1112,23 +1190,21 @@ impl PlayScreen {
     /// The hands played and the wait, kept with the piece, off the main thread: only the latest
     /// choice, whatever came between.
     fn keep_practice(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        let number = self.next_save(Unsaved::Practice);
         let Some((library, piece)) = &mut self.opening.library else {
             return;
         };
         // What opens it again on this screen (its hands changed) starts with it too.
         piece.practice = Some(choice);
         let (library, id) = (library.clone(), piece.id.clone());
-        self.kept.wants(choice);
+        self.kept.wants((number, choice));
         let kept = self.kept.clone();
-        cx.background_executor()
-            .spawn(async move {
-                kept.write(|choice| {
-                    if let Err(error) = library.set_practice(&id, choice) {
-                        eprintln!("gamme: the practice was not kept: {error}");
-                    }
-                });
-            })
-            .detach();
+        self.save(
+            Unsaved::Practice,
+            move || kept.write(|(number, choice)| (number, library.set_practice(&id, choice))),
+            |_, ()| {},
+            cx,
+        );
     }
 
     fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
@@ -1184,33 +1260,43 @@ impl PlayScreen {
         if let Some((library, piece)) = &self.opening.library {
             let (library, id) = (library.clone(), piece.id.clone());
             library.give_hands(&id, hands);
-            Self::save(
+            let number = self.next_save(Unsaved::Hands);
+            self.hands_kept.wants(number);
+            let kept = self.hands_kept.clone();
+            self.save(
                 Unsaved::Hands,
-                move || library.keep_hands(&id),
-                |this, wrote| {
-                    // Else another call took them, and says itself how it went.
-                    if wrote {
-                        this.saved(Unsaved::Hands);
-                    }
+                move || {
+                    kept.write(|number| match library.keep_hands(&id) {
+                        // Another call took them, and says itself how it went.
+                        Ok(false) => None,
+                        wrote => Some((number, wrote.map(|_| ()))),
+                    })
+                    .flatten()
                 },
+                |_, ()| {},
                 cx,
             );
         }
         cx.notify();
     }
 
-    /// The first time the piece plays, the library hears of it.
+    /// The first time the piece plays, the library hears of it, and what a crash left of the
+    /// piece's metadata goes.
     fn mark_played(&mut self, cx: &mut Context<Self>) {
         let Some((library, piece)) = &self.opening.library else {
             return;
         };
         self.marked = true;
+        let file = library.file(piece);
         let (library, id) = (library.clone(), piece.id.clone());
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         cx.background_executor()
             .spawn(async move {
+                if let Some(folder) = file.parent() {
+                    config::remove_abandoned(folder, config::writer_of_metadata);
+                }
                 if let Err(error) = library.mark_played(&id, now) {
                     eprintln!("gamme: the piece was not marked played: {error}");
                 }
@@ -1290,21 +1376,8 @@ impl PlayScreen {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // In a row of its own, the button keeps its size rather than the header's width.
-        let mut header = PageHeader::new("play-header", self.title.clone())
-            .crumb(div().flex().child(back))
-            .path(file);
-        let status = match &self.state {
-            State::Loading if self.opening.engraved() => "Engraving…",
-            State::Loading => "Reading…",
-            State::Failed(_) => "Not opened",
-            State::Ready(ready) if ready.score.is_none() => {
-                "Falling notes only: a MIDI file has no score."
-            }
-            State::Ready(_) => "",
-        };
-        // In the place of the status, or beside the views: the piece keeps its room.
-        // A window too narrow for it cuts it.
+        // In the place of the status, beside the views or beside the way back: the piece keeps its
+        // room. A window too narrow for it cuts it.
         let unsaved = |lines: usize, line: DefiniteLength| {
             self.unsaved.last().map(|(_, said)| {
                 div()
@@ -1318,6 +1391,31 @@ impl PlayScreen {
                     .child(said.clone())
                     .test_support()
             })
+        };
+        let beside = |unsaved| div().flex_1().min_w_0().child(unsaved);
+        let scored = matches!(&self.state, State::Ready(ready) if ready.score.is_some());
+        let narrow = scored && window.viewport_size().width < NARROW;
+        // Two lines of it are no higher than the button.
+        let above = narrow.then(|| unsaved(2, px(15.).into())).flatten();
+        // In a row of its own, the button keeps its size rather than the header's width.
+        let crumb = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(space::LG)
+            .child(back)
+            .children(above.map(beside));
+        let mut header = PageHeader::new("play-header", self.title.clone())
+            .crumb(crumb)
+            .path(file);
+        let status = match &self.state {
+            State::Loading if self.opening.engraved() => "Engraving…",
+            State::Loading => "Reading…",
+            State::Failed(_) => "Not opened",
+            State::Ready(ready) if ready.score.is_none() => {
+                "Falling notes only: a MIDI file has no score."
+            }
+            State::Ready(_) => "",
         };
         if !status.is_empty() {
             header = match unsaved(1, relative(1.5)) {
@@ -1367,8 +1465,10 @@ impl PlayScreen {
                         .children(back)
                         // Two lines of it are no higher than the views.
                         .children(
-                            unsaved(2, px(16.).into())
-                                .map(|unsaved| div().flex_1().min_w_0().child(unsaved)),
+                            (!narrow)
+                                .then(|| unsaved(2, px(16.).into()))
+                                .flatten()
+                                .map(beside),
                         ),
                 );
             }
@@ -1642,7 +1742,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gpui_design_system::color::{hex, mix};
-    use gpui_design_system::{Identity, Theme, space};
+    use gpui_design_system::{Identity, Theme, ToastStack, space};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
@@ -3020,6 +3120,16 @@ mod tests {
                 Error::from_raw_os_error(95),
                 "This run was not saved: check your disk, then play it again.",
             ),
+            (
+                Unsaved::Practice,
+                Error::from_raw_os_error(28),
+                "This practice choice was not saved: check your disk, then choose again.",
+            ),
+            (
+                Unsaved::Step,
+                ours(ErrorKind::InvalidData),
+                "This step is not saved yet: this piece's progress file is damaged.",
+            ),
         ] {
             assert_eq!(what.said(&error), said);
         }
@@ -3039,6 +3149,208 @@ mod tests {
             screen.saved(Unsaved::Hands);
             assert_eq!(said(screen), None);
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_damaged_progress_file_is_not_one_of_a_newer_gamme(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        let file = table.progress_file();
+        let damaged = r#"{"version":"?","stars":1}"#;
+        std::fs::write(&file, damaged).unwrap();
+        table.play_to_the_end(|_| {});
+        assert!(table.says("This run was not saved: this piece's progress file is damaged."));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+    }
+
+    #[gpui_kit::test]
+    fn a_practice_choice_not_saved_is_said_until_one_is(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table.cx.run_until_parked();
+        assert!(!table.has("play-unsaved"));
+        // The piece's metadata is away: nothing can be written in it.
+        let metadata = table.home.path().join("library").join(&table.id);
+        let metadata = metadata.join("piece.json");
+        let away = table.home.path().join("piece.json");
+        std::fs::rename(&metadata, &away).unwrap();
+        table.press("h");
+        assert!(
+            table.says("This practice choice was not saved: add this piece to the library again.")
+        );
+        assert_eq!(table.played().0, Playing::Both.next(), "in use");
+
+        std::fs::rename(&away, &metadata).unwrap();
+        table.press("h");
+        assert!(!table.has("play-unsaved"));
+        let library = Library::at(table.home.path().join("library"));
+        let kept = library.list().remove(0).practice.unwrap().playing;
+        assert_eq!(kept, Playing::Both.next().next());
+    }
+
+    /// A store nothing can be written in: its folder's place is a file's.
+    fn unwritable(table: &Table<'_>) -> Store {
+        let state = table.home.path().join("not-a-folder");
+        std::fs::write(&state, "").unwrap();
+        Store::at(&state)
+    }
+
+    /// The run that ended last kept again in each of `stores`, all of them on their way at once.
+    fn runs_kept_at_once(table: &mut Table<'_>, stores: [Store; 2]) {
+        let transport = table.transport();
+        let summary = transport.read_with(table.cx, |t, _| t.end().unwrap().0.clone());
+        table.screen.update(table.cx, |screen, cx| {
+            for store in stores {
+                screen.store = Some(store);
+                screen.keep_run(&summary, cx);
+            }
+        });
+        table.cx.run_until_parked();
+    }
+
+    /// Whichever is heard first: each iteration has an order of its own.
+    #[gpui_kit::test(iterations = 12)]
+    fn a_failure_heard_after_a_newer_run_is_saved_is_not_said(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table.play_to_the_end(|_| {});
+        let stores = [unwritable(&table), table.store.clone()];
+        runs_kept_at_once(&mut table, stores);
+        assert!(!table.has("play-unsaved"));
+    }
+
+    #[gpui_kit::test(iterations = 12)]
+    fn a_run_not_saved_is_said_though_an_older_one_is_heard_saved_after(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table.play_to_the_end(|_| {});
+        let stores = [table.store.clone(), unwritable(&table)];
+        runs_kept_at_once(&mut table, stores);
+        assert!(table.says("This run was not saved: check your disk, then play it again."));
+    }
+
+    #[gpui_kit::test(iterations = 12)]
+    fn a_step_heard_not_saved_once_it_is_is_not_said(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        let stores = [unwritable(&table), table.store.clone()];
+        table.screen.update(table.cx, |screen, cx| {
+            for (step, store) in (0..).zip(stores) {
+                screen.store = Some(store);
+                screen.keep_step("1-4", step, cx);
+            }
+        });
+        table.cx.run_until_parked();
+        assert_eq!(table.store.load(&table.id).ladder["1-4"].len(), 2);
+        assert!(!table.has("play-unsaved"));
+    }
+
+    /// What is not saved once the piece is left is said where he is.
+    #[gpui_kit::test]
+    fn what_is_not_saved_is_said_after_the_piece_is_left(cx: &mut TestAppContext) {
+        let table = Table::open(cx, &[], true);
+        let stores = [unwritable(&table)];
+        let said = said_once_left(table, stores);
+        assert_eq!(said.len(), 1, "{said:?}");
+        let why = "This step was not saved: check your disk, then play it again.";
+        assert!(said[0].ends_with(why), "{said:?}");
+    }
+
+    #[gpui_kit::test(iterations = 12)]
+    fn a_step_saved_with_the_next_is_not_said_once_the_piece_is_left(cx: &mut TestAppContext) {
+        let table = Table::open(cx, &[], true);
+        let stores = [unwritable(&table), table.store.clone()];
+        let said = said_once_left(table, stores);
+        assert!(said.is_empty(), "{said:?}");
+    }
+
+    /// What the toasts say of a piece left at once after a step was passed for each of `stores`.
+    fn said_once_left<const N: usize>(table: Table<'_>, stores: [Store; N]) -> Vec<String> {
+        table.screen.update(table.cx, |screen, cx| {
+            for (step, store) in (0..).zip(stores) {
+                screen.store = Some(store);
+                screen.keep_step("1-4", step, cx);
+            }
+        });
+        let Table { screen, cx, .. } = table;
+        let left = screen.downgrade();
+        let toasts = cx.update(|window, cx| window.replace_root(cx, |_, cx| ToastStack::new(cx)));
+        drop(screen);
+        cx.run_until_parked();
+        assert!(left.upgrade().is_none(), "the screen is gone");
+        toasts.read_with(cx, |toasts, _| {
+            let lines = toasts.toasts().map(|toast| {
+                let detail = toast.second_line().unwrap_or_default();
+                format!("{} {detail}", toast.title())
+            });
+            lines.collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn what_a_crash_left_of_a_piece_s_metadata_goes_when_it_is_played(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        let folder = table.home.path().join("library").join(&table.id);
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let (ended, alive) = (ended.id(), std::process::id());
+        let leave = |name: String, hours: u64| {
+            let path = folder.join(name);
+            std::fs::write(&path, "half").unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            let age = Duration::from_secs(hours * 60 * 60);
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+            path
+        };
+        let gone = [
+            leave(format!(".piece.json.{ended}.0.new"), 48),
+            leave(format!(".piece.json.{ended}.17.new"), 48),
+        ];
+        let kept = [
+            // Its process is still there, however long it takes.
+            leave(format!(".piece.json.{alive}.900.new"), 48),
+            // Written today: its process may be one of another machine.
+            leave(format!(".piece.json.{ended}.1.new"), 5),
+            // Not named as Gamme's are.
+            leave(format!("piece.json.{ended}.0.new"), 48),
+            leave(format!("notes.{ended}.tmp"), 48),
+            leave(format!(".piece.json.{ended}.new"), 48),
+            leave(format!(".piece.json.{ended}.+1.new"), 48),
+            leave(format!(".piece.json.{ended}.0.1.new"), 48),
+            leave(format!(".notes.json.{ended}.0.new"), 48),
+            leave(format!(".piece.json.{ended}.0"), 48),
+        ];
+        table.press("space");
+        table.tick();
+        assert!(table.playing());
+        for path in gone {
+            assert!(!path.exists(), "{}", path.display());
+        }
+        for path in kept {
+            assert!(path.exists(), "{}", path.display());
+        }
+        let library = Library::at(table.home.path().join("library"));
+        assert!(library.list().remove(0).last_played.is_some());
+    }
+
+    #[gpui_kit::test]
+    fn what_is_not_saved_has_room_to_be_read_in_a_narrow_window(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.resize(700., 560.);
+        assert!(table.has("play-notes-back"));
+        let parts = ["score-scroll", "transport", "play-notes-back"];
+        let places = parts.map(|part| table.bounds(part));
+        let said = Unsaved::Run.said(&std::io::ErrorKind::TimedOut.into());
+        table.screen.update(table.cx, |screen, cx| {
+            screen.unsaved = vec![(Unsaved::Run, said.into())];
+            cx.notify();
+        });
+        table.settle();
+        let said = table.bounds("play-unsaved");
+        // Two lines of it hold the longest sentence.
+        assert!(said.size.width >= px(400.), "{said:?}");
+        assert!(said.right() <= px(700.), "{said:?}");
+        assert_eq!(
+            parts.map(|part| table.bounds(part)),
+            places,
+            "nothing moves"
+        );
     }
 
     /// The longest sentence, where the least room is left to it.

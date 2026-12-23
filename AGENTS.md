@@ -85,6 +85,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `updates.rs` | Updating from the window: when it looks for a newer build, the download asked for, the channel chosen, the restart, nothing while a piece is open |
 | `update_view.rs` | What it looks like: the dialog of the main screen's button and the settings' Version section |
 | `progress_bar.rs` | A thin bar that fills, waiting to be in the kit |
+| `long_card.rs` | A card of many rows, the kit's `ListCard` to the pixel, that makes and draws only those in view (the levels of the home screen), waiting to be in the kit |
 | `desktop.rs` | The launcher entry and the icon, written by `update` as `install.sh` writes them |
 | `paths.rs` | `$XDG_STATE_HOME/gamme`, `$XDG_CONFIG_HOME/gamme`, `$XDG_CACHE_HOME/gamme`, `$XDG_DATA_HOME`, `$XDG_DATA_HOME/gamme` and the library's folder |
 | `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the check for new versions), written atomically, and the output they choose (`Settings::audio`) |
