@@ -253,6 +253,27 @@ impl Shelf {
         .detach();
     }
 
+    /// [`Shelf::refresh`] now, and again once `saving` are over: what a piece just left is still
+    /// writing may not be there yet, and may take long (another window in the way). Each closes once
+    /// written.
+    pub fn refresh_after(
+        &mut self,
+        saving: Vec<async_channel::Receiver<()>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh(cx);
+        if saving.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for over in saving {
+                over.recv().await.ok();
+            }
+            this.update(cx, |this, cx| this.refresh(cx)).ok();
+        })
+        .detach();
+    }
+
     /// Works the rows out again, once the pieces or the lists changed.
     fn settle(&mut self) {
         self.rows = self

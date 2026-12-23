@@ -195,11 +195,16 @@ impl Screens {
     }
 
     fn home(&mut self, cx: &mut Context<Self>) {
+        let saving = match &self.screen {
+            Screen::Play { screen, .. } => screen.read(cx).saving(),
+            _ => Vec::new(),
+        };
         // The play screen goes, and its piano with it.
         self.screen = Screen::Home;
         self.updates
             .update(cx, |updates, cx| updates.set_playing(false, cx));
-        self.shelf.update(cx, |shelf, cx| shelf.refresh(cx));
+        self.shelf
+            .update(cx, |shelf, cx| shelf.refresh_after(saving, cx));
         if let Some(daily) = daily::current(cx) {
             daily.update(cx, |daily, cx| daily.leave(cx));
         }

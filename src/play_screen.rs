@@ -649,6 +649,8 @@ pub struct PlayScreen {
     /// The highest number heard of each kind of save. Shared with those on their way, which may end
     /// once the screen is gone.
     heard: Rc<Cell<[u64; Unsaved::COUNT]>>,
+    /// See [`PlayScreen::saving`]; those written since are still there.
+    saving: Vec<async_channel::Receiver<()>>,
     /// Where the piece's progress is kept; none without a home.
     store: Option<Store>,
     /// What was kept of the piece, read with it and brought up to date by what is done here: where
@@ -862,6 +864,7 @@ impl PlayScreen {
             hands_kept: Arc::default(),
             asked: Rc::default(),
             heard: Rc::default(),
+            saving: Vec::new(),
             store,
             progress: Progress::default(),
             runs: 0,
@@ -1616,7 +1619,7 @@ impl PlayScreen {
     /// may be heard in any order: an older one changes nothing of what a newer one said. The app
     /// quitting waits for it, for as long as GPUI lets it.
     fn save<T: Send + 'static>(
-        &self,
+        &mut self,
         what: Unsaved,
         write: impl FnOnce() -> Written<T> + Send + 'static,
         saved: impl FnOnce(&mut Self, T) + 'static,
@@ -1628,6 +1631,8 @@ impl PlayScreen {
         let from = library.cloned();
         // Closed once written, whatever came of it.
         let (writing, over) = async_channel::bounded::<()>(1);
+        self.saving.retain(|over| !over.is_closed());
+        self.saving.push(over.clone());
         let quit = App::on_app_quit(cx, move |_| {
             let over = over.clone();
             async move {
@@ -1904,16 +1909,23 @@ impl PlayScreen {
         );
     }
 
-    /// Keeps the run that ended since the transport's last tick, or the warm-up whose last note was
-    /// just found, before this screen goes.
+    /// Keeps the run that ended or the step passed since the transport's last tick, or the warm-up
+    /// whose last note was just found, before this screen goes.
     fn look_at_the_end(&mut self, cx: &mut Context<Self>) {
         self.end_if_all_found(cx);
         if let State::Ready(ready) = &self.state {
             ready.transport.update(cx, Transport::leave);
         }
+        self.tell_rail(cx);
     }
 
-    /// Asks for the way back, the run that just ended kept first: the window drops this screen as it
+    /// The saves not written yet: each closes once it is, whatever came of it.
+    pub fn saving(&self) -> Vec<async_channel::Receiver<()>> {
+        let on_their_way = self.saving.iter().filter(|over| !over.is_closed());
+        on_their_way.cloned().collect()
+    }
+
+    /// Asks for the way back, what just ended kept first: the window drops this screen as it
     /// hears it.
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.look_at_the_end(cx);
