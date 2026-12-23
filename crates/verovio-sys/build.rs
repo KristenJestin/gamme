@@ -48,11 +48,14 @@ const SOURCES: [&str; 6] = [
 
 /// The sources compiled otherwise than Verovio wrote them, each with its corrections:
 /// [`corrected`].
-const CORRECTED: [(&str, &[(&str, &str)]); 4] = [
+const CORRECTED: [(&str, &[(&str, &str)]); 7] = [
     ("src/iomusxmlinput.cpp", &CORRECTIONS),
     ("src/midifunctor.cpp", &TIMING_CORRECTIONS),
     ("src/keysig.cpp", &[KEY_OF_NO_STEP]),
     ("src/tuning.cpp", &[STRING_OF_NONE]),
+    ("src/fraction.cpp", &FRACTIONS),
+    ("src/horizontalaligner.cpp", &[PLACE_FAR_AWAY]),
+    ("src/expansionmap.cpp", &[COPIES_FROM_NONE, COPIES_COUNTED]),
 ];
 
 fn main() {
@@ -198,7 +201,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 29] = [
+const CORRECTIONS: [(&str, &str); 35] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -228,6 +231,12 @@ const CORRECTIONS: [(&str, &str); 29] = [
     FRET_TOO_LOW,
     CHORD_OF_NO_NOTE,
     NO_TUNING,
+    SPACE_COUNTED,
+    SLASH_COUNTED,
+    PLAYED_COUNTED,
+    REST_OF_NO_MEASURE,
+    MEASURE_BY_PLACE,
+    DIVISIONS_OF_NONE,
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
@@ -317,6 +326,14 @@ const KEPT_ASIDE: (&str, &str) = (
     thread_local std::vector<int> t_octavesBefore;
     thread_local std::map<const Object *, int> t_read;
     thread_local int t_readCount = 0;
+    thread_local int t_written = 0;
+
+    // What is written that the score does not hold itself: so much of it is no score's.
+    void CountWritten(int count)
+    {
+        t_written += count;
+        if (t_written > 200000) throw std::runtime_error("its silences never end");
+    }
 
     // The octaves the notes of a staff are written below where they sound, at a time of the measure.
     int OctavesAt(int staff, int time)
@@ -355,7 +372,7 @@ void MusicXmlInput::ProcessClefChangeQueue(Section *section)
 
 const SCORE_START: (&str, &str) = (
     "    pugi::xpath_node scoreMidiBpm = root.select_node(",
-    "    t_octaveChanges.clear();\n    t_octavesBefore.clear();\n    t_read.clear();\n    pugi::xpath_node scoreMidiBpm = root.select_node(",
+    "    t_octaveChanges.clear();\n    t_octavesBefore.clear();\n    t_read.clear();\n    t_written = 0;\n    pugi::xpath_node scoreMidiBpm = root.select_node(",
 );
 
 const MEASURE_START: (&str, &str) = (
@@ -570,6 +587,182 @@ const CHORD_OF_NO_NOTE: (&str, &str) = (
 /// A tuning a score brings is read without a check: one with no names, or whose notes never rise, ends
 /// the process or never ends. A piano has its own.
 const NO_TUNING: (&str, &str) = ("    if (abletonTuning) {", "    if (false) {");
+
+/// A silence is written in halves at most, again and again in a voice that goes back and forth, or in
+/// each of many voices: a small score filled the memory (#172, as those below). As many as the notes
+/// `piece_file.rs` lets through; a score has a few for each voice of a measure.
+const SPACE_COUNTED: (&str, &str) = (
+    "        durStr = std::to_string(int(4 / quarters));\n",
+    "        CountWritten(1);\n        durStr = std::to_string(int(4 / quarters));\n",
+);
+
+/// A rest among slashes is written as a slash for each beat. Each counts for many: what is played
+/// before it is looked through for each.
+const SLASH_COUNTED: (&str, &str) = (
+    "                    BeatRpt *slash = new BeatRpt;\n",
+    "                    CountWritten(40);\n                    BeatRpt *slash = new BeatRpt;\n",
+);
+
+/// A repeat that starts nowhere goes back to the start: many of them, each played many times, never
+/// end. A piece plays its sections some hundred times in all.
+const PLAYED_COUNTED: (&str, &str) = (
+    "    auto addRef = [expansion](musicxml::SectionInfo &sectionInfo) {\n",
+    r#"    int played = 0;
+    auto addRef = [expansion, &played](musicxml::SectionInfo &sectionInfo) {
+        if (++played > 2000) throw std::runtime_error("its repeats never end");
+"#,
+);
+
+/// A rest of 0 measures counted one less than there are: the next parts were put past the end.
+const REST_OF_NO_MEASURE: (&str, &str) = (
+    "const int multiRestLength = multiRestNode.text().as_int();",
+    "const int multiRestLength = std::max(multiRestNode.text().as_int(), 1);",
+);
+
+/// The measures of a part were put with those of the same number: with others when it numbers them
+/// otherwise, or left out. They are put with those of the same place.
+const MEASURE_BY_PLACE: (&str, &str) = (
+    "        if (existingMeasure) {\n",
+    r"        if (!existingMeasure || (m_measureCounts.at(existingMeasure) != i)) {
+            for (Object *object : section->GetChildren()) {
+                if (!object->Is(MEASURE)) continue;
+                Measure *one = vrv_cast<Measure *>(object);
+                if (m_measureCounts.at(one) == i) {
+                    existingMeasure = one;
+                    break;
+                }
+            }
+        }
+        if (existingMeasure) {
+",
+);
+
+/// How a score counts, when it does not say, is found from its first note: 0 for a short one, which
+/// what is placed in the measure was divided by.
+const DIVISIONS_OF_NONE: (&str, &str) = (
+    "        m_ppq = (double)duration * pow(2, ConvertTypeToDur(typeStr) - 2) / 4;\n",
+    "        m_ppq = std::max<int>((double)duration * pow(2, ConvertTypeToDur(typeStr) - 2) / 4, 1);\n",
+);
+
+/// What is placed in a measure by its time (a word, a tempo) was counted past what an int holds. As far
+/// as this, in beats, is past any measure.
+const PLACE_FAR_AWAY: (&str, &str) = (
+    "    time = time - 1.0;\n",
+    r"    time = time - 1.0;
+    if (!(time > -300000.0)) time = -300000.0;
+    if (time > 300000.0) time = 300000.0;
+",
+);
+
+/// The copies of what is played again are named after all those before them, for each note: many of
+/// them filled the memory. A long piece played three times has some 100,000 names.
+const COPIES_FROM_NONE: (&str, &str) = (
+    "void ExpansionMap::Reset()\n{\n",
+    "static thread_local size_t t_named = 0;\n\nvoid ExpansionMap::Reset()\n{\n    t_named = 0;\n",
+);
+
+const COPIES_COUNTED: (&str, &str) = (
+    "    auto list = m_map.find(origXmlId);\n",
+    r#"    auto list = m_map.find(origXmlId);
+    t_named += (list != m_map.end()) ? 2 * list->second.size() : 4;
+    if (t_named > 2000000) throw std::runtime_error("its repeats never end");
+"#,
+);
+
+/// Verovio counts time in fractions of two ints, which overflowed: a time that is none, or one before
+/// the measure. They are counted in 64 bits, then made to fit, the nearest that does.
+const FRACTIONS: [(&str, &str); 10] = [
+    (
+        "Fraction::Fraction(int num, int denom)\n{",
+        r"static std::pair<int, int> Fit(long long num, long long denom)
+{
+    constexpr long long most = std::numeric_limits<int>::max();
+    if (denom == 0) denom = 1;
+    if (denom < 0) {
+        num = -num;
+        denom = -denom;
+    }
+    const long long common = std::gcd(num, denom);
+    num /= common;
+    denom /= common;
+    while ((denom > 1) && ((num > most) || (num < -most) || (denom > most))) {
+        num /= 2;
+        denom /= 2;
+    }
+    return { (int)std::clamp(num, -most, most), (int)denom };
+}
+
+Fraction::Fraction(int num, int denom)
+{",
+    ),
+    (
+        "#include <cassert>\n",
+        "#include <algorithm>\n#include <cassert>\n#include <limits>\n#include <tuple>\n",
+    ),
+    (
+        "    int num = m_numerator * other.m_denominator + other.m_numerator * m_denominator;\n    int denom = m_denominator * other.m_denominator;\n",
+        r"    const auto [num, denom] = Fit(
+        (long long)m_numerator * other.m_denominator + (long long)other.m_numerator * m_denominator,
+        (long long)m_denominator * other.m_denominator);
+",
+    ),
+    (
+        "    int num = m_numerator * other.m_denominator - other.m_numerator * m_denominator;\n    int denom = m_denominator * other.m_denominator;\n",
+        r"    const auto [num, denom] = Fit(
+        (long long)m_numerator * other.m_denominator - (long long)other.m_numerator * m_denominator,
+        (long long)m_denominator * other.m_denominator);
+",
+    ),
+    (
+        "    int num = m_numerator * other.m_numerator;\n    int denom = m_denominator * other.m_denominator;\n",
+        "    const auto [num, denom]\n        = Fit((long long)m_numerator * other.m_numerator, (long long)m_denominator * other.m_denominator);\n",
+    ),
+    (
+        "    int num = m_numerator * other.m_denominator;\n    int denom = m_denominator * other.m_numerator;\n",
+        "    const auto [num, denom]\n        = Fit((long long)m_numerator * other.m_denominator, (long long)m_denominator * other.m_numerator);\n",
+    ),
+    (
+        r"    int commonDenominator = m_denominator * other.m_denominator;
+    int leftNumerator = m_numerator * other.m_denominator;
+    int rightNumerator = other.m_numerator * m_denominator;
+
+    // Integer quotient
+    int quotient = leftNumerator / rightNumerator;
+
+    // Remainder as a fraction
+    Fraction remainder(leftNumerator - quotient * rightNumerator, commonDenominator);
+    remainder.Reduce();
+
+    return remainder;
+",
+        r"    const auto [num, denom]
+        = Fit(((long long)m_numerator * other.m_denominator) % ((long long)other.m_numerator * m_denominator),
+            (long long)m_denominator * other.m_denominator);
+    return Fraction(num, denom);
+",
+    ),
+    (
+        "    return m_numerator * other.m_denominator == other.m_numerator * m_denominator;",
+        "    return (long long)m_numerator * other.m_denominator == (long long)other.m_numerator * m_denominator;",
+    ),
+    (
+        "    return m_numerator * other.m_denominator <=> other.m_numerator * m_denominator;",
+        "    return (long long)m_numerator * other.m_denominator <=> (long long)other.m_numerator * m_denominator;",
+    ),
+    (
+        r"    if (m_denominator < 0) { // Keep the denominator positive
+        m_numerator = -m_numerator;
+        m_denominator = -m_denominator;
+    }
+    const int gcdVal = std::gcd(m_numerator, m_denominator);
+    if (gcdVal != 1) {
+        m_numerator /= gcdVal;
+        m_denominator /= gcdVal;
+    }
+",
+        "    std::tie(m_numerator, m_denominator) = Fit(m_numerator, m_denominator);\n",
+    ),
+];
 
 /// The octave of an accidental of the key is looked for by its step, one that is no step even.
 const KEY_OF_NO_STEP: (&str, &str) = (

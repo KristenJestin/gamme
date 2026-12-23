@@ -273,6 +273,16 @@ fn musicxml_makes_sense(document: &Document) -> bool {
     const MAX_OPENED: usize = 1_000;
     /// The last string of an instrument, and the last fret: a harp has under fifty.
     const MAX_STRING: i64 = 100;
+    /// The most voices of a part in a measure: programs give four to each staff.
+    const MAX_VOICES: usize = 64;
+    /// The most voices of all the parts, and the most lines of words under them: Verovio goes
+    /// through all the score for each. A large orchestra has some two hundred voices.
+    const MAX_LINES: usize = 1_000;
+    /// The most staves of all the measures, each with something on it: a long movement for a large
+    /// orchestra has under a hundred thousand.
+    const MAX_DRAWN: i64 = 200_000;
+    /// The most dots of a note.
+    const MAX_DOTS: usize = 10;
 
     // It reads the names as they are written: a prefixed one is another element for it.
     let input = document.input_text();
@@ -301,7 +311,9 @@ fn musicxml_makes_sense(document: &Document) -> bool {
     let mut all = 0;
     // How many make a quarter note: said once for all the parts, or again.
     let mut divisions = None;
-    for part in parts {
+    let mut drawn = 0;
+    let (mut voices, mut words) = (HashSet::new(), HashSet::new());
+    for (which, part) in parts.into_iter().enumerate() {
         let measures: Vec<_> = part.children().filter(|node| is(node, "measure")).collect();
         let staves = measures
             .first()
@@ -311,12 +323,30 @@ fn musicxml_makes_sense(document: &Document) -> bool {
         let Some(staves) = staves.filter(|_| measures.len() <= MAX_MEASURES) else {
             return false;
         };
+        drawn += staves * measures.len() as i64;
+        if drawn > MAX_DRAWN {
+            return false;
+        }
         for measure in measures {
+            let mut here = HashSet::new();
             let (mut at, mut notes, mut opened) = (0, 0, 0);
             // The time of all it holds, chords included: Verovio's own count is of 32 bits.
             let mut lasting = 0;
             for node in measure.children() {
                 let name = node.tag_name().name();
+                // A voice is one of a staff, and a word's too makes one.
+                let said = |name: &str| child(node, name).map_or(Some(1), number);
+                let (Some(staff), Some(voice)) = (said("staff"), said("voice")) else {
+                    return false;
+                };
+                here.insert((staff, voice));
+                voices.insert((which, staff, voice));
+                for lyric in node.children().filter(|node| is(node, "lyric")) {
+                    words.insert((which, staff, voice, lyric.attribute("number")));
+                }
+                if here.len() > MAX_VOICES || voices.len().max(words.len()) > MAX_LINES {
+                    return false;
+                }
                 match name {
                     "attributes" => {
                         for said in node.children().filter(|node| is(node, "divisions")) {
@@ -357,6 +387,12 @@ fn musicxml_makes_sense(document: &Document) -> bool {
                 let sound = match node.tag_name().name() {
                     "staff" => holds(1..=staves),
                     "string" | "fret" => holds(0..=MAX_STRING),
+                    "note" => {
+                        let dots = node.children().filter(|node| is(node, "dot"));
+                        dots.count() <= MAX_DOTS
+                    }
+                    // The clef's: what is written is drawn as far from the staff.
+                    "line" => holds(-10..=20),
                     "beat-type" => holds(1..=1_024),
                     // "3+2" too.
                     "beats" => {
@@ -370,7 +406,7 @@ fn musicxml_makes_sense(document: &Document) -> bool {
                         child(node, "beats").is_some() && child(node, "beat-type").is_some()
                     }
                     // What is drawn as many times: ledger lines, and lines of the staff.
-                    "octave" => holds(0..=9),
+                    "octave" | "display-octave" => holds(0..=9),
                     "staff-lines" => holds(0..=20),
                     "multiple-rest" => holds(0..=10_000),
                     "repeat" => (0..=32).contains(&said("times")),
