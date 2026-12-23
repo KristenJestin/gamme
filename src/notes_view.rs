@@ -642,7 +642,7 @@ mod tests {
             for words in words {
                 let said = self
                     .cx
-                    .update(|window, _| !window.find_all_by_label(*words).is_empty());
+                    .update(|window, _| !window.find_all_by_label(words).is_empty());
                 assert!(said, "it does not say: {words}");
             }
         }
