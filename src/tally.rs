@@ -2,33 +2,41 @@
 //! played. Pure: the transport (`transport.rs`) feeds it what the judge (`judge.rs`) said.
 //!
 //! - **Points**: perfect 100, good 70, late 30, missed and wrong 0, each multiplied by the combo
-//!   it is part of, capped at [`COMBO_CAP`] (the design says capped, not where: ×10 is a default
-//!   to confirm, as those of its §11).
+//!   it is part of, capped at [`COMBO_CAP`].
 //! - **Combo**: the notes struck in a row, each counting itself (the first is ×1), back to 0 at a
 //!   note missed or a wrong key. A late note keeps it going.
 //! - **Accuracy**: the share of the notes judged (perfect, good, late, missed) that were perfect or
 //!   good. A wrong key is no note: it breaks the combo and scores nothing, and leaves the accuracy.
-//! - **The wait** has no timing (`judge.rs`): what is judged under it keeps the combo going, or
-//!   breaks it, but earns no points and is left out of the accuracy, which would be 100 % for
-//!   any note struck. It is counted apart, to be said.
+//! - **The wait** has no timing (`judge.rs`): a note struck under it earns [`WAITED`] points, times
+//!   the combo as the others. It is left out of the accuracy, which would be 100 % for any note
+//!   struck, and counted apart, to be said.
 //!
 //! The judge says a miss some 350 ms after its note, after the keys struck for the notes that
 //! follow. The combo is that of the piece's order, by pass then moment: a judgement that comes
 //! behind others is put in its place, and what follows it is counted again: only a few, as a
 //! miss is never far behind.
+//!
+//! **The score never goes down**: counted again with the combo broken, the notes struck since a miss
+//! are worth less than was shown. The score then holds where it was until the count catches up. When
+//! it has no time to, the last notes missed, the run ends on what was shown, a little above the
+//! strict count.
 
 use crate::judge::{Grade, Judgement};
 
 /// The most the combo multiplies a note's points by.
 pub const COMBO_CAP: u32 = 10;
 
-/// What a note judged `grade` is worth before the combo.
-pub fn points(grade: Grade) -> u64 {
+/// What a note struck under the wait is worth before the combo.
+pub const WAITED: u64 = 50;
+
+/// What a note judged `grade` is worth before the combo, `timed` or under the wait.
+pub fn points(grade: Grade, timed: bool) -> u64 {
     match grade {
+        Grade::Missed | Grade::Wrong => 0,
+        _ if !timed => WAITED,
         Grade::Perfect => 100,
         Grade::Good => 70,
         Grade::Late => 30,
-        Grade::Missed | Grade::Wrong => 0,
     }
 }
 
@@ -68,6 +76,7 @@ impl Standing {
         let breaks = matches!(grade, Grade::Missed | Grade::Wrong);
         self.combo = if breaks { 0 } else { self.combo + 1 };
         self.best_combo = self.best_combo.max(self.combo);
+        self.score += points(grade, timed) * u64::from(self.combo.min(COMBO_CAP));
         match (grade, timed) {
             (Grade::Wrong, _) => self.wrong += 1,
             (_, false) => self.waited += 1,
@@ -76,7 +85,6 @@ impl Standing {
                 if matches!(grade, Grade::Perfect | Grade::Good) {
                     self.accurate += 1;
                 }
-                self.score += points(grade) * u64::from(self.combo.min(COMBO_CAP));
             }
         }
         self
@@ -112,6 +120,8 @@ pub struct Tally {
     run: u64,
     /// In the piece's order.
     counted: Vec<Counted>,
+    /// The highest score the run had: it never goes down (see the module).
+    held: u64,
 }
 
 impl Tally {
@@ -128,6 +138,7 @@ impl Tally {
         if run != self.run || judgements.len() < self.counted.len() {
             self.run = run;
             self.counted.clear();
+            self.held = 0;
         }
         let new = &judgements[self.counted.len()..];
         for judgement in new {
@@ -137,7 +148,11 @@ impl Tally {
     }
 
     pub fn standing(&self) -> Standing {
-        self.counted.last().map(|c| c.after).unwrap_or_default()
+        let strict = self.counted.last().map(|c| c.after).unwrap_or_default();
+        Standing {
+            score: self.held,
+            ..strict
+        }
     }
 
     fn push(&mut self, judgement: &Judgement) {
@@ -164,18 +179,19 @@ impl Tally {
             standing = standing.after(counted.grade, counted.timed);
             counted.after = standing;
         }
+        self.held = self.held.max(standing.score);
     }
 }
 
-/// What the transport says of `standing`, in order, each as what and how much: the score and
-/// the accuracy once a note was timed, the combo (and its multiplier past 1), the notes judged
+/// What the transport says of `standing`, in order, each as what and how much: the score once
+/// there are points or a note was timed, the accuracy once one was, the combo (and its multiplier past 1), the notes judged
 /// under the wait, the wrong keys. Nothing before the first judgement.
 pub fn readout(standing: &Standing) -> Vec<(&'static str, String)> {
     let mut said = Vec::new();
     if *standing == Standing::default() {
         return said;
     }
-    if standing.notes > 0 {
+    if standing.notes > 0 || standing.score > 0 {
         said.push(("Score", grouped(standing.score)));
     }
     let combo = match standing.multiplier() {
@@ -191,7 +207,7 @@ pub fn readout(standing: &Standing) -> Vec<(&'static str, String)> {
             1 => "1 note".to_owned(),
             n => format!("{n} notes"),
         };
-        said.push(("With the wait", format!("{notes}, not scored")));
+        said.push(("With the wait", notes));
     }
     if standing.wrong > 0 {
         said.push(("Wrong", standing.wrong.to_string()));

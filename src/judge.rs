@@ -787,10 +787,11 @@ impl Live {
         let measures = (0..timeline.measure_count())
             .filter_map(|index| timeline.measure_start_ms(index))
             .collect();
+        let expected = expected(timeline, playing);
         let mut live = Self {
-            both: playing == Playing::Both,
+            both: expected.len() == timeline.notes().len(),
             judge: Judge::new(
-                expected(timeline, playing),
+                expected,
                 measures,
                 timeline.duration_ms(),
                 Windows::DEFAULT,

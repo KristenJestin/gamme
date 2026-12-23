@@ -12,8 +12,9 @@
 //!   - `stars` is the best a run ever earned (`stars.rs`) and is never lowered: a worse run does
 //!     not take a star away.
 //!   - `best` is the highest score at each speed (the run's slowest, in percent), of the runs that
-//!     stand for the piece: the whole piece, with the wait off. A score from a part of the piece,
-//!     or one the wait made free, would not compare with another.
+//!     stand for the piece: the whole piece, both hands, with the wait off. A score from a part of
+//!     the piece, from one hand, or helped by the wait, would not compare with another. One kept
+//!     before both hands were asked for stays.
 //!   - `history` is every run that ended, oldest first, the last [`HISTORY`] of them: about
 //!     150 bytes a run, so 30 KB at most per piece.
 //!   - `ladder` is the steps passed of each passage, by its id (`passages.rs`), each step by its
@@ -100,7 +101,7 @@ pub struct Run {
     pub whole: bool,
     /// Whether every note of the piece was the player's: both hands. None in a run kept before this
     /// was, and written back so.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub both: Option<bool>,
 }
 
@@ -123,7 +124,7 @@ impl Run {
 
     /// Whether its score is a candidate for the best of its speed (see the module).
     fn counts_for_best(&self) -> bool {
-        self.whole && !self.waited && self.score > 0 && self.speed > 0
+        self.whole && self.both == Some(true) && !self.waited && self.score > 0 && self.speed > 0
     }
 }
 
