@@ -9,12 +9,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, EventEmitter};
 
 use crate::library::{Library, Piece};
+use crate::piece_file;
 use crate::progress::{Glance, Store};
 use crate::repositories::{
     Found, Leaving, ListError, PieceError, Repositories, Repository, Standing, Step,
@@ -79,6 +81,9 @@ pub struct Job {
     /// The names of those that were here at some time since it started, whatever they came from, but
     /// for one the player asked for again once it was removed.
     here: HashSet<String>,
+    /// Those of `here` that are not any more, for its thread: removed before their turn, they are
+    /// left out.
+    gone: Arc<Mutex<HashSet<String>>>,
     pub running: bool,
     /// Tells it from another: the steps of one that was put away are not the next one's.
     number: usize,
@@ -217,7 +222,8 @@ impl Shelf {
             let read = cx
                 .background_executor()
                 .spawn(async move {
-                    let pieces = library.list();
+                    let mut pieces = library.list();
+                    pieces.iter_mut().for_each(clean);
                     Read {
                         glances: store
                             .map(|store| {
@@ -301,7 +307,9 @@ impl Shelf {
             })
             .collect();
         if let Some(job) = &mut self.job {
-            job.here.extend(here(&self.rows, &job.repository));
+            let here: HashSet<_> = here(&self.rows, &job.repository).collect();
+            job.here.extend(here.iter().cloned());
+            *job.gone.lock().unwrap() = job.here.difference(&here).cloned().collect();
         }
     }
 
@@ -596,6 +604,7 @@ impl Shelf {
         let cancel = Cancel::default();
         self.jobs += 1;
         let number = self.jobs;
+        let gone = Arc::<Mutex<HashSet<String>>>::default();
         self.job = Some(Job {
             repository: id.to_owned(),
             name: source.name().to_owned(),
@@ -604,6 +613,7 @@ impl Shelf {
             failed: Vec::new(),
             missed: HashSet::new(),
             here: here(&self.rows, id).collect(),
+            gone: gone.clone(),
             running: true,
             number,
             cancel: cancel.clone(),
@@ -613,7 +623,8 @@ impl Shelf {
         let executor = cx.background_executor().clone();
         cx.background_executor()
             .spawn(web::apart(executor, move || {
-                repositories.download_all(&source, &wanted, &cancel, |step| {
+                let gone = |key: &str| gone.lock().unwrap().contains(key);
+                repositories.download_all(&source, &wanted, gone, &cancel, |step| {
                     send.try_send(step).ok();
                 });
             }))
@@ -877,6 +888,18 @@ impl Shelf {
         })
         .detach();
     }
+}
+
+/// The title and composer of a piece as they can be shown: an older Gamme kept them with what hides
+/// or reorders a text. Its file stays as it is.
+fn clean(piece: &mut Piece) {
+    let title = piece_file::shown(&piece.title);
+    // One that has nothing to show is left for what it is.
+    if !title.is_empty() {
+        piece.title = title;
+    }
+    let composer = piece.composer.as_deref().map(piece_file::shown);
+    piece.composer = composer.filter(|composer| !composer.is_empty());
 }
 
 /// The names of a repository's pieces that are here, in `rows`.
