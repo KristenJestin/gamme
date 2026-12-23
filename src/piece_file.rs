@@ -965,6 +965,100 @@ mod tests {
         }
     }
 
+    /// Each measure is its number and its beats.
+    #[test]
+    fn parts_of_other_measures_are_read_when_their_numbers_say_which() {
+        type Part = &'static [(&'static str, u8)];
+        let part = |id: &str, measures: Part| {
+            let measures: String = measures
+                .iter()
+                .map(|(number, beats)| {
+                    format!(
+                        "<measure number=\"{number}\"><note><pitch><step>C</step><octave>4</octave></pitch><duration>{beats}</duration></note></measure>"
+                    )
+                })
+                .collect();
+            format!("<part id=\"{id}\">{measures}</part>")
+        };
+        let read = |first: Part, second: Part| {
+            let score = format!(
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part><score-part id=\"P2\"><part-name>Flute</part-name></score-part></part-list>{}{}</score-partwise>",
+                part("P1", first),
+                part("P2", second)
+            );
+            read("a.musicxml", score.as_bytes()).map(|_| ())
+        };
+        let mut wrong = Vec::new();
+        let together: [(&str, Part, Part); 7] = [
+            ("the same", &[("1", 4), ("2", 4)], &[("1", 4), ("2", 4)]),
+            ("as many", &[("1", 4), ("2", 4)], &[("7", 4), ("8", 4)]),
+            (
+                "an upbeat in both",
+                &[("0", 1), ("1", 4)],
+                &[("0", 1), ("1", 4)],
+            ),
+            (
+                "an upbeat in both, counted apart",
+                &[("0", 1), ("1", 4)],
+                &[("1", 1), ("2", 4)],
+            ),
+            (
+                "no upbeat in the second",
+                &[("0", 1), ("1", 4), ("2", 4)],
+                &[("1", 4), ("2", 4)],
+            ),
+            (
+                "one left out",
+                &[("1", 4), ("2", 4), ("3", 4)],
+                &[("1", 4), ("3", 4)],
+            ),
+            (
+                "the second ends later",
+                &[("1", 4), ("2", 4)],
+                &[("1", 4), ("2", 4), ("3", 4)],
+            ),
+        ];
+        for (name, first, second) in together {
+            if let Err(why) = read(first, second) {
+                wrong.push(format!("{name}: refused, {why}"));
+            }
+        }
+        let apart: [(&str, Part, Part); 5] = [
+            (
+                "an upbeat in the second only",
+                &[("1", 4), ("2", 4)],
+                &[("0", 1), ("1", 4), ("2", 4)],
+            ),
+            (
+                "an upbeat of the first, its number 1",
+                &[("1", 1), ("2", 4), ("3", 4)],
+                &[("1", 4), ("2", 4)],
+            ),
+            (
+                "an upbeat of the second, its number 1",
+                &[("1", 4), ("2", 4)],
+                &[("1", 1), ("2", 4), ("3", 4)],
+            ),
+            (
+                "other numbers",
+                &[("1", 4), ("2", 4), ("3", 4)],
+                &[("4", 4), ("5", 4)],
+            ),
+            (
+                "a number twice",
+                &[("1", 4), ("1", 4), ("2", 4)],
+                &[("1", 4), ("2", 4)],
+            ),
+        ];
+        for (name, first, second) in apart {
+            match read(first, second) {
+                Err(why) if why.contains("the same measures") => {}
+                read => wrong.push(format!("{name}: {read:?}")),
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// One more of them than a measure may hold, and nothing else.
     #[test]
     fn a_measure_that_holds_too_much_is_refused() {

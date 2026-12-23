@@ -1560,6 +1560,52 @@ mod tests {
         }
     }
 
+    /// What two parts play: when, in milliseconds, and the key.
+    fn heard(first: &[(&str, &str)], second: &[(&str, &str)]) -> Vec<(i64, u8)> {
+        let engraved = parts(first, second);
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let mut heard: Vec<(i64, u8)> = timeline
+            .notes()
+            .iter()
+            .map(|it| (it.on_ms.round() as i64, it.key))
+            .collect();
+        heard.sort_unstable();
+        heard
+    }
+
+    /// An upbeat of a beat, then two whole notes, in both parts.
+    #[test]
+    fn an_upbeat_in_every_part_is_played_before_the_rest() {
+        let upbeat = WHOLE
+            .replace("<duration>4<", "<duration>1<")
+            .replace("<type>whole<", "<type>quarter<");
+        let upbeat = format!("{COUNTED}{upbeat}");
+        let measures = |numbers: [&'static str; 3]| {
+            let [first, second, third] = numbers;
+            [(first, upbeat.as_str()), (second, WHOLE), (third, WHOLE)]
+        };
+        for (first, second) in [
+            (["0", "1", "2"], ["0", "1", "2"]),
+            (["1", "2", "3"], ["1", "2", "3"]),
+            (["0", "1", "2"], ["1", "2", "3"]),
+            (["1", "2", "3"], ["0", "1", "2"]),
+        ] {
+            assert_eq!(
+                heard(&measures(first), &measures(second)),
+                [
+                    (0, 60),
+                    (0, 60),
+                    (500, 60),
+                    (500, 60),
+                    (2_500, 60),
+                    (2_500, 60)
+                ],
+                "{first:?} {second:?}"
+            );
+        }
+    }
+
     /// Each measure is a note of its own, the same in both parts: what is heard, and when, says which
     /// were put together.
     #[test]
@@ -1567,7 +1613,7 @@ mod tests {
         const STEPS: [(&str, u8); 3] = [("C", 0), ("D", 2), ("E", 4)];
         // Of each part, the measures it has: the number, and which of the three it is.
         type Has = &'static [(&'static str, usize)];
-        let cases: [(&str, Has, Has); 8] = [
+        let cases: [(&str, Has, Has); 9] = [
             (
                 "numbered alike",
                 &[("1", 0), ("2", 1), ("3", 2)],
@@ -1599,6 +1645,11 @@ mod tests {
                 &[("1", 0), ("1", 1), ("2", 2)],
             ),
             (
+                "only the first has an upbeat",
+                &[("0", 0), ("1", 1), ("2", 2)],
+                &[("1", 1), ("2", 2)],
+            ),
+            (
                 "the second has no second measure",
                 &[("1", 0), ("2", 1), ("3", 2)],
                 &[("1", 0), ("3", 2)],
@@ -1624,16 +1675,7 @@ mod tests {
             let (above, below) = (held(first, 5), held(second, 4));
             let above: Vec<_> = above.iter().map(|(n, it)| (*n, it.as_str())).collect();
             let below: Vec<_> = below.iter().map(|(n, it)| (*n, it.as_str())).collect();
-            let engraved = parts(&above, &below);
-            let timeline =
-                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
-                    .unwrap();
-            let mut heard: Vec<(i64, u8)> = timeline
-                .notes()
-                .iter()
-                .map(|it| (it.on_ms.round() as i64, it.key))
-                .collect();
-            heard.sort_unstable();
+            let heard = heard(&above, &below);
             // Four beats of half a second each.
             let of = |has: Has, key: u8| {
                 has.iter()
