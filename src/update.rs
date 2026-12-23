@@ -1640,6 +1640,11 @@ pub mod testing {
             std::fs::write(self.here.state.join(CHOICE), "{").unwrap();
         }
 
+        /// The state folder is removed, with what it kept.
+        pub fn forget_state(&self) {
+            std::fs::remove_dir_all(&self.here.state).unwrap();
+        }
+
         /// The build in place is installed again, as `install.sh --channel stable` does.
         pub fn install_again(&self) {
             let version = self.installed();

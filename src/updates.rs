@@ -1119,6 +1119,65 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn stable_chosen_and_not_kept_before_the_update_is_no_channel_lost(cx: &mut TestAppContext) {
+        // The last choice counts: beta, asked for again, is lost all the same.
+        for (choices, lost) in [(&["stable"][..], false), (&["stable", "beta"], true)] {
+            let mut fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+            fake.release("0.4.0", "");
+            fake.keep_no_channel();
+            let before = updates(&fake, false, cx);
+            for &channel in choices {
+                before.update(cx, |updates, cx| updates.follow(channel, cx));
+                cx.run_until_parked();
+            }
+            before.update(cx, |updates, cx| updates.download(cx));
+            cx.run_until_parked();
+            assert_eq!(fake.installed(), "0.4.0");
+            assert_eq!(warning(&before, cx).is_some(), lost, "{choices:?}");
+            fake.start_again();
+            let next = updates(&fake, false, cx);
+            assert_eq!(warning(&next, cx).is_some(), lost, "{choices:?}, then");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_chosen_elsewhere_ends_the_sentence_back_from_a_piece(cx: &mut TestAppContext) {
+        for kept in [true, false] {
+            let mut fake = beta_lost(cx);
+            fake.start_again();
+            let next = updates(&fake, false, cx);
+            assert_eq!(warning(&next, cx), Some(LOST_BEFORE));
+            if kept {
+                fake.keep_channels();
+            }
+            // As `gamme update --channel stable` in a terminal does.
+            assert_eq!(fake.here().follow("stable").is_ok(), kept);
+            next.update(cx, |updates, cx| {
+                updates.set_playing(true, cx);
+                updates.set_playing(false, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(warning(&next, cx), None, "kept: {kept}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_choice_that_could_not_be_read_at_the_update_is_never_said_lost(cx: &mut TestAppContext) {
+        let mut fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        fake.spoil_choice();
+        fake.keep_no_channel();
+        let before = updates(&fake, false, cx);
+        before.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert_eq!(fake.installed(), "0.4.0");
+        // Removed since, it may have been stable all the same.
+        fake.forget_state();
+        fake.start_again();
+        assert_eq!(warning(&updates(&fake, false, cx), cx), None);
+    }
+
+    #[gpui_kit::test]
     fn a_local_build_is_neither_checked_nor_replaced(cx: &mut TestAppContext) {
         let fake = Fake::new("0.1.0", "local", "");
         fake.release("0.4.0", "");
