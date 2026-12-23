@@ -833,7 +833,7 @@ fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::timeline::Timeline;
+    use crate::timeline::{Hand, Timeline};
 
     /// The folder [`engraved_apart`] gives its score in, and takes the answer from.
     const APART: &str = "GAMME_TEST_ENGRAVED_APART";
@@ -1434,6 +1434,362 @@ mod tests {
         let blank = RICH.replace("scale=\"75%\"", "scale=\" 75% \"");
         assert_ne!(blank, RICH);
         assert_eq!(engraved_apart("a.mei", &blank), Ok(Ok(keys.into())));
+    }
+
+    /// Not a test, and here for a while: what the published pieces, and the scores of the tests, are
+    /// played as.
+    #[test]
+    #[ignore]
+    fn the_pieces_as_they_are_played() {
+        use sha2::Digest as _;
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::write(cache.path().join("rich.mei"), RICH).unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("cache")));
+        let mut files = vec![
+            cache.path().join("rich.mei"),
+            fixture("short-dance.mei").into(),
+            fixture("octave-lines.mei").into(),
+            fixture("three-staves.musicxml").into(),
+        ];
+        let scores = concat!(env!("CARGO_MANIFEST_DIR"), "/pieces/scores");
+        let mut pieces: Vec<_> = std::fs::read_dir(scores)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        pieces.sort();
+        files.extend(pieces);
+        for file in files {
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            let Ok((kind, score)) = crate::library::open_score(&file) else {
+                println!("PIECE {name} refused");
+                continue;
+            };
+            let engraved = match engraver.engrave_score(kind, String::from_utf8(score).unwrap()) {
+                Ok(engraved) => engraved,
+                Err(why) => {
+                    println!("PIECE {name} not read: {why}");
+                    continue;
+                }
+            };
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                    .unwrap();
+            let mut all = sha2::Sha256::new();
+            for it in timeline.notes() {
+                let written = timeline.element(it).map(|id| &engraved.written[id]);
+                let line = format!(
+                    "{} {} {} {:?} {} {} {written:?}\n",
+                    it.key, it.on_ms, it.off_ms, it.hand, it.part, it.measure
+                );
+                all.update(line.as_bytes());
+            }
+            let sum: String = all.finalize()[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            println!("PIECE {name} {} {sum}", timeline.notes().len());
+        }
+    }
+
+    /// A score imported into a library, then opened from its file as `gamme <file>` and
+    /// `gamme play <file>` open it: when each note starts, its key and its hand, and the pages.
+    #[allow(clippy::type_complexity)]
+    fn opened(
+        name: &str,
+        score: &str,
+    ) -> std::result::Result<(Vec<(i64, u8, Hand)>, Vec<String>), String> {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join(name);
+        std::fs::write(&file, score).unwrap();
+        crate::library::Library::at(folder.path().join("library"))
+            .import(&file)
+            .map_err(|why| why.to_string())?;
+        let (kind, score) = crate::library::open_score(&file).map_err(|why| why.to_string())?;
+        let engraver = Engraver::start(Some(folder.path().join("cache")));
+        let engraved = engraver.engrave_score(kind, String::from_utf8(score).unwrap())?;
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)?;
+        let notes = timeline.notes().iter();
+        let notes = notes.map(|note| (note.on_ms.round() as i64, note.key, note.hand));
+        Ok((notes.collect(), engraved.pages))
+    }
+
+    /// What is drawn on pages, without the names Verovio makes anew each time.
+    fn drawn(pages: &[String]) -> Vec<String> {
+        let mut before = "";
+        let mut shape = Vec::new();
+        for (index, text) in pages.iter().flat_map(|page| page.split('"').enumerate()) {
+            let name = index % 2 == 1 && before.ends_with("id=");
+            let glyph = index % 2 == 1 && before.ends_with("href=");
+            before = text;
+            if name || glyph {
+                // A glyph's own name comes before the one made for the page.
+                let kept = text.split('-').next().filter(|_| glyph);
+                shape.push(kept.unwrap_or_default().to_owned());
+            } else if !text.contains("<style") {
+                shape.push(text.to_owned());
+            }
+        }
+        shape
+    }
+
+    #[test]
+    fn staves_declared_after_the_start_of_a_part_are_read() {
+        use Hand::{Left, Right};
+        let staves = "<staves>2</staves>";
+        let bass = "<clef number=\"2\"><sign>F</sign><line>4</line></clef>";
+        let late = format!("<attributes>{staves}{bass}</attributes>");
+        let low = |step: &str, octave: u8| {
+            format!(
+                "<note><pitch><step>{step}</step><octave>{octave}</octave></pitch><duration>2</duration><voice>5</voice><type>half</type><staff>2</staff></note>"
+            )
+        };
+        let below = format!(
+            "<backup><duration>4</duration></backup>{}{}",
+            low("C", 3),
+            low("G", 2)
+        );
+        let ends = format!("{below}</measure>");
+        let second = format!("</measure><measure number=\"2\">{late}{WHOLE}{ends}");
+        let first = song("</measure>", &ends);
+        let one = vec![
+            (0, 48, Left),
+            (0, 60, Right),
+            (500, 62, Right),
+            (1000, 43, Left),
+            (1000, 64, Right),
+            (1500, 60, Right),
+        ];
+        let two = vec![
+            (0, 60, Right),
+            (500, 62, Right),
+            (1000, 64, Right),
+            (1500, 60, Right),
+            (2000, 48, Left),
+            (2000, 60, Right),
+            (3000, 43, Left),
+        ];
+        for (name, score, wanted) in [
+            (
+                "before the first note",
+                first.replacen("</attributes>", &format!("</attributes>{late}"), 1),
+                &one,
+            ),
+            (
+                "after the notes of the first staff",
+                first.replacen("<backup>", &format!("{late}<backup>"), 1),
+                &one,
+            ),
+            ("in the second measure", song("</measure>", &second), &two),
+        ] {
+            let (notes, pages) = opened("a.musicxml", &score).expect(name);
+            assert_eq!(&notes, wanted, "{name}");
+            // As the same score that says it at once, its clefs too.
+            let at_once = score.replacen(&late, "", 1).replacen(
+                "</attributes>",
+                &format!("{staves}{bass}</attributes>"),
+                1,
+            );
+            let (_, wanted) = opened("a.musicxml", &at_once).expect(name);
+            assert!(drawn(&pages) == drawn(&wanted), "{name}: drawn otherwise");
+        }
+    }
+
+    /// Staves declared late are counted as those of the start: none, too many, or notes on one more.
+    #[test]
+    fn staves_declared_late_are_bounded() {
+        let late = |staves: &str, staff: &str| {
+            longer(&format!(
+                "<attributes><staves>{staves}</staves></attributes>"
+            ))
+            .replace(
+                "</type></note></measure></part>",
+                &format!("</type><staff>{staff}</staff></note></measure></part>"),
+            )
+        };
+        for (staves, staff) in [("32767", "2"), ("2", "3"), ("0x2", "2"), ("0", "1")] {
+            let engraved = engraved_apart("a.musicxml", &late(staves, staff));
+            let refused = matches!(&engraved, Ok(Err(why)) if why.contains("no score has"));
+            assert!(refused, "{staves}, {staff}: {engraved:?}");
+        }
+    }
+
+    /// The dance with these voices in its measure.
+    fn voiced(voices: &[String]) -> String {
+        let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();
+        let layer = dance.find("<layer").unwrap()..dance.find("</staff>").unwrap();
+        let layers = voices.iter().enumerate();
+        let layers = layers.map(|(n, voice)| format!("<layer n=\"{}\">{voice}</layer>", n + 1));
+        format!(
+            "{}{}{}",
+            &dance[..layer.start],
+            layers.collect::<String>(),
+            &dance[layer.end..]
+        )
+    }
+
+    #[test]
+    fn what_stands_for_what_stands_for_another_is_read() {
+        use Hand::{Left, Right};
+        let note = |pname: &str, oct: u8, dur: u8, more: &str| {
+            format!("<note pname=\"{pname}\" oct=\"{oct}\" dur=\"{dur}\" {more}/>")
+        };
+        // A beam, then a note, all three voices have.
+        let score = |beam: &str, last: &str, turned: bool| {
+            let mut voices = [
+                format!(
+                    "<beam xml:id=\"x\">{}{}</beam>{}{}",
+                    note("c", 4, 8, ""),
+                    note("e", 4, 8, ""),
+                    note("g", 4, 4, ""),
+                    note("c", 5, 2, "xml:id=\"p\"")
+                ),
+                format!(
+                    "<beam xml:id=\"y\" sameas=\"#x\"/>{}{}",
+                    note("g", 3, 4, ""),
+                    note("c", 5, 2, "xml:id=\"q\" sameas=\"#p\"")
+                ),
+                format!(
+                    "<beam sameas=\"#{beam}\"/>{}{}",
+                    note("e", 3, 4, ""),
+                    note("c", 5, 2, &format!("sameas=\"#{last}\""))
+                ),
+            ];
+            if turned {
+                voices.reverse();
+            }
+            voiced(&voices)
+        };
+        let wanted = [
+            (0, 60, Right),
+            (250, 64, Right),
+            (500, 52, Left),
+            (500, 55, Left),
+            (500, 67, Right),
+            (1000, 72, Right),
+        ];
+        let mut wrong = Vec::new();
+        for turned in [false, true] {
+            for (name, beam, last) in [("straight", "x", "p"), ("a chain", "y", "q")] {
+                let notes = opened("a.mei", &score(beam, last, turned)).map(|(notes, _)| notes);
+                if notes.as_deref() != Ok(&wanted) {
+                    wrong.push((name, turned, notes));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+
+        // A long one, on its own.
+        let links = (1..1_000).map(|n| format!("<beam xml:id=\"b{n}\" sameas=\"#b{}\"/>", n - 1));
+        let first = format!(
+            "<beam xml:id=\"b0\">{}{}</beam>",
+            note("c", 4, 8, ""),
+            note("e", 4, 8, "")
+        );
+        let long = voiced(&[first, links.collect()]);
+        let engraved = engraved_apart("a.mei", &long);
+        assert_eq!(engraved, Ok(Ok("[60, 64]".into())));
+    }
+
+    /// What leads back to itself, or stands for more and more: refused before Verovio.
+    #[test]
+    fn what_stands_for_itself_or_for_too_much_is_refused() {
+        let first = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let beam = |id: usize, inside: String| format!("<beam xml:id=\"b{id}\">{inside}</beam>");
+        let of = |id: usize| format!("<beam sameas=\"#b{id}\"/>");
+        let eighths = r#"<note pname="c" oct="4" dur="8"/>"#.repeat(2);
+        let many = |count: usize, each: usize| -> String {
+            let more = (1..count).map(|id| beam(id, of(id - 1).repeat(each)));
+            beam(0, eighths.clone()) + &more.collect::<String>()
+        };
+        let scores = [
+            ("itself", "<beam xml:id=\"a\" sameas=\"#a\"/>".to_owned()),
+            (
+                "one another",
+                "<beam xml:id=\"a\" sameas=\"#b\"/><beam xml:id=\"b\" sameas=\"#a\"/>".to_owned(),
+            ),
+            (
+                "what holds what stands for it",
+                beam(0, of(1)) + &beam(1, of(0)),
+            ),
+            (
+                "the second of a name",
+                format!("<beam xml:id=\"b0\">{eighths}</beam>{}", beam(0, of(0))),
+            ),
+            ("twice as much each time", many(40, 2)),
+            ("one in another, far down", many(5_000, 1)),
+            (
+                "the same large one, again and again",
+                beam(0, eighths.repeat(1_000)) + &of(0).repeat(2_000),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, what) in scores {
+            let engraved = engraved_apart("a.mei", &dance(first, &(what + first)));
+            if !matches!(&engraved, Ok(Err(why)) if why.contains("no score has")) {
+                wrong.push((name, engraved));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn meters_of_a_group_that_do_not_say_their_unit_are_read() {
+        // A whole measure of rest, as long as its meter says, then a note.
+        let rest = |func: &str, meters: &str| {
+            let score = voiced(&["<mRest/>".to_owned()]);
+            let after = r#"</measure><measure n="2"><staff n="1"><layer n="1"><note pname="c" oct="4" dur="4"/></layer></staff></measure>"#;
+            let group = format!("<meterSigGrp func=\"{func}\">{meters}</meterSigGrp>");
+            metered(&score.replacen("</measure>", after, 1), &group)
+        };
+        let common = r#"<meterSig sym="common"/>"#;
+        let cut = r#"<meterSig sym="cut"/>"#;
+        let three = r#"<meterSig count="3"/>"#;
+        let of = |count: u8, unit: u8| format!(r#"<meterSig count="{count}" unit="{unit}"/>"#);
+        let mut wrong = Vec::new();
+        for (func, meters, start, glyph) in [
+            ("mixed", format!("{}{common}", of(3, 4)), 3500, "E08A"),
+            ("mixed", format!("{cut}{}", of(3, 8)), 2750, "E08B"),
+            ("mixed", format!("{three}{}", of(3, 8)), 2250, "E083"),
+            (
+                "interchanging",
+                format!("{}{common}", of(5, 4)),
+                2500,
+                "E08A",
+            ),
+            ("interchanging", format!("{}{cut}", of(2, 8)), 2000, "E08B"),
+            ("interchanging", format!("{cut}{three}"), 2000, "E08B"),
+            (
+                "interchanging",
+                format!("{three}{}", of(6, 8)),
+                1500,
+                "E083",
+            ),
+        ] {
+            let read = opened("a.mei", &rest(func, &meters));
+            let right = read.as_ref().is_ok_and(|(notes, pages)| {
+                // No unit at all was drawn as a number of many figures, a 7 among them.
+                *notes == [(start, 60, Hand::Right)]
+                    && pages[0].contains(glyph)
+                    && !pages[0].contains("E087")
+            });
+            if !right {
+                wrong.push((func, meters, start, read.map(|(notes, _)| notes)));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        for (func, meters) in [
+            ("mixed", "<meterSig/>".to_owned()),
+            ("mixed", r#"<meterSig count="3" unit="0"/>"#.to_owned()),
+            (
+                "interchanging",
+                format!(r#"{common}<meterSig count="3" unit=""/>"#),
+            ),
+        ] {
+            let engraved = engraved_apart("a.mei", &rest(func, &meters));
+            let refused = matches!(&engraved, Ok(Err(why)) if why.contains("no score has"));
+            assert!(refused, "{meters}: {engraved:?}");
+        }
     }
 
     /// A voice of its own for each of `count` notes, all after a long silence.
@@ -2160,6 +2516,9 @@ mod tests {
         assert_eq!(places(&either, third), [(2., 60.)]);
         let mixed = group("mixed", [(3, 8), (2, 4)]);
         assert_eq!(places(&mixed, third), [(1., 60.)]);
+        // One of the group that says no unit counts in quarters, whatever came before.
+        let silent = r#"<meterSig count="2" unit="2"/><meterSigGrp func="mixed"><meterSig count="3"/><meterSig count="1" unit="2"/></meterSigGrp>"#;
+        assert_eq!(places(silent, third), [(2., 60.)]);
 
         // On a chord, after a tempo said between two measures.
         let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();

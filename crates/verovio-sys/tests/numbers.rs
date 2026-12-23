@@ -255,6 +255,21 @@ fn notes_named_as_their_copies() {
     drawn("copies", &score("", &format!("{notes}{again}")));
 }
 
+/// A part that says how many staves it has once it has started: at its first notes, or later.
+#[test]
+fn staves_declared_late() {
+    let late = "<attributes><staves>2</staves><clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>";
+    let below = NOTE.replace("</type>", "</type><staff>2</staff>");
+    let next = format!("{NOTE}</measure><measure number=\"2\">{late}{NOTE}{below}");
+    all_drawn(&[
+        ("staves-first", score("", &format!("{late}{NOTE}{below}"))),
+        ("staves-after", score("", &format!("{NOTE}{late}{below}"))),
+        ("staves-next", score("", &next)),
+        // The clef comes after notes of its staff.
+        ("staves-clef", score("", &format!("{next}{late}{below}"))),
+    ]);
+}
+
 /// An MEI score of one measure: what its layer holds, and what comes after its staff.
 fn mei(layer: &str, after: &str) -> String {
     format!(
@@ -314,6 +329,45 @@ fn what_stands_for_another_kind() {
             .replace("<staff n", "<staff xml:id=\"s\" n");
         (name, score)
     }));
+}
+
+/// What stands for an element that stands for another, of its kind or not, there or not.
+#[test]
+fn what_stands_for_what_stands_for_another() {
+    let beam = r#"<beam xml:id="g"><note pname="c" oct="4" dur="8"/><note pname="d" oct="4" dur="8"/></beam>"#;
+    let scores = [
+        ("chain", r##"<beam xml:id="h" sameas="#g"/><beam sameas="#h"/>"##),
+        ("chain-forward", r##"<beam sameas="#h"/><beam xml:id="h" sameas="#g"/>"##),
+        ("chain-kind", r##"<note xml:id="h" sameas="#g"/><note sameas="#h"/>"##),
+        ("chain-kinds", r##"<beam xml:id="h" sameas="#a"/><beam sameas="#h"/>"##),
+        ("chain-nowhere", r##"<beam xml:id="h" sameas="#none"/><beam sameas="#h"/>"##),
+        ("chain-rest", r##"<rest xml:id="r" dur="4"/><rest xml:id="h" sameas="#r"/><rest sameas="#h"/>"##),
+    ];
+    all_drawn(&scores.map(|(name, what)| (name, mei(&format!("{PAIR}{beam}{what}"), ""))));
+}
+
+/// The meters of a group that do not say what they count.
+#[test]
+fn meters_of_no_unit() {
+    let mut scores = Vec::new();
+    for func in ["mixed", "interchanging", "alternating"] {
+        for (name, meters) in [
+            ("sign", r#"<meterSig count="3" unit="4"/><meterSig sym="cut"/>"#),
+            ("signs", r#"<meterSig sym="common"/><meterSig sym="cut"/>"#),
+            ("count", r#"<meterSig count="3"/><meterSig count="6" unit="8"/>"#),
+            ("nothing", "<meterSig/><meterSig/>"),
+            ("zero", r#"<meterSig count="3" unit="0"/><meterSig count="3" unit="4"/>"#),
+        ] {
+            let group = format!("<scoreDef><meterSigGrp func=\"{func}\">{meters}</meterSigGrp>");
+            let score = mei(PAIR, "").replace("<scoreDef meter.count=\"4\" meter.unit=\"4\">", &group);
+            scores.push((format!("meter-{func}-{name}"), score));
+        }
+    }
+    let scores: Vec<_> = scores
+        .iter()
+        .map(|(name, score)| (name.as_str(), score.clone()))
+        .collect();
+    all_drawn(&scores);
 }
 
 /// What is placed on a group of notes, which has no place of its own.
