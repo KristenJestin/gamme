@@ -1190,6 +1190,7 @@ mod tests {
                 ),
             ),
             ("a string far away", tablature("2000000000", "0")),
+            ("a fret no neck has", tablature("1", "101")),
             (
                 "a measure gone back from, then on for ever",
                 song("<note>", &back),
@@ -1248,6 +1249,481 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A voice of its own for each of `count` notes, all after a long silence.
+    fn voices(count: usize) -> String {
+        let voice = |n| {
+            let note = WHOLE.replace("</duration>", &format!("</duration><voice>{n}</voice>"));
+            format!("{note}<backup><duration>4</duration></backup>")
+        };
+        let all: String = (1..=count).map(voice).collect();
+        longer(&format!("<forward><duration>900</duration></forward>{all}"))
+    }
+
+    /// Small files that ask for more than a score holds: refused before Verovio.
+    #[test]
+    fn a_score_that_asks_for_too_much_is_refused_before_verovio() {
+        let rest = "<note><rest/><duration>4</duration></note>";
+        let measures = |count: usize, of: &dyn Fn(usize) -> String| -> String {
+            let measure = |n| format!("<measure number=\"{n}\">{}</measure>", of(n));
+            let all: String = (2..count).map(measure).collect();
+            song("</part>", &format!("{all}</part>"))
+        };
+        let own =
+            |n: usize| WHOLE.replace("</duration>", &format!("</duration><voice>{n}</voice>"));
+        let sung = |n: usize| {
+            let lyric = format!("<lyric number=\"{n}\"><text>la</text></lyric></note>");
+            WHOLE.replace("</note>", &lyric)
+        };
+        let scores = [
+            ("too many voices", voices(100)),
+            (
+                "voices in hexadecimal",
+                voices(1_500).replace("<voice>", "<voice>0x"),
+            ),
+            ("a voice for each measure", measures(10_000, &own)),
+            ("a line of words for each measure", measures(10_000, &sung)),
+            (
+                "too many dots",
+                song("</type>", &format!("</type>{}", "<dot/>".repeat(100_000))),
+            ),
+            (
+                "too many staves in all",
+                measures(19_000, &|_| rest.into()).replacen("<key>", "<staves>16</staves><key>", 1),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, score) in scores {
+            let engraved = engraved_apart("a.musicxml", &score);
+            if !matches!(&engraved, Ok(Err(why)) if why.contains("no score has")) {
+                wrong.push((name, engraved));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// What only Verovio can count, as it reads: it gives up.
+    #[test]
+    fn a_score_that_makes_verovio_write_without_end_is_refused() {
+        let time = |way: &str, lasts: u32| format!("<{way}><duration>{lasts}</duration></{way}>");
+        let short = WHOLE.replace("<duration>4<", "<duration>0<");
+        let again = format!(
+            "{short}{}{short}{}",
+            time("forward", 900),
+            time("backup", 900)
+        );
+        let slashes = format!(
+            "<attributes><time><beats>1000</beats><beat-type>4</beat-type></time><measure-style><slash type=\"start\"/></measure-style></attributes>{}",
+            "<note><rest/><duration>0</duration></note>".repeat(1_900)
+        );
+        let repeated: String = (2..600)
+            .map(|n| {
+                format!("<measure number=\"{n}\">{WHOLE}<barline location=\"right\"><repeat direction=\"backward\" times=\"32\"/></barline></measure>")
+            })
+            .collect();
+        let scores = [
+            ("a voice back and forth", longer(&again.repeat(900))),
+            ("beats without end", longer(&slashes)),
+            (
+                "repeats of repeats",
+                song("</part>", &format!("{repeated}</part>")),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, score) in scores {
+            let engraved = engraved_apart("a.musicxml", &score);
+            if !matches!(&engraved, Ok(Err(why)) if why.contains("cannot read this score")) {
+                wrong.push((name, engraved));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// What a measure gives more of than it seems: refused, or read to its end.
+    #[test]
+    fn a_score_that_multiplies_what_it_holds_ends() {
+        let quick = WHOLE.replace("<duration>4<", "<duration>0<");
+        let tied = |kind: &str, count: usize| {
+            let ties = format!("<tied type=\"{kind}\"/>").repeat(count);
+            quick.replace("</note>", &format!("<notations>{ties}</notations></note>"))
+        };
+        let ties = format!(
+            "{}{}{}",
+            tied("start", 20_000),
+            tied("start", 1).replace("<step>C<", "<step>D<"),
+            tied("stop", 20_000)
+        );
+        let trembling = WHOLE.replace("<duration>4<", "<duration>1<").replace(
+            "</note>",
+            "<time-modification><actual-notes>32767</actual-notes><normal-notes>1</normal-notes></time-modification><notations><tuplet type=\"start\"/><tuplet type=\"stop\"/><ornaments><tremolo>3</tremolo></ornaments></notations></note>",
+        );
+        let clef = "<attributes><clef><sign>F</sign><line>4</line></clef></attributes>";
+        let clefs = voices(60).replace(
+            "<forward><duration>900</duration></forward>",
+            &clef.repeat(30_000),
+        );
+        let nowhere = format!(
+            "<barline location=\"left\"><ending number=\"\" type=\"start\"/></barline><sound coda=\"c\"/><sound tocoda=\"c\" time-only=\"0\"/>{WHOLE}<barline location=\"right\"><ending number=\"\" type=\"stop\"/></barline></measure><measure number=\"3\">"
+        );
+        let named = "a".repeat(20_000);
+        let notes: String = (0..200)
+            .map(|n| quick.replace("<note", &format!("<note id=\"{named}{n}\"")))
+            .collect();
+        let named = longer(&notes).replace(
+            "</measure>",
+            "<barline location=\"right\"><repeat direction=\"backward\" times=\"32\"/></barline></measure>",
+        );
+        let mut ended = Vec::new();
+        for (name, score) in [
+            ("ties by the thousand", longer(&ties)),
+            ("notes that tremble", longer(&trembling.repeat(900))),
+            ("clefs for every voice", clefs),
+            ("an ending that leads to itself", longer(&nowhere)),
+            ("notes of long names", named),
+        ] {
+            match engraved_apart("a.musicxml", &score) {
+                // It took all the memory there was, which only a test bounds.
+                Ok(Err(why)) if why.contains("alloc") => ended.push(format!("{name}: {why}")),
+                Ok(_) => {}
+                Err(how) => ended.push(format!("{name}: {how}")),
+            }
+        }
+        assert!(ended.is_empty(), "{ended:#?}");
+    }
+
+    /// Its number was read as a part of a question to the file.
+    #[test]
+    fn an_ending_whose_number_holds_a_quote_is_drawn() {
+        let ending = |at: &str, kind: &str| {
+            format!(
+                "<barline location=\"{at}\"><ending number=\"one's\" type=\"{kind}\"/></barline>"
+            )
+        };
+        let score = longer(&format!(
+            "{}{WHOLE}{}",
+            ending("left", "start"),
+            ending("right", "stop")
+        ));
+        let engraved = engraved_apart("a.musicxml", &score);
+        assert!(matches!(engraved, Ok(Ok(_))), "{engraved:?}");
+    }
+
+    /// Each beat repeats the one before it: the notes were those of a quarter, twice an eighth's, and
+    /// doubled with each.
+    #[test]
+    fn beats_of_an_eighth_are_repeated_without_doubling() {
+        let slashes = "<attributes><divisions>2</divisions><time><beats>40</beats><beat-type>8</beat-type></time></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>eighth</type></note><attributes><measure-style><slash type=\"start\"/></measure-style></attributes><note><rest/><duration>39</duration></note>";
+        let engraved = engraved_apart("a.musicxml", &longer(slashes));
+        assert!(matches!(engraved, Ok(Ok(_))), "{engraved:?}");
+    }
+
+    /// Numbers far from what they place: drawn or refused, and Gamme goes on.
+    #[test]
+    fn a_number_far_from_its_score_closes_nothing() {
+        let direction = |offset: &str| {
+            format!(
+                "<direction><direction-type><words>slow</words></direction-type><offset>{offset}</offset><sound tempo=\"60\"/></direction>"
+            )
+        };
+        let bare = |score: String| score.replace("<divisions>1</divisions>", "");
+        let sound = |tempo: &str| format!("<sound tempo=\"{tempo}\"/>");
+        let scores = [
+            ("an offset far ahead", longer(&direction("2000000000"))),
+            ("an offset far behind", longer(&direction("-2000000000"))),
+            (
+                "an offset past what is counted",
+                longer(&format!("{WHOLE}{}", direction("2147483647"))),
+            ),
+            ("no divisions", bare(longer(&direction("3")))),
+            (
+                "no divisions, and a note too short for them",
+                bare(longer(&direction("3"))).replace("<type>quarter", "<type>breve"),
+            ),
+            (
+                "no divisions, and a time that passes",
+                bare(song(
+                    "<note>",
+                    &format!(
+                        "<forward><duration>9000</duration></forward>{}<note>",
+                        direction("0")
+                    ),
+                )),
+            ),
+            ("a clef far below", song("<line>2<", "<line>32000<")),
+            ("a clef far above", song("<line>2<", "<line>-32000<")),
+            (
+                "a rest far above",
+                longer(
+                    "<note><rest><display-step>C</display-step><display-octave>200000000</display-octave></rest><duration>1</duration><type>quarter</type></note>",
+                ),
+            ),
+            (
+                "a drum far above",
+                longer(
+                    "<note><unpitched><display-step>C</display-step><display-octave>200000000</display-octave></unpitched><duration>1</duration><type>quarter</type></note>",
+                ),
+            ),
+            (
+                "a tempo of nearly none",
+                longer(&sound("0.00000000000000000000000000001")),
+            ),
+            (
+                "a tempo without end",
+                longer(&sound("100000000000000000000000000000")),
+            ),
+            (
+                "a staff of no size",
+                song(
+                    "</clef>",
+                    "</clef><staff-details><staff-size>0</staff-size></staff-details>",
+                ),
+            ),
+            (
+                "a repeat on a staff of no size",
+                song(
+                    "</clef>",
+                    "</clef><staff-details><staff-size>1</staff-size></staff-details>",
+                )
+                .replace(
+                    "</measure>",
+                    "<barline location=\"right\"><repeat direction=\"backward\"/></barline></measure>",
+                ),
+            ),
+            (
+                "a staff far too large",
+                song(
+                    "</clef>",
+                    "</clef><staff-details><staff-size>2000000000</staff-size></staff-details>",
+                ),
+            ),
+            (
+                "a part played far above",
+                song(
+                    "</clef>",
+                    "</clef><transpose><chromatic>2000000000</chromatic></transpose>",
+                ),
+            ),
+            (
+                "a tuplet of too many",
+                song(
+                    "</type>",
+                    "</type><time-modification><actual-notes>32749</actual-notes><normal-notes>32719</normal-notes></time-modification><notations><tuplet type=\"start\"/></notations>",
+                ),
+            ),
+        ];
+        let mut ended = Vec::new();
+        for (name, score) in scores {
+            if let Err(how) = engraved_apart("a.musicxml", &score) {
+                ended.push(format!("{name}: {how}"));
+            }
+        }
+        assert!(ended.is_empty(), "{ended:#?}");
+    }
+
+    /// Two parts of these measures, each its number and what it holds.
+    fn parts(first: &[(&str, &str)], second: &[(&str, &str)]) -> Engraved {
+        let part = |id: &str, measures: &[(&str, &str)]| {
+            let measures: String = measures
+                .iter()
+                .map(|(n, held)| format!("<measure number=\"{n}\">{held}</measure>"))
+                .collect();
+            format!("<part id=\"{id}\">{measures}</part>")
+        };
+        let score = format!(
+            "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part><score-part id=\"P2\"><part-name>Flute</part-name></score-part></part-list>{}{}</score-partwise>",
+            part("P1", first),
+            part("P2", second)
+        );
+        let cache = tempfile::tempdir().unwrap();
+        Engraver::start(Some(cache.path().into()))
+            .engrave_score(Kind::MusicXml, score)
+            .unwrap()
+    }
+
+    /// How many measures two parts play, and how many notes start with each.
+    fn together(first: &[(&str, &str)], second: &[(&str, &str)]) -> Vec<usize> {
+        let engraved = parts(first, second);
+        let starts = engraved.events.iter().filter(|it| it.measure_on.is_some());
+        starts.map(|it| it.on.len()).collect()
+    }
+
+    const COUNTED: &str = "<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>";
+
+    #[test]
+    fn parts_are_put_together_whatever_the_numbers_of_their_measures() {
+        let start = format!("{COUNTED}{WHOLE}");
+        let first = [("1", start.as_str()), ("2", WHOLE)];
+        for numbers in [["5", "6"], ["2", "1"], ["", ""]] {
+            let second = [(numbers[0], start.as_str()), (numbers[1], WHOLE)];
+            assert_eq!(together(&first, &second), [2, 2], "{numbers:?}");
+        }
+    }
+
+    /// What two parts play: when, in milliseconds, and the key.
+    fn heard(first: &[(&str, &str)], second: &[(&str, &str)]) -> Vec<(i64, u8)> {
+        let engraved = parts(first, second);
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let mut heard: Vec<(i64, u8)> = timeline
+            .notes()
+            .iter()
+            .map(|it| (it.on_ms.round() as i64, it.key))
+            .collect();
+        heard.sort_unstable();
+        heard
+    }
+
+    /// An upbeat of a beat, then two whole notes, in both parts.
+    #[test]
+    fn an_upbeat_in_every_part_is_played_before_the_rest() {
+        let upbeat = WHOLE
+            .replace("<duration>4<", "<duration>1<")
+            .replace("<type>whole<", "<type>quarter<");
+        let upbeat = format!("{COUNTED}{upbeat}");
+        let measures = |numbers: [&'static str; 3]| {
+            let [first, second, third] = numbers;
+            [(first, upbeat.as_str()), (second, WHOLE), (third, WHOLE)]
+        };
+        for (first, second) in [
+            (["0", "1", "2"], ["0", "1", "2"]),
+            (["1", "2", "3"], ["1", "2", "3"]),
+            (["0", "1", "2"], ["1", "2", "3"]),
+            (["1", "2", "3"], ["0", "1", "2"]),
+        ] {
+            assert_eq!(
+                heard(&measures(first), &measures(second)),
+                [
+                    (0, 60),
+                    (0, 60),
+                    (500, 60),
+                    (500, 60),
+                    (2_500, 60),
+                    (2_500, 60)
+                ],
+                "{first:?} {second:?}"
+            );
+        }
+    }
+
+    /// Each measure is a note of its own, the same in both parts: what is heard, and when, says which
+    /// were put together.
+    #[test]
+    fn the_notes_of_two_parts_are_played_where_each_has_them() {
+        const STEPS: [(&str, u8); 3] = [("C", 0), ("D", 2), ("E", 4)];
+        // Of each part, the measures it has: the number, and which of the three it is.
+        type Has = &'static [(&'static str, usize)];
+        let cases: [(&str, Has, Has); 9] = [
+            (
+                "numbered alike",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("1", 0), ("2", 1), ("3", 2)],
+            ),
+            (
+                "numbered apart",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("7", 0), ("8", 1), ("9", 2)],
+            ),
+            (
+                "the first counts from 0",
+                &[("0", 0), ("1", 1), ("2", 2)],
+                &[("1", 0), ("2", 1), ("3", 2)],
+            ),
+            (
+                "the second counts from 0",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("0", 0), ("1", 1), ("2", 2)],
+            ),
+            (
+                "the first gives a number twice",
+                &[("1", 0), ("1", 1), ("2", 2)],
+                &[("1", 0), ("2", 1), ("3", 2)],
+            ),
+            (
+                "the second gives a number twice",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("1", 0), ("1", 1), ("2", 2)],
+            ),
+            (
+                "only the first has an upbeat",
+                &[("0", 0), ("1", 1), ("2", 2)],
+                &[("1", 1), ("2", 2)],
+            ),
+            (
+                "the second has no second measure",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("1", 0), ("3", 2)],
+            ),
+            (
+                "the second has no first measure",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("2", 1), ("3", 2)],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, first, second) in cases {
+            let held = |has: Has, octave: u8| -> Vec<(&str, String)> {
+                let measure = |(index, &(number, which)): (usize, &(&'static str, usize))| {
+                    let note = WHOLE
+                        .replace("<step>C<", &format!("<step>{}<", STEPS[which].0))
+                        .replace("<octave>4<", &format!("<octave>{octave}<"));
+                    let start = if index == 0 { COUNTED } else { "" };
+                    (number, format!("{start}{note}"))
+                };
+                has.iter().enumerate().map(measure).collect()
+            };
+            let (above, below) = (held(first, 5), held(second, 4));
+            let above: Vec<_> = above.iter().map(|(n, it)| (*n, it.as_str())).collect();
+            let below: Vec<_> = below.iter().map(|(n, it)| (*n, it.as_str())).collect();
+            let heard = heard(&above, &below);
+            // Four beats of half a second each.
+            let of = |has: Has, key: u8| {
+                has.iter()
+                    .map(move |&(_, which)| (which as i64 * 2_000, key + STEPS[which].1))
+            };
+            let mut expected: Vec<(i64, u8)> = of(first, 72).chain(of(second, 60)).collect();
+            expected.sort_unstable();
+            if heard != expected {
+                wrong.push(format!("{name}: {heard:?}, not {expected:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The song, then `count` measures of slashes, `beats` in each.
+    fn slashes(count: usize, beats: usize) -> String {
+        let start = format!(
+            "<attributes><time><beats>{beats}</beats><beat-type>4</beat-type></time><measure-style><slash type=\"start\"/></measure-style></attributes>"
+        );
+        let rest = format!("<note><rest/><duration>{beats}</duration></note>");
+        let measures: String = (0..count)
+            .map(|n| {
+                let start = if n == 0 { start.as_str() } else { "" };
+                format!("<measure number=\"{}\">{start}{rest}</measure>", n + 2)
+            })
+            .collect();
+        song("</part>", &format!("{measures}</part>"))
+    }
+
+    /// Just under 10,000 slashes are played, and just over are stopped.
+    #[test]
+    fn slashes_are_played_up_to_their_bound() {
+        let played = |count: usize| match engraved_apart("a.musicxml", &slashes(count, 40)) {
+            Ok(Ok(_)) => "played".to_owned(),
+            Ok(Err(how)) | Err(how) => how,
+        };
+        assert_eq!(played(249), "played");
+        let over = played(251);
+        assert!(over.contains("silences never end"), "{over}");
+    }
+
+    #[test]
+    fn a_rest_of_no_measure_moves_no_other() {
+        let none = format!(
+            "{COUNTED}<attributes><measure-style><multiple-rest>0</multiple-rest></measure-style></attributes><note><rest/><duration>4</duration></note>"
+        );
+        let measures = [("1", none.as_str()), ("2", WHOLE), ("3", WHOLE)];
+        assert_eq!(together(&measures, &measures), [0, 2, 2]);
     }
 
     /// Its reader runs the tools a text names, which open files.

@@ -214,7 +214,90 @@ fn too_much(document: &Document) -> Option<&'static str> {
         true => mei_makes_sense(document),
         false => musicxml_makes_sense(document),
     };
-    (!sound).then_some("holds a number or a reference that no score has")
+    if !sound {
+        return Some("holds a number or a reference that no score has");
+    }
+    (!parts_go_together(document)).then_some(
+        "has parts that do not hold the same measures, and whose numbers do not say which go together",
+    )
+}
+
+/// Whether Verovio puts the measures of the parts together as they are played: by their place when a
+/// part has as many as the first (`build.rs` of verovio-sys), else by their numbers. Those of a part
+/// with an upbeat the other lacks may lead a measure astray: they are to say it all.
+fn parts_go_together(document: &Document) -> bool {
+    /// A measure's number, and how long it is, in quarter notes.
+    type Measure<'a> = (&'a str, f64);
+    fn by_number(first: &[Measure], part: &[Measure]) -> bool {
+        let places: HashMap<_, _> = first
+            .iter()
+            .enumerate()
+            .map(|(place, (number, _))| (*number, place))
+            .collect();
+        let numbers: HashSet<_> = part.iter().map(|(number, _)| *number).collect();
+        if places.len() < first.len() || numbers.len() < part.len() {
+            return false;
+        }
+        // One that goes on after the end of the first, or that lacks some of its measures.
+        let follows = if part.len() > first.len() {
+            first.iter().zip(part).all(|(one, other)| one.0 == other.0)
+        } else {
+            let found: Option<Vec<_>> = part.iter().map(|(number, _)| places.get(number)).collect();
+            found.is_some_and(|found| found.is_sorted())
+        };
+        // An upbeat is shorter than the measure of its number in a part that has none.
+        let as_long = |number: &str| {
+            let of = |part: &[Measure]| part.iter().find(|it| it.0 == number).map(|it| it.1);
+            of(first)
+                .zip(of(part))
+                .is_none_or(|(one, other)| (one - other).abs() < 1e-6)
+        };
+        follows && as_long(first[0].0) && as_long(part[0].0)
+    }
+
+    let root = document.root_element();
+    let named = |id| {
+        root.children()
+            .find(|node| is(node, "part") && node.attribute("id") == id)
+    };
+    // They are read in the order of the list. How many divisions make a quarter note is said once for
+    // all of them, or again.
+    let mut divisions = 1;
+    let mut parts = document
+        .descendants()
+        .filter(|node| is(node, "score-part"))
+        .filter_map(|listed| named(listed.attribute("id")))
+        .map(|part| {
+            let mut measures: Vec<Measure> = Vec::new();
+            for measure in part.children().filter(|node| is(node, "measure")) {
+                let number = measure.attribute("number").unwrap_or_default();
+                measures.push((number, lasts(measure, &mut divisions)));
+            }
+            measures
+        })
+        .filter(|part| !part.is_empty());
+    let Some(first) = parts.next() else {
+        return true;
+    };
+    parts.all(|part| part.len() == first.len() || by_number(&first, &part))
+}
+
+/// How long a measure is, in quarter notes: as far as what it holds goes.
+fn lasts(measure: Node, divisions: &mut i64) -> f64 {
+    let (mut at, mut end) = (0.0_f64, 0.0_f64);
+    for node in measure.children() {
+        let said = |name: &str| child(node, name).and_then(number);
+        let long = said("duration").unwrap_or(0) as f64 / *divisions as f64;
+        match node.tag_name().name() {
+            "attributes" => *divisions = said("divisions").unwrap_or(*divisions).max(1),
+            "backup" => at = (at - long).max(0.0),
+            "forward" => at += long,
+            "note" if child(node, "chord").is_none() => at += long,
+            _ => {}
+        }
+        end = end.max(at);
+    }
+    end
 }
 
 /// The number a text starts with, as Verovio's parser reads it: 0 for none, as after a blank that is
@@ -273,6 +356,23 @@ fn musicxml_makes_sense(document: &Document) -> bool {
     const MAX_OPENED: usize = 1_000;
     /// The last string of an instrument, and the last fret: a harp has under fifty.
     const MAX_STRING: i64 = 100;
+    /// The most voices of a part in a measure: programs give four to each staff.
+    const MAX_VOICES: usize = 64;
+    /// The most voices of all the parts, and the most lines of words under them: Verovio goes
+    /// through all the score for each. A large orchestra has some two hundred voices.
+    const MAX_LINES: usize = 1_000;
+    /// The most staves of all the measures, each with something on it: a long movement for a large
+    /// orchestra has under a hundred thousand.
+    const MAX_DRAWN: i64 = 200_000;
+    /// The most dots of a note.
+    const MAX_DOTS: usize = 10;
+    /// The most of all that a part has in a measure, notes included; of those the measure is gone
+    /// through for each; and of the ties of its notes, two for each.
+    const MAX_HELD: usize = 10_000;
+    const MAX_CHANGES: usize = 2_000;
+    const MAX_TIES: usize = 4_000;
+    /// The most notes in the time of others.
+    const MAX_RATIO: i64 = 1_000;
 
     // It reads the names as they are written: a prefixed one is another element for it.
     let input = document.input_text();
@@ -301,7 +401,9 @@ fn musicxml_makes_sense(document: &Document) -> bool {
     let mut all = 0;
     // How many make a quarter note: said once for all the parts, or again.
     let mut divisions = None;
-    for part in parts {
+    let mut drawn = 0;
+    let (mut voices, mut words) = (HashSet::new(), HashSet::new());
+    for (which, part) in parts.into_iter().enumerate() {
         let measures: Vec<_> = part.children().filter(|node| is(node, "measure")).collect();
         let staves = measures
             .first()
@@ -311,12 +413,39 @@ fn musicxml_makes_sense(document: &Document) -> bool {
         let Some(staves) = staves.filter(|_| measures.len() <= MAX_MEASURES) else {
             return false;
         };
+        drawn += staves * measures.len() as i64;
+        if drawn > MAX_DRAWN {
+            return false;
+        }
         for measure in measures {
+            let mut here = HashSet::new();
             let (mut at, mut notes, mut opened) = (0, 0, 0);
+            let (mut held, mut changes, mut ties) = (0, 0, 0);
             // The time of all it holds, chords included: Verovio's own count is of 32 bits.
             let mut lasting = 0;
             for node in measure.children() {
                 let name = node.tag_name().name();
+                // A voice is one of a staff, and a word's too makes one.
+                let said = |name: &str| child(node, name).map_or(Some(1), number);
+                let (Some(staff), Some(voice)) = (said("staff"), said("voice")) else {
+                    return false;
+                };
+                // More than it can say, or in hexadecimal: Verovio reads another there.
+                if voice == i64::MAX {
+                    return false;
+                }
+                // Verovio keeps 16 bits of it, and takes none below 1.
+                let voice = voice.clamp(i32::MIN.into(), i32::MAX.into()) as i16;
+                let voice = voice.max(1);
+                held += usize::from(node.is_element());
+                here.insert((staff, voice));
+                voices.insert((which, staff, voice));
+                for lyric in node.children().filter(|node| is(node, "lyric")) {
+                    words.insert((which, staff, voice, lyric.attribute("number")));
+                }
+                if here.len() > MAX_VOICES || voices.len().max(words.len()) > MAX_LINES {
+                    return false;
+                }
                 match name {
                     "attributes" => {
                         for said in node.children().filter(|node| is(node, "divisions")) {
@@ -357,6 +486,12 @@ fn musicxml_makes_sense(document: &Document) -> bool {
                 let sound = match node.tag_name().name() {
                     "staff" => holds(1..=staves),
                     "string" | "fret" => holds(0..=MAX_STRING),
+                    "note" => {
+                        let dots = node.children().filter(|node| is(node, "dot"));
+                        dots.count() <= MAX_DOTS
+                    }
+                    // The clef's: what is written is drawn as far from the staff.
+                    "line" => holds(-10..=20),
                     "beat-type" => holds(1..=1_024),
                     // "3+2" too.
                     "beats" => {
@@ -370,11 +505,20 @@ fn musicxml_makes_sense(document: &Document) -> bool {
                         child(node, "beats").is_some() && child(node, "beat-type").is_some()
                     }
                     // What is drawn as many times: ledger lines, and lines of the staff.
-                    "octave" => holds(0..=9),
+                    "octave" | "display-octave" => holds(0..=9),
                     "staff-lines" => holds(0..=20),
                     "multiple-rest" => holds(0..=10_000),
                     "repeat" => (0..=32).contains(&said("times")),
                     "print" => (0..=1_000).contains(&said("blank-page")),
+                    "actual-notes" | "normal-notes" | "tuplet-number" => holds(0..=MAX_RATIO),
+                    "attributes" | "clef" | "ending" | "octave-shift" => {
+                        changes += 1;
+                        true
+                    }
+                    "tied" => {
+                        ties += 1;
+                        true
+                    }
                     "tuplet" => {
                         opened += usize::from(starts(&node));
                         true
@@ -395,6 +539,9 @@ fn musicxml_makes_sense(document: &Document) -> bool {
             }
             all += notes;
             if notes > MAX_CROWD || opened > MAX_OPENED || all > MAX_NOTES {
+                return false;
+            }
+            if held > MAX_HELD || changes > MAX_CHANGES || ties > MAX_TIES {
                 return false;
             }
         }
@@ -899,6 +1046,140 @@ mod tests {
         for why in [mei(10_000).unwrap_err(), musicxml(10_000).unwrap_err()] {
             assert!(why.contains("too many octave lines"), "{why}");
         }
+    }
+
+    /// Each measure is its number and its beats.
+    #[test]
+    fn parts_of_other_measures_are_read_when_their_numbers_say_which() {
+        type Part = &'static [(&'static str, u8)];
+        let part = |id: &str, measures: Part| {
+            let measures: String = measures
+                .iter()
+                .map(|(number, beats)| {
+                    format!(
+                        "<measure number=\"{number}\"><note><pitch><step>C</step><octave>4</octave></pitch><duration>{beats}</duration></note></measure>"
+                    )
+                })
+                .collect();
+            format!("<part id=\"{id}\">{measures}</part>")
+        };
+        let read = |first: Part, second: Part| {
+            let score = format!(
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part><score-part id=\"P2\"><part-name>Flute</part-name></score-part></part-list>{}{}</score-partwise>",
+                part("P1", first),
+                part("P2", second)
+            );
+            read("a.musicxml", score.as_bytes()).map(|_| ())
+        };
+        let mut wrong = Vec::new();
+        let together: [(&str, Part, Part); 7] = [
+            ("the same", &[("1", 4), ("2", 4)], &[("1", 4), ("2", 4)]),
+            ("as many", &[("1", 4), ("2", 4)], &[("7", 4), ("8", 4)]),
+            (
+                "an upbeat in both",
+                &[("0", 1), ("1", 4)],
+                &[("0", 1), ("1", 4)],
+            ),
+            (
+                "an upbeat in both, counted apart",
+                &[("0", 1), ("1", 4)],
+                &[("1", 1), ("2", 4)],
+            ),
+            (
+                "no upbeat in the second",
+                &[("0", 1), ("1", 4), ("2", 4)],
+                &[("1", 4), ("2", 4)],
+            ),
+            (
+                "one left out",
+                &[("1", 4), ("2", 4), ("3", 4)],
+                &[("1", 4), ("3", 4)],
+            ),
+            (
+                "the second ends later",
+                &[("1", 4), ("2", 4)],
+                &[("1", 4), ("2", 4), ("3", 4)],
+            ),
+        ];
+        for (name, first, second) in together {
+            if let Err(why) = read(first, second) {
+                wrong.push(format!("{name}: refused, {why}"));
+            }
+        }
+        let apart: [(&str, Part, Part); 5] = [
+            (
+                "an upbeat in the second only",
+                &[("1", 4), ("2", 4)],
+                &[("0", 1), ("1", 4), ("2", 4)],
+            ),
+            (
+                "an upbeat of the first, its number 1",
+                &[("1", 1), ("2", 4), ("3", 4)],
+                &[("1", 4), ("2", 4)],
+            ),
+            (
+                "an upbeat of the second, its number 1",
+                &[("1", 4), ("2", 4)],
+                &[("1", 1), ("2", 4), ("3", 4)],
+            ),
+            (
+                "other numbers",
+                &[("1", 4), ("2", 4), ("3", 4)],
+                &[("4", 4), ("5", 4)],
+            ),
+            (
+                "a number twice",
+                &[("1", 4), ("1", 4), ("2", 4)],
+                &[("1", 4), ("2", 4)],
+            ),
+        ];
+        for (name, first, second) in apart {
+            match read(first, second) {
+                Err(why) if why.contains("the same measures") => {}
+                read => wrong.push(format!("{name}: {read:?}")),
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// One more of them than a measure may hold, and nothing else.
+    #[test]
+    fn a_measure_that_holds_too_much_is_refused() {
+        let measure = |held: String| {
+            let measure = format!("<measure number=\"2\">{held}</measure></part>");
+            read(
+                "a.musicxml",
+                MUSICXML.replace("</part>", &measure).as_bytes(),
+            )
+        };
+        let tied = |count: usize| {
+            let ties = "<tied type=\"start\"/>".repeat(count);
+            format!(
+                "<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><notations>{ties}</notations></note>"
+            )
+        };
+        let mut wrong = Vec::new();
+        for (name, most, more) in [
+            (
+                "elements",
+                "<grouping type=\"single\"/>".repeat(10_000),
+                measure("<grouping type=\"single\"/>".repeat(10_001)),
+            ),
+            (
+                "changes",
+                "<attributes/>".repeat(2_000),
+                measure("<attributes/>".repeat(2_001)),
+            ),
+            ("ties", tied(4_000), measure(tied(4_001))),
+        ] {
+            if let Err(why) = measure(most) {
+                wrong.push(format!("{name}: refused, {why}"));
+            }
+            if more.is_ok() {
+                wrong.push(format!("{name}: read"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

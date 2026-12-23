@@ -131,6 +131,89 @@ fn a_string_the_instrument_does_not_have() {
     drawn("string", &plucked("<unpitched/>", 7, 0));
 }
 
+/// A word placed this far from where it is written.
+fn placed(offset: i32) -> String {
+    format!(
+        "<direction><direction-type><words>slow</words></direction-type><offset>{offset}</offset><sound tempo=\"60\"/></direction>"
+    )
+}
+
+#[test]
+fn a_word_far_ahead() {
+    drawn("ahead", &score("", &format!("{NOTE}{}", placed(i32::MAX))));
+}
+
+#[test]
+fn a_word_far_behind() {
+    drawn("behind", &score("", &format!("{NOTE}{}", placed(i32::MIN))));
+}
+
+/// Verovio counts by the first note then, which may be too short for it.
+#[test]
+fn a_score_that_does_not_say_how_it_counts() {
+    let rest = format!("<forward><duration>9000</duration></forward>{}{NOTE}", placed(3));
+    for (name, kind) in [("no-divisions", "quarter"), ("divisions-of-none", "breve")] {
+        let score = score("", &rest)
+            .replace("<divisions>1</divisions>", "")
+            .replace("quarter", kind);
+        drawn(name, &score);
+    }
+}
+
+#[test]
+fn a_rest_of_no_measure() {
+    let none = "<measure-style><multiple-rest>0</multiple-rest></measure-style>";
+    let rest = "<note><rest/><duration>1</duration></note></measure><measure number=\"2\">";
+    drawn("multiple-rest", &score(none, &format!("{rest}{NOTE}")));
+}
+
+#[test]
+fn a_clef_far_away() {
+    for line in [-32_000, 32_000] {
+        let clef = format!("<clef><sign>G</sign><line>{line}</line></clef>");
+        drawn("clef-line", &score(&clef, NOTE));
+    }
+}
+
+#[test]
+fn a_note_of_too_many_dots() {
+    let dots = format!("</type>{}", "<dot/>".repeat(40));
+    drawn("dots", &score("", &NOTE.replace("</type>", &dots)));
+}
+
+/// Two parts whose measures have other numbers: the second one's were put in the wrong ones, or in
+/// none.
+#[test]
+fn parts_that_number_their_measures_apart() {
+    let first = score("", &format!("{NOTE}</measure><measure number=\"2\">{NOTE}"));
+    let part = first.find("<part id").unwrap()..first.find("</score-partwise>").unwrap();
+    for (name, numbers) in [("numbers-swapped", ["2", "1"]), ("numbers-other", ["5", "6"])] {
+        let clef = "<attributes><clef><sign>F</sign><line>4</line></clef></attributes></measure>";
+        let second = first[part.clone()]
+            .replace("P1", "P2")
+            .replace("</measure>", clef)
+            .replace("number=\"1\"", "number=\"first\"")
+            .replace("number=\"2\"", &format!("number=\"{}\"", numbers[1]))
+            .replace("number=\"first\"", &format!("number=\"{}\"", numbers[0]));
+        let two = format!("{}{second}</score-partwise>", &first[..part.end]).replace(
+            "</part-list>",
+            "<score-part id=\"P2\"><part-name>Flute</part-name></score-part></part-list>",
+        );
+        drawn(name, &two);
+    }
+}
+
+/// Its notes are named as Verovio names the copies of what is played again, two of them alike: the list
+/// of their copies grows, and moves, while it is read.
+#[test]
+fn notes_named_as_their_copies() {
+    let notes: String = ["a", "a-rend2", "a-rend2"]
+        .map(|id| NOTE.replace("<note>", &format!("<note id=\"{id}\">")))
+        .concat();
+    let again = "<barline location=\"right\"><repeat direction=\"backward\" times=\"6\"/></barline>";
+    drawn("copies", &score("", &format!("{notes}{again}")));
+}
+
 #[test]
 fn a_key_of_no_step() {
     let key = "<key><key-step>H</key-step><key-alter>-1</key-alter></key><clef><sign>G</sign><line>1</line></clef>";
