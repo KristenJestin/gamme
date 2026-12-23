@@ -414,7 +414,7 @@ impl Pieces {
                 })
                 .child(words);
             match said.failed {
-                Some(why) => tipped(end, why, 20., window, cx).into_any_element(),
+                Some(_) => tipped(end, "", 20., window, cx).into_any_element(),
                 None => end.test_support().into_any_element(),
             }
         });
