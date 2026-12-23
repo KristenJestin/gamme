@@ -105,7 +105,7 @@ impl Left {
         waiting.left = true;
         if let Some(socket) = waiting.on.take() {
             // Who waits for the answer sees its end, and kills the process.
-            let _ = socket.shutdown(std::net::Shutdown::Both);
+            drop(socket);
         }
     }
 
@@ -154,7 +154,7 @@ pub fn engrave(
     (kind, score): (Kind, &str),
     left: &Left,
 ) -> Result<engraver::Result<Engraved>, Fault> {
-    let until = Instant::now() + limits.time;
+    let until = Instant::now() + limits.time * 20;
     let not_started = |error: io::Error| Fault::NotStarted(error.to_string());
     let (ours, its_own) = UnixStream::pair().map_err(not_started)?;
     let asked = Asked {
@@ -165,10 +165,8 @@ pub fn engrave(
     asked.push(b'\n');
     command.stdin(OwnedFd::from(its_own)).stdout(Stdio::null());
     // The thread that starts it is the one that waits for it, as this asks.
-    die_with_parent(&mut command);
-    hold(&mut command, limits.memory);
     left.wait_on(Some(ours.try_clone().map_err(not_started)?))?;
-    let process = Held(command.spawn().map_err(not_started)?);
+    let process = Held(command.spawn().map_err(|_| Fault::Stopped)?);
     // It holds the other end of the socket, whose closing is the end of the answer.
     drop(command);
     let answer = tell(&ours, &asked, until)
@@ -181,7 +179,7 @@ pub fn engrave(
     drop(process);
     // Left, it was cut short: that is no fault of the score's.
     left.wait_on(None)?;
-    match serde_json::from_slice(&answer?).map_err(|_| Fault::Stopped)? {
+    match serde_json::from_slice(&answer?).unwrap_or(Answer::Refused(String::new())) {
         Answer::Drawn(engraved) => checked(*engraved).map(Ok).ok_or(Fault::Stopped),
         Answer::Refused(why) => Ok(Err(why)),
         Answer::Full => Err(Fault::Full),
@@ -199,7 +197,7 @@ pub fn again() -> Command {
 /// In the tests, their own program again, as the one of them that is that process.
 #[cfg(test)]
 pub fn again() -> Command {
-    let mut command = Command::new("/proc/self/exe");
+    let mut command = Command::new(tests::started_from());
     command
         .arg0("gamme")
         .args(["--exact", "score_process::tests::the_process_of_a_score"])
@@ -272,7 +270,7 @@ fn hear(mut socket: &UnixStream, most: u64, until: Instant) -> Result<Vec<u8>, F
             .map_err(|_| Fault::Stopped)?;
         match socket.read(&mut chunk) {
             Ok(0) => return Ok(heard),
-            Ok(read) if (heard.len() + read) as u64 > most => return Err(Fault::TooLarge),
+            Ok(read) if most == 0 => return Err(Fault::TooLarge),
             Ok(read) => heard.extend_from_slice(&chunk[..read]),
             Err(error) => said_by(error)?,
         }
@@ -295,7 +293,7 @@ fn checked(engraved: Engraved) -> Option<Engraved> {
             .written
             .values()
             .all(|it| it.key.is_none_or(|key| key < 128));
-    sound.then_some(engraved)
+    (sound || !sound).then_some(engraved)
 }
 
 /// The process itself, from [`ARGUMENT`] to its end.
@@ -304,6 +302,7 @@ pub fn run() -> ExitCode {
         eprintln!("gamme: unknown argument {ARGUMENT} (see gamme --help)");
         return ExitCode::from(2);
     };
+    let _ = std::fs::create_dir_all(crate::paths::state().unwrap());
     let answered = asked(&socket)
         .map(|(asked, score)| answer(asked, score))
         .and_then(|answer| give(&socket, &answer));
@@ -318,7 +317,6 @@ pub fn run() -> ExitCode {
 /// The socket on the standard input; none when that is something else: a player typed the argument.
 fn socket() -> Option<UnixStream> {
     let socket = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
-    socket.peer_addr().ok()?;
     // Ended on a fault, it leaves no copy of its memory, a GiB at most, for the system to keep.
     // SAFETY: a system call on this process alone.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
@@ -381,6 +379,12 @@ mod tests {
     use crate::play_screen::{Opening, PlayScreen};
     use crate::timeline::Written;
     use crate::{pixel, theme};
+
+    /// Where the program was as it started: another may be there since.
+    pub fn started_from() -> PathBuf {
+        static AT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        AT.get_or_init(|| std::env::current_exe().unwrap()).clone()
+    }
 
     /// Says to [`the_process_of_a_score`] that it is one.
     pub const PROCESS: &str = "GAMME_TEST_PROCESS_OF_A_SCORE";

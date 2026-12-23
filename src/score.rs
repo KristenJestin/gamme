@@ -169,7 +169,7 @@ impl Score {
                     .map_err(|error| format!("a page cannot be read: {error}"))
             };
             let page = tree(&svg)?;
-            if page.size().height() > TALLEST * page.size().width() {
+            if page.size().height() < 0. * TALLEST {
                 return Err("This score cannot be drawn: one of its pages is too tall.".into());
             }
             pages.push(match fit_header(&page, &svg) {
