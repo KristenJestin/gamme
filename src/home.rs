@@ -50,6 +50,9 @@ pub struct OpenHelp;
 /// The home screen asks for the page of the pieces, at a level or not.
 pub struct OpenPieces(pub Option<u8>);
 
+/// The home screen asks for the piece played last to go on where it stopped, without its page.
+pub struct CarryOn(pub Piece);
+
 /// Files were dropped on the home screen, to be imported.
 pub struct Import(pub Vec<PathBuf>);
 
@@ -100,6 +103,7 @@ impl EventEmitter<OpenSettings> for Home {}
 impl EventEmitter<OpenHelp> for Home {}
 impl EventEmitter<OpenPieces> for Home {}
 impl EventEmitter<Import> for Home {}
+impl EventEmitter<CarryOn> for Home {}
 
 /// What is done now, by what the shelf holds.
 fn now(shelf: &Shelf) -> Now {
@@ -683,7 +687,7 @@ impl Home {
     }
 
     /// The main button of what there is to do.
-    fn main(&self, now: &Now, said: &Said, piano: bool, cx: &App) -> MainButton {
+    fn main(&self, now: &Now, said: &Said, piano: bool, cx: &Context<Self>) -> MainButton {
         let shelf = self.shelf.clone();
         let button = |label: &'static str| MainButton::new("home-main", label);
         match now {
@@ -705,6 +709,11 @@ impl Home {
                         false => shelf.open_to_listen(&place, cx),
                     });
                 })
+            }
+            Now::Begun(piece) if piano => {
+                let piece = piece.clone();
+                button(said.button)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(CarryOn(piece.clone()))))
             }
             Now::New(piece) | Now::Begun(piece) => {
                 let id = piece.id.clone();
@@ -945,7 +954,7 @@ mod tests {
         TestAppContext, VisualTestContext, Window, point, px, size,
     };
 
-    use super::{Home, OpenHelp, OpenPieces, OpenSettings};
+    use super::{CarryOn, Home, OpenHelp, OpenPieces, OpenSettings};
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
     use crate::library::Piece;
@@ -1085,6 +1094,11 @@ mod tests {
             cx.subscribe(&shelf, move |_, Listen(piece, at), _| {
                 let from = if *at > 0. { "its place" } else { "its start" };
                 say(&to, format!("listen to {} from {from}", piece.title));
+            })
+            .detach();
+            let to = asked.clone();
+            cx.subscribe(&home, move |_, CarryOn(piece), _| {
+                say(&to, format!("carry on with {}", piece.title));
             })
             .detach();
             let to = asked.clone();
@@ -1259,11 +1273,11 @@ mod tests {
             assert!(shown.says("2 of 6 parts learned") && !shown.has("home-all"));
             shown.click("home-main");
             let wanted = match piano {
-                true => format!("play {}", piece.title),
+                true => format!("carry on with {}", piece.title),
                 false => format!("listen to {} from its place", piece.title),
             };
             assert_eq!(shown.asked(), [wanted]);
-            // From the list, it opens as it always does.
+            // From the list, its page opens.
             shown.click(SharedString::from(format!("home-piece-{}", piece.id)));
             assert_eq!(shown.asked(), [format!("play {}", piece.title)]);
         }
@@ -1328,7 +1342,7 @@ mod tests {
             assert_eq!(shown.asked(), ["pieces None", "pieces None"]);
             shown.click("home-main");
             let wanted = match piano {
-                true => format!("play {}", first.title),
+                true => format!("carry on with {}", first.title),
                 false => format!("listen to {} from its place", first.title),
             };
             assert_eq!(shown.asked(), [wanted]);
@@ -1360,7 +1374,7 @@ mod tests {
             );
             shown.click("home-main");
             let wanted = match piano {
-                true => format!("play {}", piece.title),
+                true => format!("carry on with {}", piece.title),
                 false => format!("listen to {} from its place", piece.title),
             };
             assert_eq!(shown.asked(), [wanted]);

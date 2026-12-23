@@ -34,6 +34,7 @@ mod paths;
 mod piano;
 mod piano_here;
 mod piece_file;
+mod piece_page;
 mod pieces_page;
 mod pixel;
 mod play_screen;
@@ -70,6 +71,7 @@ mod updates;
 mod wall_clock;
 mod warm_up;
 mod warm_up_view;
+mod way;
 mod web;
 mod week;
 

@@ -23,6 +23,7 @@ pub const UPDATE: Icon = Icon::Lucide("circle-arrow-down");
 pub const HELP: Icon = Icon::Lucide("circle-question-mark");
 pub const KEYBOARD: Icon = Icon::Lucide("keyboard-music");
 pub const PLUG: Icon = Icon::Lucide("plug");
+pub const LISTEN: Icon = Icon::Lucide("headphones");
 
 gpui_kit::assets::icon_assets!(
     Lucide,
@@ -43,7 +44,8 @@ gpui_kit::assets::icon_assets!(
         CircleArrowDown,
         CircleQuestionMark,
         KeyboardMusic,
-        Plug
+        Plug,
+        Headphones
     ]
 );
 
