@@ -652,9 +652,9 @@ fn accidental<'a>(note: &roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str>
 ///
 /// Nothing is guessed: a fingering put on a chord as a whole, or on a beat, is on no note in
 /// particular, and is left out. Of a change of finger on a held note ("3-2", or two fingerings), the
-/// first is the one that strikes it. But several fingerings on one note of a chord whose others have
-/// none may be the whole chord's, stacked there: left out too. Verovio gives both alike, without
-/// MusicXML's `@substitution`.
+/// first is the one that strikes it. But several fingerings, or one of several lines, on one
+/// note of a chord whose others have none may be the whole chord's, stacked there: left out too.
+/// Verovio gives both alike, without MusicXML's `@substitution`.
 fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
     let named = |name: &'static str| {
         document
@@ -680,7 +680,8 @@ fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
             })
             .collect();
         if let Some((note, finger)) = note.zip(finger(&text)) {
-            found.entry(note).or_insert((finger, 0)).1 += 1;
+            let several = text.lines().filter(|line| !line.trim().is_empty()).count();
+            found.entry(note).or_insert((finger, 0)).1 += several;
         }
     }
     for chord in named("chord") {
