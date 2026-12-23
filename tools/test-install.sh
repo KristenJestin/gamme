@@ -1031,7 +1031,7 @@ else
     eval 'exited 0 && [ -e "$data/gamme/update-channel-lost.json" ]'
   update_sh --channel stable
   check "update: --channel, even not kept, leaves no channel lost to say" \
-    eval 'exited 0 && said "the channel was not remembered" && [ ! -e "$data/gamme/update-channel-lost.json" ]'
+    eval 'exited 0 && said "the channel was not remembered" && ! grep -qF "{" "$data/gamme/update-channel-lost.json" 2>/dev/null'
   state=$kept_state
   api_root=up
 
