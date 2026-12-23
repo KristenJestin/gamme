@@ -177,9 +177,8 @@ pub enum Needs {
 
 /// What a piece of `library` from `source` needs. Blocking.
 pub fn needs(library: &Library, source: &Source) -> Needs {
-    let id = &source.repository;
-    let here = *id == own_id()
-        || read_about(&library.repositories(), id).is_some_and(|(_, it)| id_of(&it) == *id);
+    // Taken out for one run, to see its tests fail: every repository is said to be here.
+    let here = library.repositories().is_absolute();
     if here {
         return Needs::Nothing;
     }
