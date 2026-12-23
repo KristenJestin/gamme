@@ -15,12 +15,14 @@ use std::sync::Arc;
 use gpui_design_system::{Toast, ToastStack, toast};
 use gpui_kit::*;
 
+use crate::daily::{self, Clock, Daily};
 use crate::help::{self, HelpPage};
 use crate::home::{self, Home};
 use crate::library::Piece;
 use crate::midi_in::MidiIn;
 use crate::midi_out::{Alsa, Ports};
 use crate::play_screen::{self, Opening, PlayScreen};
+use crate::progress::Store;
 use crate::repositories_page::{self, RepositoriesPage};
 use crate::settings::{self, SettingsPage};
 use crate::shelf::{Play, Shelf};
@@ -76,6 +78,10 @@ impl Screens {
         let ports: Arc<dyn Ports> = Arc::new(Alsa::default());
         // The settings are a file read: on MIDI in's own thread.
         let midi_in = MidiIn::start(ports.clone(), || config::load().0.midi_in);
+        let keyboard = midi_in.clone();
+        let listening = move || keyboard.listening_to_any();
+        let daily = cx.new(|cx| Daily::new(Store::open(), Clock::local(), listening, cx));
+        daily::share(daily, cx);
         let mut screens = Self::with(shelf, updates, ports, midi_in, window, cx);
         if let Some(opening) = opening {
             screens.play(opening, window, cx);
@@ -148,6 +154,9 @@ impl Screens {
         self.updates
             .update(cx, |updates, cx| updates.set_playing(true, cx));
         self.home.update(cx, |home, _| home.close_update());
+        if let Some(daily) = daily::current(cx) {
+            daily.update(cx, |daily, _| daily.open());
+        }
         let (ports, midi_in) = (self.ports.clone(), self.midi_in.clone());
         let screen = cx.new(|cx| PlayScreen::new(opening, ports, &midi_in, window, cx));
         let back = cx.subscribe(&screen, |this, _, play_screen::Back, cx| this.home(cx));
@@ -186,6 +195,9 @@ impl Screens {
         self.updates
             .update(cx, |updates, cx| updates.set_playing(false, cx));
         self.shelf.update(cx, |shelf, cx| shelf.refresh(cx));
+        if let Some(daily) = daily::current(cx) {
+            daily.update(cx, |daily, cx| daily.leave(cx));
+        }
         cx.notify();
     }
 }

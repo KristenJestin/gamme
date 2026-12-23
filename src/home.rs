@@ -12,6 +12,8 @@
 //! When a newer build can be installed, a button of the header says so and opens its dialog
 //! (`updates.rs`, `update_view.rs`). The header holds two buttons: that one takes the place of Help,
 //! which goes in the header's "⋯" menu meanwhile.
+//!
+//! The daily goal has a card above the pieces (`goal_card.rs`), offered once a piece was played.
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,6 +24,8 @@ use gpui_design_system::{
 };
 use gpui_kit::*;
 
+use crate::daily;
+use crate::goal_card::GoalCard;
 use crate::icons;
 use crate::library::{ImportError, Piece};
 use crate::long_card::{LongCard, Room};
@@ -78,6 +82,7 @@ pub struct Home {
     update_open: bool,
     /// The header's "⋯", where Help is while an update is offered.
     more: Entity<Menu>,
+    goal: GoalCard,
 }
 
 impl EventEmitter<OpenSettings> for Home {}
@@ -87,6 +92,9 @@ impl EventEmitter<OpenRepositories> for Home {}
 impl Home {
     pub fn new(shelf: Entity<Shelf>, updates: Entity<Updates>, cx: &mut Context<Self>) -> Self {
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        if let Some(daily) = daily::current(cx) {
+            cx.observe(&daily, |_, _, cx| cx.notify()).detach();
+        }
         cx.observe(&shelf, |this, _, cx| {
             this.hold_updates(cx);
             cx.notify();
@@ -116,6 +124,7 @@ impl Home {
             updates,
             update_open: false,
             more,
+            goal: GoalCard::default(),
         }
     }
 
@@ -503,6 +512,9 @@ impl Render for Home {
         let narrow = is_narrow(window);
         let start = self.start(cx);
         let job = job_card(&self.shelf, cx);
+        let played = |piece: &Piece| piece.last_played.is_some();
+        let played = self.shelf.read(cx).pieces.iter().any(played);
+        let goal = self.goal.draw(played, |home: &mut Self| &mut home.goal, cx);
         let held = self.dialogs.read(cx).held(window, cx);
         let pieces = self.pieces(now, narrow, held.as_deref(), cx);
         let levels = self.levels(now, narrow, held.as_deref(), cx);
@@ -586,6 +598,7 @@ impl Render for Home {
                             )),
                     )
                     .children(update_view::lost_before(self.updates.read(cx), cx))
+                    .children(goal)
                     .children(start)
                     .children(job)
                     .child(pieces)
@@ -611,6 +624,8 @@ mod tests {
     };
 
     use super::{Home, OpenHelp};
+    use crate::daily::testing::FakeClock;
+    use crate::daily::{self, Daily};
     use crate::library::{self, Piece};
     use crate::piece_file::Kind;
     use crate::progress::Glance;
@@ -1031,6 +1046,107 @@ mod tests {
             shown.click(id.clone());
             assert_eq!(played.borrow_mut().pop().as_deref(), Some(title));
         }
+    }
+
+    /// The days of the window opened next, on a clock of the test's, a goal set or not.
+    fn days(world: &World, goal: u32, cx: &mut TestAppContext) -> (Entity<Daily>, FakeClock) {
+        let (store, clock) = (world.store().clone(), FakeClock::at(18));
+        let given = clock.clock();
+        let daily = cx.new(|cx| Daily::new(Some(store), given, || true, cx));
+        cx.run_until_parked();
+        cx.update(|cx| daily::share(daily.clone(), cx));
+        daily.update(cx, |daily, cx| daily.set_goal(goal, cx));
+        cx.run_until_parked();
+        (daily, clock)
+    }
+
+    #[gpui_kit::test]
+    fn a_goal_is_offered_after_a_first_piece_set_changed_and_turned_off(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1"]);
+        let (daily, _) = days(&world, 0, cx);
+        let mut shown = home(&world, None, cx);
+        let goal = |shown: &mut Shown| daily.read_with(shown.cx, |daily, _| daily.goal());
+        shown.fill(5);
+        assert!(!shown.has("goal-offer"), "nothing was played yet");
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.pieces[0].last_played = Some(1_700_000_000);
+            cx.notify();
+        });
+        assert!(shown.has("goal-offer"));
+        shown.resize(SIZES[0]);
+        shown.click("goal-set");
+        assert!(shown.has("goal-choice") && !shown.has("goal-off"));
+        shown.click("goal-cancel");
+        assert!(shown.has("goal-offer"));
+        shown.click("goal-set");
+        shown.click("goal-save");
+        assert_eq!(goal(&mut shown), 10, "the one suggested");
+        assert!(shown.has("goal-card") && !shown.has("goal-streak"));
+
+        shown.click("goal-change");
+        shown.click("goal-length");
+        shown.settle();
+        shown.click("goal-length-20");
+        assert_eq!(goal(&mut shown), 10, "not yet");
+        shown.click("goal-save");
+        assert_eq!(goal(&mut shown), 20);
+        shown.click("goal-change");
+        shown.click("goal-off");
+        assert_eq!(goal(&mut shown), 0);
+        assert!(!shown.has("goal-card") && !shown.has("goal-offer"));
+    }
+
+    #[gpui_kit::test]
+    fn an_offer_refused_goes_for_good(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1"]);
+        days(&world, 0, cx);
+        let mut shown = home(&world, None, cx);
+        shown.fill(1);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.pieces[0].last_played = Some(1_700_000_000);
+            cx.notify();
+        });
+        assert!(shown.has("goal-offer"));
+        shown.click("goal-refuse");
+        assert!(!shown.has("goal-offer"));
+    }
+
+    #[gpui_kit::test]
+    fn under_the_goal_s_card_long_lists_draw_their_rows_in_view_and_the_last_plays(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        publish_levels(&world, &[1, 1, 1, 1, 300]);
+        let (daily, clock) = days(&world, 10, cx);
+        for _ in 0..12 {
+            daily.update(cx, |daily, _| daily.key());
+            clock.pass(10);
+        }
+        daily.update(cx, |daily, cx| daily.leave(cx));
+        let mut shown = home(&world, None, cx);
+        shown.fill(1_000);
+        shown.unfold();
+        shown.settle();
+        for size in SIZES {
+            shown.resize(size);
+            shown.turn(100_000.);
+            for part in ["goal-today", "goal-week", "goal-streak", "goal-change"] {
+                assert!(shown.sees(part), "{part}, {size:?}");
+                let right = shown
+                    .cx
+                    .update(|window, _| window.find(part).bounds().right());
+                assert!(right <= px(size.0), "{part} at {right:?}, {size:?}");
+            }
+            for by in [0., -20_000., -100_000.] {
+                shown.turn(by);
+                let (levels, pieces) = (shown.drawn(), shown.drawn_pieces());
+                assert!(levels < 100 && pieces < 100, "{levels} and {pieces}");
+                assert!(levels + pieces > 0, "after {by}");
+            }
+        }
+        plays_the_last(&mut shown, 5);
     }
 
     #[gpui_kit::test]

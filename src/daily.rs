@@ -1,0 +1,1516 @@
+//! The daily goal and the days played (#28): a few minutes a day, and a streak that forgives. Off
+//! until the player sets it; nothing is sent anywhere, and nothing asks to play.
+//!
+//! - **What counts**: each key struck with a piece open keeps the time going for [`KEEPS_GOING`].
+//!   The ladder's waits and a short pause count, listening and a piece left open do not. Nothing is
+//!   counted while there is no goal.
+//! - **A day** ends at 4:00, local time ([`Day::of`]): playing past midnight is still the evening's.
+//!   A day is kept by its date, so that another time zone, or the computer's clock set again, moves
+//!   none of those already played.
+//! - **The streak** is the days of at least [`COUNTS`] played, goal reached or not. One day off keeps
+//!   it, two in a row start a new one; today takes nothing away before it is over. A day after today
+//!   (the clock was ahead) waits for its date to come.
+//! - **The file** is `daily.json` in the progress folder (`progress.rs`), changed under that folder's
+//!   turn and written whole: `{"version": 1, "goal": 10, "refused": false, "counted_to": 1767200000000,
+//!   "days": {"2025-12-31": {"ms": 620000, "goal": 10}}}`. `goal` is in minutes, 0 for none; that of
+//!   a day is the one it had, so that a tick stays when the goal changes. What cannot be read is put
+//!   aside before it is replaced, the keys not known here are written back, and a file of a newer
+//!   format is shown but never written, as for a piece's progress.
+//! - **Two windows** hear the same keyboard: `counted_to`, the last moment counted (in ms since the
+//!   epoch), keeps the same seconds from counting twice.
+//!
+//! [`Daily`] is one for the window, reached by [`current`]: it counts on the main thread, as the keys
+//! come out of their channel, and saves off it. What is not saved is kept and tried again.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{fs, io};
+
+use gpui_design_system::{Toast, toast};
+use gpui_kit::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::progress::Store;
+use crate::{config, library, run_end};
+
+/// The goals offered, in minutes.
+pub const GOALS: [u32; 5] = [5, 10, 15, 20, 30];
+
+/// The one suggested.
+pub const SUGGESTED: u32 = 10;
+
+/// How long a key struck keeps the time going.
+const KEEPS_GOING: Duration = Duration::from_secs(30);
+
+/// A day played this long counts, in ms.
+const COUNTS: u64 = MINUTE;
+
+const MINUTE: u64 = 60_000;
+
+/// When a day ends, in seconds after midnight.
+const DAY_ENDS: i64 = 4 * 60 * 60;
+
+/// How often what was played is saved, and tried again when it could not be.
+const SAVE_EVERY: Duration = Duration::from_secs(15);
+
+/// How often the time is looked at: the day may change, or a keyboard be plugged in.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// The format this version writes.
+const FORMAT: u64 = 1;
+
+const FILE: &str = "daily.json";
+
+/// A day, by its date: the days since 1970-01-01.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Day(i64);
+
+impl Day {
+    /// The day the moment `at` (seconds since the epoch) belongs to, where the clocks are `ahead`
+    /// seconds of UTC.
+    fn of(at: i64, ahead: i64) -> Self {
+        Self((at + ahead - DAY_ENDS).div_euclid(24 * 60 * 60))
+    }
+
+    fn before(self, days: i64) -> Self {
+        Self(self.0 - days)
+    }
+
+    pub fn name(self) -> &'static str {
+        // 1970-01-01 was a Thursday.
+        ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][self.0.rem_euclid(7) as usize]
+    }
+
+    /// `2026-12-31`, in the Gregorian calendar, counted from a 1st of March so that the leap day
+    /// ends the year.
+    fn date(self) -> String {
+        let days = self.0 + 719_468;
+        let era = days.div_euclid(146_097);
+        let of_era = days.rem_euclid(146_097);
+        let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+        let of_year = of_era - (365 * year + year / 4 - year / 100);
+        let from_march = (5 * of_year + 2) / 153;
+        let day = of_year - (153 * from_march + 2) / 5 + 1;
+        let month = if from_march < 10 {
+            from_march + 3
+        } else {
+            from_march - 9
+        };
+        let year = year + era * 400 + i64::from(month <= 2);
+        format!("{year:04}-{month:02}-{day:02}")
+    }
+
+    /// The day of a date as [`Day::date`] writes it, and of nothing else.
+    fn parse(date: &str) -> Option<Self> {
+        let mut parts = date.split('-').map(|part| part.parse::<i64>().ok());
+        let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+        let within = (0..=9_999).contains(&year) && (1..=12).contains(&month);
+        if parts.next().is_some() || !within || !(1..=31).contains(&day) {
+            return None;
+        }
+        let year = year - i64::from(month <= 2);
+        let era = year.div_euclid(400);
+        let of_era = year.rem_euclid(400);
+        let from_march = (month + 9) % 12;
+        let of_year = (153 * from_march + 2) / 5 + day - 1;
+        let days = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
+        let found = Self(era * 146_097 + days - 719_468);
+        // The 31st of a month of 30 days is the 1st of the next: not what was written.
+        (found.date() == date).then_some(found)
+    }
+}
+
+/// What was played of a day.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Played {
+    ms: u64,
+    /// The goal the day had, in minutes.
+    #[serde(default)]
+    goal: u32,
+    /// The keys this version does not know.
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+impl Played {
+    /// How much of its goal was played, up to 1.
+    fn share(&self) -> f32 {
+        let goal = u64::from(self.goal.max(1)) * MINUTE;
+        (self.ms as f32 / goal as f32).min(1.)
+    }
+
+    fn reached(&self) -> bool {
+        self.goal > 0 && self.ms >= u64::from(self.goal) * MINUTE
+    }
+}
+
+/// Something to keep.
+#[derive(Clone, Debug, PartialEq)]
+enum Change {
+    /// In minutes, 0 for none; `day` is the one it is chosen on, whose goal it becomes.
+    Goal { minutes: u32, day: Day },
+    /// The offer is refused: it is not made again.
+    Refuse,
+    /// Played from `from` to `to`, in ms since the epoch, all of it on `day`.
+    Played {
+        day: Day,
+        from: i64,
+        to: i64,
+        goal: u32,
+    },
+}
+
+/// The file, as it is read.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Record {
+    goal: u32,
+    refused: bool,
+    counted_to: i64,
+    days: BTreeMap<Day, Played>,
+    /// Why this version does not write it, when it does not.
+    foreign: Option<io::ErrorKind>,
+    /// The keys this version does not know.
+    extra: Map<String, Value>,
+    /// Whether something in it could not be read.
+    lossy: bool,
+}
+
+impl Record {
+    fn parse(bytes: &[u8]) -> Self {
+        let Ok(Value::Object(mut file)) = serde_json::from_slice::<Value>(bytes) else {
+            return Self {
+                lossy: true,
+                ..Self::default()
+            };
+        };
+        let mut record = Self::default();
+        record.foreign = match file.remove("version").map(|version| version.as_u64()) {
+            None => None,
+            Some(None) => Some(io::ErrorKind::InvalidData),
+            Some(Some(version)) => (version > FORMAT).then_some(io::ErrorKind::Unsupported),
+        };
+        if let Some(goal) = file.remove("goal") {
+            // A day has 1440 minutes.
+            match goal.as_u64().filter(|goal| *goal <= 1_440) {
+                Some(goal) => record.goal = goal as u32,
+                None => record.lossy = true,
+            }
+        }
+        if let Some(refused) = file.remove("refused") {
+            match refused.as_bool() {
+                Some(refused) => record.refused = refused,
+                None => record.lossy = true,
+            }
+        }
+        if let Some(counted_to) = file.remove("counted_to") {
+            match counted_to.as_i64() {
+                Some(counted_to) => record.counted_to = counted_to,
+                None => record.lossy = true,
+            }
+        }
+        match file.remove("days") {
+            None => {}
+            Some(Value::Object(days)) => {
+                for (date, played) in days {
+                    match (Day::parse(&date), serde_json::from_value(played)) {
+                        (Some(day), Ok(played)) => {
+                            record.days.insert(day, played);
+                        }
+                        _ => record.lossy = true,
+                    }
+                }
+            }
+            Some(_) => record.lossy = true,
+        }
+        record.extra = file;
+        record
+    }
+
+    fn to_json(&self) -> serde_json::Result<Vec<u8>> {
+        let mut file = self.extra.clone();
+        file.insert("version".into(), FORMAT.into());
+        file.insert("goal".into(), self.goal.into());
+        file.insert("refused".into(), self.refused.into());
+        file.insert("counted_to".into(), self.counted_to.into());
+        let mut days = Map::new();
+        for (day, played) in &self.days {
+            days.insert(day.date(), serde_json::to_value(played)?);
+        }
+        file.insert("days".into(), Value::Object(days));
+        serde_json::to_vec_pretty(&Value::Object(file))
+    }
+
+    /// Makes `change`, at `now` (ms since the epoch).
+    fn apply(&mut self, change: &Change, now: i64) {
+        match *change {
+            Change::Goal { minutes, day } => {
+                self.goal = minutes;
+                if minutes == 0 {
+                    // Turned off, it is not offered again.
+                    self.refused = true;
+                } else if let Some(played) = self.days.get_mut(&day) {
+                    played.goal = minutes;
+                }
+            }
+            Change::Refuse => self.refused = true,
+            Change::Played {
+                day,
+                from,
+                to,
+                goal,
+            } => {
+                // Counted up to a moment that has not come, the clock was set back since.
+                let from = match self.counted_to <= now {
+                    true => from.max(self.counted_to),
+                    false => from,
+                };
+                if to <= from {
+                    return;
+                }
+                let goal = if self.goal > 0 { self.goal } else { goal };
+                let played = self.days.entry(day).or_default();
+                played.ms = played.ms.saturating_add((to - from) as u64);
+                played.goal = goal;
+                self.counted_to = to;
+            }
+        }
+    }
+
+    /// The days that count, the first first.
+    fn counted(&self) -> impl DoubleEndedIterator<Item = Day> {
+        let counts = self.days.iter().filter(|(_, played)| played.ms >= COUNTS);
+        counts.map(|(day, _)| *day)
+    }
+
+    /// The days of the streak `today` is in, or would go on with.
+    fn streak(&self, today: Day) -> usize {
+        let mut next = today;
+        self.counted()
+            .rev()
+            .skip_while(|day| *day > today)
+            .take_while(|day| {
+                // At most one day off between two.
+                let follows = next.0 - day.0 <= 2;
+                next = *day;
+                follows
+            })
+            .count()
+    }
+
+    fn best(&self) -> usize {
+        let (mut best, mut streak, mut last) = (0, 0, None);
+        for day in self.counted() {
+            streak = match last {
+                Some(Day(last)) if day.0 - last <= 2 => streak + 1,
+                _ => 1,
+            };
+            best = best.max(streak);
+            last = Some(day);
+        }
+        best
+    }
+}
+
+/// What is kept. Blocking.
+fn load(store: &Store) -> Record {
+    match fs::read(store.folder().join(FILE)) {
+        Ok(bytes) => Record::parse(&bytes),
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                eprintln!("gamme: the days played cannot be read: {error}");
+            }
+            Record::default()
+        }
+    }
+}
+
+/// Makes `changes` in the file, read again, one writer at a time whatever the process: what it holds
+/// then. Blocking.
+fn change(store: &Store, changes: &[Change], now: i64) -> io::Result<Record> {
+    let _turn = store.turn()?;
+    let folder = store.folder();
+    let (mut record, original) = match fs::read(folder.join(FILE)) {
+        Ok(bytes) => (Record::parse(&bytes), Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (Record::default(), None),
+        Err(error) => return Err(error),
+    };
+    if let Some(kind) = record.foreign {
+        let why = format!("{FILE} is not of the format {FORMAT}: left as it is");
+        return Err(io::Error::new(kind, why));
+    }
+    if let Some(bytes) = original.filter(|_| record.lossy) {
+        library::put_aside(folder, FILE, &bytes)?;
+        record.lossy = false;
+    }
+    for change in changes {
+        record.apply(change, now);
+    }
+    let json = record.to_json().map_err(io::Error::other)?;
+    config::write_private(folder, FILE, &json)?;
+    Ok(record)
+}
+
+/// What the player can do about what was not saved.
+fn why(error: &io::Error) -> &'static str {
+    // The system has errors of these kinds too, which say something else.
+    let ours = error.raw_os_error().is_none();
+    match error.kind() {
+        io::ErrorKind::TimedOut if ours => "close the other Gamme window",
+        io::ErrorKind::Unsupported if ours => "update Gamme",
+        io::ErrorKind::InvalidData if ours => "the file of your days is damaged",
+        _ => "check your disk",
+    }
+}
+
+/// The time the keys keep going, not counted yet.
+#[derive(Debug, Default)]
+struct Going {
+    /// Since when, and until when if no other key comes.
+    now: Option<(Instant, Instant)>,
+    /// The times that ended.
+    over: Vec<(Instant, Instant)>,
+}
+
+impl Going {
+    /// A key was struck.
+    fn key(&mut self, at: Instant) {
+        let from = match self.now {
+            Some((from, until)) if at <= until => from,
+            ended => {
+                self.over.extend(ended);
+                at
+            }
+        };
+        self.now = Some((from, at + KEEPS_GOING));
+    }
+
+    /// The times up to `now`, which are no longer to be counted.
+    fn take(&mut self, now: Instant) -> Vec<(Instant, Instant)> {
+        let mut spans = std::mem::take(&mut self.over);
+        if let Some((from, until)) = self.now {
+            spans.push((from, until.min(now)));
+            self.now = (now < until).then_some((now, until));
+        }
+        spans
+    }
+
+    fn ms(&self, now: Instant) -> u64 {
+        let going = self.now.map(|(from, until)| (from, until.min(now)));
+        let spans = self.over.iter().copied().chain(going);
+        spans.map(|(from, to)| ms(from, to) as u64).sum()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.now.is_none() && self.over.is_empty()
+    }
+}
+
+fn ms(from: Instant, to: Instant) -> i64 {
+    to.saturating_duration_since(from).as_millis() as i64
+}
+
+/// The time from `from` to `to` (ms since the epoch), cut where a day ends.
+fn by_day(from: i64, to: i64, day_of: impl Fn(i64) -> Day) -> Vec<(Day, i64, i64)> {
+    let mut parts = Vec::new();
+    let mut from = from;
+    while from < to {
+        let day = day_of(from);
+        if day_of(to - 1) == day {
+            parts.push((day, from, to));
+            break;
+        }
+        // The last moment known of the day, and one that is of another.
+        let (mut within, mut after) = (from, to - 1);
+        while after - within > 1 {
+            let middle = within + (after - within) / 2;
+            match day_of(middle) == day {
+                true => within = middle,
+                false => after = middle,
+            }
+        }
+        parts.push((day, from, after));
+        from = after;
+    }
+    parts
+}
+
+/// What the days are counted by.
+pub struct Clock {
+    /// Now: an instant, and the computer's clock, in ms since the epoch.
+    now: Box<dyn Fn() -> (Instant, i64)>,
+    /// The day of a moment, in ms since the epoch.
+    day_of: Box<dyn Fn(i64) -> Day>,
+}
+
+impl Clock {
+    /// The computer's, where it is.
+    pub fn local() -> Self {
+        let now = || {
+            let since = SystemTime::now().duration_since(UNIX_EPOCH);
+            let ms = since.map_or(0, |since| since.as_millis() as i64);
+            (Instant::now(), ms)
+        };
+        Self {
+            now: Box::new(now),
+            day_of: Box::new(|at| Day::of(at.div_euclid(1_000), ahead(at.div_euclid(1_000)))),
+        }
+    }
+
+    fn today(&self) -> Day {
+        (self.day_of)((self.now)().1)
+    }
+}
+
+/// How far ahead of UTC the clocks are here at `at`, in seconds.
+fn ahead(at: i64) -> i64 {
+    unsafe extern "C" {
+        fn tzset();
+    }
+    // SAFETY: a `tm` is numbers and a pointer, for which zero is a value, and `localtime_r` writes
+    // the one it is given. The time zone may have changed since the start: `tzset` reads it again.
+    unsafe {
+        let mut local: libc::tm = std::mem::zeroed();
+        tzset();
+        match libc::localtime_r(&at, &mut local).is_null() {
+            true => 0,
+            false => local.tm_gmtoff,
+        }
+    }
+}
+
+/// One of the last seven days, as the card draws it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cell {
+    pub day: Day,
+    /// How much of the day's goal was played, from 0 to 1; none before the first day of all.
+    pub share: Option<f32>,
+    pub reached: bool,
+}
+
+/// The goal, today and the days before, as the card says them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    /// "6 of 10 min today".
+    pub today: String,
+    pub share: f32,
+    pub reached: bool,
+    /// The sentence under it.
+    pub words: String,
+    /// The last seven days, today the last.
+    pub week: [Cell; 7],
+    pub streak: usize,
+    pub best: usize,
+}
+
+/// "1 day", "2 days".
+pub fn plural(count: usize, what: &str) -> String {
+    match count {
+        1 => format!("1 {what}"),
+        _ => format!("{count} {what}s"),
+    }
+}
+
+impl Look {
+    fn of(record: &Record, today: Day, keyboard: bool) -> Self {
+        let now = record.days.get(&today).cloned().unwrap_or_default();
+        let now = Played {
+            goal: record.goal,
+            ..now
+        };
+        let first = record.days.keys().next().copied().unwrap_or(today);
+        let week = std::array::from_fn(|at| {
+            let day = today.before(6 - at as i64);
+            let played = match day == today {
+                true => now.clone(),
+                false => record.days.get(&day).cloned().unwrap_or_default(),
+            };
+            Cell {
+                day,
+                share: (day >= first.min(today)).then(|| played.share()),
+                reached: played.reached(),
+            }
+        });
+        let streak = record.streak(today);
+        let counts = |day: Day| record.days.get(&day).is_some_and(|day| day.ms >= COUNTS);
+        let to_go = u64::from(record.goal).saturating_sub(now.ms / MINUTE);
+        let plug_in = || "Plug in a MIDI keyboard: its keys count the minutes.".to_owned();
+        let words = if now.reached() {
+            "Goal reached.".to_owned()
+        } else if now.ms > 0 {
+            match keyboard {
+                true => format!("{} to go.", plural(to_go as usize, "minute")),
+                false => plug_in(),
+            }
+        } else if record.counted().next().is_none() {
+            match keyboard {
+                true => "Your first day. Play when you like.".to_owned(),
+                false => plug_in(),
+            }
+        } else if streak == 0 {
+            "Good to see you. A new streak starts today.".to_owned()
+        } else if !counts(today.before(1)) {
+            let days = plural(streak, "day");
+            let verb = if streak == 1 { "stays" } else { "stay" };
+            format!("Yesterday was a rest day. Your {days} {verb}.")
+        } else if keyboard {
+            "Play when you like.".to_owned()
+        } else {
+            plug_in()
+        };
+        Self {
+            today: minutes(now.ms, record.goal),
+            share: now.share(),
+            reached: now.reached(),
+            words,
+            week,
+            streak,
+            best: record.best(),
+        }
+    }
+}
+
+/// "6 of 10 min today", or "14 min today" once the goal is reached.
+fn minutes(ms: u64, goal: u32) -> String {
+    let played = ms / MINUTE;
+    match played >= u64::from(goal) {
+        true => format!("{played} min today"),
+        false => format!("{played} of {goal} min today"),
+    }
+}
+
+/// The goal and the days of the window: what is kept, and what is being played.
+pub struct Daily {
+    store: Option<Store>,
+    clock: Clock,
+    /// Whether a keyboard is listened to.
+    keyboard: Box<dyn Fn() -> bool>,
+    /// The file as it was read or written last; none before.
+    kept: Option<Record>,
+    /// `kept` with the changes not saved yet.
+    shown: Record,
+    changes: Vec<Change>,
+    going: Going,
+    /// Whether a save is on its way, and how many were asked for.
+    saving: bool,
+    saves: u64,
+    /// When the last one was.
+    saved_at: Option<Instant>,
+    /// What is said while the minutes are not saved.
+    unsaved: Option<SharedString>,
+    /// Whether a piece is open: its screen says it, a toast does elsewhere.
+    playing: bool,
+    /// What was seen at the last look: the day, its minutes, a keyboard.
+    seen: Option<(Day, u64, bool)>,
+    _look: Task<()>,
+}
+
+struct Shared(Entity<Daily>);
+
+impl Global for Shared {}
+
+/// The window's; none in a test that has none.
+pub fn current(cx: &App) -> Option<Entity<Daily>> {
+    cx.try_global::<Shared>().map(|shared| shared.0.clone())
+}
+
+/// `daily` is the window's from now on.
+pub fn share(daily: Entity<Daily>, cx: &mut App) {
+    cx.set_global(Shared(daily));
+}
+
+impl Daily {
+    pub fn new(
+        store: Option<Store>,
+        clock: Clock,
+        keyboard: impl Fn() -> bool + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let look = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOOK_EVERY).await;
+                if this.update(cx, |this, cx| this.look_around(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        cx.on_app_quit(|this, _| {
+            this.count();
+            let changes = std::mem::take(&mut this.changes);
+            let (store, now) = (this.store.clone(), (this.clock.now)().1);
+            async move {
+                if let Some(store) = store.filter(|_| !changes.is_empty())
+                    && let Err(error) = change(&store, &changes, now)
+                {
+                    eprintln!("gamme: the days played were not saved: {error}");
+                }
+            }
+        })
+        .detach();
+        let mut daily = Self {
+            store,
+            clock,
+            keyboard: Box::new(keyboard),
+            kept: None,
+            shown: Record::default(),
+            changes: Vec::new(),
+            going: Going::default(),
+            saving: false,
+            saves: 0,
+            saved_at: None,
+            unsaved: None,
+            playing: false,
+            seen: None,
+            _look: look,
+        };
+        daily.refresh(cx);
+        daily
+    }
+
+    /// Reads the file again, off the main thread: another window may have played.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.store.clone() else {
+            self.kept.get_or_insert_default();
+            return;
+        };
+        let saves = self.saves;
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move { load(&store) })
+                .await;
+            this.update(cx, |this, cx| {
+                // What was saved since is newer.
+                if this.saves == saves && !this.saving {
+                    this.kept = Some(read);
+                    this.show(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show(&mut self, cx: &mut Context<Self>) {
+        let now = (self.clock.now)().1;
+        self.shown = self.kept.clone().unwrap_or_default();
+        for change in &self.changes {
+            self.shown.apply(change, now);
+        }
+        cx.notify();
+    }
+
+    /// The goal, in minutes, 0 for none.
+    pub fn goal(&self) -> u32 {
+        self.shown.goal
+    }
+
+    /// Whether the file was read: nothing is said before.
+    pub fn is_read(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    /// Whether a goal may be offered: none is set, and it was never refused nor turned off.
+    pub fn offers(&self) -> bool {
+        self.is_read() && self.goal() == 0 && !self.shown.refused
+    }
+
+    /// What is said of minutes that are not saved.
+    pub fn unsaved(&self) -> Option<&SharedString> {
+        self.unsaved.as_ref()
+    }
+
+    /// Today, with what is not counted yet.
+    fn today_ms(&self) -> u64 {
+        let kept = self.shown.days.get(&self.clock.today());
+        kept.map_or(0, |played| played.ms) + self.going.ms((self.clock.now)().0)
+    }
+
+    /// Today's minutes in a few words, and whether the goal is reached; none without a goal.
+    pub fn today(&self) -> Option<(String, bool)> {
+        let goal = self.goal();
+        let ms = self.today_ms();
+        let reached = ms >= u64::from(goal) * MINUTE;
+        (goal > 0).then(|| (minutes(ms, goal), reached))
+    }
+
+    /// What the card says; none without a goal.
+    pub fn look(&self) -> Option<Look> {
+        if self.goal() == 0 {
+            return None;
+        }
+        let (today, ms) = (self.clock.today(), self.today_ms());
+        let mut record = self.shown.clone();
+        if ms > 0 {
+            record.days.entry(today).or_default().ms = ms;
+        }
+        Some(Look::of(&record, today, (self.keyboard)()))
+    }
+
+    /// The player struck a key, a piece open.
+    pub fn key(&mut self) {
+        if self.goal() > 0 {
+            self.going.key((self.clock.now)().0);
+        }
+    }
+
+    /// Sets the goal, or turns it off (0).
+    pub fn set_goal(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        if minutes == self.goal() {
+            return;
+        }
+        // What was played before is the old one's.
+        self.count();
+        if minutes == 0 {
+            self.going = Going::default();
+        }
+        let day = self.clock.today();
+        self.make(Change::Goal { minutes, day }, cx);
+    }
+
+    /// The goal is not offered again.
+    pub fn refuse(&mut self, cx: &mut Context<Self>) {
+        self.make(Change::Refuse, cx);
+    }
+
+    fn make(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.changes.push(change);
+        self.show(cx);
+        self.save(cx);
+    }
+
+    /// A piece is open.
+    pub fn open(&mut self) {
+        self.playing = true;
+    }
+
+    /// The piece is left: what was played is saved, then what others played is read.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.playing = false;
+        self.count();
+        // The last key keeps nothing going once the piece is away.
+        self.going = Going::default();
+        self.show(cx);
+        match self.changes.is_empty() && !self.saving {
+            true => self.refresh(cx),
+            false => self.save(cx),
+        }
+    }
+
+    /// The time that went by becomes changes to save.
+    fn count(&mut self) {
+        let (now, wall) = (self.clock.now)();
+        let goal = self.goal();
+        for (from, to) in self.going.take(now) {
+            let ended = wall - ms(to, now);
+            for (day, from, to) in by_day(ended - ms(from, to), ended, &self.clock.day_of) {
+                self.changes.push(Change::Played {
+                    day,
+                    from,
+                    to,
+                    goal,
+                });
+            }
+        }
+    }
+
+    fn look_around(&mut self, cx: &mut Context<Self>) {
+        let now = (self.clock.now)().0;
+        let due = self.saved_at.is_none_or(|at| now >= at + SAVE_EVERY);
+        if due && !(self.going.is_empty() && self.changes.is_empty()) {
+            self.count();
+            self.show(cx);
+            self.save(cx);
+        }
+        let seen = (
+            self.clock.today(),
+            self.today_ms() / MINUTE,
+            (self.keyboard)(),
+        );
+        if self.seen.replace(seen) != Some(seen) {
+            cx.notify();
+        }
+    }
+
+    /// Saves the changes, off the main thread, one save at a time.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.saving || self.changes.is_empty() {
+            return;
+        }
+        let (now, wall) = (self.clock.now)();
+        self.saved_at = Some(now);
+        let Some(store) = self.store.clone() else {
+            let error = io::Error::other("no home folder");
+            let sent = self.changes.len();
+            self.saved(sent, Err(error), cx);
+            return;
+        };
+        self.saving = true;
+        self.saves += 1;
+        let changes = self.changes.clone();
+        cx.spawn(async move |this, cx| {
+            let sent = changes.len();
+            let saved = cx
+                .background_executor()
+                .spawn(async move { change(&store, &changes, wall) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.saving = false;
+                this.saved(sent, saved, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What came of the save of the first `sent` changes. The minutes that were not saved are tried
+    /// again; a goal is not: it goes back to what is kept, and a toast says so.
+    fn saved(&mut self, sent: usize, saved: io::Result<Record>, cx: &mut Context<Self>) {
+        let sent = self.changes.drain(..sent).collect::<Vec<_>>();
+        match saved {
+            Ok(record) => {
+                self.kept = Some(record);
+                self.unsaved = None;
+                self.show(cx);
+                self.save(cx);
+            }
+            Err(error) => {
+                eprintln!("gamme: the days played are not saved: {error}");
+                let why = why(&error);
+                let count = sent.len();
+                let mut left: Vec<_> = sent
+                    .into_iter()
+                    .filter(|change| matches!(change, Change::Played { .. }))
+                    .collect();
+                if left.len() < count {
+                    let detail = format!("{}.", run_end::capitalised(why));
+                    toast(Toast::failure("The goal was not saved").detail(detail), cx);
+                }
+                if !left.is_empty() {
+                    let said = format!("Your minutes are not saved yet: {why}.");
+                    if !self.playing && self.unsaved.is_none() {
+                        let detail = format!("{}.", run_end::capitalised(why));
+                        let failure = Toast::failure("Your minutes are not saved yet");
+                        toast(failure.detail(detail), cx);
+                    }
+                    self.unsaved = Some(said.into());
+                }
+                left.append(&mut self.changes);
+                self.changes = left;
+                self.show(cx);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod testing {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use super::{Clock, Day};
+
+    /// A clock the test moves, and the time zone it is in.
+    #[derive(Clone)]
+    pub struct FakeClock {
+        instant: Rc<Cell<Instant>>,
+        /// In ms since the epoch.
+        wall: Rc<Cell<i64>>,
+        /// Hours ahead of UTC.
+        ahead: Rc<Cell<i64>>,
+    }
+
+    impl FakeClock {
+        /// 2026-03-02, a Monday, at `hour` UTC.
+        pub fn at(hour: i64) -> Self {
+            let day = Day::parse("2026-03-02").unwrap().0;
+            Self {
+                instant: Rc::new(Cell::new(Instant::now())),
+                wall: Rc::new(Cell::new((day * 24 + hour) * 3_600_000)),
+                ahead: Rc::default(),
+            }
+        }
+
+        pub fn clock(&self) -> Clock {
+            let (this, ahead) = (self.clone(), self.ahead.clone());
+            Clock {
+                now: Box::new(move || (this.instant.get(), this.wall.get())),
+                day_of: Box::new(move |at| Day::of(at.div_euclid(1_000), ahead.get() * 3_600)),
+            }
+        }
+
+        /// Time goes by.
+        pub fn pass(&self, seconds: u64) {
+            let instant = self.instant.get() + Duration::from_secs(seconds);
+            self.instant.set(instant);
+            self.wall.set(self.wall.get() + seconds as i64 * 1_000);
+        }
+
+        /// The computer's clock is set `hours` later, or earlier: no time goes by.
+        pub fn set(&self, hours: i64) {
+            self.wall.set(self.wall.get() + hours * 3_600_000);
+        }
+
+        pub fn travel(&self, ahead: i64) {
+            self.ahead.set(ahead);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use std::cell::Cell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use std::{fs, io};
+
+    use gpui_design_system::ToastStack;
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use serde_json::{Value, json};
+
+    use super::testing::FakeClock;
+    use super::{Change, Daily, Day, FILE, Look, Played, Record, ahead, change, load};
+    use crate::progress::Store;
+
+    fn day(date: &str) -> Day {
+        Day::parse(date).unwrap()
+    }
+
+    /// Days up to today, the last, by the minutes played on each.
+    fn days(minutes: &[u64]) -> (Record, Day) {
+        let today = day("2026-03-31");
+        let mut record = Record {
+            goal: 10,
+            ..Record::default()
+        };
+        for (before, minutes) in minutes.iter().rev().enumerate() {
+            if *minutes > 0 {
+                let played = Played {
+                    ms: minutes * 60_000,
+                    goal: 10,
+                    ..Played::default()
+                };
+                record.days.insert(today.before(before as i64), played);
+            }
+        }
+        (record, today)
+    }
+
+    fn streak(minutes: &[u64]) -> usize {
+        let (record, today) = days(minutes);
+        record.streak(today)
+    }
+
+    fn words(minutes: &[u64]) -> String {
+        let (record, today) = days(minutes);
+        Look::of(&record, today, true).words
+    }
+
+    #[test]
+    fn a_day_is_named_by_its_date() {
+        assert_eq!(day("1970-01-01").0, 0);
+        assert_eq!(day("2000-03-01").0, 11_017);
+        assert_eq!(day("2026-03-02").name(), "Mon");
+        for days in (-200_000..200_000).step_by(37) {
+            assert_eq!(Day::parse(&Day(days).date()), Some(Day(days)));
+        }
+        for date in [
+            "2026-02-29",
+            "2026-13-01",
+            "2026-1-1",
+            "2026-01-01-1",
+            "2026-01-9223372036854775807",
+            "x",
+        ] {
+            assert_eq!(Day::parse(date), None, "{date}");
+        }
+    }
+
+    #[test]
+    fn a_day_ends_at_four_in_the_morning() {
+        let midnight = day("2026-03-03").0 * 86_400;
+        let of = |hour: i64, minute: i64| Day::of(midnight + hour * 3_600 + minute * 60, 0).date();
+        assert_eq!(of(-1, 0), "2026-03-02");
+        assert_eq!(of(1, 30), "2026-03-02", "past midnight");
+        assert_eq!(of(3, 59), "2026-03-02");
+        assert_eq!(of(4, 0), "2026-03-03");
+        // Local time: 3:00 UTC is 5:00 two hours ahead.
+        assert_eq!(Day::of(midnight + 3 * 3_600, 7_200).date(), "2026-03-03");
+    }
+
+    #[test]
+    fn the_time_zone_is_the_computer_s() {
+        // No zone is known here, but every one is within these.
+        let seconds = ahead(1_772_000_000);
+        assert!((-12 * 3_600..=14 * 3_600).contains(&seconds), "{seconds}");
+    }
+
+    #[test]
+    fn one_day_off_keeps_the_streak() {
+        assert_eq!(streak(&[10, 10, 10, 0]), 3, "today is not over");
+        assert_eq!(streak(&[10, 10, 0, 10]), 3);
+        assert_eq!(streak(&[10, 0, 10, 0, 10]), 3);
+        assert_eq!(streak(&[10, 10, 0, 0]), 2, "yesterday off, today not over");
+    }
+
+    #[test]
+    fn two_days_off_in_a_row_start_a_new_streak_and_the_best_stays() {
+        assert_eq!(streak(&[10, 10, 10, 0, 0, 10]), 1);
+        assert_eq!(streak(&[10, 10, 10, 0, 0, 0]), 0);
+        let (record, today) = days(&[10, 10, 10, 0, 0, 10]);
+        assert_eq!((record.streak(today), record.best()), (1, 3));
+    }
+
+    #[test]
+    fn a_day_counts_from_one_minute_goal_reached_or_not() {
+        let (mut record, today) = days(&[10, 1, 10]);
+        assert_eq!(record.streak(today), 3);
+        let look = Look::of(&record, today, true);
+        assert_eq!(look.week.map(|cell| cell.reached)[4..], [true, false, true]);
+        let yesterday = record.days.get_mut(&today.before(1)).unwrap();
+        yesterday.ms = 59_999;
+        assert_eq!(record.streak(today), 2, "a day off");
+        assert_eq!(Record::default().streak(today), 0);
+    }
+
+    #[test]
+    fn a_day_after_today_waits_for_its_date() {
+        let (record, today) = days(&[10, 10, 10]);
+        assert_eq!(record.streak(today.before(1)), 2);
+        assert_eq!(record.streak(today.before(30)), 0);
+        assert_eq!(record.best(), 3);
+    }
+
+    #[test]
+    fn the_card_never_blames() {
+        assert_eq!(words(&[0]), "Your first day. Play when you like.");
+        assert_eq!(words(&[10, 10, 0]), "Play when you like.");
+        assert_eq!(words(&[10, 9]), "1 minute to go.");
+        assert_eq!(words(&[10, 14]), "Goal reached.");
+        let rest = "Yesterday was a rest day. Your 2 days stay.";
+        assert_eq!(words(&[10, 10, 0, 0]), rest);
+        let one = "Yesterday was a rest day. Your 1 day stays.";
+        assert_eq!(words(&[10, 0, 0]), one);
+        let back = "Good to see you. A new streak starts today.";
+        assert_eq!(words(&[10, 10, 0, 0, 0]), back);
+    }
+
+    #[test]
+    fn with_no_keyboard_the_card_says_what_counts_the_minutes() {
+        let said = |minutes: &[u64]| {
+            let (record, today) = days(minutes);
+            Look::of(&record, today, false).words
+        };
+        let plug_in = "Plug in a MIDI keyboard: its keys count the minutes.";
+        assert_eq!(said(&[0]), plug_in);
+        assert_eq!(said(&[10, 6]), plug_in);
+        assert_eq!(said(&[10, 0]), plug_in);
+        assert_eq!(said(&[10, 10]), "Goal reached.");
+    }
+
+    #[test]
+    fn the_days_before_the_first_are_not_misses() {
+        let (record, today) = days(&[10, 0, 5]);
+        let look = Look::of(&record, today, true);
+        let shares = look.week.map(|cell| cell.share);
+        assert_eq!(shares[..4], [None; 4]);
+        assert_eq!(shares[4..], [Some(1.), Some(0.), Some(0.5)]);
+        assert_eq!(look.week[6].day, today);
+    }
+
+    #[test]
+    fn a_goal_changed_leaves_the_days_before_as_they_were() {
+        let (mut record, today) = days(&[10, 10]);
+        let goal = Change::Goal {
+            minutes: 20,
+            day: today,
+        };
+        record.apply(&goal, 0);
+        let look = Look::of(&record, today, true);
+        assert_eq!(look.week.map(|cell| cell.reached)[5..], [true, false]);
+        assert_eq!(look.today, "10 of 20 min today");
+        assert_eq!(look.streak, 2);
+    }
+
+    /// The days of a window, on a folder and a clock of the test's.
+    struct Window {
+        daily: Entity<Daily>,
+        keyboard: Rc<Cell<bool>>,
+    }
+
+    fn state() -> (tempfile::TempDir, Store) {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::at(home.path());
+        (home, store)
+    }
+
+    fn file(store: &Store) -> PathBuf {
+        store.folder().join(FILE)
+    }
+
+    fn read(store: &Store) -> Value {
+        serde_json::from_slice(&fs::read(file(store)).unwrap()).unwrap()
+    }
+
+    fn open(store: &Store, clock: &FakeClock, cx: &mut TestAppContext) -> Window {
+        let keyboard = Rc::new(Cell::new(true));
+        let (heard, store, clock) = (keyboard.clone(), store.clone(), clock.clock());
+        let daily = cx.new(|cx| Daily::new(Some(store), clock, move || heard.get(), cx));
+        cx.run_until_parked();
+        Window { daily, keyboard }
+    }
+
+    impl Window {
+        fn goal(&self, minutes: u32, cx: &mut TestAppContext) {
+            self.daily
+                .update(cx, |daily, cx| daily.set_goal(minutes, cx));
+            cx.run_until_parked();
+        }
+
+        /// A key every `every` seconds, for as long as `seconds`, from now.
+        fn play(&self, clock: &FakeClock, seconds: u64, every: u64, cx: &mut TestAppContext) {
+            for _ in 0..seconds / every {
+                self.key(cx);
+                clock.pass(every);
+            }
+        }
+
+        fn key(&self, cx: &mut TestAppContext) {
+            self.daily.update(cx, |daily, _| daily.key());
+        }
+
+        fn leave(&self, cx: &mut TestAppContext) {
+            self.daily.update(cx, |daily, cx| daily.leave(cx));
+            cx.run_until_parked();
+        }
+
+        fn look(&self, cx: &mut TestAppContext) -> Look {
+            self.daily.read_with(cx, |daily, _| daily.look().unwrap())
+        }
+    }
+
+    /// The seconds kept of each day.
+    fn kept(store: &Store) -> Vec<(String, u64)> {
+        let days = load(store).days.into_iter();
+        days.map(|(day, played)| (day.date(), played.ms / 1_000))
+            .collect()
+    }
+
+    fn on(date: &str, seconds: u64) -> (String, u64) {
+        (date.to_owned(), seconds)
+    }
+
+    #[gpui_kit::test]
+    fn a_key_keeps_the_time_going_for_thirty_seconds(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        // A piece left open.
+        clock.pass(600);
+        // One key, then a wait of the ladder, shorter than it keeps going.
+        window.key(cx);
+        clock.pass(29);
+        window.key(cx);
+        // Then nothing: 30 s more, and no more.
+        clock.pass(600);
+        window.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 59)]);
+        // Another key, long after, starts again from nothing.
+        window.key(cx);
+        clock.pass(10);
+        window.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 69)]);
+    }
+
+    #[gpui_kit::test]
+    fn nothing_is_counted_and_nothing_kept_without_a_goal(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        assert_eq!(window.daily.read_with(cx, |daily, _| daily.goal()), 0);
+        window.play(&clock, 300, 10, cx);
+        window.leave(cx);
+        assert!(!file(&store).exists());
+        assert!(window.daily.read_with(cx, |daily, _| daily.offers()));
+    }
+
+    #[gpui_kit::test]
+    fn a_goal_turned_off_hides_the_days_keeps_them_and_is_not_offered(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        window.play(&clock, 120, 10, cx);
+        window.goal(0, cx);
+        window.play(&clock, 120, 10, cx);
+        window.leave(cx);
+        window.daily.read_with(cx, |daily, _| {
+            assert!(daily.look().is_none() && daily.today().is_none());
+            assert!(!daily.offers());
+        });
+        assert_eq!(kept(&store), [on("2026-03-02", 120)]);
+        window.goal(5, cx);
+        assert_eq!(window.look(cx).today, "2 of 5 min today");
+    }
+
+    #[gpui_kit::test]
+    fn an_offer_refused_is_not_made_again(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.daily.update(cx, |daily, cx| daily.refuse(cx));
+        cx.run_until_parked();
+        let again = open(&store, &clock, cx);
+        assert!(!again.daily.read_with(cx, |daily, _| daily.offers()));
+        again.goal(10, cx);
+        assert_eq!(again.look(cx).words, "Your first day. Play when you like.");
+    }
+
+    #[gpui_kit::test]
+    fn an_evening_past_midnight_is_one_day_until_four(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(23);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        // From 23:00 to 23:02, from 1:02 to 1:04.
+        window.play(&clock, 120, 10, cx);
+        clock.pass(2 * 3_600);
+        window.play(&clock, 120, 10, cx);
+        // The last key, at 1:03:50, kept it going up to 1:04:20.
+        clock.pass(3_600);
+        window.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 2 * 120 + 2 * 20)]);
+        // From 3:58 to 4:03, saved once: cut at 4:00.
+        clock.pass(114 * 60);
+        let today = window.look(cx).week[6].day;
+        assert_eq!(today.date(), "2026-03-02");
+        window.play(&clock, 300, 10, cx);
+        window.leave(cx);
+        assert_eq!(
+            kept(&store),
+            [on("2026-03-02", 280 + 120), on("2026-03-03", 180)]
+        );
+        assert_eq!(window.look(cx).today, "3 of 10 min today");
+        assert_eq!(window.look(cx).streak, 2);
+    }
+
+    #[gpui_kit::test]
+    fn another_time_zone_moves_no_day_already_played(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        window.play(&clock, 120, 10, cx);
+        window.leave(cx);
+        // Nine hours ahead, it is tomorrow, past 3:00 then past 4:00.
+        clock.travel(9);
+        assert_eq!(window.look(cx).week[6].day, day("2026-03-02"));
+        clock.pass(3_600);
+        assert_eq!(window.look(cx).week[6].day, day("2026-03-03"));
+        window.play(&clock, 120, 10, cx);
+        window.leave(cx);
+        let both = [on("2026-03-02", 120), on("2026-03-03", 120)];
+        assert_eq!(kept(&store), both);
+        assert_eq!(window.look(cx).streak, 2);
+        // Back: it is the day before again, and what is ahead waits.
+        clock.travel(0);
+        assert_eq!(window.look(cx).today, "2 of 10 min today");
+        assert_eq!(window.look(cx).streak, 1);
+        clock.pass(24 * 3_600);
+        assert_eq!(window.look(cx).streak, 2);
+    }
+
+    #[gpui_kit::test]
+    fn the_computer_s_clock_set_again_adds_and_loses_nothing(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        // Set a day later in the middle of the playing: the time is the time played.
+        window.play(&clock, 60, 10, cx);
+        clock.set(24);
+        window.play(&clock, 60, 10, cx);
+        window.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-03", 120)]);
+        clock.pass(60);
+        // Set right: the day goes on, though the file was counted later than now.
+        clock.set(-24);
+        window.play(&clock, 120, 10, cx);
+        window.leave(cx);
+        assert_eq!(kept(&store)[0], on("2026-03-02", 120));
+        assert_eq!(window.look(cx).streak, 1);
+    }
+
+    #[gpui_kit::test]
+    fn two_windows_add_up_and_the_keys_both_hear_count_once(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let one = open(&store, &clock, cx);
+        one.goal(10, cx);
+        let other = open(&store, &clock, cx);
+        // The same keyboard, a piece open in each.
+        for _ in 0..12 {
+            one.key(cx);
+            other.key(cx);
+            clock.pass(10);
+        }
+        one.leave(cx);
+        other.leave(cx);
+        assert_eq!(kept(&store), [on("2026-03-02", 120)]);
+        // One plays, the other changes the goal: neither undoes the other.
+        clock.pass(60);
+        one.play(&clock, 60, 10, cx);
+        other.goal(20, cx);
+        one.leave(cx);
+        let record = load(&store);
+        assert_eq!(record.goal, 20);
+        assert_eq!(one.look(cx).today, "3 of 20 min today");
+        other.leave(cx);
+        assert_eq!(other.look(cx).today, "3 of 20 min today");
+    }
+
+    #[gpui_kit::test]
+    fn what_is_played_is_saved_as_it_goes(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        window.play(&clock, 60, 10, cx);
+        cx.executor().advance_clock(super::LOOK_EVERY);
+        cx.run_until_parked();
+        assert_eq!(kept(&store), [on("2026-03-02", 60)]);
+        // And so is what goes with the app.
+        window.play(&clock, 10, 10, cx);
+        // Its bounded wait is a number of steps here: enough for a save.
+        cx.executor().set_block_on_ticks(1000..=1000);
+        cx.update(|cx| cx.shutdown());
+        assert_eq!(kept(&store), [on("2026-03-02", 70)]);
+    }
+
+    #[gpui_kit::test]
+    fn the_day_and_the_keyboard_are_seen_to_change(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        let told = Rc::new(Cell::new(0));
+        let heard = told.clone();
+        cx.update(|cx| {
+            cx.observe(&window.daily, move |_, _| heard.set(heard.get() + 1))
+                .detach();
+        });
+        let look = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(super::LOOK_EVERY);
+            cx.run_until_parked();
+            told.replace(0)
+        };
+        look(cx);
+        assert_eq!(look(cx), 0, "nothing changed: nothing is drawn");
+        window.keyboard.set(false);
+        assert_eq!(look(cx), 1);
+        clock.pass(12 * 3_600);
+        assert_eq!(look(cx), 1);
+    }
+
+    #[gpui_kit::test]
+    fn minutes_not_saved_are_said_kept_and_saved_once_they_can_be(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(10, cx);
+        let before = fs::read(file(&store)).unwrap();
+        fs::write(file(&store), r#"{"version":2,"goal":10}"#).unwrap();
+        window.daily.update(cx, |daily, _| daily.open());
+        window.play(&clock, 120, 10, cx);
+        cx.executor().advance_clock(super::LOOK_EVERY);
+        cx.run_until_parked();
+        let said = |cx: &mut TestAppContext| {
+            window
+                .daily
+                .read_with(cx, |daily, _| daily.unsaved().map(ToString::to_string))
+        };
+        let newer = "Your minutes are not saved yet: update Gamme.";
+        assert_eq!(said(cx).as_deref(), Some(newer));
+        assert_eq!(window.look(cx).today, "2 of 10 min today", "still shown");
+        assert_eq!(read(&store), json!({"version": 2, "goal": 10}));
+
+        fs::write(file(&store), before).unwrap();
+        clock.pass(60);
+        cx.executor().advance_clock(super::LOOK_EVERY);
+        cx.run_until_parked();
+        assert_eq!(said(cx), None);
+        assert_eq!(kept(&store)[0].1, 120 + 20);
+    }
+
+    #[gpui_kit::test]
+    fn a_goal_not_saved_is_said_and_is_what_it_was(cx: &mut TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        // The folder's place is a file's: nothing can be written.
+        let place = home.path().join("not-a-folder");
+        fs::write(&place, "").unwrap();
+        let store = Store::at(&place);
+        let toasts = cx.new(ToastStack::new);
+        let window = open(&store, &FakeClock::at(18), cx);
+        window.goal(10, cx);
+        assert_eq!(window.daily.read_with(cx, |daily, _| daily.goal()), 0);
+        let said = toasts.read_with(cx, |toasts, _| {
+            let toast = toasts.toasts().next().expect("a toast");
+            format!("{}: {:?}", toast.title(), toast.second_line())
+        });
+        assert!(said.starts_with("The goal was not saved"), "{said}");
+        assert!(said.contains("Check your disk."), "{said}");
+    }
+
+    #[test]
+    fn a_file_of_an_older_or_a_newer_gamme_is_not_lost() {
+        let (_home, store) = state();
+        let today = day("2026-03-02");
+        let goal = Change::Goal {
+            minutes: 15,
+            day: today,
+        };
+        change(&store, std::slice::from_ref(&goal), 0).unwrap();
+        // An older one: what it did not write has its default.
+        let older = json!({"version": 1, "goal": 5, "days": {"2026-03-01": {"ms": 90_000}}});
+        fs::write(file(&store), older.to_string()).unwrap();
+        change(&store, &[Change::Refuse], 0).unwrap();
+        assert_eq!(read(&store)["days"]["2026-03-01"]["ms"], 90_000);
+        assert_eq!(read(&store)["goal"], 5);
+        // What the same format does not know here is written back.
+        let more = json!({
+            "version": 1, "theme": "x",
+            "days": {"2026-03-01": {"ms": 90_000, "pieces": 3}},
+        });
+        fs::write(file(&store), more.to_string()).unwrap();
+        change(&store, std::slice::from_ref(&goal), 0).unwrap();
+        assert_eq!(read(&store)["theme"], "x");
+        assert_eq!(read(&store)["days"]["2026-03-01"]["pieces"], 3);
+        // A newer format is shown, and left as it is.
+        let newer = json!({"version": 2, "goal": 20}).to_string();
+        fs::write(file(&store), &newer).unwrap();
+        assert_eq!(load(&store).goal, 20);
+        let refused = change(&store, &[goal], 0).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(fs::read_to_string(file(&store)).unwrap(), newer);
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_put_aside_and_the_rest_stays() {
+        let (_home, store) = state();
+        fs::create_dir_all(store.folder()).unwrap();
+        let damaged = r#"{"version":1,"goal":"ten","days":{"2026-03-01":{"ms":90000},"x":1}}"#;
+        fs::write(file(&store), damaged).unwrap();
+        change(&store, &[Change::Refuse], 0).unwrap();
+        assert_eq!(kept(&store), [on("2026-03-01", 90)]);
+        let aside = fs::read_dir(store.folder()).unwrap().filter_map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            name.contains("unreadable")
+                .then(|| fs::read_to_string(entry.path()).unwrap())
+        });
+        assert_eq!(aside.collect::<Vec<_>>(), [damaged]);
+    }
+}

@@ -27,10 +27,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_design_system::{Button, Icon, Select, SelectOption, Switch, Type as _, palette, space};
+use gpui_design_system::{
+    Button, Icon, Select, SelectOption, Switch, Type as _, icon, palette, space,
+};
 use gpui_kit::*;
 
 use crate::coach::Drive;
+use crate::daily;
 use crate::flash::{self, Flashes};
 use crate::icons;
 use crate::judge::{Judgement, Live, PlayedBy};
@@ -184,6 +187,9 @@ impl Transport {
             async {}
         })
         .detach();
+        if let Some(daily) = daily::current(cx) {
+            cx.observe(&daily, |_, _, cx| cx.notify()).detach();
+        }
         let latency_ms = f64::from(latency_ms);
         let judge = Live::new(
             &player.timeline,
@@ -666,6 +672,36 @@ impl Transport {
         })
     }
 
+    /// Today's minutes of the daily goal, on a pause alone: nothing is said while the piece plays or
+    /// waits.
+    fn today(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        if self.player.wants_to_play() || self.player.clock.playing() {
+            return None;
+        }
+        let (minutes, reached) = daily::current(cx)?.read(cx).today()?;
+        let p = palette(cx);
+        let said = match reached {
+            true => format!("Goal reached: {minutes}"),
+            false => minutes,
+        };
+        let tick = reached.then(|| icon(Icon::Check).text_color(p.ok));
+        Some(
+            div()
+                .id("transport-goal")
+                .aria_label(said.clone())
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .ui_text()
+                .text_color(p.text)
+                .whitespace_nowrap()
+                .children(tick)
+                .child(said)
+                .test_support(),
+        )
+    }
+
     /// The run as it stands: score, combo, accuracy, once something was judged.
     fn tally_text(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let p = palette(cx);
@@ -1034,6 +1070,7 @@ impl Render for Transport {
                             .child(place),
                     )
                     .child(div().flex_1())
+                    .children(self.today(cx))
                     .children(speed),
             )
             .children(practice)
