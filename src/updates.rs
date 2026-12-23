@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config;
 use crate::update::{
-    Cancelled, ChannelChanged, Checked, DoesNotStart, Following, Here, Offer, Offline, Watch,
-    WrongSum,
+    Cancelled, ChannelChanged, Checked, DoesNotStart, Following, Here, Installed, Offer, Offline,
+    Watch, WrongSum,
 };
 
 /// How often a newer build is looked for while the window stays open.
@@ -143,6 +143,8 @@ pub struct Updates {
     check_failed: Option<Trouble>,
     download_failed: Option<Trouble>,
     restart_failed: Option<String>,
+    /// The build in place was brought by the beta channel, which could not be kept.
+    beta_lost: bool,
     state: State,
     watch: Arc<Watch>,
     /// A piece is open; a check came due meanwhile.
@@ -176,6 +178,7 @@ impl Updates {
             check_failed: None,
             download_failed: None,
             restart_failed: None,
+            beta_lost: false,
             state: State::Nothing,
             watch: Arc::default(),
             playing,
@@ -433,9 +436,10 @@ impl Updates {
                         cx.notify();
                         return;
                     }
-                    Ok(version) => {
+                    Ok(Installed { version, beta_lost }) => {
                         // The build in place may be another's, of a channel chosen with it.
                         this.following = Some(following);
+                        this.beta_lost = beta_lost;
                         State::Ready {
                             notes: if version == offer.version.to_string() {
                                 offer.notes
@@ -568,6 +572,15 @@ impl Updates {
             }
             why => format!("The download stopped: {}. Nothing was changed.", why.why()),
         })
+    }
+
+    /// What the update in place could not keep, in a sentence. It is no failure, and is not
+    /// said beside one.
+    pub fn warning(&self) -> Option<&'static str> {
+        (self.beta_lost && self.failure().is_none()).then_some(
+            "The update worked, but the Beta channel was not kept: choose it again in Settings \
+             after the restart.",
+        )
     }
 
     /// The settings' line when there is nothing to install. `ago` says how long ago a time was.
