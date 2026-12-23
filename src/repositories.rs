@@ -1258,6 +1258,7 @@ mod tests {
             waited: false,
             aided: true,
             whole: true,
+            both: Some(true),
         }
     }
 

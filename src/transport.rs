@@ -342,6 +342,7 @@ impl Transport {
         let summary = Summary::of(
             judge.run().judgements(),
             judge.owed(),
+            judge.both(),
             self.aided,
             self.engraved,
             &REWORK_SPEEDS,

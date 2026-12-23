@@ -233,16 +233,16 @@ and change nothing of the clock, the judgements or the sound.
 The row under the transport keeps the run's account:
 
 - **Score**: a note is worth 100 when perfect, 70 when good, 30 when late, nothing when missed,
-  times the combo, up to ×10.
+  times the combo, up to ×10. It never goes down: when a miss is said after notes struck since, it
+  waits there until your next notes catch it up.
 - **Combo**: the notes struck in a row, back to 0 at a note missed or a wrong key; a late note
   keeps it going.
 - **Accuracy**: the share of the notes judged that were perfect or good. A wrong key is no note:
   it breaks the combo but leaves the accuracy.
 - **Wrong**: the wrong keys.
 
-Under **Wait for me** there is no timing, so the notes you play there build the combo but earn no
-points and stay out of the accuracy: the row says how many were played with the wait, not
-scored.
+Under **Wait for me** there is no timing: a note you play there is worth 50, times the combo, and
+stays out of the accuracy. The row says how many were played with the wait.
 
 ## The end of a run
 
@@ -255,7 +255,8 @@ the stars it earned, and the measures to rework.
   at. A MIDI piece has no score, so it stops at two. When no star came, the dialog says what they
   ask. They are kept with the piece, and the dialog says "New best" when the run earned more
   stars than any before, or beat the best score kept at its speed. A best score counts only for a
-  run over the whole piece with the wait off.
+  run over the whole piece, both hands, with the wait off (a piece written for one hand is played
+  whole by that hand).
 - **The measures to rework**: the three that weigh most, a note missed or a wrong key weighing
   two and a late note one, every time through the loop counted. They are named as the score prints
   them; a measure played again by a repeat says which time (“3 (2nd time)”).
