@@ -846,7 +846,7 @@ mod tests {
         publish_levels(&world, &[2, 2]);
         // Kept for offline and never played: its level alone has it.
         let own = world.repositories.list().remove(0);
-        world
+        let own = world
             .repositories
             .refresh(&own, &web::Cancel::default())
             .unwrap();
