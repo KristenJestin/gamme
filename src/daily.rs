@@ -288,8 +288,9 @@ impl Record {
     /// When the computer started, in ms since the epoch: what the file says of this start (`boot`),
     /// whatever the clock was set to since, or else what the clock says now.
     fn start(&mut self, boot: Option<&str>, now: Moment) -> i64 {
-        if self.start.is_none() {
-            self.recent.clear();
+        let known = self.start.as_ref();
+        if let Some(start) = known.filter(|start| Some(start.boot.as_str()) == boot) {
+            return start.at;
         }
         let at = now.at - now.up;
         if let Some(boot) = boot {
@@ -446,7 +447,7 @@ fn change_at_last(store: &Store, changes: &[Change], boot: Option<&str>, now: im
     let until = Instant::now() + LAST_TRY;
     loop {
         let left = until.saturating_duration_since(Instant::now());
-        let store = store.clone().waiting(left.max(Duration::from_secs(5)));
+        let store = store.clone().waiting(left);
         let Err(error) = change(&store, changes, boot, &now) else {
             return;
         };
@@ -538,7 +539,7 @@ impl Going {
             self.now = (now < span.until).then_some(left);
         }
         let times = spans.iter().map(|span| Time {
-            at: at.max(span.at) - span.ms(now),
+            at: span.at,
             up: span.up,
             ms: span.ms(now),
         });
@@ -637,7 +638,7 @@ fn up() -> i64 {
         tv_nsec: 0,
     };
     // SAFETY: it writes the `timespec` it is given. Every Linux since 2.6.39 has this clock.
-    unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut up) };
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut up) };
     up.tv_sec * 1_000 + up.tv_nsec / 1_000_000
 }
 
