@@ -737,6 +737,15 @@ impl Kept<u64> {
     }
 }
 
+/// What is kept of the piece `id`, read off the main thread; nothing without a store or an id.
+fn kept_progress(store: Option<Store>, id: Option<String>, cx: &mut App) -> Task<Progress> {
+    let (Some(store), Some(id)) = (store, id) else {
+        return Task::ready(Progress::default());
+    };
+    cx.background_executor()
+        .spawn(async move { store.load(&id) })
+}
+
 impl EventEmitter<Back> for PlayScreen {}
 
 impl PlayScreen {
@@ -763,7 +772,8 @@ impl PlayScreen {
             ))
         });
         let screen = Self::loading(opening, Store::open(), make_player, midi_in, window, cx);
-        let store = screen.store.clone();
+        // What the piece's runs kept: what the first run to end is compared with.
+        let progress = kept_progress(screen.store.clone(), id, cx);
         // The process that draws the score ends with the screen.
         let left = crate::score_process::Left::default();
         let leaving = left.clone();
@@ -772,7 +782,7 @@ impl PlayScreen {
             let started = Instant::now();
             // The kept settings and the piano's file are a read: with the piece, off the main
             // thread.
-            let (loaded, practice, (settings, unreadable), installed, progress) = cx
+            let (loaded, practice, (settings, unreadable), installed) = cx
                 .background_executor()
                 .spawn(async move {
                     let loaded = load(&piece, engraved, opened.hands().as_deref(), &left);
@@ -780,23 +790,16 @@ impl PlayScreen {
                     let (settings, unreadable) = config::load();
                     let font = asked.unwrap_or_else(|| settings.font());
                     let installed = paths::data().is_some_and(|data| font.installed(&data));
-                    // What the piece's runs kept: what the first run to end is compared with.
-                    let progress = id.and_then(|id| Some(store?.load(&id)));
-                    (
-                        loaded,
-                        practice,
-                        (settings, unreadable),
-                        installed,
-                        progress,
-                    )
+                    (loaded, practice, (settings, unreadable), installed)
                 })
                 .await;
+            let progress = progress.await;
             this.update(cx, |this, cx| {
                 this.settings = settings;
                 if let (Some((_, piece)), Some(_)) = (&mut this.opening.library, practice) {
                     piece.practice = practice;
                 }
-                this.progress = progress.unwrap_or_default();
+                this.progress = progress;
                 this.sound_wanted |= installed;
                 if let Some(why) = unreadable {
                     toast(
@@ -2457,7 +2460,7 @@ impl Render for PlayScreen {
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::any::Any;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::path::Path;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -2474,7 +2477,7 @@ mod tests {
 
     use super::{
         Anew, Back, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen, State,
-        Unsaved, View,
+        Unsaved, View, kept_progress,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
@@ -2649,6 +2652,35 @@ mod tests {
         Timeline::new(notes, starts, measures as f64 * MEASURE)
     }
 
+    /// [`piece`], each hand on a track of its own: its parts can be given to other hands.
+    fn piece_in_parts(measures: usize) -> Timeline {
+        // 480 ticks a beat, of 500 ms; each delta on two bytes.
+        let delta = |ticks: u16| [0x80 | (ticks >> 7) as u8, (ticks & 0x7f) as u8];
+        let mut file = b"MThd\0\0\0\x06\0\x01\0\x02\x01\xe0".to_vec();
+        for key in [72, 48] {
+            let mut track = Vec::new();
+            let mut wait = 0;
+            for beat in 0..measures * 4 {
+                if beat % 4 == 0 {
+                    wait += 480;
+                    continue;
+                }
+                let key = key + (beat % 4) as u8;
+                track.extend(delta(wait));
+                track.extend([0x90, key, 90]);
+                track.extend(delta(384));
+                track.extend([0x80, key, 0]);
+                wait = 96;
+            }
+            track.extend(delta(wait));
+            track.extend([0xff, 0x2f, 0]);
+            file.extend(b"MTrk");
+            file.extend((track.len() as u32).to_be_bytes());
+            file.extend(track);
+        }
+        Timeline::from_smf(&file).unwrap()
+    }
+
     /// A piece opened on the play screen, and the one who plays it.
     struct Table<'a> {
         screen: Entity<PlayScreen>,
@@ -2670,6 +2702,16 @@ mod tests {
         /// [`piece`], of 8 measures. The first steps of each passage passed as `passed` says;
         /// `listed` whether the piece is one of the library.
         fn open(cx: &'a mut TestAppContext, passed: &[(&str, u32)], listed: bool) -> Self {
+            Self::open_on(cx, passed, listed, piece(8))
+        }
+
+        /// [`Table::open`], of another piece.
+        fn open_on(
+            cx: &'a mut TestAppContext,
+            passed: &[(&str, u32)],
+            listed: bool,
+            timeline: Timeline,
+        ) -> Self {
             dressed(cx);
             let home = tempfile::tempdir().unwrap();
             let library = Library::at(home.path().join("library"));
@@ -2691,7 +2733,6 @@ mod tests {
                 true => Opening::piece(library, listing),
                 false => Opening::file(tune),
             };
-            let timeline = piece(8);
             let loaded = Loaded {
                 score: None,
                 passages: Arc::new(passages::of_midi(&timeline)),
@@ -4030,13 +4071,19 @@ mod tests {
 
     /// The third clean run of the first step is over, and the tick that says so has not come.
     fn as_a_step_is_passed(cx: &mut TestAppContext) -> Table<'_> {
-        let mut table = Table::open(cx, &[], true);
+        let table = to_the_end_of_a_step(Table::open(cx, &[], true));
+        assert!(table.store.load(&table.id).ladder.is_empty());
+        table
+    }
+
+    /// The third clean run of the step `table` stands at is over, and the tick that says so has not
+    /// come.
+    fn to_the_end_of_a_step(mut table: Table<'_>) -> Table<'_> {
         table.press("space");
         table.run(false);
         table.run(false);
         table.run_but_its_last_tick(false, Duration::ZERO);
         assert_eq!(table.clean(), 2, "not seen yet");
-        assert!(table.store.load(&table.id).ladder.is_empty());
         table
     }
 
@@ -4096,6 +4143,115 @@ mod tests {
         table.cx.simulate_close();
         table.quit();
         assert_step_kept(&table.store, &table.id);
+    }
+
+    /// The piece is opened again from the home screen while the step is still on its way to the disk
+    /// (another window in the way): the ladder does not ask for it again.
+    #[gpui_kit::test]
+    fn a_piece_opened_again_before_its_step_is_written_knows_it(cx: &mut TestAppContext) {
+        let mut table = as_a_step_is_passed(cx);
+        let hold = table.hold_saves();
+        let mut over = table.over_home();
+        over.left(|over| over.cx.simulate_keystrokes("escape"));
+        let (store, id) = (over.store.clone(), over.id.clone());
+        let read = Rc::new(RefCell::new(None));
+        let into = read.clone();
+        over.cx.update(|_, cx| {
+            let progress = kept_progress(Some(store), Some(id), cx);
+            cx.spawn(async move |_| *into.borrow_mut() = Some(progress.await))
+                .detach();
+        });
+        over.cx.run_until_parked();
+        assert!(over.store.load(&over.id).ladder.is_empty(), "on its way");
+        drop(hold);
+        over.cx.run_until_parked();
+        assert_step_kept(&over.store, &over.id);
+        let opened = read.take().expect("the progress is read");
+        let step = opened.ladder.get("1-4").is_some_and(|of| of.contains(&0));
+        assert!(step, "the ladder asks for a step already passed");
+    }
+
+    #[gpui_kit::test]
+    fn the_ladder_left_within_the_tick_that_passes_a_step_keeps_it(cx: &mut TestAppContext) {
+        let mut table = as_a_step_is_passed(cx);
+        table.click("rail-leave");
+        table.tick();
+        assert!(!table.has("rail-title") && !table.playing());
+        assert_step_kept(&table.store, &table.id);
+    }
+
+    #[gpui_kit::test]
+    fn another_step_chosen_within_the_tick_that_passes_one_keeps_it(cx: &mut TestAppContext) {
+        let mut table = to_the_end_of_a_step(Table::open(cx, &[("1-4", 1)], true));
+        table.click("rail-step-1");
+        table.click("rail-practise");
+        table.tick();
+        // The step chosen is played, not paused by the one passed.
+        assert_eq!(table.played(), (Playing::Right, 50, Some((0, 3))));
+        assert!(table.playing());
+        let kept = table.store.load(&table.id).ladder;
+        assert!(kept["1-4"].contains(&1), "the step is lost");
+    }
+
+    #[gpui_kit::test]
+    fn a_hand_changed_within_the_tick_that_passes_a_step_keeps_it(cx: &mut TestAppContext) {
+        use PartHand::{Left, Right, Split};
+        let table = Table::open_on(cx, &[], true, piece_in_parts(8));
+        let mut table = to_the_end_of_a_step(table);
+        assert_eq!(table.hands(), [Right, Left]);
+        table
+            .screen
+            .update(table.cx, |screen, cx| screen.set_hand(0, Split, cx));
+        table.tick();
+        assert_eq!(table.hands(), [Split, Left]);
+        assert_step_kept(&table.store, &table.id);
+        let rail = table.rail().unwrap();
+        let passed = rail.read_with(table.cx, |rail, _| {
+            rail.coach().ladder().climbs()[0].passed(0)
+        });
+        assert!(passed, "the ladder made again asks for it");
+    }
+
+    /// The third clean run of the first step has just come to its end: the judge, which still waits
+    /// for a key read late, does not say it over yet.
+    fn right_after_a_step(cx: &mut TestAppContext) -> Table<'_> {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        table.run(false);
+        table.run(false);
+        table.play_its_notes(false);
+        table.tick();
+        table.go_to(4. * MEASURE + 5.);
+        assert_eq!(table.clean(), 2, "not over yet");
+        table
+    }
+
+    #[gpui_kit::test]
+    fn the_piece_left_right_after_a_run_counts_it(cx: &mut TestAppContext) {
+        let mut over = right_after_a_step(cx).over_home();
+        over.left(|over| over.cx.simulate_keystrokes("escape"));
+        assert_step_kept(&over.store, &over.id);
+    }
+
+    #[gpui_kit::test]
+    fn the_ladder_left_right_after_a_run_counts_it(cx: &mut TestAppContext) {
+        let mut table = right_after_a_step(cx);
+        table.click("rail-leave");
+        table.tick();
+        assert_step_kept(&table.store, &table.id);
+    }
+
+    /// Its notes are all played, but the passage is not over.
+    #[gpui_kit::test]
+    fn a_step_not_passed_yet_is_not_kept_as_the_ladder_is_left(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        table.run(false);
+        table.run(false);
+        table.play_its_notes(false);
+        table.click("rail-leave");
+        table.tick();
+        assert!(table.store.load(&table.id).ladder.is_empty());
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
@@ -6003,6 +6159,45 @@ mod tests {
         assert_eq!(right(&table), Best { right: 8, of: 8 });
         assert!(!table.says("Your new best!"));
         assert!(table.says("Your best: 8 of 8."));
+    }
+
+    #[gpui_kit::test]
+    fn a_warm_up_not_saved_is_not_the_best_of_the_next(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[("1-4", &[0])]);
+        std::fs::write(table.progress_file(), NEWER).unwrap();
+        for again in [false, true] {
+            table.click("rail-warm-up");
+            table.click("warm-hand-right");
+            assert!(!table.has("warm-best"), "said the best, again: {again}");
+            table.read(|_| false);
+            assert!(table.has("play-unsaved"));
+            table.press("escape");
+        }
+    }
+
+    /// One that failed before is saved with it, and takes nothing from what is said of it.
+    #[gpui_kit::test]
+    fn a_warm_up_refused_beside_one_that_is_kept_is_said(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[("1-4", &[0])]);
+        let file = table.progress_file();
+        std::fs::write(&file, NEWER).unwrap();
+        table.click("rail-warm-up");
+        table.click("warm-hand-left");
+        table.read(|_| false);
+        assert!(table.has("play-unsaved"));
+
+        // The right hand's is of a shape not known here.
+        let other = r#"{"version":1,"reading":{"1-4":{"right":"well"}}}"#;
+        std::fs::write(&file, other).unwrap();
+        table.click("warm-hand-right");
+        table.read(|_| false);
+        let kept = table.store.load(&table.id).reading;
+        assert_eq!(kept["1-4"]["left"], Best { right: 5, of: 5 });
+        assert!(std::fs::read_to_string(&file).unwrap().contains("well"));
+        assert!(
+            table.says("This warm-up is not saved yet: update Gamme, then warm up again."),
+            "the one refused is not said"
+        );
     }
 
     #[gpui_kit::test]

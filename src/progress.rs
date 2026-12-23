@@ -1299,6 +1299,24 @@ mod tests {
         }
     }
 
+    /// As a program that writes every number with a point does.
+    #[test]
+    fn a_warm_up_written_with_a_point_is_read_and_beaten() {
+        for written in ["[7.0,8]", "[7,8.0]", "[7.0,8.0]"] {
+            let (_home, store) = state();
+            fs::create_dir_all(&store.folder).unwrap();
+            let text = format!(r#"{{"version":1,"reading":{{"1-4":{{"right":{written}}}}}}}"#);
+            fs::write(file(&store, ID), text).unwrap();
+            let read = store.load(ID).reading;
+            let read = read.get("1-4").and_then(|hands| hands.get("right"));
+            assert_eq!(read, Some(&Best { right: 7, of: 8 }), "{written}");
+            let kept = store.keep_readings(ID, &reading("1-4", 8, 8)).unwrap();
+            assert!(kept.values().all(|kept| kept.new_best), "{written}");
+            let best = Best { right: 8, of: 8 };
+            assert_eq!(store.load(ID).reading["1-4"]["right"], best, "{written}");
+        }
+    }
+
     #[test]
     fn warm_ups_known_here_are_kept_beside_those_that_are_not() {
         let (_home, store) = state();
