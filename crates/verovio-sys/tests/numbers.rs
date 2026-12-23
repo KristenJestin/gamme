@@ -400,7 +400,10 @@ fn what_starts_nowhere_or_ends_at_once() {
         mei(PAIR, after).replace("<measure n", "<measure xml:id=\"m\" n")
     };
     let hairpin = |form: &str| {
-        whole(&format!("<hairpin form=\"{form}\" niente=\"true\" staff=\"1\" tstamp=\"2\" tstamp2=\"0m+2.001\"/>"))
+        let of = |end: &str| {
+            format!("<hairpin form=\"{form}\" niente=\"true\" staff=\"1\" tstamp=\"2.5\" tstamp2=\"0m+2.{end}\"/>")
+        };
+        whole(&["5005", "501", "502", "505", "51", "52", "55"].map(of).concat())
     };
     all_drawn(&[
         ("reh-measure", whole("<reh startid=\"#m\">A</reh>")),

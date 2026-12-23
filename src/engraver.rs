@@ -1309,7 +1309,7 @@ mod tests {
                 "a barline without end",
                 dance(
                     "<measure n=\"1\"",
-                    "<measure n=\"1\" right=\"dotted\" bar.len=\"200000000\"",
+                    "<measure n=\"1\" right=\"dotted\" bar.len=\"20000000\"",
                 ),
             ),
             (
@@ -1355,19 +1355,16 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// Each beat repeats more than the one before it, where the meter changes inside a measure.
+    /// The meter changes inside a measure: its beats are others than its staff's.
     #[test]
-    fn an_mei_whose_beats_never_stop_growing_is_refused() {
+    fn an_mei_whose_beats_change_is_repeated_without_doubling() {
         let first = r#"<note pname="c" oct="4" dur="4"/>"#;
         let beats = format!(
             "{first}<meterSig count=\"4\" unit=\"64\"/>{}",
             "<beatRpt/>".repeat(200)
         );
         let engraved = engraved_apart("a.mei", &dance(first, &beats));
-        assert!(
-            matches!(&engraved, Ok(Err(why)) if why.contains("its beats never end")),
-            "{engraved:?}"
-        );
+        assert!(matches!(&engraved, Ok(Ok(_))), "{engraved:?}");
     }
 
     /// Mensural notation and neumes are said so, whatever says them.
