@@ -575,8 +575,6 @@ fn stars(id: &str, glance: Glance, cx: &App) -> Option<AnyElement> {
         div()
             .id(named(format!("{id}-stars")))
             .aria_label(format!("{} of 3 stars", glance.stars))
-            // Too high on purpose, to see the tests of a row's height fail; taken out next.
-            .h(px(60.))
             .flex()
             .gap(space::XS)
             .children(star_icons(glance.stars, cx))
