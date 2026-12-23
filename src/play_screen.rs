@@ -1516,12 +1516,13 @@ impl PlayScreen {
             .unwrap_or_default();
         // Beside the way back, or in the place of the status when there is no score: the piece keeps
         // its room. A window too narrow for it cuts it.
-        let unsaved = |lines: usize, line: DefiniteLength| {
+        let unsaved = |lines: usize, line: DefiniteLength, over: Pixels| {
             self.unsaved.last().map(|(_, said)| {
                 div()
                     .id("play-unsaved")
                     .aria_label(said.clone())
                     .ui_text()
+                    .pt(over)
                     .line_height(line)
                     .line_clamp(lines)
                     .text_ellipsis()
@@ -1532,8 +1533,10 @@ impl PlayScreen {
         };
         let scored = matches!(&self.state, State::Ready(ready) if ready.score.is_some());
         // Not beside the views: the switch that comes there leaves it no room to be read. Two lines of
-        // it are no higher than the button.
-        let above = scored.then(|| unsaved(2, px(15.).into())).flatten();
+        // it are no higher than the button, but the accent of a capital is over such a line, where it
+        // would be cut: its room is taken from what is over the row.
+        let accent = px(3.);
+        let above = scored.then(|| unsaved(2, px(15.).into(), accent)).flatten();
         // In a row of its own, the button keeps its size rather than the header's width.
         let crumb = div()
             .w_full()
@@ -1541,7 +1544,7 @@ impl PlayScreen {
             .items_center()
             .gap(space::LG)
             .child(back)
-            .children(above.map(|unsaved| div().flex_1().min_w_0().child(unsaved)));
+            .children(above.map(|unsaved| div().flex_1().min_w_0().mt(-accent).child(unsaved)));
         let mut header = PageHeader::new("play-header", self.title.clone())
             .crumb(crumb)
             .path(file);
@@ -1557,7 +1560,7 @@ impl PlayScreen {
         if !status.is_empty() {
             // One line is as high as the status, and a piece with no score to keep in place gives
             // way to a second.
-            header = match unsaved(2, relative(1.5)) {
+            header = match unsaved(2, relative(1.5), px(0.)) {
                 Some(unsaved) => header.below(div().w_full().child(unsaved)),
                 None => header.below(div().ui_text().text_color(p.mute).child(status)),
             };
