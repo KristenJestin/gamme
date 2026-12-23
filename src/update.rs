@@ -1855,8 +1855,38 @@ mod tests {
 
     /// Whether an update holds the folder of `fake`'s binary.
     fn is_held(fake: &Fake) -> bool {
-        let folder = std::fs::File::open(fake.binary().parent().unwrap()).unwrap();
+        is_locked(std::fs::File::open(fake.binary().parent().unwrap()).unwrap())
+    }
+
+    /// Whether another holds `folder` locked.
+    fn is_locked(folder: std::fs::File) -> bool {
         matches!(folder.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+    }
+
+    #[test]
+    fn looking_whether_the_folder_is_held_does_not_hold_it() {
+        let fake = Fake::new("0.3.0", "stable", "main");
+        let folder = std::fs::File::open(fake.binary().parent().unwrap()).unwrap();
+        // What a program that another test starts meanwhile has of it, until it runs.
+        let _shared = folder.try_clone().unwrap();
+        assert!(!is_locked(folder));
+        assert!(!is_held(&fake), "the look before still holds it");
+    }
+
+    /// TEMPORARY (#158): programs started without a pause, as the other tests do.
+    #[test]
+    #[ignore = "temporary"]
+    fn storm_of_programs() {
+        let until = Instant::now() + Duration::from_secs(4);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    while Instant::now() < until {
+                        assert!(Command::new("true").status().unwrap().success());
+                    }
+                });
+            }
+        });
     }
 
     /// Waits until it is held, or no longer is; false when that takes longer than `within`. A program
@@ -1943,16 +1973,17 @@ mod tests {
         assert!(fake.nothing_left());
     }
 
-    /// Whether the folder of the binary is held while `act` keeps a channel: the file it writes is a
-    /// pipe, where it waits for whoever reads it.
-    fn held_while_kept(fake: &Fake, act: impl FnOnce() + Send) -> bool {
+    /// Checks that the folder of the binary is held while `act` keeps a channel: the file it writes
+    /// is a pipe, where it waits for whoever reads it. A pipe cannot be flushed to the disk: `act`
+    /// then always fails to keep it, with "Invalid argument", which is not what is looked at.
+    fn held_while_kept(fake: &Fake, act: impl FnOnce() + Send) {
         assert!(becomes_held(fake, false, LONG));
         let state = fake.here().state;
         config::private_folder(&state).unwrap();
         let pipe = state.join(format!("{CHOICE}.{}.tmp", std::process::id()));
         let made = Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
-        std::thread::scope(|scope| {
+        let (held, stays) = std::thread::scope(|scope| {
             scope.spawn(|| {
                 act();
                 // It wrote nothing: the reader is let go.
@@ -1960,12 +1991,14 @@ mod tests {
             });
             // Before the pipe is opened: the writer waits there, and still holds the folder a second
             // later when it writes in its turn.
-            let held = becomes_held(fake, true, LONG)
-                && !becomes_held(fake, false, Duration::from_secs(1));
+            let held = becomes_held(fake, true, LONG);
+            let stays = !becomes_held(fake, false, Duration::from_secs(1));
             let mut kept = std::fs::File::open(&pipe).unwrap();
             std::io::copy(&mut kept, &mut std::io::sink()).unwrap();
-            held
-        })
+            (held, stays)
+        });
+        assert!(held, "the folder was not held within {LONG:?}");
+        assert!(stays, "the folder was let go before the channel was kept");
     }
 
     #[test]
@@ -1974,14 +2007,13 @@ mod tests {
         fake.release("0.4.0", "");
         let here = fake.here();
         let offer = newer(check(&fake));
-        // A pipe cannot be flushed to the disk: what is kept is not looked at here.
-        assert!(held_while_kept(&fake, || {
+        held_while_kept(&fake, || {
             here.install(&offer, &Watch::default()).unwrap();
-        }));
+        });
         assert_eq!(fake.installed(), "0.4.0");
-        assert!(held_while_kept(&fake, || {
+        held_while_kept(&fake, || {
             let _ = here.follow("stable");
-        }));
+        });
         assert!(becomes_held(&fake, false, LONG));
     }
 
