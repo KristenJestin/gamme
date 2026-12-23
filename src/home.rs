@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::daily;
-use crate::display::{self, Air, Display as _, Hello};
+use crate::display::{self, Air, Display as _, Hello, surface};
 use crate::excerpt::ExcerptView;
 use crate::glow::glow;
 use crate::goal_card::GoalCard;
@@ -386,7 +386,7 @@ impl Home {
             .pt(px(air.pick([16., 22., 34., 34.])))
             .pb(px(air.pick([18., 24., 36., 36.])))
             .rounded(px(28.))
-            .bg(p.card)
+            .bg(surface(&p))
             .border_1()
             .border_color(p.line)
             .face(display::BODY)
@@ -559,7 +559,7 @@ impl Home {
             .grid_cols(columns as u16)
             .rounded(px(18.))
             .overflow_hidden()
-            .bg(p.card)
+            .bg(surface(&p))
             .border_1()
             .border_color(p.line)
             .face(display::BODY)
@@ -641,7 +641,7 @@ impl Home {
                 )
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenPieces(Some(level)))));
             hoverable(card, move |card, hover| {
-                card.bg(mix(p.card, p.hover, hover))
+                card.bg(mix(surface(&p), p.hover, hover))
                     .border_color(mix(p.line, p.line2, hover))
             })
         };
@@ -1250,7 +1250,7 @@ mod tests {
             );
             shown.says_all(&["Carry on where you stopped", &piece.title, &by]);
             shown.says_all(match piano {
-                true => &["Next: the left hand of bars 9 to 12, slowly.", "Carry on"],
+                true => &["Next: the left hand of bars 9 to 11, slowly.", "Carry on"],
                 false => &["Next: listen from bar 9.", "Listen to it"],
             });
             assert!(shown.has("excerpt-bars"));
@@ -1346,7 +1346,7 @@ mod tests {
                 "Wed, open",
             ]);
             assert_eq!(
-                shown.says("Next: the left hand of bars 9 to 12, slowly."),
+                shown.says("Next: the left hand of bars 9 to 11, slowly."),
                 piano
             );
             shown.click("home-main");

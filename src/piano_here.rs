@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui_design_system::{Button, Type as _, hoverable, icon, palette};
 use gpui_kit::*;
 
-use crate::display::{self, Display as _};
+use crate::display::{self, Display as _, surface};
 use crate::icons;
 
 /// How often MIDI in is asked.
@@ -148,7 +148,7 @@ impl RenderOnce for NoPiano {
             .px(px(22.))
             .py(px(18.))
             .rounded(px(16.))
-            .bg(p.card)
+            .bg(surface(&p))
             .border_1()
             .border_color(p.line)
             .face(display::BODY)

@@ -6,7 +6,7 @@ use gpui_design_system::{Button, Select, SelectOption, Type as _, palette, space
 use gpui_kit::*;
 
 use crate::daily::{self, Daily, GOALS, Look, SUGGESTED};
-use crate::display::{self, Display as _};
+use crate::display::{self, Display as _, surface};
 use crate::ring::Ring;
 use crate::week::Week;
 
@@ -158,7 +158,7 @@ fn card(id: &'static str, cx: &App) -> Stateful<Div> {
         .px(space::XL)
         .py(px(20.))
         .rounded(px(20.))
-        .bg(p.card)
+        .bg(surface(&p))
         .border_1()
         .border_color(p.line)
         .face(display::BODY)
@@ -190,7 +190,7 @@ fn choice(
         .px(space::XL)
         .py(px(20.))
         .rounded(px(20.))
-        .bg(p.card)
+        .bg(surface(&p))
         .border_1()
         .border_color(p.line)
         .face(display::BODY)

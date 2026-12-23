@@ -6,6 +6,8 @@ use gpui_design_system::{Icon, Type as _, icon, palette};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::display::surface;
+
 /// What is said of a day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DayMark {
@@ -65,7 +67,9 @@ impl RenderOnce for Week {
                         .border_2()
                         .border_color(edge)
                         .when(mark == DayMark::Played, |circle| {
-                            circle.bg(p.ok).child(icon(Icon::Check).text_color(p.card))
+                            circle
+                                .bg(p.ok)
+                                .child(icon(Icon::Check).text_color(surface(&p)))
                         }),
                 )
                 .child(

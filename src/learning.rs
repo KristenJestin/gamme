@@ -43,7 +43,8 @@ pub fn is_first(sha256: &str) -> bool {
 pub struct Next {
     /// "the left hand", "both hands".
     pub hands: &'static str,
-    /// "bars 9 to 12", "bar 9", "the whole piece".
+    /// "bars 9 to 12", "bar 9", "the whole piece". Where bars are drawn beside it, those and no other,
+    /// though what is played may go on past them.
     pub bars: String,
     /// "bar 9": where it starts.
     pub from: String,
@@ -204,11 +205,21 @@ impl Read {
         let parts: BTreeSet<usize> = ladder.levels().first()?.iter().copied().collect();
         let (passage, step) = ladder.standing();
         let measures = &climbs[passage].measures;
-        let next = (!ladder.learnt()).then(|| Next {
+        // A piece learnt shows its start.
+        let learnt = ladder.learnt();
+        let shown = if learnt {
+            &climbs[0].measures
+        } else {
+            measures
+        };
+        let score = self.score.as_ref();
+        let excerpt = score.and_then(|score| Excerpt::of(id, score, shown.clone()));
+        let named = excerpt.as_ref().map_or(measures, |it| &it.measures);
+        let next = (!learnt).then(|| Next {
             hands: hands(&climbs[passage], step),
             bars: match passage + 1 == climbs.len() && climbs.len() > 1 {
                 true => "the whole piece".to_owned(),
-                false => bars(measures, &self.names),
+                false => bars(named, &self.names),
             },
             from: format!("bar {}", measure_name(measures.start, &self.names)),
             how: how(step),
@@ -217,20 +228,11 @@ impl Read {
                 .measure_start_ms(measures.start)
                 .unwrap_or_default(),
         });
-        // A piece learnt shows its start.
-        let shown = match &next {
-            Some(_) => measures.clone(),
-            None => climbs[0].measures.clone(),
-        };
         Some(Standing {
             learnt: parts.iter().filter(|&&at| climbs[at].learnt()).count(),
             parts: parts.len(),
             next,
-            bars: self
-                .score
-                .as_ref()
-                .and_then(|score| Excerpt::of(id, score, shown))
-                .map(Arc::new),
+            bars: excerpt.map(Arc::new),
         })
     }
 }
@@ -396,11 +398,20 @@ mod tests {
         let begun = kept(&[("1-4", 8), ("5-8", 8), ("9-12", 1)]);
         let begun = first.standing("a", &begun).unwrap();
         assert_eq!((begun.learnt, begun.parts), (2, 6));
-        assert_eq!(says(&begun), "the left hand of bars 9 to 12, slowly");
+        // The line ends with bar 11: bar 12 is not drawn, and not named.
+        assert_eq!(says(&begun), "the left hand of bars 9 to 11, slowly");
+        assert_eq!(begun.bars.as_ref().unwrap().measures.len(), 3);
         let next = begun.next.as_ref().unwrap();
         assert_eq!(next.from, "bar 9");
         assert!(next.at > 0.);
-        assert!(begun.bars.is_some());
+        // With no bars drawn, all of them are named.
+        let unseen = Read {
+            score: None,
+            ..Read::of(&Wanted::first(), &Left::default()).unwrap()
+        };
+        let passed = kept(&[("1-4", 8), ("5-8", 8), ("9-12", 1)]);
+        let unseen = unseen.standing("a", &passed).unwrap();
+        assert_eq!(says(&unseen), "the left hand of bars 9 to 12, slowly");
 
         let all = first.passages.iter().flatten();
         let all: Vec<_> = all.map(|passage| passage.id()).collect();

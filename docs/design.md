@@ -344,7 +344,12 @@ others, 16 px for a notice, 14 px for the main button.
 
 **Drawing**: no pixel art, but for the mark, which is the brand's. Round shapes, the kit's icons, the
 engraved score itself for a picture of a piece. The colours are the palette's (Nocturne): the accent
-is for what to do and what is on, green for what is done, amber for a piano that is missing.
+is for what to do and what is on, green for what is done, amber for a piano that is missing. On a
+light page the cards are white, not the palette's grey, with the palette's line around them: every
+redesigned page takes them from one place (`surface`, in `display.rs`).
+
+**Bars drawn** beside a sentence that names bars are the ones it names: when only three of four fit on
+their line, it says "bars 9 to 11".
 
 **On the play screen** there is no column at the side: the step is one line near the music, and all
 the steps open on demand.

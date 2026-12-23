@@ -4,6 +4,8 @@
 //! They follow the window ([`Air`]): a low window has the same things with less air, a large one the
 //! same page larger, rather than a small one in a large void.
 
+use gpui_design_system::color::hex;
+use gpui_design_system::theme::Palette;
 use gpui_design_system::{Type as _, palette};
 use gpui_kit::*;
 
@@ -46,6 +48,12 @@ impl Air {
     pub fn column(self) -> Pixels {
         px(self.pick([1_080., 1_080., 1_080., 1_280.]))
     }
+}
+
+/// What a card of these pages is filled with: the palette's card, and white on a light page, where the
+/// palette's is a grey. Every redesigned page takes it from here.
+pub fn surface(p: &Palette) -> Hsla {
+    if p.bg.l < 0.5 { p.card } else { hex(0xffffff) }
 }
 
 /// A size of the typeface, and the height of its line.
@@ -149,7 +157,32 @@ impl RenderOnce for Hello {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
-    use super::{Air, Face, SENTENCE};
+    use gpui_design_system::color::{TEXT_CONTRAST, contrast, hex};
+    use gpui_design_system::theme::Shade;
+
+    use super::{Air, Face, SENTENCE, surface};
+    use crate::theme::nocturne;
+
+    #[test]
+    fn a_card_is_white_on_a_light_page_and_what_is_on_it_reads() {
+        let light = nocturne(Shade::Light);
+        assert_eq!(surface(&light), hex(0xffffff));
+        let dark = nocturne(Shade::Dark);
+        assert_eq!(surface(&dark), dark.card);
+        for p in [light, dark] {
+            let card = surface(&p);
+            let inks = [("text", p.text), ("muted", p.mute), ("no piano", p.wait)];
+            for (what, ink) in inks {
+                let ratio = contrast(ink, card);
+                assert!(ratio >= TEXT_CONTRAST, "{what} is {ratio:.2}");
+            }
+        }
+        // Its edge is seen from both sides.
+        for (what, on) in [("card", surface(&light)), ("page", light.bg)] {
+            let ratio = contrast(light.line, on);
+            assert!(ratio >= 1.15, "the edge on the {what} is {ratio:.2}");
+        }
+    }
 
     #[test]
     fn a_page_has_the_sizes_its_window_has_room_for() {

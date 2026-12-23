@@ -26,6 +26,8 @@ const BAR_LINE: f32 = 0.5;
 pub struct Excerpt {
     /// The piece they are of.
     piece: String,
+    /// The bars drawn, in the order of play: those asked, or the first ones of them.
+    pub measures: Range<usize>,
     page: usvg::Tree,
     /// Left, top, width and height of each strip, side by side, all as high.
     strips: Vec<[f32; 4]>,
@@ -37,22 +39,25 @@ fn together(one: &Measure, other: &Measure) -> bool {
 }
 
 impl Excerpt {
-    /// The bars `measures` of `score`, that of `piece`, in the order of play: those of one line, the
-    /// one that has the most of them. None when none is drawn.
+    /// The bars `measures` of `score`, that of `piece`, in the order of play: from the first of them, as
+    /// many as follow it on its line. What is said of them names those ([`Excerpt::measures`]). None
+    /// when there is none.
     pub fn of(piece: &str, score: &Score, measures: Range<usize>) -> Option<Self> {
         let all = score.measures();
-        let asked = all.get(measures)?;
-        let on = |line: &Measure| asked.iter().filter(|it| together(line, it)).count();
-        // The first of those that have as many.
-        let line = asked.iter().rev().max_by_key(|line| on(line))?;
+        let asked = all.get(measures.clone())?;
+        let line = asked.first()?;
+        // A repeat goes back on the line, or over a bar of it: what follows is not beside.
+        let beside = |pair: &&[Measure]| {
+            let (from, to) = (pair[0].area.left, pair[1].area.left);
+            let between = |it: &Measure| from < it.area.left && it.area.left < to;
+            let mut of_line = all.iter().filter(|it| together(line, it));
+            together(line, &pair[1]) && from < to && !of_line.any(between)
+        };
+        let count = 1 + asked.windows(2).take_while(beside).count();
         let on_line = |it: &&Measure| together(line, it);
         let edge = |left: f32, it: &Measure| left.min(it.area.left);
         let start = all.iter().filter(on_line).fold(f32::INFINITY, edge);
-        let left = asked.iter().filter(on_line).fold(f32::INFINITY, edge);
-        let right = asked
-            .iter()
-            .filter(on_line)
-            .fold(0_f32, |right, it| right.max(it.area.right));
+        let (left, right) = (line.area.left, asked[count - 1].area.right);
         // The staff goes on past them into the next bar: they end on their own bar line.
         let goes_on = all
             .iter()
@@ -73,6 +78,7 @@ impl Excerpt {
         };
         Some(Self {
             piece: piece.to_owned(),
+            measures: measures.start..measures.start + count,
             page: score.pages()[line.page].clone(),
             strips,
         })
@@ -225,6 +231,11 @@ mod tests {
         assert_eq!(bar[0], score.measures()[last].area.left);
         assert!(head[0] + head[2] <= bar[0]);
         assert_eq!((head[1], head[3]), (bar[1], bar[3]));
+
+        // Asked for more than its line has: the bars drawn are said, and no other.
+        let more = Excerpt::of("a", &score, last - 1..score.measures().len()).unwrap();
+        assert_eq!(more.measures, last - 1..last + 1);
+        assert_eq!(cut.measures, last..last + 1);
 
         // As large as the room lets it be.
         let (wide, high) = cut.size();
