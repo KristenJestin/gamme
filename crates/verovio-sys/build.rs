@@ -48,7 +48,7 @@ const SOURCES: [&str; 6] = [
 
 /// The sources compiled otherwise than Verovio wrote them, each with its corrections:
 /// [`corrected`].
-const CORRECTED: [(&str, &[(&str, &str)]); 15] = [
+const CORRECTED: [(&str, &[(&str, &str)]); 18] = [
     ("src/iomusxmlinput.cpp", &CORRECTIONS),
     ("src/midifunctor.cpp", &TIMING_CORRECTIONS),
     ("src/keysig.cpp", &[KEY_OF_NO_STEP]),
@@ -69,7 +69,10 @@ const CORRECTED: [(&str, &[(&str, &str)]); 15] = [
     ),
     ("src/timeinterface.cpp", &[START_OF_GROUP, END_OF_GROUP]),
     ("src/drawinginterface.cpp", &[BEAM_OF_NO_DURATION]),
-    ("src/view_page.cpp", &[MARK_OF_NO_START]),
+    ("src/view_page.cpp", &[MARK_OF_NO_START, SIGN_OF_A_GROUP]),
+    ("src/view_element.cpp", &[COUNT_OF_NO_UNIT]),
+    ("src/metersiggrp.cpp", &METERS_OF_A_GROUP),
+    ("src/doc.cpp", &[LINK_TO_THE_END, LINKS_FOLLOWED]),
 ];
 
 fn main() {
@@ -215,7 +218,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 42] = [
+const CORRECTIONS: [(&str, &str); 45] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -240,6 +243,9 @@ const CORRECTIONS: [(&str, &str); 42] = [
     NOTE_OCTAVE,
     GRACE_TIE,
     STAVES_READ,
+    STAVES_LATE,
+    STAVES_GATHERED,
+    STARTED_LATE,
     OCTAVE_OF_NO_STAFF,
     BACK_TO_START,
     FRET_TOO_LOW,
@@ -261,7 +267,7 @@ const CORRECTIONS: [(&str, &str); 42] = [
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 8] = [
+const TIMING_CORRECTIONS: [(&str, &str); 14] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
@@ -270,6 +276,12 @@ const TIMING_CORRECTIONS: [(&str, &str); 8] = [
     TREMOLO_COUNTED,
     LINE_OF_NO_LAYER,
     OSSIA_OF_NO_DEFINITION,
+    HEARD_ALREADY,
+    HEARD_FROM,
+    HEARD_ONCE,
+    TIMED_FROM_NONE,
+    TIMED_FROM,
+    TIMED_ONCE,
 ];
 
 /// Verovio reads a hidden rest without a written value (`<type>`), as a silent voice is often
@@ -589,6 +601,64 @@ const STAVES_READ: (&str, &str) = (
     "        nbStaves = std::clamp(staves.node().text().as_int(), 1, 16);",
 );
 
+/// A part has the staves its first attributes say, but it may say them later, when its left hand comes
+/// in (#153). They are said at once, each with its first clef, unless notes of its come before that
+/// one.
+const STAVES_LATE: (&str, &str) = (
+    "short int MusicXmlInput::ReadMusicXmlPartAttributesAsStaffDef(\n",
+    r#"static void DeclareStavesAtOnce(pugi::xml_node part)
+{
+    pugi::xml_node first = part.child("measure").child("attributes");
+    if (!first) return;
+    const auto said = [](pugi::xml_node staves) { return staves ? std::clamp(staves.text().as_int(), 1, 16) : 1; };
+    const int declared = said(first.child("staves"));
+    int most = declared;
+    std::map<int, pugi::xml_node> clefs;
+    std::set<int> started;
+    for (pugi::xml_node measure : part.children("measure")) {
+        for (pugi::xml_node child : measure.children()) {
+            const std::string name = child.name();
+            if (name == "note") {
+                started.insert(child.child("staff").text().as_int(1));
+            }
+            if (name != "attributes") continue;
+            for (pugi::xml_node staves : child.children("staves")) most = std::max(most, said(staves));
+            for (pugi::xml_node clef : child.children("clef")) {
+                const int staff = clef.attribute("number").as_int(1);
+                if (!started.contains(staff)) clefs.emplace(staff, clef);
+            }
+        }
+    }
+    if (most == declared) return;
+    pugi::xml_node staves = first.child("staves");
+    if (!staves) staves = first.append_child("staves");
+    staves.text().set(most);
+    for (const auto &[staff, clef] : clefs) {
+        if ((staff <= declared) || (staff > most) || (clef.parent() == first)) continue;
+        first.append_copy(clef);
+        clef.parent().remove_child(clef);
+    }
+}
+
+short int MusicXmlInput::ReadMusicXmlPartAttributesAsStaffDef(
+"#,
+);
+
+/// A part whose first measure says nothing of it, but a later one does, was left out without a word.
+const STARTED_LATE: (&str, &str) = (
+    "            if (!partFirstMeasure.child(\"attributes\")) {\n",
+    r#"            if (partFirstMeasure && !partFirstMeasure.child("attributes") && part.select_node("measure/attributes")) {
+                pugi::xml_node(partFirstMeasure).prepend_child("attributes");
+            }
+            if (!partFirstMeasure.child("attributes")) {
+"#,
+);
+
+const STAVES_GATHERED: (&str, &str) = (
+    "    // First get the number of staves in the part\n",
+    "    DeclareStavesAtOnce(node.parent());\n    // First get the number of staves in the part\n",
+);
+
 /// The octaves of an octave line were written at the number of its staff, one its part does not have
 /// even: past the end of the list. The line is left out.
 const OCTAVE_OF_NO_STAFF: (&str, &str) = (
@@ -792,7 +862,7 @@ const BEAT_LOOKED_AT: (&str, &str) = (
 /// together they are five times the notes a score may have.
 const TREMOLO_FROM_NONE: (&str, &str) = (
     "InitMIDIFunctor::InitMIDIFunctor() : ConstFunctor()\n{\n",
-    "static thread_local long long t_trembled = 0;\n\nInitMIDIFunctor::InitMIDIFunctor() : ConstFunctor()\n{\n    t_trembled = 0;\n",
+    "static thread_local long long t_trembled = 0;\n\nInitMIDIFunctor::InitMIDIFunctor() : ConstFunctor()\n{\n    t_trembled = 0;\n    t_heard.clear();\n",
 );
 
 const TREMOLO_COUNTED: (&str, &str) = (
@@ -1012,6 +1082,167 @@ const LINE_OF_NO_LAYER: (&str, &str) = (
 const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
     "    assert(drawingStaffDef);\n\n    m_notationType = (drawingStaffDef->HasNotationtype())",
     "    m_notationType = (drawingStaffDef && drawingStaffDef->HasNotationtype())",
+);
+
+/// What stands for a beam or a tuplet played it again, at its own time in the measure: a beam two
+/// voices share sounded twice at once, each key struck twice (#153). It is heard once in a measure,
+/// where it is written or, in another measure or when an ossia writes it, where it is stood for. Two
+/// staves that share one are played by the same keys: once too.
+const HEARD_ALREADY: (&str, &str) = (
+    "namespace vrv {\n",
+    r"namespace vrv {
+
+using HeardIn = std::set<std::pair<const Object *, const Object *>>;
+static thread_local HeardIn t_heard, t_timed;
+static thread_local const Measure *t_heardIn = NULL, *t_timedIn = NULL;
+
+static bool IsHeard(HeardIn &heard, const Measure *measure, const Object *what)
+{
+    // What an ossia writes is not played, unlike the staff it is written over, which it holds too.
+    const Staff *staff = dynamic_cast<const Staff *>(what->GetFirstAncestor(STAFF));
+    const bool plays = !staff || !staff->IsOssia();
+    if (plays && measure && (what->GetFirstAncestor(MEASURE) == measure)) return true;
+    return !heard.insert({ measure, what }).second;
+}
+",
+);
+
+const HEARD_FROM: (&str, &str) = (
+    "    // Here we need to update the m_totalTime from the starting time of the measure.\n",
+    "    t_heardIn = measure;\n    // Here we need to update the m_totalTime from the starting time of the measure.\n",
+);
+
+const HEARD_ONCE: (&str, &str) = (
+    r"    this->HandleOctave(layerElement);
+
+    // Only resolve simple sameas links to avoid infinite recursion
+    const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
+    if (sameas && !sameas->HasSameasLink()) {
+",
+    r"    this->HandleOctave(layerElement);
+
+    // Only resolve simple sameas links to avoid infinite recursion
+    const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
+    if (sameas && !sameas->HasSameasLink() && !IsHeard(t_heard, t_heardIn, sameas)) {
+",
+);
+
+const TIMED_FROM_NONE: (&str, &str) = (
+    "    m_timemap = timemap;\n",
+    "    m_timemap = timemap;\n    t_timed.clear();\n",
+);
+
+const TIMED_FROM: (&str, &str) = (
+    "    m_currentScoreTime = measure->GetScoreTimeOnset();\n",
+    "    t_timedIn = measure;\n    m_currentScoreTime = measure->GetScoreTimeOnset();\n",
+);
+
+const TIMED_ONCE: (&str, &str) = (
+    r"    if (layerElement->IsScoreDefElement()) return FUNCTOR_SIBLINGS;
+
+    // Only resolve simple sameas links to avoid infinite recursion
+    const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
+    if (sameas && !sameas->HasSameasLink()) {
+",
+    r"    if (layerElement->IsScoreDefElement()) return FUNCTOR_SIBLINGS;
+
+    // Only resolve simple sameas links to avoid infinite recursion
+    const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
+    if (sameas && !sameas->HasSameasLink() && !IsHeard(t_timed, t_timedIn, sameas)) {
+",
+);
+
+/// A meter of a group that shows its sign only (`@sym`) was left out of the drawing.
+const SIGN_OF_A_GROUP: (&str, &str) = (
+    "|| !meterSig->HasCount());",
+    "|| !(meterSig->HasCount() || meterSig->HasSym()));",
+);
+
+/// A meter that says no unit was drawn over the number that stands for none.
+const COUNT_OF_NO_UNIT: (&str, &str) = (
+    "meterSig, meterSig->GetUnit(), staff, fontName)",
+    "meterSig, meterSig->HasUnit() ? meterSig->GetUnit() : 0, staff, fontName)",
+);
+
+/// The meters of a group are put together by their units, and one may say none (#153): it is its sign's,
+/// or else a quarter, as Verovio takes a meter alone. What they make says both its count and its unit.
+const METERS_OF_A_GROUP: [(&str, &str); 5] = [
+    (
+        "MeterSig *MeterSigGrp::GetSimplifiedMeterSig() const\n{\n",
+        r"static int UnitOf(const MeterSig *meterSig)
+{
+    if (meterSig->HasUnit() && (meterSig->GetUnit() > 0)) return meterSig->GetUnit();
+    return meterSig->HasSym() ? meterSig->GetSymImplicitUnit() : 4;
+}
+
+MeterSig *MeterSigGrp::GetSimplifiedMeterSig() const
+{
+",
+    ),
+    (
+        "(double)firstMeterSig->GetTotalCount() / (double)firstMeterSig->GetUnit();",
+        "(double)firstMeterSig->GetTotalCount() / (double)UnitOf(firstMeterSig);",
+    ),
+    (
+        "(double)secondMeterSig->GetTotalCount() / (double)secondMeterSig->GetUnit();",
+        "(double)secondMeterSig->GetTotalCount() / (double)UnitOf(secondMeterSig);",
+    ),
+    (
+        r"                if (meterSig->GetUnit() > maxUnit) maxUnit = meterSig->GetUnit();
+            });
+
+            newMeterSig = vrv_cast<MeterSig *>((*it)->Clone());
+            if (newMeterSig->GetUnit() < maxUnit) {
+                const int ratio = maxUnit / newMeterSig->GetUnit();
+",
+        r"                maxUnit = std::max(maxUnit, UnitOf(meterSig));
+            });
+
+            newMeterSig = vrv_cast<MeterSig *>((*it)->Clone());
+            const int unit = UnitOf(newMeterSig);
+            if (!newMeterSig->HasCount()) {
+                newMeterSig->SetCount({ { newMeterSig->GetTotalCount() }, MeterCountSign::None });
+            }
+            newMeterSig->SetUnit(unit);
+            if (unit < maxUnit) {
+                const int ratio = maxUnit / unit;
+",
+    ),
+    (
+        "                const int currentUnit = meterSig->GetUnit();\n",
+        "                const int currentUnit = UnitOf(meterSig);\n",
+    ),
+];
+
+/// What stands for an element that stands for another was read as nothing: Verovio follows one link
+/// only, not to go round for ever. Each is made to lead to the last (#153). `piece_file.rs` lets
+/// through none that leads back, but Verovio names what it plays again itself: all the links of a score
+/// are followed for so long only.
+const LINK_TO_THE_END: (&str, &str) = (
+    "namespace vrv {\n",
+    r#"namespace vrv {
+
+static void LinkToTheEnd(Object *object, int &left)
+{
+    LinkingInterface *linking = object->GetLinkingInterface();
+    if (linking && linking->GetSameasLink()) {
+        Object *end = linking->GetSameasLink();
+        LinkingInterface *next = end->GetLinkingInterface();
+        while (next && next->GetSameasLink()) {
+            if (--left < 0) throw std::runtime_error("what stands for another never ends");
+            end = next->GetSameasLink();
+            next = end->GetLinkingInterface();
+        }
+        linking->SetSameasLink(end);
+    }
+    for (Object *child : object->GetChildren()) LinkToTheEnd(child, left);
+}
+"#,
+);
+
+const LINKS_FOLLOWED: (&str, &str) = (
+    "    /************ Resolve @plist ************/\n",
+    "    int linksLeft = 1000000;\n    LinkToTheEnd(root, linksLeft);\n\n    /************ Resolve @plist ************/\n",
 );
 
 /// Each of [`CORRECTED`] with its corrections, in `out`.
