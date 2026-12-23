@@ -3122,6 +3122,119 @@ mod tests {
         assert_eq!(notes.as_deref(), Ok(&wanted[..]));
     }
 
+    /// What a line is written before or after, at the same time or not, says what it is over.
+    #[test]
+    fn an_octave_line_is_over_the_notes_it_is_written_around() {
+        let grace = |name: &str| note(name, 0, 1, "<grace slash=\"yes\"/>|");
+        let half = |name: &str, voice: u8, staff: &str| note(name, 4, voice, staff);
+        let back = "<backup><duration>8</duration></backup>";
+        let graces = [
+            note("C5", 2, 1, ""),
+            grace("D5"),
+            line("down"),
+            note("E5", 2, 1, ""),
+            grace("F5"),
+            line("stop"),
+            half("G5", 1, ""),
+        ];
+        // The next note read is of the other staff.
+        let first = line("down").replace("</direction>", "<staff>1</staff></direction>");
+        let staves = [
+            half("C5", 1, "<staff>1</staff>"),
+            half("D5", 1, "<staff>1</staff>"),
+            first,
+            back.into(),
+            half("C3", 2, "<staff>2</staff>").repeat(2),
+        ];
+        let late = [
+            line("down"),
+            half("C5", 1, ""),
+            half("D5", 1, ""),
+            back.into(),
+            line("stop"),
+            half("C4", 2, "").repeat(2),
+        ];
+        let mut wrong = Vec::new();
+        for (name, measure, wanted) in [
+            (
+                "grace notes",
+                graces.concat(),
+                vec!["c5 5", "d5 5", "e4 5", "f4 5", "g5 5"],
+            ),
+            (
+                "another staff",
+                staves.concat(),
+                vec!["c5 5", "d5 5", "c3 3", "c3 3"],
+            ),
+            (
+                "stopped after going back",
+                late.concat(),
+                vec!["c4 5", "d4 5", "c4 4", "c4 4"],
+            ),
+        ] {
+            let score = measured((4, 4), &[measure]);
+            let found = octaves_read(&score.replacen("</time>", "</time><staves>2</staves>", 1));
+            if found != wanted {
+                wrong.push((name, found));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// An MEI score, as it is played.
+    fn played_mei(score: String) -> (Engraved, Timeline) {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let engraved = engraver.engrave_score(Kind::Mei, score).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        (engraved, timeline)
+    }
+
+    #[test]
+    fn a_grace_note_of_a_reading_left_aside_is_let_go() {
+        let read = r#"<app><lem><note pname="d" oct="4" dur="4"/></lem><rdg><beam xml:id="x"><note pname="c" oct="5" dur="8"/><note pname="b" oct="4" dur="8" grace="unacc"/><note pname="e" oct="5" dur="8"/></beam></rdg></app>"#;
+        let score = voiced(&[
+            format!("{read}{LAST}"),
+            r##"<beam sameas="#x"/>"##.to_owned(),
+        ]);
+        assert_struck(&played_mei(score), &[(71, 250., 279.)]);
+    }
+
+    /// A tuplet that holds a beam is as long as what the beam holds: the next measure waits for it.
+    #[test]
+    fn what_stands_for_a_tuplet_of_a_beam_takes_its_time() {
+        let note = |pname: &str, oct: u8, dur: u8| {
+            format!(r#"<note pname="{pname}" oct="{oct}" dur="{dur}"/>"#)
+        };
+        let three = ["c", "d", "e"].map(|pname| note(pname, 5, 8)).concat();
+        let read = format!(
+            r#"<app><lem>{}</lem><rdg><tuplet xml:id="x" num="3" numbase="2"><beam>{three}</beam></tuplet></rdg></app>"#,
+            note("d", 4, 4)
+        );
+        let more = format!(
+            r##"</measure><measure n="2"><staff n="1"><layer n="1"><tuplet sameas="#x"/>{}</layer></staff></measure><measure n="3"><staff n="1"><layer n="1">{}</layer></staff></measure>"##,
+            note("g", 4, 4),
+            note("a", 4, 4)
+        );
+        let score = voiced(&[format!("{read}{LAST}")]).replacen("</measure>", &more, 1);
+        let (_, timeline) = played_mei(score);
+        let notes = timeline.notes().iter();
+        let found: Vec<_> = notes
+            .map(|note| (note.on_ms.round() as i64, note.key))
+            .collect();
+        let wanted = [
+            (0, 62),
+            (500, 67),
+            (1500, 72),
+            (1667, 74),
+            (1833, 76),
+            (2000, 67),
+            (2500, 69),
+        ];
+        assert_eq!(found, wanted);
+    }
+
     // For a while: what every published piece is, to compare it before and after.
     #[test]
     fn for_a_while_what_the_published_pieces_are() {
