@@ -174,7 +174,8 @@ Besides `src/`:
 - **Gamme's state goes only to `$XDG_STATE_HOME/gamme`**, the folder `0700`, its files `0600`.
   The library of pieces is data, not state: `$XDG_DATA_HOME/gamme/library`.
   What it downloads or keeps (the library, the SoundFonts) goes only to `$XDG_DATA_HOME/gamme`,
-  with the same modes; its configuration to `$XDG_CONFIG_HOME/gamme`.
+  with the same modes; its configuration to `$XDG_CONFIG_HOME/gamme`. One note of its state is there
+  too, `update-channel-lost.json`: it says that the state folder could not be written.
 - **Linux only.**
 - Code, identifiers, comments and docs are in English. Rust 2024. A comment says why, not what.
 - Touch only what the task needs; match the existing style.

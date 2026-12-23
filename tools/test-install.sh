@@ -1020,6 +1020,19 @@ else
   update_sh --channel stable
   check "update: --channel with that version already installed is remembered, nothing replaced" \
     eval 'exited 0 && unchanged && said "already $this" && nothing_beside && chosen "\"channel\":\"stable\""'
+  # What a window's update left for the next start to say: a channel was chosen since, kept or not.
+  mkdir -p "$data/gamme"
+  echo '{}' >"$data/gamme/update-channel-lost.json"
+  kept_state=$state
+  state="$home/not a folder"
+  : >"$state"
+  update_sh --version "$this"
+  check "update: without --channel, a channel lost before is still to be said" \
+    eval 'exited 0 && [ -e "$data/gamme/update-channel-lost.json" ]'
+  update_sh --channel stable
+  check "update: --channel, even not kept, leaves no channel lost to say" \
+    eval 'exited 0 && said "the channel was not remembered" && ! grep -qF "{" "$data/gamme/update-channel-lost.json" 2>/dev/null'
+  state=$kept_state
   api_root=up
 
   # An older release is refused unless forced.

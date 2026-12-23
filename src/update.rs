@@ -242,6 +242,75 @@ fn remember(state: &Path, choice: &Choice) -> Result<()> {
     Ok(())
 }
 
+/// Whether no choice is kept, for certain: one that cannot be read may be any.
+fn nothing_chosen(state: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    std::fs::symlink_metadata(state.join(CHOICE))
+        .is_err_and(|error| matches!(error.kind(), NotFound | NotADirectory))
+}
+
+/// The note that an update could not keep the beta channel, for the next start to say it. It is in
+/// Gamme's data folder, as the state folder is the one that could not be written.
+const LOST: &str = "update-channel-lost.json";
+
+/// What the note says: the very file the update put in place. The same version installed again is
+/// another file, of which the note says nothing. The device is left out: its number may change when
+/// the machine starts again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Stamp {
+    inode: u64,
+    /// When the file, its name included, last changed: an inode is used again.
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(path: &Path) -> Option<Self> {
+        let file = std::fs::metadata(path).ok()?;
+        Some(Self {
+            inode: file.ino(),
+            changed: (file.ctime(), file.ctime_nsec()),
+        })
+    }
+}
+
+/// Where the note is.
+fn lost_note(data_home: &Path) -> PathBuf {
+    data_home.join("gamme").join(LOST)
+}
+
+/// A channel was chosen, so none is lost any more. Another than beta that could not be kept is noted
+/// in the note's place, `null`: beta is still followed, but its loss is no news to this player.
+fn settle_lost(data_home: &Path, channel: &str, kept: bool) {
+    let _ = std::fs::remove_file(lost_note(data_home));
+    if !kept && channel != "beta" {
+        // Best effort: where this cannot be written, the note of a loss hardly can.
+        let _ = config::write_private(&data_home.join("gamme"), LOST, b"null");
+    }
+}
+
+/// Whether a choice that could not be kept is noted there, or may be.
+fn choice_noted(data_home: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::read(lost_note(data_home)) {
+        Ok(note) => note == b"null",
+        Err(error) => !matches!(error.kind(), NotFound | NotADirectory),
+    }
+}
+
+/// Notes that the build at `binary` came from the beta channel, which could not be kept. Whoever
+/// calls it holds the folder ([`hold`]).
+fn note_lost(data_home: &Path, binary: &Path) {
+    let noted = || -> Result<()> {
+        let stamp = Stamp::of(binary).ok_or("the new version cannot be read")?;
+        let folder = data_home.join("gamme");
+        config::write_private(&folder, LOST, &serde_json::to_vec(&stamp)?)?;
+        Ok(())
+    };
+    if let Err(error) = noted() {
+        eprintln!("gamme: the next start will not say that the channel was lost: {error}");
+    }
+}
+
 /// The channel followed, and for an alpha its branch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Following {
@@ -356,7 +425,10 @@ pub fn run(request: Request) -> Result<ExitCode> {
                     eprintln!("gamme: the launcher entry was not updated: {error}");
                 }
                 if chosen || (stays_beta && !switched()) {
-                    remember_choice(&state, &following);
+                    let kept = remember_choice(&state, &following);
+                    if chosen {
+                        settle_lost(&data_home, &following.channel, kept);
+                    }
                 }
                 return Ok(ExitCode::SUCCESS);
             }
@@ -396,7 +468,10 @@ pub fn run(request: Request) -> Result<ExitCode> {
     let (placed, held) = replace(&launcher, &binary, &name, &archive, watch, kept, flush)?;
     // Whoever put another build there settled what is followed, unless it was asked here.
     if chosen || (stays_beta && matches!(placed, Placed::New(_))) {
-        remember_choice(&state, &following);
+        let kept = remember_choice(&state, &following);
+        if chosen {
+            settle_lost(&data_home, &following.channel, kept);
+        }
     }
     drop(held);
     match (placed, new) {
@@ -480,6 +555,8 @@ pub struct Here {
     binary: PathBuf,
     /// The file this process runs from (its device and inode), told from one put in its place.
     running: (u64, u64),
+    /// The same file as the note of a lost channel names it, read at the start.
+    stamp: Option<Stamp>,
 }
 
 /// The file at `path`, told from another put there.
@@ -502,6 +579,7 @@ impl Here {
             data_home,
             binary: std::env::current_exe().ok()?.canonicalize().ok()?,
             running: file_id(Path::new("/proc/self/exe"))?,
+            stamp: Stamp::of(Path::new("/proc/self/exe")),
         })
     }
 
@@ -541,13 +619,36 @@ impl Here {
     pub fn follow(&self, channel: &str) -> Result<()> {
         let folder = self.binary.parent().ok_or("the binary has no folder")?;
         let _held = hold(folder, &Watch::default())?;
-        remember(
+        let kept = remember(
             &self.state,
             &Choice {
                 channel: Some(channel.to_owned()),
                 branch: None,
             },
-        )
+        );
+        settle_lost(&self.data_home, channel, kept.is_ok());
+        kept
+    }
+
+    /// Whether the update that put this very build in place lost the beta channel, so that stable is
+    /// followed though no one chose it. True once: the note goes first, and is not believed when it
+    /// cannot be removed. Another build's note is left for that build.
+    pub fn beta_lost_before(&self) -> bool {
+        let note = lost_note(&self.data_home);
+        let noted: Option<Stamp> = std::fs::read(&note)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        noted.is_some()
+            && noted == self.stamp
+            && std::fs::remove_file(&note).is_ok()
+            && self.channel == "stable"
+            && nothing_chosen(&self.state)
+    }
+
+    /// Whether [`Self::beta_lost_before`] still holds: no channel was chosen since, in another window
+    /// or with `gamme update --channel`.
+    pub fn still_lost(&self) -> bool {
+        nothing_chosen(&self.state) && !choice_noted(&self.data_home)
     }
 
     /// The version of the build put in this one's place since it started, if one was.
@@ -635,7 +736,12 @@ impl Here {
         match placed {
             Placed::New(version) => {
                 let beta_lost = leaves_beta(&offer.following.channel, Some(&offer.version))
-                    && !remember_choice(&self.state, &offer.following);
+                    && !remember_choice(&self.state, &offer.following)
+                    && !choice_noted(&self.data_home);
+                // A choice that cannot be read now may be of stable, and be gone by the next start.
+                if beta_lost && nothing_chosen(&self.state) {
+                    note_lost(&self.data_home, binary);
+                }
                 drop(held);
                 Ok(Installed { version, beta_lost })
             }
@@ -1464,6 +1570,7 @@ pub mod testing {
                 data_home: folder.path().join("data"),
                 had_entry: false,
                 running: file_id(&binary).unwrap(),
+                stamp: Stamp::of(&binary),
                 binary,
             };
             Self {
@@ -1552,6 +1659,41 @@ pub mod testing {
         pub fn keep_no_channel(&self) {
             let temp = format!("{CHOICE}.{}.tmp", std::process::id());
             std::fs::create_dir_all(self.here.state.join(temp)).unwrap();
+        }
+
+        /// A channel can be kept again.
+        pub fn keep_channels(&self) {
+            let temp = format!("{CHOICE}.{}.tmp", std::process::id());
+            std::fs::remove_dir(self.here.state.join(temp)).unwrap();
+        }
+
+        /// There is a choice of a channel, and it cannot be read.
+        pub fn spoil_choice(&self) {
+            std::fs::create_dir_all(&self.here.state).unwrap();
+            std::fs::write(self.here.state.join(CHOICE), "{").unwrap();
+        }
+
+        /// The state folder is removed, with what it kept.
+        pub fn forget_state(&self) {
+            std::fs::remove_dir_all(&self.here.state).unwrap();
+        }
+
+        /// The build in place is installed again, as `install.sh --channel stable` does.
+        pub fn install_again(&self) {
+            let version = self.installed();
+            std::fs::remove_file(&self.here.binary).unwrap();
+            self.put_version(&version);
+        }
+
+        /// Gamme is closed, and started again from the binary in place.
+        pub fn start_again(&mut self) {
+            let version = Version::parse(&self.installed()).unwrap();
+            let stable = version.pre.is_empty();
+            self.here.channel = if stable { "stable" } else { "beta" }.into();
+            self.here.branch = if stable { "main" } else { "dev" }.into();
+            self.here.version = version;
+            self.here.running = file_id(&self.here.binary).unwrap();
+            self.here.stamp = Stamp::of(&self.here.binary);
         }
 
         pub fn requests(&self) -> usize {
