@@ -478,7 +478,7 @@ impl Progress {
 #[derive(Clone, Debug)]
 pub struct Store {
     folder: PathBuf,
-    /// [`WAIT`], but in the tests.
+    /// [`WAIT`], but for a save as the app quits ([`Store::waiting`]) and in the tests.
     wait: Duration,
     /// [`fs::File::try_lock`], but in the tests: no file system there refuses a lock.
     lock: fn(&fs::File) -> Result<(), fs::TryLockError>,
@@ -632,7 +632,6 @@ impl Store {
     }
 
     /// The same store, whose changes wait for another process's for `wait` at most.
-    #[cfg(test)]
     pub fn waiting(self, wait: Duration) -> Self {
         Self { wait, ..self }
     }
