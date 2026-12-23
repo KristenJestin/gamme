@@ -536,14 +536,15 @@ mod tests {
 
     fn window<'a>(
         cx: &'a mut TestAppContext,
-        file: &Path,
+        file: Option<&Path>,
     ) -> (Entity<Shown>, &'a mut VisualTestContext) {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
             pixel::register(cx);
         });
-        let (shown, cx) = cx.add_window_view(|window, cx| Shown(Some(open(file, window, cx))));
+        let (shown, cx) =
+            cx.add_window_view(|window, cx| Shown(file.map(|file| open(file, window, cx))));
         cx.simulate_resize(size(px(1_100.), px(760.)));
         (shown, cx)
     }
@@ -553,7 +554,7 @@ mod tests {
     fn said_in_the_window(cx: &mut TestAppContext, home: &Path, fault: &str, words: &str) {
         let (file, note) = (home.join("piece.musicxml"), home.join("process"));
         std::fs::write(&file, faulty(fault, &note)).unwrap();
-        let (shown, cx) = window(cx, &file);
+        let (shown, cx) = window(cx, Some(&file));
         cx.run_until_parked();
         let said = cx.update(|window, _| {
             let line = window.try_find("play-failed")?;
@@ -613,11 +614,9 @@ mod tests {
         };
         let (file, note) = (home.join("piece.musicxml"), home.join("process"));
         std::fs::write(&file, faulty("none", &note)).unwrap();
-        let (shown, cx) = window(cx, &file);
-        shown.update(cx, |shown, cx| {
-            shown.0 = None;
-            cx.notify();
-        });
+        let (shown, cx) = window(cx, None);
+        // In one go: the background comes to nothing in between.
+        shown.update_in(cx, |_, window, cx| drop(open(&file, window, cx)));
         cx.run_until_parked();
         assert_eq!(process(&note), None, "a piece that was left is drawn");
     }
