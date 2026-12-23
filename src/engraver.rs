@@ -580,6 +580,7 @@ fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timeline::Timeline;
 
     /// The folder [`engraved_apart`] gives its score in, and takes the answer from.
     const APART: &str = "GAMME_TEST_ENGRAVED_APART";
@@ -1002,6 +1003,166 @@ mod tests {
         let found = slurs(&document(mei).unwrap());
         let owned = |from: &str, to: &str| (from.to_owned(), to.to_owned());
         assert_eq!(found, [owned("n1", "n3"), owned("n3", "n4")]);
+    }
+
+    /// A score of these measures, as it is played.
+    fn played(meter: (u8, u8), measures: &[String]) -> (Engraved, Timeline) {
+        let (beats, unit) = meter;
+        let mut score = format!(
+            r#"<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>2</divisions><time><beats>{beats}</beats><beat-type>{unit}</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>"#
+        );
+        score += &measures.join("</measure><measure number=\"2\">");
+        score += "</measure></part></score-partwise>";
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        (engraved, timeline)
+    }
+
+    /// A note of a [`played`] score: "C5", or "R" for a rest, of this many eighths (0 for a grace
+    /// note), and what else it holds.
+    fn note(name: &str, eighths: u8, voice: u8, more: &str) -> String {
+        let what = match name.split_at(1) {
+            ("R", _) => "<rest/>".to_owned(),
+            (step, octave) => {
+                format!("<pitch><step>{step}</step><octave>{octave}</octave></pitch>")
+            }
+        };
+        let (length, kind) = match eighths {
+            0 => (String::new(), "eighth"),
+            1 => ("<duration>1</duration>".into(), "eighth"),
+            2 => ("<duration>2</duration>".into(), "quarter"),
+            4 => ("<duration>4</duration>".into(), "half"),
+            _ => unreachable!("{eighths}"),
+        };
+        // A grace note and a note of a chord say so first.
+        let (first, last) = more.split_once('|').unwrap_or(("", more));
+        format!("<note>{first}{what}{length}<voice>{voice}</voice><type>{kind}</type>{last}</note>")
+    }
+
+    fn tempo(bpm: u16) -> String {
+        format!(
+            r#"<direction><direction-type><words>x</words></direction-type><sound tempo="{bpm}"/></direction>"#
+        )
+    }
+
+    /// When each note starts, to the millisecond, the cursor being there too.
+    fn starts((engraved, timeline): &(Engraved, Timeline)) -> Vec<i64> {
+        for note in timeline.notes() {
+            let id = timeline.element(note).expect("its engraved note is found");
+            let there = engraved.events.iter().any(|event| {
+                event.on.iter().any(|on| on == id) && (event.tstamp - note.on_ms).abs() < 1.5
+            });
+            assert!(there, "no cursor at {}", note.on_ms);
+        }
+        let notes = timeline.notes().iter();
+        notes.map(|note| note.on_ms.round() as i64).collect()
+    }
+
+    #[test]
+    fn a_tempo_that_changes_inside_a_measure_is_played_from_there() {
+        let q = note("C4", 2, 1, "");
+        let four = q.repeat(4);
+        let measures = [
+            format!("{}{q}{q}{}{q}{q}", tempo(60), tempo(120)),
+            four.clone(),
+            // Given at its end: it is the next measure's.
+            format!("{four}{}", tempo(60)),
+            format!(r#"{four}<barline location="right"><repeat direction="backward"/></barline>"#),
+        ];
+        let once = [
+            0, 1000, 2000, 2500, // from 60 to 120
+            3000, 3500, 4000, 4500, //
+            5000, 5500, 6000, 6500, //
+            7000, 8000, 9000, 10_000,
+        ];
+        let twice: Vec<i64> = [0, 11_000]
+            .iter()
+            .flat_map(|pass| once.map(|at| at + pass))
+            .collect();
+        let score = played((4, 4), &measures);
+        assert_eq!(starts(&score), twice);
+        let measures: Vec<_> = (0..8)
+            .map(|at| score.1.measure_start_ms(at).unwrap().round())
+            .collect();
+        let wanted = [0., 3000., 5000., 7000., 11_000., 14_000., 16_000., 18_000.];
+        assert_eq!(measures, wanted);
+        assert!((score.1.duration_ms() - 22_000.).abs() < 1.);
+    }
+
+    #[test]
+    fn a_tempo_inside_a_measure_is_placed_by_the_meter_s_own_beats() {
+        let e = note("C4", 1, 1, "");
+        let three = e.repeat(3);
+        let measure = format!("{}{three}{}{three}", tempo(60), tempo(120));
+        let score = played((6, 8), &[measure]);
+        assert_eq!(starts(&score), [0, 500, 1000, 1500, 1750, 2000]);
+    }
+
+    #[test]
+    fn a_first_tempo_given_after_the_first_beat_is_the_piece_s() {
+        let q = note("C4", 2, 1, "");
+        let score = played((4, 4), &[format!("{q}{}{q}{q}{q}", tempo(60))]);
+        assert_eq!(starts(&score), [0, 1000, 2000, 3000]);
+    }
+
+    #[test]
+    fn a_grace_note_tied_to_its_note_is_held_and_silences_no_other() {
+        let start = r#"<notations><tied type="start"/></notations>"#;
+        let stop = r#"<notations><tied type="stop"/></notations>"#;
+        let measures = [
+            // Two grace notes, each tied to its own in the chord.
+            [
+                note("G4", 2, 1, ""),
+                note("C5", 0, 1, &format!("<grace slash=\"yes\"/>|{start}")),
+                note("E5", 0, 1, &format!("<grace slash=\"yes\"/>|{start}")),
+                note("C5", 4, 1, stop),
+                note("E5", 4, 1, &format!("<chord/>|{stop}")),
+                note("A4", 2, 1, ""),
+            ]
+            .concat(),
+            // A later tie of the same key, its end written before its start.
+            [
+                note("R", 2, 1, ""),
+                note("C5", 2, 1, stop),
+                note("R", 4, 1, ""),
+                "<backup><duration>8</duration></backup>".into(),
+                note("C5", 2, 2, start),
+                note("R", 2, 2, ""),
+                note("R", 4, 2, ""),
+            ]
+            .concat(),
+            // On the measure's first beat, a grace note that takes its time from the note.
+            [
+                note("D5", 0, 1, &format!("<grace/>|{start}")),
+                note("D5", 4, 1, stop),
+                note("B4", 4, 1, ""),
+            ]
+            .concat(),
+        ];
+        let (_, timeline) = played((4, 4), &measures);
+        let found: Vec<(u8, f64, f64)> = timeline
+            .notes()
+            .iter()
+            .map(|note| (note.key, note.on_ms, note.off_ms))
+            .collect();
+        let wanted = [
+            (67, 0., 500.),
+            (72, 441., 1500.),
+            (76, 471., 1500.),
+            (69, 1500., 2000.),
+            (72, 2000., 3000.),
+            (74, 4000., 5000.),
+            (71, 5000., 6000.),
+        ];
+        let near = |a: f64, b: f64| (a - b).abs() < 10.;
+        let same = found.len() == wanted.len()
+            && found.iter().zip(&wanted).all(|(found, wanted)| {
+                found.0 == wanted.0 && near(found.1, wanted.1) && near(found.2, wanted.2)
+            });
+        assert!(same, "{found:?}");
     }
 
     #[test]
