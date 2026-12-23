@@ -307,6 +307,10 @@ impl Player {
         // The state and the wish to play change together, under the lock the thread that makes
         // the piano ready takes to say it is: a play is never lost between the two.
         let mut sound = self.shared.sound.lock().expect("the sound's lock");
+        // From its start: a piece at its end once the piano is ready was played meanwhile.
+        if *sound != Sound::Ready && self.clock.ended() {
+            self.clock.seek_ms(0.);
+        }
         match &*sound {
             Sound::Ready => self.clock.play(),
             Sound::Preparing => self.shared.play_when_ready.store(true, Relaxed),
@@ -487,10 +491,11 @@ impl Job {
                     *self.shared.notice.lock().expect("the notice's lock") =
                         Some(format!("{said} The built-in piano plays instead."));
                 }
-                // Ready and the start of a piece asked for meanwhile, in one go.
+                // Ready and the start of a piece asked for meanwhile, in one go. The output moves
+                // the clock from the moment it opens: the piece may have ended on it already.
                 let mut sound = self.shared.sound.lock().expect("the sound's lock");
                 *sound = Sound::Ready;
-                if self.shared.play_when_ready.swap(false, Relaxed) {
+                if self.shared.play_when_ready.swap(false, Relaxed) && !self.clock.ended() {
                     self.clock.play();
                 }
                 Some(output)
