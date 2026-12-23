@@ -46,7 +46,8 @@ fn on_the_clock(ms: f64) -> f64 {
 }
 
 /// Which hand plays a note: the upper staff is the right hand, the lower one the left.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Hand {
     Right,
     Left,

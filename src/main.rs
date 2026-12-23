@@ -58,6 +58,11 @@ mod score;
 mod score_process;
 mod score_view;
 mod screens;
+#[allow(
+    dead_code,
+    reason = "the play screen records with it once it is wired (#39)"
+)]
+mod sessions;
 mod settings;
 mod shelf;
 mod shelf_view;

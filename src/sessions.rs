@@ -1,0 +1,1712 @@
+//! The practice sessions (#39), note by note: what was played of each piece, when, and what the game
+//! said of it. Kept on this computer only. `docs/sessions.md` has the format, for another reader.
+//!
+//! - **Where**: `$XDG_DATA_HOME/gamme/sessions/<piece>/<start>-<process>-<count>.jsonl`, a file for
+//!   each session, the piece by its id in the library. Folders `0700`, files `0600`.
+//! - **Written as it goes**: lines are added at the end every [`SAVE_EVERY`] and put on the disk, so
+//!   that a crash or a power cut costs the last seconds at most, and a line cut in two at worst.
+//!   Not written beside and renamed as the progress is (`progress.rs`): an hour played would be
+//!   written whole each time.
+//! - **Two windows** write two files: neither waits for the other nor undoes it. A file is locked
+//!   (`flock`) for as long as it is written, so that none is taken for an old one.
+//! - **Nothing is judged here.** A note has the judgement the game gave (`judge.rs`), or none when
+//!   it gave none. While no piano is connected, or the player listens, the notes the piece went over
+//!   are nobody's: what is said missed then is not kept ([`Setting::judges`]).
+//! - **The room taken**: past [`MOST`], the oldest sessions are removed whole, whatever their piece,
+//!   when another begins. Never one being written, nor one of a newer format.
+//! - **What cannot be read** is left out and counted, and changes nothing of the rest: a line in its
+//!   file, a file in its folder. It is not repaired.
+//!
+//! [`Recorder`] is what the play screen has: it only hands what happens to a thread of its own, and
+//! never waits for the disk.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{self, BufRead as _, BufReader, Read as _};
+use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::judge::{Grade, Judgement};
+use crate::practice::Playing;
+use crate::timeline::Hand;
+use crate::{config, library, paths};
+
+/// The format this version writes.
+pub const FORMAT: u64 = 1;
+
+/// The most room all the sessions take, in bytes (see the module): about 2.5 million notes.
+const MOST: u64 = 256 * 1024 * 1024;
+
+/// A session's file goes on in another past this many bytes: one is read whole.
+const LARGEST: u64 = 8 * 1024 * 1024;
+
+/// How often what was played is written.
+const SAVE_EVERY: Duration = Duration::from_secs(2);
+
+/// Nothing for this long, and what comes next is another session.
+const PAUSE: Duration = Duration::from_secs(30 * 60);
+
+/// The most a wait between two lines counts as time played, in ms: as for the daily goal.
+const KEEPS_GOING: u64 = 30_000;
+
+const EXTENSION: &str = "jsonl";
+
+/// What a session is of.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct About {
+    /// The piece's id in the library.
+    pub piece: String,
+    /// The sum of its file (`library::sum`): another version of it may have other bars.
+    pub file: String,
+    /// The bars as the score prints them, in the order of play; empty when it prints none, and they
+    /// are counted from 1.
+    pub bars: Vec<String>,
+}
+
+/// A step of the practice ladder: its passage (`passages::Passage::id`) and its place, from 0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub passage: String,
+    pub step: u32,
+}
+
+/// How the piece is played from a moment on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Setting {
+    /// The hands the player plays.
+    pub hands: Playing,
+    /// In percent.
+    pub speed: u32,
+    pub wait: bool,
+    /// Whether a piano is connected.
+    pub piano: bool,
+    /// The measures looped, first and last, in the order of play from 0; none for the piece as it goes.
+    #[serde(default, rename = "loop", skip_serializing_if = "Vec::is_empty")]
+    pub looped: Vec<(u32, u32)>,
+    /// The ladder's step, while it leads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<Step>,
+}
+
+impl Setting {
+    /// Whether a note not struck is the player's miss.
+    pub fn judges(&self) -> bool {
+        self.piano && self.hands != Playing::Listen
+    }
+}
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
+}
+
+/// A key struck, or a note missed. Every time is in ms.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    /// When, since the session began: a miss is said some 350 ms after its note.
+    pub at: u64,
+    pub key: u8,
+    /// None for a note missed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<u8>,
+    /// Its measure in the order of play, from 0 ([`About::bars`] has its bar).
+    pub measure: u32,
+    /// The run and its pass the judge had it in: one more run at each end of the piece and each
+    /// other judge, one more pass at each turn of the loop and each seek.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub run: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pass: u32,
+    /// Where in the piece at its own tempo: the note's moment, or where a key for no note was struck.
+    pub ms: u64,
+    /// The hand of the note, or the only one played; none for a wrong key of both hands, which the
+    /// game does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand: Option<Hand>,
+    /// What the game said; none when it said nothing of that key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<Grade>,
+    /// How far after its note it was struck, before when negative; none when not timed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i32>,
+}
+
+/// A file's first line, after its format.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Head {
+    version: u64,
+    /// The Gamme that wrote it.
+    #[serde(default)]
+    app: String,
+    piece: String,
+    #[serde(default)]
+    file: String,
+    /// In ms since the epoch.
+    started: u64,
+    #[serde(default)]
+    bars: Vec<String>,
+}
+
+/// A line of a file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Line {
+    Session(Head),
+    Setting {
+        at: u64,
+        #[serde(flatten)]
+        setting: Setting,
+    },
+    /// The piece goes into a measure.
+    Bar {
+        at: u64,
+        measure: u32,
+    },
+    Note(Note),
+}
+
+/// What is told of the piece being played.
+#[derive(Clone, Debug)]
+enum What {
+    Setting(Setting),
+    Bar(u32),
+    /// Its `at` is its [`Said`]'s.
+    Note(Note),
+}
+
+/// When something is told: by a clock nobody sets, and by the computer's (ms since the epoch), which
+/// alone goes on while it sleeps.
+#[derive(Clone, Copy, Debug)]
+struct Stamp {
+    at: Instant,
+    epoch: u64,
+}
+
+impl Stamp {
+    /// `at`, a moment before now.
+    fn of(at: Instant) -> Self {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let since = now.unwrap_or_default().saturating_sub(at.elapsed());
+        Self {
+            at,
+            epoch: since.as_millis() as u64,
+        }
+    }
+
+    fn pauses_before(&self, next: &Stamp) -> bool {
+        next.at.saturating_duration_since(self.at) >= PAUSE
+            || next.epoch.saturating_sub(self.epoch) >= PAUSE.as_millis() as u64
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Said {
+    stamp: Stamp,
+    what: What,
+}
+
+impl Said {
+    /// Whether it is worth a session: a piece only opened has none.
+    fn plays(&self) -> bool {
+        !matches!(self.what, What::Setting(_))
+    }
+
+    fn line(self, began: Instant) -> Line {
+        let at = self.stamp.at.saturating_duration_since(began).as_millis() as u64;
+        match self.what {
+            What::Setting(setting) => Line::Setting { at, setting },
+            What::Bar(measure) => Line::Bar { at, measure },
+            What::Note(note) => Line::Note(Note { at, ..note }),
+        }
+    }
+}
+
+/// Records a piece being played, on the window's thread: each call hands one thing to the thread that
+/// writes. Dropped, what was told is still written ([`Recorder::close`] says when).
+pub struct Recorder {
+    said: mpsc::Sender<Said>,
+    /// Closed once all is written.
+    over: async_channel::Receiver<()>,
+    setting: Setting,
+    /// The measure last told.
+    measure: Option<u32>,
+    /// The runs of the judges before this one, and the last one of this one.
+    before: u32,
+    run: u32,
+}
+
+impl Recorder {
+    /// Nothing is written before something is played.
+    pub fn start(store: Store, about: About, setting: Setting) -> io::Result<Self> {
+        Self::saving_every(SAVE_EVERY, store, about, setting)
+    }
+
+    fn saving_every(
+        every: Duration,
+        store: Store,
+        about: About,
+        setting: Setting,
+    ) -> io::Result<Self> {
+        let mut writer = Writer::new(store, about, setting.clone())?;
+        let (said, heard) = mpsc::channel();
+        let (writing, over) = async_channel::bounded(1);
+        std::thread::Builder::new()
+            .name("sessions".into())
+            .spawn(move || {
+                let _writing = writing;
+                writer.run(&heard, every);
+            })?;
+        Ok(Self {
+            said,
+            over,
+            setting,
+            measure: None,
+            before: 0,
+            run: 0,
+        })
+    }
+
+    fn say(&self, at: Instant, what: What) {
+        let stamp = Stamp::of(at);
+        // Its thread gone, nothing can be kept: it said why.
+        self.said.send(Said { stamp, what }).ok();
+    }
+
+    /// The hands, the speed, the wait, the loop, the step or the piano, as they are now.
+    pub fn set(&mut self, setting: Setting) {
+        if setting != self.setting {
+            self.setting = setting.clone();
+            self.say(Instant::now(), What::Setting(setting));
+        }
+    }
+
+    /// The piece plays in this measure.
+    pub fn bar(&mut self, measure: u32) {
+        if self.measure.replace(measure) != Some(measure) {
+            self.say(Instant::now(), What::Bar(measure));
+        }
+    }
+
+    /// Another judge is made: it counts its runs from 0 again.
+    pub fn judge_anew(&mut self) {
+        self.before += self.run + 1;
+        self.run = 0;
+    }
+
+    /// What the judge said in its run `run` (`judge::Live::runs`), of a note of `hand`, with the key
+    /// that was struck, if one was: its velocity and when.
+    pub fn judged(
+        &mut self,
+        judgement: &Judgement,
+        run: u64,
+        hand: Option<Hand>,
+        struck: Option<(u8, Instant)>,
+    ) {
+        self.run = u32::try_from(run).unwrap_or(u32::MAX);
+        // Played by nobody, not missed.
+        let only = match self.setting.hands {
+            Playing::Right => Some(Hand::Right),
+            Playing::Left => Some(Hand::Left),
+            Playing::Both | Playing::Listen => None,
+        };
+        let note = Note {
+            at: 0,
+            key: judgement.key,
+            velocity: None,
+            measure: judgement.measure,
+            run: self.before.saturating_add(self.run),
+            pass: judgement.pass,
+            ms: judgement.at_ms.round() as u64,
+            hand: hand.or(only.filter(|_| false)),
+            grade: Some(judgement.grade),
+            offset: judgement.offset_ms.map(|offset| offset.round() as i32),
+        };
+        let at = struck.map_or_else(Instant::now, |(_, at)| at);
+        self.say(at, What::Note(note));
+    }
+
+    /// A key struck that the game says nothing of: on a pause, along with the computer, or again for a
+    /// chord that waits. The piece stands at `ms`, in `measure`.
+    pub fn unjudged(&mut self, key: u8, velocity: u8, at: Instant, measure: u32, ms: f64) {
+        let note = Note {
+            at: 0,
+            key,
+            velocity: Some(velocity),
+            measure,
+            run: self.before.saturating_add(self.run),
+            pass: 0,
+            ms: ms.max(0.).round() as u64,
+            hand: None,
+            grade: None,
+            offset: None,
+        };
+        self.say(at, What::Note(note));
+    }
+
+    /// The piece is left: what is closed once all of it is written.
+    pub fn close(self) -> async_channel::Receiver<()> {
+        self.over
+    }
+}
+
+/// The file being written.
+struct Open {
+    file: fs::File,
+    began: Instant,
+    /// What is written of it for sure: what a write that failed left after it is written over.
+    len: u64,
+    last: Stamp,
+}
+
+impl Open {
+    /// Whether it was removed since: the player erased the sessions.
+    fn is_erased(&self) -> bool {
+        self.file.metadata().is_ok_and(|file| file.nlink() == 0)
+    }
+
+    fn add(&mut self, lines: &[u8]) -> io::Result<()> {
+        self.file.write_all_at(lines, self.len)?;
+        self.file.sync_data()?;
+        self.len += lines.len() as u64;
+        Ok(())
+    }
+}
+
+/// Writes what is told, in one file after another. Blocking.
+struct Writer {
+    store: Store,
+    about: About,
+    /// The one of the lines written, or to be before the next.
+    setting: Setting,
+    open: Option<Open>,
+    /// Told and not written yet.
+    said: Vec<Said>,
+    /// [`LARGEST`], but in the tests.
+    largest: u64,
+}
+
+impl Writer {
+    fn new(store: Store, about: About, setting: Setting) -> io::Result<Self> {
+        // Refused at once rather than at the first note.
+        store.folder(&about.piece)?;
+        Ok(Self {
+            store,
+            about,
+            setting,
+            open: None,
+            said: Vec::new(),
+            largest: LARGEST,
+        })
+    }
+
+    /// Until the recorder goes. What cannot be written is kept, and tried again as often.
+    fn run(&mut self, heard: &mpsc::Receiver<Said>, every: Duration) {
+        let mut said_why = false;
+        let mut save = |writer: &mut Self| {
+            let saved = writer.save();
+            if let Err(error) = &saved
+                && !std::mem::replace(&mut said_why, true)
+            {
+                eprintln!("gamme: what is played is not recorded: {error}");
+            }
+            saved.is_ok()
+        };
+        let mut due: Option<Instant> = None;
+        loop {
+            let next = match due {
+                None => heard.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(due) => heard.recv_timeout(due.saturating_duration_since(Instant::now())),
+            };
+            match next {
+                Ok(said) => {
+                    self.said.push(said);
+                    due.get_or_insert_with(|| Instant::now() + every * 10_000);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    due = (!save(self)).then(|| Instant::now() + every);
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    save(self);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Writes what was told, and puts it on the disk.
+    fn save(&mut self) -> io::Result<()> {
+        while let Some(first) = self.said.first() {
+            if self.open.is_none() {
+                let made = self.store.create(&self.about, &self.setting, first.stamp);
+                if made.is_err() {
+                    self.said.clear();
+                }
+                self.open = Some(made?);
+            }
+            let Some(open) = &mut self.open else {
+                return Ok(());
+            };
+            let count = self.said.len();
+            let mut lines = Vec::new();
+            for said in &self.said[..count] {
+                add_line(&mut lines, &said.clone().line(open.began))?;
+            }
+            open.add(&lines)?;
+            for said in self.said.drain(..count) {
+                open.last = said.stamp;
+                if let What::Setting(setting) = said.what {
+                    self.setting = setting;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn add_line(lines: &mut Vec<u8>, line: &Line) -> io::Result<()> {
+    serde_json::to_writer(&mut *lines, line)?;
+    lines.push(b'\n');
+    Ok(())
+}
+
+/// A session, as its file has it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Session {
+    pub about: About,
+    /// In ms since the epoch.
+    pub started: u64,
+    /// Each setting, from when on.
+    pub settings: Vec<(u64, Setting)>,
+    /// The measures the piece went into, in the order of play from 0, and when.
+    pub measures: Vec<(u64, u32)>,
+    /// In the order they were told.
+    pub notes: Vec<Note>,
+    /// When its last line was told, in ms since it began.
+    pub length: u64,
+    /// The time played: the waits of more than half a minute are cut there.
+    pub played: u64,
+    /// How many lines could not be read.
+    pub unread: usize,
+}
+
+/// What a session comes to, for a list of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glance {
+    /// The name of its file: what [`Store::session`] reads.
+    pub name: String,
+    /// The sum of the piece's file it was played on.
+    pub file: String,
+    /// In ms since the epoch.
+    pub started: u64,
+    pub ended: u64,
+    /// The time played, in ms, long waits left out.
+    pub played: u64,
+    /// The hands and the speeds (in percent) it was played at, in order, each once.
+    pub hands: Vec<Playing>,
+    pub speeds: Vec<u32>,
+    /// The bars the piece went into, as the player sees them, each once, in the order of play.
+    pub bars: Vec<String>,
+    /// Whether the game judged anything. When not, no piano was connected, or the player listened, or
+    /// stopped before the first note: nothing was missed.
+    pub judged: bool,
+    pub counts: Counts,
+}
+
+/// How many notes the game said each of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Perfect or good.
+    pub right: u32,
+    pub late: u32,
+    pub missed: u32,
+    pub wrong: u32,
+    /// None as long as the game does not tell: a key struck too early is wrong for it, and its note
+    /// missed. Never to be shown as "none early".
+    pub early: Option<u32>,
+}
+
+impl Counts {
+    fn add(&mut self, grade: Grade) {
+        let count = match grade {
+            Grade::Perfect | Grade::Good => &mut self.right,
+            Grade::Late => &mut self.late,
+            Grade::Missed => &mut self.missed,
+            Grade::Wrong => &mut self.wrong,
+        };
+        *count += 1;
+    }
+}
+
+/// What was said of a bar, by hand.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bar {
+    /// As the player sees it.
+    pub name: String,
+    pub right: Counts,
+    pub left: Counts,
+    /// The wrong keys struck while both hands play: the game does not tell which struck them.
+    pub either: Counts,
+}
+
+/// A piece's past sessions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Past<D> {
+    /// The oldest first.
+    pub sessions: Vec<Glance>,
+    /// By day, the bars something was said of, in the order of the piece.
+    pub days: BTreeMap<D, Vec<Bar>>,
+    /// The files left out: of a newer format, and those that cannot be read.
+    pub newer: usize,
+    pub unread: usize,
+}
+
+impl Session {
+    /// The measure `index`, of the order of play, as the player sees it: the same one each time it is
+    /// repeated.
+    pub fn bar(&self, index: u32) -> String {
+        let printed = self.about.bars.get(index as usize);
+        let printed = printed.filter(|name| !name.is_empty()).cloned();
+        printed.unwrap_or_else(|| index.to_string())
+    }
+
+    fn line(&mut self, line: Line) {
+        let at = match line {
+            Line::Setting { at, setting } => {
+                self.settings.push((at, setting));
+                at
+            }
+            Line::Bar { at, measure } => {
+                self.measures.push((at, measure));
+                at
+            }
+            Line::Note(note) => {
+                let at = note.at;
+                self.notes.push(note);
+                at
+            }
+            // One a file only begins with.
+            Line::Session(_) => {
+                self.unread += 1;
+                return;
+            }
+        };
+        // A key is told a little after it was struck.
+        let waited = at.saturating_sub(self.length).min(KEEPS_GOING);
+        self.played = self.played.saturating_add(waited);
+        self.length = self.length.max(at);
+    }
+
+    /// The setting of each note, in their order.
+    fn settings_played(&self) -> Vec<&Setting> {
+        let mut played: Vec<&Setting> = Vec::new();
+        let ends = self.settings.iter().skip(1).map(|(at, _)| *at);
+        for ((from, setting), to) in self.settings.iter().zip(ends.chain([u64::MAX])) {
+            let within = |at: u64| (*from..to).contains(&at) || (to == u64::MAX && at >= *from);
+            let any = self.notes.iter().any(|note| within(note.at))
+                || self.measures.iter().any(|(at, _)| within(*at));
+            if any {
+                played.push(setting);
+            }
+        }
+        played
+    }
+
+    fn glance(&self, name: String) -> Glance {
+        let (mut hands, mut speeds) = (Vec::new(), Vec::new());
+        for setting in self.settings_played() {
+            if !hands.contains(&setting.hands) {
+                hands.push(setting.hands);
+            }
+            if !speeds.contains(&setting.speed) {
+                speeds.push(setting.speed);
+            }
+        }
+        let noted = self.notes.iter().filter(|note| note.grade.is_some());
+        let measures = self.measures.iter().map(|(_, measure)| *measure);
+        let measures: BTreeSet<u32> = measures.chain(noted.map(|note| note.measure)).collect();
+        let mut bars = Vec::new();
+        for bar in measures.into_iter().map(|measure| self.bar(measure)) {
+            if !bars.contains(&bar) {
+                bars.push(bar);
+            }
+        }
+        let mut counts = Counts::default();
+        let mut judged = false;
+        for grade in self.notes.iter().filter_map(|note| note.grade) {
+            counts.add(grade);
+            judged = true;
+        }
+        Glance {
+            name,
+            file: self.about.file.clone(),
+            started: self.started,
+            ended: self.started,
+            played: self.played,
+            hands,
+            speeds,
+            bars,
+            judged,
+            counts,
+        }
+    }
+
+    /// Adds what was said of each bar to `bars`, each at the first measure it is.
+    fn add_bars(&self, bars: &mut BTreeMap<u32, Bar>) {
+        let mut firsts: BTreeMap<String, u32> = BTreeMap::new();
+        for index in 0..self.about.bars.len() as u32 {
+            firsts.entry(self.bar(index)).or_insert(index);
+        }
+        for note in &self.notes {
+            let Some(grade) = note.grade else { continue };
+            let name = self.bar(note.measure);
+            let first = firsts.get(&name).copied().unwrap_or(note.measure);
+            let bar = bars.entry(first).or_insert_with(|| Bar {
+                name,
+                ..Bar::default()
+            });
+            bar.right.add(grade);
+        }
+    }
+}
+
+/// Why a file is no session here.
+#[derive(Debug)]
+pub enum Unread {
+    /// Of a format above [`FORMAT`].
+    Newer,
+    Damaged(io::Error),
+}
+
+impl From<io::Error> for Unread {
+    fn from(error: io::Error) -> Self {
+        Self::Damaged(error)
+    }
+}
+
+/// The lines of a file, as far as one this version writes may go: a damaged one may have no end.
+fn lines(path: &Path) -> io::Result<impl Iterator<Item = io::Result<Vec<u8>>>> {
+    let file = fs::File::open(path)?;
+    Ok(BufReader::new(file.take(4 * LARGEST)).split(b'\n'))
+}
+
+/// What a file begins with.
+fn head(line: Option<io::Result<Vec<u8>>>) -> Result<Head, Unread> {
+    let damaged = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why);
+    let line = line.ok_or_else(|| damaged("it is empty"))??;
+    let head: Value = serde_json::from_slice(&line).map_err(io::Error::from)?;
+    match serde_json::from_value(head).map_err(io::Error::from)? {
+        Line::Session(head) => Ok(head),
+        _ => Err(damaged("it does not begin with its session").into()),
+    }
+}
+
+fn read(path: &Path) -> Result<Session, Unread> {
+    let mut lines = lines(path)?;
+    let head = head(lines.next())?;
+    let mut session = Session {
+        about: About {
+            piece: head.piece,
+            file: head.file,
+            bars: head.bars,
+        },
+        started: head.started,
+        ..Session::default()
+    };
+    for line in lines {
+        let Ok(line) = line else {
+            // The disk gives no more of it.
+            session.unread += 1;
+            break;
+        };
+        match serde_json::from_slice(&line) {
+            Ok(line) => session.line(line),
+            Err(error) => return Err(io::Error::from(error).into()),
+        }
+    }
+    Ok(session)
+}
+
+/// The sessions' folder; clones are cheap, and nothing is held open. Everything here is blocking.
+#[derive(Clone, Debug)]
+pub struct Store {
+    root: PathBuf,
+    /// [`MOST`], but in the tests.
+    most: u64,
+}
+
+/// A session's file, without what it holds.
+struct Kept {
+    /// When it began, by its name.
+    started: u64,
+    path: PathBuf,
+    len: u64,
+}
+
+impl Store {
+    /// The store of the data folder, `None` when there is no home to keep it in.
+    pub fn open() -> Option<Self> {
+        Some(Self::at(paths::sessions()?))
+    }
+
+    pub fn at(root: PathBuf) -> Self {
+        Self { root, most: MOST }
+    }
+
+    fn folder(&self, piece: &str) -> io::Result<PathBuf> {
+        if library::is_id(piece) {
+            return Ok(self.root.join(piece));
+        }
+        let why = format!("{piece:?} is not a piece's id");
+        Err(io::Error::new(io::ErrorKind::InvalidInput, why))
+    }
+
+    /// A file for a session that begins at `began`, then the room it needs made.
+    fn create(&self, about: &About, setting: &Setting, began: Stamp) -> io::Result<Open> {
+        static CREATED: AtomicU64 = AtomicU64::new(0);
+        let folder = self.folder(&about.piece)?;
+        config::private_folder(&self.root)?;
+        config::private_folder(&folder)?;
+        let (file, path) = loop {
+            CREATED.fetch_add(1, Relaxed);
+            let path = folder.join(format!("{}.{EXTENSION}", began.epoch));
+            let mut options = fs::OpenOptions::new();
+            match options
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o644)
+                .open(&path)
+            {
+                Ok(file) => break (file, path),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        };
+        // Where files cannot be locked, only the oldest are at risk.
+        let mut open = Open {
+            file,
+            began: began.at,
+            len: 0,
+            last: began,
+        };
+        let mut lines = Vec::new();
+        let head = Line::Session(Head {
+            version: FORMAT,
+            app: env!("GAMME_VERSION_NUMBER").to_owned(),
+            piece: about.piece.clone(),
+            file: about.file.clone(),
+            started: began.epoch,
+            bars: about.bars.clone(),
+        });
+        add_line(&mut lines, &head)?;
+        let setting = setting.clone();
+        add_line(&mut lines, &Line::Setting { at: 0, setting })?;
+        if let Err(error) = open.add(&lines) {
+            // Tried again, it would leave one more each time.
+            fs::remove_file(&path).ok();
+            return Err(error);
+        }
+        // Its name, on the disk too.
+        for folder in [&folder, &self.root] {
+            fs::File::open(folder).and_then(|it| it.sync_all()).ok();
+        }
+        self.make_room(&folder);
+        Ok(open)
+    }
+
+    /// The files of a piece's folder, the oldest session first.
+    fn kept(folder: &Path) -> io::Result<Vec<Kept>> {
+        let entries = match fs::read_dir(folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries?,
+        };
+        let mut kept: Vec<Kept> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let path = entry.path();
+                let about = entry.metadata().ok().filter(fs::Metadata::is_file)?;
+                let ours = path.extension().is_some_and(|it| it == EXTENSION);
+                let name = path.file_name()?.to_str().filter(|_| ours)?;
+                Some(Kept {
+                    started: name.split('-').next()?.parse().ok()?,
+                    len: about.len(),
+                    path,
+                })
+            })
+            .collect();
+        kept.sort_by(|a, b| (a.started, &a.path).cmp(&(b.started, &b.path)));
+        Ok(kept)
+    }
+
+    fn pieces(&self) -> io::Result<Vec<PathBuf>> {
+        let entries = match fs::read_dir(&self.root) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries?,
+        };
+        let folders = entries.filter_map(Result::ok).filter(|entry| {
+            let is_piece = entry.file_name().to_str().is_some_and(library::is_id);
+            is_piece && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        });
+        Ok(folders.map(|entry| entry.path()).collect())
+    }
+
+    /// Removes the oldest sessions past the room they may take (see the module). Best effort: tried
+    /// again at the next session.
+    fn make_room(&self, folder: &Path) {
+        let mut kept = Self::kept(folder).unwrap_or_default();
+        let newest = kept.pop();
+        let size = |kept: &[Kept]| kept.iter().map(|it| it.len).sum::<u64>();
+        if size(&kept) <= self.most {
+            return;
+        }
+        let mut left = size(&kept) + newest.map_or(0, |it| it.len);
+        for it in &kept {
+            if left <= self.most {
+                break;
+            }
+            let written = fs::File::open(&it.path)
+                .is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+            if written {
+                continue;
+            }
+            match fs::remove_file(&it.path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    eprintln!("gamme: an old session is not removed: {error}");
+                }
+                _ => left -= it.len,
+            }
+        }
+    }
+
+    /// The past sessions of a piece, and what was said of its bars each day. The bars are those of
+    /// `file` (a sum) only when one is given: another version's may be others. `day_of` is the day of
+    /// a moment (ms since the epoch); a session is of the day it began.
+    pub fn past<D: Ord>(
+        &self,
+        piece: &str,
+        file: Option<&str>,
+        day_of: impl Fn(u64) -> D,
+    ) -> io::Result<Past<D>> {
+        let mut past = Past {
+            sessions: Vec::new(),
+            days: BTreeMap::new(),
+            newer: 0,
+            unread: 0,
+        };
+        let mut days: BTreeMap<D, BTreeMap<u32, Bar>> = BTreeMap::new();
+        for it in Self::kept(&self.folder(piece)?)? {
+            let session = match read(&it.path) {
+                Ok(session) => session,
+                Err(Unread::Newer) => {
+                    past.newer += 1;
+                    continue;
+                }
+                // Erased since it was listed.
+                Err(Unread::Damaged(error)) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(Unread::Damaged(_)) => {
+                    past.unread += 1;
+                    break;
+                }
+            };
+            if file.is_none_or(|file| file == session.about.file) {
+                session.add_bars(days.entry(day_of(session.started)).or_default());
+            }
+            let name = it.path.file_name().unwrap_or_default().to_string_lossy();
+            past.sessions.push(session.glance(name.into_owned()));
+        }
+        days.retain(|_, bars| !bars.is_empty());
+        let bars = |(day, bars): (D, BTreeMap<u32, Bar>)| (day, bars.into_values().collect());
+        past.days = days.into_iter().map(bars).collect();
+        Ok(past)
+    }
+
+    /// One session, note by note: `name` is its [`Glance::name`].
+    pub fn session(&self, piece: &str, name: &str) -> Result<Session, Unread> {
+        let folder = self.folder(piece)?;
+        let kept = Self::kept(&folder)?;
+        let it = kept
+            .iter()
+            .find(|it| it.path.file_name() == Some(name.as_ref()));
+        read(
+            &it.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?
+                .path,
+        )
+    }
+
+    /// Erases every session of a piece, those that cannot be read and a newer version's included: the
+    /// player asked for it. One being recorded goes on in a new file. The stars, the best scores and
+    /// the parts learnt are elsewhere (`progress.rs`). The error is the first one, the rest erased
+    /// all the same.
+    pub fn erase(&self, piece: &str) -> io::Result<()> {
+        self.folder(piece).map(|_| ())
+    }
+
+    /// [`Store::erase`], of every piece.
+    pub fn erase_all(&self) -> io::Result<()> {
+        self.pieces().map(|_| ())
+    }
+
+    fn erase_folder(folder: &Path) -> io::Result<()> {
+        let entries = match fs::read_dir(folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        let mut erased = Ok(());
+        for entry in entries {
+            let removed = entry.and_then(|entry| fs::remove_file(entry.path()));
+            match removed {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                    erased = erased.and(Err(error));
+                }
+                _ => {}
+            }
+        }
+        // Not when a session began there meanwhile.
+        fs::remove_dir(folder).ok();
+        erased
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+    use crate::judge::{Judge, Moment, Windows, expected};
+    use crate::timeline::{self, Timeline};
+
+    const ID: &str = "0123456789abcdef01234567";
+    const OTHER: &str = "fedcba9876543210fedcba98";
+    const HOUR: u64 = 60 * 60 * 1_000;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::at(home.path().join("gamme/sessions"));
+        (home, store)
+    }
+
+    /// Four measures, the first two repeated.
+    fn about(piece: &str) -> About {
+        About {
+            piece: piece.into(),
+            file: "aa".into(),
+            bars: ["1", "2", "1", "2", "3"].map(String::from).into(),
+        }
+    }
+
+    fn both() -> Setting {
+        Setting {
+            hands: Playing::Both,
+            speed: 50,
+            wait: false,
+            piano: true,
+            looped: Vec::new(),
+            step: None,
+        }
+    }
+
+    fn note(key: u8, measure: u32, hand: Option<Hand>, grade: Option<Grade>) -> Note {
+        Note {
+            at: 0,
+            key,
+            velocity: (grade != Some(Grade::Missed)).then_some(64),
+            measure,
+            run: 0,
+            pass: 0,
+            ms: u64::from(measure) * 2_000,
+            hand,
+            grade,
+            offset: None,
+        }
+    }
+
+    /// Tells a writer what happens, `ms` after the piece was opened at `epoch`.
+    struct Told {
+        writer: Writer,
+        opened: Instant,
+        epoch: u64,
+    }
+
+    impl Told {
+        fn to(store: &Store, piece: &str, epoch: u64) -> Self {
+            Self {
+                writer: Writer::new(store.clone(), about(piece), both()).unwrap(),
+                opened: Instant::now(),
+                epoch,
+            }
+        }
+
+        fn say(&mut self, ms: u64, what: What) {
+            let stamp = Stamp {
+                at: self.opened + Duration::from_millis(ms),
+                epoch: self.epoch + ms,
+            };
+            self.writer.said.push(Said { stamp, what });
+        }
+
+        fn note(&mut self, ms: u64, note: Note) {
+            self.say(ms, What::Note(note));
+        }
+
+        fn save(&mut self) {
+            self.writer.save().unwrap();
+        }
+    }
+
+    /// A session of `notes` right notes, a second apart, written and over.
+    fn session(store: &Store, piece: &str, epoch: u64, notes: u8) {
+        let mut told = Told::to(store, piece, epoch);
+        for key in 0..notes {
+            let right = note(key, 0, Some(Hand::Right), Some(Grade::Perfect));
+            told.note(u64::from(key) * 1_000, right);
+        }
+        told.save();
+    }
+
+    fn past(store: &Store, piece: &str) -> Past<u64> {
+        store.past(piece, None, |ms| ms / (24 * HOUR)).unwrap()
+    }
+
+    fn files(store: &Store, piece: &str) -> Vec<PathBuf> {
+        let kept = Store::kept(&store.root.join(piece)).unwrap();
+        kept.into_iter().map(|it| it.path).collect()
+    }
+
+    /// The only session of a piece, note by note.
+    fn only(store: &Store, piece: &str) -> Session {
+        let past = past(store, piece);
+        assert_eq!(past.sessions.len(), 1, "one session: {past:?}");
+        store.session(piece, &past.sessions[0].name).unwrap()
+    }
+
+    #[test]
+    fn a_session_played_is_read_back_note_for_note_as_the_game_judged_it() {
+        let (_home, store) = store();
+        // Two hands, a chord of both each second for eight seconds.
+        let notes = (0..16_u8).map(|at| timeline::Note {
+            key: if at % 2 == 0 { 72 } else { 48 } + at / 2,
+            velocity: 80,
+            on_ms: f64::from(at / 2) * 1_000. + 1_000.,
+            off_ms: f64::from(at / 2) * 1_000. + 1_500.,
+            hand: if at % 2 == 0 { Hand::Right } else { Hand::Left },
+            part: 0,
+            measure: 0,
+            element: None,
+        });
+        let measures = (0..5).map(|at| f64::from(at) * 2_000.).collect();
+        let timeline = Timeline::new(notes.collect(), measures, 10_000.);
+        let mut judge = Judge::new(
+            expected(&timeline, Playing::Both),
+            (0..5).map(|at| f64::from(at) * 2_000.).collect(),
+            10_000.,
+            Windows::DEFAULT,
+            0.,
+        );
+        let moment = |ms: f64| Moment {
+            seeks: 0,
+            ms,
+            published_ms: ms,
+            speed: 1.,
+            wait: false,
+            playing: ms < 10_000.,
+        };
+        // The made-up keyboard: on time, good, late, too early, a wrong key, and the rest never struck.
+        let keys = [
+            (72, 1_010., 90),
+            (48, 1_090., 70),
+            (49, 2_000., 61),
+            (73, 2_200., 60),
+            (74, 2_700., 62),
+            (50, 3_000., 63),
+            (100, 3_400., 64),
+            (75, 4_000., 65),
+        ];
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        let hand = |judgement: &Judgement| judgement.note.map(|at| timeline.notes()[at].hand);
+        let mut said = Vec::new();
+        judge.at(moment(0.));
+        for (key, ms, velocity) in keys {
+            for missed in judge.at(moment(ms)).to_vec() {
+                recorder.judged(&missed, 0, hand(&missed), None);
+                said.push((missed, None));
+            }
+            let judgement = judge.strike(key, moment(ms)).unwrap();
+            let struck = Some((velocity, Instant::now()));
+            recorder.judged(&judgement, 0, hand(&judgement), struck);
+            said.push((judgement, Some(velocity)));
+        }
+        for missed in judge.at(moment(10_000.)).to_vec() {
+            recorder.judged(&missed, 0, hand(&missed), None);
+            said.push((missed, None));
+        }
+        recorder.close().recv_blocking().unwrap_err();
+
+        let read = only(&store, ID);
+        assert_eq!(read.about, about(ID));
+        assert_eq!(read.settings, [(0, both())]);
+        assert_eq!(read.unread, 0);
+        assert_eq!(read.notes.len(), said.len());
+        for (note, (judgement, velocity)) in read.notes.iter().zip(&said) {
+            assert_eq!(note.key, judgement.key);
+            assert_eq!(note.velocity, *velocity);
+            assert_eq!(note.grade, Some(judgement.grade));
+            assert_eq!(note.measure, judgement.measure);
+            assert_eq!(note.pass, judgement.pass);
+            assert_eq!(note.ms, judgement.at_ms.round() as u64);
+            assert_eq!(note.hand, hand(judgement));
+            let offset = judgement.offset_ms.map(|offset| offset.round() as i32);
+            assert_eq!(note.offset, offset);
+        }
+        // Every judgement of the game was in it, none its own.
+        assert_eq!(said.len(), judge.run().judgements().len());
+        for grade in [
+            Grade::Perfect,
+            Grade::Good,
+            Grade::Late,
+            Grade::Missed,
+            Grade::Wrong,
+        ] {
+            assert!(
+                read.notes.iter().any(|note| note.grade == Some(grade)),
+                "{grade:?}"
+            );
+        }
+        // Too early for its note: wrong for the game, and all it takes to tell it later is there.
+        let early = read.notes.iter().find(|note| note.key == 74).unwrap();
+        assert_eq!((early.grade, early.ms), (Some(Grade::Wrong), 2_700));
+    }
+
+    #[test]
+    fn a_session_says_when_it_was_how_long_and_how_it_was_played() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, 5 * HOUR);
+        // The piece is opened, and played three seconds later, right hand first.
+        let right = Setting {
+            hands: Playing::Right,
+            step: Some(Step {
+                passage: "1-2".into(),
+                step: 0,
+            }),
+            looped: vec![(0, 1)],
+            wait: true,
+            ..both()
+        };
+        told.say(1_000, What::Setting(right.clone()));
+        told.say(3_000, What::Bar(0));
+        told.note(3_000, note(60, 0, Some(Hand::Right), Some(Grade::Perfect)));
+        told.say(8_000, What::Bar(1));
+        // A pause of two minutes counts for half of one.
+        let faster = Setting {
+            speed: 75,
+            ..both()
+        };
+        told.say(128_000, What::Setting(faster.clone()));
+        told.say(129_000, What::Bar(2));
+        told.note(130_000, note(60, 2, Some(Hand::Right), Some(Grade::Late)));
+        // Set and not played.
+        told.say(
+            131_000,
+            What::Setting(Setting {
+                speed: 100,
+                ..both()
+            }),
+        );
+        told.save();
+        let glance = past(&store, ID).sessions.remove(0);
+        assert_eq!(glance.started, 5 * HOUR + 3_000);
+        assert_eq!(glance.ended, 5 * HOUR + 131_000);
+        assert_eq!(glance.played, 5_000 + 30_000 + 3_000);
+        assert_eq!(glance.hands, [Playing::Right, Playing::Both]);
+        assert_eq!(glance.speeds, [50, 75]);
+        assert_eq!(glance.bars, ["1", "2"]);
+        assert_eq!(glance.file, "aa");
+        assert!(glance.judged);
+        let settings = only(&store, ID).settings;
+        assert_eq!(settings[..2], [(0, right), (125_000, faster)]);
+    }
+
+    #[test]
+    fn the_notes_are_counted_by_day_bar_and_hand_a_repeated_bar_once() {
+        let (_home, store) = store();
+        let (right, left) = (Some(Hand::Right), Some(Hand::Left));
+        let day = 24 * HOUR;
+        let mut told = Told::to(&store, ID, 10 * day);
+        // The first bar, then the same one repeated.
+        told.note(0, note(60, 0, right, Some(Grade::Perfect)));
+        told.note(1, note(62, 0, right, Some(Grade::Good)));
+        told.note(2, note(60, 2, right, Some(Grade::Missed)));
+        told.note(3, note(40, 2, left, Some(Grade::Late)));
+        told.note(4, note(99, 2, None, Some(Grade::Wrong)));
+        // A key the game says nothing of.
+        told.note(5, note(98, 2, None, None));
+        told.note(6, note(64, 4, left, Some(Grade::Missed)));
+        told.save();
+        session(&store, ID, 11 * day, 3);
+        let past = past(&store, ID);
+        let first = Bar {
+            name: "1".into(),
+            right: Counts {
+                right: 2,
+                missed: 1,
+                ..Counts::default()
+            },
+            left: Counts {
+                late: 1,
+                ..Counts::default()
+            },
+            either: Counts {
+                wrong: 1,
+                ..Counts::default()
+            },
+        };
+        let last = Bar {
+            name: "3".into(),
+            left: Counts {
+                missed: 1,
+                ..Counts::default()
+            },
+            ..Bar::default()
+        };
+        let next = Bar {
+            name: "1".into(),
+            right: Counts {
+                right: 3,
+                ..Counts::default()
+            },
+            ..Bar::default()
+        };
+        let days = BTreeMap::from([(10, vec![first, last]), (11, vec![next])]);
+        assert_eq!(past.days, days);
+        // Where in the performance each was is kept.
+        let read = store.session(ID, &past.sessions[0].name).unwrap();
+        assert_eq!(read.notes[2].measure, 2);
+        assert_eq!(read.bar(2), "1");
+        // Another version of the file has other bars.
+        let other = store.past(ID, Some("bb"), |ms| ms / day).unwrap();
+        assert_eq!((other.sessions.len(), other.days.len()), (2, 0));
+    }
+
+    #[test]
+    fn a_piece_that_prints_no_bar_has_them_counted_from_one() {
+        let (_home, store) = store();
+        let about = About {
+            bars: Vec::new(),
+            ..about(ID)
+        };
+        let mut told = Told::to(&store, ID, HOUR);
+        told.writer = Writer::new(store.clone(), about, both()).unwrap();
+        told.note(0, note(60, 6, Some(Hand::Left), Some(Grade::Late)));
+        told.save();
+        let past = past(&store, ID);
+        assert_eq!(past.sessions[0].bars, ["7"]);
+        assert_eq!(past.days[&0][0].name, "7");
+    }
+
+    /// A judgement as the game makes it of a note never struck.
+    fn missed() -> Judgement {
+        Judgement {
+            grade: Grade::Missed,
+            key: 60,
+            note: Some(0),
+            measure: 1,
+            pass: 0,
+            offset_ms: None,
+            timed: true,
+            speed: 0.5,
+            at_ms: 2_000.,
+        }
+    }
+
+    #[test]
+    fn without_a_piano_nothing_is_missed_and_the_session_says_nothing_was_judged() {
+        let (_home, store) = store();
+        let alone = Setting {
+            piano: false,
+            ..both()
+        };
+        let mut recorder = Recorder::start(store.clone(), about(ID), alone.clone()).unwrap();
+        recorder.bar(0);
+        recorder.bar(1);
+        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        // The computer played: nor is it a miss with a piano there.
+        let listens = Setting {
+            hands: Playing::Listen,
+            ..both()
+        };
+        recorder.set(listens.clone());
+        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        recorder.close().recv_blocking().unwrap_err();
+        let past = past(&store, ID);
+        let glance = &past.sessions[0];
+        assert!(!glance.judged);
+        assert_eq!(glance.counts, Counts::default());
+        assert_eq!(glance.bars, ["1", "2"]);
+        assert!(past.days.is_empty());
+        let read = only(&store, ID);
+        assert!(read.notes.is_empty());
+        let settings: Vec<_> = read.settings.into_iter().map(|it| it.1).collect();
+        assert_eq!(settings, [alone, listens]);
+    }
+
+    #[test]
+    fn a_wrong_key_is_of_the_only_hand_played_and_of_none_when_both_are() {
+        let (_home, store) = store();
+        let left = Setting {
+            hands: Playing::Left,
+            ..both()
+        };
+        let mut recorder = Recorder::start(store.clone(), about(ID), left).unwrap();
+        let wrong = Judgement {
+            grade: Grade::Wrong,
+            note: None,
+            ..missed()
+        };
+        recorder.judged(&wrong, 0, None, Some((50, Instant::now())));
+        recorder.set(both());
+        // Another judge counts its runs from 0: not the same run.
+        recorder.judge_anew();
+        recorder.judged(&wrong, 0, None, Some((50, Instant::now())));
+        recorder.unjudged(61, 40, Instant::now(), 1, 2_100.4);
+        recorder.close().recv_blocking().unwrap_err();
+        let notes = only(&store, ID).notes;
+        let said: Vec<_> = notes.iter().map(|it| (it.hand, it.run, it.grade)).collect();
+        assert_eq!(
+            said,
+            [
+                (Some(Hand::Left), 0, Some(Grade::Wrong)),
+                (None, 1, Some(Grade::Wrong)),
+                (None, 1, None),
+            ]
+        );
+        assert_eq!((notes[2].velocity, notes[2].ms), (Some(40), 2_100));
+    }
+
+    #[test]
+    fn what_was_played_is_on_the_disk_while_the_piece_is_still_open() {
+        let (_home, store) = store();
+        let every = Duration::from_millis(20);
+        let mut recorder = Recorder::saving_every(every, store.clone(), about(ID), both()).unwrap();
+        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        // Read as another program would after a power cut: the recorder is never closed.
+        let until = Instant::now() + Duration::from_secs(10);
+        let missed_yet = || {
+            let sessions = past(&store, ID).sessions;
+            sessions.iter().any(|it| it.counts.missed > 0)
+        };
+        while !missed_yet() && Instant::now() < until {
+            std::thread::sleep(every);
+        }
+        assert_eq!(only(&store, ID).notes.len(), 1);
+        std::mem::forget(recorder);
+    }
+
+    #[test]
+    fn a_file_cut_in_the_middle_of_a_line_keeps_all_that_comes_before() {
+        let (_home, store) = store();
+        session(&store, ID, HOUR, 10);
+        let file = files(&store, ID).remove(0);
+        let bytes = fs::read(&file).unwrap();
+        fs::write(&file, &bytes[..bytes.len() - 20]).unwrap();
+        let read = only(&store, ID);
+        assert_eq!((read.notes.len(), read.unread), (9, 1));
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_read_costs_that_line_only() {
+        let (_home, store) = store();
+        session(&store, ID, HOUR, 10);
+        let file = files(&store, ID).remove(0);
+        let mut bytes = fs::read(&file).unwrap();
+        let fifth = bytes.iter().enumerate().filter(|(_, b)| **b == b'\n');
+        let fifth = fifth.map(|(at, _)| at).nth(5).unwrap();
+        bytes[fifth + 3..fifth + 9].copy_from_slice(&[0, 0xff, 0, 0xff, 0, 0]);
+        fs::write(&file, &bytes).unwrap();
+        let read = only(&store, ID);
+        assert_eq!((read.notes.len(), read.unread), (9, 1));
+    }
+
+    #[test]
+    fn a_damaged_file_hides_none_of_the_others_and_stays_as_it_is() {
+        let (_home, store) = store();
+        session(&store, ID, HOUR, 2);
+        session(&store, ID, 2 * HOUR, 3);
+        let damaged = files(&store, ID).remove(0);
+        fs::write(&damaged, b"\0\0\0 not a session").unwrap();
+        fs::write(store.root.join(ID).join("7-7-7.jsonl"), b"").unwrap();
+        session(&store, ID, 3 * HOUR, 4);
+        let past = past(&store, ID);
+        let right: Vec<_> = past.sessions.iter().map(|it| it.counts.right).collect();
+        assert_eq!((right, past.unread), (vec![3, 4], 2));
+        assert_eq!(fs::read(&damaged).unwrap(), b"\0\0\0 not a session");
+    }
+
+    #[test]
+    fn a_file_of_a_newer_gamme_is_left_as_it_is_even_when_room_is_made() {
+        let (_home, mut store) = store();
+        session(&store, ID, HOUR, 2);
+        let newer = store.root.join(ID).join("1-1-1.jsonl");
+        let line = format!(
+            "{{\"session\":{{\"version\":2,\"x\":\"{}\"}}}}\n",
+            "y".repeat(5_000)
+        );
+        fs::write(&newer, &line).unwrap();
+        store.most = 1;
+        session(&store, ID, 2 * HOUR, 3);
+        let past = past(&store, ID);
+        assert_eq!(past.newer, 1);
+        // Ours made the room: the oldest of them went.
+        assert_eq!(past.sessions.len(), 1);
+        assert_eq!(past.sessions[0].counts.right, 3);
+        assert_eq!(fs::read_to_string(&newer).unwrap(), line);
+    }
+
+    #[test]
+    fn two_windows_on_the_same_piece_lose_nothing() {
+        let (_home, store) = store();
+        let windows: Vec<_> = (0..2)
+            .map(|_| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    // Opened at the same moment.
+                    let mut told = Told::to(&store, ID, HOUR);
+                    for at in 0..200 {
+                        let right = note(60, 0, Some(Hand::Right), Some(Grade::Perfect));
+                        told.note(at * 100, right);
+                        told.save();
+                    }
+                })
+            })
+            .collect();
+        for window in windows {
+            window.join().unwrap();
+        }
+        let past = past(&store, ID);
+        let right: Vec<_> = past.sessions.iter().map(|it| it.counts.right).collect();
+        assert_eq!(right, [200, 200]);
+        assert_eq!(past.days[&0][0].right.right, 400);
+    }
+
+    #[test]
+    fn half_an_hour_without_anything_begins_another_session() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let right = || note(60, 0, Some(Hand::Right), Some(Grade::Perfect));
+        told.note(0, right());
+        told.note(29 * 60_000, right());
+        let slow = Setting {
+            speed: 25,
+            ..both()
+        };
+        told.say(29 * 60_000 + 1, What::Setting(slow.clone()));
+        told.note(60 * 60_000, right());
+        told.save();
+        // The computer slept meanwhile: only its clock says so.
+        told.epoch += 9 * HOUR;
+        told.note(60 * 60_000 + 10, right());
+        told.save();
+        let past = past(&store, ID);
+        let right: Vec<_> = past.sessions.iter().map(|it| it.counts.right).collect();
+        assert_eq!(right, [2, 1, 1]);
+        assert_eq!(past.sessions[1].started, 2 * HOUR);
+        // It goes on as it was set.
+        let next = store.session(ID, &past.sessions[1].name).unwrap();
+        assert_eq!(next.settings, [(0, slow)]);
+        assert_eq!(next.notes[0].at, 0);
+    }
+
+    #[test]
+    fn a_session_too_long_for_a_file_goes_on_in_another() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        told.writer.largest = 600;
+        for at in 0..40 {
+            told.note(
+                at * 100,
+                note(60, 0, Some(Hand::Right), Some(Grade::Perfect)),
+            );
+            told.save();
+        }
+        let past = past(&store, ID);
+        assert!(past.sessions.len() > 2, "{}", past.sessions.len());
+        let right: u32 = past.sessions.iter().map(|it| it.counts.right).sum();
+        assert_eq!(right, 40);
+    }
+
+    #[test]
+    fn the_oldest_sessions_make_room_whatever_their_piece() {
+        let (_home, mut store) = store();
+        session(&store, OTHER, HOUR, 10);
+        session(&store, ID, 2 * HOUR, 10);
+        session(&store, OTHER, 3 * HOUR, 10);
+        let size = fs::metadata(&files(&store, ID)[0]).unwrap().len();
+        // Room for two and a half, and the one that begins is counted by its first lines.
+        store.most = size * 5 / 2;
+        session(&store, ID, 4 * HOUR, 10);
+        let started = |piece: &str| -> Vec<u64> {
+            let sessions = past(&store, piece).sessions;
+            sessions.iter().map(|it| it.started / HOUR).collect()
+        };
+        assert_eq!((started(OTHER), started(ID)), (vec![3], vec![2, 4]));
+    }
+
+    #[test]
+    fn a_session_being_recorded_is_never_the_one_that_makes_room() {
+        let (_home, mut store) = store();
+        store.most = 1;
+        let mut told = Told::to(&store, ID, HOUR);
+        told.note(0, note(60, 0, Some(Hand::Right), Some(Grade::Perfect)));
+        told.save();
+        // Another window begins one on the same piece, later.
+        session(&store, ID, 2 * HOUR, 3);
+        told.note(100, note(60, 0, Some(Hand::Right), Some(Grade::Perfect)));
+        told.save();
+        assert_eq!(past(&store, ID).sessions[0].counts.right, 2);
+        drop(told);
+        // Over, it does.
+        session(&store, ID, 3 * HOUR, 4);
+        let left = past(&store, ID).sessions;
+        assert_eq!((left.len(), left[0].counts.right), (1, 4));
+    }
+
+    #[test]
+    fn a_piece_s_sessions_are_erased_and_nothing_else() {
+        let (home, store) = store();
+        let progress = crate::progress::Store::at(&home.path().join("state/gamme"));
+        progress.pass_step(ID, "1-4", 0).unwrap();
+        session(&store, ID, HOUR, 2);
+        session(&store, OTHER, HOUR, 3);
+        fs::write(store.root.join(ID).join("1-1-1.jsonl"), b"not a session").unwrap();
+        assert_eq!(past(&store, ID).sessions.len(), 1);
+        store.erase(ID).unwrap();
+        assert!(!store.root.join(ID).exists());
+        assert_eq!(past(&store, ID).sessions.len(), 0);
+        assert_eq!(past(&store, OTHER).sessions.len(), 1);
+        assert!(progress.has(ID));
+        assert!(store.erase("../library").is_err());
+    }
+
+    #[test]
+    fn all_the_sessions_are_erased_and_the_stars_stay() {
+        let (home, store) = store();
+        let progress = crate::progress::Store::at(&home.path().join("state/gamme"));
+        progress.pass_step(ID, "1-4", 0).unwrap();
+        session(&store, ID, HOUR, 2);
+        session(&store, OTHER, HOUR, 3);
+        assert_eq!(files(&store, OTHER).len(), 1);
+        store.erase_all().unwrap();
+        assert_eq!(fs::read_dir(&store.root).unwrap().count(), 0);
+        assert!(progress.has(ID));
+    }
+
+    #[test]
+    fn what_is_played_after_the_sessions_are_erased_is_kept() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let right = || note(60, 0, Some(Hand::Right), Some(Grade::Perfect));
+        told.note(0, right());
+        told.note(1_000, right());
+        told.save();
+        store.erase(ID).unwrap();
+        told.note(5_000, right());
+        told.save();
+        let read = only(&store, ID);
+        assert_eq!((read.started, read.notes.len()), (HOUR + 5_000, 1));
+    }
+
+    #[test]
+    fn what_could_not_be_written_is_once_it_can() {
+        let (_home, store) = store();
+        fs::create_dir_all(store.root.parent().unwrap()).unwrap();
+        // No folder can be made there.
+        fs::write(&store.root, b"in the way").unwrap();
+        let mut told = Told::to(&store, ID, HOUR);
+        told.note(0, note(60, 0, Some(Hand::Right), Some(Grade::Perfect)));
+        assert!(told.writer.save().is_err());
+        fs::remove_file(&store.root).unwrap();
+        told.note(10, note(62, 0, Some(Hand::Right), Some(Grade::Perfect)));
+        told.save();
+        let keys: Vec<_> = only(&store, ID).notes.iter().map(|it| it.key).collect();
+        assert_eq!(keys, [60, 62]);
+    }
+
+    #[test]
+    fn a_piece_opened_and_not_played_leaves_no_session_and_one_played_is_the_player_s_only() {
+        let (_home, store) = store();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        recorder.set(Setting {
+            speed: 75,
+            ..both()
+        });
+        recorder.close().recv_blocking().unwrap_err();
+        assert!(!store.root.exists());
+        session(&store, ID, HOUR, 1);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&store.root), 0o700);
+        assert_eq!(mode(&store.root.join(ID)), 0o700);
+        assert_eq!(mode(&files(&store, ID)[0]), 0o600);
+    }
+
+    #[test]
+    fn a_dense_hour_takes_the_room_it_is_counted_for_and_is_told_without_waiting() {
+        let (_home, store) = store();
+        // Ten notes a second for an hour, on both hands, looped, as long as lines get.
+        let mut told = Told::to(&store, ID, 1_767_200_000_000);
+        let count = 36_000_u64;
+        for at in 0..count {
+            let (hand, key) = [(Hand::Right, 100), (Hand::Left, 40)][at as usize % 2];
+            let note = Note {
+                run: 3,
+                pass: at as u32 / 160,
+                ms: 100_000 + at % 16_000,
+                offset: Some(-48),
+                ..note(key, 104, Some(hand), Some(Grade::Perfect))
+            };
+            told.note(at * 100, note);
+        }
+        let began = Instant::now();
+        // As often as it is saved: every two seconds, twenty notes.
+        let said = std::mem::take(&mut told.writer.said);
+        let mut slowest = Duration::ZERO;
+        for said in said.chunks(20) {
+            told.writer.said.extend_from_slice(said);
+            let save = Instant::now();
+            told.save();
+            slowest = slowest.max(save.elapsed());
+        }
+        let wrote = began.elapsed();
+        let size: u64 = files(&store, ID)
+            .iter()
+            .map(|it| fs::metadata(it).unwrap().len())
+            .sum();
+        let began = Instant::now();
+        let past = past(&store, ID);
+        let read = began.elapsed();
+        assert_eq!(past.sessions[0].counts.right, count as u32);
+
+        // What the window's thread pays for each note.
+        let mut recorder = Recorder::start(store.clone(), about(OTHER), both()).unwrap();
+        let began = Instant::now();
+        for _ in 0..count {
+            recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        }
+        let told = began.elapsed() / count as u32;
+        recorder.close().recv_blocking().unwrap_err();
+
+        // Past the harness, which keeps what a test that passes prints.
+        writeln!(
+            io::stderr(),
+            "sessions: {} bytes a note; an hour of {count} notes: {size} bytes, written in {wrote:?} \
+             (slowest save {slowest:?}), read in {read:?}; told in {told:?} a note",
+            size / count,
+        )
+        .unwrap();
+        assert!(size / count < 160, "{} bytes a note", size / count);
+        assert!(told < Duration::from_micros(200), "{told:?} a note");
+    }
+}

@@ -50,6 +50,8 @@
 use std::collections::VecDeque;
 use std::time::Instant;
 
+use serde::{Deserialize, Serialize};
+
 use crate::clock::{self, Clock, Spans, Wait};
 use crate::midi_in::Played;
 use crate::practice::{EARLY_MS, Playing};
@@ -74,7 +76,8 @@ const CLOCK_ROUNDING_MS: f64 = 0.001;
 const AHEAD_MS: f64 = 2000.;
 
 /// What the game says of a note owed, or of a key struck where none was.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Grade {
     Perfect,
     Good,
