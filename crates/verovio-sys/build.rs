@@ -48,8 +48,9 @@ const SOURCES: [&str; 6] = [
 
 /// The sources compiled otherwise than Verovio wrote them, each with its corrections:
 /// [`corrected`].
-const CORRECTED: [(&str, &[(&str, &str)]); 19] = [
+const CORRECTED: [(&str, &[(&str, &str)]); 20] = [
     ("src/iomusxmlinput.cpp", &CORRECTIONS),
+    ("src/iomei.cpp", &[FINGERS_READ_IN_LINES]),
     ("src/midifunctor.cpp", &TIMING_CORRECTIONS),
     ("src/keysig.cpp", &[KEY_OF_NO_STEP]),
     ("src/tuning.cpp", &[STRING_OF_NONE]),
@@ -912,6 +913,13 @@ const FINGERS_IN_LINES: (&str, &str) = (
                         text->SetText(UTF8to32(line));
                     }
 ",
+);
+
+/// Its reader of MEI, which it times every score with too, left out the line break of a fingering,
+/// which it draws and writes: "3" over "1" was read "31" (#248).
+const FINGERS_READ_IN_LINES: (&str, &str) = (
+    "    // filter for dynam\n    else if (filterParent->Is(DYNAM)) {\n",
+    "    // filter for dynam and fing\n    else if (filterParent->IsAnyOf(std::array{ DYNAM, FING })) {\n",
 );
 
 const MEASURES_COUNTED: (&str, &str) = (
