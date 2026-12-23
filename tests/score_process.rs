@@ -46,7 +46,7 @@ fn a_score_is_engraved_and_nothing_else_is_touched() {
     let mut process = command.spawn().unwrap();
     drop(command);
     let song = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/little-song.musicxml");
-    let asked = format!("{{\"kind\":\"musicxml\",\"cache\":{cache:?}}}\n");
+    let asked = format!("{{\"kind\":\"musicxml\",\"layout\":\"Pages\",\"cache\":{cache:?}}}\n");
     ours.write_all(asked.as_bytes()).unwrap();
     ours.write_all(&std::fs::read(song).unwrap()).unwrap();
     ours.shutdown(std::net::Shutdown::Write).unwrap();

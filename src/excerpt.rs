@@ -1,6 +1,7 @@
-//! A few bars of a score, cut out of its pages for a page that is not the play screen: the bars
-//! themselves, after what their line starts with (its clefs and its key), drawn as large as the room
-//! given lets them be.
+//! A few bars of a score, for a page that is not the play screen: engraved apart, evenly wide on one
+//! line ([`Excerpt::apart`]), or cut out of the pages of the play screen, after what their line starts
+//! with, its clefs and its key ([`Excerpt::of`]). They are drawn as large as the room given lets them
+//! be.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -10,6 +11,7 @@ use gpui_design_system::{fade, palette};
 use gpui_kit::*;
 use resvg::usvg;
 
+use crate::engraver::Engraved;
 use crate::raster;
 use crate::score::{Measure, Score};
 
@@ -84,6 +86,17 @@ impl Excerpt {
         })
     }
 
+    /// The bars from the one played `from`th on, `engraved` apart
+    /// ([`Layout::Bars`](crate::engraver::Layout::Bars)): those its first line holds.
+    pub fn apart(piece: &str, engraved: Engraved, from: usize) -> Option<Self> {
+        let score = Score::place(engraved).ok()?;
+        let drawn = Self::of(piece, &score, 0..score.measures().len())?;
+        Some(Self {
+            measures: from..from + drawn.measures.len(),
+            ..drawn
+        })
+    }
+
     /// Its width and its height, in the page's units.
     fn size(&self) -> (f32, f32) {
         let wide = self.strips.iter().map(|[_, _, wide, _]| wide).sum();
@@ -109,7 +122,9 @@ struct Drawn {
 /// The same bars are cut again each time the progress of their piece is read.
 impl PartialEq for Excerpt {
     fn eq(&self, other: &Self) -> bool {
+        // Bars engraved apart are all as wide: which ones they are tells them from each other.
         self.piece == other.piece
+            && self.measures == other.measures
             && self.strips == other.strips
             && self.page.size() == other.page.size()
     }
