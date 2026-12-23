@@ -164,10 +164,11 @@ pub fn open_score(file: &Path) -> Result<(Kind, Vec<u8>), ImportError> {
 }
 
 /// Where a downloaded file goes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub enum Spot<'a> {
-    /// The piece of this id, made when it is not there.
-    At(&'a str),
+    /// The piece of this id, made when it is not there: unless the player removed it while its file
+    /// came, which is asked in the library's turn, or has that very file as another piece.
+    At(&'a str, &'a dyn Fn() -> bool),
     /// The piece of this id, which was there when its new file was asked for: removed since, it does
     /// not come back.
     Of(&'a str),
@@ -234,10 +235,16 @@ impl Library {
         // Of the file as it came, for the same one to be known again.
         let sum = sum(&bytes);
         let id = id_of(&sum);
+        let unkept =
+            |error: io::Error| refuse(format!("could not be kept in the library ({error})"));
+        // Before the look: a download puts no same file there between it and the writing.
+        let _turn = config::private_folder(&self.root)
+            .and_then(|()| self.turn())
+            .map_err(unkept)?;
         if let Some(already) = self.with_file(&sum).or_else(|| self.piece(&id)) {
             return Err(refuse(format!(
                 "is already in the library, as “{}”",
-                already.title
+                already.shown_title()
             )));
         }
         let title = found.title.unwrap_or_else(|| stem(&name));
@@ -253,10 +260,7 @@ impl Library {
             practice: None,
             source: None,
         };
-        config::private_folder(&self.root)
-            .and_then(|()| self.turn())
-            .and_then(|_turn| self.keep(piece, &score))
-            .map_err(|error| refuse(format!("could not be kept in the library ({error})")))
+        self.keep(piece, &score).map_err(unkept)
     }
 
     /// The piece whose file has this sum, imported or downloaded.
@@ -265,8 +269,9 @@ impl Library {
     }
 
     /// Puts a file downloaded from a repository in place, at `spot`: a new piece, or the new file of
-    /// the one that is there, which keeps all the player made of it; `NotFound` for one that is no
-    /// longer there ([`Spot::Of`]). `found` is what `piece_file` read in `bytes`.
+    /// the one that is there, which keeps all the player made of it; `NotFound` for one that was
+    /// removed meanwhile. A file that came by another way since is not kept twice: the piece it is
+    /// is given back. `found` is what `piece_file` read in `bytes`.
     pub fn place(
         &self,
         spot: Spot,
@@ -276,17 +281,26 @@ impl Library {
         found: &piece_file::Read,
         bytes: &[u8],
     ) -> io::Result<Piece> {
-        let (Spot::At(id) | Spot::Of(id)) = spot;
+        let (Spot::At(id, _) | Spot::Of(id)) = spot;
         check_id(id)?;
         // A removal takes its turn too: none comes between this look and the writing.
         let _turn = self.turn()?;
         let folder = self.root.join(id);
         let existing = read_metadata(&folder).ok();
-        if existing.is_none() && matches!(spot, Spot::Of(_)) {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "it was removed meanwhile",
-            ));
+        if existing.is_none() {
+            let removed = match spot {
+                Spot::At(_, removed) => removed(),
+                Spot::Of(_) => true,
+            };
+            if removed {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "it was removed meanwhile",
+                ));
+            }
+            if let Some(piece) = self.with_file(&source.sha256) {
+                return Ok(piece);
+            }
         }
         // Another piece than the one asked for: one the player imported, or another repository's.
         if let Some(Metadata { piece, .. }) = &existing
@@ -297,7 +311,7 @@ impl Library {
         {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
-                format!("its place is “{}”'s", piece.title),
+                format!("its place is “{}”'s", piece.shown_title()),
             ));
         }
         let Some(read) = existing else {
@@ -403,12 +417,21 @@ impl Library {
     }
 
     /// Removes a piece and its file. A piece that is not there is already removed. From then on it is
-    /// removed, even if its files cannot all go: [`Library::sweep`] tries again.
-    pub fn remove(&self, id: &str) -> io::Result<()> {
+    /// removed, even if its files cannot all go: [`Library::sweep`] tries again. `then` is called once
+    /// it has left, still in the library's turn, for what would bring it back to know before it can;
+    /// never when the removal fails.
+    pub fn remove_then(&self, id: &str, then: impl FnOnce()) -> io::Result<()> {
         let mut removal = self.removal()?;
         removal.take(&[id])?;
+        then();
         removal.done();
         Ok(())
+    }
+
+    /// [`Library::remove_then`], with nothing to do then.
+    #[cfg(test)]
+    pub fn remove(&self, id: &str) -> io::Result<()> {
+        self.remove_then(id, || ())
     }
 
     /// The removal of pieces together, all of them or none. It has the library's turn until it is
@@ -694,6 +717,16 @@ impl Drop for Removal {
 }
 
 impl Piece {
+    /// Its title as it can be shown: an older Gamme kept it with what hides or reorders a text. One
+    /// that has nothing to show is left for what it is.
+    pub fn shown_title(&self) -> String {
+        let title = piece_file::shown(&self.title);
+        match title.is_empty() {
+            true => self.title.clone(),
+            false => title,
+        }
+    }
+
     /// Whether its file has this sum. An imported piece keeps it as its id only.
     pub fn has_file(&self, sum: &str) -> bool {
         match &self.source {
@@ -1275,6 +1308,52 @@ mod tests {
         assert_eq!(library.piece(&id), None);
     }
 
+    #[test]
+    fn a_file_downloaded_just_before_its_import_has_its_turn_is_not_there_twice() {
+        let (home, library) = library();
+        let file = fixture("a-tune.mid");
+        let bytes = fs::read(&file).unwrap();
+        let (found, score) = piece_file::read_imported("a-tune.mid", &bytes).unwrap();
+        let source = Source {
+            repository: id_of(&sum(b"a repository")),
+            repository_name: "Example Études".into(),
+            key: "tune".into(),
+            level: None,
+            origin: "Written for this list".into(),
+            licence: "CC0 1.0".into(),
+            credit: None,
+            sha256: sum(&bytes),
+        };
+        // Made elsewhere, for it to come in one go while the import waits.
+        let apart = Library::at(home.path().join("apart"));
+        let id = id_of(&sum(b"a piece"));
+        let removed = || false;
+        let piece = apart.place(
+            Spot::At(&id, &removed),
+            "A tune",
+            None,
+            source,
+            &found,
+            &score,
+        );
+        let piece = piece.unwrap();
+        config::private_folder(&library.root).unwrap();
+        let other = fs::File::open(&library.root).unwrap();
+        other.lock().unwrap();
+        let imported = std::thread::scope(|scope| {
+            let importing = scope.spawn(|| library.import(&file));
+            std::thread::sleep(Duration::from_millis(200));
+            fs::rename(apart.root.join(&id), library.root.join(&id)).unwrap();
+            other.unlock().unwrap();
+            importing.join().unwrap()
+        });
+        assert_eq!(library.list(), [piece], "it is there twice");
+        assert_eq!(
+            imported.unwrap_err().to_string(),
+            "“a-tune.mid” is already in the library, as “A tune”."
+        );
+    }
+
     /// The disk takes nothing any more in the middle of a removal: what cannot be put back then is at
     /// the next start, however old the piece is.
     #[test]
@@ -1527,6 +1606,24 @@ mod tests {
             "“short-dance.mei” is already in the library, as “Short Dance”."
         );
         assert_eq!(library.list().len(), 1);
+    }
+
+    #[test]
+    fn a_file_already_there_is_named_as_its_title_is_shown() {
+        let (_home, library) = library();
+        let piece = library.import(&fixture("short-dance.mei")).unwrap();
+        // As an older Gamme kept it.
+        let kept = library.root.join(&piece.id).join(METADATA);
+        let mut old: Value = serde_json::from_slice(&fs::read(&kept).unwrap()).unwrap();
+        old["title"] = "Lit\u{202e}tle\u{2800}Étude\u{200b}".into();
+        let old = old.to_string();
+        fs::write(&kept, &old).unwrap();
+        let error = library.import(&fixture("short-dance.mei")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "“short-dance.mei” is already in the library, as “Little Étude”."
+        );
+        assert_eq!(fs::read_to_string(&kept).unwrap(), old);
     }
 
     #[test]

@@ -311,7 +311,7 @@ pub enum PieceError {
     NotTheOne,
     /// It is, and it is not a score: why, as a phrase that goes after its name.
     NotAScore(String),
-    /// The piece it is a new file of was removed meanwhile: it stays removed.
+    /// The player removed the piece meanwhile: it stays removed.
     Removed,
     Disk(String),
 }
@@ -342,8 +342,8 @@ pub enum Leaving {
 pub enum Step {
     Started(String),
     Arrived(String, Box<Piece>),
-    /// It is no longer wanted: the player removed it before its new file came.
-    Removed(String),
+    /// It is no longer wanted: the player removed it before its file came, or has it already.
+    Unwanted(String),
     Failed(String, PieceError),
 }
 
@@ -620,7 +620,7 @@ impl Repositories {
 
     /// Downloads one piece into the library: a new one, or the new file of one that is there.
     /// Nothing changes in the library until the whole file is here and checked. A piece that is
-    /// there now and removed before that stays removed.
+    /// there now and removed before that stays removed, and so does one whose download is stopped.
     pub fn download(
         &self,
         repository: &Repository,
@@ -628,15 +628,18 @@ impl Repositories {
         cancel: &Cancel,
     ) -> Result<Piece, PieceError> {
         let there = self.downloaded(repository, entry).map(|piece| piece.id);
-        self.fetch(repository, entry, there.as_deref(), cancel)
+        let stopped = || cancel.cancelled();
+        self.fetch(repository, entry, there.as_deref(), &stopped, cancel)
     }
 
-    /// [`download`](Self::download), as the new file of the piece `of` when there is one.
+    /// [`download`](Self::download), as the new file of the piece `of` when there is one. One that
+    /// is `gone` once its file is here, come by another way and removed meanwhile, stays removed.
     fn fetch(
         &self,
         repository: &Repository,
         entry: &Entry,
         of: Option<&str>,
+        gone: &dyn Fn() -> bool,
         cancel: &Cancel,
     ) -> Result<Piece, PieceError> {
         // Not even asked for. It is looked for again once the file is here, as it is put in place.
@@ -657,9 +660,13 @@ impl Repositories {
             .map_err(|why| PieceError::NotAScore(message(&why)))?;
         let _turn = turn();
         // Its repository removed meanwhile, the piece does not come after it.
-        let gone = !repository.own() && self.read(&repository.id).is_none();
-        if gone || cancel.cancelled() {
+        let orphan = !repository.own() && self.read(&repository.id).is_none();
+        if orphan || cancel.cancelled() {
             return Err(PieceError::Web(web::Error::Cancelled));
+        }
+        // Even if it is there again: it was asked for again since, by another download.
+        if gone() {
+            return Err(PieceError::Removed);
         }
         let source = source_of(repository, entry);
         let made;
@@ -667,7 +674,7 @@ impl Repositories {
             Some(id) => Spot::Of(id),
             None => {
                 made = self.id_for(repository, entry);
-                Spot::At(&made)
+                Spot::At(&made, gone)
             }
         };
         self.library
@@ -683,6 +690,7 @@ impl Repositories {
                 (Spot::Of(id), io::ErrorKind::NotFound) if self.library.piece(id).is_none() => {
                     PieceError::Removed
                 }
+                (Spot::At(_, gone), io::ErrorKind::NotFound) if gone() => PieceError::Removed,
                 _ => PieceError::Disk(error.to_string()),
             })
     }
@@ -695,6 +703,13 @@ impl Repositories {
                 .as_ref()
                 .is_some_and(|source| source.repository == repository.id && source.key == entry.key)
         })
+    }
+
+    /// Whether this piece of its repository is here now, with the file its list announces.
+    fn is_here(&self, repository: &Repository, entry: &Entry) -> bool {
+        let pieces = self.library.list();
+        let mut standings = repository.standings(&pieces).into_iter();
+        standings.any(|(it, standing)| it.key == entry.key && matches!(standing, Standing::Here(_)))
     }
 
     /// The id of a piece in the library: the one it has there, else one made of its repository and
@@ -721,9 +736,10 @@ impl Repositories {
 
     /// Downloads those of `wanted` that are missing or changed, one after the other, and says each
     /// step: each its name in the list, with the piece it was seen to be here as, which stays
-    /// removed when it is not there any more. One that is `gone` by its turn, come and removed
-    /// meanwhile, stays removed too. One that fails does not stop the others, unless nobody
-    /// answers any more; a stop leaves what arrived.
+    /// removed when it is not there any more. One that is `gone` before its file is here, come and
+    /// removed meanwhile, stays removed too, whatever becomes of its file, and one that is here by its
+    /// turn is not asked for. One that fails does not stop the others, unless nobody answers any
+    /// more; a stop leaves what arrived.
     pub fn download_all(
         &self,
         repository: &Repository,
@@ -739,7 +755,10 @@ impl Repositories {
             .filter_map(|(entry, standing)| {
                 let (_, seen) = wanted.iter().find(|(key, _)| *key == entry.key)?;
                 match standing {
-                    Standing::Here(_) => None,
+                    Standing::Here(_) => {
+                        said(Step::Unwanted(entry.key.clone()));
+                        None
+                    }
                     Standing::Changed(piece) => Some((entry, Some(piece.id.as_str()))),
                     Standing::Missing => Some((entry, seen.as_deref())),
                 }
@@ -750,8 +769,8 @@ impl Repositories {
             if cancel.cancelled() {
                 return;
             }
-            if gone(&entry.key) {
-                said(Step::Removed(entry.key.clone()));
+            if gone(&entry.key) || self.is_here(repository, entry) {
+                said(Step::Unwanted(entry.key.clone()));
                 continue;
             }
             if unanswered >= GIVE_UP {
@@ -760,13 +779,14 @@ impl Repositories {
                 continue;
             }
             said(Step::Started(entry.key.clone()));
-            match self.fetch(repository, entry, of, cancel) {
+            match self.fetch(repository, entry, of, &|| gone(&entry.key), cancel) {
                 Ok(piece) => {
                     unanswered = 0;
                     said(Step::Arrived(entry.key.clone(), Box::new(piece)));
                 }
                 Err(PieceError::Web(web::Error::Cancelled)) => return,
-                Err(PieceError::Removed) => said(Step::Removed(entry.key.clone())),
+                Err(PieceError::Removed) => said(Step::Unwanted(entry.key.clone())),
+                Err(_) if gone(&entry.key) => said(Step::Unwanted(entry.key.clone())),
                 Err(error) => {
                     unanswered = match error {
                         PieceError::Web(web::Error::NoAnswer(_)) => unanswered + 1,
@@ -805,7 +825,7 @@ pub(crate) mod testing {
     use std::sync::{Condvar, Mutex};
     use std::time::{Duration, Instant};
 
-    use gpui_kit::{TestAppContext, VisualTestContext};
+    use gpui_kit::TestAppContext;
     use serde_json::{Value, json};
     use url::Url;
 
@@ -902,7 +922,7 @@ pub(crate) mod testing {
     }
 
     /// Lets the window go on until `done`, which threads of their own bring about.
-    pub fn until(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+    pub fn until(cx: &mut TestAppContext, done: impl Fn(&mut TestAppContext) -> bool) {
         let since = Instant::now();
         while !done(cx) {
             assert!(since.elapsed() < Duration::from_secs(30), "it never came");
@@ -1085,6 +1105,7 @@ pub(crate) mod testing {
 mod tests {
     use std::collections::BTreeSet;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
     use serde_json::Value;
@@ -1454,7 +1475,8 @@ mod tests {
         let repository = world.add();
         world.all(&repository);
         world.forget_asked();
-        assert!(world.all(&repository).is_empty());
+        let here = ["1", "2", "3"].map(|key| Step::Unwanted(key.into()));
+        assert_eq!(world.all(&repository), here);
         assert!(world.asked().is_empty());
 
         // One changes there, one is removed here.
@@ -1898,6 +1920,78 @@ mod tests {
         assert_eq!(arrived(&world.all(&repository)), ["1", "2", "3"]);
     }
 
+    /// The steps of a download of "1", which is `gone` from the moment `meanwhile`, run while its file
+    /// is on its way, is over.
+    fn removed_meanwhile(
+        world: &mut World,
+        repository: &Repository,
+        meanwhile: impl FnOnce(&World),
+    ) -> Vec<Step> {
+        let slow = world.slow_down();
+        let world = &*world;
+        let gone = AtomicBool::new(false);
+        let mut steps = Vec::new();
+        slow.during(
+            || {
+                world.repositories.download_all(
+                    repository,
+                    &[("1".into(), None)],
+                    |_| gone.load(Relaxed),
+                    &Cancel::default(),
+                    |step| steps.push(step),
+                );
+            },
+            || {
+                meanwhile(world);
+                gone.store(true, Relaxed);
+            },
+        );
+        steps
+    }
+
+    #[test]
+    fn a_piece_removed_then_downloaded_again_is_not_written_by_the_first_download() {
+        let mut world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        world.all(&repository);
+        world.publish(ADDRESS, &[("1", &score("1, corrected"))]);
+        let repository = world
+            .repositories
+            .refresh(&repository, &Cancel::default())
+            .unwrap();
+        let fast = world.repositories.clone();
+        let mut files = HashMap::new();
+        let steps = removed_meanwhile(&mut world, &repository, |world| {
+            let piece = piece_of(world, "1").id;
+            world.library().remove(&piece).unwrap();
+            let entry = &repository.entries()[0];
+            fast.download(&repository, entry, &Cancel::default())
+                .unwrap();
+            files = world.files();
+        });
+        assert!(world.files() == files, "it is written again: {steps:?}");
+        assert_eq!(
+            steps,
+            [Step::Started("1".into()), Step::Unwanted("1".into())]
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_come_for_a_piece_removed_meanwhile_is_no_failure() {
+        let mut world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        let steps = removed_meanwhile(&mut world, &repository, |world| {
+            let url = format!("{ADDRESS}scores/1.musicxml");
+            world.give(&url, Err(web::Error::Refused(500)));
+        });
+        assert_eq!(
+            steps,
+            [Step::Started("1".into()), Step::Unwanted("1".into())]
+        );
+    }
+
     #[test]
     fn a_repository_is_removed_though_a_file_in_its_folder_cannot_be() {
         let world = World::new();
@@ -1967,6 +2061,73 @@ mod tests {
         world.library().remove(&imported.id).unwrap();
         world.all(&repository);
         assert!(world.library().piece(&imported.id).is_some());
+    }
+
+    #[test]
+    fn a_piece_imported_before_its_turn_is_not_asked_for() {
+        let mut world = World::new();
+        let two = score("2");
+        world.publish(ADDRESS, &[("1", &score("1")), ("2", &two)]);
+        let repository = world.add();
+        let file = world.home.path().join("mine.musicxml");
+        fs::write(&file, &two).unwrap();
+        world.forget_asked();
+        let slow = world.slow_down();
+        let steps = slow.during(
+            || world.all(&repository),
+            || {
+                world.library().import(&file).unwrap();
+            },
+        );
+        let first = format!("{ADDRESS}scores/1.musicxml");
+        assert_eq!(world.asked(), [first], "it was here by its turn");
+        assert_eq!(arrived(&steps), ["1"]);
+        assert!(failed(&steps).is_empty(), "{steps:?}");
+        assert_eq!(world.library().list().len(), 2);
+    }
+
+    #[test]
+    fn a_piece_imported_while_its_file_arrives_is_not_there_twice() {
+        let mut world = World::new();
+        let one = score("1");
+        world.publish(ADDRESS, &[("1", &one)]);
+        let repository = world.add();
+        let file = world.home.path().join("mine.musicxml");
+        fs::write(&file, &one).unwrap();
+        let slow = world.slow_down();
+        let steps = slow.during(
+            || world.all(&repository),
+            || {
+                world.library().import(&file).unwrap();
+            },
+        );
+        assert_eq!(world.library().list().len(), 1, "it is there twice");
+        assert_eq!(arrived(&steps), ["1"]);
+    }
+
+    #[test]
+    fn a_place_taken_is_named_as_its_title_is_shown() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        world.all(&repository);
+        // The piece there is no longer the repository's, its title as an older Gamme kept it.
+        let piece = world.library().list().remove(0);
+        let kept = world.library().file(&piece).with_file_name("piece.json");
+        let mut old: Value = serde_json::from_slice(&fs::read(&kept).unwrap()).unwrap();
+        old["title"] = "Lit\u{202e}tle\u{2800}Étude\u{200b}".into();
+        old.as_object_mut().unwrap().remove("source");
+        let old = old.to_string();
+        fs::write(&kept, &old).unwrap();
+        let entry = &repository.entries()[0];
+        let got = world
+            .repositories
+            .download(&repository, entry, &Cancel::default());
+        assert_eq!(
+            got.unwrap_err().to_string(),
+            "it could not be kept (its place is “Little Étude”'s)"
+        );
+        assert_eq!(fs::read_to_string(&kept).unwrap(), old);
     }
 
     #[test]
