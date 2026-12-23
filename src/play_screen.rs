@@ -203,6 +203,12 @@ impl Opening {
         library.piece(&piece.id)?.hands
     }
 
+    /// The practice the player chose for the piece, read as its hands are. Blocking.
+    fn practice(&self) -> Option<Choice> {
+        let (library, piece) = self.library.as_ref()?;
+        library.piece(&piece.id)?.practice
+    }
+
     fn title(&self) -> String {
         match &self.library {
             Some((_, piece)) => piece.title.clone(),
@@ -269,13 +275,24 @@ impl Unsaved {
         let in_library = matches!(self, Unsaved::Hands | Unsaved::Practice);
         // The system has errors of these kinds too, which say something else.
         let ours = error.raw_os_error().is_none();
+        // Added again, the piece takes back what can still be read of its file.
+        let damaged = error
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<library::Damaged>());
+        if let Some(library::Damaged { lost, .. }) = damaged
+            && !lost.is_empty()
+        {
+            let lost = lost.join(" and ");
+            return format!("{what}: add this piece again; its {lost} may be lost.");
+        }
         let first = match error.kind() {
             io::ErrorKind::TimedOut if ours => "close the other Gamme window",
             io::ErrorKind::Unsupported if ours => "update Gamme",
+            io::ErrorKind::InvalidData if damaged.is_some() => "add this piece again",
             io::ErrorKind::NotFound if ours && in_library => {
-                return format!("{what}: add this piece to the library again.");
+                return format!("{what}: add this piece again; its hands and practice are lost.");
             }
-            io::ErrorKind::InvalidData if ours && !in_library => {
+            io::ErrorKind::InvalidData if ours => {
                 return format!("{what}: this piece's progress file is damaged.");
             }
             // Full, read-only, another user's, failing.
@@ -493,8 +510,8 @@ pub struct PlayScreen {
     hands_open: bool,
     /// Whether the hands kept with the piece do not fit it, and are not used.
     hands_unfit: bool,
-    /// The practice on its way to the library, with its save's number.
-    kept: Arc<Kept<(u64, Choice)>>,
+    /// The number of the save that writes the practice the library was given last.
+    kept: Arc<Kept<u64>>,
     /// The number of the save that writes the hands the library was given last.
     hands_kept: Arc<Kept<u64>>,
     /// The number of the last save asked for of each kind, shared as `heard` is.
@@ -552,6 +569,19 @@ impl<T> Kept<T> {
     }
 }
 
+impl Kept<u64> {
+    /// Writes what the library was given last with `keep`, which says whether any was left, for the
+    /// save of the latest number. Blocking.
+    fn write_given(&self, keep: impl FnOnce() -> io::Result<bool>) -> Written<()> {
+        self.write(|number| match keep() {
+            // Another call took it, and says itself how it went.
+            Ok(false) => None,
+            wrote => Some((number, wrote.map(|_| ()))),
+        })
+        .flatten()
+    }
+}
+
 impl EventEmitter<Back> for PlayScreen {}
 
 impl PlayScreen {
@@ -583,20 +613,30 @@ impl PlayScreen {
             let started = Instant::now();
             // The kept settings and the piano's file are a read: with the piece, off the main
             // thread.
-            let (loaded, (settings, unreadable), installed, progress) = cx
+            let (loaded, practice, (settings, unreadable), installed, progress) = cx
                 .background_executor()
                 .spawn(async move {
                     let loaded = load(&piece, engraved, opened.hands().as_deref());
+                    let practice = opened.practice();
                     let (settings, unreadable) = config::load();
                     let font = asked.unwrap_or_else(|| settings.font());
                     let installed = paths::data().is_some_and(|data| font.installed(&data));
                     // What the piece's runs kept: what the first run to end is compared with.
                     let progress = id.and_then(|id| Some(store?.load(&id)));
-                    (loaded, (settings, unreadable), installed, progress)
+                    (
+                        loaded,
+                        practice,
+                        (settings, unreadable),
+                        installed,
+                        progress,
+                    )
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.settings = settings;
+                if let (Some((_, piece)), Some(_)) = (&mut this.opening.library, practice) {
+                    piece.practice = practice;
+                }
                 this.progress = progress.unwrap_or_default();
                 this.sound_wanted |= installed;
                 if let Some(why) = unreadable {
@@ -1197,11 +1237,12 @@ impl PlayScreen {
         // What opens it again on this screen (its hands changed) starts with it too.
         piece.practice = Some(choice);
         let (library, id) = (library.clone(), piece.id.clone());
-        self.kept.wants((number, choice));
+        library.give_practice(&id, choice);
+        self.kept.wants(number);
         let kept = self.kept.clone();
         self.save(
             Unsaved::Practice,
-            move || kept.write(|(number, choice)| (number, library.set_practice(&id, choice))),
+            move || kept.write_given(|| library.keep_practice(&id)),
             |_, ()| {},
             cx,
         );
@@ -1265,14 +1306,7 @@ impl PlayScreen {
             let kept = self.hands_kept.clone();
             self.save(
                 Unsaved::Hands,
-                move || {
-                    kept.write(|number| match library.keep_hands(&id) {
-                        // Another call took them, and says itself how it went.
-                        Ok(false) => None,
-                        wrote => Some((number, wrote.map(|_| ()))),
-                    })
-                    .flatten()
-                },
+                move || kept.write_given(|| library.keep_hands(&id)),
                 |_, ()| {},
                 cx,
             );
@@ -3173,9 +3207,10 @@ mod tests {
         let away = table.home.path().join("piece.json");
         std::fs::rename(&metadata, &away).unwrap();
         table.press("h");
-        assert!(
-            table.says("This practice choice was not saved: add this piece to the library again.")
-        );
+        assert!(table.says(
+            "This practice choice was not saved: add this piece again; its hands and practice \
+                 are lost."
+        ));
         assert_eq!(table.played().0, Playing::Both.next(), "in use");
 
         std::fs::rename(&away, &metadata).unwrap();
@@ -3184,6 +3219,41 @@ mod tests {
         let library = Library::at(table.home.path().join("library"));
         let kept = library.list().remove(0).practice.unwrap().playing;
         assert_eq!(kept, Playing::Both.next().next());
+    }
+
+    /// What is lost once the piece is added again, and only that.
+    #[gpui_kit::test]
+    fn a_damaged_piece_says_what_adding_it_again_loses(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table.press("h");
+        let library = Library::at(table.home.path().join("library"));
+        library.set_hands(&table.id, &[PartHand::Left]).unwrap();
+        let metadata = table.home.path().join("library").join(&table.id);
+        let metadata = metadata.join("piece.json");
+        let text = std::fs::read_to_string(&metadata).unwrap();
+        // The title only is damaged, then all of it.
+        std::fs::write(&metadata, text.replacen("\"title\"", "\"tit", 1)).unwrap();
+        table.press("h");
+        assert!(
+            table.says(
+                "This practice choice was not saved: add this piece again, then choose again."
+            )
+        );
+        let without = text
+            .replacen("\"title\"", "\"tit", 1)
+            .replacen("\"practice\"", "\"prac", 1);
+        std::fs::write(&metadata, without).unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: add this piece again; its practice may be lost."
+        ));
+        std::fs::write(&metadata, "not json").unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: add this piece again; its hands and practice may \
+             be lost."
+        ));
+        assert_eq!(std::fs::read_to_string(&metadata).unwrap(), "not json");
     }
 
     /// A store nothing can be written in: its folder's place is a file's.
@@ -3392,7 +3462,9 @@ mod tests {
         );
         std::fs::rename(&metadata, &away).unwrap();
         table.click("play-hand-1-left");
-        assert!(table.says("These hands were not saved: add this piece to the library again."));
+        assert!(table.says(
+            "These hands were not saved: add this piece again; its hands and practice are lost."
+        ));
         assert_eq!(table.hands(), [Right, Left, Left], "in use");
         table.settle();
         assert_eq!(
@@ -3768,6 +3840,35 @@ mod tests {
         table.cx.run_until_parked();
         assert!(table.hands_on_disk());
         assert_eq!(again.hands(), Some(vec![Right, Left, Left]));
+    }
+
+    /// As the hands are: from the listing made since, and from one that dates from before.
+    #[gpui_kit::test]
+    fn a_piece_opened_again_before_its_practice_is_written_has_the_new_one(
+        cx: &mut TestAppContext,
+    ) {
+        let table = Table::open_fixture(cx, "a-tune.mid", &[]);
+        let library = Library::at(table.home.path().join("library"));
+        let listed = library.list().remove(0);
+        let choice = Choice {
+            playing: Playing::Left,
+            wait: true,
+        };
+        table.screen.update(table.cx, |screen, cx| {
+            screen.keep_practice(choice, cx);
+        });
+        let on_disk = || {
+            let piece = table.home.path().join("library").join(&table.id);
+            let text = std::fs::read_to_string(piece.join("piece.json")).unwrap();
+            text.contains("\"practice\"")
+        };
+        assert!(!on_disk(), "not written yet");
+        assert_eq!(library.list()[0].practice, Some(choice));
+        let again = Opening::piece(library.clone(), listed);
+        assert_eq!(again.practice(), Some(choice));
+        table.cx.run_until_parked();
+        assert!(on_disk());
+        assert_eq!(again.practice(), Some(choice));
     }
 
     #[gpui_kit::test]
