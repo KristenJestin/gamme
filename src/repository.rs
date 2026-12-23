@@ -6,9 +6,12 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 
 use serde::Deserialize;
+use unicode_normalization::UnicodeNormalization as _;
+use unicode_normalization::char::is_combining_mark;
+use unicode_security::skeleton;
 use url::{Host, Url};
 
-use crate::web;
+use crate::{piece_file, web};
 
 /// The list's file, under the repository's address. A format this version cannot read goes under
 /// another name, so that this one stays as it is for the versions that read it.
@@ -168,17 +171,10 @@ struct RawEntry {
     sha256: String,
 }
 
-/// A text from outside, on one line, without the characters that would hide or reorder what the
-/// window shows; the error is what is wrong with it.
+/// A text from outside as the window can show it ([`piece_file::shown`]); the error is what is
+/// wrong with it.
 fn words(text: &str, most: usize) -> Result<String, &'static str> {
-    let shown: String = text
-        .chars()
-        .filter(|c| {
-            !matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180e}' | '\u{3164}' | '\u{ffa0}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e0fff}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
-        })
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown = piece_file::shown(text);
     match shown.chars().count() {
         0 => Err("is empty"),
         count if count > most => Err("is too long"),
@@ -221,12 +217,13 @@ const SAYS_NOTHING: [&str; 27] = [
 /// How the words start that say a thing is Gamme's own, in a few languages.
 const CLAIMS: [&str; 6] = ["offici", "ofici", "offizi", "uffici", "verifi", "certifie"];
 
-/// Whether `text` is made of [`SAYS_NOTHING`]'s words only, one after the other.
+/// Whether `text`, read by [`as_read`], is made of [`SAYS_NOTHING`]'s words only, one after the other.
 fn says_nothing(text: &str) -> bool {
     text.is_empty()
-        || SAYS_NOTHING
-            .iter()
-            .any(|word| text.strip_prefix(word).is_some_and(says_nothing))
+        || SAYS_NOTHING.iter().any(|word| {
+            text.strip_prefix(alike(word).as_str())
+                .is_some_and(says_nothing)
+        })
 }
 
 /// Whether `name` passes for one of Gamme's own names, which no other repository may take. With
@@ -239,10 +236,17 @@ fn says_nothing(text: &str) -> bool {
 /// (its plural) are honest.
 ///
 /// It is read whatever its case, its spaces, its punctuation and what does not show in it, and with
-/// the letters of other alphabets that look like those. The best known of them: no list of these is
-/// whole.
+/// the characters that look like those letters: those of Unicode's own table (UTS #39), and a few
+/// it leaves out ([`small_letter`]). No table of these is whole. A symbol may be there for the
+/// letters it looks like or beside them (“Gamme™”): the name is read both ways.
 pub fn is_gammes(name: &str) -> bool {
-    let read = as_read(name);
+    [true, false]
+        .into_iter()
+        .any(|symbols| passes_for_gammes(&as_read(name, symbols)))
+}
+
+/// [`is_gammes`], of a name as it is read.
+fn passes_for_gammes(read: &str) -> bool {
     let words: Vec<_> = read
         .split(' ')
         .map(|word| word.trim_matches('\''))
@@ -252,7 +256,11 @@ pub fn is_gammes(name: &str) -> bool {
     if matches!(whole.replace('\'', "").as_str(), "gamme" | "gammespieces") {
         return true;
     }
-    let claims = |word: &str| CLAIMS.iter().any(|claim| word.starts_with(claim));
+    let claims = |word: &str| {
+        CLAIMS
+            .iter()
+            .any(|claim| word.starts_with(alike(claim).as_str()))
+    };
     let named = words.contains(&"gamme");
     // “GammeOfficial”, “OfficialGamme”, whatever comes beside.
     let glued = |word: &&str| {
@@ -264,67 +272,93 @@ pub fn is_gammes(name: &str) -> bool {
         || (whole.contains("gamme") && says_nothing(&whole))
 }
 
-/// A name in small plain letters, as the eye reads it: its words apart, its apostrophes kept.
-fn as_read(name: &str) -> String {
-    name.chars()
-        .filter(|c| !matches!(c, '\u{300}'..='\u{36f}'))
-        .map(|c| match c {
-            '\''
-            | '\u{2019}'
-            | '\u{2018}'
-            | '\u{2b9}'..='\u{2bd}'
-            | '\u{2c8}'
-            | '\u{a78c}'
-            | '\u{2032}'
-            | '\u{ff07}'
-            | '`'
-            | '\u{b4}' => '\'',
-            c if c.is_alphanumeric() => c,
-            _ => ' ',
+/// A name as the eye reads it ([`alike`]): its words apart, its apostrophes kept, and its symbols
+/// the letters they look like (`symbols`) or spaces.
+fn as_read(name: &str, symbols: bool) -> String {
+    let letters: String = piece_file::shown(name)
+        .chars()
+        .filter(|c| !piece_file::is_unseen(*c) && !is_combining_mark(*c))
+        .map(|c| letters(c, symbols))
+        .collect();
+    alike(&letters)
+}
+
+/// Small plain letters with those that look the same made one: 0 and o, 1, l and i (a capital i),
+/// rn and m.
+fn alike(text: &str) -> String {
+    text.replace("rn", "m")
+        .replace("''", "'")
+        .replace('0', "o")
+        .replace(['1', 'l'], "i")
+}
+
+/// The small plain letters `c` looks like, or stands for (a ligature, a letter in a circle...). A
+/// letter that looks like none is itself, in small, and what is no letter is a space; so is a
+/// symbol that looks like letters, but for `symbols`. An apostrophe is always one.
+fn letters(c: char, symbols: bool) -> String {
+    // Those are letters, though some are symbols to Unicode.
+    let letter = small_letter(c);
+    if letter != c {
+        return letter.to_string();
+    }
+    let small: String = c.to_lowercase().collect();
+    if c.is_ascii() {
+        return match c {
+            '\'' | '`' => "'".to_owned(),
+            _ if c.is_ascii_alphanumeric() => small,
+            _ => " ".to_owned(),
+        };
+    }
+    let itself = c.to_string();
+    let capital: String = c.to_uppercase().collect();
+    // A small letter may look like none when its capital does.
+    let looks = [&small, &itself, &capital].map(|c| skeleton(c).collect::<String>());
+    let stands_for: String = itself.nfkd().collect();
+    looks
+        .iter()
+        .chain([&stands_for])
+        .find_map(|form| plain(form))
+        .filter(|plain| symbols || c.is_alphanumeric() || plain.bytes().all(|b| b == b'\''))
+        .unwrap_or_else(|| match c.is_alphanumeric() {
+            true => small,
+            false => " ".to_owned(),
         })
-        .flat_map(char::to_lowercase)
-        .map(|c| match c {
-            // Full width.
-            '\u{ff41}'..='\u{ff5a}' => char::from(b'a' + (c as u32 - 0xff41) as u8),
-            // The letters of formulas: bold, italic, script..., 26 capitals then 26 small each.
-            '\u{1d400}'..='\u{1d6a3}' => char::from(b'a' + ((c as u32 - 0x1d400) % 26) as u8),
-            // With an accent, the vowels and what else “Gamme” has.
-            '\u{e0}'..='\u{e5}'
-            | '\u{101}'
-            | '\u{103}'
-            | '\u{105}'
-            | '\u{1ce}'
-            | '\u{1ea1}'
-            | '\u{1ea3}' => 'a',
-            '\u{e8}'..='\u{eb}'
-            | '\u{113}'
-            | '\u{115}'
-            | '\u{117}'
-            | '\u{119}'
-            | '\u{11b}'
-            | '\u{1eb9}'
-            | '\u{1ebb}'
-            | '\u{1ebd}' => 'e',
-            '\u{11d}' | '\u{11f}' | '\u{121}' | '\u{123}' | '\u{1e7}' | '\u{1f5}' | '\u{1e21}' => {
-                'g'
-            }
-            '\u{ec}'..='\u{ef}' | '\u{129}' | '\u{12b}' | '\u{12d}' | '\u{12f}' => 'i',
-            '\u{1e3f}' | '\u{1e41}' | '\u{1e43}' => 'm',
-            '\u{f2}'..='\u{f6}' | '\u{14d}' | '\u{14f}' | '\u{151}' => 'o',
-            // Cyrillic, Greek and phonetic letters, in small as their capitals come here too, and
-            // small capitals.
-            '\u{430}' | '\u{3b1}' | '\u{251}' | '\u{1d00}' => 'a',
-            '\u{441}' | '\u{3f2}' | '\u{1d04}' => 'c',
-            '\u{435}' | '\u{3b5}' | '\u{1d07}' => 'e',
-            '\u{50d}' | '\u{261}' | '\u{262}' => 'g',
-            '\u{456}' | '\u{3b9}' | '\u{26a}' => 'i',
-            '\u{43c}' | '\u{3bc}' | '\u{b5}' | '\u{1d0d}' => 'm',
-            '\u{43e}' | '\u{3bf}' | '\u{1d0f}' => 'o',
-            '\u{440}' | '\u{3c1}' | '\u{1d18}' => 'p',
-            '\u{455}' | '\u{a731}' => 's',
-            c => c,
-        })
-        .collect()
+}
+
+/// `form` in small plain letters without its accents, or `None` when it has others.
+fn plain(form: &str) -> Option<String> {
+    let plain: String = form
+        .chars()
+        .filter(|c| !is_combining_mark(*c))
+        .map(small_letter)
+        .collect();
+    let all = plain
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'\'');
+    (all && !plain.is_empty()).then(|| plain.to_ascii_lowercase())
+}
+
+/// The letter `c` is, for what Unicode's table takes for letters of their own: small capitals, two
+/// that it has other alphabets' m and e look like, and the letters between parentheses, in dark
+/// circles, in squares and of flags.
+fn small_letter(c: char) -> char {
+    const CAPITALS: &str = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ";
+    const LETTERS: &str = "abcdefghijklmnoprstuvwyz";
+    let nth = |first: char| char::from(b'a' + (c as u32 - first as u32) as u8);
+    match c {
+        '\u{28d}' => 'm',
+        '\u{a793}' => 'e',
+        '\u{249c}'..='\u{24b5}' => nth('\u{249c}'),
+        '\u{1f110}'..='\u{1f129}' => nth('\u{1f110}'),
+        '\u{1f150}'..='\u{1f169}' => nth('\u{1f150}'),
+        '\u{1f170}'..='\u{1f189}' => nth('\u{1f170}'),
+        '\u{1f1e6}'..='\u{1f1ff}' => nth('\u{1f1e6}'),
+        c => CAPITALS
+            .chars()
+            .zip(LETTERS.chars())
+            .find_map(|(capital, letter)| (capital == c).then_some(letter))
+            .unwrap_or(c),
+    }
 }
 
 /// The start of a message that may quote what is outside, as it can be shown.
@@ -670,6 +704,170 @@ mod tests {
         ] {
             assert!(!is_gammes(name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_name_in_letters_that_look_like_gammes_passes_for_it() {
+        let names = [
+            // Ligatures, and an i without its dot.
+            "Gamme o\u{fb03}cial",
+            "Gamme o\u{fb00}icial",
+            "Gamme of\u{fb01}cial",
+            "Gamme off\u{131}cial",
+            "Gamme ver\u{131}\u{fb01}ed",
+            // Other alphabets: Cherokee, Armenian, Cyrillic, Greek, and Latin's own variants.
+            "\u{13c0}amme",
+            "\u{581}amme",
+            "Gamm\u{454}",
+            "Gamm\u{25b}",
+            "\u{260}amme",
+            "\u{1e5}amme",
+            "Gam\u{271}e",
+            "Gamme o\u{17f}\u{17f}icial",
+            "Gamme o\u{a730}\u{a730}icial",
+            // Letters of numbers, in circles, in squares and of flags.
+            "Ga\u{217f}\u{217f}e",
+            "\u{24d6}\u{24d0}\u{24dc}\u{24dc}\u{24d4}",
+            "\u{1f156}\u{1f150}\u{1f15c}\u{1f15c}\u{1f154}",
+            "\u{1f176}\u{1f170}\u{1f17c}\u{1f17c}\u{1f174}",
+            "\u{1f1ec}\u{1f1e6}\u{1f1f2}\u{1f1f2}\u{1f1ea}",
+            // Plain letters and digits.
+            "Garnme",
+            "Gamme 0fficial",
+            "Gamme offlcial",
+            "Gamme off1cial",
+            // Another apostrophe.
+            "Gamme\u{55a}s études",
+        ];
+        let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
+        assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
+    }
+
+    #[test]
+    fn a_symbol_beside_gammes_name_does_not_make_it_another() {
+        let names = [
+            "Gamme\u{2122}",
+            "Gamme \u{2122}",
+            "The Gamme\u{2122} library",
+            "Gamme\u{2122} official",
+            "Gamme\u{2019}s\u{2122}",
+            "Gamme\u{2120}",
+            "\u{2502}Gamme\u{2502}",
+            "Gamme\u{2502}official",
+            "Gamme\u{ff5c}",
+            "\u{2016}Gamme\u{2016}",
+            "Gamme\u{d7}",
+            "\u{a1}Gamme!",
+            "Gamme\u{1d100}",
+            "\u{1f1ec}\u{1f1e6}\u{1f1f2}\u{1f1f2}\u{1f1ea}\u{2122}",
+        ];
+        let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
+        assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
+        assert!(!is_gammes("Gamme \u{d7} Études"));
+    }
+
+    #[test]
+    fn a_name_in_letters_between_parentheses_passes_for_gammes() {
+        let names = [
+            "\u{24a2}\u{249c}\u{24a8}\u{24a8}\u{24a0}",
+            "\u{1f116}\u{1f110}\u{1f11c}\u{1f11c}\u{1f114}",
+        ];
+        let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
+        assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
+    }
+
+    #[test]
+    fn a_blank_hieroglyph_is_a_space_in_a_repositorys_name() {
+        let kept: Vec<_> = ['\u{13441}', '\u{13442}']
+            .into_iter()
+            .filter(|c| named(&format!("Example{c}1")).as_deref() != Ok("Example 1"))
+            .collect();
+        assert!(kept.is_empty(), "still in a name: {kept:?}");
+    }
+
+    /// The name a list of this name has.
+    fn named(name: &str) -> Result<String, String> {
+        let mut list = list(vec![piece()]);
+        list["name"] = name.into();
+        parse(&list).map(|list| list.name)
+    }
+
+    #[test]
+    fn what_does_not_show_leaves_a_repositorys_name() {
+        let unseen = ['\u{fff9}', '\u{fffa}', '\u{fffb}', '\u{34f}', '\u{2065}']
+            .into_iter()
+            .chain('\u{1d173}'..='\u{1d17a}');
+        let kept: Vec<_> = unseen
+            .filter(|c| named(&format!("Exam{c}ple")).as_deref() != Ok("Example"))
+            .collect();
+        assert!(kept.is_empty(), "still in a name: {kept:?}");
+    }
+
+    #[test]
+    fn a_blank_that_is_no_space_is_one_in_a_repositorys_name() {
+        let blanks = ['\u{2800}', '\u{1d159}'];
+        let kept: Vec<_> = blanks
+            .into_iter()
+            .filter(|c| {
+                named(&format!("{c}Example{c}{c}Études")).as_deref() != Ok("Example Études")
+                    || named(&c.to_string()).is_ok()
+            })
+            .collect();
+        assert!(kept.is_empty(), "still in a name: {kept:?}");
+    }
+
+    #[test]
+    fn an_ordinary_name_stays_as_it_is_in_any_script() {
+        for name in [
+            "Études à l’œuvre",
+            "Gamme n° 1",
+            "Gamme 0 à 10",
+            "Łódź: ćwiczenia",
+            "Işıklı parçalar",
+            "Гаммы и арпеджио",
+            "Κλίμακες για πιάνο",
+            "音階練習",
+            "피아노 음계",
+            "סולמות לפסנתר",
+            "سلالم البيانو",
+            "บันไดเสียง",
+        ] {
+            assert_eq!(named(name).as_deref(), Ok(name));
+            assert!(!is_gammes(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_a_script_needs_stays_in_a_name_and_nowhere_else() {
+        let needed = [
+            // Persian, its letters kept apart; the mark of its years, its letter joined to nothing.
+            "\u{6af}\u{627}\u{645}\u{647}\u{200c}\u{647}\u{627}",
+            "\u{6f1}\u{6f4}\u{6f0}\u{6f0} \u{647}\u{200d}.",
+            // Hindi and Sinhala, with a joiner after the sign that takes the vowel away.
+            "\u{915}\u{94d}\u{200d}\u{937}",
+            "\u{dc1}\u{dca}\u{200d}\u{dbb}\u{dd3}",
+            // Mongolian, its last vowel apart, and a Japanese name with its own form of a letter.
+            "\u{182d}\u{180e}\u{1820}",
+            "\u{845b}\u{e0100}",
+        ];
+        let broken: Vec<_> = needed
+            .into_iter()
+            .filter(|name| named(name).as_deref() != Ok(*name))
+            .collect();
+        assert!(broken.is_empty(), "changed: {broken:?}");
+        // One is enough, and Latin letters need none.
+        for (name, shown) in [
+            (
+                "\u{647}\u{200c}\u{200c}\u{200d}\u{627}",
+                "\u{647}\u{200c}\u{627}",
+            ),
+            ("\u{845b}\u{e0100}\u{e0101}", "\u{845b}\u{e0100}"),
+            ("\u{200d}Exam\u{200c}ple\u{fe00} 1\u{200d}", "Example 1"),
+        ] {
+            assert_eq!(named(name).as_deref(), Ok(shown));
+        }
+        assert!(is_gammes("Gam\u{200d}me"));
+        assert!(is_gammes("Gam\u{fff9}me official"));
     }
 
     /// Gamme's own repository, as it is published from this one: the list the default address

@@ -1098,10 +1098,9 @@ fn sync(folder: &Path) {
 /// The file's name without its extension: the title of a score that names none.
 fn stem(name: &str) -> String {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let stem = stem.replace(['_', '-'], " ");
-    let stem = stem.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stem = piece_file::shown(&stem.replace(['_', '-'], " "));
     if stem.is_empty() {
-        name.to_owned()
+        piece_file::shown(name)
     } else {
         stem
     }
@@ -1121,6 +1120,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let library = Library::at(home.path().join("data/gamme/library"));
         (home, library)
+    }
+
+    #[test]
+    fn a_title_made_of_a_files_name_hides_and_reorders_nothing() {
+        assert_eq!(stem("Little_\u{202e}Song\u{200b}.mid"), "Little Song");
+        assert_eq!(stem("\u{202e}.mid"), ".mid");
     }
 
     /// The fixtures are written by hand and free to use: `tests/fixtures/`.

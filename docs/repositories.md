@@ -52,8 +52,12 @@ The address the player adds is a folder. Gamme reads `pieces-1.json` in it:
 A `name` passes for Gamme's own when it has the word “Gamme” and either nothing else that is its own
 (“Gamme”, “The Gamme library”, “Pieces by Gamme”), or a word that says it is Gamme's (“Gamme's études”,
 “Gamme (official)”, “Gamme études, verified”). Any other name stays, the word in it or not: “Gamme
-majeure”, “Gammes et arpèges”, “Pieces for Gamme”. The case, the punctuation, and the best known of
-the accents and of the letters that only look the same, change nothing (`is_gammes`, `src/repository.rs`).
+majeure”, “Gammes et arpèges”, “Pieces for Gamme”. The case, the punctuation, the accents, and
+the characters that only look the same (Unicode's table of them, UTS #39) change nothing (`is_gammes`,
+`src/repository.rs`).
+
+What does not show in a text, or changes its direction, is taken out of it before it is shown. The
+joiners and the variation selectors stay after a letter of a script that needs them.
 
 A list holds 1,000 pieces and weighs 1 MiB at most, a file 8 MiB, all of them 512 MiB. Keys Gamme does
 not know are ignored. A list with one wrong piece is refused whole, and the window says which.

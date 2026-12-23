@@ -7,9 +7,15 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read as _};
 
+use icu_properties::props::{
+    DefaultIgnorableCodePoint, EmojiModifier, ExtendedPictographic, GeneralCategory, Ideographic,
+    IndicSyllabicCategory, JoinControl, JoiningType, PrependedConcatenationMark, VariationSelector,
+};
+use icu_properties::{CodePointMapData, CodePointSetData};
 use midly::{MetaMessage, MidiMessage, Smf, TrackEventKind};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde::{Deserialize, Serialize};
+use unicode_normalization::char::is_combining_mark;
 
 /// What a piece is made of, which says what Gamme can show of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1155,16 +1161,87 @@ fn text(node: &Node) -> Option<String> {
     clean(&all)
 }
 
-/// A name a file gave itself, on one line, without control characters and cut at [`MAX_NAME`];
-/// `None` when nothing of it is left.
+/// A name a file gave itself, as it can be shown ([`shown`]) and cut at [`MAX_NAME`]; `None` when
+/// nothing of it is left.
 fn clean(name: &str) -> Option<String> {
-    let name: String = name
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name: String = name.chars().take(MAX_NAME).collect();
+    let name: String = shown(name).chars().take(MAX_NAME).collect();
     (!name.is_empty()).then_some(name)
+}
+
+/// A text from outside as the window can show it: on one line, its spaces gathered, without what
+/// hides in it or reorders it ([`is_unseen`]). What a script needs of that stays, after a letter it
+/// acts on: one variation selector, then one joiner.
+pub fn shown(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    // The letter the next of them would act on.
+    let mut letter = None;
+    let mut selected = false;
+    for c in text.chars() {
+        if c.is_control() || c.is_whitespace() || is_blank(c) {
+            letter = None;
+            if !shown.is_empty() && !shown.ends_with(' ') {
+                shown.push(' ');
+            }
+        } else if is_unseen(c) {
+            let selects = CodePointSetData::new::<VariationSelector>().contains(c);
+            let acts = (selects && !selected) || joins_letters(c);
+            if acts && letter.is_some_and(is_shaped) {
+                shown.push(c);
+                selected = true;
+                // Nothing acts on it after a joiner.
+                letter = letter.filter(|_| selects);
+            }
+        } else {
+            // A mark goes on the letter before it, which stays the last.
+            if !is_combining_mark(c) {
+                letter = Some(c);
+                selected = false;
+            }
+            shown.push(c);
+        }
+    }
+    if shown.ends_with(' ') {
+        shown.pop();
+    }
+    shown
+}
+
+/// Whether `c` does not show: what Unicode says is ignored when it is not known, and its characters
+/// of format (the marks of direction among them), but for those that are drawn around a number.
+pub fn is_unseen(c: char) -> bool {
+    CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+        || (CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::Format
+            && !CodePointSetData::new::<PrependedConcatenationMark>().contains(c))
+}
+
+/// The characters drawn as nothing, which no property tells from the others: the empty Braille
+/// pattern, the note head that is none, and the blank hieroglyphs.
+fn is_blank(c: char) -> bool {
+    matches!(c, '\u{2800}' | '\u{1d159}' | '\u{13441}' | '\u{13442}')
+}
+
+/// Whether `c`, which does not show, joins the letters around it or keeps them apart: the joiners,
+/// and what sets the last vowel of a Mongolian word apart.
+fn joins_letters(c: char) -> bool {
+    CodePointSetData::new::<JoinControl>().contains(c) || c == '\u{180e}'
+}
+
+/// Whether the letter `c` is of a script written with those or with variation selectors: letters
+/// that join (Arabic, Mongolian...), the scripts of India and what comes from them, ideographs, and
+/// the pictures made of several.
+fn is_shaped(c: char) -> bool {
+    let joins = CodePointMapData::<JoiningType>::new().get(c);
+    let syllable = CodePointMapData::<IndicSyllabicCategory>::new().get(c);
+    [
+        JoiningType::DualJoining,
+        JoiningType::RightJoining,
+        JoiningType::LeftJoining,
+    ]
+    .contains(&joins)
+        || (c.is_alphabetic() && syllable != IndicSyllabicCategory::Other)
+        || CodePointSetData::new::<Ideographic>().contains(c)
+        || CodePointSetData::new::<ExtendedPictographic>().contains(c)
+        || CodePointSetData::new::<EmojiModifier>().contains(c)
 }
 
 #[cfg(test)]
@@ -1458,6 +1535,93 @@ mod tests {
         );
         let found = read("a.musicxml", credit.as_bytes()).unwrap();
         assert_eq!(found.title.as_deref(), Some("From a credit"));
+    }
+
+    #[test]
+    fn what_hides_or_reorders_leaves_the_texts_of_a_piece() {
+        let unseen = [
+            '\u{202e}',
+            '\u{200b}',
+            '\u{ad}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{61c}',
+            '\u{202a}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{2069}',
+            '\u{feff}',
+            '\u{fff9}',
+            '\u{1d173}',
+            '\u{e0041}',
+        ];
+        let kept: Vec<_> = unseen
+            .into_iter()
+            .filter(|c| {
+                let score = MUSICXML
+                    .replace("Little   Song", &format!("{c}Lit{c}tle {c} Song{c}"))
+                    .replace("A. Writer", &format!("A. Wri{c}ter"));
+                let found = read("a.musicxml", score.as_bytes()).unwrap();
+                let tune = midi(Some(&format!("A {c}tune")), true);
+                found.title.as_deref() != Some("Little Song")
+                    || found.composer.as_deref() != Some("A. Writer")
+                    || read("a.mid", &tune).unwrap().title.as_deref() != Some("A tune")
+            })
+            .collect();
+        assert!(kept.is_empty(), "still in a piece's texts: {kept:?}");
+        let nothing = MUSICXML.replace("Little   Song", "\u{202e}\u{2800}\u{200b}");
+        assert_eq!(read("a.musicxml", nothing.as_bytes()).unwrap().title, None);
+    }
+
+    #[test]
+    fn a_piece_keeps_the_texts_of_its_script() {
+        for title in [
+            "Für Élise",
+            "Прелюдия № 1",
+            "エリーゼのために",
+            "\u{622}\u{647}\u{646}\u{6af}\u{200c}\u{647}\u{627}",
+            "\u{915}\u{94d}\u{200d}\u{937}",
+        ] {
+            let score = MUSICXML.replace("Little   Song", title);
+            let found = read("a.musicxml", score.as_bytes()).unwrap();
+            assert_eq!(found.title.as_deref(), Some(title));
+        }
+    }
+
+    #[test]
+    fn pictures_and_a_vowel_set_apart_stay_whole_in_a_title() {
+        let titles = [
+            // One picture of several, with a colour of skin; a red heart; both at once.
+            "\u{1f469}\u{200d}\u{1f3a4}",
+            "\u{1f469}\u{1f3fd}\u{200d}\u{1f3a4}",
+            "\u{2764}\u{fe0f}",
+            "\u{2764}\u{fe0f}\u{200d}\u{1f525}",
+            // Mongolian: the form of a letter, then its last vowel apart.
+            "\u{182c}\u{180b}\u{180e}\u{1820}",
+        ];
+        let broken: Vec<_> = titles
+            .into_iter()
+            .filter(|title| clean(title).as_deref() != Some(*title))
+            .collect();
+        assert!(broken.is_empty(), "changed: {broken:?}");
+    }
+
+    /// As the file has them, not as `repository.rs` reads them.
+    #[test]
+    fn the_texts_of_gammes_own_list_stay_as_they_are() {
+        let list = concat!(env!("CARGO_MANIFEST_DIR"), "/pieces/pieces-1.json");
+        let list: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(list).unwrap()).unwrap();
+        let pieces = list["pieces"].as_array().unwrap();
+        assert!(!pieces.is_empty());
+        for piece in pieces {
+            for text in ["title", "composer"] {
+                let text = piece[text].as_str();
+                assert_eq!(text.and_then(clean).as_deref(), text);
+            }
+        }
     }
 
     #[test]
