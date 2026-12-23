@@ -1554,6 +1554,35 @@ pub mod testing {
             std::fs::create_dir_all(self.here.state.join(temp)).unwrap();
         }
 
+        /// A channel can be kept again.
+        pub fn keep_channels(&self) {
+            let temp = format!("{CHOICE}.{}.tmp", std::process::id());
+            std::fs::remove_dir(self.here.state.join(temp)).unwrap();
+        }
+
+        /// There is a choice of a channel, and it cannot be read.
+        pub fn spoil_choice(&self) {
+            std::fs::create_dir_all(&self.here.state).unwrap();
+            std::fs::write(self.here.state.join(CHOICE), "{").unwrap();
+        }
+
+        /// The build in place is installed again, as `install.sh --channel stable` does.
+        pub fn install_again(&self) {
+            let version = self.installed();
+            std::fs::remove_file(&self.here.binary).unwrap();
+            self.put_version(&version);
+        }
+
+        /// Gamme is closed, and started again from the binary in place.
+        pub fn start_again(&mut self) {
+            let version = Version::parse(&self.installed()).unwrap();
+            let stable = version.pre.is_empty();
+            self.here.channel = if stable { "stable" } else { "beta" }.into();
+            self.here.branch = if stable { "main" } else { "dev" }.into();
+            self.here.version = version;
+            self.here.running = file_id(&self.here.binary).unwrap();
+        }
+
         pub fn requests(&self) -> usize {
             self.served.lock().unwrap().asked.len()
         }

@@ -990,6 +990,79 @@ mod tests {
         );
     }
 
+    const LOST_BEFORE: &str = "The last update worked, but the Beta channel was not kept: Gamme now \
+                               follows Stable. Choose Beta again in Settings.";
+
+    fn warning(updates: &Entity<Updates>, cx: &TestAppContext) -> Option<&'static str> {
+        updates.read_with(cx, |updates, _| updates.warning())
+    }
+
+    /// A stable release taken on beta, whose channel could not be kept.
+    fn beta_lost(cx: &mut TestAppContext) -> Fake {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        fake.keep_no_channel();
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert_eq!(fake.installed(), "0.4.0");
+        assert!(warning(&updates, cx).is_some_and(|words| words != LOST_BEFORE));
+        fake
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_lost_is_said_at_the_next_start_once_no_piece_is_open(cx: &mut TestAppContext) {
+        let mut fake = beta_lost(cx);
+        fake.start_again();
+        // A window opened on a piece, and closed there, says nothing.
+        let on_a_piece = updates(&fake, true, cx);
+        assert_eq!(warning(&on_a_piece, cx), None);
+        // The next one does, back from the piece, until a channel is chosen.
+        let back = updates(&fake, true, cx);
+        back.update(cx, |updates, cx| updates.set_playing(false, cx));
+        cx.run_until_parked();
+        assert_eq!(warning(&back, cx), Some(LOST_BEFORE));
+        fake.keep_channels();
+        back.update(cx, |updates, cx| updates.follow("beta", cx));
+        cx.run_until_parked();
+        assert_eq!(warning(&back, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_lost_is_not_said_to_who_chose_stable(cx: &mut TestAppContext) {
+        // Before the update.
+        let mut fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        let before = updates(&fake, false, cx);
+        before.update(cx, |updates, cx| updates.follow("stable", cx));
+        cx.run_until_parked();
+        fake.keep_no_channel();
+        before.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert_eq!(fake.installed(), "0.4.0");
+        fake.start_again();
+        assert_eq!(warning(&updates(&fake, false, cx), cx), None, "before");
+
+        // Since, before the next start.
+        let since: [(&str, fn(&Fake)); 4] = [
+            ("kept", |fake| {
+                fake.keep_channels();
+                fake.here().follow("stable").unwrap();
+            }),
+            ("not kept", |fake| {
+                assert!(fake.here().follow("stable").is_err());
+            }),
+            ("installed again", Fake::install_again),
+            ("not known", Fake::spoil_choice),
+        ];
+        for (how, choose) in since {
+            let mut fake = beta_lost(cx);
+            choose(&fake);
+            fake.start_again();
+            assert_eq!(warning(&updates(&fake, false, cx), cx), None, "{how}");
+        }
+    }
+
     #[gpui_kit::test]
     fn a_local_build_is_neither_checked_nor_replaced(cx: &mut TestAppContext) {
         let fake = Fake::new("0.1.0", "local", "");
