@@ -1582,6 +1582,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pictures_and_a_vowel_set_apart_stay_whole_in_a_title() {
+        let titles = [
+            // One picture of several, with a colour of skin; a red heart; both at once.
+            "\u{1f469}\u{200d}\u{1f3a4}",
+            "\u{1f469}\u{1f3fd}\u{200d}\u{1f3a4}",
+            "\u{2764}\u{fe0f}",
+            "\u{2764}\u{fe0f}\u{200d}\u{1f525}",
+            // Mongolian: the form of a letter, then its last vowel apart.
+            "\u{182c}\u{180b}\u{180e}\u{1820}",
+        ];
+        let broken: Vec<_> = titles
+            .into_iter()
+            .filter(|title| clean(title).as_deref() != Some(*title))
+            .collect();
+        assert!(broken.is_empty(), "changed: {broken:?}");
+    }
+
     /// As the file has them, not as `repository.rs` reads them.
     #[test]
     fn the_texts_of_gammes_own_list_stay_as_they_are() {

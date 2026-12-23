@@ -726,6 +726,48 @@ mod tests {
         assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
     }
 
+    #[test]
+    fn a_symbol_beside_gammes_name_does_not_make_it_another() {
+        let names = [
+            "Gamme\u{2122}",
+            "Gamme \u{2122}",
+            "The Gamme\u{2122} library",
+            "Gamme\u{2122} official",
+            "Gamme\u{2019}s\u{2122}",
+            "Gamme\u{2120}",
+            "\u{2502}Gamme\u{2502}",
+            "Gamme\u{2502}official",
+            "Gamme\u{ff5c}",
+            "\u{2016}Gamme\u{2016}",
+            "Gamme\u{d7}",
+            "\u{a1}Gamme!",
+            "Gamme\u{1d100}",
+            "\u{1f1ec}\u{1f1e6}\u{1f1f2}\u{1f1f2}\u{1f1ea}\u{2122}",
+        ];
+        let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
+        assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
+        assert!(!is_gammes("Gamme \u{d7} Études"));
+    }
+
+    #[test]
+    fn a_name_in_letters_between_parentheses_passes_for_gammes() {
+        let names = [
+            "\u{24a2}\u{249c}\u{24a8}\u{24a8}\u{24a0}",
+            "\u{1f116}\u{1f110}\u{1f11c}\u{1f11c}\u{1f114}",
+        ];
+        let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
+        assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
+    }
+
+    #[test]
+    fn a_blank_hieroglyph_is_a_space_in_a_repositorys_name() {
+        let kept: Vec<_> = ['\u{13441}', '\u{13442}']
+            .into_iter()
+            .filter(|c| named(&format!("Example{c}1")).as_deref() != Ok("Example 1"))
+            .collect();
+        assert!(kept.is_empty(), "still in a name: {kept:?}");
+    }
+
     /// The name a list of this name has.
     fn named(name: &str) -> Result<String, String> {
         let mut list = list(vec![piece()]);
