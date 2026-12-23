@@ -5418,6 +5418,8 @@ mod tests {
         table.click("rail-leave");
         let transport = table.transport();
         transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
+        // It is kept before anything is made to fail.
+        table.cx.run_until_parked();
         table
     }
 
@@ -8436,7 +8438,8 @@ mod tests {
         table.tick();
         let transport = table.transport();
         transport.update(table.cx, |t, cx| t.close_end(cx));
-        table.cx.run_until_parked();
+        // The dialog fades away.
+        table.settle();
         assert!(table.offers("transport-rework"));
         table.click("play-guide");
         assert!(!table.offers("transport-rework"));
