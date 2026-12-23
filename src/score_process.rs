@@ -13,6 +13,7 @@
 //! It opens no window, and neither reads nor writes anything of the player's: only Verovio's resources
 //! in the cache folder.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead as _, BufReader, BufWriter, ErrorKind, Read as _, Write as _};
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::curl::die_with_parent;
-use crate::engraver::{self, Engraved};
+use crate::engraver::{self, Engraved, Event};
 use crate::piece_file::Kind;
 
 /// What Gamme starts itself again with. Not for a player: `--help` does not name it, and it is an
@@ -54,8 +55,10 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             memory: 1 << 30,
-            // The tests do not wait for a minute.
-            time: Duration::from_secs(if cfg!(test) { 15 } else { 60 }),
+            #[cfg(not(test))]
+            time: Duration::from_secs(60),
+            #[cfg(test)]
+            time: tests::time(),
             answer: 256 << 20,
         }
     }
@@ -64,7 +67,8 @@ impl Default for Limits {
 /// Why a score has no answer from its process.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fault {
-    /// It ended without a whole answer, or gave one that makes no sense.
+    /// It ended without a whole answer, or gave one that makes no sense. Rust ends a process whose
+    /// memory is full as a crash does: it may be that too.
     Stopped,
     Late,
     Full,
@@ -78,7 +82,7 @@ impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("This score cannot be drawn: ")?;
         match self {
-            Self::Stopped => f.write_str("Gamme failed on it."),
+            Self::Stopped => f.write_str("Gamme failed on it, or it needs too much memory."),
             Self::Late => f.write_str("it takes too long."),
             Self::Full => f.write_str("it needs too much memory."),
             Self::TooLarge => f.write_str("it is too large."),
@@ -154,6 +158,9 @@ pub fn engrave(
     (kind, score): (Kind, &str),
     left: &Left,
 ) -> Result<engraver::Result<Engraved>, Fault> {
+    if cache.is_some_and(|cache| cache.to_str().is_none()) {
+        return Ok(Err("the cache folder's path is not UTF-8".into()));
+    }
     let until = Instant::now() + limits.time;
     let not_started = |error: io::Error| Fault::NotStarted(error.to_string());
     let (ours, its_own) = UnixStream::pair().map_err(not_started)?;
@@ -285,6 +292,8 @@ fn checked(engraved: Engraved) -> Option<Engraved> {
     let timed = |at: f64| at.is_finite() && at.abs() < 1e12;
     let events = &engraved.events;
     let sound = !engraved.pages.is_empty()
+        && events.is_sorted_by(|a, b| a.qstamp <= b.qstamp)
+        && sounds_bounded(events)
         && events.iter().all(|it| timed(it.tstamp) && timed(it.qstamp))
         && engraved.fingers.values().all(|it| (1..=5).contains(it))
         && engraved
@@ -296,6 +305,26 @@ fn checked(engraved: Engraved) -> Option<Engraved> {
             .values()
             .all(|it| it.key.is_none_or(|key| key < 128));
     sound.then_some(engraved)
+}
+
+/// Whether the notes that sound, counted again at each event, are as few as a piece's: the score keeps
+/// them all (`score.rs`), and notes that never stop would fill the memory of the window.
+fn sounds_bounded(events: &[Event]) -> bool {
+    /// Many times those of the largest score that is opened, and some hundreds of MB.
+    const MOST: usize = 1 << 24;
+    let mut sounding: HashMap<&str, usize> = HashMap::new();
+    let (mut now, mut all) = (0, 0_usize);
+    for event in events {
+        for id in &event.off {
+            now -= sounding.remove(id.as_str()).unwrap_or(0);
+        }
+        for id in &event.on {
+            *sounding.entry(id).or_default() += 1;
+        }
+        now += event.on.len();
+        all = all.saturating_add(now);
+    }
+    all <= MOST
 }
 
 /// The process itself, from [`ARGUMENT`] to its end.
@@ -342,12 +371,18 @@ fn answer(asked: Asked, score: String) -> Answer {
         .map(std::thread::JoinHandle::join);
     match engraved {
         Ok(Ok(Ok(engraved))) => Answer::Drawn(engraved.into()),
-        // C++'s word for a memory that is full, from an exception Verovio let through.
-        Ok(Ok(Err(why))) if why.contains("bad_alloc") => Answer::Full,
-        Ok(Ok(Err(why))) => Answer::Refused(why),
+        Ok(Ok(Err(why))) => refusal(why),
         // It panicked, and said so: as a crash.
         Ok(Err(_)) => std::process::abort(),
         Err(_) => Answer::Full,
+    }
+}
+
+fn refusal(why: String) -> Answer {
+    // C++'s word for a memory that is full, from an exception Verovio let through.
+    match why.contains("bad_alloc") {
+        true => Answer::Full,
+        false => Answer::Refused(why),
     }
 }
 
@@ -373,7 +408,9 @@ mod tests {
         TestAppContext, VisualTestContext, Window, div, px, size,
     };
 
-    use super::{Answer, Fault, Left, Limits, again, answer, asked, checked, give, socket};
+    use super::{
+        Answer, Fault, Left, Limits, again, answer, asked, checked, give, refusal, socket,
+    };
     use crate::engraver::{Engraved, Engraver, Event, Spelled};
     use crate::midi_in::MidiIn;
     use crate::midi_out::testing::FakePorts;
@@ -385,8 +422,19 @@ mod tests {
     /// Says to [`the_process_of_a_score`] that it is one.
     pub const PROCESS: &str = "GAMME_TEST_PROCESS_OF_A_SCORE";
 
+    const FAILED: &str =
+        "This score cannot be drawn: Gamme failed on it, or it needs too much memory.";
+
     /// Says to a test that it is run again, in a home of its own: this folder.
     const INSIDE: &str = "GAMME_TEST_SCORE_PROCESS_INSIDE";
+
+    /// How long a score may take: a minute, as for the player, but where a test waits for its end.
+    pub fn time() -> Duration {
+        Duration::from_secs(match std::env::var_os(INSIDE) {
+            Some(_) => 10,
+            None => 60,
+        })
+    }
 
     /// Not a test: what [`again`] starts. A score that asks for a fault ([`faulty`]) gets it, and
     /// goes on after it when nothing ended the process.
@@ -572,7 +620,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_process_that_crashes_is_said_and_the_window_stays(cx: &mut TestAppContext) {
         if let Some(home) = at_home("a_process_that_crashes_is_said_and_the_window_stays") {
-            let words = "This score cannot be drawn: Gamme failed on it.";
+            let words = FAILED;
             said_in_the_window(cx, &home, "crash", words);
         }
     }
@@ -589,7 +637,7 @@ mod tests {
     fn a_process_that_fills_its_memory_is_said_and_the_window_stays(cx: &mut TestAppContext) {
         if let Some(home) = at_home("a_process_that_fills_its_memory_is_said_and_the_window_stays")
         {
-            let words = "This score cannot be drawn: Gamme failed on it.";
+            let words = FAILED;
             said_in_the_window(cx, &home, "fill", words);
         }
     }
@@ -597,7 +645,7 @@ mod tests {
     #[gpui_kit::test]
     fn an_answer_cut_short_is_said_and_the_window_stays(cx: &mut TestAppContext) {
         if let Some(home) = at_home("an_answer_cut_short_is_said_and_the_window_stays") {
-            let words = "This score cannot be drawn: Gamme failed on it.";
+            let words = FAILED;
             said_in_the_window(cx, &home, "cut", words);
         }
     }
@@ -763,6 +811,28 @@ mod tests {
         assert!(matches!(drawn, Err(Fault::NotStarted(_))));
     }
 
+    /// C++ says it with an exception: the score is not refused for what it holds.
+    #[test]
+    fn a_memory_that_is_full_is_no_refusal_of_the_score() {
+        let full = refusal("Verovio cannot read this score (std::bad_alloc)".into());
+        assert!(matches!(full, Answer::Full), "it is a refusal");
+        let refused = refusal("Verovio cannot read this score".into());
+        assert!(matches!(refused, Answer::Refused(_)));
+    }
+
+    #[test]
+    fn a_cache_whose_path_is_no_text_is_said() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let cache = Path::new(std::ffi::OsStr::from_bytes(b"/nowhere/\xff"));
+        let asked = (Kind::MusicXml, "<score-partwise/>");
+        let (limits, left) = (Limits::default(), Left::default());
+        let said = super::engrave(again(), limits, Some(cache), asked, &left).map(|it| it.err());
+        assert_eq!(
+            said,
+            Ok(Some("the cache folder's path is not UTF-8".into()))
+        );
+    }
+
     fn engraved() -> Engraved {
         let spelled = Spelled {
             letter: 6,
@@ -819,12 +889,21 @@ mod tests {
     fn an_answer_that_makes_no_sense_is_refused() {
         assert!(checked(engraved()).is_some());
         type Change = fn(&mut Engraved);
-        let wrong: [(&str, Change); 7] = [
+        let wrong: [(&str, Change); 9] = [
             ("no page", |it| it.pages.clear()),
             ("a time that is no number", |it| {
                 it.events[1].tstamp = f64::NAN;
             }),
             ("a place past any piece", |it| it.events[1].qstamp = 1e300),
+            ("events out of order", |it| it.events[0].qstamp = 9.),
+            ("notes that never stop", |it| {
+                let on = |n: usize| Event {
+                    qstamp: n as f64,
+                    on: vec![n.to_string()],
+                    ..Event::default()
+                };
+                it.events = (0..6_000).map(on).collect();
+            }),
             ("a sixth finger", |it| {
                 it.fingers.insert("n".into(), 6);
             }),

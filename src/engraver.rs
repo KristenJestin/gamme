@@ -863,11 +863,11 @@ fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
         })
         .collect();
     let folder = cache.join(format!("verovio-{name}"));
+    clear_unfinished(cache);
     if folder.join(UNPACKED).is_file() {
         return Ok(folder);
     }
     std::fs::create_dir_all(cache)?;
-    clear_unfinished(cache);
     let work = cache.join(format!(".verovio-{name}.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir(&work)?;
@@ -894,19 +894,20 @@ fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Removes what a process that was ended as it unpacked left in `cache`: its folder has its number,
-/// and nobody else's work is touched. The next piece unpacks again, so it always comes here.
+/// Removes what a process that was ended as it unpacked left in `cache`. A process has a minute
+/// (`score_process.rs`): what is older than two is nobody's work.
 fn clear_unfinished(cache: &Path) {
     let Ok(entries) = std::fs::read_dir(cache) else {
         return;
     };
     for entry in entries.filter_map(std::result::Result::ok) {
         let name = entry.file_name();
-        let of = name
+        let unfinished = name
             .to_str()
-            .filter(|name| name.starts_with(".verovio-"))
-            .and_then(|name| name.rsplit('.').next()?.parse::<u32>().ok());
-        if of.is_some_and(|process| !Path::new(&format!("/proc/{process}")).exists()) {
+            .is_some_and(|name| name.starts_with(".verovio-"));
+        let made = entry.metadata().and_then(|it| it.modified()).ok();
+        let age = made.and_then(|made| made.elapsed().ok());
+        if unfinished && age.is_some_and(|age| age.as_secs() > 120) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -2900,13 +2901,17 @@ mod tests {
     #[test]
     fn what_a_process_that_was_ended_unpacked_is_taken_away() {
         let cache = tempfile::tempdir().unwrap();
-        // No process has a number this large.
-        let ended = cache.path().join(".verovio-1.0.4294967295");
-        let running = cache.path().join(".verovio-1.0.1");
+        let (ended, running) = (
+            cache.path().join(".verovio-1.0.2"),
+            cache.path().join(".verovio-1.0.3"),
+        );
         for folder in [&ended, &running] {
             std::fs::create_dir(folder).unwrap();
             std::fs::write(folder.join("font"), "").unwrap();
         }
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        let folder = std::fs::File::open(&ended).unwrap();
+        folder.set_modified(long_ago).unwrap();
         unpack(cache.path(), "1.0").unwrap();
         assert!(!ended.exists(), "it stays in the cache");
         assert!(running.exists(), "another's work is gone");

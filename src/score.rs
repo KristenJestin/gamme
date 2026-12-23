@@ -144,8 +144,9 @@ pub struct Score {
 }
 
 /// How many times its width a page may be high: more than the most staves a score may have
-/// (`piece_file.rs`) one under another. Each page is an image in memory, and what its process says of
-/// it is not trusted (`score_process.rs`).
+/// (`piece_file.rs`) one under another. Each page becomes an image, and what its process says of it is
+/// not trusted (`score_process.rs`): this refuses what no score gives, and does not bound the memory
+/// the pages of a very large one take.
 const TALLEST: f32 = 250.;
 
 impl Score {
