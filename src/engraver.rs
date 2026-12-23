@@ -3289,7 +3289,7 @@ mod tests {
             .collect();
         assert!(said == before, "\n{said}");
         let drawn = crate::library::sum(all.join("\n").as_bytes());
-        assert_eq!(&drawn[..10], "", "{all:?}");
+        assert_eq!(&drawn[..10], "2fabe2c1f1", "{all:?}");
     }
 
     /// A process ended as it unpacked: what it left goes, and what another unpacks now stays.
