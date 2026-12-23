@@ -1809,6 +1809,7 @@ mod tests {
             waited: false,
             aided: true,
             whole: true,
+            both: Some(true),
         };
         world.store().record(&piece.id, run).unwrap();
         let mut ended = std::process::Command::new("true").spawn().unwrap();

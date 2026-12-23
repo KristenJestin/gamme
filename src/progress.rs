@@ -12,8 +12,9 @@
 //!   - `stars` is the best a run ever earned (`stars.rs`) and is never lowered: a worse run does
 //!     not take a star away.
 //!   - `best` is the highest score at each speed (the run's slowest, in percent), of the runs that
-//!     stand for the piece: the whole piece, with the wait off. A score from a part of the piece,
-//!     or one the wait made free, would not compare with another.
+//!     stand for the piece: the whole piece, both hands, with the wait off. A score from a part of
+//!     the piece, from one hand, or helped by the wait, would not compare with another. One kept
+//!     before both hands were asked for stays.
 //!   - `history` is every run that ended, oldest first, the last [`HISTORY`] of them: about
 //!     150 bytes a run, so 30 KB at most per piece.
 //!   - `ladder` is the steps passed of each passage, by its id (`passages.rs`), each step by its
@@ -98,6 +99,10 @@ pub struct Run {
     /// Whether it went over the whole piece.
     #[serde(default)]
     pub whole: bool,
+    /// Whether every note of the piece was the player's: both hands. None in a run kept before this
+    /// was, and written back so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub both: Option<bool>,
 }
 
 impl Run {
@@ -113,12 +118,13 @@ impl Run {
             waited: summary.feat.waited,
             aided: summary.feat.aided,
             whole: summary.feat.whole,
+            both: Some(summary.both),
         }
     }
 
     /// Whether its score is a candidate for the best of its speed (see the module).
     fn counts_for_best(&self) -> bool {
-        self.whole && !self.waited && self.score > 0 && self.speed > 0
+        self.whole && self.both == Some(true) && !self.waited && self.score > 0 && self.speed > 0
     }
 }
 
@@ -873,6 +879,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+    use crate::judge::{Grade, Judgement};
 
     const ID: &str = "0123456789abcdef01234567";
     const OTHER: &str = "fedcba9876543210fedcba98";
@@ -888,6 +895,7 @@ mod tests {
             waited: false,
             aided: true,
             whole: true,
+            both: Some(true),
         }
     }
 
@@ -986,8 +994,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_whole_run_with_the_wait_off_sets_a_best_score() {
+    fn only_a_whole_run_of_both_hands_with_the_wait_off_sets_a_best_score() {
         let mut progress = Progress::default();
+        let one_hand = Run {
+            both: Some(false),
+            ..run(100, 900, 0)
+        };
         let part = Run {
             whole: false,
             ..run(100, 900, 0)
@@ -997,13 +1009,141 @@ mod tests {
             ..run(100, 900, 0)
         };
         let nothing = run(100, 0, 0);
-        for skipped in [part, waited, nothing] {
+        for skipped in [part, waited, nothing, one_hand] {
             progress.add(skipped);
         }
-        assert!(progress.best.is_empty());
-        assert_eq!(progress.history.len(), 3, "all of them are in the history");
+        assert_eq!(progress.best, BTreeMap::new());
+        assert_eq!(progress.history.len(), 4, "all of them are in the history");
         assert!(progress.glance().played);
         assert_eq!(progress.glance().top, None);
+        progress.add(run(100, 900, 0));
+        assert_eq!(progress.best, BTreeMap::from([(100, 900)]));
+    }
+
+    /// The run of these judgements (the grade, whether it was timed), a note each but for a wrong
+    /// key, over a piece of `owed` notes.
+    fn played(judged: &[(Grade, bool)], owed: usize, both: bool) -> Run {
+        let judgements: Vec<Judgement> = (0..)
+            .zip(judged)
+            .map(|(at, &(grade, timed))| Judgement {
+                grade,
+                key: 60,
+                note: (grade != Grade::Wrong).then_some(at),
+                measure: 0,
+                pass: 0,
+                offset_ms: None,
+                timed,
+                speed: 1.,
+                at_ms: at as f64 * 500.,
+            })
+            .collect();
+        let summary = Summary::of(&judgements, owed, both, true, true, &[50, 100]);
+        Run::of(&summary, 1_700_000_000)
+    }
+
+    #[test]
+    fn a_run_of_one_hand_is_kept_as_such_and_sets_no_best_score() {
+        let (_home, store) = state();
+        let notes = [(Grade::Perfect, true); 4];
+        store.record(ID, played(&notes, 4, false)).unwrap();
+        let kept = store.load(ID);
+        assert_eq!(
+            (kept.history[0].both, kept.history[0].score),
+            (Some(false), 1_000)
+        );
+        assert_eq!(kept.best, BTreeMap::new());
+        store.record(ID, played(&notes, 4, true)).unwrap();
+        let kept = store.load(ID);
+        assert_eq!(kept.history[1].both, Some(true));
+        assert_eq!(kept.best, BTreeMap::from([(100, 1_000)]));
+    }
+
+    #[test]
+    fn the_wait_used_in_a_part_of_the_run_leaves_its_points_and_no_best_score() {
+        let mut progress = Progress::default();
+        // Off, on, off: 100, 50 twice, 100 three times.
+        let run = played(
+            &[
+                (Grade::Perfect, true),
+                (Grade::Perfect, false),
+                (Grade::Perfect, true),
+            ],
+            3,
+            true,
+        );
+        assert_eq!((run.score, run.whole, run.waited), (500, true, true));
+        progress.add(run);
+        assert_eq!(progress.best, BTreeMap::new());
+    }
+
+    #[test]
+    fn a_run_with_nothing_struck_earns_no_point_and_no_best_score() {
+        let mut progress = Progress::default();
+        let run = played(&[(Grade::Missed, true); 4], 4, true);
+        assert_eq!((run.score, run.best_combo, run.stars), (0, 0, 0));
+        assert!(run.whole);
+        progress.add(run);
+        assert_eq!(progress.best, BTreeMap::new());
+    }
+
+    /// A file as an earlier beta wrote it: its runs say nothing of the hands.
+    const EARLIER: &str = r#"{"version":1,"stars":2,"best":{"50":2300,"75":4100},"history":[
+        {"at":5,"speed":50,"score":2300,"accuracy":92,"best_combo":9,"stars":1,
+         "waited":false,"aided":true,"whole":true},
+        {"at":6,"speed":75,"score":4100,"accuracy":95,"best_combo":14,"stars":2,
+         "waited":false,"aided":true,"whole":true}]}"#;
+
+    #[test]
+    fn a_file_of_an_earlier_beta_is_read_whole_and_its_runs_written_back_as_they_were() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        fs::write(file(&store, ID), EARLIER).unwrap();
+        let progress = store.load(ID);
+        assert!(!progress.held.lossy);
+        assert_eq!(progress.best, BTreeMap::from([(50, 2_300), (75, 4_100)]));
+        let hands: Vec<_> = progress.history.iter().map(|run| run.both).collect();
+        assert_eq!(hands, [None, None]);
+        store.record(ID, run(75, 10, 0)).unwrap();
+        // Nothing was set aside as unreadable.
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 1);
+        let runs = |bytes: &[u8]| {
+            let file: Value = serde_json::from_slice(bytes).unwrap();
+            file["history"].as_array().unwrap().clone()
+        };
+        let after = runs(&fs::read(file(&store, ID)).unwrap());
+        assert_eq!(after[..2], runs(EARLIER.as_bytes())[..]);
+        assert_eq!(after[2]["both"], true);
+    }
+
+    #[test]
+    fn a_best_score_saved_is_never_erased_nor_lowered() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        fs::write(file(&store, ID), EARLIER).unwrap();
+        let saved = BTreeMap::from([(50, 2_300), (75, 4_100)]);
+        let one_hand = Run {
+            both: Some(false),
+            ..run(75, 9_000, 0)
+        };
+        let unsaid = Run {
+            both: None,
+            ..run(75, 9_000, 0)
+        };
+        let waited = Run {
+            waited: true,
+            ..run(75, 9_000, 0)
+        };
+        for other in [run(75, 10, 0), run(50, 0, 0), one_hand, unsaid, waited] {
+            let outcome = store.record(ID, other.clone()).unwrap();
+            assert_eq!(store.load(ID).best, saved, "{other:?}");
+            assert!(!outcome.new_best, "{other:?}");
+        }
+        // Beaten by a run that counts, it goes up.
+        assert!(store.record(ID, run(75, 4_200, 0)).unwrap().new_best);
+        assert_eq!(
+            store.load(ID).best,
+            BTreeMap::from([(50, 2_300), (75, 4_200)])
+        );
     }
 
     #[test]

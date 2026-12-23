@@ -2,33 +2,41 @@
 //! played. Pure: the transport (`transport.rs`) feeds it what the judge (`judge.rs`) said.
 //!
 //! - **Points**: perfect 100, good 70, late 30, missed and wrong 0, each multiplied by the combo
-//!   it is part of, capped at [`COMBO_CAP`] (the design says capped, not where: ×10 is a default
-//!   to confirm, as those of its §11).
+//!   it is part of, capped at [`COMBO_CAP`].
 //! - **Combo**: the notes struck in a row, each counting itself (the first is ×1), back to 0 at a
 //!   note missed or a wrong key. A late note keeps it going.
 //! - **Accuracy**: the share of the notes judged (perfect, good, late, missed) that were perfect or
 //!   good. A wrong key is no note: it breaks the combo and scores nothing, and leaves the accuracy.
-//! - **The wait** has no timing (`judge.rs`): what is judged under it keeps the combo going, or
-//!   breaks it, but earns no points and is left out of the accuracy, which would be 100 % for
-//!   any note struck. It is counted apart, to be said.
+//! - **The wait** has no timing (`judge.rs`): a note struck under it earns [`WAITED`] points, times
+//!   the combo as the others. It is left out of the accuracy, which would be 100 % for any note
+//!   struck, and counted apart, to be said.
 //!
 //! The judge says a miss some 350 ms after its note, after the keys struck for the notes that
 //! follow. The combo is that of the piece's order, by pass then moment: a judgement that comes
 //! behind others is put in its place, and what follows it is counted again: only a few, as a
 //! miss is never far behind.
+//!
+//! **The score never goes down**: counted again with the combo broken, the notes struck since a miss
+//! are worth less than was shown. The score then holds where it was until the count catches up. When
+//! it has no time to, the last notes missed, the run ends on what was shown, a little above the
+//! strict count.
 
 use crate::judge::{Grade, Judgement};
 
 /// The most the combo multiplies a note's points by.
 pub const COMBO_CAP: u32 = 10;
 
-/// What a note judged `grade` is worth before the combo.
-pub fn points(grade: Grade) -> u64 {
+/// What a note struck under the wait is worth before the combo.
+pub const WAITED: u64 = 50;
+
+/// What a note judged `grade` is worth before the combo, `timed` or under the wait.
+pub fn points(grade: Grade, timed: bool) -> u64 {
     match grade {
+        Grade::Missed | Grade::Wrong => 0,
+        _ if !timed => WAITED,
         Grade::Perfect => 100,
         Grade::Good => 70,
         Grade::Late => 30,
-        Grade::Missed | Grade::Wrong => 0,
     }
 }
 
@@ -68,6 +76,7 @@ impl Standing {
         let breaks = matches!(grade, Grade::Missed | Grade::Wrong);
         self.combo = if breaks { 0 } else { self.combo + 1 };
         self.best_combo = self.best_combo.max(self.combo);
+        self.score += points(grade, timed) * u64::from(self.combo.min(COMBO_CAP));
         match (grade, timed) {
             (Grade::Wrong, _) => self.wrong += 1,
             (_, false) => self.waited += 1,
@@ -76,7 +85,6 @@ impl Standing {
                 if matches!(grade, Grade::Perfect | Grade::Good) {
                     self.accurate += 1;
                 }
-                self.score += points(grade) * u64::from(self.combo.min(COMBO_CAP));
             }
         }
         self
@@ -112,6 +120,8 @@ pub struct Tally {
     run: u64,
     /// In the piece's order.
     counted: Vec<Counted>,
+    /// The highest score the run had: it never goes down (see the module).
+    held: u64,
 }
 
 impl Tally {
@@ -128,6 +138,7 @@ impl Tally {
         if run != self.run || judgements.len() < self.counted.len() {
             self.run = run;
             self.counted.clear();
+            self.held = 0;
         }
         let new = &judgements[self.counted.len()..];
         for judgement in new {
@@ -137,7 +148,11 @@ impl Tally {
     }
 
     pub fn standing(&self) -> Standing {
-        self.counted.last().map(|c| c.after).unwrap_or_default()
+        let strict = self.counted.last().map(|c| c.after).unwrap_or_default();
+        Standing {
+            score: self.held,
+            ..strict
+        }
     }
 
     fn push(&mut self, judgement: &Judgement) {
@@ -164,18 +179,19 @@ impl Tally {
             standing = standing.after(counted.grade, counted.timed);
             counted.after = standing;
         }
+        self.held = self.held.max(standing.score);
     }
 }
 
-/// What the transport says of `standing`, in order, each as what and how much: the score and
-/// the accuracy once a note was timed, the combo (and its multiplier past 1), the notes judged
+/// What the transport says of `standing`, in order, each as what and how much: the score once
+/// there are points or a note was timed, the accuracy once one was, the combo (and its multiplier past 1), the notes judged
 /// under the wait, the wrong keys. Nothing before the first judgement.
 pub fn readout(standing: &Standing) -> Vec<(&'static str, String)> {
     let mut said = Vec::new();
     if *standing == Standing::default() {
         return said;
     }
-    if standing.notes > 0 {
+    if standing.notes > 0 || standing.score > 0 {
         said.push(("Score", grouped(standing.score)));
     }
     let combo = match standing.multiplier() {
@@ -191,7 +207,7 @@ pub fn readout(standing: &Standing) -> Vec<(&'static str, String)> {
             1 => "1 note".to_owned(),
             n => format!("{n} notes"),
         };
-        said.push(("With the wait", format!("{notes}, not scored")));
+        said.push(("With the wait", notes));
     }
     if standing.wrong > 0 {
         said.push(("Wrong", standing.wrong.to_string()));
@@ -305,10 +321,71 @@ mod tests {
         // In the piece's order: perfect, missed, perfect, perfect.
         assert_eq!(standing.combo, 2);
         assert_eq!(standing.best_combo, 2);
-        assert_eq!(standing.score, 100 + 100 + 200);
-        // The same as counting them in the piece's order at once.
+        // The same as counting them in the piece's order at once, but for the score, held.
         let ordered = [made[0], made[3], made[1], made[2]];
-        assert_eq!(Tally::of(&ordered).standing(), standing);
+        let strict = Tally::of(&ordered).standing();
+        assert_eq!(strict.score, 100 + 100 + 200);
+        let score = standing.score;
+        assert_eq!(Standing { score, ..strict }, standing);
+    }
+
+    /// The score after each of `made`, as the player sees it.
+    fn scores(made: &[Judgement]) -> Vec<u64> {
+        let mut tally = Tally::default();
+        (1..=made.len())
+            .map(|told| {
+                tally.follow(0, &made[..told]);
+                tally.standing().score
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_score_holds_until_the_count_catches_up_with_a_miss_said_late() {
+        let made = [
+            judged(Perfect, 0, 500.),
+            judged(Perfect, 0, 1000.),
+            judged(Perfect, 0, 1200.),
+            judged(Missed, 0, 800.),
+            judged(Late, 0, 1600.),
+            judged(Perfect, 0, 2000.),
+        ];
+        // Strictly 400 once the miss is said, then 490, then 890: the row broke at its note.
+        assert_eq!(scores(&made), [100, 300, 600, 600, 600, 890]);
+        assert_eq!(Tally::of(&made).standing().combo, 4);
+    }
+
+    #[test]
+    fn a_run_whose_last_notes_are_missed_keeps_the_score_it_showed() {
+        let made = [
+            judged(Perfect, 0, 500.),
+            judged(Perfect, 0, 1000.),
+            judged(Perfect, 0, 1200.),
+            judged(Missed, 0, 800.),
+            judged(Missed, 0, 1300.),
+            judged(Missed, 0, 1400.),
+        ];
+        assert_eq!(scores(&made), [100, 300, 600, 600, 600, 600]);
+        // What the end of the run says and keeps, counted again from its judgements.
+        let standing = Tally::of(&made).standing();
+        assert_eq!((standing.score, standing.combo), (600, 0));
+        // Another run starts from nothing.
+        let mut tally = Tally::of(&made);
+        tally.follow(1, &made[3..4]);
+        assert_eq!(tally.standing().score, 0);
+    }
+
+    #[test]
+    fn a_miss_or_a_wrong_key_takes_no_point_away() {
+        let made = [
+            judged(Perfect, 0, 0.),
+            judged(Perfect, 0, 500.),
+            judged(Wrong, 0, 700.),
+            judged(Missed, 0, 1000.),
+            untimed(Wrong, 1500.),
+            untimed(Missed, 2000.),
+        ];
+        assert_eq!(scores(&made), [100, 300, 300, 300, 300, 300]);
     }
 
     #[test]
@@ -321,7 +398,8 @@ mod tests {
         ];
         let standing = Tally::of(&made).standing();
         assert_eq!(standing.combo, 1, "the miss of pass 0 comes before pass 1");
-        assert_eq!(standing.score, 100 + 100);
+        // Held where it was before the miss was said: the strict count is 200.
+        assert_eq!(standing.score, 100 + 200);
     }
 
     #[test]
@@ -337,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wait_keeps_the_combo_but_earns_nothing() {
+    fn the_wait_earns_fifty_times_the_combo() {
         let made = [
             untimed(Perfect, 0.),
             untimed(Perfect, 500.),
@@ -345,14 +423,78 @@ mod tests {
             untimed(Perfect, 1000.),
         ];
         let standing = Tally::of(&made).standing();
-        assert_eq!(standing.score, 0);
+        // 50, 100, the wrong key, 50.
+        assert_eq!(standing.score, 50 + 50 * 2 + 50);
         assert_eq!(standing.accuracy(), None);
         assert_eq!((standing.waited, standing.wrong), (3, 1));
         assert_eq!((standing.combo, standing.best_combo), (1, 2));
         // The wait turned off: the combo it built multiplies the timed notes.
         let mut more = made.to_vec();
         more.push(judged(Perfect, 0, 1500.));
-        assert_eq!(Tally::of(&more).standing().score, 200);
+        assert_eq!(Tally::of(&more).standing().score, 200 + 100 * 2);
+    }
+
+    #[test]
+    fn the_wait_s_multiplier_stops_at_the_cap() {
+        let made: Vec<Judgement> = (0..12)
+            .map(|n| untimed(Perfect, f64::from(n) * 100.))
+            .collect();
+        let below: u64 = (1..=10).map(|combo| 50 * combo).sum();
+        assert_eq!(Tally::of(&made).standing().score, below + 2 * 500);
+    }
+
+    #[test]
+    fn each_part_of_a_run_earns_by_its_own_rule() {
+        // The wait off, on, then off again.
+        let made = [
+            judged(Perfect, 0, 0.),
+            judged(Good, 0, 500.),
+            untimed(Perfect, 1000.),
+            untimed(Perfect, 1500.),
+            judged(Late, 0, 2000.),
+            judged(Perfect, 0, 2500.),
+        ];
+        let standing = Tally::of(&made).standing();
+        assert_eq!(
+            standing.score,
+            100 + 70 * 2 + 50 * 3 + 50 * 4 + 30 * 5 + 100 * 6
+        );
+        assert_eq!((standing.notes, standing.waited), (4, 2));
+        assert_eq!(standing.accuracy(), Some(75), "the timed notes alone");
+    }
+
+    #[test]
+    fn points_never_decide_the_stars() {
+        let stars = |made: &[Judgement]| {
+            let made: Vec<Judgement> = (0..)
+                .zip(made)
+                .map(|(note, judgement)| Judgement {
+                    note: Some(note),
+                    ..*judgement
+                })
+                .collect();
+            let feat = crate::stars::Feat::of(&made, made.len(), false, true);
+            crate::stars::earned(&feat)
+        };
+        let grades = |missed: u32| -> Vec<Judgement> {
+            (0..20)
+                .map(|n| {
+                    let grade = if n == missed { Missed } else { Perfect };
+                    judged(grade, 0, f64::from(n) * 500.)
+                })
+                .collect()
+        };
+        let score = |made: &[Judgement]| Tally::of(made).standing().score;
+        // As accurate, for fewer points: the same stars.
+        let (early, halfway) = (grades(0), grades(10));
+        assert!(score(&early) > score(&halfway));
+        assert_eq!((stars(&early), stars(&halfway)), (3, 3));
+        // More points than a run of three stars, all under the wait: none.
+        let waited: Vec<Judgement> = (0..60)
+            .map(|n| untimed(Perfect, f64::from(n) * 500.))
+            .collect();
+        assert!(score(&waited) > score(&early));
+        assert_eq!(stars(&waited), 0);
     }
 
     #[test]
@@ -390,14 +532,21 @@ mod tests {
                 ("Wrong", "1".to_owned()),
             ]
         );
-        // Under the wait alone: no score, no accuracy.
+        // Under the wait alone: no accuracy.
         let waited = Tally::of(&[untimed(Perfect, 0.)]).standing();
         assert_eq!(
             readout(&waited),
             [
+                ("Score", "50".to_owned()),
                 ("Combo", "1".to_owned()),
-                ("With the wait", "1 note, not scored".to_owned()),
+                ("With the wait", "1 note".to_owned()),
             ]
+        );
+        // No point yet, and no note timed: no score to say.
+        let wrong = Tally::of(&[untimed(Wrong, 0.)]).standing();
+        assert_eq!(
+            readout(&wrong),
+            [("Combo", "0".to_owned()), ("Wrong", "1".to_owned())]
         );
     }
 

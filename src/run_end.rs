@@ -119,17 +119,20 @@ pub fn rework(missed: &[Faults], speed: u32, offered: &[u32]) -> Option<Plan> {
 pub struct Summary {
     pub standing: Standing,
     pub feat: Feat,
+    /// Whether every note of the piece was the player's: both hands.
+    pub both: bool,
     pub stars: u8,
     pub missed: Vec<Faults>,
     pub rework: Option<Plan>,
 }
 
 impl Summary {
-    /// The end of the run of `judgements`, of a piece whose pass owes `owed` notes; `aided` and
-    /// `engraved` as [`Feat`] says, `offered` the speeds Rework slows to.
+    /// The end of the run of `judgements`, of a piece whose pass owes `owed` notes; `both` as
+    /// [`Summary`] says, `aided` and `engraved` as [`Feat`] says, `offered` the speeds Rework slows to.
     pub fn of(
         judgements: &[Judgement],
         owed: usize,
+        both: bool,
         aided: bool,
         engraved: bool,
         offered: &[u32],
@@ -141,6 +144,7 @@ impl Summary {
             stars: stars::earned(&feat),
             rework: rework(&missed, feat.speed, offered),
             feat,
+            both,
             missed,
         }
     }
@@ -485,7 +489,7 @@ mod tests {
 
     #[test]
     fn misses_in_measures_3_and_7_are_named_and_reworked_slowed() {
-        let summary = Summary::of(&misses_in_3_and_7(), 10, true, true, &[25, 50, 100]);
+        let summary = Summary::of(&misses_in_3_and_7(), 10, true, true, true, &[25, 50, 100]);
         let measures: Vec<usize> = summary.missed.iter().map(|f| f.measure).collect();
         assert_eq!(measures, [2, 6]);
         let names: Vec<String> = (1..=10).map(|n| n.to_string()).collect();
@@ -547,7 +551,7 @@ mod tests {
     #[test]
     fn a_clean_run_has_nothing_to_rework() {
         let run: Vec<Judgement> = (0..4).map(|m| judged(Perfect, m, 0, 0.)).collect();
-        let summary = Summary::of(&run, 4, false, true, &[25, 50, 100]);
+        let summary = Summary::of(&run, 4, true, false, true, &[25, 50, 100]);
         assert!(summary.missed.is_empty());
         assert_eq!(summary.rework, None);
         assert_eq!(summary.stars, 3);
@@ -562,7 +566,7 @@ mod tests {
     #[test]
     fn a_new_best_is_said_with_its_stars_and_its_speed() {
         let run: Vec<Judgement> = (0..4).map(|m| judged(Perfect, m, 0, 0.)).collect();
-        let summary = Summary::of(&run, 4, true, true, &[25, 50, 100]);
+        let summary = Summary::of(&run, 4, true, true, true, &[25, 50, 100]);
         assert_eq!(summary.stars, 2);
         let said = |new_stars, new_best| {
             best_text(
@@ -583,7 +587,7 @@ mod tests {
             said(true, true).unwrap(),
             "New best: 2 stars and a better score at 100 %."
         );
-        let one = Summary::of(&run, 4, false, true, &[25, 50, 100]);
+        let one = Summary::of(&run, 4, true, false, true, &[25, 50, 100]);
         let first = Summary { stars: 1, ..one };
         assert_eq!(
             best_text(
