@@ -196,7 +196,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 22] = [
+const CORRECTIONS: [(&str, &str); 23] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -217,6 +217,7 @@ const CORRECTIONS: [(&str, &str); 22] = [
     SPACE_PARTS,
     OCTAVE_STOP,
     OCTAVE_START,
+    NOTE_READ,
     NOTE_OCTAVE,
     GRACE_TIE,
 ];
@@ -289,7 +290,8 @@ const NO_DIVISIONS: (&str, &str) = (
 ///
 /// - The octave lines of a staff that started or stopped in this measure, and when. Verovio kept the
 ///   last one read: a voice written after another, back at the measure's start, was drawn an octave
-///   low before the line, and an octave high under one that had stopped since.
+///   low before the line, and an octave high under one that had stopped since. Verovio draws a line
+///   from the next note it reads: one that sounds before the line's own time is under it too.
 /// - The order clefs and notes are read in.
 const KEPT_ASIDE: (&str, &str) = (
     "void MusicXmlInput::ProcessClefChangeQueue(Section *section)\n{",
@@ -298,6 +300,7 @@ const KEPT_ASIDE: (&str, &str) = (
         int staff;
         int time;
         int octaves;
+        bool drawn; // whether the note it is drawn from was read
     };
     thread_local std::vector<OctaveChange> t_octaveChanges;
     thread_local std::vector<int> t_octavesBefore;
@@ -316,6 +319,22 @@ const KEPT_ASIDE: (&str, &str) = (
             }
         }
         return octaves;
+    }
+
+    // A note, or a rest, is read at this time.
+    void DrawOctavesFrom(int time)
+    {
+        for (OctaveChange &change : t_octaveChanges) {
+            if (!change.drawn) change.time = std::min(change.time, time);
+            change.drawn = true;
+        }
+    }
+
+    // Whether a line starts or stops on a staff in this measure.
+    bool OctavesChange(int staff)
+    {
+        return std::any_of(t_octaveChanges.begin(), t_octaveChanges.end(),
+            [staff](const OctaveChange &change) { return change.staff == staff; });
     }
 } // namespace
 
@@ -343,8 +362,8 @@ const ELEMENT_READ: (&str, &str) = (
     "        m_layerTimes[layer].emplace(m_durTotal + duration, element);\n        t_read[element] = ++t_readCount;",
 );
 
-/// A clef was drawn in the voice whose note is given after it. When that voice holds a note through
-/// the clef's time, it came after that note, past the notes of the other voices it is for. It is
+/// A clef was drawn in the voice it is written with. When that voice holds a note through the
+/// clef's time, it came after that note, past the notes of the other voices it is for. It is
 /// drawn in a voice that has something end when it comes, if there is one.
 const CLEF_VOICE: (&str, &str) = (
     "    ListOfObjects staffLayers = staff->FindAllDescendantsByType(LAYER, false);\n",
@@ -379,7 +398,10 @@ const CLEF_BEFORE_GRACE: (&str, &str) = (
 );
 
 /// The silence between two notes of a voice was timed from its own start, not from the measure's: a
-/// clef that changes in it, or after it, was put past notes it is for.
+/// clef that changes in it, or after it, was put past notes it is for. Verovio cuts a silence at its
+/// clefs, but writes it in halves, quarters, eighths and so on, and drops what is left: cut where
+/// they do not add up (at a triplet's note), it was shorter, and what follows it early. It is then
+/// left whole, and the clef after it.
 const SPACE_FROM: (&str, &str) = (
     "        this->FillSpace(layer, m_durTotal - currTime, true);",
     "        this->FillSpace(layer, m_durTotal - currTime, true, currTime);",
@@ -391,7 +413,17 @@ const SPACE_CLEFS: (&str, &str) = (
                 processed = clefChange.m_scoreOnset;
             }",
     r"            const int until = clefChange.m_scoreOnset - offset;
-            if (until > processed && until < dur) {
+            const auto adds = [this](int time) {
+                while (time > 0) {
+                    if (m_ppq <= 0) return false;
+                    const double quarters = pow(2, floor(log((double)time / m_ppq) / log(2)));
+                    const double part = m_ppq * std::min(quarters, 2.0);
+                    if (part != floor(part)) return false;
+                    time -= (int)part;
+                }
+                return true;
+            };
+            if (until > processed && until < dur && adds(until - processed) && adds(dur - until)) {
                 durs.push_back(until - processed);
                 processed = until;
             }",
@@ -404,19 +436,27 @@ const SPACE_PARTS: (&str, &str) = (
 
 const OCTAVE_STOP: (&str, &str) = (
     "            m_octDis[staffNum] = 0;",
-    "            m_octDis[staffNum] = 0;\n            t_octaveChanges.push_back({ staffNum, m_durTotal, 0 });",
+    "            m_octDis[staffNum] = 0;\n            t_octaveChanges.push_back({ staffNum, m_durTotal, 0, true });",
 );
 
 const OCTAVE_START: (&str, &str) = (
     "            m_octaveStack.push_back(octave);",
-    "            m_octaveStack.push_back(octave);\n            t_octaveChanges.push_back({ staffNum, m_durTotal, m_octDis[staffNum] });",
+    "            m_octaveStack.push_back(octave);\n            t_octaveChanges.push_back({ staffNum, m_durTotal, m_octDis[staffNum], false });",
 );
+
+const NOTE_READ: (&str, &str) = (
+    "    Fraction onset = m_durTotal; // keep note onsets for later\n",
+    "    Fraction onset = m_durTotal; // keep note onsets for later\n    DrawOctavesFrom(m_durTotal);\n",
+);
+
+/// The octave a note sounds at is said on each note of a staff with a line: Verovio would else move
+/// those that sound within what it draws.
 
 const NOTE_OCTAVE: (&str, &str) = (
     r"            if ((m_octDis[notationStaffN] != 0) || (m_octDis[staff->GetN()] != 0)) {
                 note->SetOct(octaveNum - m_octDis[notationStaffN]);",
     r"            const int octavesHere = OctavesAt(notationStaffN, m_durTotal);
-            if ((octavesHere != 0) || (OctavesAt(staff->GetN(), m_durTotal) != 0)) {
+            if ((octavesHere != 0) || (OctavesAt(staff->GetN(), m_durTotal) != 0) || OctavesChange(staff->GetN())) {
                 note->SetOct(octaveNum - octavesHere);",
 );
 
