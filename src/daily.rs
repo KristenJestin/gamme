@@ -286,7 +286,7 @@ impl Record {
         // One that ends after now was counted before the clock was set back: it says nothing of the
         // same hours come again.
         self.recent
-            .retain(|(_, to)| *to >= now.saturating_sub(REMEMBERED));
+            .retain(|(_, to)| (now.saturating_sub(REMEMBERED)..=now).contains(to));
         let known = self.recent.iter();
         let known = known.map(|(start, end)| (to.min(*end) - from.max(*start)).max(0));
         let new = (to - from - known.sum::<i64>()).max(0) as u64;
