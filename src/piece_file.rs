@@ -1193,7 +1193,7 @@ pub fn shown(text: &str) -> String {
                 selected = true;
                 // Nothing acts on it after a joiner.
                 letter = letter.filter(|_| selects);
-            } else if is_keycap(letter, c, &chars) || lays_out(letter, c, &chars) {
+            } else if is_keycap(letter, c, &chars) || lays_out(&shown, letter, c, &chars) {
                 shown.push(c);
             }
         } else {
@@ -1219,11 +1219,11 @@ fn is_keycap(letter: Option<char>, c: char, after: &Chars) -> bool {
 }
 
 /// Whether `c` places the hieroglyphs around it: one that opens a group has some after it, one that
-/// ends a group some before, and the others both.
-fn lays_out(letter: Option<char>, c: char, after: &Chars) -> bool {
+/// ends a group some before, and the others both. `letter` is the last of `before`, unless a space
+/// follows it.
+fn lays_out(before: &str, letter: Option<char>, c: char, after: &Chars) -> bool {
     let is_layout = |c: &char| matches!(c, '\u{13430}'..='\u{1343f}');
-    let is_hieroglyph =
-        |c: char| matches!(c, '\u{13000}'..='\u{1342f}' | '\u{13460}'..='\u{143fa}');
+    let is_hieroglyph = |c: char| matches!(c, '\u{13000}'..='\u{1342f}' | '\u{13443}'..='\u{13446}' | '\u{13460}'..='\u{143fa}');
     if !is_layout(&c) {
         return false;
     }
@@ -1231,7 +1231,9 @@ fn lays_out(letter: Option<char>, c: char, after: &Chars) -> bool {
     let ends = matches!(c, '\u{13438}' | '\u{1343d}' | '\u{1343f}');
     // A few may follow each other, not a whole text of them.
     let next = after.clone().take(8).find(|c| !is_layout(c));
-    (opens || letter.is_some_and(is_hieroglyph)) && (ends || next.is_some_and(is_hieroglyph))
+    let near = before.chars().rev().take(8).any(|c| !is_layout(&c));
+    (opens || (near && letter.is_some_and(is_hieroglyph)))
+        && (ends || next.is_some_and(is_hieroglyph))
 }
 
 /// Whether `c` does not show: what Unicode says is ignored when it is not known, and its characters

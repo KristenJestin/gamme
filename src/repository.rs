@@ -277,8 +277,10 @@ fn passes_for_gammes(read: &str) -> bool {
 fn as_read(name: &str, symbols: bool) -> String {
     let mut name = piece_file::shown(name);
     // “TM” and “SM” in raised letters: the mark, letter by letter.
-    for mark in ["\u{1d40}\u{1d39}", "\u{1d57}\u{1d50}", "\u{2e2}\u{1d50}"] {
-        name = name.replace(mark, "\u{2122}");
+    for first in ['\u{1d40}', '\u{1d57}', '\u{2e2}'] {
+        for m in ['\u{1d39}', '\u{1d50}'] {
+            name = name.replace(&format!("{first}{m}"), "\u{2122}");
+        }
     }
     let letters: String = name
         .chars()
@@ -355,9 +357,9 @@ fn small_letter(c: char) -> char {
         '\u{1d8f}' | '\u{2c65}' => 'a',
         '\u{188}' | '\u{255}' | '\u{a794}' => 'c',
         // The first is a c with a bar, which other alphabets' e look like.
-        '\u{a793}' | '\u{1d92}' | '\u{2c78}' | '\u{ab34}' => 'e',
+        '\u{a793}' | '\u{1d92}' | '\u{2c78}' | '\u{ab33}' | '\u{ab34}' => 'e',
         '\u{1d82}' => 'f',
-        '\u{a7a1}' => 'g',
+        '\u{a7a1}' | '\u{ab36}' => 'g',
         '\u{1d96}' => 'i',
         '\u{28d}' | '\u{1d86}' | '\u{ab3a}' => 'm',
         '\u{2c7a}' | '\u{a74d}' => 'o',

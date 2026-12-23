@@ -81,8 +81,8 @@ pub struct Job {
     /// The names of those that were here at some time since it started, whatever they came from, but
     /// for one the player asked for again once it was removed.
     here: HashSet<String>,
-    /// Those of `here` that are not any more, for its thread: removed before their turn, they are
-    /// left out.
+    /// Those of `here` removed since, for its thread, which leaves them out when their turn comes:
+    /// for good, as one asked for again is downloaded alone.
     gone: Arc<Mutex<HashSet<String>>>,
     pub running: bool,
     /// Tells it from another: the steps of one that was put away are not the next one's.
@@ -309,7 +309,14 @@ impl Shelf {
         if let Some(job) = &mut self.job {
             let here: HashSet<_> = here(&self.rows, &job.repository).collect();
             job.here.extend(here.iter().cloned());
-            *job.gone.lock().unwrap() = job.here.difference(&here).cloned().collect();
+            for key in job.here.difference(&here) {
+                job.gone.lock().unwrap().insert(key.clone());
+                // It waits for nothing: the player may ask for it again.
+                let place = (job.repository.clone(), key.clone());
+                if self.fetches.get(&place) == Some(&Fetch::Waiting) {
+                    self.fetches.remove(&place);
+                }
+            }
         }
     }
 
@@ -659,7 +666,13 @@ impl Shelf {
             }
             Step::Removed(key) => {
                 job.total -= 1;
-                self.fetches.remove(&(id, key));
+                let place = (id, key);
+                // Asked for again, it has a download of its own, or what that one said.
+                let its_own = self.alone.contains_key(&place)
+                    || matches!(self.fetches.get(&place), Some(Fetch::Failed(_)));
+                if !its_own {
+                    self.fetches.remove(&place);
+                }
             }
             Step::Failed(key, error) => {
                 let place = (id, key);
@@ -790,6 +803,12 @@ impl Shelf {
         let (Some(library), Some(piece)) = (self.library.clone(), piece.cloned()) else {
             return;
         };
+        // Now: its turn in a job may come before the library is read again.
+        if let Some(job) = &self.job {
+            let its = |row: &&Row| row.place.0 == job.repository && row.stand.piece() == Some(id);
+            let keys = self.rows.iter().filter(its).map(|row| row.place.1.clone());
+            job.gone.lock().unwrap().extend(keys);
+        }
         cx.spawn(async move |this, cx| {
             let title = piece.title.clone();
             let removed = cx
