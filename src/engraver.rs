@@ -673,8 +673,11 @@ fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
             .filter(|id| notes.contains(id));
         let text: String = fing
             .descendants()
-            .filter(|node| node.is_text())
-            .filter_map(|node| node.text())
+            .filter_map(|node| match node.tag_name().name() {
+                // Two fingers, each on its line, are not one number.
+                "lb" => Some("\n"),
+                _ => node.text().filter(|_| node.is_text()),
+            })
             .collect();
         if let Some((note, finger)) = note.zip(finger(&text)) {
             found.entry(note).or_insert((finger, 0)).1 += 1;

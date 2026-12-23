@@ -225,7 +225,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 54] = [
+const CORRECTIONS: [(&str, &str); 55] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -280,6 +280,7 @@ const CORRECTIONS: [(&str, &str); 54] = [
     WORD_PLACED,
     CHORD_PLACED,
     TEMPO_PLACED,
+    FINGERS_IN_LINES,
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
@@ -890,6 +891,27 @@ const CHORD_PLACED: (&str, &str) = (
 const TEMPO_PLACED: (&str, &str) = (
     "        const double timeStamp = (double)(m_durTotal + offset) * (double)m_meterUnit / (double)(4 * m_ppq) + 1.0;\n        Tempo *tempo",
     "        const double timeStamp = ((double)m_durTotal + offset) * (double)m_meterUnit / (double)(4 * m_ppq) + 1.0;\n        Tempo *tempo",
+);
+
+/// The fingers of a chord may be one fingering of several lines: its line break was kept as a
+/// character, which no font has, and they were drawn side by side (#248). Each is on a line of its
+/// own, as Verovio does of words.
+const FINGERS_IN_LINES: (&str, &str) = (
+    r"                    Text *text = new Text();
+                    text->SetText(UTF8to32(fingText));
+",
+    r"                    std::stringstream lines(fingText);
+                    std::string line;
+                    std::getline(lines >> std::ws, line);
+                    Text *text = new Text();
+                    text->SetText(UTF8to32(line));
+                    while (std::getline(lines >> std::ws, line)) {
+                        fing->AddChild(text);
+                        fing->AddChild(new Lb());
+                        text = new Text();
+                        text->SetText(UTF8to32(line));
+                    }
+",
 );
 
 const MEASURES_COUNTED: (&str, &str) = (
