@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{
     Button, Card, EmptyLine, Icon, ListCard, ListRow, Listing, Menu, PageHeader, Section, Toast,
-    Type as _, icon, palette, space, toast,
+    icon, palette, space, toast,
 };
 use gpui_kit::*;
 

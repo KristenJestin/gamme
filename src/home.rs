@@ -775,7 +775,7 @@ impl Home {
             return None;
         }
         let air = Air::of(window);
-        let most = air.pick([480., 560., 660., 800.]);
+        let most: f32 = air.pick([480., 560., 660., 800.]);
         // The page's sides and the card's.
         let sides = 2. * (32. + air.pick([28., 36., 48., 48.]));
         let wide = f32::from(window.viewport_size().width) - sides;

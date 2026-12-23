@@ -148,7 +148,8 @@ impl RenderOnce for Hello {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use super::{Air, Face, SENTENCE};
 
     #[test]
     fn a_page_has_the_sizes_its_window_has_room_for() {
