@@ -478,10 +478,13 @@ impl Transport {
         self.look_at_the_end(before, cx);
     }
 
-    /// The piece is about to be left, and no tick comes any more: what happened since the last one is
-    /// looked at, a run that ended or a pass of the ladder's.
+    /// The piece, or what the ladder plays of it, is about to be left, and its judge hears no tick any
+    /// more: what happened since the last one is looked at, a run that ended or a pass of the ladder's.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.look(cx);
+        if let Some(judge) = &mut self.judge {
+            judge.leave();
+        }
     }
 
     /// Plays what the ladder asks, from its first measure, with a judge of its own.
