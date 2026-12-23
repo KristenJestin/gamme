@@ -47,6 +47,7 @@ mod settings;
 mod shelf;
 mod shelf_view;
 mod soundfont;
+mod spelling;
 mod stars;
 mod tally;
 mod theme;
@@ -57,6 +58,8 @@ mod update;
 mod update_view;
 mod updates;
 mod wall_clock;
+mod warm_up;
+mod warm_up_view;
 mod web;
 
 use gpui_kit::*;

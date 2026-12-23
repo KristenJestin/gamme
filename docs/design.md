@@ -193,6 +193,23 @@ so that the hand learns them from the start.
 Posture, technique, the weight of the hand, pedalling and expression need a teacher or a good
 video course. Gamme says so in its help, and does not pretend otherwise.
 
+### 4.5 The warm-up on a passage's notes
+
+To read the notes of the passage practised before playing them: they light one by one on its own
+score, and the player strikes their keys.
+
+- **Out of order**, so that the tune does not say them, each once, as it is written: a key on two
+  staves, or under two names, is two notes. Twenty at most, a first guess. Only the hand is chosen, the
+  ladder's step's at first.
+- **No clock** is shown. A note found after more than 4 seconds (a first guess too) is right, and
+  named at the end as slow.
+- **A wrong key** is said by how far it was, a sharp or a flat forgotten by where it is written, and
+  the right key shows: the note waits for it, and comes back a little later.
+- **Its best result** is kept for each passage and hand. It gives no star, is no run and passes no
+  step; leaving it gives the ladder back as it was.
+- **Where**: a button of the ladder, for a piece with a score and with a keyboard plugged in.
+- **The names** are C D E, or do ré mi, as Settings says.
+
 ## 5. The game
 
 ### 5.1 Judgements
@@ -224,7 +241,8 @@ gone; each needs at least 90 % accuracy with wait off.
 
 ### 5.4 Progress
 
-Per piece: best score per speed, stars, the ladder's state (from v0.3), the history of runs. Kept
+Per piece: best score per speed, stars, the ladder's state (from v0.3), the best warm-ups (§4.5), the
+history of runs. Kept
 locally, never sent anywhere.
 
 ## 6. Playing a piece

@@ -6,6 +6,8 @@
 //!   tick ([`Rail::follow`]).
 //! - **Looking around** changes nothing that is played: a passage of the map shows its steps, a
 //!   step passed asks before it is practised again. Going on comes back to what is practised.
+//! - **The warm-up** on the notes of the passage practised (`warm_up.rs`) is offered where there is
+//!   a score to read; it needs a keyboard. It is the play screen's: the rail waits as it was.
 //! - **The look**: it is read and set, so its texts and controls are the kit's; only the three
 //!   boxes and the words of a step passed, which are won, are in the game's pixel art (`pixel.rs`).
 //! - **On a low window** only the steps scroll, to the one that counts: the passage stays above
@@ -56,6 +58,8 @@ pub enum Ask {
     Whole,
     /// Out of the ladder, paused, the player's own settings back.
     Leave,
+    /// Warm up on the notes of the passage practised.
+    WarmUp,
 }
 
 pub struct Rail {
@@ -68,6 +72,9 @@ pub struct Rail {
     /// How high the window must be for the falling notes to show under the score; none in the views
     /// that do not have both.
     notes_from: Option<Pixels>,
+    /// Whether a keyboard is there for the warm-up; none when the passage practised has no note to
+    /// read.
+    warm_up: Option<bool>,
     /// The passage looked at, when it is not the one practised.
     looking: Option<usize>,
     /// The step chosen in the passage shown, before it is practised.
@@ -100,6 +107,7 @@ impl Rail {
             names,
             engraved,
             notes_from: None,
+            warm_up: None,
             looking: None,
             picked: None,
             scroll: ScrollHandle::new(),
@@ -118,6 +126,20 @@ impl Rail {
             self.notes_from = from;
             cx.notify();
         }
+    }
+
+    /// Whether the warm-up is offered, and can be had ([`Rail::warm_up`]).
+    pub fn set_warm_up(&mut self, warm_up: Option<bool>, cx: &mut Context<Self>) {
+        if self.warm_up != warm_up {
+            self.warm_up = warm_up;
+            cx.notify();
+        }
+    }
+
+    /// The passage practised, by its place in the ladder: "Measures 9–12".
+    pub fn practised(&self) -> (usize, String) {
+        let passage = self.coach.ladder().practised().0;
+        (passage, self.title(passage))
     }
 
     /// Whether it is on screen: out of the ladder, it is not.
@@ -472,18 +494,31 @@ impl Rail {
                 .child(mute("rail-said", text.to_owned()))
                 .child(look_away(format!("Back to {back}")));
         }
+        let warm_up = || {
+            self.warm_up.map(|keyboard| {
+                Button::secondary("rail-warm-up", "Warm up on its notes")
+                    .leading(icons::KEYBOARD)
+                    .full_width()
+                    .disabled(!keyboard)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Ask::WarmUp)))
+            })
+        };
         if self.coach.mode() == Mode::Opening {
             let label = "Play the whole piece";
             return match ladder.learnt() {
-                true => below.children(notes_back()).child(whole(
-                    Button::primary("rail-whole", label).leading(Icon::Play),
-                )),
+                true => below
+                    .children(notes_back())
+                    .child(whole(
+                        Button::primary("rail-whole", label).leading(Icon::Play),
+                    ))
+                    .children(warm_up()),
                 false => below
                     .child(mute(
                         "rail-said",
                         "Three clean runs in a row pass a step.".to_owned(),
                     ))
                     .child(go_on("Start here".to_owned()))
+                    .children(warm_up())
                     .child(whole(Button::secondary("rail-whole", label))),
             };
         }
@@ -533,14 +568,12 @@ impl Rail {
         };
         // Two lines, so that what is under it does not move as the words change.
         let below = below.child(div().min_h(px(42.)).child(last));
-        match self.coach.at_standing() {
-            true => below,
-            false => below.child(
-                Button::secondary("rail-go-on", "Return where you were")
-                    .full_width()
-                    .on_click(cx.listener(|rail, _, _, cx| rail.go_on(cx))),
-            ),
-        }
+        let back = (!self.coach.at_standing()).then(|| {
+            Button::secondary("rail-go-on", "Return where you were")
+                .full_width()
+                .on_click(cx.listener(|rail, _, _, cx| rail.go_on(cx)))
+        });
+        below.children(back).children(warm_up())
     }
 
     /// The passages of each level, the whole piece above, the short ones below.

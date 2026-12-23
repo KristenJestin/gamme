@@ -1,6 +1,6 @@
 //! The settings page: the daily goal (`daily.rs`, which keeps it), MIDI (the output the piece sounds on, the input the keys come from), sound
 //! (which piano the built-in one plays, and the touch of your keys on it), the latency of your keys,
-//! the hit effects (a prototype, off by default, with their preview: `effects_preview.rs`),
+//! how the notes are named, the hit effects (a prototype, off by default, with their preview: `effects_preview.rs`),
 //! colours (Omarchy's or Gamme's) and the version, its channel and its updates (`update_view.rs`),
 //! from the kit's components. Opened from the home screen's header (`screens.rs`), which it replaces until "Back"
 //! (or Escape).
@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_design_system::{
-    Button, Field, Icon, PageHeader, Section, Select, SelectOption, Switch, Toast, Type as _,
-    palette, space, toast,
+    Button, Field, Icon, PageHeader, Section, Segmented, Select, SelectOption, Switch, Toast,
+    Type as _, palette, space, toast,
 };
 use gpui_kit::*;
 
@@ -33,6 +33,7 @@ use crate::effects_preview::Preview;
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{self, PortInfo, Ports};
 use crate::player::{Player, Sound};
+use crate::spelling::NoteNames;
 use crate::touch::Touch;
 use crate::updates::Updates;
 use crate::{appearance, goal_card, latency, paths, soundfont, update_view};
@@ -329,6 +330,14 @@ impl SettingsPage {
             self.settings.effects = effects;
             cx.set_global(effects);
             self.preview.update(cx, |_, cx| cx.notify());
+            self.keep(cx);
+        }
+    }
+
+    /// The next piece opened names its notes so.
+    fn choose_names(&mut self, names: NoteNames, cx: &mut Context<Self>) {
+        if self.read && self.settings.note_names != names {
+            self.settings.note_names = names;
             self.keep(cx);
         }
     }
@@ -720,6 +729,21 @@ impl Render for SettingsPage {
         };
         let version = update_view::section(&self.updates, self.read, on_checks, cx);
         let effects = self.effects(cx);
+        let this = cx.entity().downgrade();
+        let chosen = NoteNames::ALL
+            .iter()
+            .position(|names| *names == self.settings.note_names)
+            .unwrap_or(0);
+        let names = Segmented::new(
+            "settings-note-names",
+            "Note names",
+            NoteNames::ALL.map(|names| (names.id(), names.name())),
+            chosen,
+        )
+        .on_choose(move |index, _, cx| {
+            this.update(cx, |this, cx| this.choose_names(NoteNames::ALL[index], cx))
+                .ok();
+        });
 
         let back = {
             let this = cx.entity().downgrade();
@@ -819,6 +843,15 @@ impl Render for SettingsPage {
                             ),
                     )
                     .child(
+                        Section::new("settings-reading", "Reading")
+                            .sentence("How the warm-up of the practice ladder names the notes.")
+                            .child(Field::new(
+                                "settings-note-names-field",
+                                "Note names",
+                                div().flex().child(names),
+                            )),
+                    )
+                    .child(
                         Section::new("settings-effects", "Hit effects")
                             .sentence(
                                 "A prototype, to try: what a judgement does on the falling notes and \
@@ -857,6 +890,7 @@ mod tests {
     use crate::midi_in::{Keys, MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
     use crate::progress::Store;
+    use crate::spelling::NoteNames;
     use crate::update::testing::Fake;
     use crate::updates::Updates;
     use crate::{config, soundfont, theme};
@@ -915,6 +949,14 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| effects::current(cx)), strong);
         assert_eq!(config::read(&kept).unwrap().effects, strong);
+
+        // The names of the notes, for the next piece opened.
+        cx.update(|window, cx| window.click("settings-note-names-syllables", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            config::read(&kept).unwrap().note_names,
+            NoteNames::Syllables
+        );
 
         // The check for new versions, turned off here, is off at once and at the next start.
         assert!(updates.read_with(cx, |updates, _| updates.checks()));
