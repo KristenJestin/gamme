@@ -470,7 +470,8 @@ impl ScoreView {
                     .detach();
                 }
                 let old = std::mem::replace(&mut this.images, images);
-                this.retired.extend(old);
+                // Not at the next frame: the score may be hidden since, and draw none for long.
+                give_back(old, cx);
                 this.drawn = Some(look);
                 this.drawing = None;
                 cx.notify();
