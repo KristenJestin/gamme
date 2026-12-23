@@ -58,7 +58,7 @@ enum Screen {
     },
     Repositories {
         screen: Entity<RepositoriesPage>,
-        _back: Subscription,
+        _asked: [Subscription; 2],
     },
     Help {
         screen: Entity<HelpPage>,
@@ -88,7 +88,7 @@ impl Screen {
         match self {
             Screen::Pieces => "Pieces",
             Screen::Piece { .. } => "Piece",
-            Screen::Repositories { .. } => "Repositories",
+            Screen::Repositories { .. } => "More pieces",
             Screen::Settings { .. } => "Settings",
             Screen::Connect { .. } => "Connect your piano",
             Screen::About { .. } => "About",
@@ -130,7 +130,7 @@ pub struct Screens {
     updates: Entity<Updates>,
     /// Where the settings are kept.
     folders: Folders,
-    _asked: [Subscription; 10],
+    _asked: [Subscription; 12],
 }
 
 impl Screens {
@@ -191,6 +191,13 @@ impl Screens {
             window,
             |this, _, home::OpenPieces(level), window, cx| this.pieces(*level, window, cx),
         );
+        let open_yours = cx.subscribe_in(&home, window, |this, _, home::OpenYours, window, cx| {
+            this.home.update(cx, |home, cx| home.leave(cx));
+            this.pieces
+                .update(cx, |page, cx| page.enter_yours(window, cx));
+            this.screen = Screen::Pieces;
+            cx.notify();
+        });
         let import = cx.subscribe_in(&home, window, |this, _, home::Import(paths), window, cx| {
             this.pieces(None, window, cx);
             let paths = paths.clone();
@@ -202,6 +209,10 @@ impl Screens {
             window,
             |this, _, pieces_page::OpenRepositories, window, cx| this.repositories(window, cx),
         );
+        let pieces_piano =
+            cx.subscribe_in(&pieces, window, |this, _, _: &OpenPiano, window, cx| {
+                this.piano(window, cx)
+            });
         let open_help = cx.subscribe_in(&home, window, |this, _, home::OpenHelp, window, cx| {
             this.help(window, cx)
         });
@@ -227,9 +238,11 @@ impl Screens {
                 listen,
                 carry_on,
                 open_pieces,
+                open_yours,
                 import,
                 leave_pieces,
                 open_repositories,
+                pieces_piano,
                 open_help,
                 open_settings,
                 open_piano,
@@ -242,7 +255,7 @@ impl Screens {
         let from = match self.screen {
             Screen::Home => "Home",
             Screen::Pieces => "Pieces",
-            Screen::Repositories { .. } => "Repositories",
+            Screen::Repositories { .. } => "More pieces",
             _ => {
                 toast(Toast::success("Downloaded ").quoted_title(&piece.title), cx);
                 return;
@@ -279,14 +292,32 @@ impl Screens {
     fn leave_piece(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match std::mem::replace(&mut self.screen, Screen::Home) {
             Screen::Piece { from, focus, .. } if !matches!(*from, Screen::Home) => {
-                self.screen = *from;
+                self.return_to(*from, window, cx);
                 if let Some(focus) = focus {
                     window.focus(&focus, cx);
                 }
-                cx.notify();
             }
             _ => self.home(cx),
         }
+    }
+
+    /// Shows again, as it was left, the page another was opened from.
+    fn return_to(&mut self, from: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        match &from {
+            Screen::Pieces => self
+                .pieces
+                .update(cx, |page, cx| page.enter(None, window, cx)),
+            Screen::Piece { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
+            Screen::Repositories { screen, .. } => {
+                screen.update(cx, |page, cx| page.enter(window, cx));
+            }
+            Screen::Settings { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
+            Screen::Connect { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
+            Screen::About { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
+            _ => return self.home(cx),
+        }
+        self.screen = from;
+        cx.notify();
     }
 
     /// A piece to be listened to, from `at`: one never played has its page first, as it says how.
@@ -335,9 +366,12 @@ impl Screens {
             window,
             |this, _, repositories_page::Back, window, cx| this.pieces(None, window, cx),
         );
+        let piano = cx.subscribe_in(&screen, window, |this, _, _: &OpenPiano, window, cx| {
+            this.piano(window, cx)
+        });
         self.screen = Screen::Repositories {
             screen,
-            _back: back,
+            _asked: [back, piano],
         };
         cx.notify();
     }
@@ -478,8 +512,8 @@ impl Screens {
 
     /// Back from a page that is read or set, to where it was opened from.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.screen = std::mem::replace(&mut self.screen, Screen::Home).into_from();
-        self.shown_again(window, cx);
+        let from = std::mem::replace(&mut self.screen, Screen::Home).into_from();
+        self.return_to(from, window, cx);
     }
 
     /// Shows the page that `is` the one asked, if it is this one or under it: pages that lead to each
@@ -500,20 +534,9 @@ impl Screens {
         while !is(&self.screen) {
             self.screen = std::mem::replace(&mut self.screen, Screen::Home).into_from();
         }
-        self.shown_again(window, cx);
+        let page = std::mem::replace(&mut self.screen, Screen::Home);
+        self.return_to(page, window, cx);
         true
-    }
-
-    /// The page another one covered has the keyboard again.
-    fn shown_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.screen {
-            Screen::Piece { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
-            Screen::Settings { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
-            Screen::Connect { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
-            Screen::About { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
-            _ => self.home(cx),
-        }
-        cx.notify();
     }
 
     fn home(&mut self, cx: &mut Context<Self>) {
@@ -560,12 +583,16 @@ mod tests {
 
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{AppContext as _, SharedString, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{
+        AppContext as _, Modifiers, ScrollDelta, ScrollWheelEvent, SharedString, TestAppContext,
+        VisualTestContext, point, px, size,
+    };
 
     use super::Screens;
     use crate::midi_in::MidiIn;
     use crate::midi_out::testing::FakePorts;
-    use crate::repositories::testing::World;
+    use crate::repositories::OWN;
+    use crate::repositories::testing::{World, score};
     use crate::settings::Folders;
     use crate::shelf::Shelf;
     use crate::theme;
@@ -618,6 +645,8 @@ mod tests {
         let pages = [
             "home-settings",
             "piece-back",
+            "pieces-back",
+            "repositories-back",
             "settings-back",
             "connect-back",
             "about-back",
@@ -676,7 +705,14 @@ mod tests {
         for button in ["settings-connect", "piano-chip"] {
             there_and_back(cx, &[settings, (button, "connect-back")]);
         }
-        there_and_back(cx, &[settings, about, ("piano-chip", "connect-back")]);
+        let connect = ("piano-chip", "connect-back");
+        there_and_back(cx, &[settings, about, connect]);
+        let (pieces, lists) = (
+            ("home-choose", "pieces-back"),
+            ("repositories", "repositories-back"),
+        );
+        there_and_back(cx, &[pieces, connect]);
+        there_and_back(cx, &[pieces, lists, connect]);
     }
 
     #[gpui_kit::test]
@@ -749,6 +785,12 @@ mod tests {
         there_and_back(cx, &[settings]);
         let piece = format!("home-piece-{piece}");
         there_and_back(cx, &[(piece.as_str(), "piece-back"), settings]);
+        let (pieces, lists) = (
+            ("home-choose", "pieces-back"),
+            ("repositories", "repositories-back"),
+        );
+        there_and_back(cx, &[pieces, settings]);
+        there_and_back(cx, &[pieces, lists, settings]);
         // From About, the settings are those it was opened from.
         click_settled(cx, "home-settings");
         click_settled(cx, "settings-about");
@@ -785,6 +827,37 @@ mod tests {
             back(cx, "pieces-back");
             assert_eq!(shows(cx), "home-choose");
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_row_of_the_players_pieces_opens_them_the_last_played_first(cx: &mut TestAppContext) {
+        let world = World::new();
+        let library = world.library();
+        let mut ids = Vec::new();
+        for (name, played) in [("never", None), ("before", Some(10)), ("last", Some(20))] {
+            let file = world.home.path().join(format!("{name}.musicxml"));
+            std::fs::write(&file, score(name)).unwrap();
+            let piece = library.import(&file).unwrap();
+            if let Some(at) = played {
+                library.mark_played(&piece.id, at).unwrap();
+            }
+            ids.insert(
+                0,
+                gpui_kit::SharedString::from(format!("piece-{}", piece.id)),
+            );
+        }
+        let cx = window(&world, cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.click("home-all", cx));
+        cx.run_until_parked();
+        let places = cx.update(|window, _| {
+            let place = |id: gpui_kit::SharedString| {
+                let bounds = window.find(id).bounds();
+                (bounds.top(), bounds.left())
+            };
+            ids.into_iter().map(place).collect::<Vec<_>>()
+        });
+        assert!(places.is_sorted(), "{places:?}");
     }
 
     #[gpui_kit::test]
@@ -830,6 +903,55 @@ mod tests {
         assert_eq!(shows(cx), "pieces-back");
         cx.simulate_keystrokes("escape");
         assert_eq!(shows(cx), "home-settings");
+    }
+
+    #[gpui_kit::test]
+    fn back_from_a_piece_returns_to_the_same_list_at_the_same_place(cx: &mut TestAppContext) {
+        let world = World::new();
+        let keys: Vec<_> = (0..40).map(|key| key.to_string()).collect();
+        let scores: Vec<_> = keys.iter().map(|key| score(key)).collect();
+        let pieces: Vec<_> = keys
+            .iter()
+            .zip(&scores)
+            .map(|(key, bytes)| (key.as_str(), bytes.as_slice()))
+            .collect();
+        world.publish(OWN, &pieces);
+        // Those added are in two lists, their level's having more: the one opened from comes back.
+        for (key, score) in keys.iter().zip(&scores).take(30) {
+            let file = world.home.path().join(format!("{key}.musicxml"));
+            std::fs::write(&file, score).unwrap();
+            world.library().import(&file).unwrap();
+        }
+        let cx = window(&world, cx);
+        cx.simulate_resize(size(px(1_100.), px(700.)));
+        cx.run_until_parked();
+        let end = |cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollWheelEvent {
+                position: point(px(200.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        end(cx);
+        cx.update(|window, cx| window.click("home-all", cx));
+        cx.run_until_parked();
+        end(cx);
+        let add =
+            |cx: &mut VisualTestContext| cx.update(|window, _| window.find("import").bounds());
+        let before = add(cx);
+        // The last row in view, above the buttons.
+        cx.simulate_click(
+            point(px(200.), before.top() - px(50.)),
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.try_find("piece-back").is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(add(cx), before, "scrolled to where it was");
+        let yours = cx.update(|window, _| window.try_find("keep-level").is_none());
+        assert!(yours, "a level has a button of its own");
     }
 
     #[gpui_kit::test]

@@ -103,6 +103,61 @@ pub trait Display: Styled + Sized {
 
 impl<T: Styled> Display for T {}
 
+/// The top of a page that is a list or a text: its title and a line under it, on the left, the same in
+/// every window.
+#[derive(IntoElement)]
+pub struct Heading {
+    id: SharedString,
+    title: SharedString,
+    line: SharedString,
+}
+
+impl Heading {
+    /// The title is `id`, its line `<id>-line`.
+    pub fn new(
+        id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        line: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            line: line.into(),
+        }
+    }
+}
+
+impl RenderOnce for Heading {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = palette(cx);
+        let line = SharedString::from(format!("{}-line", self.id));
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .id(self.id)
+                    .aria_label(self.title.clone())
+                    .face(Face(36., 44.))
+                    .semibold()
+                    .text_color(p.text)
+                    .child(self.title)
+                    .test_support(),
+            )
+            .child(
+                div()
+                    .id(line)
+                    .aria_label(self.line.clone())
+                    .face(Face(17., 26.))
+                    .text_color(p.mute)
+                    .child(self.line)
+                    .test_support(),
+            )
+    }
+}
+
 /// The top of a page: its sentence, large, and a line under it, both centred.
 #[derive(IntoElement)]
 pub struct Hello {

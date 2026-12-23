@@ -1,32 +1,42 @@
-//! The repositories' pages: their list, with the dialogs that add one (its address, what it holds,
-//! then a yes) and remove one (what becomes of its pieces), and the page of each: where it comes
-//! from, its pieces by level, and the download of all of them.
+//! "More pieces from the web": the lists the pieces come from (the repositories, `repositories.rs`),
+//! and adding one, on the page itself: its address, what it holds, then a yes. Removing one asks what
+//! becomes of its pieces. "See its pieces" opens the page of one: its pieces by level, keeping all of
+//! them on this computer, and where they come from.
+//!
+//! The player reads "a list", never "a repository" (design §2).
 
-use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{
-    Button, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Menu, Modal, PageHeader,
-    RadioChoices, Section, Tabs, Type as _, follow_theme, icon, palette, space,
+    Button, Confirm, EmptyLine, Icon, RadioChoices, Type as _, follow_theme, palette, space,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::choice_bar::ChoiceBar;
+use crate::display::{self, Air, Display as _, Heading, surface};
+use crate::doc_page::OpenPiano;
 use crate::icons;
-use crate::long_card::LongCard;
 use crate::meter;
+use crate::notice::Notice;
+use crate::piano_here;
+use crate::piece_list::{Item, Pieces, is_tight};
+use crate::pieces_page::{in_words, level_name};
 use crate::repositories::{Found, Leaving, ListError, Repository};
-use crate::repository::LEVELS;
+use crate::repository::{AddressError, Entry, LEVELS};
 use crate::shelf::{Row, Shelf, pieces};
-use crate::shelf_view::{
-    LEVEL_NAMES, PieceDialogs, ago, credit_line, facts, has_menu, is_narrow, job_card, level_row,
-    level_row_kind, megabytes, summary,
-};
+use crate::shelf_view::{LEVEL_NAMES, ago, credit_line, facts, is_narrow, job_card, megabytes};
+use crate::top_bar::TopBar;
 use crate::web::{self, Cancel};
 
 /// The pages ask to go back to the pieces.
 pub struct Back;
+
+/// The widest these pages get, their sides included, but in a large window.
+const COLUMN: f32 = 860.;
+const LARGE: f32 = 980.;
 
 /// Which page is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,16 +45,15 @@ enum At {
     One(String),
 }
 
-/// The dialog that adds a repository.
+/// What is known of the address typed.
 #[derive(Default)]
 struct Adding {
-    open: bool,
     /// The way to stop the check under way.
     checking: Option<Cancel>,
     error: Option<ListError>,
-    /// What the address holds, to be said yes to. It stays while the dialog fades away.
+    /// What the address holds, to be said yes to.
     found: Option<Found>,
-    /// The yes was given: the repository is being kept.
+    /// The yes was given: the list is being kept.
     keeping: bool,
 }
 
@@ -59,24 +68,26 @@ struct Removing {
 
 pub struct RepositoriesPage {
     shelf: Entity<Shelf>,
-    dialogs: Entity<PieceDialogs>,
+    pieces: Entity<Pieces>,
     at: At,
-    /// The level shown of a repository, by its place in its tabs.
+    /// The level shown of a list, by its place in its bar.
     tab: usize,
-    menus: HashMap<String, Entity<Menu>>,
     address: Entity<InputState>,
     adding: Adding,
     removing: Option<Removing>,
+    /// Where the page shown is scrolled to: it is found there again after a piece's page.
+    scroll: ScrollHandle,
     focus: FocusHandle,
-    _watch: [Subscription; 2],
+    _watch: [Subscription; 3],
 }
 
 impl EventEmitter<Back> for RepositoriesPage {}
+impl EventEmitter<OpenPiano> for RepositoriesPage {}
 
 const LEAVINGS: [Leaving; 3] = [Leaving::All, Leaving::Progress, Leaving::Nothing];
 
-/// The tabs of a repository's page: its levels that have a piece, then the pieces with none.
-fn tabs_of(source: &Repository) -> Vec<Option<u8>> {
+/// The levels of a list that have a piece, then none for its pieces without one.
+fn levels_of(source: &Repository) -> Vec<Option<u8>> {
     let has = |level: Option<u8>| source.entries().iter().any(|entry| entry.level == level);
     (1..=LEVELS)
         .map(Some)
@@ -86,7 +97,7 @@ fn tabs_of(source: &Repository) -> Vec<Option<u8>> {
 }
 
 /// The words of its licences, when they are few.
-fn licences(source: &[crate::repository::Entry]) -> String {
+fn licences(source: &[Entry]) -> String {
     let mut all: Vec<&str> = Vec::new();
     for entry in source {
         if !all.contains(&entry.licence.as_str()) {
@@ -100,10 +111,52 @@ fn licences(source: &[crate::repository::Entry]) -> String {
     }
 }
 
+/// Why an address was not added, in the words of the page.
+fn why(error: &ListError) -> String {
+    match error {
+        ListError::Address(AddressError::Empty) => "Paste the address of a list first.".to_owned(),
+        ListError::Address(AddressError::NotAnAddress) => {
+            "This is not the address of a list of pieces.".to_owned()
+        }
+        ListError::Already => "You already have this list.".to_owned(),
+        ListError::TooMany => {
+            "You have as many lists as Gamme can keep. Remove one first.".to_owned()
+        }
+        ListError::Disk(why) => format!("The list could not be kept ({why})."),
+        error => error.to_string(),
+    }
+}
+
+/// What the page of the lists says of one, under its name.
+fn line_of(source: &Repository) -> String {
+    let count = pieces(source.entries().len());
+    if source.own() {
+        let levels = levels_of(source).into_iter().flatten().count();
+        return match (source.list.is_some(), levels) {
+            (false, _) => "Its pieces are not known yet. Comes with Gamme.".to_owned(),
+            (true, 0) => format!("{count}. Comes with Gamme."),
+            (true, 1) => format!("{count}, one level. Comes with Gamme."),
+            (true, levels) => format!(
+                "{count}, {} levels. Comes with Gamme.",
+                in_words(levels).to_lowercase()
+            ),
+        };
+    }
+    let from = source.address.short();
+    match &source.list {
+        None => format!("From {from}. Its pieces are not known yet."),
+        // Its address is its name.
+        Some(_) if source.takes_gammes_name() => {
+            format!("{count}. Shown by its address: it takes Gamme’s name. Not checked by Gamme.")
+        }
+        Some(_) => format!("{count}, from {from}. Not checked by Gamme."),
+    }
+}
+
 impl RepositoriesPage {
     pub fn new(shelf: Entity<Shelf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address = cx.new(|cx| {
-            let mut field = InputState::new(window, cx).placeholder("https://example.org/pieces/");
+            let mut field = InputState::new(window, cx).placeholder("Paste its address here");
             follow_theme(&mut field, cx);
             field
         });
@@ -113,15 +166,12 @@ impl RepositoriesPage {
                 window,
                 |this, _, event: &InputEvent, _, cx| match event {
                     InputEvent::PressEnter { .. } => this.check(cx),
-                    InputEvent::Change => {
-                        this.adding.error = None;
-                        cx.notify();
-                    }
+                    InputEvent::Change => this.forget(cx),
                     _ => {}
                 },
             );
         let watch = cx.observe(&shelf, |this, shelf, cx| {
-            // The page of a repository that is no longer there is the list.
+            // The page of a list that is no longer there is that of the lists.
             if let At::One(id) = &this.at
                 && shelf.read(cx).source(id).is_none()
             {
@@ -129,33 +179,48 @@ impl RepositoriesPage {
             }
             cx.notify();
         });
+        let pieces = cx.new(|cx| Pieces::new(shelf.clone(), cx));
+        let learned = cx.observe(&pieces, |_, _, cx| cx.notify());
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
-            dialogs: cx.new(|cx| PieceDialogs::new(shelf.clone(), cx)),
             shelf,
+            pieces,
             at: At::List,
             tab: 0,
-            menus: HashMap::new(),
             address,
             adding: Adding::default(),
             removing: None,
+            scroll: ScrollHandle::new(),
             focus,
-            _watch: [typed, watch],
+            _watch: [typed, watch, learned],
         }
+    }
+
+    /// The page is shown again as it was left, with the keyboard.
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pieces.update(cx, |pieces, cx| pieces.read(cx));
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn show(&mut self, id: &str, cx: &mut Context<Self>) {
         self.at = At::One(id.to_owned());
         self.tab = 0;
+        self.scroll.set_offset(Point::default());
         cx.notify();
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
+        self.pieces.update(cx, |pieces, cx| pieces.rest(cx));
         match self.at {
-            At::List => cx.emit(Back),
+            At::List => {
+                self.forget(cx);
+                cx.emit(Back);
+            }
             At::One(_) => {
                 self.at = At::List;
+                self.scroll.set_offset(Point::default());
                 cx.notify();
             }
         }
@@ -168,30 +233,22 @@ impl RepositoriesPage {
         }
     }
 
-    fn open_adding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.adding = Adding {
-            open: true,
-            ..Adding::default()
-        };
-        self.address.update(cx, |field, cx| {
-            field.set_value("", window, cx);
-            field.focus(window, cx);
-        });
-        cx.notify();
-    }
-
-    fn close_adding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.adding.open = false;
+    /// The address changed: what was said of the one before goes, its check too.
+    fn forget(&mut self, cx: &mut Context<Self>) {
+        // Said yes to, it is being kept, whatever is typed.
+        if self.adding.keeping {
+            return;
+        }
         if let Some(cancel) = self.adding.checking.take() {
             cancel.cancel();
         }
-        window.focus(&self.focus, cx);
+        self.adding = Adding::default();
         cx.notify();
     }
 
     /// Reads what the address typed holds, off the main thread.
     fn check(&mut self, cx: &mut Context<Self>) {
-        if !self.adding.open || self.adding.checking.is_some() || self.adding.found.is_some() {
+        if self.adding.checking.is_some() || self.adding.keeping {
             return;
         }
         let Some(repositories) = self.shelf.read(cx).checker() else {
@@ -199,8 +256,10 @@ impl RepositoriesPage {
         };
         let typed = self.address.read(cx).value().to_string();
         let cancel = Cancel::default();
-        self.adding.checking = Some(cancel.clone());
-        self.adding.error = None;
+        self.adding = Adding {
+            checking: Some(cancel.clone()),
+            ..Adding::default()
+        };
         cx.notify();
         cx.spawn(async move |this, cx| {
             let asked = cancel.clone();
@@ -209,7 +268,7 @@ impl RepositoriesPage {
             })
             .await;
             this.update(cx, |this, cx| {
-                // The dialog was closed meanwhile, and maybe opened again.
+                // Another address was typed meanwhile, and maybe looked at.
                 if cancel.cancelled() {
                     return;
                 }
@@ -225,30 +284,39 @@ impl RepositoriesPage {
         .detach();
     }
 
-    fn add(&mut self, cx: &mut Context<Self>) {
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(found) = self.adding.found.clone().filter(|_| !self.adding.keeping) else {
             return;
         };
         self.adding.keeping = true;
+        let typed = self.address.read(cx).value();
         cx.notify();
-        let this = cx.entity().downgrade();
+        let (this, window) = (cx.entity().downgrade(), window.window_handle());
         self.shelf.update(cx, |shelf, cx| {
             shelf.add(
                 found,
                 move |added, cx| {
                     this.update(cx, |this, cx| {
-                        this.adding.keeping = false;
-                        match added {
-                            Ok(id) => {
-                                this.adding.open = false;
-                                this.show(&id, cx);
-                            }
-                            Err(error) => {
-                                // Back to the address, with why.
-                                this.adding.found = None;
-                                this.adding.error = Some(error);
-                                cx.notify();
-                            }
+                        this.adding = Adding {
+                            // Back to the address, with why.
+                            error: added.as_ref().err().cloned(),
+                            ..Adding::default()
+                        };
+                        cx.notify();
+                        let address = this.address.clone();
+                        if added.is_ok() {
+                            cx.defer(move |cx| {
+                                window
+                                    .update(cx, |_, window, cx| {
+                                        address.update(cx, |field, cx| {
+                                            // Another may have been typed meanwhile.
+                                            if field.value() == typed {
+                                                field.set_value("", window, cx);
+                                            }
+                                        });
+                                    })
+                                    .ok();
+                            });
                         }
                     })
                     .ok();
@@ -288,369 +356,345 @@ impl RepositoriesPage {
         self.close_removal(cx);
     }
 
-    /// The menu of a repository, of its row or (`page`) of its page.
-    fn menu(&mut self, source: &Repository, page: bool, cx: &mut Context<Self>) -> Entity<Menu> {
-        let id = source.id.clone();
-        let name = format!("repository-{id}{}", if page { "-page" } else { "" });
-        if let Some(menu) = self.menus.get(&name) {
-            return menu.clone();
-        }
-        let this = cx.entity().downgrade();
-        let own = source.own();
-        let part = |part: &str| ElementId::Name(format!("{name}-{part}").into());
-        let (more, check, remove) = (part("more"), part("check"), part("remove"));
-        let menu = cx.new(|cx| {
-            let (shelf, asked) = (this.clone(), id.clone());
-            let menu = Menu::new(more, "Actions of this repository", cx).entry(
-                check,
-                "Check for changes",
-                Some(Icon::Restart),
-                move |_, cx| {
-                    shelf
-                        .update(cx, |this, cx| {
-                            this.shelf
-                                .update(cx, |shelf, cx| shelf.read_list(&asked, true, cx));
-                        })
-                        .ok();
-                },
-            );
-            match own {
-                true => menu,
-                false => menu.danger(remove, "Remove…", move |_, cx| {
-                    this.update(cx, |this, cx| this.ask_removal(&id, cx)).ok();
-                }),
-            }
-        });
-        self.menus.insert(name, menu.clone());
-        menu
+    /// A button that reads a list again.
+    fn read_again(&self, source: &Repository, words: &'static str, cx: &App) -> Button {
+        let (shelf, id) = (self.shelf.clone(), source.id.clone());
+        let reading = shelf.read(cx).is_reading(&id);
+        let words = if reading { "Looking…" } else { words };
+        Button::quiet(named(&source.id, "read"), words)
+            .disabled(reading)
+            .on_click(move |_, _, cx| {
+                shelf.update(cx, |shelf, cx| shelf.read_list(&id, true, cx));
+            })
     }
 
-    fn list(&mut self, now: u64, narrow: bool, cx: &mut Context<Self>) -> Div {
+    fn remove_button(&self, source: &Repository, cx: &mut Context<Self>) -> Button {
+        let id = source.id.clone();
+        Button::quiet(named(&source.id, "remove"), "Remove")
+            .on_click(cx.listener(move |this, _, _, cx| this.ask_removal(&id, cx)))
+    }
+
+    /// The lists there are.
+    fn lists(&self, now: u64, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);
         let sources = self.shelf.read(cx).sources.clone();
-        let mut card = ListCard::new("repositories-list");
-        for source in &sources {
-            let menu = self.menu(source, false, cx);
-            let (here, all) = self.shelf.read(cx).count(&source.id);
-            let this = cx.entity().downgrade();
-            let id = source.id.clone();
-            let count = match narrow {
-                true => format!("{here} of {all}"),
-                false => format!("{here} of {all} downloaded"),
-            };
-            let row = ListRow::new(
-                ElementId::Name(format!("repository-{id}").into()),
-                source.name().to_owned(),
-            )
-            .leading(icon(Icon::Service).text_color(p.faint))
-            .when(source.own(), |row| row.tag("default"))
-            .when(source.list.is_some(), |row| row.meta(count));
-            let row = match source.failed_at {
-                Some(at) if source.list.is_some() => {
-                    row.below(div().text_size(px(12.5)).text_color(p.fail).child(format!(
-                        "Did not answer {}. Its last list is used.",
-                        ago(now, at)
-                    )))
-                }
-                _ if source.list.is_none() => row.line("Its list was not read yet."),
-                _ if source.own() => row.line("Comes with Gamme"),
-                // Its address is its name already.
-                _ if source.takes_gammes_name() => {
-                    row.line("Shown by its address: it takes Gamme's name")
-                }
-                _ => row.line(source.address.short().to_owned()),
-            };
-            card = card.row(row.more(menu).on_click(move |_, _, cx| {
-                this.update(cx, |this, cx| this.show(&id, cx)).ok();
-            }));
-        }
-        let add = Button::secondary("add-repository", "Add")
-            .leading(Icon::Plus)
-            .tooltip("Add a repository by its address")
-            .on_click(cx.listener(|this, _, window, cx| this.open_adding(window, cx)));
-        let back = Button::quiet("repositories-back", "Pieces")
-            .leading(Icon::Previous)
-            .tooltip("Back to the pieces (Escape)")
-            .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
-        column()
-            .child(
-                PageHeader::new("repositories-header", "Repositories")
-                    .crumb(div().flex().child(back)),
-            )
-            .children(job_card(&self.shelf, cx))
-            .child(
-                Section::new("repositories", "Where pieces come from")
-                    .count(sources.len().to_string())
-                    .sentence(
-                        "A repository is a list of pieces on a web site. Gamme reads it, and sends \
-                         it nothing about you.",
+        let rows: Vec<_> = sources
+            .iter()
+            .enumerate()
+            .map(|(at, source)| {
+                let failed = source.failed_at.map(|at| {
+                    let then = match source.list.is_some() {
+                        true => " What it held before is still used.",
+                        false => "",
+                    };
+                    let words = format!("It did not answer {}.{then}", ago(now, at));
+                    div().text_color(p.fail).child(words)
+                });
+                let name = match source.own() {
+                    true => "Gamme’s pieces".to_owned(),
+                    false => source.name().to_owned(),
+                };
+                let end = div().flex_none().flex().items_center().gap(px(6.));
+                let end = match source.own() {
+                    true => end
+                        .when(source.failed_at.is_some(), |end| {
+                            end.child(self.read_again(source, "Try again", cx))
+                        })
+                        .child(div().text_color(p.mute).child("Always here")),
+                    false => {
+                        let id = source.id.clone();
+                        let see = Button::quiet(named(&source.id, "see"), "See its pieces")
+                            .on_click(cx.listener(move |this, _, _, cx| this.show(&id, cx)));
+                        end.child(see).child(self.remove_button(source, cx))
+                    }
+                };
+                div()
+                    .id(ElementId::Name(format!("repository-{}", source.id).into()))
+                    .aria_label(name.clone())
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(20.))
+                    .px(px(22.))
+                    .py(space::LG)
+                    .border_color(p.line)
+                    .when(at > 0, |row| row.border_t_1())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(220.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().medium().child(name))
+                            .child(
+                                div()
+                                    .face(display::SMALL)
+                                    .text_color(p.mute)
+                                    .child(line_of(source))
+                                    .children(failed),
+                            ),
                     )
-                    .action(add)
-                    .child(card),
-            )
+                    .child(end)
+                    .test_support()
+            })
+            .collect();
+        div()
+            .id("repositories-list")
+            .w_full()
+            .rounded(px(18.))
+            .bg(surface(&p))
+            .border_1()
+            .border_color(p.line)
+            .face(display::BODY)
+            .text_color(p.text)
+            .children(rows)
+            .test_support()
     }
 
-    fn one(
-        &mut self,
-        source: &Repository,
-        now: u64,
-        narrow: bool,
-        held: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    /// The address of another list, and what it holds.
+    fn adding(&self, cx: &mut Context<Self>) -> Div {
+        let p = palette(cx);
+        let Adding {
+            checking,
+            error,
+            found,
+            keeping,
+        } = &self.adding;
+        let checking = checking.is_some();
+        let input = div()
+            .id("adding-address")
+            .flex_1()
+            .min_w(px(220.))
+            .h(px(40.))
+            .px(px(14.))
+            .rounded(px(10.))
+            .bg(p.field)
+            .border_1()
+            .border_color(p.line2)
+            .flex()
+            .items_center()
+            .face(display::BODY)
+            .text_color(p.text)
+            .child(Input::new(&self.address))
+            .test_support();
+        let words = if checking { "Looking…" } else { "Look at it" };
+        // The main thing to do, until there is a yes to give.
+        let look = match found {
+            Some(_) => Button::secondary("adding-check", words),
+            None => Button::primary("adding-check", words),
+        };
+        let look = look
+            .disabled(checking || *keeping)
+            .on_click(cx.listener(|this, _, _, cx| this.check(cx)));
+        let under = if let Some(found) = found {
+            let from = found.address.short();
+            let add = Button::primary("adding-add", "Add these pieces")
+                .disabled(*keeping)
+                .on_click(cx.listener(|this, _, window, cx| this.add(window, cx)));
+            Notice::new(
+                "adding-found",
+                icons::BOOK,
+                format!("{}: {}", found.name(), pieces(found.list.pieces.len())),
+                format!(
+                    "From {from}. Gamme has not checked them. Only scores are taken from it, never \
+                     a program."
+                ),
+            )
+            .action(add)
+            .into_any_element()
+        } else if let Some(error) = error {
+            let said = why(error);
+            let publisher = error.for_publisher();
+            let publisher = publisher.map(|why| format!("For who publishes it: {why}."));
+            div()
+                .id("adding-error")
+                .aria_label(said.clone())
+                .face(display::BODY)
+                .child(div().text_color(p.fail).child(said))
+                .children(publisher.map(|why| div().text_color(p.mute).child(why)))
+                .child(div().text_color(p.mute).child("Nothing was added."))
+                .test_support()
+                .into_any_element()
+        } else {
+            div()
+                .face(display::BODY)
+                .text_color(p.mute)
+                .child(match checking {
+                    true => "Reading what it holds…",
+                    false => "You see what it holds before anything is added.",
+                })
+                .into_any_element()
+        };
+        section("Add a list", cx)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(input)
+                    .child(look),
+            )
+            .child(div().w_full().mt(px(14.)).child(under))
+    }
+
+    /// The page of the lists.
+    fn list(&self, now: u64, cx: &mut Context<Self>) -> Div {
+        let job = job_card(&self.shelf, cx).map(|job| div().w_full().mt(px(28.)).child(job));
+        let lists = self.lists(now, cx);
+        div()
+            .w_full()
+            .child(Heading::new(
+                "repositories-title",
+                "More pieces from the web",
+                "Other people publish lists of pieces. Add one by its address, and its pieces join \
+                 yours.",
+            ))
+            .children(job)
+            .child(div().w_full().mt(px(28.)).child(lists))
+            .child(self.adding(cx))
+    }
+
+    /// The page of a list.
+    fn one(&self, source: &Repository, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let id = source.id.clone();
-        let menu = self.menu(source, true, cx);
+        let list = source.list.as_ref();
+        let line = match list.and_then(|list| list.description.clone()) {
+            Some(description) => description,
+            None => line_of(source),
+        };
         let shelf = self.shelf.read(cx);
-        let (here, all) = shelf.count(&id);
+        let (_, all) = shelf.count(&id);
         let wanted = shelf.wanted(&id);
         let busy = shelf.job.as_ref().is_some_and(|job| job.running);
-        let back = Button::quiet("repository-back", "Repositories")
-            .leading(Icon::Previous)
-            .tooltip("Back to the repositories (Escape)")
-            .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
-        let mut header = PageHeader::new("repository-header", source.name().to_owned())
-            .crumb(div().flex().child(back))
-            .more(menu);
-        if wanted > 0 && !busy {
-            let label = match wanted == all {
-                true => format!("Download all {all}"),
-                false => format!("Download {wanted}"),
+        let keep = (wanted > 0 && !busy).then(|| {
+            let words = match (wanted == all, list) {
+                (true, Some(list)) => {
+                    let weight = megabytes(list.bytes());
+                    format!("Keep all {all} for offline ({weight})")
+                }
+                (_, _) if wanted == 1 => "Keep the last one for offline".to_owned(),
+                _ => format!("Keep the other {wanted} for offline"),
             };
             let (shelf, id) = (self.shelf.clone(), id.clone());
-            header = header.action(
-                "repository-download",
-                label,
-                Some(icons::DOWNLOAD),
-                move |_, cx| {
+            Button::secondary("repository-download", words)
+                .leading(icons::DOWNLOAD)
+                .on_click(move |_, _, cx| {
                     shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
-                },
-            );
-        }
-        let list = source.list.as_ref();
-        let standing = match here {
-            0 => list.map(|list| format!("{} in all.", megabytes(list.bytes()))),
-            here if here == all => Some("All are downloaded.".to_owned()),
-            here => Some(format!("{here} of {all} are downloaded.")),
+                })
+        });
+        let actions = div()
+            .w_full()
+            .mt(space::LG)
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(10.))
+            .children(keep)
+            .child(self.read_again(source, "Look for new pieces", cx))
+            .when(!source.own(), |row| {
+                row.child(self.remove_button(source, cx))
+            });
+
+        let levels = levels_of(source);
+        let content = if levels.is_empty() {
+            EmptyLine::new(
+                "repository-empty",
+                icons::MUSIC,
+                "Its pieces are not known yet: look for new pieces, above.",
+            )
+            .into_any_element()
+        } else {
+            let tight = is_tight(window);
+            let tab = self.tab.min(levels.len() - 1);
+            let this = cx.entity().downgrade();
+            let choose = move |at: usize, _: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| {
+                    this.tab = at;
+                    cx.notify();
+                })
+                .ok();
+            };
+            let mut bar =
+                ChoiceBar::new("repository-levels", "The level", tab, choose).tight(tight);
+            for level in &levels {
+                bar = match level {
+                    Some(level) => bar.choice(
+                        format!("repository-level-{level}"),
+                        level_name(usize::from(*level) - 1, tight),
+                    ),
+                    None => bar.choice("repository-level-none", "No level"),
+                };
+            }
+            let asks = match levels[tab] {
+                Some(level) => LEVEL_NAMES[usize::from(level) - 1].1,
+                None => "The list gives them no level.",
+            };
+            let rows = self.shelf.read(cx).rows().iter();
+            let rows = rows.filter(|row| row.place.0 == id && row.level == levels[tab]);
+            // Their page says whose they are.
+            let items = rows.map(|row| {
+                Item::Row(Row {
+                    from: None,
+                    ..row.clone()
+                })
+            });
+            let items = Rc::new(items.collect());
+            div()
+                .w_full()
+                .child(bar)
+                .child(
+                    div()
+                        .mt(px(14.))
+                        .mb(space::LG)
+                        .face(display::BODY)
+                        .text_color(p.mute)
+                        .child(asks),
+                )
+                .child(Pieces::grid(
+                    &self.pieces,
+                    "repository-list",
+                    items,
+                    window,
+                    cx,
+                ))
+                .into_any_element()
         };
-        let words: Vec<_> = list
-            .and_then(|list| list.description.clone())
-            .into_iter()
-            .chain(standing)
-            .collect();
-        // As wide as the page: it wraps in a narrow window.
-        let header = header.below(div().w_full().ui_text().text_color(p.mute).child(
-            match words.is_empty() {
-                true => "Its list was not read yet.".to_owned(),
-                false => words.join(" "),
-            },
-        ));
 
         let mut lines = Vec::new();
         if !source.own() {
             lines.push(("Address", source.address.as_str().to_owned()));
             lines.push((
                 "Checked by",
-                "Its publisher. Gamme has not checked these pieces.".to_owned(),
+                "Whoever publishes it. Gamme has not checked these pieces.".to_owned(),
             ));
         }
         if !source.entries().is_empty() {
             lines.push(("Licence", licences(source.entries())));
         }
         let credit = list.and_then(|list| list.credit.as_ref());
-        let origin = Section::new("repository-origin", "Source and licence")
+        let origin = section("Where they come from", cx)
             .child(facts("repository-origin", &lines, cx))
-            .when_some(credit, |section, credit| {
-                section.child(credit_line("repository-credit", credit, cx))
-            });
-
-        let tabs = tabs_of(source);
-        let mut section = Section::new("repository-pieces", "Pieces").count(all.to_string());
-        if tabs.is_empty() {
-            section = section.child(EmptyLine::new(
-                "repository-empty",
-                icons::MUSIC,
-                "Its pieces are shown here once its list is read: “Check for changes”, in the menu above.",
-            ));
-        } else {
-            let tab = self.tab.min(tabs.len() - 1);
-            let mut switch = Tabs::new("repository-levels", "The levels", tab);
-            for level in &tabs {
-                switch = match level {
-                    Some(level) => switch.tab(level.to_string(), format!("Level {level}")),
-                    None => switch.tab("none", "No level"),
-                };
-            }
-            let this = cx.entity().downgrade();
-            let switch = switch.on_choose(move |index, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.tab = index;
-                    cx.notify();
-                })
-                .ok();
-            });
-            let level = tabs[tab];
-            let rows: Vec<Row> = self
-                .shelf
-                .read(cx)
-                .rows()
-                .iter()
-                .filter(|row| row.place.0 == id && row.level == level)
-                // Its page says whose they are.
-                .map(|row| Row {
-                    from: None,
-                    ..row.clone()
-                })
-                .collect();
-            let said = summary(rows.iter(), self.shelf.read(cx), false);
-            let (name, asks) = match level {
-                Some(level) => LEVEL_NAMES[usize::from(level) - 1],
-                None => ("No level", "Its repository gives none."),
-            };
-            let shelf = self.shelf.read(cx);
-            let kinds = rows.iter().map(|row| level_row_kind(row, shelf, narrow));
-            let kinds = kinds.collect();
-            let held = held.and_then(|held| rows.iter().position(|row| has_menu(row, held)));
-            let (shelf, dialogs) = (self.shelf.clone(), self.dialogs.clone());
-            let card = LongCard::new("repository-list", kinds, move |index, room, cx| {
-                let row = rows.get(index)?;
-                let kept = room.unwrap_or_default();
-                let drawn = level_row(row, &shelf, kept, now, narrow, cx);
-                // A menu is drawn once: not in a row that is only measured, no higher with it.
-                if room.is_none() {
-                    return Some(drawn);
-                }
-                Some(drawn.more(PieceDialogs::row_menu(&dialogs, row, cx)))
-            })
-            .held(held);
-            section = section
-                .child(switch)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_baseline()
-                        .justify_between()
-                        .gap(space::SM)
-                        .text_size(px(13.))
-                        .text_color(p.mute)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(space::XS)
-                                .child(div().text_color(p.text).child(format!("{name}.")))
-                                .child(asks),
-                        )
-                        .child(div().mono(11.).text_color(p.faint).child(said)),
-                )
-                .child(card);
-        }
-        column()
-            .child(header)
-            .children(job_card(&self.shelf, cx))
+            .children(credit.map(|credit| {
+                div()
+                    .mt(space::MD)
+                    .child(credit_line("repository-credit", credit, cx))
+            }));
+        let job = job_card(&self.shelf, cx).map(|job| div().w_full().mt(space::XL).child(job));
+        div()
+            .w_full()
+            .child(Heading::new(
+                "repository-title",
+                source.name().to_owned(),
+                line,
+            ))
+            .child(actions)
+            .children(job)
+            .child(div().w_full().mt(space::XL).child(content))
             .child(origin)
-            .child(section)
-    }
-
-    fn adding(&self, cx: &mut Context<Self>) -> Modal {
-        let p = palette(cx);
-        let this = cx.entity().downgrade();
-        let dialog = |title: String| {
-            Modal::new("adding", title)
-                .open(self.adding.open)
-                .on_close(move |window, cx| {
-                    this.update(cx, |this, cx| this.close_adding(window, cx))
-                        .ok();
-                })
-        };
-        if let Some(found) = &self.adding.found {
-            let list = &found.list;
-            let mut levels: Vec<_> = list.pieces.iter().filter_map(|entry| entry.level).collect();
-            levels.sort_unstable();
-            let levels = match (levels.first(), levels.last()) {
-                (Some(low), Some(high)) if low == high => format!(", level {low}"),
-                (Some(low), Some(high)) => format!(", levels {low} to {high}"),
-                _ => String::new(),
-            };
-            let some: Vec<_> = list
-                .pieces
-                .iter()
-                .take(3)
-                .map(|entry| entry.title.as_str())
-                .collect();
-            let lines = [
-                ("Address", found.address.as_str().to_owned()),
-                (
-                    "Pieces",
-                    format!(
-                        "{}{levels}, {} in all",
-                        list.pieces.len(),
-                        megabytes(list.bytes())
-                    ),
-                ),
-                ("For example", some.join("; ")),
-                ("Licence", licences(&list.pieces)),
-            ];
-            let warning = div()
-                .flex()
-                .gap(space::SM)
-                .ui_text()
-                .text_size(px(13.))
-                .text_color(p.mute)
-                .child(icon(Icon::Warning).mt(px(3.)).text_color(p.mute))
-                .child(div().flex_1().min_w_0().child(
-                    "Gamme has not checked these pieces. It only takes score files from a \
-                     repository, never a program.",
-                ));
-            let mut dialog = dialog(format!("Add “{}”?", found.name()))
-                .takes_focus()
-                .child(facts("adding", &lines, cx))
-                .child(warning)
-                .action(
-                    Button::primary("adding-add", "Add repository")
-                        .disabled(self.adding.keeping)
-                        .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
-                );
-            if let Some(description) = &list.description {
-                dialog = dialog.sentence(description.clone());
-            }
-            return dialog;
-        }
-        let checking = self.adding.checking.is_some();
-        let input = div()
-            .h(px(34.))
-            .px(px(10.))
-            .rounded(px(8.))
-            .bg(p.field)
-            .border_1()
-            .border_color(p.field_line)
-            .flex()
-            .items_center()
-            .mono(12.5)
-            .child(Input::new(&self.address));
-        let error = self.adding.error.as_ref();
-        let publisher = error.and_then(ListError::for_publisher);
-        let hint = match (checking, error) {
-            (true, _) => "Reading the list…".to_owned(),
-            (false, None) => "Nothing is added before you have seen what it holds.".to_owned(),
-            (false, Some(_)) => match publisher {
-                Some(why) => format!("Nothing was added. For its publisher: {why}."),
-                None => "Nothing was added.".to_owned(),
-            },
-        };
-        dialog("Add a repository".to_owned())
-            .sentence("Paste the address its publisher gives.")
-            .child(
-                Field::new("adding-address", "Address", input)
-                    .hint(hint)
-                    .error(error.map(|error| error.to_string().into())),
-            )
-            .action(
-                Button::primary("adding-check", if checking { "Checking…" } else { "Check" })
-                    .disabled(checking)
-                    .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
-            )
     }
 
     fn removal(&self, cx: &mut Context<Self>) -> Confirm {
@@ -659,8 +703,8 @@ impl RepositoriesPage {
             None => ("", 0, Leaving::default(), false),
         };
         let action = match leaving {
-            _ if count == 0 => "Remove repository".to_owned(),
-            Leaving::All => "Remove repository".to_owned(),
+            _ if count == 0 => "Remove this list".to_owned(),
+            Leaving::All => "Remove this list".to_owned(),
             Leaving::Progress => format!("Remove it and {}", pieces(count)),
             Leaving::Nothing => format!("Remove it, {} and progress", pieces(count)),
         };
@@ -674,8 +718,8 @@ impl RepositoriesPage {
                     count => format!("Keep its {count} downloaded pieces"),
                 },
                 match count {
-                    1 => "It stays in your pieces, with its stars and progress.",
-                    _ => "They stay in your pieces, with their stars and progress.",
+                    1 => "It stays on this computer, with its stars and progress.",
+                    _ => "They stay on this computer, with their stars and progress.",
                 },
             )
             .choice(
@@ -716,7 +760,7 @@ impl RepositoriesPage {
             });
         let cancel = this.clone();
         let confirm = Confirm::new("remove-repository", format!("Remove “{name}”?"))
-            .sentence("Its list leaves Gamme. You can add it again by its address.")
+            .sentence("This list leaves Gamme. You can add it again by its address.")
             .action(action)
             .open(open)
             .on_confirm(move |_, cx| {
@@ -732,38 +776,69 @@ impl RepositoriesPage {
     }
 }
 
-/// The column of a page.
-fn column() -> Div {
-    div()
-        .w(space::COLUMN)
-        .max_w_full()
-        .min_h_full()
-        .px(space::XL)
-        .pt(space::XXXL)
-        .pb(space::XXXL)
-        .flex()
-        .flex_col()
-        .gap(space::XL)
+/// A part of what is shown of the list `id`.
+fn named(id: &str, part: &str) -> ElementId {
+    ElementId::Name(format!("repository-{id}-{part}").into())
+}
+
+/// A section of a page, under its title.
+fn section(title: &'static str, cx: &App) -> Div {
+    div().w_full().mt(px(34.)).child(
+        div()
+            .mb(px(14.))
+            .face(display::SECTION)
+            .semibold()
+            .text_color(palette(cx).text)
+            .child(title),
+    )
 }
 
 impl Render for RepositoriesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let drawn = meter::page("the repositories' page");
+        let drawn = meter::page("the pages of the lists");
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
-        let narrow = is_narrow(window);
         let source = match &self.at {
             At::List => None,
             At::One(id) => self.shelf.read(cx).source(id).cloned(),
         };
-        let held = self.dialogs.read(cx).held(window, cx);
-        let held = held.as_deref();
-        let (scroll, page) = match &source {
-            Some(source) => ("repository-page", self.one(source, now, narrow, held, cx)),
-            None => ("repositories-page", self.list(now, narrow, cx)),
+        let (scroll, back, to, page) = match &source {
+            Some(source) => (
+                "repository-page",
+                "repository-back",
+                "More pieces",
+                self.one(source, window, cx),
+            ),
+            None => (
+                "repositories-page",
+                "repositories-back",
+                "Pieces",
+                self.list(now, cx),
+            ),
         };
-        let (adding, removal) = (self.adding(cx), self.removal(cx));
+        let back = Button::quiet(back, to)
+            .leading(Icon::Previous)
+            .tooltip("Go back (Escape)")
+            .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
+        let this = cx.entity().downgrade();
+        let to_piano = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.pieces.update(cx, |pieces, cx| pieces.rest(cx));
+                cx.emit(OpenPiano);
+            })
+            .ok();
+        };
+        let chip = piano_here::chip(is_narrow(window), to_piano, cx);
+        let bar = TopBar::default().back(back).children(chip);
+        let removal = self.removal(cx);
+        let dialogs = self.pieces.read(cx).dialogs.clone();
+        // The pieces of a list have the room they have on their own page.
+        let air = Air::of(window);
+        let column = match &source {
+            Some(_) => air.column(),
+            None => px(air.pick([COLUMN, COLUMN, COLUMN, LARGE])),
+        };
         div()
             .id(scroll)
             .track_focus(&self.focus)
@@ -771,14 +846,28 @@ impl Render for RepositoriesPage {
             .size_full()
             .bg(palette(cx).bg)
             .overflow_y_scroll()
-            .flex()
-            .justify_center()
-            // As high as what it holds: stretched to the window, it would leave nothing to scroll.
-            .items_start()
-            .child(page)
-            .child(adding)
+            .track_scroll(&self.scroll)
+            .child(
+                // As high as what it holds: held to the window, it would leave nothing to scroll.
+                div()
+                    .w_full()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(bar)
+                    .child(
+                        div()
+                            .w(column)
+                            .max_w_full()
+                            .px(space::XXL)
+                            .pt(space::MD)
+                            .pb(px(64.))
+                            .child(page),
+                    ),
+            )
             .child(removal)
-            .child(self.dialogs.clone())
+            .child(dialogs)
             .children(drawn)
     }
 }
@@ -793,7 +882,7 @@ mod tests {
         VisualTestContext, point, px, size,
     };
 
-    use super::{At, RepositoriesPage};
+    use super::{At, RepositoriesPage, line_of, named, why};
     use crate::repositories::testing::{ADDRESS, Apart, World, score, until};
     use crate::repositories::{Leaving, OWN};
     use crate::shelf::{Play, Shelf};
@@ -814,7 +903,17 @@ mod tests {
         cx.run_until_parked();
     }
 
-    /// Scrolls from the top of the page to its end with the wheel, then clicks `id`, its last row.
+    fn has(id: impl Into<ElementId>, cx: &mut VisualTestContext) -> bool {
+        cx.run_until_parked();
+        cx.update(|window, _| window.try_find(id).is_some())
+    }
+
+    fn click(id: impl Into<ElementId>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.click(id, cx));
+        cx.run_until_parked();
+    }
+
+    /// Scrolls from the top of the page to its end with the wheel, then clicks `id`, which is there.
     fn click_last(id: &ElementId, (width, height): (f32, f32), cx: &mut VisualTestContext) {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
@@ -827,8 +926,7 @@ mod tests {
         };
         assert!(!seen(100_000.), "in view at first");
         assert!(seen(-100_000.), "{width} by {height}");
-        cx.update(|window, cx| window.click(id.clone(), cx));
-        cx.run_until_parked();
+        click(id.clone(), cx);
     }
 
     fn page<'a>(
@@ -844,52 +942,127 @@ mod tests {
         let repositories = world.repositories.clone();
         let shelf = cx.new(|cx| Shelf::with(Some(library), Some(repositories), Some(store), cx));
         let (page, cx) = cx.add_window_view(|window, cx| RepositoriesPage::new(shelf, window, cx));
-        cx.simulate_resize(size(px(900.), px(1_400.)));
+        cx.simulate_resize(size(px(1_100.), px(1_400.)));
         cx.run_until_parked();
         (page, cx)
     }
 
-    fn type_and_check(page: &Entity<RepositoriesPage>, typed: &str, cx: &mut VisualTestContext) {
+    /// Types an address, and looks at it.
+    fn look_at(page: &Entity<RepositoriesPage>, typed: &str, cx: &mut VisualTestContext) {
         page.update_in(cx, |page, window, cx| {
             page.address.update(cx, |field, cx| {
                 field.set_value(typed.to_owned(), window, cx)
             });
-            page.check(cx);
         });
-        cx.run_until_parked();
+        click("adding-check", cx);
     }
 
     #[gpui_kit::test]
-    fn a_repository_is_added_by_its_address_once_seen(cx: &mut TestAppContext) {
+    fn a_list_is_added_by_its_address_once_seen(cx: &mut TestAppContext) {
         let world = World::new();
         world.publish(ADDRESS, &[("e", &score("e"))]);
         let (page, cx) = page(&world, cx);
-        page.update_in(cx, |page, window, cx| page.open_adding(window, cx));
-        cx.run_until_parked();
-        type_and_check(&page, "http://example.org/", cx);
-        page.read_with(cx, |page, _| {
-            let error = page.adding.error.as_ref().unwrap().to_string();
-            assert!(error.contains("https://"), "{error}");
-        });
-        type_and_check(&page, "https://nowhere.example.org/", cx);
-        page.read_with(cx, |page, cx| {
-            let error = page.adding.error.as_ref().unwrap().to_string();
-            assert!(error.contains("does not answer"), "{error}");
-            assert_eq!(page.shelf.read(cx).sources.len(), 1);
-        });
-        type_and_check(&page, ADDRESS, cx);
+        look_at(&page, ADDRESS, cx);
+        assert!(has("adding-found", cx));
         page.read_with(cx, |page, cx| {
             assert_eq!(page.adding.found.as_ref().unwrap().list.pieces.len(), 1);
             assert_eq!(page.shelf.read(cx).sources.len(), 1, "not before the yes");
         });
-        page.update(cx, |page, cx| page.add(cx));
+        assert_eq!(world.repositories.list().len(), 1);
+        click("adding-add", cx);
+        assert!(!has("adding-found", cx));
+        let added = page.read_with(cx, |page, cx| {
+            assert_eq!(page.at, At::List);
+            assert_eq!(page.address.read(cx).value().to_string(), "");
+            page.shelf.read(cx).sources[1].clone()
+        });
+        assert_eq!(world.repositories.list().len(), 2);
+        assert_eq!(
+            line_of(&added),
+            "1 piece, from example.org/etudes. Not checked by Gamme."
+        );
+        // Its pieces, a click away.
+        click(named(&added.id, "see"), cx);
+        assert!(has("repository-list", cx));
+        assert!(has("repository-download", cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_address_typed_while_another_is_added_stays(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.publish(ADDRESS, &[("e", &score("e"))]);
+        let (page, cx) = page(&world, cx);
+        look_at(&page, ADDRESS, cx);
+        let next = "https://example.org/next/";
+        page.update_in(cx, |page, window, cx| {
+            page.add(window, cx);
+            page.address
+                .update(cx, |field, cx| field.set_value(next, window, cx));
+        });
         cx.run_until_parked();
         page.read_with(cx, |page, cx| {
-            assert!(!page.adding.open);
-            assert!(matches!(page.at, At::One(_)));
             assert_eq!(page.shelf.read(cx).sources.len(), 2);
+            assert_eq!(page.address.read(cx).value().to_string(), next);
         });
-        assert!(cx.update(|window, _| window.try_find("repository-download").is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn a_wrong_address_is_refused_and_says_why(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.give(
+            "https://example.org/broken/pieces-1.json",
+            Ok(b"<html>".to_vec()),
+        );
+        world.publish(ADDRESS, &[("e", &score("e"))]);
+        world.add();
+        let (page, cx) = page(&world, cx);
+        let refused = [
+            ("", "Paste the address"),
+            ("http://example.org/", "https://"),
+            ("https://127.0.0.1/", "private network"),
+            ("https://nowhere.example.org/", "does not answer"),
+            ("https://example.org/broken/", "not with a list of pieces"),
+            (ADDRESS, "already have this list"),
+        ];
+        for (typed, said) in refused {
+            look_at(&page, typed, cx);
+            assert!(has("adding-error", cx), "{typed}");
+            assert!(!has("adding-add", cx), "{typed}");
+            page.read_with(cx, |page, cx| {
+                let error = why(page.adding.error.as_ref().unwrap());
+                assert!(error.contains(said), "{typed}: {error}");
+                assert!(!error.contains("repositor"), "{error}");
+                assert_eq!(page.shelf.read(cx).sources.len(), 2);
+            });
+        }
+        assert_eq!(world.repositories.list().len(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn another_address_forgets_what_was_said_of_the_one_before(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.publish(ADDRESS, &[("e", &score("e"))]);
+        let (page, cx) = page(&world, cx);
+        // Changed while it is looked at.
+        page.update_in(cx, |page, window, cx| {
+            page.address
+                .update(cx, |field, cx| field.set_value(ADDRESS, window, cx));
+            page.check(cx);
+            page.forget(cx);
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, _| {
+            assert!(page.adding.found.is_none());
+            assert!(page.adding.error.is_none());
+        });
+        // Then once it was.
+        look_at(&page, ADDRESS, cx);
+        assert!(has("adding-found", cx));
+        page.update_in(cx, |page, window, cx| {
+            page.address.update(cx, |field, cx| field.focus(window, cx));
+        });
+        cx.simulate_input("x");
+        assert!(!has("adding-found", cx));
     }
 
     #[gpui_kit::test]
@@ -906,12 +1079,11 @@ mod tests {
         let own = own.unwrap().id;
         let slow = world.slow_down();
         let (page, cx) = page(&world, cx);
-        page.update_in(cx, |page, window, cx| page.open_adding(window, cx));
-        type_and_check(&page, ADDRESS, cx);
+        look_at(&page, ADDRESS, cx);
         until(cx, |_| slow.waiting.load(Relaxed) == 1);
         assert!(!slow.held.load(Relaxed), "the window waited for it");
 
-        // The library is read again, and another repository shown.
+        // The library is read again, and another list shown.
         let file = world.home.path().join("mine.musicxml");
         std::fs::write(&file, score("mine")).unwrap();
         world.library().import(&file).unwrap();
@@ -924,22 +1096,22 @@ mod tests {
             assert_eq!(page.shelf.read(cx).pieces.len(), 1);
             assert!(page.adding.checking.is_some());
         });
-        assert!(cx.update(|window, _| window.try_find("repository-download").is_some()));
+        assert!(has("repository-download", cx));
         assert!(!slow.held.load(Relaxed), "they waited for the address");
 
+        click("repository-back", cx);
         slow.answer();
         until(cx, |cx| {
             page.read_with(cx, |page, _| page.adding.found.is_some())
         });
-        page.update(cx, |page, cx| page.add(cx));
-        cx.run_until_parked();
+        click("adding-add", cx);
         page.read_with(cx, |page, cx| {
             assert_eq!(page.shelf.read(cx).sources.len(), 2);
         });
     }
 
     #[gpui_kit::test]
-    fn the_last_repository_of_a_long_list_is_scrolled_to_and_opened(cx: &mut TestAppContext) {
+    fn the_last_control_of_a_long_page_is_scrolled_to_and_clicked(cx: &mut TestAppContext) {
         let world = World::new();
         for index in 0..20 {
             let address = format!("https://example.org/{index}/");
@@ -948,18 +1120,24 @@ mod tests {
             world.repositories.add(&found.unwrap()).unwrap();
         }
         let (page, cx) = page(&world, cx);
+        for size in SIZES {
+            click_last(&"adding-check".into(), size, cx);
+            assert!(has("adding-error", cx), "{size:?}");
+            page.update(cx, |page, cx| page.forget(cx));
+        }
+        // The last list of them too.
         let last = page.read_with(cx, |page, cx| {
             page.shelf.read(cx).sources.last().unwrap().id.clone()
         });
-        let id = ElementId::Name(format!("repository-{last}").into());
         for size in SIZES {
-            click_last(&id, size, cx);
+            click_last(&named(&last, "see"), size, cx);
             page.read_with(cx, |page, _| assert_eq!(page.at, At::One(last.clone())));
             page.update(cx, |page, cx| page.back(cx));
+            cx.run_until_parked();
         }
     }
 
-    /// The page of a repository of `count` pieces of one level, its id, and those of their rows.
+    /// The page of a list of `count` pieces of one level, its id, and those of their rows.
     fn long<'a>(
         world: &World,
         count: usize,
@@ -989,7 +1167,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_last_piece_of_a_long_repository_is_scrolled_to_and_played(cx: &mut TestAppContext) {
+    fn the_last_piece_of_a_long_list_is_scrolled_to_and_played(cx: &mut TestAppContext) {
         let world = World::new();
         let (page, rows, cx) = long(&world, 1_000, cx);
         let played = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1008,7 +1186,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_repository_of_a_thousand_pieces_draws_those_in_view_alone(cx: &mut TestAppContext) {
+    fn a_list_of_a_thousand_pieces_draws_those_in_view_alone(cx: &mut TestAppContext) {
         let world = World::new();
         let (_, rows, cx) = long(&world, 1_000, cx);
         cx.simulate_resize(size(px(1_100.), px(700.)));
@@ -1019,31 +1197,27 @@ mod tests {
                 drawn.count()
             });
             // GPUI may keep two windows of rows around the one in view, to scroll through them.
-            assert!((1..100).contains(&drawn), "{drawn} drawn after {by}");
+            assert!((1..150).contains(&drawn), "{drawn} drawn after {by}");
         }
     }
 
     #[gpui_kit::test]
-    fn the_row_with_the_keyboard_keeps_it_out_of_view(cx: &mut TestAppContext) {
+    fn the_piece_with_the_keyboard_keeps_it_out_of_view(cx: &mut TestAppContext) {
         let world = World::new();
         let (page, rows, cx) = long(&world, 300, cx);
         cx.simulate_resize(size(px(1_100.), px(700.)));
         let menu = page.update(cx, |page, cx| {
-            let shelf = page.shelf.read(cx);
-            let mut there = shelf.rows().iter();
+            let mut there = page.shelf.read(cx).rows().iter();
             let row = there.find(|row| row.from.is_some()).unwrap().clone();
-            PieceDialogs::row_menu(&page.dialogs, &row, cx)
+            let dialogs = page.pieces.read(cx).dialogs.clone();
+            PieceDialogs::row_menu(&dialogs, &row, cx)
         });
-        let has = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
-            cx.update(|window, _| window.try_find(rows[0].clone()).is_some())
-        };
         menu.update_in(cx, |menu, window, cx| menu.open(window, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("escape");
         assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
         turn(-100_000., cx);
-        assert!(has(cx), "the keyboard's row is gone");
+        assert!(has(rows[0].clone(), cx), "the keyboard's row is gone");
         menu.update_in(cx, |menu, window, cx| menu.open(window, cx));
         cx.run_until_parked();
         cx.simulate_keystrokes("escape");
@@ -1054,45 +1228,24 @@ mod tests {
 
         // The keyboard elsewhere, it is a row as the others.
         page.update_in(cx, |page, window, cx| window.focus(&page.focus, cx));
-        assert!(!has(cx));
+        assert!(!has(rows[0].clone(), cx));
     }
 
     #[gpui_kit::test]
-    fn closing_the_dialog_forgets_the_check_under_way(cx: &mut TestAppContext) {
-        let world = World::new();
-        world.publish(ADDRESS, &[("e", &score("e"))]);
-        let (page, cx) = page(&world, cx);
-        page.update_in(cx, |page, window, cx| {
-            page.open_adding(window, cx);
-            page.address
-                .update(cx, |field, cx| field.set_value(ADDRESS, window, cx));
-            page.check(cx);
-            page.close_adding(window, cx);
-        });
-        cx.run_until_parked();
-        page.read_with(cx, |page, _| {
-            assert!(page.adding.found.is_none());
-            assert!(page.adding.error.is_none());
-        });
-    }
-
-    #[gpui_kit::test]
-    fn removing_one_keeps_its_pieces_unless_another_choice_is_made(cx: &mut TestAppContext) {
+    fn removing_a_list_keeps_its_pieces_unless_another_choice_is_made(cx: &mut TestAppContext) {
         let world = World::new();
         world.publish(ADDRESS, &[("e", &score("e"))]);
         let repository = world.add();
         world.all(&repository);
         let (page, cx) = page(&world, cx);
-        page.update(cx, |page, cx| {
-            page.show(&repository.id, cx);
-            page.ask_removal(&repository.id, cx);
+        click(named(&repository.id, "remove"), cx);
+        page.read_with(cx, |page, _| {
             let removing = page.removing.as_ref().unwrap();
             assert_eq!((removing.count, removing.leaving), (1, Leaving::All));
-            page.remove_asked(cx);
         });
-        cx.run_until_parked();
+        assert_eq!(world.repositories.list().len(), 2, "not before the yes");
+        click("remove-repository-action", cx);
         page.read_with(cx, |page, cx| {
-            assert_eq!(page.at, At::List);
             let shelf = page.shelf.read(cx);
             assert_eq!((shelf.sources.len(), shelf.pieces.len()), (1, 1));
         });

@@ -73,23 +73,25 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `main.rs` | The entry: arguments (`--help`, `--version`, `update`, `play`, a piece), the window and its theme |
 | `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help, the settings, the connection of a piano and About; the window's toasts |
 | `home.rs` | The home screen (design §8.1): one piece and one button, by what the library holds and whether a piano is there; the notice without one, the daily goal, the pieces played last, the levels; the update's button (Help goes in a "⋯" menu while one is offered) |
-| `pieces_page.rs` | The page of the pieces, today's lists until it is redrawn: the library's, those of the repositories by level, import (picker, drop); a restart waits for its imports and the downloads |
+| `pieces_page.rs` | "Choose a piece": the pieces by level, then the player's own, the last played first; adding a file (its dialog, the picker, a drop), keeping a level or all of Gamme's pieces here; a restart waits for its imports and the downloads |
+| `piece_list.rs` | The pieces as the pages list them, each once in a list, with what was done of it in words; what a click on one does; the card in two columns that makes and draws only those in view, waiting to be in the kit |
+| `choice_bar.rs`, `notice.rs` | A bar of a few choices, a plain notice with one button: waiting to be in the kit |
 | `piece_page.rs` | The page of a piece, before it is played: be guided, choose the hands or listen, with what was learned of it, its best scores and its stars |
 | `way.rs` | The ways into a piece, pure: what each has the play screen do as it opens (the ladder, the hands, the speed, the bars looped, whether it plays) |
-| `learning.rs` | Where the player stands in the pieces the home screen shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
+| `learning.rs` | Where the player stands in the pieces a page shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
 | `excerpt.rs` | A few bars of a score, engraved apart on one line, or cut out of its page after the clefs of their line, drawn off the main thread at the size of their room |
-| `display.rs` | The display sizes of the typeface, by the room the window has (`Air`), and the top of a page (`Hello`), waiting to be in the kit |
+| `display.rs` | The display sizes of the typeface, by the room the window has (`Air`), and the top of a page (`Hello`, centred, or `Heading`, over a list or a text), waiting to be in the kit |
 | `doc_page.rs` | A page that is read or set (`Doc`), its groups (`Group`) and their rows (`Row`), waiting to be in the kit: the settings, the connection of a piano and About are made of it |
 | `connect.rs` | The page that helps to connect a piano: what to do, and what is found meanwhile (none, one, a key of it heard, unplugged) |
 | `about.rs` | About: what Gamme is made with, by whom, under which licences; the only place that credits the piano's sound |
 | `main_button.rs` | The large main button, one a page at most, waiting to be in the kit |
 | `glow.rs` | The light of the accent behind the main card of a page, waiting to be in the kit |
-| `top_bar.rs` | The top of a page: the mark, then what the page gives |
+| `top_bar.rs` | The top of a page: the mark, or the way back, then what the page gives |
 | `piano_here.rs` | Whether a piano is connected, one answer for the window; the chip and the notice that say it, waiting to be in the kit; what hears a key for a page that only says so (`Ear`) |
 | `week.rs`, `ring.rs` | The seven days of a week with their names, and a ring that fills, waiting to be in the kit |
 | `shelf.rs` | The library and the repositories as the window knows them, one state for the home screen, the page of the pieces and the repositories' pages: what is here, what downloads, their work off the main thread |
-| `shelf_view.rs` | What the shelf's pieces look like: their rows, menus and dialogs (about, remove), the card of a whole repository's download |
-| `repositories_page.rs` | The repositories' pages: their list, adding one (checked, then confirmed), removing one, the page of each |
+| `shelf_view.rs` | What the pages say of the shelf's pieces beside their lists: their menus and dialogs (about, remove), the card of the download of several |
+| `repositories_page.rs` | "More pieces from the web": the repositories, which the player reads as lists, adding one on the page (looked at, then a yes), removing one, the page of each |
 | `repositories.rs` | The repositories in `$XDG_DATA_HOME/gamme/repositories`: Gamme's own (`OWN`) and those added, their lists kept, their pieces downloaded into the library, removal (`docs/repositories.md`) |
 | `repository.rs` | A repository's address and list, checked, pure |
 | `web.rs` | A file fetched from an address from outside: public `https` addresses only, redirects included, bounded |
@@ -101,7 +103,6 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `updates.rs` | Updating from the window: when it looks for a newer build, the download asked for, the channel chosen, the restart, nothing while a piece is open |
 | `update_view.rs` | What it looks like: the dialog of the main screen's button and the settings' rows about versions |
 | `progress_bar.rs` | A thin bar that fills, waiting to be in the kit |
-| `long_card.rs` | A card of many rows, the kit's `ListCard` to the pixel, that makes and draws only those in view (the levels and the long first list of the page of the pieces, a repository's page), waiting to be in the kit |
 | `desktop.rs` | The launcher entry and the icon, written by `update` as `install.sh` writes them |
 | `paths.rs` | `$XDG_STATE_HOME/gamme`, `$XDG_CONFIG_HOME/gamme`, `$XDG_CACHE_HOME/gamme`, `$XDG_DATA_HOME`, `$XDG_DATA_HOME/gamme` and the library's folder |
 | `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the notes' names, the check for new versions), written atomically, and the output they choose (`Settings::audio`) |
