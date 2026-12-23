@@ -1726,67 +1726,6 @@ mod tests {
         assert_eq!(together(&measures, &measures), [0, 2, 2]);
     }
 
-    /// Not a test, and here for a while.
-    #[test]
-    #[ignore]
-    fn how_long_slashes_take() {
-        let silent = |count: usize| {
-            slashes(count, 4).replace("<measure-style><slash type=\"start\"/></measure-style>", "")
-        };
-        for (name, score) in [
-            ("2,490 measures of rests", silent(2_490)),
-            ("2,490 measures of 4 slashes", slashes(2_490, 4)),
-            ("1,240 measures of 4 slashes", slashes(1_240, 4)),
-            ("249 measures of 40 slashes", slashes(249, 40)),
-        ] {
-            let started = std::time::Instant::now();
-            let ended = engraved_apart("a.musicxml", &score).map(|read| read.map(|_| ()));
-            println!("SLASHES {name}: {:?} {ended:?}", started.elapsed());
-        }
-    }
-
-    /// Not a test, and here for a while: what the published pieces are played as.
-    #[test]
-    #[ignore]
-    fn the_pieces_as_they_are_played() {
-        use sha2::Digest as _;
-        let cache = tempfile::tempdir().unwrap();
-        let engraver = Engraver::start(Some(cache.path().into()));
-        let scores = concat!(env!("CARGO_MANIFEST_DIR"), "/pieces/scores");
-        let mut files: Vec<_> = std::fs::read_dir(scores)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        files.sort();
-        for file in files {
-            let name = file.file_name().unwrap().to_string_lossy().into_owned();
-            let Ok((kind, score)) = crate::library::open_score(&file) else {
-                println!("PIECE {name} refused");
-                continue;
-            };
-            let engraved = engraver
-                .engrave_score(kind, String::from_utf8(score).unwrap())
-                .unwrap();
-            let timeline =
-                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
-                    .unwrap();
-            let mut all = sha2::Sha256::new();
-            for it in timeline.notes() {
-                let written = timeline.element(it).map(|id| &engraved.written[id]);
-                let line = format!(
-                    "{} {} {} {:?} {} {} {written:?}\n",
-                    it.key, it.on_ms, it.off_ms, it.hand, it.part, it.measure
-                );
-                all.update(line.as_bytes());
-            }
-            let sum: String = all.finalize()[..8]
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            println!("PIECE {name} {} {sum}", timeline.notes().len());
-        }
-    }
-
     /// Its reader runs the tools a text names, which open files.
     #[test]
     fn verovio_has_no_reader_of_humdrum() {
