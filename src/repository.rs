@@ -275,7 +275,14 @@ fn passes_for_gammes(read: &str) -> bool {
 /// A name as the eye reads it ([`alike`]): its words apart, its apostrophes kept, and its symbols
 /// the letters they look like (`symbols`) or spaces.
 fn as_read(name: &str, symbols: bool) -> String {
-    let letters: String = piece_file::shown(name)
+    let mut name = piece_file::shown(name);
+    // “TM” and “SM” in raised letters: the mark, letter by letter.
+    for first in ['\u{1d40}', '\u{1d57}', '\u{2e2}'] {
+        for m in ['\u{1d39}', '\u{1d50}'] {
+            name = name.replace(&format!("{first}{m}"), "\u{2122}");
+        }
+    }
+    let letters: String = name
         .chars()
         .filter(|c| !piece_file::is_unseen(*c) && !is_combining_mark(*c))
         .map(|c| letters(c, symbols))
@@ -338,16 +345,26 @@ fn plain(form: &str) -> Option<String> {
     (all && !plain.is_empty()).then(|| plain.to_ascii_lowercase())
 }
 
-/// The letter `c` is, for what Unicode's table takes for letters of their own: small capitals, two
-/// that it has other alphabets' m and e look like, and the letters between parentheses, in dark
-/// circles, in squares and of flags.
+/// The letter `c` is, for what Unicode's table takes for letters of their own: small capitals, one
+/// that it has other alphabets' m look like, those with a hook, a bar and the like of “Gamme” and
+/// of the start of [`CLAIMS`], and the letters between parentheses, in dark circles, in squares
+/// and of flags.
 fn small_letter(c: char) -> char {
     const CAPITALS: &str = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ";
     const LETTERS: &str = "abcdefghijklmnoprstuvwyz";
     let nth = |first: char| char::from(b'a' + (c as u32 - first as u32) as u8);
     match c {
-        '\u{28d}' => 'm',
-        '\u{a793}' => 'e',
+        '\u{1d8f}' | '\u{2c65}' => 'a',
+        '\u{188}' | '\u{255}' | '\u{a794}' => 'c',
+        // The first is a c with a bar, which other alphabets' e look like.
+        '\u{a793}' | '\u{1d92}' | '\u{2c78}' | '\u{ab33}' | '\u{ab34}' => 'e',
+        '\u{1d82}' => 'f',
+        '\u{a7a1}' | '\u{ab36}' => 'g',
+        '\u{1d96}' => 'i',
+        '\u{28d}' | '\u{1d86}' | '\u{ab3a}' => 'm',
+        '\u{2c7a}' | '\u{a74d}' => 'o',
+        '\u{27e}' | '\u{1d89}' | '\u{a7a7}' => 'r',
+        '\u{2c71}' | '\u{2c74}' | '\u{a75f}' => 'v',
         '\u{249c}'..='\u{24b5}' => nth('\u{249c}'),
         '\u{1f110}'..='\u{1f129}' => nth('\u{1f110}'),
         '\u{1f150}'..='\u{1f169}' => nth('\u{1f150}'),
@@ -764,6 +781,54 @@ mod tests {
         let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
         assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
         assert!(!is_gammes("Gamme \u{d7} Études"));
+    }
+
+    #[test]
+    fn a_name_in_hooked_or_barred_letters_passes_for_gammes() {
+        let names = [
+            "Ga\u{1d86}\u{1d86}e",
+            "Ga\u{ab3a}\u{ab3a}e",
+            "\u{a7a1}amme",
+            "\u{a7a0}AMME",
+            "G\u{2c65}mme",
+            "G\u{23a}MME",
+            "G\u{1d8f}mme",
+            "Gamm\u{1d92}",
+            "Gamm\u{2c78}",
+            "Gamm\u{ab34}",
+            "Gamm\u{ab33}",
+            "\u{ab36}amme",
+            "Gamme o\u{1d82}\u{1d82}icial",
+            "Gamme off\u{1d96}cial",
+            "Gamme offi\u{188}ial",
+            "Gamme offi\u{a794}ial",
+        ];
+        let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
+        assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
+    }
+
+    #[test]
+    fn a_trade_mark_in_raised_letters_does_not_make_gammes_name_another() {
+        let names = [
+            "Gamme\u{1d40}\u{1d39}",
+            "Gamme \u{1d40}\u{1d39}",
+            "The Gamme\u{1d40}\u{1d39} library",
+            "Gamme\u{1d57}\u{1d50}",
+            "Gamme\u{2e2}\u{1d50}",
+            "Gamme\u{2e2}\u{1d39}",
+            "Gamme\u{1d40}\u{1d50}",
+            "Gamme\u{1d57}\u{1d39}",
+        ];
+        let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
+        assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
+        // Raised letters that are no mark are read as any other.
+        for name in [
+            "Gamme n\u{1d52} 1",
+            "Gamme\u{2e2}",
+            "Gamme 1\u{2b3}\u{1d49}",
+        ] {
+            assert!(!is_gammes(name), "{name}");
+        }
     }
 
     #[test]
