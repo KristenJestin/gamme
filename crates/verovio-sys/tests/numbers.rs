@@ -91,7 +91,11 @@ fn the_score_drawn_apart() {
     for page in 1..=pages {
         ffi::render_to_svg(toolkit.as_mut(), page, false).unwrap();
     }
-    ffi::render_to_timemap(toolkit.as_mut(), "{}").unwrap();
+    // So is what our corrections stop as it is timed (`build.rs`).
+    match ffi::render_to_timemap(toolkit.as_mut(), "{}") {
+        Err(why) if why.what().contains("never end") => return,
+        timed => timed.unwrap(),
+    };
     ffi::render_to_midi(toolkit.as_mut()).unwrap();
     ffi::get_mei(toolkit.as_mut(), "{}").unwrap();
 }
@@ -187,6 +191,52 @@ fn a_word_far_ahead() {
 #[test]
 fn a_word_far_behind() {
     drawn("behind", &score("", &format!("{NOTE}{}", placed(i32::MIN))));
+}
+
+/// A chord's name and a tempo are placed as words are.
+#[test]
+fn a_chord_and_a_tempo_far_away() {
+    let mut scores = Vec::new();
+    for (chord, tempo, offset) in [
+        ("chord-ahead", "tempo-ahead", i32::MAX),
+        ("chord-behind", "tempo-behind", i32::MIN),
+    ] {
+        let offset = format!("<offset>{offset}</offset>");
+        let named = format!(
+            "<harmony><root><root-step>C</root-step></root><kind>major</kind>{offset}</harmony>"
+        );
+        let played = format!("<sound tempo=\"60\">{offset}</sound>");
+        scores.push((chord, score("", &format!("{NOTE}{named}"))));
+        scores.push((tempo, score("", &format!("{NOTE}{played}"))));
+    }
+    all_drawn(&scores);
+}
+
+/// Figures of measures with no note were placed one after another.
+#[test]
+fn figures_that_never_end() {
+    let figures = "<figured-bass><figure><figure-number>6</figure-number></figure><duration>1000000000</duration></figured-bass>".repeat(2);
+    let next = "</measure><measure number=\"2\">";
+    drawn("figures", &score("", &format!("{figures}{next}{figures}")));
+}
+
+/// A clef at the start of a measure is put at the end of the one before, whose length is counted.
+#[test]
+fn a_clef_after_a_measure_counted_in_millionths() {
+    let note = NOTE.replace("<duration>1<", "<duration>1000000<");
+    let clef = "<attributes><clef><sign>F</sign><line>4</line></clef></attributes>";
+    let time = "<time><beats>600</beats><beat-type>128</beat-type></time>";
+    let rest = format!("{note}{note}</measure><measure number=\"2\">{clef}{note}");
+    let score = score(time, &rest).replace("<divisions>1<", "<divisions>1000000<");
+    drawn("clef-millionths", &score);
+}
+
+/// A note after 5,000 measures of silence, each as long as a measure may be.
+#[test]
+fn a_note_after_a_silence_of_years() {
+    let start = "<time><beats>1000</beats><beat-type>1</beat-type></time><measure-style><multiple-rest>5000</multiple-rest></measure-style>";
+    let silent = "</measure><measure number=\"2\">".repeat(5_000);
+    drawn("years", &score(start, &format!("{silent}{NOTE}")));
 }
 
 /// Verovio counts by the first note then, which may be too short for it.
