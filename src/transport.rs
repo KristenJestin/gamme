@@ -1382,10 +1382,15 @@ mod tests {
             t.clear_loop(cx);
             assert_eq!(t.practice.looped(), None);
             t.look(cx);
-            assert!(t.end().is_some(), "the run has its end");
-            let run = t.judge.as_ref().unwrap().run();
-            assert_eq!(run.count(Grade::Missed), 1, "the last note");
-            assert_eq!(run.judgements().len(), NOTES / 2);
+            // The run's own end: without its loop, the judge may be on another run already.
+            let summary = t.end().expect("the run has its end").0;
+            let missed: Vec<_> = summary
+                .missed
+                .iter()
+                .map(|faults| (faults.measure, faults.missed))
+                .collect();
+            assert_eq!(missed, [(1, 1)], "the last note");
+            assert_eq!(summary.feat.accuracy, Some(80));
         });
     }
 
