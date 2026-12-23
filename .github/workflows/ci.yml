@@ -126,9 +126,17 @@ jobs:
             done
             echo "RESULT $name: $failed failed of $times"
           }
+          for look in old new; do
+            [ "$look" = new ] || export OLD_LOOK=1
+            [ "$look" = old ] || unset OLD_LOOK
+            echo "RESULT look: $look"
+            for storm in looks tests; do
+              "$bin" --ignored --nocapture --exact "update::tests::storm_of_$storm" 2>&1 |
+                grep -E '^(RESULT|the folder|test )|update.rs'
+            done
+          done
           repeat alone 60 --exact "$test"
-          repeat storm 60 --include-ignored --exact "$test" update::tests::storm_of_programs
-          repeat module 15 update::tests:: --skip looking_whether
+          repeat module 15 update::tests::
       - run: cargo test --locked
       # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
       # dependencies already compiled for the tests above. Stripped: the test copies and compares it
