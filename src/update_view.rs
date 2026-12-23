@@ -1,5 +1,6 @@
 //! What updating looks like (`updates.rs`), from the kit's components: the dialog the main screen's
-//! button opens, and the settings' "Version" section. Neither opens by itself.
+//! button opens, and the settings' "Version" section. Neither opens by itself. The main screen has one
+//! line of it: a channel lost by the update before this start.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -52,6 +53,16 @@ fn wrong(failure: &'static str, warning: &'static str, updates: &Updates, cx: &A
             .warning()
             .map(|words| warned(warning, words.into(), p.mute)),
     }
+}
+
+/// On the main screen, what the update before this start could not keep.
+pub fn lost_before(updates: &Updates, cx: &App) -> Option<Div> {
+    let p = palette(cx);
+    updates.lost_before().map(|words| {
+        warned("home-channel-lost", words.into(), p.mute)
+            .ui_text()
+            .text_color(p.mute)
+    })
 }
 
 fn bar(id: &'static str, updates: &Updates) -> Option<ProgressBar> {

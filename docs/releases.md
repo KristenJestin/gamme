@@ -378,7 +378,14 @@ sum checked before anything is replaced, no downgrade. `src/updates.rs` says whe
   in the dialog and in Settings.
 - **A beta channel that could not be kept** after a stable release taken on it (the state folder
   cannot be written) is said beside the update that is ready, in the dialog and in Settings: the
-  update worked, and Beta is to be chosen again after the restart, or stable is followed.
+  update worked, and Beta is to be chosen again after the restart, or stable is followed. **The next
+  start says it too**, once, on the main screen (after the piece, when it opens on one) and in
+  Settings, until a channel is chosen. As the state folder is the one that failed, the update leaves
+  a note in `$XDG_DATA_HOME/gamme/update-channel-lost.json`, which names the very file it put in
+  place (its inode and when it last changed). The note is removed as it is read, and says nothing in
+  doubt: when that file is not the one that runs (Gamme was installed again since), when a channel is
+  kept or may be, when one was chosen since, kept or not, or when the note cannot be removed. When it
+  cannot be written either, the next start says nothing.
 - **The channel** is chosen in Settings, Stable or Beta, and remembered as `--channel` does. A build
   newer than the channel's latest stays until a newer one is out. An alpha follows its branch, and
   **Use Stable** or **Use Beta** leaves it; another alpha is chosen from the command line.
