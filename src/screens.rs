@@ -90,7 +90,7 @@ impl Screens {
     }
 
     /// The home screen, on what the window shares.
-    fn with(
+    pub fn with(
         shelf: Entity<Shelf>,
         updates: Entity<Updates>,
         ports: Arc<dyn Ports>,
@@ -159,6 +159,11 @@ impl Screens {
         }
         let (ports, midi_in) = (self.ports.clone(), self.midi_in.clone());
         let screen = cx.new(|cx| PlayScreen::new(opening, ports, &midi_in, window, cx));
+        self.show(screen, cx);
+    }
+
+    /// A piece's screen, until its way back is asked for.
+    pub fn show(&mut self, screen: Entity<PlayScreen>, cx: &mut Context<Self>) {
         let back = cx.subscribe(&screen, |this, _, play_screen::Back, cx| this.home(cx));
         self.screen = Screen::Play {
             screen,
