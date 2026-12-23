@@ -464,7 +464,8 @@ impl Transport {
     }
 
     /// Pauses before another judge is made for the ladder, or out of it. A run played freely may
-    /// have ended since the last tick: it is kept.
+    /// have ended since the last tick: it is kept. The buffer being rendered may still end the piece
+    /// after this look; coming back to the ladder paused it well before.
     fn stop(&mut self, cx: &mut Context<Self>) {
         let before = PlayedBy::now(&self.player.clock);
         self.player.pause();
