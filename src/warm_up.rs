@@ -284,6 +284,11 @@ impl WarmUp {
         }
     }
 
+    /// Whether the last note is found, and nothing is left to ask: over but for [`FOUND`].
+    pub fn all_found(&self) -> bool {
+        !self.over && self.status == Status::Right && !self.missed && self.next.is_empty()
+    }
+
     /// Whether the time stands still, no keyboard being there.
     pub fn held(&self) -> bool {
         self.since.is_none()

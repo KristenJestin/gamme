@@ -420,10 +420,14 @@ pub fn column(shown: &Shown, act: &Act, cx: &App) -> impl IntoElement + use<> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use super::*;
-    use crate::spelling::{Accidental, Pitch};
+    // By name: the kit's own `test`, which a glob brings, would take the place of the usual one.
+    use super::{Shown, listed, words};
+    use crate::practice::Playing;
+    use crate::spelling::{Accidental, NoteNames, Pitch};
+    use crate::timeline::Hand;
+    use crate::warm_up::{Mark, Read, WarmUp};
 
     fn read(letter: u8, alter: i8, key: u8, place: Option<i16>) -> Read {
         Read {

@@ -480,6 +480,8 @@ struct Warming {
     best: Option<BestKept>,
     /// The number of this warm-up: what was asked for another does nothing to it.
     turn: u64,
+    /// The score's zoom before the first of them, given back as they are left.
+    zoom: f32,
     /// What gives way to the next note.
     _next: Option<Task<()>>,
 }
@@ -1258,6 +1260,14 @@ impl PlayScreen {
         let kept = self.progress.reading.get(&passage);
         let kept = kept.and_then(|hands| hands.get(hand_id(playing)));
         self.warmed += 1;
+        let zoom = match (&self.warming, &self.state) {
+            (Some(before), _) => before.zoom,
+            (None, State::Ready(ready)) => {
+                let score = ready.score.as_ref();
+                score.map_or(1., |score| score.read(cx).zoom())
+            }
+            _ => 1.,
+        };
         self.warming = Some(Warming {
             warm,
             part: only.is_some(),
@@ -1271,6 +1281,7 @@ impl PlayScreen {
                 best: *best,
             }),
             turn: self.warmed,
+            zoom,
             _next: None,
         });
         self.show_reading(cx);
@@ -1349,6 +1360,16 @@ impl PlayScreen {
         self.show_reading(cx);
     }
 
+    /// The warm-up is about to be left: one whose last note is found is over, and kept, without
+    /// waiting for that note to give way.
+    fn end_if_all_found(&mut self, cx: &mut Context<Self>) {
+        if let Some(warming) = &self.warming
+            && warming.warm.all_found()
+        {
+            self.next_note(warming.turn, cx);
+        }
+    }
+
     /// A warm-up is over: in the piece's progress, and kept off the main thread, with those that
     /// failed before.
     fn keep_reading(&mut self, of: (String, &'static str), best: Best, cx: &mut Context<Self>) {
@@ -1378,7 +1399,11 @@ impl PlayScreen {
                         && warming.warm.over()
                         && (&warming.passage, hand_id(warming.playing)) == (&passage, hand)
                     {
-                        warming.best = Some(kept);
+                        // One that failed to be saved before may be the best written now.
+                        warming.best = Some(BestKept {
+                            new_best: kept.new_best && kept.best == best,
+                            ..kept
+                        });
                     }
                 }
             },
@@ -1409,6 +1434,7 @@ impl PlayScreen {
 
     /// Another warm-up on the same passage; nothing changes when there is nothing to read.
     fn warm_up_again(&mut self, playing: Playing, only: Option<&[Read]>, cx: &mut Context<Self>) {
+        self.end_if_all_found(cx);
         let Some(warming) = &self.warming else {
             return;
         };
@@ -1418,13 +1444,17 @@ impl PlayScreen {
 
     /// Back to the piece and its ladder as they were.
     fn stop_warm_up(&mut self, cx: &mut Context<Self>) {
-        if self.warming.take().is_none() {
+        self.end_if_all_found(cx);
+        let Some(warming) = self.warming.take() else {
             return;
-        }
+        };
         let whole_under = self.hands_open.then_some(LOW);
         if let State::Ready(ready) = &self.state {
             if let Some(score) = &ready.score {
-                score.update(cx, |score, cx| score.set_whole_under(whole_under, cx));
+                score.update(cx, |score, cx| {
+                    score.set_zoom(warming.zoom, cx);
+                    score.set_whole_under(whole_under, cx);
+                });
             }
             if let Some(rail) = &ready.rail {
                 rail.update(cx, |rail, cx| rail.reveal(cx));
@@ -1856,8 +1886,10 @@ impl PlayScreen {
         );
     }
 
-    /// Keeps the run that ended since the transport's last tick, before this screen goes.
-    fn look_at_the_end(&self, cx: &mut Context<Self>) {
+    /// Keeps the run that ended since the transport's last tick, or the warm-up whose last note was
+    /// just found, before this screen goes.
+    fn look_at_the_end(&mut self, cx: &mut Context<Self>) {
+        self.end_if_all_found(cx);
         if let State::Ready(ready) = &self.state {
             ready.transport.update(cx, Transport::leave);
         }
@@ -1865,7 +1897,7 @@ impl PlayScreen {
 
     /// Asks for the way back, the run that just ended kept first: the window drops this screen as it
     /// hears it.
-    fn leave(&self, cx: &mut Context<Self>) {
+    fn leave(&mut self, cx: &mut Context<Self>) {
         self.look_at_the_end(cx);
         cx.emit(Back);
     }
@@ -5393,6 +5425,13 @@ mod tests {
             for key in ["v", "space", "h", "w", "n", "left"] {
                 table.press(key);
             }
+            // The score zooms, for the warm-up alone.
+            let zoom = |table: &mut Table<'_>| {
+                let score = table.score_view();
+                score.read_with(table.cx, |score, _| score.zoom())
+            };
+            table.press("-");
+            assert!(zoom(&mut table) < 1.);
             assert!(!table.playing() && table.has("warm-up"));
             match leave {
                 "escape" => table.press(leave),
@@ -5401,6 +5440,7 @@ mod tests {
             assert!(!table.has("warm-up") && table.has("rail") && table.has("transport"));
             assert!(table.has("play-hand-rows"), "the panel too");
             assert_eq!(table.stands(), before, "{leave}");
+            assert_eq!(zoom(&mut table), 1., "{leave}");
         }
         // Not over: nothing is kept.
         let kept = table.store.load(&table.id);
@@ -5417,13 +5457,93 @@ mod tests {
         assert!(table.playing());
         table.click("rail-warm-up");
         assert!(!table.playing());
-        table.read(|_| true);
+        // A judge hears nothing of a piece paused: with the clock going, only where the keys are
+        // sent keeps them from it.
+        let clock = table.clock();
+        clock.play();
+        let judged = |table: &mut Table<'_>| {
+            table.tick();
+            let transport = table.transport();
+            transport.read_with(table.cx, |t, _| t.judged().unwrap().1.len())
+        };
+        table.strike(127);
+        assert_eq!(judged(&mut table), 0);
         table.press("escape");
-        table.tick();
-        let transport = table.transport();
-        let judged = transport.read_with(table.cx, |t, _| t.judged().unwrap().1.len());
-        assert_eq!(judged, 0);
-        assert_eq!(table.clean(), 0);
+        table.strike(127);
+        assert_eq!(judged(&mut table), 1, "it hears again");
+    }
+
+    /// The last note of a warm-up without a fault is found, then `leave` before it gives way: the
+    /// result is kept.
+    fn warm_up_kept_once_left(cx: &mut TestAppContext, leave: impl FnOnce(&mut Table<'_>)) {
+        let mut table = to_read(cx, &[]);
+        table.click("rail-warm-up");
+        while table.warm().count() < 8 {
+            table.find(Duration::ZERO);
+        }
+        let last = table.warm().note().key;
+        table.strike(last);
+        assert!(table.warm().all_found() && !table.warm().over());
+        assert!(table.store.load(&table.id).reading.is_empty());
+        leave(&mut table);
+        let kept = table.store.load(&table.id).reading;
+        assert_eq!(kept["1-4"]["right"], Best { right: 8, of: 8 });
+    }
+
+    #[gpui_kit::test]
+    fn escape_as_the_last_note_is_found_keeps_the_warm_up(cx: &mut TestAppContext) {
+        warm_up_kept_once_left(cx, |table| {
+            table.press("escape");
+            assert!(!table.has("warm-up"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_hand_changed_as_the_last_note_is_found_keeps_the_warm_up(cx: &mut TestAppContext) {
+        warm_up_kept_once_left(cx, |table| {
+            table.click("warm-hand-left");
+            assert!(table.says("1 of 5"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_way_back_as_the_last_note_is_found_keeps_the_warm_up(cx: &mut TestAppContext) {
+        warm_up_kept_once_left(cx, |table| table.click("play-back"));
+    }
+
+    #[gpui_kit::test]
+    fn the_window_closed_as_the_last_note_is_found_keeps_the_warm_up(cx: &mut TestAppContext) {
+        warm_up_kept_once_left(cx, |table| {
+            table.cx.simulate_close();
+            table.quit();
+        });
+    }
+
+    /// The best was not saved, and is with the next warm-up, which is not as good.
+    #[gpui_kit::test]
+    fn a_warm_up_that_saves_a_better_one_is_not_said_the_best(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
+        let right = |table: &Table<'_>| table.store.load(&table.id).reading["1-4"]["right"];
+        table.click("rail-warm-up");
+        table.read(|note| note.key > 77);
+        assert_eq!(right(&table), Best { right: 6, of: 8 });
+        table.press("escape");
+
+        let file = table.progress_file();
+        let before = std::fs::read(&file).unwrap();
+        std::fs::write(&file, NEWER).unwrap();
+        table.click("rail-warm-up");
+        table.read(|_| false);
+        assert!(table.has("play-unsaved"));
+        table.press("escape");
+
+        std::fs::write(&file, before).unwrap();
+        table.click("rail-warm-up");
+        table.read(|note| note.key > 75);
+        assert!(table.says("5 of 8"));
+        assert_eq!(right(&table), Best { right: 8, of: 8 });
+        assert!(!table.says("Your new best!"));
+        assert!(table.says("Your best: 8 of 8."));
     }
 
     #[gpui_kit::test]

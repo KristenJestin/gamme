@@ -365,6 +365,16 @@ impl ScoreView {
         self.reveal(cx);
     }
 
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// Back to a zoom [`ScoreView::zoom`] gave.
+    pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.zoom = zoom;
+        cx.notify();
+    }
+
     /// `+` or `=`, `-`, `0`: zooms, and says whether the key was one of them.
     pub fn zoom_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let zoom = match key {
