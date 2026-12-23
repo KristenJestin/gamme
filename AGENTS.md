@@ -51,6 +51,8 @@ tools/commit-message.sh --range origin/dev..HEAD
   ```
 
   An empty `<piece>` (`""`) opens the home screen; the script's header lists its other settings.
+  It needs bubblewrap and Weston 15, and stops without them. `tools/test-capture.sh` tests it (CI's
+  `captures` job), with nothing built.
 - **Verovio's C++ (`crates/verovio-sys`, its sources a git submodule) is long to compile, once per
   profile.** CI keeps it (`docs/releases.md`, "What CI does"); a run that finds none is that much
   longer, and any change in that folder makes one. `git submodule update --init --depth 1` fetches
@@ -152,7 +154,8 @@ Besides `src/`:
   the icon and the palette are the maintainer's decision** (README, "Brand"): an agent never
   redraws them or picks other colours.
 - `tools/`:
-  - `capture.sh`: the window captured into a PNG, in a nested headless Weston; `xkeys.py` types
+  - `capture.sh`: the window captured into a PNG, in a nested headless Weston isolated from the
+    desktop, and `test-capture.sh`, its tests; `xkeys.py` types
     keys and clicks into its display;
   - `brand.py`: writes the mark's SVGs and the icon's SVG and PNGs from one pixel grid; edit the
     grid there and run `python3 tools/brand.py`, never a generated file;
@@ -193,7 +196,9 @@ Besides `src/`:
 - **Never open a window on the user's screen.** No test opens one (GPUI's tests use its own test
   platform). A screenshot, or a look at the running window, goes through `tools/capture.sh` (with
   CI's binary, see Commands): a nested headless Weston with its own bus, `HOME` and XDG folders,
-  never the user's session.
+  in a sandbox (bubblewrap) whose `/tmp` and `/run/user` are its own, never the user's session.
+  **Every headless run is isolated this way**: one that shares `/tmp` can take, then remove, the
+  desktop's X11 display.
 
 ## How the work is organised
 
