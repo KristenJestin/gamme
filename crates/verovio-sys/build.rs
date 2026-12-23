@@ -492,9 +492,11 @@ const SCORE_START: (&str, &str) = (
     "    t_octaveChanges.clear();\n    t_octavesBefore.clear();\n    t_notes.clear();\n    t_read.clear();\n    t_written = 0;\n    t_places.clear();\n    t_inSection = 0;\n    t_sectioned.clear();\n    pugi::xpath_node scoreMidiBpm = root.select_node(",
 );
 
+/// Figures are placed one after another until a note is read, and those of a measure with none went on
+/// from the measure before (#183): each measure starts again.
 const MEASURE_START: (&str, &str) = (
     "    // reset clef changed flag\n",
-    "    t_octaveChanges.clear();\n    t_notes.clear();\n    t_notesRead = 0;\n    t_lastTime = -1;\n    t_octavesBefore = m_octDis;\n    // reset clef changed flag\n",
+    "    m_durFb = 0;\n    t_octaveChanges.clear();\n    t_notes.clear();\n    t_notesRead = 0;\n    t_lastTime = -1;\n    t_octavesBefore = m_octDis;\n    // reset clef changed flag\n",
 );
 
 const CLEF_READ: (&str, &str) = (
@@ -831,12 +833,14 @@ const MEASURE_BY_PLACE: (&str, &str) = (
 ",
 );
 
+/// Two may have the same place, when the parts are silent for other numbers of measures: it is the first
+/// one's, which what the first part holds goes to.
 const MEASURE_PLACED: (&str, &str) = (
     "        section->AddChild(measure);\n        contentMeasure = measure;\n",
     r"        section->AddChild(measure);
         contentMeasure = measure;
         if ((int)t_places.size() <= i) t_places.resize(i + 1, NULL);
-        t_places[i] = measure;
+        if (!t_places[i]) t_places[i] = measure;
         ++t_inSection;
 ",
 );
