@@ -756,6 +756,11 @@ impl PlayScreen {
             arrived,
         });
         let attached = midi_in.attach(struck.clone());
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |this, cx| this.look_at_the_end(cx)).ok();
+            true
+        });
         let arrivals = cx.spawn(async move |this, cx| {
             while let Ok(arrival) = arrivals.recv().await {
                 let shown = this.update(cx, |this, cx| match arrival {
@@ -1172,7 +1177,8 @@ impl PlayScreen {
 
     /// Saves something with `write`, off the main thread, then hands what it says to `saved`; a
     /// failure is said in the header, as `what`, or in a toast once the screen is gone. The saves
-    /// may be heard in any order: an older one changes nothing of what a newer one said.
+    /// may be heard in any order: an older one changes nothing of what a newer one said. The app
+    /// quitting waits for it, for as long as GPUI lets it.
     fn save<T: Send + 'static>(
         &self,
         what: Unsaved,
@@ -1184,7 +1190,16 @@ impl PlayScreen {
         let title = self.title.clone();
         let library = self.opening.library.as_ref();
         let from = library.cloned();
+        // Closed once written, whatever came of it.
+        let (writing, over) = async_channel::bounded::<()>(1);
+        let quit = App::on_app_quit(cx, move |_| {
+            let over = over.clone();
+            async move {
+                over.recv().await.ok();
+            }
+        });
         let written = cx.background_executor().spawn(async move {
+            let _writing = writing;
             let (number, written) = write()?;
             let written = written.map_err(|error| {
                 eprintln!("gamme: {what:?} not saved: {error}");
@@ -1195,6 +1210,7 @@ impl PlayScreen {
             Some((number, written))
         });
         cx.spawn(async move |this, cx| {
+            let _quit = quit;
             let Some((number, written)) = written.await else {
                 return;
             };
@@ -1442,10 +1458,24 @@ impl PlayScreen {
         );
     }
 
+    /// Keeps the run that ended since the transport's last tick, before this screen goes.
+    fn look_at_the_end(&self, cx: &mut Context<Self>) {
+        if let State::Ready(ready) = &self.state {
+            ready.transport.update(cx, Transport::leave);
+        }
+    }
+
+    /// Asks for the way back, the run that just ended kept first: the window drops this screen as it
+    /// hears it.
+    fn leave(&self, cx: &mut Context<Self>) {
+        self.look_at_the_end(cx);
+        cx.emit(Back);
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
-            cx.emit(Back);
+            self.leave(cx);
             return;
         }
         let State::Ready(ready) = &self.state else {
@@ -1505,7 +1535,7 @@ impl PlayScreen {
                 .leading(Icon::Previous)
                 .tooltip("Back to the pieces (Escape)")
                 .on_click(move |_, _, cx| {
-                    this.update(cx, |_, cx| cx.emit(Back)).ok();
+                    this.update(cx, |this, cx| this.leave(cx)).ok();
                 })
         };
         let file = self
@@ -1872,7 +1902,9 @@ impl Render for PlayScreen {
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::any::Any;
+    use std::cell::Cell;
     use std::path::Path;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -1886,8 +1918,8 @@ mod tests {
     };
 
     use super::{
-        Anew, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen, State, Unsaved,
-        View,
+        Anew, Back, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen, State,
+        Unsaved, View,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
@@ -2301,6 +2333,13 @@ mod tests {
         fn press(&mut self, key: &str) {
             self.cx.simulate_keystrokes(key);
             self.cx.run_until_parked();
+        }
+
+        /// The app quits. Not by the context's own `quit`, which frees it: that is the test's end.
+        fn quit(&mut self) {
+            // Its bounded wait is a number of steps here, drawn at random: enough for a save.
+            self.cx.executor().set_block_on_ticks(1000..=1000);
+            self.cx.cx.update(|cx| cx.shutdown());
         }
 
         /// The transport's tick comes: the judge looks at the clock, and the rail hears it.
@@ -3162,6 +3201,82 @@ mod tests {
             table.click("rail-whole");
             assert!(table.playing());
         });
+    }
+
+    /// The piece left by `leave`, its screen gone before another tick: its run is kept, once.
+    fn kept_once_left(mut table: Table<'_>, leave: impl FnOnce(&mut Table<'_>)) {
+        // How many runs had ended as the way back was asked: the window drops the screen there.
+        let ended = Rc::new(Cell::new(None));
+        let (asked, screen) = (ended.clone(), table.screen.clone());
+        let _back = table.cx.update(|_, cx| {
+            cx.subscribe(&screen, move |screen, _: &Back, cx| {
+                asked.set(Some(screen.read(cx).runs));
+            })
+        });
+        drop(screen);
+        leave(&mut table);
+        let Table {
+            screen,
+            store,
+            id,
+            cx,
+            home: _home,
+        } = table;
+        let left = screen.downgrade();
+        cx.update(|window, cx| window.replace_root(cx, |_, cx| ToastStack::new(cx)));
+        drop(screen);
+        cx.run_until_parked();
+        assert!(left.upgrade().is_none(), "the screen is gone");
+        assert_eq!(ended.get(), Some(1), "the runs ended as the piece is left");
+        let kept = store.load(&id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 3), "the run is lost");
+    }
+
+    #[gpui_kit::test]
+    fn escape_within_the_tick_that_ends_the_piece_keeps_its_run(cx: &mut TestAppContext) {
+        kept_once_left(at_the_end_of_a_whole_run(cx), |table| table.press("escape"));
+    }
+
+    #[gpui_kit::test]
+    fn the_way_back_within_the_tick_that_ends_the_piece_keeps_its_run(cx: &mut TestAppContext) {
+        kept_once_left(at_the_end_of_a_whole_run(cx), |table| {
+            table.click("play-back")
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_run_whose_end_was_seen_is_kept_once_when_the_piece_is_left(cx: &mut TestAppContext) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        table.tick();
+        // Not by a key: the first Escape is the end's own, which it closes.
+        kept_once_left(table, |table| {
+            table.screen.update(table.cx, |screen, cx| screen.leave(cx));
+        });
+    }
+
+    /// The app quits right after: nothing else runs meanwhile.
+    #[gpui_kit::test]
+    fn the_window_closed_within_the_tick_that_ends_the_piece_keeps_its_run(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        table.cx.simulate_close();
+        table.quit();
+        let kept = table.store.load(&table.id);
+        assert_eq!((kept.history.len(), kept.stars), (1, 3), "the run is lost");
+    }
+
+    #[gpui_kit::test]
+    fn a_run_being_saved_as_the_app_quits_is_kept(cx: &mut TestAppContext) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        table.tick();
+        let transport = table.transport();
+        let summary = transport.read_with(table.cx, |t, _| t.end().unwrap().0.clone());
+        table
+            .screen
+            .update(table.cx, |screen, cx| screen.keep_run(&summary, cx));
+        table.quit();
+        assert_eq!(table.store.load(&table.id).history.len(), 2);
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
