@@ -1528,6 +1528,9 @@ mod tests {
                 // A glyph's own name comes before the one made for the page.
                 let kept = text.split('-').next().filter(|_| glyph);
                 shape.push(kept.unwrap_or_default().to_owned());
+            } else if index % 2 == 1 && text.contains("MilestoneEnd ") {
+                // Its class names its start.
+                shape.extend(text.split(' ').next().map(str::to_owned));
             } else if !text.contains("</style>") {
                 shape.push(text.to_owned());
             }
