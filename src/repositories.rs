@@ -709,13 +709,14 @@ impl Repositories {
         }
     }
 
-    /// Downloads those of `wanted` (names of its list) that are missing or changed, one after the
-    /// other, and says each step. One that fails does not stop the others, unless nobody answers
-    /// any more; a stop leaves what arrived.
+    /// Downloads those of `wanted` that are missing or changed, one after the other, and says each
+    /// step: each its name in the list, with the piece it was seen to be here as, which stays
+    /// removed when it is not there any more. One that fails does not stop the others, unless nobody
+    /// answers any more; a stop leaves what arrived.
     pub fn download_all(
         &self,
         repository: &Repository,
-        wanted: &[String],
+        wanted: &[(String, Option<String>)],
         cancel: &Cancel,
         mut said: impl FnMut(Step),
     ) {
@@ -723,11 +724,13 @@ impl Repositories {
         let entries: Vec<_> = repository
             .standings(&pieces)
             .into_iter()
-            .filter(|(entry, _)| wanted.contains(&entry.key))
-            .filter_map(|(entry, standing)| match standing {
-                Standing::Here(_) => None,
-                Standing::Changed(piece) => Some((entry, Some(piece.id.as_str()))),
-                Standing::Missing => Some((entry, None)),
+            .filter_map(|(entry, standing)| {
+                let (_, seen) = wanted.iter().find(|(key, _)| *key == entry.key)?;
+                match standing {
+                    Standing::Here(_) => None,
+                    Standing::Changed(piece) => Some((entry, Some(piece.id.as_str()))),
+                    Standing::Missing => Some((entry, seen.as_deref())),
+                }
             })
             .collect();
         let mut unanswered = 0;
@@ -1012,7 +1015,7 @@ pub(crate) mod testing {
             let wanted: Vec<_> = repository
                 .entries()
                 .iter()
-                .map(|entry| entry.key.clone())
+                .map(|entry| (entry.key.clone(), None))
                 .collect();
             let mut steps = Vec::new();
             self.repositories

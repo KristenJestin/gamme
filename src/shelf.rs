@@ -76,8 +76,8 @@ pub struct Job {
     pub failed: Vec<String>,
     /// Their names in its list.
     missed: HashSet<String>,
-    /// The names of those that had an older file here when it started.
-    changed: HashSet<String>,
+    /// The names of those that were here at some time since it started, whatever they came from.
+    here: HashSet<String>,
     pub running: bool,
     /// Tells it from another: the steps of one that was put away are not the next one's.
     number: usize,
@@ -299,6 +299,9 @@ impl Shelf {
                     .collect::<Vec<_>>()
             })
             .collect();
+        if let Some(job) = &mut self.job {
+            job.here.extend(here(&self.rows, &job.repository));
+        }
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -567,25 +570,20 @@ impl Shelf {
             );
             return;
         }
-        let wanted: Vec<Place> = self
+        // With the piece each is the new file of: gone by its turn, it was removed.
+        let wanted: Vec<(String, Option<String>)> = self
             .rows
             .iter()
             .filter(|row| row.place.0 == id && !matches!(row.stand, Stand::Here(_)))
-            .filter(|row| asked(row))
-            .map(|row| row.place.clone())
-            .filter(|place| !self.busy(place))
+            .filter(|row| asked(row) && !self.busy(&row.place))
+            .map(|row| (row.place.1.clone(), row.stand.piece().map(str::to_owned)))
             .collect();
         if wanted.is_empty() {
             return;
         }
-        let changed = self
-            .rows
-            .iter()
-            .filter(|row| row.place.0 == id && matches!(row.stand, Stand::Changed(_)))
-            .map(|row| row.place.1.clone())
-            .collect();
-        for place in &wanted {
-            self.fetches.insert(place.clone(), Fetch::Waiting);
+        for (key, _) in &wanted {
+            self.fetches
+                .insert((id.to_owned(), key.clone()), Fetch::Waiting);
         }
         let cancel = Cancel::default();
         self.jobs += 1;
@@ -597,18 +595,17 @@ impl Shelf {
             arrived: 0,
             failed: Vec::new(),
             missed: HashSet::new(),
-            changed,
+            here: here(&self.rows, id).collect(),
             running: true,
             number,
             cancel: cancel.clone(),
         });
         cx.notify();
-        let keys: Vec<_> = wanted.into_iter().map(|(_, key)| key).collect();
         let (send, steps) = async_channel::unbounded();
         let executor = cx.background_executor().clone();
         cx.background_executor()
             .spawn(web::apart(executor, move || {
-                repositories.download_all(&source, &keys, &cancel, |step| {
+                repositories.download_all(&source, &wanted, &cancel, |step| {
                     send.try_send(step).ok();
                 });
             }))
@@ -697,12 +694,13 @@ impl Shelf {
         }
     }
 
-    /// Downloads again what the last job did not get, but for a piece the player removed since.
+    /// Downloads again what the last job did not get, but for a piece the player removed since: one
+    /// that was here and is not any more.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = self.job.take_if(|job| !job.running) {
             self.forget_failures(&job.repository);
             let missed = |row: &Row| {
-                let removed = row.stand == Stand::Missing && job.changed.contains(&row.place.1);
+                let removed = row.stand == Stand::Missing && job.here.contains(&row.place.1);
                 job.missed.contains(&row.place.1) && !removed
             };
             self.download_those(&job.repository, missed, cx);
@@ -871,6 +869,13 @@ impl Shelf {
         })
         .detach();
     }
+}
+
+/// The names of a repository's pieces that are here, in `rows`.
+fn here(rows: &[Row], repository: &str) -> impl Iterator<Item = String> {
+    rows.iter()
+        .filter(move |row| row.place.0 == repository && row.stand != Stand::Missing)
+        .map(|row| row.place.1.clone())
 }
 
 /// Why a piece did not come, as a sentence, with what to look at.
