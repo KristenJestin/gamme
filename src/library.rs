@@ -235,6 +235,12 @@ impl Library {
         // Of the file as it came, for the same one to be known again.
         let sum = sum(&bytes);
         let id = id_of(&sum);
+        let unkept =
+            |error: io::Error| refuse(format!("could not be kept in the library ({error})"));
+        // Before the look: a download puts no same file there between it and the writing.
+        let _turn = config::private_folder(&self.root)
+            .and_then(|()| self.turn())
+            .map_err(unkept)?;
         if let Some(already) = self.with_file(&sum).or_else(|| self.piece(&id)) {
             return Err(refuse(format!(
                 "is already in the library, as “{}”",
@@ -254,10 +260,7 @@ impl Library {
             practice: None,
             source: None,
         };
-        config::private_folder(&self.root)
-            .and_then(|()| self.turn())
-            .and_then(|_turn| self.keep(piece, &score))
-            .map_err(|error| refuse(format!("could not be kept in the library ({error})")))
+        self.keep(piece, &score).map_err(unkept)
     }
 
     /// The piece whose file has this sum, imported or downloaded.
@@ -414,12 +417,21 @@ impl Library {
     }
 
     /// Removes a piece and its file. A piece that is not there is already removed. From then on it is
-    /// removed, even if its files cannot all go: [`Library::sweep`] tries again.
-    pub fn remove(&self, id: &str) -> io::Result<()> {
+    /// removed, even if its files cannot all go: [`Library::sweep`] tries again. `then` is called once
+    /// it has left, still in the library's turn, for what would bring it back to know before it can;
+    /// never when the removal fails.
+    pub fn remove_then(&self, id: &str, then: impl FnOnce()) -> io::Result<()> {
         let mut removal = self.removal()?;
         removal.take(&[id])?;
+        then();
         removal.done();
         Ok(())
+    }
+
+    /// [`Library::remove_then`], with nothing to do then.
+    #[cfg(test)]
+    pub fn remove(&self, id: &str) -> io::Result<()> {
+        self.remove_then(id, || ())
     }
 
     /// The removal of pieces together, all of them or none. It has the library's turn until it is

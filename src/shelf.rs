@@ -311,9 +311,12 @@ impl Shelf {
             job.here.extend(here.iter().cloned());
             for key in job.here.difference(&here) {
                 job.gone.lock().unwrap().insert(key.clone());
-                // It waits for nothing: the player may ask for it again.
+                // The job has nothing more to get for it: the player may ask for it again.
                 let place = (job.repository.clone(), key.clone());
-                if self.fetches.get(&place) == Some(&Fetch::Waiting) {
+                let fetch = self.fetches.get(&place);
+                if matches!(fetch, Some(Fetch::Waiting | Fetch::Getting))
+                    && !self.alone.contains_key(&place)
+                {
                     self.fetches.remove(&place);
                 }
             }
@@ -523,11 +526,12 @@ impl Shelf {
                 this.fetches.remove(&place);
                 match got {
                     Ok(piece) => {
-                        this.arrived(piece.clone());
+                        let id = piece.id.clone();
+                        this.arrived(piece);
                         // For its stars, if it was here before.
                         this.refresh(cx);
                         if play {
-                            cx.emit(Play(piece));
+                            this.play(&id, cx);
                         } else {
                             toast(Toast::success("Downloaded ").quoted_title(&title), cx);
                         }
@@ -559,7 +563,9 @@ impl Shelf {
     }
 
     /// Puts a piece just downloaded in place, before the library is read again.
-    fn arrived(&mut self, piece: Piece) {
+    fn arrived(&mut self, mut piece: Piece) {
+        // An older Gamme may have imported it meanwhile.
+        clean(&mut piece);
         self.arrivals += 1;
         self.pieces.retain(|other| other.id != piece.id);
         let at = self
@@ -803,22 +809,30 @@ impl Shelf {
         let (Some(library), Some(piece)) = (self.library.clone(), piece.cloned()) else {
             return;
         };
-        // Now: its turn in a job, or its file, may come before the library is read again.
-        for row in self.rows.iter().filter(|row| row.stand.piece() == Some(id)) {
-            if let Some(cancel) = self.alone.get(&row.place) {
-                cancel.cancel();
+        // Its downloads stop as it leaves, before its turn in a job, or its file, can come; a removal
+        // that fails leaves them be.
+        let places = self.rows.iter().filter(|row| row.stand.piece() == Some(id));
+        let places: Vec<Place> = places.map(|row| row.place.clone()).collect();
+        let alone: Vec<Cancel> = places
+            .iter()
+            .filter_map(|place| self.alone.get(place).cloned())
+            .collect();
+        let job = self.job.as_ref().map(|job| {
+            let its = places.iter().filter(|place| place.0 == job.repository);
+            let keys: Vec<String> = its.map(|place| place.1.clone()).collect();
+            (job.gone.clone(), keys)
+        });
+        let stop = move || {
+            alone.iter().for_each(Cancel::cancel);
+            if let Some((gone, keys)) = job {
+                gone.lock().unwrap().extend(keys);
             }
-        }
-        if let Some(job) = &self.job {
-            let its = |row: &&Row| row.place.0 == job.repository && row.stand.piece() == Some(id);
-            let keys = self.rows.iter().filter(its).map(|row| row.place.1.clone());
-            job.gone.lock().unwrap().extend(keys);
-        }
+        };
         cx.spawn(async move |this, cx| {
             let title = piece.title.clone();
             let removed = cx
                 .background_executor()
-                .spawn(async move { library.remove(&piece.id) })
+                .spawn(async move { library.remove_then(&piece.id, stop) })
                 .await;
             this.update(cx, |this, cx| {
                 match removed {

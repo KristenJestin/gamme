@@ -664,6 +664,10 @@ impl Repositories {
         if orphan || cancel.cancelled() {
             return Err(PieceError::Web(web::Error::Cancelled));
         }
+        // Even if it is there again: it was asked for again since, by another download.
+        if gone() {
+            return Err(PieceError::Removed);
+        }
         let source = source_of(repository, entry);
         let made;
         let spot = match of {
@@ -733,9 +737,9 @@ impl Repositories {
     /// Downloads those of `wanted` that are missing or changed, one after the other, and says each
     /// step: each its name in the list, with the piece it was seen to be here as, which stays
     /// removed when it is not there any more. One that is `gone` before its file is here, come and
-    /// removed meanwhile, stays removed too, and one that is here by its turn is not asked for. One
-    /// that fails does not stop the others, unless nobody answers any more; a stop leaves what
-    /// arrived.
+    /// removed meanwhile, stays removed too, whatever becomes of its file, and one that is here by its
+    /// turn is not asked for. One that fails does not stop the others, unless nobody answers any
+    /// more; a stop leaves what arrived.
     pub fn download_all(
         &self,
         repository: &Repository,
@@ -751,7 +755,10 @@ impl Repositories {
             .filter_map(|(entry, standing)| {
                 let (_, seen) = wanted.iter().find(|(key, _)| *key == entry.key)?;
                 match standing {
-                    Standing::Here(_) => None,
+                    Standing::Here(_) => {
+                        said(Step::Unwanted(entry.key.clone()));
+                        None
+                    }
                     Standing::Changed(piece) => Some((entry, Some(piece.id.as_str()))),
                     Standing::Missing => Some((entry, seen.as_deref())),
                 }
@@ -779,6 +786,7 @@ impl Repositories {
                 }
                 Err(PieceError::Web(web::Error::Cancelled)) => return,
                 Err(PieceError::Removed) => said(Step::Unwanted(entry.key.clone())),
+                Err(_) if gone(&entry.key) => said(Step::Unwanted(entry.key.clone())),
                 Err(error) => {
                     unanswered = match error {
                         PieceError::Web(web::Error::NoAnswer(_)) => unanswered + 1,
