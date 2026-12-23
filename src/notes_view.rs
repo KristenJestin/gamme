@@ -486,9 +486,8 @@ mod tests {
     use gpui_design_system::{Identity, Theme, palette};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, ScrollDelta,
-        ScrollWheelEvent, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
-        size,
+        AppContext as _, Context, Entity, IntoElement, Render, ScrollDelta, ScrollWheelEvent,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
     };
 
     use super::{Ask, Now, Want, end, marks, question};
