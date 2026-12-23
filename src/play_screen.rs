@@ -3298,15 +3298,20 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&metadata).unwrap(), "not json");
     }
 
-    /// It is not in the list, and what the player does then depends on where it came from.
-    #[gpui_kit::test]
-    fn a_damaged_piece_that_was_downloaded_is_to_be_downloaded_again(cx: &mut TestAppContext) {
-        let mut table = off_the_ladder(cx);
+    /// The piece on `table` comes from a repository of this name, which is here: its folder.
+    fn downloaded_from(table: &mut Table<'_>, name: &str) -> std::path::PathBuf {
+        use crate::library::{id_of, sum};
+        let address = "https://example.org/etudes/";
+        let id = id_of(&sum(address.as_bytes()));
+        let folder = table.home.path().join("repositories").join(&id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let about = format!(r#"{{"address":"{address}","added_at":1,"read_at":null}}"#);
+        std::fs::write(folder.join("about.json"), about).unwrap();
         table.screen.update(table.cx, |screen, _| {
             let (_, piece) = screen.opening.library.as_mut().unwrap();
             piece.source = Some(crate::library::Source {
-                repository: "0123456789abcdef01234567".into(),
-                repository_name: "Example Études".into(),
+                repository: id,
+                repository_name: name.into(),
                 key: "1".into(),
                 level: Some(1),
                 origin: "Written for this list".into(),
@@ -3315,6 +3320,14 @@ mod tests {
                 sha256: "0".repeat(64),
             });
         });
+        folder
+    }
+
+    /// It is not in the list, and what the player does then depends on where it came from.
+    #[gpui_kit::test]
+    fn a_damaged_piece_that_was_downloaded_is_to_be_downloaded_again(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        downloaded_from(&mut table, "Example Études");
         let metadata = table.home.path().join("library").join(&table.id);
         let metadata = metadata.join("piece.json");
         std::fs::write(&metadata, "not json").unwrap();
@@ -3329,6 +3342,47 @@ mod tests {
             "This practice choice was not saved: download this piece again; its hands and practice \
              are lost."
         ));
+    }
+
+    /// Its repository was removed while the piece was open, say: nothing can be downloaded from it.
+    #[gpui_kit::test]
+    fn a_damaged_piece_whose_repository_is_gone_says_which_one_to_add_back(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = off_the_ladder(cx);
+        let repository = downloaded_from(&mut table, "Example Études");
+        let metadata = table.home.path().join("library").join(&table.id);
+        let metadata = metadata.join("piece.json");
+        let text = std::fs::read_to_string(&metadata).unwrap();
+        std::fs::remove_dir_all(repository).unwrap();
+
+        std::fs::write(&metadata, text.replacen("\"title\"", "\"tit", 1)).unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: add the repository “Example Études” back, download \
+             this piece again, then choose again."
+        ));
+        std::fs::write(&metadata, "not json").unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: add the repository “Example Études” back, then \
+             download this piece again; its hands and practice may be lost."
+        ));
+        // A name that says nothing, and one that passes for Gamme's, whose own is always here.
+        for name in ["", "Gamme's pieces"] {
+            table.screen.update(table.cx, |screen, _| {
+                let (_, piece) = screen.opening.library.as_mut().unwrap();
+                piece.source.as_mut().unwrap().repository_name = name.into();
+            });
+            table.press("h");
+            assert!(
+                table.says(
+                    "This practice choice was not saved: add its repository back, then download \
+                     this piece again; its hands and practice may be lost."
+                ),
+                "{name:?}"
+            );
+        }
     }
 
     #[gpui_kit::test]

@@ -1406,6 +1406,60 @@ mod tests {
         assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
     }
 
+    /// A change puts the file aside before it writes over it: when that write fails, the file is
+    /// there as it was for the next change.
+    #[test]
+    fn saves_that_fail_on_a_damaged_file_keep_one_copy_of_it() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        // A folder where the temporary file goes: the progress cannot be written, a copy can.
+        let blocked = format!("{ID}.json.{}.tmp", std::process::id());
+        fs::create_dir(store.folder.join(&blocked)).unwrap();
+        let copies = || {
+            let paths = fs::read_dir(&store.folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path());
+            paths
+                .filter(|path| path.to_string_lossy().contains(".unreadable-"))
+                .map(|path| (path.clone(), fs::read_to_string(path).unwrap()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let save_three_times = |id: &str, text: &str| {
+            fs::write(file(&store, id), text).unwrap();
+            for _ in 0..3 {
+                assert!(store.record(id, run(50, 1, 1)).is_err());
+                assert_eq!(fs::read_to_string(file(&store, id)).unwrap(), text);
+            }
+        };
+        save_three_times(ID, "not json 1");
+        let first = copies();
+        let texts: Vec<_> = first.values().collect();
+        assert_eq!(texts, ["not json 1"]);
+
+        // Another damage, of the same length, is another copy, and the first stays.
+        save_three_times(ID, "not json 2");
+        let both = copies();
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(
+            first
+                .iter()
+                .all(|(path, text)| both.get(path) == Some(text))
+        );
+        assert!(both.values().any(|text| text == "not json 2"));
+        save_three_times(ID, "not json 1");
+        assert_eq!(copies(), both, "kept already");
+
+        // Another piece's copy is not this one's.
+        fs::write(file(&store, OTHER), "not json 1").unwrap();
+        store.record(OTHER, run(50, 1, 1)).unwrap();
+        assert_eq!(copies().len(), 3);
+
+        fs::remove_dir(store.folder.join(blocked)).unwrap();
+        store.record(ID, run(50, 1, 1)).unwrap();
+        assert_eq!(store.load(ID).stars, 1);
+        assert_eq!(copies().len(), 3);
+    }
+
     #[test]
     fn progress_whose_forgetting_is_given_up_is_all_back() {
         let (_home, store) = state();
