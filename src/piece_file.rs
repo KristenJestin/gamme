@@ -609,7 +609,8 @@ fn mei_makes_sense(document: &Document) -> bool {
         // In hundredths, and said so: Verovio reads any other as nothing.
         if (element, attribute) == ("staffDef", "scale") {
             let number = value.trim().strip_suffix('%').unwrap_or_default();
-            let plain = number.chars().all(|c| c.is_ascii_digit() || c == '.');
+            let plain = number.chars().all(|c| c.is_ascii_digit() || c == '.')
+                && number.matches('.').count() <= 1;
             // What is drawn on a staff of no size is never far enough.
             return plain && (10..=1_000).contains(&whole(number));
         }
@@ -622,6 +623,7 @@ fn mei_makes_sense(document: &Document) -> bool {
             ("meterSig", "unit") | (_, "meter.unit") => 1..=1_024,
             // What is drawn as many times: lines, beams, and lines between a note and its staff.
             ("staffDef", "lines") => 0..=20,
+            (_, "bar.len") => 0..=200,
             ("fTrem", "beams" | "beams.float" | "slash") => 0..=8,
             (_, "loc") => -200..=200,
             (_, "tab.course") => 0..=100,

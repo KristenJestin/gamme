@@ -990,10 +990,10 @@ const BEAM_OF_NO_DURATION: (&str, &str) = (
 ",
 );
 
-/// None may be left.
+/// None may be left: the beam is of no measure then, and is not drawn.
 const BEAM_OF_NOTHING: (&str, &str) = (
-    "    firstSegment->SetBeginCoord(coord.front());\n",
-    "    if (coord.empty()) return FUNCTOR_CONTINUE;\n    firstSegment->SetBeginCoord(coord.front());\n",
+    "    BeamSpanSegment *firstSegment = beamSpan->GetSegment(0);\n",
+    "    if (beamSpan->m_beamElementCoords.empty()) return FUNCTOR_CONTINUE;\n    BeamSpanSegment *firstSegment = beamSpan->GetSegment(0);\n",
 );
 
 /// A rehearsal mark placed on what is not there starts nowhere.
