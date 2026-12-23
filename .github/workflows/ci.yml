@@ -110,6 +110,36 @@ jobs:
       # What build.rs takes from VEROVIO_LIBS.
       - run: cargo test -p verovio-sys --test kept --locked
       - run: cargo test --locked
+      # Temporary: the app made to let the folder go before the save, then only slow.
+      - name: The channel's test against an app that lets the folder go early
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, sys
+          path = 'src/update.rs'
+          whole = open(path).read()
+          slow = 'std::thread::sleep(Duration::from_millis(2500));'
+          install = 'replace(launcher, binary, name, &archive, watch, kept, flush)?;'
+          follow = 'let _held = hold(folder, &Watch::default())?;'
+          assert whole.count(install) == 1 and whole.count(follow) == 1
+          cases = {
+              'install, early after 2.5 s': (install, install + slow + 'drop(held); let held: Held = None;', False),
+              'follow, early after 2.5 s': (follow, follow + slow + 'drop(_held);', False),
+              'both held, 2.5 s slower': (None, None, True),
+          }
+          wrong = 0
+          for name, (old, new, passes) in cases.items():
+              text = whole.replace(old, new) if old else whole.replace(install, install + slow).replace(follow, follow + slow)
+              open(path, 'w').write(text)
+              run = subprocess.run(['cargo', 'test', '--locked', 'the_channel_is_kept_while'], capture_output=True, text=True)
+              said = run.stdout + run.stderr
+              good = '1 passed' in said if passes else 'the folder was let go before the channel was kept' in said
+              print(f'== {name}: exit {run.returncode}, as expected: {good}')
+              if not good:
+                  print(said[-3000:])
+              wrong += not good
+          open(path, 'w').write(whole)
+          sys.exit(wrong)
+          PY
       # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
       # dependencies already compiled for the tests above. Stripped: the test copies and compares it
       # again and again, and its symbols are most of its size.
