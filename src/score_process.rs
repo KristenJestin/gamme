@@ -354,7 +354,6 @@ fn socket() -> Option<UnixStream> {
     socket.peer_addr().ok()?;
     // When the computer itself runs out of memory, the system ends this process before any other:
     // never the window, nor another program. Before the call below, which gives the file to root.
-    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
     // Ended on a fault, it leaves no copy of its memory, 2 GiB at most, for the system to keep.
     // SAFETY: a system call on this process alone.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
