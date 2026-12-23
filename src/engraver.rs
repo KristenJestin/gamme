@@ -3566,12 +3566,20 @@ mod tests {
     /// What Verovio says of a character that no font it has draws.
     const NOT_DRAWN: &str = "using .notdef";
 
+    /// What it says of an element it leaves out of a score.
+    const NOT_READ: &str = "is not supported";
+
     /// A score engraved, and what its process said meanwhile on its standard error.
-    fn engraved_saying(cache: &Path, score: &str) -> (Engraved, String) {
+    fn engraved_saying(
+        cache: &Path,
+        kind: Kind,
+        score: &str,
+        layout: Layout,
+    ) -> (Engraved, String) {
         let said = tempfile::NamedTempFile::new().unwrap();
         let mut command = score_process::again();
         command.stderr(said.reopen().unwrap());
-        let asked = (Kind::MusicXml, score, Layout::Pages);
+        let asked = (kind, score, layout);
         let (limits, left) = (Limits::default(), Left::default());
         let engraved = score_process::engrave(command, limits, Some(cache), asked, &left);
         let said = std::fs::read_to_string(said.path()).unwrap();
@@ -3599,8 +3607,21 @@ mod tests {
             note("E5", 4, 1, &format!("<chord/>|{fingers}")),
             note("R", 4, 1, ""),
         ];
+        let score = measured((4, 4), &[bar.concat()]);
+        assert_one_over_the_other(Kind::MusicXml, &score, Layout::Pages);
+        assert_one_over_the_other(Kind::MusicXml, &score, Layout::Bars(0..1));
+    }
+
+    #[test]
+    fn the_fingers_an_mei_writes_on_two_lines_are_drawn_one_over_the_other() {
+        let score = r##"<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0"><music><body><mdiv><score><scoreDef meter.count="2" meter.unit="4"><staffGrp><staffDef n="1" lines="5" clef.shape="G" clef.line="2"/></staffGrp></scoreDef><section><measure n="1"><staff n="1"><layer n="1"><chord xml:id="c1" dur="2"><note pname="c" oct="5"/><note pname="e" oct="5"/></chord></layer></staff><fing staff="1" startid="#c1" place="above">3<lb/>1</fing></measure></section></score></mdiv></body></music></mei>"##;
+        assert_one_over_the_other(Kind::Mei, score, Layout::Pages);
+    }
+
+    /// Whether the fingers 3 and 1 of `score` are on two lines, with nothing left out.
+    fn assert_one_over_the_other(kind: Kind, score: &str, layout: Layout) {
         let cache = tempfile::tempdir().unwrap();
-        let (engraved, said) = engraved_saying(cache.path(), &measured((4, 4), &[bar.concat()]));
+        let (engraved, said) = engraved_saying(cache.path(), kind, score, layout);
         let texts = texts(&engraved.pages[0]);
         let height = |finger: &str| texts.iter().find(|(text, _)| text == finger).map(|it| it.1);
         let (Some(third), Some(first)) = (height("3"), height("1")) else {
@@ -3608,6 +3629,7 @@ mod tests {
         };
         assert!(third < first, "3 at {third}, 1 at {first}");
         assert!(!said.contains(NOT_DRAWN), "{said}");
+        assert!(!said.contains(NOT_READ), "{said}");
     }
 
     /// The rule of docs/design.md, §4.3, whether they are several fingerings or one of several lines.
@@ -3639,7 +3661,7 @@ mod tests {
     /// Verovio does not say which character it is: those of the piece's texts that are neither
     /// printable nor of a European alphabet are told with it.
     #[test]
-    fn every_character_of_the_published_pieces_is_drawn() {
+    fn nothing_the_published_pieces_write_is_left_out() {
         let cache = tempfile::tempdir().unwrap();
         let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
         let mut missing = Vec::new();
@@ -3650,8 +3672,12 @@ mod tests {
             let bytes = std::fs::read(&piece).unwrap();
             let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
             let score = String::from_utf8(score).unwrap();
-            let (engraved, said) = engraved_saying(cache.path(), &score);
+            let (engraved, said) =
+                engraved_saying(cache.path(), Kind::MusicXml, &score, Layout::Pages);
             count += 1;
+            if let Some(left_out) = said.lines().find(|line| line.contains(NOT_READ)) {
+                missing.push(format!("{name}: {left_out}"));
+            }
             if said.contains(NOT_DRAWN) {
                 let rare = |c: char| c.is_control() || c > '\u{24F}';
                 let texts = engraved.pages.iter().flat_map(|page| texts(page));
