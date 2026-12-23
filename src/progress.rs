@@ -378,6 +378,12 @@ impl Store {
         }
     }
 
+    /// The same store, whose changes wait for another process's for `wait` at most.
+    #[cfg(test)]
+    pub fn waiting(self, wait: Duration) -> Self {
+        Self { wait, ..self }
+    }
+
     fn name(id: &str) -> io::Result<String> {
         if !library::is_id(id) {
             return Err(io::Error::new(

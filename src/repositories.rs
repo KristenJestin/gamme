@@ -987,7 +987,9 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::time::{Duration, Instant};
 
     use serde_json::Value;
 
@@ -1407,6 +1409,137 @@ mod tests {
             let stars = world.store().load(&piece.id).stars;
             assert_eq!(stars, if leaving == Leaving::Nothing { 0 } else { 2 });
             assert!(world.library().piece(&piece.id).is_some());
+        }
+    }
+
+    /// What keeps a removal from being whole.
+    #[derive(Clone, Copy, Debug)]
+    enum Stop {
+        /// Another Gamme holds this folder.
+        Held(&'static str),
+        /// Nothing in this folder can be renamed nor removed.
+        Fixed(&'static str),
+        /// The same, for the repository's own.
+        FixedRepository,
+    }
+
+    const LIBRARY: &str = "data/gamme/library";
+    const PROGRESS: &str = "state/gamme/progress";
+
+    /// A removal that `stop` stops leaves every file as it was, and is made whole once asked again.
+    fn stopped(leaving: Leaving, stop: Stop) {
+        let mut world = World::new();
+        let soon = Duration::from_millis(100);
+        let repositories = &mut world.repositories;
+        repositories.library = repositories.library.clone().waiting(soon);
+        repositories.store = repositories.store.clone().map(|store| store.waiting(soon));
+        world.publish(ADDRESS, &[("1", &score("1")), ("2", &score("2"))]);
+        let repository = world.add();
+        world.all(&repository);
+        let pieces = world.library().list();
+        assert_eq!(pieces.len(), 2);
+        for piece in &pieces {
+            world.store().record(&piece.id, run(4_200)).unwrap();
+        }
+        let before = world.files();
+
+        let allow = |folder: &PathBuf, mode| {
+            fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let folder = match stop {
+            Stop::Held(folder) | Stop::Fixed(folder) => world.home.path().join(folder),
+            Stop::FixedRepository => world.repositories.root.join(&repository.id),
+        };
+        // As another process would: a lock of its own.
+        let other = fs::File::open(&folder).unwrap();
+        match stop {
+            Stop::Held(_) => other.lock().unwrap(),
+            _ => allow(&folder, 0o500),
+        }
+        let removed = world.repositories.remove(&repository, leaving);
+        let after = world.files();
+        match stop {
+            Stop::Held(_) => other.unlock().unwrap(),
+            _ => allow(&folder, 0o700),
+        }
+        let error = removed.expect_err("it cannot be");
+        if matches!(stop, Stop::Held(_)) {
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        }
+        let paths =
+            |files: &HashMap<PathBuf, Vec<u8>>| files.keys().cloned().collect::<BTreeSet<_>>();
+        assert_eq!(paths(&after), paths(&before), "{leaving:?}, {stop:?}");
+        assert!(after == before, "what they hold too");
+        assert_eq!(world.library().list(), pieces);
+        assert_eq!(world.repositories.list().len(), 2);
+
+        world.repositories.remove(&repository, leaving).unwrap();
+        assert_eq!(world.repositories.list().len(), 1);
+        assert_eq!(world.library().list(), []);
+        let library = world.home.path().join(LIBRARY);
+        assert_eq!(fs::read_dir(library).unwrap().count(), 0);
+        let progress = world.home.path().join(PROGRESS);
+        let left = if leaving == Leaving::Nothing { 0 } else { 2 };
+        assert_eq!(fs::read_dir(progress).unwrap().count(), left);
+    }
+
+    #[test]
+    fn no_star_is_lost_when_another_gamme_holds_the_library() {
+        stopped(Leaving::Nothing, Stop::Held(LIBRARY));
+        stopped(Leaving::Progress, Stop::Held(LIBRARY));
+    }
+
+    #[test]
+    fn no_piece_is_lost_when_another_gamme_holds_the_progress() {
+        stopped(Leaving::Nothing, Stop::Held(PROGRESS));
+    }
+
+    #[test]
+    fn no_star_is_lost_when_the_pieces_cannot_be_removed() {
+        stopped(Leaving::Nothing, Stop::Fixed(LIBRARY));
+        stopped(Leaving::Progress, Stop::Fixed(LIBRARY));
+    }
+
+    #[test]
+    fn the_pieces_and_their_stars_come_back_when_their_repository_cannot_be_removed() {
+        stopped(Leaving::Nothing, Stop::FixedRepository);
+        stopped(Leaving::Progress, Stop::FixedRepository);
+    }
+
+    /// It gives up at the first: the list is read again another day.
+    #[test]
+    fn a_list_read_while_another_gamme_holds_the_library_waits_for_it_once() {
+        let mut world = World::new();
+        let wait = Duration::from_secs(1);
+        world.repositories.library = world.library().clone().waiting(wait);
+        let scores: Vec<_> = (0..8)
+            .map(|n| (n.to_string(), score(&n.to_string())))
+            .collect();
+        let pieces: Vec<_> = scores
+            .iter()
+            .map(|(key, bytes)| (key.as_str(), bytes.as_slice()))
+            .collect();
+        world.publish(ADDRESS, &pieces);
+        let repository = world.add();
+        world.all(&repository);
+        // Each piece says the repository's name.
+        world.rename(ADDRESS, "Better Études");
+        let other = fs::File::open(world.home.path().join(LIBRARY)).unwrap();
+        other.lock().unwrap();
+        let since = Instant::now();
+        let read = world.repositories.refresh(&repository, &Cancel::default());
+        let waited = since.elapsed();
+        other.unlock().unwrap();
+        let repository = read.expect("the list itself is read");
+        // Far from eight, and from one: other tests take their turns too.
+        assert!(waited < wait * 4, "{waited:?}");
+
+        world
+            .repositories
+            .refresh(&repository, &Cancel::default())
+            .unwrap();
+        for piece in world.library().list() {
+            assert_eq!(piece.source.unwrap().repository_name, "Better Études");
         }
     }
 

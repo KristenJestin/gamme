@@ -3256,6 +3256,69 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&metadata).unwrap(), "not json");
     }
 
+    /// It is not in the list, and what the player does then depends on where it came from.
+    #[gpui_kit::test]
+    fn a_damaged_piece_that_was_downloaded_is_to_be_downloaded_again(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table.screen.update(table.cx, |screen, _| {
+            let (_, piece) = screen.opening.library.as_mut().unwrap();
+            piece.source = Some(crate::library::Source {
+                repository: "0123456789abcdef01234567".into(),
+                repository_name: "Example Études".into(),
+                key: "1".into(),
+                level: Some(1),
+                origin: "Written for this list".into(),
+                licence: "CC0 1.0".into(),
+                credit: None,
+                sha256: "0".repeat(64),
+            });
+        });
+        let metadata = table.home.path().join("library").join(&table.id);
+        let metadata = metadata.join("piece.json");
+        std::fs::write(&metadata, "not json").unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: download this piece again; its hands and practice \
+             may be lost."
+        ));
+        std::fs::remove_file(&metadata).unwrap();
+        table.press("h");
+        assert!(table.says(
+            "This practice choice was not saved: download this piece again; its hands and practice \
+             are lost."
+        ));
+    }
+
+    #[gpui_kit::test]
+    fn a_time_played_not_saved_for_another_window_is_said_until_it_is(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.screen.update(table.cx, |screen, _| {
+            let (library, _) = screen.opening.library.as_mut().unwrap();
+            *library = library.clone().waiting(Duration::from_millis(50));
+        });
+        let library = Library::at(table.home.path().join("library"));
+        let before = library.list().remove(0).last_played;
+        let other = std::fs::File::open(table.home.path().join("library")).unwrap();
+        other.lock().unwrap();
+        table.press("space");
+        table.tick();
+        assert!(table.playing());
+        let said = "The last time played was not saved: close the other Gamme window, then play it \
+                    again.";
+        assert!(table.says(said));
+        assert_eq!(library.list().remove(0).last_played, before);
+
+        // Paused, it stays said; played again, it is written.
+        other.unlock().unwrap();
+        table.press("space");
+        table.tick();
+        assert!(!table.playing() && table.says(said));
+        table.press("space");
+        table.tick();
+        assert!(table.playing() && !table.has("play-unsaved"));
+        assert!(library.list().remove(0).last_played > before);
+    }
+
     /// A store nothing can be written in: its folder's place is a file's.
     fn unwritable(table: &Table<'_>) -> Store {
         let state = table.home.path().join("not-a-folder");

@@ -191,6 +191,12 @@ impl Library {
         Self { root, wait: OTHERS }
     }
 
+    /// The same library, whose changes wait for another Gamme's for `wait` at most.
+    #[cfg(test)]
+    pub fn waiting(self, wait: Duration) -> Self {
+        Self { wait, ..self }
+    }
+
     /// The pieces, the last played first, then the latest imported. A folder that is not a piece
     /// (a leftover of a crash, a file a player dropped there) is skipped.
     pub fn list(&self) -> Vec<Piece> {
@@ -476,7 +482,7 @@ impl Library {
     }
 
     /// Writes one of the things given to a piece, `of` them all, where `put` says.
-    fn keep_given<T: Clone>(
+    fn keep_given<T: Clone + PartialEq>(
         &self,
         id: &str,
         of: fn(&mut Given) -> &mut Option<(u64, T)>,
@@ -498,7 +504,7 @@ impl Library {
         if let Some(given) = given().get_mut(&folder) {
             let given = of(given);
             // Another given meanwhile, the same even, is written by its own call.
-            if given.as_ref().map(|given| given.0) == written.as_ref().map(|written| written.0) {
+            if given.as_ref().map(|given| &given.1) == written.as_ref().map(|written| &written.1) {
                 *given = None;
             }
         }
@@ -796,8 +802,6 @@ fn take_up(folder: &Path, mut piece: Piece, bytes: &[u8]) -> io::Result<Piece> {
     piece.hands = read(&file, "hands");
     piece.practice = read(&file, "practice");
     piece.last_played = read(&file, "last_played");
-    // The new file's, never the old one's.
-    file.remove("source");
     let mut now = object(&piece)?;
     // These stay as they were written, with what this version does not know of them.
     for key in CHOSEN {
@@ -1263,6 +1267,34 @@ mod tests {
         assert_eq!(fs::read_to_string(&first[0]).unwrap(), text);
         library.set_hands(&id, &[PartHand::Left]).unwrap();
         assert_eq!(asides(&library, &id), first, "once");
+    }
+
+    /// A save puts the file aside before it writes over it: when that write fails, the file is there
+    /// as it was for the next save.
+    #[test]
+    fn saves_that_fail_on_a_damaged_file_keep_one_copy_of_it() {
+        let (_home, library) = library();
+        let (id, text) = damaged(&library, |text| text.replacen("\"split\"", "\"feet\"", 1));
+        let path = library.root.join(&id).join(METADATA);
+        for at in 0..3 {
+            fs::write(&path, &text).unwrap();
+            library.mark_played(&id, at).unwrap();
+        }
+        let copies = asides(&library, &id);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(fs::read_to_string(&copies[0]).unwrap(), text);
+
+        // The same for a piece added again, whose file is damaged through and through.
+        for _ in 0..3 {
+            fs::write(&path, "not json").unwrap();
+            library.import(&fixture("a-tune.mid")).unwrap();
+        }
+        assert_eq!(asides(&library, &id).len(), 2, "one of each");
+
+        // Another damage is another copy.
+        fs::write(&path, "not json!").unwrap();
+        library.import(&fixture("a-tune.mid")).unwrap();
+        assert_eq!(asides(&library, &id).len(), 3);
     }
 
     #[test]

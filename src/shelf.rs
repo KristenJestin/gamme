@@ -853,6 +853,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use gpui_design_system::ToastStack;
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
     use super::*;
@@ -1198,6 +1199,51 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(world.asked().len(), 1);
         shelf.read_with(cx, |shelf, _| assert_eq!(shelf.rows().len(), 1));
+    }
+
+    #[gpui_kit::test]
+    fn a_repository_not_removed_for_another_window_says_what_to_do(cx: &mut TestAppContext) {
+        for held in ["data/gamme/library", "state/gamme/progress"] {
+            let world = World::new();
+            world.publish(ADDRESS, &[("1", &score("1"))]);
+            let repository = world.add();
+            world.all(&repository);
+            let progress = world.home.path().join("state/gamme/progress");
+            std::fs::create_dir_all(progress).unwrap();
+            let soon = std::time::Duration::from_millis(50);
+            let library = world.library().clone().waiting(soon);
+            let store = world.store().clone().waiting(soon);
+            let repositories = Repositories::at(
+                world.home.path().join("data/gamme/repositories"),
+                library.clone(),
+                Some(store.clone()),
+                world.web.clone(),
+            );
+            let toasts = cx.new(ToastStack::new);
+            let shelf =
+                cx.new(|cx| Shelf::with(Some(library), Some(repositories), Some(store), cx));
+            cx.run_until_parked();
+            let other = std::fs::File::open(world.home.path().join(held)).unwrap();
+            other.lock().unwrap();
+            shelf.update(cx, |shelf, cx| {
+                shelf.remove_source(&repository.id, Leaving::Nothing, cx);
+            });
+            cx.run_until_parked();
+            other.unlock().unwrap();
+            let said: Vec<_> = toasts.read_with(cx, |toasts, _| {
+                let lines = toasts.toasts().map(|toast| {
+                    let detail = toast.second_line().unwrap_or_default();
+                    format!("{}: {detail}", toast.title())
+                });
+                lines.collect()
+            });
+            let why = "The repository was not removed: Nothing was removed. Close the other Gamme \
+                       window, then try again.";
+            assert_eq!(said, [why], "{held}");
+            shelf.read_with(cx, |shelf, _| {
+                assert_eq!((shelf.sources.len(), shelf.pieces.len()), (2, 1));
+            });
+        }
     }
 
     #[gpui_kit::test]
