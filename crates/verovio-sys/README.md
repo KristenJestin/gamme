@@ -8,18 +8,22 @@ published one stops at Verovio 6.2.1, which draws notes in the wrong clef after 
 |---|---|
 | `verovio/` | Verovio 6.5.0, [rism-digital/verovio](https://github.com/rism-digital/verovio), a git submodule at the commit of its tag `version-6.5.0` |
 | `src/lib.rs` (but for `DATA`), `src/vrv_bridge.cpp`, `include/vrv_bridge.h` | [verovio-rs](https://github.com/ro-ag/verovio-rs) 0.3.6, copyright (C) 2026 Rodrigo Agurto and contributors |
-| `build.rs` | written for Gamme, after verovio-rs's and Verovio's `cmake/CMakeLists.txt` |
+| `build.rs`, `kept.rs` | written for Gamme, after verovio-rs's and Verovio's `cmake/CMakeLists.txt` |
 
 `git submodule update --init --depth 1` fetches the sources. GCC 13.3 or newer compiles them (they
 use C++20's `<format>`, which GCC 13.1 does not evaluate as they need).
 
-**Verovio is compiled with a few corrections**, made by `build.rs` on a copy of one file
-(`CORRECTIONS`, each says why); the submodule is never changed. When Verovio has one, take it out
+**Verovio is compiled with a few corrections**, made by `build.rs` on a copy of two files
+(`CORRECTED`, each says why); the submodule is never changed. When Verovio has one, take it out
 there. It is compiled **without its reader of Humdrum**, which runs the tools a score names.
 
 **What the bridge calls on a score returns a `Result`**: an exception Verovio does not catch (a number
 it cannot read, say) is an error in Rust, where it would end the process. A toolkit that gave one is
 not used again.
+
+**`VEROVIO_LIBS`** names a folder to keep the compiled archives in. They are taken from it when it
+says they are of these very sources and corrections (`made-of.txt`), and compiled again when not. It
+does not say which compiler made them: empty it when that changes.
 
 ## Moving to another version of Verovio
 

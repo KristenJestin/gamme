@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
+<!-- Clefs written away from the notes they are for. Written for Gamme's tests (CC0). -->
+<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <!-- Both clefs are given with the first voice, which holds a note through the first one. -->
+    <measure number="1">
+      <attributes><divisions>2</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>6</duration><voice>1</voice><type>half</type><dot/></note>
+      <backup><duration>4</duration></backup>
+      <attributes><clef><sign>F</sign><line>4</line></clef></attributes>
+      <forward><duration>4</duration></forward>
+      <attributes><clef><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type></note>
+      <backup><duration>8</duration></backup>
+      <note><rest/><duration>2</duration><voice>2</voice><type>quarter</type></note>
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><voice>2</voice><type>quarter</type></note>
+      <note><pitch><step>E</step><octave>3</octave></pitch><duration>2</duration><voice>2</voice><type>quarter</type></note>
+      <note><rest/><duration>2</duration><voice>2</voice><type>quarter</type></note>
+    </measure>
+    <!-- The second clef is before a grace note. -->
+    <measure number="2">
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type></note>
+      <attributes><clef><sign>F</sign><line>4</line></clef></attributes>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type></note>
+      <note><rest/><duration>2</duration><voice>1</voice><type>quarter</type></note>
+      <attributes><clef><sign>G</sign><line>2</line></clef></attributes>
+      <note><grace slash="yes"/><pitch><step>F</step><octave>5</octave></pitch><voice>1</voice><type>eighth</type></note>
+      <note><pitch><step>E</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type></note>
+    </measure>
+    <!-- As the first, the second voice silent without a rest. -->
+    <measure number="3">
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>6</duration><voice>1</voice><type>half</type><dot/></note>
+      <backup><duration>4</duration></backup>
+      <attributes><clef><sign>F</sign><line>4</line></clef></attributes>
+      <forward><duration>4</duration></forward>
+      <attributes><clef><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type></note>
+      <backup><duration>8</duration></backup>
+      <forward><duration>2</duration></forward>
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><voice>2</voice><type>quarter</type></note>
+      <note><pitch><step>E</step><octave>3</octave></pitch><duration>2</duration><voice>2</voice><type>quarter</type></note>
+    </measure>
+    <!-- The silence is after a note, and the clef inside it. -->
+    <measure number="4">
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>8</duration><voice>1</voice><type>whole</type></note>
+      <backup><duration>2</duration></backup>
+      <attributes><clef><sign>F</sign><line>4</line></clef></attributes>
+      <forward><duration>2</duration></forward>
+      <backup><duration>8</duration></backup>
+      <note><pitch><step>A</step><octave>4</octave></pitch><duration>2</duration><voice>2</voice><type>quarter</type></note>
+      <forward><duration>4</duration></forward>
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><voice>2</voice><type>quarter</type></note>
+    </measure>
+    <!-- Back to the first clef, with the measure. -->
+    <measure number="5">
+      <attributes><clef><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>8</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+  </part>
+</score-partwise>
