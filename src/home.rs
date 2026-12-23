@@ -1320,6 +1320,65 @@ mod tests {
         keeps_the_keyboard(&mut shown, listed(&piece), &menu);
     }
 
+    #[gpui_kit::test]
+    fn a_long_list_that_loses_a_piece_stays_where_it_is(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1"]);
+        let mut shown = home(&world, None, cx);
+        // One more than it draws whole.
+        shown.fill(41);
+        shown.resize(SIZES[0]);
+        shown.settle();
+        shown.click("pieces-all");
+        shown.settle();
+        shown.turn(-100_000.);
+        let left = shown.piece(39);
+        assert!(shown.sees(listed(&left)));
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.pieces.pop();
+            cx.notify();
+        });
+        shown.cx.run_until_parked();
+        shown.settle();
+        assert!(shown.sees(listed(&left)), "the page jumped");
+
+        // The others go too: it is empty.
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.pieces.clear();
+            cx.notify();
+        });
+        shown.settle();
+        shown.settle();
+        assert!(shown.has("pieces-empty"));
+    }
+
+    #[gpui_kit::test]
+    fn a_menu_left_open_by_a_row_that_changed_takes_no_keyboard(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[300]);
+        let mut shown = home(&world, None, cx);
+        shown.resize((1_100., 1_400.));
+        let rows: Vec<Row> = shown.shelf.read_with(shown.cx, |shelf, _| {
+            shelf.level(1).take(9).cloned().collect()
+        });
+        let menu = |shown: &mut Shown, row: &Row| {
+            shown.home.update(shown.cx, |home, cx| {
+                PieceDialogs::row_menu(&home.dialogs, row, cx)
+            })
+        };
+        // Open as their pieces arrive: they have other menus from there on.
+        for row in &rows[..8] {
+            let menu = menu(&mut shown, row);
+            menu.update_in(shown.cx, |menu, window, cx| menu.open(window, cx));
+            shown
+                .shelf
+                .update(shown.cx, |shelf, cx| shelf.download(&row.place, false, cx));
+        }
+        shown.cx.run_until_parked();
+        let last = menu(&mut shown, &rows[8]);
+        keeps_the_keyboard(&mut shown, named(&rows[8]), &last);
+    }
+
     /// The row `id`, in view at the top of the page, keeps the keyboard its `menu` has when it leaves
     /// the view, and is let go once the keyboard is elsewhere.
     fn keeps_the_keyboard(shown: &mut Shown, id: ElementId, menu: &Entity<Menu>) {
