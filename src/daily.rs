@@ -304,7 +304,7 @@ impl Record {
         let at = now.at - now.up;
         if let Some(boot) = boot {
             // What was counted before this start is none of what is played since, though a clock set
-            // back says the same hours again. An older Gamme may have counted some since: it is kept.
+            // back says the same hours again. After `until`, an older Gamme may have counted some since.
             if let Some(until) = known.and_then(|start| start.until) {
                 self.recent.retain_mut(|(from, to)| {
                     *from = until.max(*from);
@@ -326,6 +326,14 @@ impl Record {
         let start = self.start(boot, now);
         for change in changes {
             self.make(change, start, start + now.up);
+        }
+        // With no name for this start, the one kept is another.
+        if let (Some(_), Some(known)) = (boot, &mut self.start) {
+            let ends = changes.iter().filter_map(|change| match change {
+                Change::Played { to, .. } => Some(start + to),
+                _ => None,
+            });
+            known.until = known.until.max(ends.max());
         }
     }
 
@@ -349,9 +357,6 @@ impl Record {
                 goal,
             } => {
                 let new = self.remember(start + from, start + to, now);
-                if let Some(known) = &mut self.start {
-                    known.until = known.until.max(Some(start + to));
-                }
                 if new == 0 {
                     return;
                 }
@@ -548,6 +553,7 @@ impl Going {
 
     /// Ends the time going on if the computer slept since it began, and goes on with another: a
     /// time is told from its beginning, and another window's may have begun after the sleep.
+    /// Looked at each [`LOOK_EVERY`], two windows may still differ by as much at each sleep.
     fn wake(&mut self, Moment { now, at, up }: Moment) {
         let Some(span) = self.now else { return };
         let awake = now.saturating_duration_since(span.from).as_millis() as i64;
