@@ -321,7 +321,8 @@ enum Anew {
 
 impl Anew {
     /// The most characters of a repository's name that are said: a list may give it 80, and what is
-    /// to be done after it has to be read in a narrow window too.
+    /// to be done after it has to be read in a narrow window too. An address in its place, one word,
+    /// is said whole: it is all there is to add the repository back with.
     const NAME: usize = 40;
 
     /// Blocking.
@@ -335,7 +336,11 @@ impl Anew {
     fn then(&self, last: Option<&str>) -> String {
         let first = match self {
             Self::Download(Needs::Repository(Some(name))) => {
-                let mut said: String = name.chars().take(Self::NAME).collect();
+                let most = match name.contains(' ') {
+                    true => Self::NAME,
+                    false => usize::MAX,
+                };
+                let mut said: String = name.chars().take(most).collect();
                 if said.len() < name.len() {
                     said.truncate(said.trim_end().len());
                     said.push('…');

@@ -171,7 +171,7 @@ pub enum Needs {
     /// Its repository is here, as [`Repositories::list`] has it.
     Nothing,
     /// Its repository, removed since: the name it had, none when that name is Gamme's or empty. Its
-    /// address is not known any more.
+    /// address went with it, unless it was named by it ([`name_of`]).
     Repository(Option<String>),
 }
 

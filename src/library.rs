@@ -983,7 +983,11 @@ pub(crate) fn unreadable(name: &str) -> String {
 pub(crate) fn put_aside(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let copies = unreadable(name);
     let same = |entry: fs::DirEntry| {
-        entry.file_name().to_string_lossy().starts_with(&copies)
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name.starts_with(&copies)
+            // One a crash left before it had its name goes in time ([`config::write_private`]).
+            && config::writer_of(&name).is_none()
             && entry.file_type().is_ok_and(|kind| kind.is_file())
             && entry
                 .metadata()

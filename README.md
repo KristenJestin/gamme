@@ -26,7 +26,7 @@ play, and a piece is removed from the "⋯" menu of its row, which leaves the or
 A file that is not a score is refused with a sentence that says why. A piece whose own file in the
 library is damaged is not listed: added (or downloaded) again, it takes back the hands and the practice chosen for
 it when they can still be read, and the damaged file is kept beside. If the repository it was downloaded
-from was removed since, add that one back first: Gamme says which. A piece that was played
+from was removed since, add that one back first. A piece that was played
 shows its stars and its best score (at the fastest speed that has one) on its row.
 
 **By level**, under your pieces, are those of your **repositories**, from level 1 (first pieces) to 5
