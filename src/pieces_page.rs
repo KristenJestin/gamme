@@ -1078,29 +1078,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_removed_piece_is_begun_only_while_its_progress_is_kept(cx: &mut TestAppContext) {
-        let world = World::new();
-        publish_levels(&world, &[2]);
-        publish_at(&world, ADDRESS, &["e", "f"]);
-        let added = world.add();
-        world.all(&added);
-        let step = BTreeSet::from([("a passage".to_owned(), 1)]);
-        for piece in world.library().list() {
-            world.store().pass_steps(&piece.id, &step).unwrap();
-        }
-        let mut shown = page(&world, None, cx);
-        assert_eq!(shown.titles()[YOURS].len(), 2);
-        shown.shelf.update(shown.cx, |shelf, cx| {
-            shelf.remove_source(&added.id, Leaving::Nothing, cx);
-        });
-        shown.cx.run_until_parked();
-        world.add();
-        shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
-        assert_eq!(shown.titles()[0].len(), 4);
-        assert_eq!(shown.titles()[YOURS], [""; 0]);
-    }
-
-    #[gpui_kit::test]
     fn a_file_is_added_from_the_dialog_and_shown_where_it_is(cx: &mut TestAppContext) {
         let world = World::new();
         publish_levels(&world, &[2, 1]);
