@@ -548,7 +548,7 @@ mod tests {
     use std::time::Duration;
 
     use gpui_design_system::{Identity, Menu, Theme};
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, ElementId, Entity, ScrollDelta, ScrollWheelEvent, TestAppContext,
         VisualTestContext, point, px, size,

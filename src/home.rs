@@ -543,7 +543,9 @@ impl Home {
             );
             let all = all.on_click(cx.listener(|_, _, _, cx| cx.emit(OpenPieces(None))));
             // Alone on its line, it takes all of it.
-            cells.push(all.when(shown % columns == 0, |all| all.col_span(columns as u16)));
+            cells.push(all.when(shown.is_multiple_of(columns), |all| {
+                all.col_span(columns as u16)
+            }));
         }
         let cells = cells.into_iter().enumerate().map(|(at, cell)| {
             let cell = cell

@@ -335,7 +335,7 @@ mod tests {
         let shows = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
             let pages = ["home-choose", "pieces-back", "repositories-back"];
-            let there = |id: &&str| cx.update(|window, _| window.try_find(*id).is_some());
+            let there = |id: &&'static str| cx.update(|window, _| window.try_find(*id).is_some());
             pages.into_iter().find(there).expect("one of them shows")
         };
         assert_eq!(shows(cx), "home-choose");
