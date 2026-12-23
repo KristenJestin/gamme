@@ -352,6 +352,9 @@ pub fn run() -> ExitCode {
 fn socket() -> Option<UnixStream> {
     let socket = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
     socket.peer_addr().ok()?;
+    // When the computer itself runs out of memory, the system ends this process before any other:
+    // never the window, nor another program. Before the call below, which gives the file to root.
+    let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
     // Ended on a fault, it leaves no copy of its memory, 2 GiB at most, for the system to keep.
     // SAFETY: a system call on this process alone.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
@@ -682,6 +685,22 @@ mod tests {
         left.leave();
         assert_ends(process, "by a piece that was left");
         assert_eq!(drawn.join().unwrap(), Some(Fault::Left));
+    }
+
+    /// A computer with less memory than a score may take: the window is not what is ended.
+    #[test]
+    fn a_computer_out_of_memory_ends_the_process_of_the_score_first() {
+        let folder = tempfile::tempdir().unwrap();
+        let note = folder.path().join("process");
+        let engraver = Engraver::start(Some(folder.path().join("cache")));
+        let left = Left::default();
+        let (score, leaving) = (faulty("hang", &note), left.clone());
+        let drawn =
+            std::thread::spawn(move || engraver.draw(Kind::MusicXml, &score, &leaving).err());
+        let first = std::fs::read_to_string(format!("/proc/{}/oom_score_adj", started(&note)));
+        left.leave();
+        drawn.join().unwrap();
+        assert_eq!(first.unwrap().trim(), "1000", "it is ended as any other");
     }
 
     /// Run again as a Gamme that draws a score in `INSIDE`, until it is ended.
