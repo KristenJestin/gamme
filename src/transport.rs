@@ -220,8 +220,24 @@ impl Transport {
     /// At each tick, and wherever a run may end or start between two: what is there for less than a
     /// tick counts. Whether anything changed.
     fn look(&mut self, cx: &mut Context<Self>) -> bool {
+        let ended = self.look_at_the_end_left(cx);
         if let Some(judge) = &mut self.judge {
             judge.tick(&self.player.clock);
+        }
+        let judged = self.catch_up();
+        self.follow_aid();
+        self.look_for_the_end(cx) || judged || ended
+    }
+
+    /// The end of a run the judge has not said yet, though the clock may be elsewhere since: made
+    /// before the judge looks at where the clock is now. Whether anything changed.
+    fn look_at_the_end_left(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(judge) = &mut self.judge else {
+            return false;
+        };
+        judge.tick_end_left(&self.player.clock);
+        if !judge.ended() {
+            return false;
         }
         let judged = self.catch_up();
         self.follow_aid();
@@ -241,7 +257,11 @@ impl Transport {
     pub fn set_aid(&mut self, aid: bool) {
         // The piece may have ended since the last tick: what is shown from now on is after the run.
         if let Some(judge) = &mut self.judge {
-            judge.tick(&self.player.clock);
+            judge.tick_end_left(&self.player.clock);
+            // Its end is still to be made, by the next look: the judge stays on that run.
+            if !judge.ended() {
+                judge.tick(&self.player.clock);
+            }
         }
         self.aid = aid;
         self.follow_aid();
@@ -475,6 +495,8 @@ impl Transport {
 
     /// Other notes owed: another run, from where the piece stands.
     fn judge_anew(&mut self) {
+        // An end left before is no end of the new judge's run.
+        self.player.clock.take_end_left();
         self.judge = Live::new(
             &self.player.timeline,
             self.practice.playing(),

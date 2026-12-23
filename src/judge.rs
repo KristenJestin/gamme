@@ -829,6 +829,27 @@ impl Live {
         self.judge.at(Self::moment(clock, Instant::now()))
     }
 
+    /// The end of the piece the clock was sent away from since the last tick, as a tick right before
+    /// would have seen it: that run is over, not left. A tick, which sees where the clock is now,
+    /// comes after.
+    pub fn tick_end_left(&mut self, clock: &Clock) {
+        let Some(seeks) = clock.take_end_left() else {
+            return;
+        };
+        if self.judge.ended() {
+            return;
+        }
+        // By the loop last seen: the one the clock has now may be what sent it away.
+        self.judge.at(Moment {
+            seeks,
+            ms: self.judge.end_ms,
+            published_ms: self.judge.end_ms,
+            speed: clock.speed().factor(),
+            wait: clock.wait() != Wait::Off,
+            playing: false,
+        });
+    }
+
     /// A key from MIDI in: its judgement when it is struck while the piece plays.
     pub fn key(&mut self, played: Played, clock: &Clock) -> Option<Judgement> {
         if played.velocity == 0 || !clock.playing() {
