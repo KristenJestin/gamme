@@ -2927,6 +2927,17 @@ mod tests {
 
         /// The run is over, and the tick that says so has not come.
         fn run_but_its_last_tick(&mut self, wrong: bool, stall: Duration) {
+            self.play_its_notes(wrong);
+            std::thread::sleep(stall);
+            self.tick();
+            let (_, _, led) = self.played();
+            let (_, last) = led.expect("the ladder leads");
+            let end = (last + 1) as f64 * MEASURE;
+            self.go_to(end + 200.);
+        }
+
+        /// The notes of the passage, up to its last: the run is not over.
+        fn play_its_notes(&mut self, wrong: bool) {
             let (playing, _, led) = self.played();
             let (first, last) = led.expect("the ladder leads");
             for beat in (first * 4..(last + 1) * 4).filter(|beat| beat % 4 != 0) {
@@ -2940,10 +2951,6 @@ mod tests {
                     }
                 }
             }
-            std::thread::sleep(stall);
-            self.tick();
-            let end = (last + 1) as f64 * MEASURE;
-            self.go_to(end + 200.);
         }
 
         /// The saves asked for from now on write nothing until what this gives is dropped.
@@ -3164,9 +3171,6 @@ mod tests {
         }
     }
 
-    /// Beside the ladder the pages are whole, clef included; without it they are as wide as the
-    /// window lets them. The cursor and the measure stay on their notes through both, on a piece
-    /// that was playing too.
     /// A piece on the window's screens, which drop it as it is left.
     struct OverHome<'a> {
         piece: WeakEntity<PlayScreen>,
@@ -3194,6 +3198,9 @@ mod tests {
         }
     }
 
+    /// Beside the ladder the pages are whole, clef included; without it they are as wide as the
+    /// window lets them. The cursor and the measure stay on their notes through both, on a piece
+    /// that was playing too.
     #[gpui_kit::test]
     fn the_score_takes_the_width_the_ladder_leaves(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
@@ -4008,6 +4015,36 @@ mod tests {
         assert_eq!(table.clean(), 2, "not seen yet");
         assert!(table.store.load(&table.id).ladder.is_empty());
         table
+    }
+
+    /// Its notes are all played, but the passage is not over.
+    #[gpui_kit::test]
+    fn a_step_not_passed_yet_is_not_kept_as_the_piece_is_left(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        table.run(false);
+        table.run(false);
+        table.play_its_notes(false);
+        let mut over = table.over_home();
+        over.left(|over| over.cx.simulate_keystrokes("escape"));
+        assert!(over.store.load(&over.id).ladder.is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_run_left_midway_is_not_kept(cx: &mut TestAppContext) {
+        let mut table = before_a_whole_run(cx);
+        table.press("space");
+        table.tick();
+        let clock = table.clock();
+        let half = table
+            .transport()
+            .read_with(table.cx, |t, _| t.player().timeline.duration_ms() / 2.);
+        table.go_to(half);
+        assert!(clock.playing());
+        let mut over = table.over_home();
+        over.left(|over| over.cx.simulate_keystrokes("escape"));
+        let kept = over.store.load(&over.id);
+        assert_eq!((kept.history.len(), kept.stars), (0, 0));
     }
 
     fn assert_step_kept(store: &Store, id: &str) {
