@@ -153,11 +153,13 @@ jobs:
         with:
           persist-credentials: false
       # The runner's Ubuntu keeps user namespaces from programs without a profile. The test runs as
-      # a plain user, as a capture does.
+      # a plain user, as a capture does. The runner also has a profile for `/usr/bin/bwrap`, by its
+      # path, which keeps a bwrap from starting another, as the test does: it is run from elsewhere.
       - name: Have Weston and bubblewrap
         run: |
           pacman -Syu --noconfirm --needed weston xorg-xwayland bubblewrap dbus imagemagick libx11 libxtst python procps-ng diffutils
           sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          cp /usr/bin/bwrap /usr/local/bin/
           useradd --create-home player
       - name: Test the captures
         timeout-minutes: 8
