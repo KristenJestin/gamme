@@ -210,6 +210,11 @@ fn too_much(document: &Document) -> Option<&'static str> {
     if endless {
         return Some("holds a number or a text too long, as no score has");
     }
+    if is(&document.root_element(), "mei") && in_old_notation(document) {
+        return Some(
+            "is written in mensural notation or neumes: Gamme reads modern notation, in measures",
+        );
+    }
     let sound = match is(&document.root_element(), "mei") {
         true => mei_makes_sense(document),
         false => musicxml_makes_sense(document),
@@ -549,17 +554,93 @@ fn musicxml_makes_sense(document: &Document) -> bool {
     true
 }
 
+/// Whether an MEI file is written, even in part, in a notation older than the measure: a piano has no
+/// use for it, and Verovio reads it by ways of its own that nothing here checked.
+fn in_old_notation(document: &Document) -> bool {
+    // What the header says of the music's source is not read as music.
+    let mut music = document
+        .root_element()
+        .children()
+        .filter(|node| !is(node, "meiHead"))
+        .flat_map(|node| node.descendants())
+        .filter(Node::is_element);
+    music.any(|node| {
+        let old = match node.tag_name().name() {
+            "mensur" | "proport" | "ligature" | "plica" | "syllable" | "neume" | "nc"
+            | "episema" | "liquescent" | "oriscus" | "quilisma" | "strophicus" | "divLine" => true,
+            // It is of no measure.
+            "staff" => !node.ancestors().any(|above| is(&above, "measure")),
+            "section" => node.attribute("type").map(str::trim) == Some("neon-neume-line"),
+            _ => false,
+        };
+        old || node.attributes().any(|attribute| {
+            let value = attribute.value().trim();
+            match attribute.name() {
+                "notationtype" => value.starts_with("mensural") || value.starts_with("neume"),
+                "dur" | "dur.ges" | "dur.default" => matches!(
+                    value,
+                    "maxima"
+                        | "longa"
+                        | "brevis"
+                        | "semibrevis"
+                        | "minima"
+                        | "semiminima"
+                        | "fusa"
+                        | "semifusa"
+                ),
+                name => name.starts_with("mensur.") || name.starts_with("proport."),
+            }
+        })
+    })
+}
+
 /// The same for an MEI file: it follows the references without looking whether they lead back.
 fn mei_makes_sense(document: &Document) -> bool {
     /// The most sections played again.
     const MAX_PLAYED: usize = 1_000;
     /// The most notes in a measure, all its staves counted.
     const MAX_CROWD: usize = 10_000;
+    /// The last number of a staff, and of a track: each number up to it takes room.
+    const LAST: i64 = 1_000;
+
+    /// Whether Verovio can count with what an attribute says.
+    fn holds(element: &str, attribute: &str, value: &str) -> bool {
+        // One that says nothing is not read.
+        if value.trim().is_empty() {
+            return true;
+        }
+        let bounds = match (element, attribute) {
+            ("staff" | "oStaff" | "staffDef", "n") | (_, "midi.track") => 0..=LAST,
+            // In hundredths: what is drawn on a staff of no size is never far enough.
+            ("staffDef", "scale") => 10..=1_000,
+            ("meterSig", "unit") | (_, "meter.unit") => 1..=1_024,
+            // What is drawn as many times: lines, beams, and lines between a note and its staff.
+            ("staffDef", "lines") => 0..=20,
+            ("fTrem", "beams" | "beams.float" | "slash") => 0..=8,
+            (_, "loc") => -200..=200,
+            (_, "tab.course") => 0..=100,
+            _ => return true,
+        };
+        bounds.contains(&whole(value))
+    }
+    // Verovio reads the names as they are written: a prefixed one is another element for it.
+    let bare = |node: &Node, name: &str| {
+        let written = &document.input_text()[node.range()];
+        is(node, name) && written[1..].starts_with(name)
+    };
 
     fn id<'a>(node: &Node<'a, '_>) -> Option<&'a str> {
         node.attribute(("http://www.w3.org/XML/1998/namespace", "id"))
     }
     let elements = || document.descendants().filter(Node::is_element);
+    // What the header says is not counted with.
+    let header: HashSet<_> = document
+        .root_element()
+        .children()
+        .filter(|node| is(node, "meiHead"))
+        .flat_map(|node| node.descendants())
+        .map(|node| node.id())
+        .collect();
     let (mut notes, mut measures) = (0, 0);
     // The elements that stand for another, with all they are in.
     let mut standing = HashSet::new();
@@ -579,9 +660,11 @@ fn mei_makes_sense(document: &Document) -> bool {
                 let held = node.descendants().filter(|node| is(node, "note"));
                 held.count() <= MAX_CROWD
             }
-            // It takes them by turns, or divides by the unit of each.
+            // Drawn as its image is, by places the file may not give.
+            "facsimile" => node.attribute("type").map(str::trim) != Some("transcription"),
+            // It takes them by turns, or divides by the unit of each. Its own only: it reads no other.
             "meterSigGrp" => {
-                let mut meters = node.descendants().filter(|node| is(node, "meterSig"));
+                let mut meters = node.children().filter(|node| bare(node, "meterSig"));
                 match node.attribute("func") {
                     Some("alternating") => meters.next().is_some(),
                     Some("interchanging" | "mixed") => {
@@ -605,7 +688,12 @@ fn mei_makes_sense(document: &Document) -> bool {
             _ => true,
         };
         let dots = node.attribute("dots").map_or(0, whole);
-        if !sound || !(0..=10).contains(&dots) {
+        let name = node.tag_name().name();
+        let counts = header.contains(&node.id())
+            || node
+                .attributes()
+                .all(|attribute| holds(name, attribute.name(), attribute.value()));
+        if !sound || !counts || !(0..=10).contains(&dots) {
             return false;
         }
         if node.attribute("sameas").is_some() {
