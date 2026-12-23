@@ -768,6 +768,8 @@ pub struct Live {
     judge: Judge,
     /// The clock's loop, as last seen.
     looped: Spans,
+    /// See [`Live::both`].
+    both: bool,
 }
 
 impl Live {
@@ -786,6 +788,7 @@ impl Live {
             .filter_map(|index| timeline.measure_start_ms(index))
             .collect();
         let mut live = Self {
+            both: playing == Playing::Both,
             judge: Judge::new(
                 expected(timeline, playing),
                 measures,
@@ -811,6 +814,11 @@ impl Live {
     /// How many notes a pass of the whole piece owes.
     pub fn owed(&self) -> usize {
         self.judge.owed()
+    }
+
+    /// Whether the player owes every note of the piece: both hands, or the only one that plays.
+    pub fn both(&self) -> bool {
+        self.both
     }
 
     /// How many runs ended before the one being played.
@@ -1648,6 +1656,15 @@ mod tests {
         assert!(keys(Playing::Listen).is_empty());
         let clock = Clock::with_marks(1000., &Marks::default());
         assert!(Live::new(&timeline, Playing::Listen, 0., &clock).is_none());
+        let both = |timeline: &Timeline, playing| {
+            Live::new(timeline, playing, 0., &clock).map(|live| live.both())
+        };
+        assert_eq!(both(&timeline, Playing::Both), Some(true));
+        assert_eq!(both(&timeline, Playing::Right), Some(false));
+        assert_eq!(both(&timeline, Playing::Left), Some(false));
+        // A piece for one hand is played whole by that hand.
+        let alone = Timeline::new(vec![n(72, 0., Hand::Right)], vec![0.], 1000.);
+        assert_eq!(both(&alone, Playing::Right), Some(true));
         // The places are the timeline's.
         let left = expected(&timeline, Playing::Left);
         assert_eq!(timeline.notes()[left[1].note].key, 50);
