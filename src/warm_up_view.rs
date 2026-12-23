@@ -222,6 +222,7 @@ pub fn saying(shown: &Shown, p: &Palette) -> Div {
         () if shown.warm.status() == Status::Right && !shown.warm.over() => p.text,
         () => p.mute,
     };
+    // Not in bold, whose sharps and flats come from another face, with a gap around them.
     let first = said("warm-said", first, ink).text_center();
     div()
         .flex_none()
@@ -231,10 +232,7 @@ pub fn saying(shown: &Shown, p: &Palette) -> Div {
         .flex_col()
         .items_center()
         .justify_center()
-        .child(match wrong {
-            true => first.semibold().test_support(),
-            false => first.test_support(),
-        })
+        .child(first.test_support())
         .children(then.map(|then| said("warm-then", then, p.text).test_support()))
 }
 
