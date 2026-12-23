@@ -31,6 +31,7 @@ mod main_button;
 mod meter;
 mod midi_in;
 mod midi_out;
+mod notes_view;
 mod notice;
 mod passages;
 mod paths;

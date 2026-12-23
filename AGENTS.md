@@ -118,6 +118,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `rail.rs` | The rail beside the piece: the ladder's steps, the three boxes of the clean runs, the map of the passages, the way out; what it asks of the play screen is an event |
 | `warm_up.rs` | The warm-up on a passage's notes (design §4.5), pure: which notes are asked and in what order, the keys struck for them, those that come back, what was missed or slow |
 | `warm_up_view.rs` | What it looks like on the play screen: its column in the rail's place, what is said of each note, the keyboard, what the score lights |
+| `notes_view.rs` | "Learn the notes one by one", the page the warm-up becomes: the question, a wrong key, the key shown without a piano, the end; the play screen does not open it yet |
 | `spelling.rs` | A written note in words, pure: its name (C D E, or do ré mi), its place on the staff, how far a wrong key was |
 | `help.rs` | The help page: how the ladder works, why the notes fade, what needs a teacher; its pictures are the app's own parts, still, and must change with them |
 | `ladder.rs` | The practice ladder (design §4.1), pure: the steps, the 3 clean runs in a row that pass one, the order the passages are climbed in, going back to an earlier step, the sentence that says where the player stands |

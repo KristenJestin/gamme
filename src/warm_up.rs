@@ -8,6 +8,9 @@
 //!   end; the time a keyboard is away is not counted ([`WarmUp::hold`]).
 //! - **A wrong key** stays until the note's own is struck. The note comes back [`LATER`] notes later,
 //!   or last, and again as often as it is missed; what is counted is the first time.
+//! - **Its key shown** ([`WarmUp::show`]) is a note missed, that comes back as well. With no keyboard
+//!   every key is shown and the player goes on by himself ([`WarmUp::go_on`]): nothing comes back, and
+//!   nothing is counted ([`WarmUp::counted`]).
 //! - It is no run: the judge, the ladder and the stars hear nothing of it.
 
 use std::collections::VecDeque;
@@ -98,6 +101,8 @@ pub enum Mark {
     /// Right, after more than [`SLOW`].
     Slow,
     Missed,
+    /// Its key was shown, no keyboard being there to find it on.
+    Seen,
 }
 
 /// Where the note asked stands.
@@ -106,6 +111,8 @@ pub enum Status {
     Asked,
     /// This key was struck for it last.
     Wrong(u8),
+    /// Its key is shown, as was asked.
+    Shown,
     Right,
 }
 
@@ -236,9 +243,9 @@ impl WarmUp {
     }
 
     pub fn outcome(&self) -> Outcome {
-        let missed = self.went(Mark::Missed).count();
+        let not_found = self.went(Mark::Missed).chain(self.went(Mark::Seen)).count();
         Outcome {
-            right: (self.asked.len() - missed) as u32,
+            right: (self.asked.len() - not_found) as u32,
             of: self.asked.len() as u32,
         }
     }
@@ -265,11 +272,59 @@ impl WarmUp {
         Some(Grade::Perfect)
     }
 
+    /// Shows the key of the note asked: it is missed, and waits for its key as after a wrong one.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "for the page of `notes_view.rs`")
+    )]
+    pub fn show(&mut self) {
+        if self.over || self.status != Status::Asked {
+            return;
+        }
+        self.status = Status::Shown;
+        self.missed = true;
+        self.marks[self.now].get_or_insert(Mark::Missed);
+    }
+
+    /// Goes on from a note whose key is shown, without striking it, to the next, asked at `now`.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "for the page of `notes_view.rs`")
+    )]
+    pub fn go_on(&mut self, now: Instant) {
+        let held = self.held();
+        if self.over || self.status == Status::Right || !(held || self.status == Status::Shown) {
+            return;
+        }
+        if held {
+            // It could not be found: it does not come back to be.
+            self.missed = false;
+            self.marks[self.now].get_or_insert(Mark::Seen);
+        }
+        self.leave(now);
+        if held {
+            self.since = None;
+        }
+    }
+
+    /// Whether every note was asked on a keyboard: its outcome counts.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "for the page of `notes_view.rs`")
+    )]
+    pub fn counted(&self) -> bool {
+        self.went(Mark::Seen).next().is_none()
+    }
+
     /// The note found gives way to the next, asked at `now`, or the warm-up is over.
     pub fn advance(&mut self, now: Instant) {
         if self.over || self.status != Status::Right {
             return;
         }
+        self.leave(now);
+    }
+
+    fn leave(&mut self, now: Instant) {
         if std::mem::take(&mut self.missed) {
             let later = (LATER - 1).min(self.next.len());
             self.next.insert(later, self.now);
@@ -471,6 +526,73 @@ mod tests {
             Some(Grade::Perfect)
         );
         assert_eq!(warm.went(Mark::Slow).count(), 0);
+    }
+
+    #[test]
+    fn a_key_shown_is_a_note_missed_that_comes_back() {
+        let mut warm = warm_up(&keys(&[60, 62, 64, 65]), 4);
+        let (shown, at) = (warm.note().key, warm.since.unwrap());
+        warm.show();
+        assert_eq!(warm.status(), Status::Shown);
+        // Its key goes on, as the button does.
+        assert_eq!(warm.strike(shown, at), Some(Grade::Perfect));
+        warm.advance(at);
+        assert_ne!(warm.note().key, shown);
+        let second = warm.note().key;
+        warm.show();
+        warm.go_on(at);
+        assert_ne!(warm.note().key, second);
+        let after = rest(&mut warm);
+        assert_eq!(after.iter().filter(|&&key| key == shown).count(), 1);
+        assert_eq!(after.iter().filter(|&&key| key == second).count(), 1);
+        assert_eq!(warm.outcome(), Outcome { right: 2, of: 4 });
+        assert!(warm.counted());
+    }
+
+    #[test]
+    fn a_note_asked_on_a_keyboard_is_not_passed_over() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let (first, at) = (warm.note().key, warm.since.unwrap());
+        warm.go_on(at);
+        assert_eq!(warm.note().key, first, "it is asked");
+        warm.strike(100, at);
+        warm.go_on(at);
+        assert_eq!(warm.note().key, first, "it waits for its key");
+        warm.strike(first, at);
+        warm.go_on(at);
+        assert_eq!(warm.note().key, first, "it goes by itself");
+    }
+
+    #[test]
+    fn without_a_keyboard_each_note_is_seen_once_and_none_is_counted() {
+        let mut warm = warm_up(&keys(&[60, 62, 64]), 2);
+        let at = warm.since.unwrap();
+        warm.hold(false, at);
+        let mut seen = Vec::new();
+        while !warm.over() {
+            seen.push(warm.note().key);
+            warm.go_on(at);
+            assert!(warm.held(), "still no keyboard");
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, [60, 62, 64]);
+        assert_eq!(warm.outcome(), Outcome { right: 0, of: 3 });
+        assert!(!warm.counted());
+    }
+
+    #[test]
+    fn a_note_missed_before_the_keyboard_went_stays_missed() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let at = warm.since.unwrap();
+        warm.strike(100, at);
+        warm.hold(false, at);
+        warm.go_on(at);
+        assert_eq!(warm.went(Mark::Missed).count(), 1);
+        // The keyboard is back: the next one is asked on it.
+        warm.hold(true, at);
+        find(&mut warm, Duration::ZERO);
+        assert!(warm.over());
+        assert_eq!(warm.outcome(), Outcome { right: 1, of: 2 });
     }
 
     #[test]

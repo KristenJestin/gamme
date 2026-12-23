@@ -117,7 +117,7 @@ pub fn reading(warm: &WarmUp, names: NoteNames, score: &Score) -> Reading {
     let note = warm.note();
     let ink = match warm.status() {
         Status::Right => LitInk::Hit,
-        Status::Asked | Status::Wrong(_) => ink_of(note.hand),
+        Status::Asked | Status::Wrong(_) | Status::Shown => ink_of(note.hand),
     };
     let head = lit(note, ink);
     let written = score.reading(&note.element);
@@ -200,6 +200,7 @@ pub fn words(shown: &Shown) -> (String, Option<String>) {
             ("Again, a note you missed: strike its key.".to_owned(), None)
         }
         Status::Asked => ("Strike the key of the lit note.".to_owned(), None),
+        Status::Shown => (format!("This is {}.", named(note, names)), None),
     }
 }
 
@@ -247,15 +248,16 @@ pub fn keys(
 ) -> impl IntoElement {
     let note = shown.warm.note();
     let mark = |key, ink, down| KeyMark { key, ink, down };
+    let own = match note.hand {
+        Hand::Right => theme::ACCENT,
+        Hand::Left => theme::SECOND,
+    };
     let marks = match shown.warm.status() {
         _ if shown.warm.over() => Vec::new(),
         Status::Asked => Vec::new(),
         Status::Right => vec![mark(note.key, hex(theme::HIT), true)],
+        Status::Shown => vec![mark(note.key, hex(own), false)],
         Status::Wrong(struck) => {
-            let own = match note.hand {
-                Hand::Right => theme::ACCENT,
-                Hand::Left => theme::SECOND,
-            };
             vec![mark(struck, p.fail, true), mark(note.key, hex(own), false)]
         }
     };
@@ -263,7 +265,7 @@ pub fn keys(
 }
 
 /// The notes' names, one each, in the order they were asked: "F♯, B and D".
-fn listed<'a>(notes: impl Iterator<Item = &'a Read>, names: NoteNames) -> Option<String> {
+pub fn listed<'a>(notes: impl Iterator<Item = &'a Read>, names: NoteNames) -> Option<String> {
     let mut said: Vec<String> = Vec::new();
     for note in notes {
         let name = note.pitch.name(names);
@@ -306,6 +308,7 @@ pub fn column(shown: &Shown, act: &Act, cx: &App) -> impl IntoElement + use<> {
             Some(Mark::Right) => figures::dot(p.ok, true),
             Some(Mark::Slow) => figures::dot(p.wait, true),
             Some(Mark::Missed) => figures::dot(p.fail, true),
+            Some(Mark::Seen) => figures::dot(p.mute, true),
             None if at == warm.at() => figures::dot(p.text, false),
             None => figures::dot(p.line2, false),
         });
