@@ -548,6 +548,10 @@ impl Judge {
                 break;
             }
             self.owed.pop_front();
+            // The loop's next pass, owed ahead: cleared since, it is never played.
+            if ended && first.pass > self.pass {
+                continue;
+            }
             self.judge(first, Grade::Missed, None, moment);
         }
         while self
@@ -736,6 +740,22 @@ impl Judge {
     }
 }
 
+/// What of the clock's settings a note is judged by.
+#[derive(Clone, Copy)]
+pub struct PlayedBy {
+    speed: f64,
+    wait: bool,
+}
+
+impl PlayedBy {
+    pub fn now(clock: &Clock) -> Self {
+        Self {
+            speed: clock.speed().factor(),
+            wait: clock.wait() != Wait::Off,
+        }
+    }
+}
+
 /// The judge of a piece being played, fed from its clock: the play screen's, on the window's
 /// thread. None judges while the player listens.
 pub struct Live {
@@ -799,12 +819,13 @@ impl Live {
 
     fn moment(clock: &Clock, at: Instant) -> Moment {
         let placed = clock.placed_at(at);
+        let PlayedBy { speed, wait } = PlayedBy::now(clock);
         Moment {
             seeks: placed.seeks,
             ms: placed.ms,
             published_ms: placed.published_ms,
-            speed: clock.speed().factor(),
-            wait: clock.wait() != Wait::Off,
+            speed,
+            wait,
             playing: clock.playing(),
         }
     }
@@ -829,23 +850,25 @@ impl Live {
         self.judge.at(Self::moment(clock, Instant::now()))
     }
 
-    /// The end of the piece the clock was sent away from since the last tick, as a tick right before
-    /// would have seen it: that run is over, not left. A tick, which sees where the clock is now,
-    /// comes after.
-    pub fn tick_end_left(&mut self, clock: &Clock) {
-        let Some(seeks) = clock.take_end_left() else {
+    /// The end of the piece the clock came to since the last tick, be it sent away from there since:
+    /// that run is over, not left, and judged by what it was played by, which may have changed right
+    /// after. A tick, which sees where the clock is now, comes after.
+    pub fn tick_end(&mut self, clock: &Clock, by: PlayedBy) {
+        // The end left comes first: where the clock stands since is another pass.
+        let here = || clock.ended().then(|| clock.snapshot().seeks);
+        let Some(seeks) = clock.take_end_left().or_else(here) else {
             return;
         };
         if self.judge.ended() {
             return;
         }
-        // By the loop last seen: the one the clock has now may be what sent it away.
+        // By the loop last seen: the one the clock has now may have come after the end.
         self.judge.at(Moment {
             seeks,
             ms: self.judge.end_ms,
             published_ms: self.judge.end_ms,
-            speed: clock.speed().factor(),
-            wait: clock.wait() != Wait::Off,
+            speed: by.speed,
+            wait: by.wait,
             playing: false,
         });
     }
