@@ -67,6 +67,8 @@ pub struct Home {
     listing: Listing<Row>,
     /// Whether every piece of the library is listed, not the first ones alone.
     all: bool,
+    /// Whether that list is drawn as a long one.
+    long: bool,
     /// The levels unfolded.
     unfolded: [bool; LEVELS as usize],
     /// How many imports are under way.
@@ -108,6 +110,7 @@ impl Home {
             shelf,
             listing: Listing::default(),
             all: false,
+            long: false,
             unfolded,
             importing: 0,
             updates,
@@ -259,7 +262,9 @@ impl Home {
         let shelf = self.shelf.read(cx);
         let (loaded, count) = (shelf.loaded, shelf.pieces.len());
         let choice = !shelf.rows().is_empty();
-        let list = match self.all && count > WHOLE {
+        // Once long, it stays so while all is shown: short again, all its rows would unfold anew.
+        self.long = self.all && count > 0 && (self.long || count > WHOLE);
+        let list = match self.long {
             true => Some(self.long_list(now, narrow, held, cx).into_any_element()),
             false => self
                 .short_list(now, narrow, cx)

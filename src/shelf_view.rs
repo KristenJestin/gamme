@@ -157,15 +157,15 @@ impl PieceDialogs {
         Self::menu(this, row_name(row), place, here, cx)
     }
 
-    /// The key of the menu that is open or has the keyboard, if one does: its row stays drawn when
-    /// it leaves the screen, or the keys would go nowhere.
+    /// The key of the menu that has the keyboard, else of one that is open: its row stays drawn when
+    /// it leaves the screen, or the keys would go nowhere. In that order: a menu stays open when its
+    /// row changed and has another.
     pub fn held(&self, window: &Window, cx: &App) -> Option<String> {
-        let held = |menu: &Entity<Menu>| {
-            let menu = menu.read(cx);
-            menu.is_open() || menu.focus_handle(cx).is_focused(window)
-        };
         let menus = self.menus.borrow();
-        let (key, _) = menus.iter().find(|(_, menu)| held(menu))?;
+        let (key, _) = menus
+            .iter()
+            .find(|(_, menu)| menu.focus_handle(cx).is_focused(window))
+            .or_else(|| menus.iter().find(|(_, menu)| menu.read(cx).is_open()))?;
         Some(key.clone())
     }
 
