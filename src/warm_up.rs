@@ -10,7 +10,8 @@
 //!   or last, and again as often as it is missed; what is counted is the first time.
 //! - **Its key shown** ([`WarmUp::show`]) is a note missed, that comes back as well. With no keyboard
 //!   every key is shown and the player goes on by himself ([`WarmUp::go_on`]): nothing comes back, and
-//!   nothing is counted ([`WarmUp::counted`]).
+//!   nothing is counted ([`WarmUp::counted`]). The note a keyboard comes back on is one whose key was
+//!   shown ([`WarmUp::plug`]).
 //! - It is no run: the judge, the ladder and the stars hear nothing of it.
 
 use std::collections::VecDeque;
@@ -355,6 +356,19 @@ impl WarmUp {
     pub fn hold(&mut self, there: bool, now: Instant) {
         self.since = there.then_some(now);
     }
+
+    /// [`WarmUp::hold`], where the key is shown while no keyboard is there: the note asked as one comes
+    /// back is missed, its answer having been read.
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "for the page of `notes_view.rs`")
+    )]
+    pub fn plug(&mut self, there: bool, now: Instant) {
+        if there && self.held() {
+            self.show();
+        }
+        self.hold(there, now);
+    }
 }
 
 #[cfg(test)]
@@ -549,6 +563,31 @@ mod tests {
         assert_eq!(after.iter().filter(|&&key| key == second).count(), 1);
         assert_eq!(warm.outcome(), Outcome { right: 2, of: 4 });
         assert!(warm.counted());
+    }
+
+    #[test]
+    fn a_keyboard_that_comes_back_finds_the_note_shown_missed() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let (first, at) = (warm.note().key, warm.since.unwrap());
+        // There already: nothing was shown.
+        warm.plug(true, at);
+        assert_eq!(warm.status(), Status::Asked);
+        warm.plug(false, at);
+        warm.plug(true, at);
+        assert_eq!(warm.status(), Status::Shown);
+        find(&mut warm, Duration::ZERO);
+        assert_eq!(rest(&mut warm).last(), Some(&first), "it comes back");
+        assert_eq!(warm.outcome(), Outcome { right: 1, of: 2 });
+        assert!(warm.counted());
+
+        // One found before the keyboard went stays found.
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let at = warm.since.unwrap();
+        warm.strike(warm.note().key, at);
+        warm.plug(false, at);
+        warm.plug(true, at);
+        assert_eq!(warm.status(), Status::Right);
+        assert_eq!(warm.went(Mark::Missed).count(), 0);
     }
 
     #[test]

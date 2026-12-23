@@ -1,7 +1,8 @@
 //! "Learn the notes one by one": what the warm-up (`warm_up.rs`) looks like, a page over the piece
 //! (design §4.5). One question at a time, in one sentence: which key is the lit note? A wrong key is
 //! named with the note's own, which is then lit on the keyboard. With no piano, or when it is asked, the
-//! key is shown and a button goes on. The end names the notes that took longer, over their bars.
+//! key is shown and a button goes on; a piano that comes then (`WarmUp::plug`, never `hold` alone) finds
+//! that note missed. The end names the notes that took longer, over their bars.
 //!
 //! The page places the score and the keyboard it is given; what they light is said by
 //! [`marks`] and by `warm_up_view::reading`.
@@ -560,7 +561,7 @@ mod tests {
         /// A piano comes or goes.
         fn plug(&mut self, there: bool) {
             self.piano.set(there);
-            self.warm.hold(there, Instant::now());
+            self.warm.plug(there, Instant::now());
         }
     }
 
