@@ -3165,25 +3165,25 @@ mod tests {
     #[gpui_kit::test]
     fn a_practice_choice_not_saved_is_said_until_one_is(cx: &mut TestAppContext) {
         let mut table = off_the_ladder(cx);
+        table.cx.run_until_parked();
         assert!(!table.has("play-unsaved"));
         // The piece's metadata is away: nothing can be written in it.
         let metadata = table.home.path().join("library").join(&table.id);
         let metadata = metadata.join("piece.json");
         let away = table.home.path().join("piece.json");
         std::fs::rename(&metadata, &away).unwrap();
-        table.press("w");
+        table.press("h");
         assert!(
             table.says("This practice choice was not saved: add this piece to the library again.")
         );
-        let transport = table.transport();
-        let waits = transport.read_with(table.cx, |t, _| t.practice().choice().wait);
-        assert!(waits, "in use");
+        assert_eq!(table.played().0, Playing::Both.next(), "in use");
 
         std::fs::rename(&away, &metadata).unwrap();
         table.press("h");
         assert!(!table.has("play-unsaved"));
         let library = Library::at(table.home.path().join("library"));
-        assert!(library.list().remove(0).practice.unwrap().wait);
+        let kept = library.list().remove(0).practice.unwrap().playing;
+        assert_eq!(kept, Playing::Both.next().next());
     }
 
     /// A store nothing can be written in: its folder's place is a file's.
