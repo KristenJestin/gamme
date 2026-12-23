@@ -302,7 +302,7 @@ impl Unsaved {
             .and_then(|error| error.downcast_ref::<library::Damaged>());
         let gone = error.kind() == io::ErrorKind::NotFound && ours && in_library;
         // Nothing of it comes back: what is lost goes without saying.
-        if *anew == Anew::Unlisted && (damaged.is_some() || gone) {
+        if matches!(anew, Anew::Unlisted | Anew::NewPiece) && (damaged.is_some() || gone) {
             return format!("{what}: {}.", anew.then(None));
         }
         if let Some(library::Damaged { lost, .. }) = damaged
@@ -341,6 +341,8 @@ enum Anew {
     Download(Needs),
     /// Its repository no longer lists it: it does not come back, and its file makes another piece.
     Unlisted,
+    /// The same, but its repository has that file under another id.
+    NewPiece,
 }
 
 impl Anew {
@@ -356,8 +358,11 @@ impl Anew {
         };
         match repositories::needs(library, source) {
             // The player had imported that very file first: added again, it is this piece.
-            Needs::Listing if piece.id == library::id_of(&source.sha256) => Self::Add,
+            Needs::Listing | Needs::NewPiece if piece.id == library::id_of(&source.sha256) => {
+                Self::Add
+            }
             Needs::Listing => Self::Unlisted,
+            Needs::NewPiece => Self::NewPiece,
             needs => Self::Download(needs),
         }
     }
@@ -378,7 +383,7 @@ impl Anew {
                 Some(format!("add the repository “{said}” back"))
             }
             Self::Download(Needs::Repository(None)) => Some("add its repository back".to_owned()),
-            Self::Download(_) | Self::Add | Self::Unlisted => None,
+            Self::Download(_) | Self::Add | Self::Unlisted | Self::NewPiece => None,
         };
         let piece = match self {
             Self::Add => "add this piece again",
@@ -386,6 +391,9 @@ impl Anew {
             Self::Unlisted => {
                 "this piece's repository no longer lists it; if you have its file, add it as a new \
                  piece"
+            }
+            Self::NewPiece => {
+                "this piece's repository now lists it as another one; download it as a new piece"
             }
         };
         match (first, last) {
@@ -556,9 +564,15 @@ fn given(timeline: Timeline, hands: Option<&[PartHand]>) -> Timeline {
 /// Engraves the piece and reads its timeline, or reads a MIDI file, with the hands kept for it. Its
 /// file is read once, within the bounds of an import (`library::open_score`): one of the library may
 /// date from before them.
-fn load(piece: &Path, engraved: bool, hands: Option<&[PartHand]>) -> Result<Loaded, String> {
+/// Given up once the piece is `left`.
+fn load(
+    piece: &Path,
+    engraved: bool,
+    hands: Option<&[PartHand]>,
+    left: &crate::score_process::Left,
+) -> Result<Loaded, String> {
     load_by(piece, engraved, hands, |kind, score| {
-        engraver::shared().engrave_score(kind, score)
+        engraver::shared().engrave_until(kind, score, left)
     })
 }
 
@@ -750,6 +764,10 @@ impl PlayScreen {
         });
         let screen = Self::loading(opening, Store::open(), make_player, midi_in, window, cx);
         let store = screen.store.clone();
+        // The process that draws the score ends with the screen.
+        let left = crate::score_process::Left::default();
+        let leaving = left.clone();
+        cx.on_release(move |_, _| leaving.leave()).detach();
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
             // The kept settings and the piano's file are a read: with the piece, off the main
@@ -757,7 +775,7 @@ impl PlayScreen {
             let (loaded, practice, (settings, unreadable), installed, progress) = cx
                 .background_executor()
                 .spawn(async move {
-                    let loaded = load(&piece, engraved, opened.hands().as_deref());
+                    let loaded = load(&piece, engraved, opened.hands().as_deref(), &left);
                     let practice = opened.practice();
                     let (settings, unreadable) = config::load();
                     let font = asked.unwrap_or_else(|| settings.font());
@@ -2027,6 +2045,12 @@ impl PlayScreen {
         let minutes = daily::current(cx).and_then(|daily| daily.read(cx).unsaved().cloned());
         let said = self.unsaved.last().map(|(_, said)| said.clone());
         let said = said.or(minutes);
+        // An address in it, one long word, is said whole however many lines that takes: the piece
+        // gives way.
+        let whole = said.as_ref().is_some_and(|said| {
+            said.split(' ')
+                .any(|word| word.chars().count() > Anew::NAME)
+        });
         let unsaved = |lines: usize, line: DefiniteLength, over: Pixels| {
             said.as_ref().map(|said| {
                 div()
@@ -2035,8 +2059,7 @@ impl PlayScreen {
                     .ui_text()
                     .pt(over)
                     .line_height(line)
-                    .line_clamp(lines)
-                    .text_ellipsis()
+                    .when(!whole, |line| line.line_clamp(lines).text_ellipsis())
                     .text_color(p.text)
                     .child(said.clone())
                     .test_support()
@@ -2710,7 +2733,7 @@ mod tests {
             let hands = opening.hands();
             let loaded = match opening.engraved() {
                 true => Loaded::engraved(engraved(&opening.piece), hands.as_deref()),
-                false => super::load(&opening.piece, false, hands.as_deref()),
+                false => super::load(&opening.piece, false, hands.as_deref(), &Default::default()),
             };
             let loaded = loaded.unwrap();
             Self::seat(cx, home, opening, id, loaded, audio)
@@ -4431,13 +4454,14 @@ mod tests {
         ));
     }
 
-    /// The list kept in the folder of a repository, with this one piece in it.
-    fn lists(repository: &Path, key: &str) {
+    /// The list kept in the folder of a repository, with this one piece in it, its file's sum all of
+    /// this digit: [`downloaded_from`]'s is all zeros.
+    fn lists(repository: &Path, key: &str, digit: &str) {
         let list = format!(
             r#"{{"format":1,"name":"Example Études","pieces":[{{"id":"{key}","title":"Study",
             "source":"Written for this list","licence":"CC0 1.0","file":"study.mid","bytes":9,
             "sha256":"{}"}}]}}"#,
-            "0".repeat(64)
+            digit.repeat(64)
         );
         std::fs::write(repository.join("list.json"), list).unwrap();
     }
@@ -4452,7 +4476,7 @@ mod tests {
         let text = std::fs::read_to_string(&metadata).unwrap();
         let unlisted = "This practice choice was not saved: this piece's repository no longer lists \
                         it; if you have its file, add it as a new piece.";
-        lists(&repository, "2");
+        lists(&repository, "2", "1");
         // Some of it is damaged, all of it, then it is gone: nothing of it comes back.
         std::fs::write(&metadata, text.replacen("\"title\"", "\"tit", 1)).unwrap();
         table.press("h");
@@ -4464,12 +4488,38 @@ mod tests {
         table.press("h");
         assert!(table.says(unlisted));
 
-        lists(&repository, "1");
+        // A new file of it is still it.
+        lists(&repository, "1", "1");
         table.press("h");
         assert!(table.says(
             "This practice choice was not saved: download this piece again; its hands and practice \
              are lost."
         ));
+    }
+
+    /// Its repository gave it another id: the same file is there to download, as another piece.
+    #[gpui_kit::test]
+    fn a_damaged_piece_listed_under_another_id_is_to_be_downloaded_as_a_new_one(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = off_the_ladder(cx);
+        let repository = downloaded_from(&mut table, "Example Études");
+        lists(&repository, "2", "0");
+        let metadata = table.home.path().join("library").join(&table.id);
+        let metadata = metadata.join("piece.json");
+        let text = std::fs::read_to_string(&metadata).unwrap();
+        let anew = "This practice choice was not saved: this piece's repository now lists it as \
+                    another one; download it as a new piece.";
+        // Some of it is damaged, all of it, then it is gone: nothing of it comes back.
+        std::fs::write(&metadata, text.replacen("\"title\"", "\"tit", 1)).unwrap();
+        table.press("h");
+        assert!(table.says(anew));
+        std::fs::write(&metadata, "not json").unwrap();
+        table.press("h");
+        assert!(table.says(anew));
+        std::fs::remove_file(&metadata).unwrap();
+        table.press("h");
+        assert!(table.says(anew));
     }
 
     /// The player had imported the very file before it was downloaded: added again, it is this piece.
@@ -4479,7 +4529,7 @@ mod tests {
     ) {
         let mut table = off_the_ladder(cx);
         let repository = downloaded_from(&mut table, "Example Études");
-        lists(&repository, "2");
+        lists(&repository, "2", "0");
         let sum = format!("{}{}", table.id, "0".repeat(40));
         table.screen.update(table.cx, |screen, _| {
             let (_, piece) = screen.opening.library.as_mut().unwrap();
@@ -4750,15 +4800,77 @@ mod tests {
             });
             table.settle();
             let room = table.bounds("play-unsaved").size.width;
-            let lines = table.cx.update(|window, _| {
-                let run = window.text_style().to_run(said.len());
-                let size = px(gpui_design_system::typography::BODY);
-                let shaped = window
-                    .text_system()
-                    .shape_text(said, size, &[run], Some(room), None);
-                shaped.unwrap()[0].wrap_boundaries().len() + 1
-            });
+            let lines = lines_of(&mut table, said, room);
             assert!(lines <= 2, "{lines} lines in {room:?} at {width}");
+        }
+    }
+
+    /// How many lines the whole of `said` takes in a `room` as wide.
+    fn lines_of(table: &mut Table<'_>, said: SharedString, room: Pixels) -> usize {
+        table.cx.update(|window, _| {
+            let run = window.text_style().to_run(said.len());
+            let size = px(gpui_design_system::typography::BODY);
+            let shaped = window
+                .text_system()
+                .shape_text(said, size, &[run], Some(room), None);
+            shaped.unwrap()[0].wrap_boundaries().len() + 1
+        })
+    }
+
+    /// What is not saved of a piece whose repository, named by about the longest address there can
+    /// be, is gone.
+    fn at_a_long_address() -> SharedString {
+        let typed = format!("scores.example.org/{}", "piano-studies/".repeat(33));
+        let address = crate::repository::Address::parse(&typed).unwrap();
+        let anew = Anew::Download(Needs::Repository(Some(address.short().into())));
+        let gone = std::io::Error::new(std::io::ErrorKind::NotFound, "no such piece");
+        Unsaved::Practice.said(&gone, &anew).into()
+    }
+
+    /// The address and what is to be done after it, with the piece still there under them.
+    #[gpui_kit::test]
+    fn a_very_long_address_is_read_to_its_end_in_a_narrow_window(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.resize(900., 560.);
+        assert!(table.has("play-notes-back"));
+        let long = at_a_long_address();
+        table.screen.update(table.cx, |screen, cx| {
+            screen.unsaved = vec![(Unsaved::Practice, long.clone())];
+            cx.notify();
+        });
+        table.settle();
+        let said = table.bounds("play-unsaved");
+        let lines = lines_of(&mut table, long, said.size.width);
+        assert!(lines > 2, "{lines} lines");
+        assert!(
+            said.size.height >= px(15.) * lines as f32,
+            "{lines} lines in {said:?}"
+        );
+        let [back, score, transport] =
+            ["play-notes-back", "score-scroll", "transport"].map(|part| table.bounds(part));
+        assert!(said.right() <= px(900.), "{said:?}");
+        assert!(said.bottom() <= back.top(), "{said:?} over {back:?}");
+        assert!(back.bottom() <= score.top(), "{back:?} over {score:?}");
+        assert!(score.size.height >= px(60.), "{score:?}");
+        assert!(transport.bottom() <= px(560.), "{transport:?}");
+    }
+
+    /// The room over the first line, where the accent of a capital goes, and not the accent itself:
+    /// the tests' text system draws no glyph. In the window's face, at this size and in lines this
+    /// high, “Ê” ends 0.01 px over its line and “Å” 0.4 px, on pixels that are whole.
+    #[gpui_kit::test]
+    fn what_is_not_saved_has_room_for_the_accents_of_its_first_line(cx: &mut TestAppContext) {
+        let mut table = at_the_last_step(cx);
+        table.resize(900., 560.);
+        for said in [longest().into(), at_a_long_address()] {
+            table.screen.update(table.cx, |screen, cx| {
+                screen.unsaved = vec![(Unsaved::Practice, said)];
+                cx.notify();
+            });
+            table.settle();
+            // Its lines are at its bottom, each 15 px high.
+            let height = f32::from(table.bounds("play-unsaved").size.height);
+            assert!(height % 15. >= 1., "{height}: no room over the lines");
         }
     }
 
@@ -4797,6 +4909,7 @@ mod tests {
         };
         let one = height("Not saved.".into());
         assert_eq!(height(longest()), one * 2.);
+        assert!(height(at_a_long_address().to_string()) > one * 3., "whole");
     }
 
     /// A long sentence, over the views and the switch.

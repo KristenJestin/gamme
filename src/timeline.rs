@@ -99,7 +99,7 @@ pub struct Note {
 
 /// What an engraved note is: its staff (`@n`, from 1) and the key its score has it played on, its
 /// accidental and an 8va counted, which is how the notes of a chord are told apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Written {
     pub staff: u16,
     pub key: Option<u8>,
