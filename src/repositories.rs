@@ -721,12 +721,14 @@ impl Repositories {
 
     /// Downloads those of `wanted` that are missing or changed, one after the other, and says each
     /// step: each its name in the list, with the piece it was seen to be here as, which stays
-    /// removed when it is not there any more. One that fails does not stop the others, unless nobody
+    /// removed when it is not there any more. One that is `gone` by its turn, come and removed
+    /// meanwhile, stays removed too. One that fails does not stop the others, unless nobody
     /// answers any more; a stop leaves what arrived.
     pub fn download_all(
         &self,
         repository: &Repository,
         wanted: &[(String, Option<String>)],
+        gone: impl Fn(&str) -> bool,
         cancel: &Cancel,
         mut said: impl FnMut(Step),
     ) {
@@ -747,6 +749,10 @@ impl Repositories {
         for (entry, of) in entries {
             if cancel.cancelled() {
                 return;
+            }
+            if gone(&entry.key) {
+                said(Step::Removed(entry.key.clone()));
+                continue;
             }
             if unanswered >= GIVE_UP {
                 let nobody = web::Error::NoAnswer("the others found nobody".into());
@@ -1028,8 +1034,13 @@ pub(crate) mod testing {
                 .map(|entry| (entry.key.clone(), None))
                 .collect();
             let mut steps = Vec::new();
-            self.repositories
-                .download_all(repository, &wanted, cancel, |step| steps.push(step));
+            self.repositories.download_all(
+                repository,
+                &wanted,
+                |_| false,
+                cancel,
+                |step| steps.push(step),
+            );
             steps
         }
 

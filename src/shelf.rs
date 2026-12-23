@@ -9,12 +9,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, EventEmitter};
 
 use crate::library::{Library, Piece};
+use crate::piece_file;
 use crate::progress::{Glance, Store};
 use crate::repositories::{
     Found, Leaving, ListError, PieceError, Repositories, Repository, Standing, Step,
@@ -79,6 +81,9 @@ pub struct Job {
     /// The names of those that were here at some time since it started, whatever they came from, but
     /// for one the player asked for again once it was removed.
     here: HashSet<String>,
+    /// Those of `here` removed since, for its thread, which leaves them out when their turn comes:
+    /// for good, as one asked for again is downloaded alone.
+    gone: Arc<Mutex<HashSet<String>>>,
     pub running: bool,
     /// Tells it from another: the steps of one that was put away are not the next one's.
     number: usize,
@@ -217,7 +222,8 @@ impl Shelf {
             let read = cx
                 .background_executor()
                 .spawn(async move {
-                    let pieces = library.list();
+                    let mut pieces = library.list();
+                    pieces.iter_mut().for_each(clean);
                     Read {
                         glances: store
                             .map(|store| {
@@ -301,7 +307,16 @@ impl Shelf {
             })
             .collect();
         if let Some(job) = &mut self.job {
-            job.here.extend(here(&self.rows, &job.repository));
+            let here: HashSet<_> = here(&self.rows, &job.repository).collect();
+            job.here.extend(here.iter().cloned());
+            for key in job.here.difference(&here) {
+                job.gone.lock().unwrap().insert(key.clone());
+                // It waits for nothing: the player may ask for it again.
+                let place = (job.repository.clone(), key.clone());
+                if self.fetches.get(&place) == Some(&Fetch::Waiting) {
+                    self.fetches.remove(&place);
+                }
+            }
         }
     }
 
@@ -596,6 +611,7 @@ impl Shelf {
         let cancel = Cancel::default();
         self.jobs += 1;
         let number = self.jobs;
+        let gone = Arc::<Mutex<HashSet<String>>>::default();
         self.job = Some(Job {
             repository: id.to_owned(),
             name: source.name().to_owned(),
@@ -604,6 +620,7 @@ impl Shelf {
             failed: Vec::new(),
             missed: HashSet::new(),
             here: here(&self.rows, id).collect(),
+            gone: gone.clone(),
             running: true,
             number,
             cancel: cancel.clone(),
@@ -613,7 +630,8 @@ impl Shelf {
         let executor = cx.background_executor().clone();
         cx.background_executor()
             .spawn(web::apart(executor, move || {
-                repositories.download_all(&source, &wanted, &cancel, |step| {
+                let gone = |key: &str| gone.lock().unwrap().contains(key);
+                repositories.download_all(&source, &wanted, gone, &cancel, |step| {
                     send.try_send(step).ok();
                 });
             }))
@@ -648,7 +666,13 @@ impl Shelf {
             }
             Step::Removed(key) => {
                 job.total -= 1;
-                self.fetches.remove(&(id, key));
+                let place = (id, key);
+                // Asked for again, it has a download of its own, or what that one said.
+                let its_own = self.alone.contains_key(&place)
+                    || matches!(self.fetches.get(&place), Some(Fetch::Failed(_)));
+                if !its_own {
+                    self.fetches.remove(&place);
+                }
             }
             Step::Failed(key, error) => {
                 let place = (id, key);
@@ -779,6 +803,12 @@ impl Shelf {
         let (Some(library), Some(piece)) = (self.library.clone(), piece.cloned()) else {
             return;
         };
+        // Now: its turn in a job may come before the library is read again.
+        if let Some(job) = &self.job {
+            let its = |row: &&Row| row.place.0 == job.repository && row.stand.piece() == Some(id);
+            let keys = self.rows.iter().filter(its).map(|row| row.place.1.clone());
+            job.gone.lock().unwrap().extend(keys);
+        }
         cx.spawn(async move |this, cx| {
             let title = piece.title.clone();
             let removed = cx
@@ -877,6 +907,18 @@ impl Shelf {
         })
         .detach();
     }
+}
+
+/// The title and composer of a piece as they can be shown: an older Gamme kept them with what hides
+/// or reorders a text. Its file stays as it is.
+fn clean(piece: &mut Piece) {
+    let title = piece_file::shown(&piece.title);
+    // One that has nothing to show is left for what it is.
+    if !title.is_empty() {
+        piece.title = title;
+    }
+    let composer = piece.composer.as_deref().map(piece_file::shown);
+    piece.composer = composer.filter(|composer| !composer.is_empty());
 }
 
 /// The names of a repository's pieces that are here, in `rows`.
@@ -1231,6 +1273,119 @@ mod tests {
             assert!(shelf.job.is_none());
             assert!(shelf.pieces.is_empty());
         });
+    }
+
+    #[gpui_kit::test]
+    fn what_came_and_was_removed_during_a_new_try_stays_removed(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let url = |key: &str| format!("{}scores/{key}.musicxml", crate::repositories::OWN);
+        for key in ["1", "2"] {
+            world.give(&url(key), Err(web::Error::Refused(500)));
+        }
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        for key in ["1", "2"] {
+            world.give(&url(key), Ok(score(key)));
+        }
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("2")).unwrap();
+        let mine = world.library().import(&file).unwrap();
+        world.library().remove(&mine.id).unwrap();
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| {
+            shelf.retry(cx);
+            // The window sees it come, then go, before its turn.
+            shelf.pieces.push(mine);
+            shelf.settle();
+            assert_eq!(shelf.count(&id), (1, 2));
+            shelf.pieces.clear();
+            shelf.settle();
+        });
+        cx.run_until_parked();
+        assert_eq!(world.asked(), [url("1")], "removed, it came back");
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert_eq!(shelf.count(&id), (1, 2));
+            assert_eq!(shelf.fetch(&(id.clone(), "2".into())), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn what_was_removed_during_a_new_try_can_be_asked_for_again(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let place = (id.clone(), "2".to_owned());
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("2")).unwrap();
+        let mine = world.library().import(&file).unwrap();
+        world.library().remove(&mine.id).unwrap();
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| {
+            shelf.download_all(&id, cx);
+            shelf.pieces.push(mine);
+            shelf.settle();
+            shelf.pieces.clear();
+            shelf.settle();
+            assert_eq!(shelf.fetch(&place), None, "it still waits for its turn");
+            shelf.download(&place, false, cx);
+            assert_eq!(shelf.fetch(&place), Some(&Fetch::Getting));
+        });
+        cx.run_until_parked();
+        let mut asked = world.asked();
+        asked.sort();
+        let url = |key: &str| format!("{}scores/{key}.musicxml", crate::repositories::OWN);
+        assert_eq!(asked, [url("1"), url("2")], "each once");
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.count(&id), (2, 2)));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_is_left_out_of_a_new_try_from_the_moment_it_is_removed(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("2")).unwrap();
+        let mine = world.library().import(&file).unwrap();
+        shelf.update(cx, |shelf, cx| {
+            shelf.download_all(&id, cx);
+            shelf.pieces.push(mine.clone());
+            shelf.settle();
+            shelf.remove_piece(&mine.id, cx);
+            // Before it has left the disk, and the library is read again.
+            let gone = shelf.job.as_ref().unwrap().gone.lock().unwrap().clone();
+            assert_eq!(gone, HashSet::from(["2".to_owned()]));
+        });
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.count(&id), (1, 2)));
+    }
+
+    #[gpui_kit::test]
+    fn a_title_kept_by_an_older_gamme_is_cleaned_as_shown_and_not_on_the_disk(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("mine")).unwrap();
+        let piece = world.library().import(&file).unwrap();
+        let kept = world.library().file(&piece).with_file_name("piece.json");
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+        old["title"] = "Lit\u{202e}tle\u{2800}Étude\u{200b}".into();
+        old["composer"] = "A. Wri\u{200d}ter".into();
+        let old = old.to_string();
+        std::fs::write(&kept, &old).unwrap();
+        let shelf = shelf(&world, cx);
+        shelf.read_with(cx, |shelf, _| {
+            assert_eq!(shelf.pieces[0].title, "Little Étude");
+            assert_eq!(shelf.pieces[0].composer.as_deref(), Some("A. Writer"));
+        });
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), old);
     }
 
     #[gpui_kit::test]
