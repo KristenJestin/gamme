@@ -19,6 +19,9 @@ const BRACE: f32 = 14.;
 /// What is left around the bars, in the same units, for no ink to be cut.
 const MARGIN: f32 = 3.;
 
+/// How far past the end of a bar its line is drawn, in the same units.
+const BAR_LINE: f32 = 0.5;
+
 /// A few bars, and the page they are on.
 pub struct Excerpt {
     /// The piece they are of.
@@ -50,6 +53,12 @@ impl Excerpt {
             .iter()
             .filter(on_line)
             .fold(0_f32, |right, it| right.max(it.area.right));
+        // The staff goes on past them into the next bar: they end on their own bar line.
+        let goes_on = all
+            .iter()
+            .filter(on_line)
+            .any(|it| it.area.right > right + MARGIN);
+        let right = right + if goes_on { BAR_LINE } else { MARGIN };
         let (top, high) = (line.area.top - MARGIN, line.area.height() + 2. * MARGIN);
         let strip = |from: f32, to: f32| [from, top, to - from, high];
         let start_of_line = (start - BRACE).max(0.);
@@ -57,10 +66,10 @@ impl Excerpt {
             // What the line starts with, then its bars.
             Some(head) if left > start => vec![
                 strip(start_of_line, head.area.right.min(left)),
-                strip(left, right + MARGIN),
+                strip(left, right),
             ],
-            None if left > start => vec![strip(left, right + MARGIN)],
-            _ => vec![strip(start_of_line, right + MARGIN)],
+            None if left > start => vec![strip(left, right)],
+            _ => vec![strip(start_of_line, right)],
         };
         Some(Self {
             piece: piece.to_owned(),
