@@ -48,14 +48,18 @@ const SOURCES: [&str; 6] = [
 
 /// The sources compiled otherwise than Verovio wrote them, each with its corrections:
 /// [`corrected`].
-const CORRECTED: [(&str, &[(&str, &str)]); 7] = [
+const CORRECTED: [(&str, &[(&str, &str)]); 8] = [
     ("src/iomusxmlinput.cpp", &CORRECTIONS),
     ("src/midifunctor.cpp", &TIMING_CORRECTIONS),
     ("src/keysig.cpp", &[KEY_OF_NO_STEP]),
     ("src/tuning.cpp", &[STRING_OF_NONE]),
     ("src/fraction.cpp", &FRACTIONS),
     ("src/horizontalaligner.cpp", &[PLACE_FAR_AWAY]),
-    ("src/expansionmap.cpp", &[COPIES_FROM_NONE, COPIES_COUNTED]),
+    (
+        "src/expansionmap.cpp",
+        &[COPIES_FROM_NONE, COPIES_COUNTED],
+    ),
+    ("src/midibuilder.cpp", &[BEAT_ENDS]),
 ];
 
 fn main() {
@@ -201,7 +205,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 35] = [
+const CORRECTIONS: [(&str, &str); 40] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -237,10 +241,20 @@ const CORRECTIONS: [(&str, &str); 35] = [
     REST_OF_NO_MEASURE,
     MEASURE_BY_PLACE,
     DIVISIONS_OF_NONE,
+    CLEF_COUNTED,
+    PASSED_COUNTED,
+    ENDING_QUOTED,
+    TIES_OPEN,
+    TIES_CLOSED,
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 3] = [HELD_GRACE, GRACE_BEAT, GRACE_HOLD];
+const TIMING_CORRECTIONS: [(&str, &str); 4] = [
+    HELD_GRACE,
+    GRACE_BEAT,
+    GRACE_HOLD,
+    BEAT_LENGTH,
+];
 
 /// Verovio reads a hidden rest without a written value (`<type>`), as a silent voice is often
 /// written, as an `mSpace`, whatever its duration, and gives that no length. What follows one in its
@@ -600,7 +614,7 @@ const SPACE_COUNTED: (&str, &str) = (
 /// before it is looked through for each.
 const SLASH_COUNTED: (&str, &str) = (
     "                    BeatRpt *slash = new BeatRpt;\n",
-    "                    CountWritten(40);\n                    BeatRpt *slash = new BeatRpt;\n",
+    "                    CountWritten(20);\n                    BeatRpt *slash = new BeatRpt;\n",
 );
 
 /// A repeat that starts nowhere goes back to the start: many of them, each played many times, never
@@ -609,7 +623,7 @@ const PLAYED_COUNTED: (&str, &str) = (
     "    auto addRef = [expansion](musicxml::SectionInfo &sectionInfo) {\n",
     r#"    int played = 0;
     auto addRef = [expansion, &played](musicxml::SectionInfo &sectionInfo) {
-        if (++played > 2000) throw std::runtime_error("its repeats never end");
+        if (++played > 4000) throw std::runtime_error("its repeats never end");
 "#,
 );
 
@@ -619,16 +633,23 @@ const REST_OF_NO_MEASURE: (&str, &str) = (
     "const int multiRestLength = std::max(multiRestNode.text().as_int(), 1);",
 );
 
-/// The measures of a part were put with those of the same number: with others when it numbers them
-/// otherwise, or left out. They are put with those of the same place.
+/// The measures of a part are put with those of the same number. One whose number no other has was left
+/// out, and one of a number its part gave already was put on it: they are put with those of the same
+/// place, when it is free.
 const MEASURE_BY_PLACE: (&str, &str) = (
     "        if (existingMeasure) {\n",
-    r"        if (!existingMeasure || (m_measureCounts.at(existingMeasure) != i)) {
+    r"        const Staff *itsStaff = vrv_cast<const Staff *>(measure->GetFirst(STAFF));
+        const auto isFree = [itsStaff](Measure *one) {
+            AttNIntegerComparison same(STAFF, itsStaff ? itsStaff->GetN() : -1);
+            return !one->FindDescendantByComparison(&same, 1);
+        };
+        if (!existingMeasure || !isFree(existingMeasure)) {
+            existingMeasure = NULL;
             for (Object *object : section->GetChildren()) {
                 if (!object->Is(MEASURE)) continue;
                 Measure *one = vrv_cast<Measure *>(object);
                 if (m_measureCounts.at(one) == i) {
-                    existingMeasure = one;
+                    if (isFree(one)) existingMeasure = one;
                     break;
                 }
             }
@@ -667,6 +688,56 @@ const COPIES_COUNTED: (&str, &str) = (
     t_named += (list != m_map.end()) ? 2 * list->second.size() : 4;
     if (t_named > 2000000) throw std::runtime_error("its repeats never end");
 "#,
+);
+
+/// A clef is written in each voice of its staff.
+const CLEF_COUNTED: (&str, &str) = (
+    "            clefToAdd = new Clef();\n",
+    "            CountWritten(1);\n            clefToAdd = new Clef();\n",
+);
+
+/// An ending of no number plays nothing, and one that led to itself was gone through for ever.
+const PASSED_COUNTED: (&str, &str) = (
+    "        // increment visited count\n",
+    "        if (++played > 4000) throw std::runtime_error(\"its repeats never end\");\n        // increment visited count\n",
+);
+
+/// The number of an ending is put between quotes in a question to the file, which one in it ended.
+const ENDING_QUOTED: (&str, &str) = (
+    "        std::string endingNumber = ending.attribute(\"number\").as_string();\n",
+    "        std::string endingNumber = ending.attribute(\"number\").as_string();\n        std::erase(endingNumber, '\\'');\n",
+);
+
+/// Each end of a tie was kept as many times as there are ties open on its key, those never ended too. A
+/// key has a few in each voice, and all of them together some tens.
+const TIES_OPEN: (&str, &str) = (
+    "    m_tieStack.push_back(musicxml::OpenTie(tie, note, layerNum));\n",
+    "    if (m_tieStack.size() >= 1000) m_tieStack.erase(m_tieStack.begin());\n    m_tieStack.push_back(musicxml::OpenTie(tie, note, layerNum));\n",
+);
+
+const TIES_CLOSED: (&str, &str) = (
+    "std::max(matchingTies, 1)",
+    "std::clamp(matchingTies, 1, 16)",
+);
+
+/// A slash plays the beat before it again. That beat was a quarter whatever the meter: in eighths each
+/// took the one before with it, twice as many notes every time.
+const BEAT_LENGTH: (&str, &str) = (
+    "    AlignMeterParams params;\n",
+    r"    AlignMeterParams params;
+    const Layer *itsLayer = vrv_cast<const Layer *>(beatRpt->GetFirstAncestor(LAYER));
+    if (itsLayer) params.meterSig = itsLayer->GetCurrentMeterSig();
+",
+);
+
+/// What starts with the slash itself was taken for the beat before it, and so was what ended with that
+/// beat's start.
+const BEAT_ENDS: (&str, &str) = (
+    "        if (event.tick >= firstTick && (command == 0x80 || command == 0x90)) {\n",
+    r"        const bool starts = event.isNoteOn() && (event.tick >= firstTick) && (event.tick < lastTick);
+        const bool ends = event.isNoteOff() && (event.tick > firstTick);
+        if (starts || ends) {
+",
 );
 
 /// Verovio counts time in fractions of two ints, which overflowed: a time that is none, or one before

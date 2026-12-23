@@ -283,6 +283,11 @@ fn musicxml_makes_sense(document: &Document) -> bool {
     const MAX_DRAWN: i64 = 200_000;
     /// The most dots of a note.
     const MAX_DOTS: usize = 10;
+    /// The most of all that a part has in a measure, notes included; of those the measure is gone
+    /// through for each; and of the ties of its notes, two for each.
+    const MAX_HELD: usize = 10_000;
+    const MAX_CHANGES: usize = 500;
+    const MAX_TIES: usize = 4_000;
 
     // It reads the names as they are written: a prefixed one is another element for it.
     let input = document.input_text();
@@ -330,6 +335,7 @@ fn musicxml_makes_sense(document: &Document) -> bool {
         for measure in measures {
             let mut here = HashSet::new();
             let (mut at, mut notes, mut opened) = (0, 0, 0);
+            let (mut held, mut changes, mut ties) = (0, 0, 0);
             // The time of all it holds, chords included: Verovio's own count is of 32 bits.
             let mut lasting = 0;
             for node in measure.children() {
@@ -339,6 +345,14 @@ fn musicxml_makes_sense(document: &Document) -> bool {
                 let (Some(staff), Some(voice)) = (said("staff"), said("voice")) else {
                     return false;
                 };
+                // More than it can say, or in hexadecimal: Verovio reads another there.
+                if voice == i64::MAX {
+                    return false;
+                }
+                // Verovio keeps 16 bits of it, and takes none below 1.
+                let voice = voice.clamp(i32::MIN.into(), i32::MAX.into()) as i16;
+                let voice = voice.max(1);
+                held += usize::from(node.is_element());
                 here.insert((staff, voice));
                 voices.insert((which, staff, voice));
                 for lyric in node.children().filter(|node| is(node, "lyric")) {
@@ -411,6 +425,14 @@ fn musicxml_makes_sense(document: &Document) -> bool {
                     "multiple-rest" => holds(0..=10_000),
                     "repeat" => (0..=32).contains(&said("times")),
                     "print" => (0..=1_000).contains(&said("blank-page")),
+                    "attributes" | "clef" | "ending" | "octave-shift" => {
+                        changes += 1;
+                        true
+                    }
+                    "tied" => {
+                        ties += 1;
+                        true
+                    }
                     "tuplet" => {
                         opened += usize::from(starts(&node));
                         true
@@ -431,6 +453,9 @@ fn musicxml_makes_sense(document: &Document) -> bool {
             }
             all += notes;
             if notes > MAX_CROWD || opened > MAX_OPENED || all > MAX_NOTES {
+                return false;
+            }
+            if held > MAX_HELD || changes > MAX_CHANGES || ties > MAX_TIES {
                 return false;
             }
         }
