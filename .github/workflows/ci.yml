@@ -158,9 +158,13 @@ jobs:
       - name: Numbers out of range
         env:
           CXXFLAGS_x86_64_unknown_linux_gnu: -fsanitize=address -fno-omit-frame-pointer -g1 -D_GLIBCXX_SANITIZE_VECTOR
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fsanitize=address
+          # Rust links without the compiler's own libraries: it is named, and loaded first.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-lasan
           ASAN_OPTIONS: detect_leaks=0
-        run: cargo test -p verovio-sys --test numbers --locked --target x86_64-unknown-linux-gnu -- --test-threads=1
+        run: |
+          asan=$(readlink -f "$(gcc -print-file-name=libasan.so)")
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env LD_PRELOAD=$asan"
+          cargo test -p verovio-sys --test numbers --locked --target x86_64-unknown-linux-gnu -- --test-threads=1
 
   # The packages (docs/releases.md): main is stable, dev beta, a feature branch with a pull request
   # its own alpha. `build` runs the branch's code with a token that can only read; `publish`, once
