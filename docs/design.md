@@ -349,6 +349,28 @@ is for what to do and what is on, green for what is done, amber for a piano that
 **On the play screen** there is no column at the side: the step is one line near the music, and all
 the steps open on demand.
 
+**The game** (§5) is no mode apart: it is in the guided steps, in what the player chooses alone and in
+the whole piece. These rules come with the play screen's own redesign; until then §5 says what it
+does.
+
+- **The sentence comes first.** The game's figures are smaller, beside it, never in it.
+- **The keys and the falling notes are what reads best.** An effect starts at the edge of the
+  keyboard, stays within a hand's width of its key and lasts 0.7 s at most, 0.9 s when a number of keys
+  in a row is reached. In the music, it is a ring around the note and nothing else.
+- **Points never go down.** A fault ends the keys in a row, and is said with no figure at zero. The
+  screen also says what does start again: the 3 times without a mistake, from the first bar of the
+  part.
+- **Points for a key**: 50 for a right one while the music waits; otherwise 100 for perfect, 70 for
+  good, 30 for late. Each is multiplied by the keys in a row, ten at most.
+- **A step passed** shows three things: the 3 times without a mistake, the points it gave, the most
+  keys in a row. Points never decide whether a step is passed.
+- **The best score** is of the whole piece with both hands, one for each speed.
+- **Stars are apart from it**: they say how well the piece was played (9 notes in 10 on time), and at
+  which speed.
+- **Without a piano**, nothing is counted and no figure is shown; the reason is written.
+- **"Light and sparks"** can be turned off, in Settings and under "More": points and words stay. A
+  system set to reduce motion has no sparks.
+
 ## 9. Releases
 
 As Flottille's: versions computed from the commits, alpha per push to the pull
