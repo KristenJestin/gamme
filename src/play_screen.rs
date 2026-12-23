@@ -70,7 +70,7 @@ use crate::falling::faded;
 use crate::icons;
 use crate::keyboard::{Keyboard, Lights};
 use crate::ladder::Ladder;
-use crate::library::{self, Library, Piece};
+use crate::library::{self, Library, Piece, Source};
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{PortInfo, Ports};
 use crate::passages::{self, Passage};
@@ -80,6 +80,7 @@ use crate::player::{self, Player};
 use crate::practice::{Choice, Practice};
 use crate::progress::{Outcome, Progress, Run, Store};
 use crate::rail::{self, Ask, Rail};
+use crate::repositories::{self, Needs};
 use crate::run_end::{self, Summary};
 use crate::score::Score;
 use crate::score_view::{Playhead, ScoreView, timing};
@@ -252,9 +253,9 @@ impl Unsaved {
     /// How many there are.
     const COUNT: usize = 5;
 
-    /// What was not saved, and what the player can do about `error`; `downloaded` for a piece that
-    /// comes from a repository.
-    fn said(self, error: &io::Error, downloaded: bool) -> String {
+    /// What was not saved, and what the player can do about `error`; `anew` for a piece to be put
+    /// back.
+    fn said(self, error: &io::Error, anew: &Anew) -> String {
         let (what, again) = match self {
             Unsaved::Run => ("This run was not saved", "play it again"),
             // It is saved with the next one; a piece opened again stands at it.
@@ -263,32 +264,22 @@ impl Unsaved {
             Unsaved::Practice => ("This practice choice was not saved", "choose again"),
             Unsaved::Played => ("The last time played was not saved", "play it again"),
         };
-        self.sentence(what, again, error, downloaded)
+        self.sentence(what, again, error, anew)
     }
 
     /// [`Unsaved::said`], once the piece is left: no next step saves the one that failed.
-    fn said_once_left(self, error: &io::Error, downloaded: bool) -> String {
+    fn said_once_left(self, error: &io::Error, anew: &Anew) -> String {
         match self {
-            Unsaved::Step => self.sentence(
-                "This step was not saved",
-                "play it again",
-                error,
-                downloaded,
-            ),
-            _ => self.said(error, downloaded),
+            Unsaved::Step => self.sentence("This step was not saved", "play it again", error, anew),
+            _ => self.said(error, anew),
         }
     }
 
-    fn sentence(self, what: &str, again: &str, error: &io::Error, downloaded: bool) -> String {
+    fn sentence(self, what: &str, again: &str, error: &io::Error, anew: &Anew) -> String {
         // The piece's metadata has them, its progress file the rest.
         let in_library = matches!(self, Unsaved::Hands | Unsaved::Practice);
         // The system has errors of these kinds too, which say something else.
         let ours = error.raw_os_error().is_none();
-        // How the piece comes back: it then takes back what can still be read of its file.
-        let anew = match downloaded {
-            true => "download this piece again",
-            false => "add this piece again",
-        };
         let damaged = error
             .get_ref()
             .and_then(|error| error.downcast_ref::<library::Damaged>());
@@ -296,13 +287,16 @@ impl Unsaved {
             && !lost.is_empty()
         {
             let lost = lost.join(" and ");
-            return format!("{what}: {anew}; its {lost} may be lost.");
+            return format!("{what}: {}; its {lost} may be lost.", anew.then(None));
         }
         let first = match error.kind() {
             io::ErrorKind::TimedOut if ours => "close the other Gamme window",
             io::ErrorKind::Unsupported if ours => "update Gamme",
-            io::ErrorKind::InvalidData if damaged.is_some() => anew,
+            io::ErrorKind::InvalidData if damaged.is_some() => {
+                return format!("{what}: {}.", anew.then(Some(again)));
+            }
             io::ErrorKind::NotFound if ours && in_library => {
+                let anew = anew.then(None);
                 return format!("{what}: {anew}; its hands and practice are lost.");
             }
             io::ErrorKind::InvalidData if ours => {
@@ -312,6 +306,55 @@ impl Unsaved {
             _ => "check your disk",
         };
         format!("{what}: {first}, then {again}.")
+    }
+}
+
+/// How a piece whose file in the library is damaged or gone comes back: it then takes back what can
+/// still be read of that file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Anew {
+    /// The player imported it.
+    Add,
+    /// It comes from a repository, with what it needs first.
+    Download(Needs),
+}
+
+impl Anew {
+    /// The most characters of a repository's name that are said: a list may give it 80, and what is
+    /// to be done after it has to be read in a narrow window too.
+    const NAME: usize = 40;
+
+    /// Blocking.
+    fn of(library: &Library, source: Option<&Source>) -> Self {
+        source.map_or(Self::Add, |source| {
+            Self::Download(repositories::needs(library, source))
+        })
+    }
+
+    /// What the player does, in order, and `last` after it.
+    fn then(&self, last: Option<&str>) -> String {
+        let first = match self {
+            Self::Download(Needs::Repository(Some(name))) => {
+                let mut said: String = name.chars().take(Self::NAME).collect();
+                if said.len() < name.len() {
+                    said.truncate(said.trim_end().len());
+                    said.push('…');
+                }
+                Some(format!("add the repository “{said}” back"))
+            }
+            Self::Download(Needs::Repository(None)) => Some("add its repository back".to_owned()),
+            Self::Download(Needs::Nothing) | Self::Add => None,
+        };
+        let piece = match self {
+            Self::Add => "add this piece again",
+            Self::Download(_) => "download this piece again",
+        };
+        match (first, last) {
+            (None, None) => piece.to_owned(),
+            (None, Some(last)) => format!("{piece}, then {last}"),
+            (Some(first), None) => format!("{first}, then {piece}"),
+            (Some(first), Some(last)) => format!("{first}, {piece}, then {last}"),
+        }
     }
 }
 
@@ -1121,13 +1164,18 @@ impl PlayScreen {
         let (asked, heard) = (self.asked.clone(), self.heard.clone());
         let title = self.title.clone();
         let library = self.opening.library.as_ref();
-        let downloaded = library.is_some_and(|(_, piece)| piece.source.is_some());
+        let from = library.map(|(library, piece)| (library.clone(), piece.source.clone()));
         let written = cx.background_executor().spawn(async move {
-            let written = write();
-            if let Some((_, Err(error))) = &written {
+            let (number, written) = write()?;
+            let written = written.map_err(|error| {
                 eprintln!("gamme: {what:?} not saved: {error}");
-            }
-            written
+                // As it is now: the repository may have been removed since the piece was opened.
+                let anew = from.map_or(Anew::Add, |(library, source)| {
+                    Anew::of(&library, source.as_ref())
+                });
+                (error, anew)
+            });
+            Some((number, written))
         });
         cx.spawn(async move |this, cx| {
             let Some((number, written)) = written.await else {
@@ -1142,7 +1190,7 @@ impl PlayScreen {
             // a run, which no other one writes.
             let last = what == Unsaved::Run || number == asked.get()[what as usize];
             let once_left = match &written {
-                Err(error) if last => Some(what.said_once_left(error, downloaded)),
+                Err((error, anew)) if last => Some(what.said_once_left(error, anew)),
                 _ => None,
             };
             let shown = this.update(cx, |this, cx| {
@@ -1158,10 +1206,10 @@ impl PlayScreen {
                             this.saved(what);
                         }
                     }
-                    Err(error) => {
+                    Err((error, anew)) => {
                         if newest && (what != Unsaved::Step || !this.steps.is_empty()) {
                             this.saved(what);
-                            let said = (what, what.said(&error, downloaded).into());
+                            let said = (what, what.said(&error, &anew).into());
                             match what {
                                 // The least of them: the last one is what the header says.
                                 Unsaved::Played => this.unsaved.insert(0, said),
@@ -1825,7 +1873,8 @@ mod tests {
     };
 
     use super::{
-        HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen, State, Unsaved, View,
+        Anew, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Opening, PlayScreen, State, Unsaved,
+        View,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
@@ -1841,6 +1890,7 @@ mod tests {
     use crate::practice::{Choice, Playing};
     use crate::progress::{Run, Store};
     use crate::rail::{self, Rail};
+    use crate::repositories::Needs;
     use crate::score::Score;
     use crate::score_view::ScoreView;
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
@@ -3207,7 +3257,7 @@ mod tests {
                 "This step is not saved yet: this piece's progress file is damaged.",
             ),
         ] {
-            assert_eq!(what.said(&error, false), said);
+            assert_eq!(what.said(&error, &Anew::Add), said);
         }
     }
 
@@ -3565,7 +3615,7 @@ mod tests {
         assert!(table.has("play-notes-back"));
         let parts = ["score-scroll", "transport", "play-notes-back"];
         let places = parts.map(|part| table.bounds(part));
-        let said = Unsaved::Run.said(&std::io::ErrorKind::TimedOut.into(), false);
+        let said = longest();
         table.screen.update(table.cx, |screen, cx| {
             screen.unsaved = vec![(Unsaved::Run, said.into())];
             cx.notify();
@@ -3582,6 +3632,15 @@ mod tests {
         );
     }
 
+    /// The longest sentence there is: a damaged piece whose repository, of a long name, is gone.
+    fn longest() -> String {
+        let anew = Anew::Download(Needs::Repository(Some("Études ".repeat(11))));
+        let gone = std::io::Error::new(std::io::ErrorKind::NotFound, "no such piece");
+        let said = Unsaved::Practice.said(&gone, &anew);
+        assert!(said.contains("Étude…” back, then"), "{said}");
+        said
+    }
+
     /// The longest sentence, where the least room is left to it.
     #[gpui_kit::test]
     fn what_is_not_saved_takes_no_room_from_the_piece(cx: &mut TestAppContext) {
@@ -3589,7 +3648,7 @@ mod tests {
         table.resize(900., 560.);
         assert!(table.has("play-notes-back"));
         let place = table.bounds("score-scroll");
-        let said = Unsaved::Run.said(&std::io::ErrorKind::TimedOut.into(), false);
+        let said = longest();
         table.screen.update(table.cx, |screen, cx| {
             screen.unsaved = vec![(Unsaved::Run, said.into())];
             cx.notify();

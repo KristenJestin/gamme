@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -152,6 +152,40 @@ pub enum Standing<'a> {
     Here(&'a Piece),
     /// It is here, with a file its repository has since replaced.
     Changed(&'a Piece),
+}
+
+/// What the folder `id` of `root` says of its repository, and its address.
+fn read_about(root: &Path, id: &str) -> Option<(About, Address)> {
+    if !library::is_id(id) {
+        return None;
+    }
+    let about = fs::read(root.join(id).join(ABOUT)).ok()?;
+    let about: About = serde_json::from_slice(&about).ok()?;
+    let address = Address::parse(&about.address).ok()?;
+    Some((about, address))
+}
+
+/// What a piece from `source` needs back before it can be downloaded again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Needs {
+    /// Its repository is here, as [`Repositories::list`] has it.
+    Nothing,
+    /// Its repository, removed since: the name it had, none when that name is Gamme's or empty. Its
+    /// address is not known any more.
+    Repository(Option<String>),
+}
+
+/// What a piece of `library` from `source` needs. Blocking.
+pub fn needs(library: &Library, source: &Source) -> Needs {
+    let id = &source.repository;
+    let here = *id == own_id()
+        || read_about(&library.repositories(), id).is_some_and(|(_, it)| id_of(&it) == *id);
+    if here {
+        return Needs::Nothing;
+    }
+    let name = source.repository_name.trim();
+    let named = !name.is_empty() && !is_gammes(name);
+    Needs::Repository(named.then(|| name.to_owned()))
 }
 
 /// The changes of the repositories' files take turns: a list read again while its repository is
@@ -340,12 +374,8 @@ impl Repositories {
     }
 
     fn read(&self, id: &str) -> Option<Repository> {
-        if !library::is_id(id) {
-            return None;
-        }
         let folder = self.root.join(id);
-        let about: About = serde_json::from_slice(&fs::read(folder.join(ABOUT)).ok()?).ok()?;
-        let address = Address::parse(&about.address).ok()?;
+        let (about, address) = read_about(&self.root, id)?;
         let list = fs::read(folder.join(KEPT_LIST))
             .ok()
             .and_then(|bytes| List::parse(&bytes).ok());
