@@ -3,7 +3,8 @@
 //! on the window) and opens the repositories' pages, the help and the settings; what a row does
 //! (play, download, remove) goes through the shelf (`shelf.rs`), which asks for the piece to be played.
 //!
-//! A level is a [`LongCard`]: it makes and draws only its rows on screen, however many it has.
+//! A level is a [`LongCard`]: it makes and draws only its rows on screen, however many it has. So is
+//! the first list once it shows more than [`WHOLE`] pieces.
 //!
 //! The library's work (reading, copying, listing) is blocking and runs off the main thread; the
 //! screen only puts its results in place and says them in toasts.
@@ -23,19 +24,23 @@ use gpui_kit::*;
 
 use crate::icons;
 use crate::library::{ImportError, Piece};
-use crate::long_card::LongCard;
+use crate::long_card::{LongCard, Room};
 use crate::meter;
 use crate::repository::LEVELS;
 use crate::shelf::{Fetch, Shelf};
 use crate::shelf_view::{
-    LEVEL_NAMES, PieceDialogs, has_menu, is_narrow, job_card, level_row, level_row_kind, megabytes,
-    notice, piece_row, summary,
+    LEVEL_NAMES, PieceDialogs, has_menu, has_piece_menu, is_narrow, job_card, level_row,
+    level_row_kind, megabytes, notice, piece_row, piece_row_kind, summary,
 };
 use crate::update_view;
 use crate::updates::{State, Updates};
 
 /// How many pieces are listed before the levels, until all are asked for.
 const FEW: usize = 3;
+
+/// The most pieces the first list draws whole, each row moving as the list changes. A row costs a
+/// tenth of a millisecond a frame: past this, only those in view are drawn, and nothing moves.
+const WHOLE: usize = 40;
 
 /// The first row of a level's card, which folds it, as a kind of row: none of [`level_row_kind`]'s.
 const HEAD: u8 = u8::MAX;
@@ -244,36 +249,22 @@ impl Home {
     }
 
     /// The library's pieces: the first ones, or all.
-    fn pieces(&mut self, now: u64, narrow: bool, cx: &mut Context<Self>) -> Section {
+    fn pieces(
+        &mut self,
+        now: u64,
+        narrow: bool,
+        held: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Section {
         let shelf = self.shelf.read(cx);
         let (loaded, count) = (shelf.loaded, shelf.pieces.len());
         let choice = !shelf.rows().is_empty();
-        let most = if self.all { count } else { FEW };
-        let shown: Vec<Piece> = shelf.pieces.iter().take(most).cloned().collect();
-        let rows: Vec<_> = shown
-            .into_iter()
-            .map(|piece| {
-                let menu = PieceDialogs::piece_menu(&self.dialogs, &piece, cx);
-                (piece.id.clone(), Row { piece, menu })
-            })
-            .collect();
-        let reduce = cx.reduce_motion();
-        self.listing
-            .sync(rows, cx.background_executor().now(), reduce);
-
-        let mut list = ListCard::new("pieces-list");
-        for slot in self.listing.rows() {
-            let Row { piece, menu } = slot.value;
-            let (shelf, id) = (self.shelf.clone(), piece.id.clone());
-            let row = piece_row(piece, self.shelf.read(cx), menu.clone(), now, narrow, cx)
-                .on_click(move |_, _, cx| shelf.update(cx, |shelf, cx| shelf.play(&id, cx)));
-            list = list.item(
-                ElementId::Name(format!("piece-{}-item", slot.key).into()),
-                slot.placement,
-                row,
-            );
-        }
-        let empty = self.listing.rows().next().is_none();
+        let list = match self.all && count > WHOLE {
+            true => Some(self.long_list(now, narrow, held, cx).into_any_element()),
+            false => self
+                .short_list(now, narrow, cx)
+                .map(IntoElement::into_any_element),
+        };
 
         let importing = self.importing > 0;
         let repositories = Button::quiet("repositories", "Repositories")
@@ -295,7 +286,7 @@ impl Home {
         if !loaded {
             return section;
         }
-        if empty {
+        let Some(list) = list else {
             return section.child(EmptyLine::new(
                 "pieces-empty",
                 icons::MUSIC,
@@ -310,7 +301,7 @@ impl Home {
                     }
                 },
             ));
-        }
+        };
         section = section.child(list);
         if count > FEW {
             let label = match self.all {
@@ -327,16 +318,79 @@ impl Home {
         section
     }
 
+    /// The first list, each of its rows drawn: they unfold, fold away and slide as the pieces change.
+    /// None when it has none.
+    fn short_list(&mut self, now: u64, narrow: bool, cx: &mut Context<Self>) -> Option<ListCard> {
+        let most = if self.all { WHOLE } else { FEW };
+        let shown: Vec<Piece> = self
+            .shelf
+            .read(cx)
+            .pieces
+            .iter()
+            .take(most)
+            .cloned()
+            .collect();
+        let rows: Vec<_> = shown
+            .into_iter()
+            .map(|piece| {
+                let menu = PieceDialogs::piece_menu(&self.dialogs, &piece, cx);
+                (piece.id.clone(), Row { piece, menu })
+            })
+            .collect();
+        let reduce = cx.reduce_motion();
+        self.listing
+            .sync(rows, cx.background_executor().now(), reduce);
+
+        self.listing.rows().next()?;
+        let mut list = ListCard::new("pieces-list");
+        for slot in self.listing.rows() {
+            let Row { piece, menu } = slot.value;
+            let row = piece_row(piece, &self.shelf, Room::default(), now, narrow, cx);
+            list = list.item(
+                ElementId::Name(format!("piece-{}-item", slot.key).into()),
+                slot.placement,
+                row.more(menu.clone()),
+            );
+        }
+        Some(list)
+    }
+
+    /// The first list when it is long: only its rows in view are drawn, and they change at once.
+    fn long_list(
+        &mut self,
+        now: u64,
+        narrow: bool,
+        held: Option<&str>,
+        cx: &Context<Self>,
+    ) -> LongCard {
+        // Once short again, it comes in as when the screen opens.
+        self.listing = Listing::default();
+        let pieces = &self.shelf.read(cx).pieces;
+        let kinds = pieces.iter().map(|piece| piece_row_kind(piece, narrow));
+        let held = held.and_then(|held| pieces.iter().position(|it| has_piece_menu(it, held)));
+        let (shelf, dialogs) = (self.shelf.clone(), self.dialogs.clone());
+        LongCard::new("pieces-list", kinds.collect(), move |index, room, cx| {
+            let piece = shelf.read(cx).pieces.get(index)?.clone();
+            let kept = room.unwrap_or_default();
+            let drawn = piece_row(&piece, &shelf, kept, now, narrow, cx);
+            // As in a level, below.
+            if room.is_none() {
+                return Some(drawn);
+            }
+            Some(drawn.more(PieceDialogs::piece_menu(&dialogs, &piece, cx)))
+        })
+        .held(held)
+    }
+
     /// The repositories' pieces, a level under the other; none when there is nothing to say.
     fn levels(
         &self,
         now: u64,
         narrow: bool,
-        window: &Window,
+        held: Option<&str>,
         cx: &Context<Self>,
     ) -> Option<Section> {
         let shelf = self.shelf.read(cx);
-        let held = self.dialogs.read(cx).held(window, cx);
         let (reading, no_list) = (shelf.first_reading(), shelf.no_list());
         let levels: Vec<(u8, Vec<_>)> = (1..=LEVELS)
             .map(|level| (level, shelf.level(level).collect::<Vec<_>>()))
@@ -377,9 +431,7 @@ impl Home {
             let kinds = std::iter::once(HEAD)
                 .chain(rows.iter().map(|row| level_row_kind(row, shelf, narrow)))
                 .collect();
-            let held = held
-                .as_deref()
-                .and_then(|held| rows.iter().position(|row| has_menu(row, held)));
+            let held = held.and_then(|held| rows.iter().position(|row| has_menu(row, held)));
             let (home, dialogs) = (cx.entity().downgrade(), self.dialogs.clone());
             let shelf = self.shelf.clone();
             let card = LongCard::new(
@@ -446,8 +498,9 @@ impl Render for Home {
         let narrow = is_narrow(window);
         let start = self.start(cx);
         let job = job_card(&self.shelf, cx);
-        let pieces = self.pieces(now, narrow, cx);
-        let levels = self.levels(now, narrow, window, cx);
+        let held = self.dialogs.read(cx).held(window, cx);
+        let pieces = self.pieces(now, narrow, held.as_deref(), cx);
+        let levels = self.levels(now, narrow, held.as_deref(), cx);
         let home = cx.entity().downgrade();
 
         // Left of Settings: the button of the update while there is something to install, or Help.

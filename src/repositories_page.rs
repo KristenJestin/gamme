@@ -14,14 +14,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::icons;
-use crate::long_card::Room;
+use crate::long_card::LongCard;
 use crate::meter;
 use crate::repositories::{Found, Leaving, ListError, Repository};
 use crate::repository::LEVELS;
 use crate::shelf::{Row, Shelf, pieces};
 use crate::shelf_view::{
-    LEVEL_NAMES, PieceDialogs, ago, credit_line, facts, is_narrow, job_card, level_row, megabytes,
-    summary,
+    LEVEL_NAMES, PieceDialogs, ago, credit_line, facts, has_menu, is_narrow, job_card, level_row,
+    level_row_kind, megabytes, summary,
 };
 use crate::web::{self, Cancel};
 
@@ -390,7 +390,14 @@ impl RepositoriesPage {
             )
     }
 
-    fn one(&mut self, source: &Repository, now: u64, narrow: bool, cx: &mut Context<Self>) -> Div {
+    fn one(
+        &mut self,
+        source: &Repository,
+        now: u64,
+        narrow: bool,
+        held: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = palette(cx);
         let id = source.id.clone();
         let menu = self.menu(source, true, cx);
@@ -500,12 +507,22 @@ impl RepositoriesPage {
                 Some(level) => LEVEL_NAMES[usize::from(level) - 1],
                 None => ("No level", "Its repository gives none."),
             };
-            let mut card = ListCard::new("repository-list");
-            for row in &rows {
-                let menu = PieceDialogs::row_menu(&self.dialogs, row, cx);
-                let row = level_row(row, &self.shelf, Room::default(), now, narrow, cx);
-                card = card.row(row.more(menu));
-            }
+            let shelf = self.shelf.read(cx);
+            let kinds = rows.iter().map(|row| level_row_kind(row, shelf, narrow));
+            let kinds = kinds.collect();
+            let held = held.and_then(|held| rows.iter().position(|row| has_menu(row, held)));
+            let (shelf, dialogs) = (self.shelf.clone(), self.dialogs.clone());
+            let card = LongCard::new("repository-list", kinds, move |index, room, cx| {
+                let row = rows.get(index)?;
+                let kept = room.unwrap_or_default();
+                let drawn = level_row(row, &shelf, kept, now, narrow, cx);
+                // A menu is drawn once: not in a row that is only measured, no higher with it.
+                if room.is_none() {
+                    return Some(drawn);
+                }
+                Some(drawn.more(PieceDialogs::row_menu(&dialogs, row, cx)))
+            })
+            .held(held);
             section = section
                 .child(switch)
                 .child(
@@ -740,8 +757,10 @@ impl Render for RepositoriesPage {
             At::List => None,
             At::One(id) => self.shelf.read(cx).source(id).cloned(),
         };
+        let held = self.dialogs.read(cx).held(window, cx);
+        let held = held.as_deref();
         let (scroll, page) = match &source {
-            Some(source) => ("repository-page", self.one(source, now, narrow, cx)),
+            Some(source) => ("repository-page", self.one(source, now, narrow, held, cx)),
             None => ("repositories-page", self.list(now, narrow, cx)),
         };
         let (adding, removal) = (self.adding(cx), self.removal(cx));
