@@ -1521,9 +1521,8 @@ mod tests {
         assert!(ended.is_empty(), "{ended:#?}");
     }
 
-    /// Two parts of these measures, each its number and what it holds: how many measures are played,
-    /// and how many notes start with each.
-    fn together(first: &[(&str, &str)], second: &[(&str, &str)]) -> Vec<usize> {
+    /// Two parts of these measures, each its number and what it holds.
+    fn parts(first: &[(&str, &str)], second: &[(&str, &str)]) -> Engraved {
         let part = |id: &str, measures: &[(&str, &str)]| {
             let measures: String = measures
                 .iter()
@@ -1537,9 +1536,14 @@ mod tests {
             part("P2", second)
         );
         let cache = tempfile::tempdir().unwrap();
-        let engraved = Engraver::start(Some(cache.path().into()))
+        Engraver::start(Some(cache.path().into()))
             .engrave_score(Kind::MusicXml, score)
-            .unwrap();
+            .unwrap()
+    }
+
+    /// How many measures two parts play, and how many notes start with each.
+    fn together(first: &[(&str, &str)], second: &[(&str, &str)]) -> Vec<usize> {
+        let engraved = parts(first, second);
         let starts = engraved.events.iter().filter(|it| it.measure_on.is_some());
         starts.map(|it| it.on.len()).collect()
     }
@@ -1554,6 +1558,118 @@ mod tests {
             let second = [(numbers[0], start.as_str()), (numbers[1], WHOLE)];
             assert_eq!(together(&first, &second), [2, 2], "{numbers:?}");
         }
+    }
+
+    /// Each measure is a note of its own, the same in both parts: what is heard, and when, says which
+    /// were put together.
+    #[test]
+    fn the_notes_of_two_parts_are_played_where_each_has_them() {
+        const STEPS: [(&str, u8); 3] = [("C", 0), ("D", 2), ("E", 4)];
+        // Of each part, the measures it has: the number, and which of the three it is.
+        type Has = &'static [(&'static str, usize)];
+        let cases: [(&str, Has, Has); 8] = [
+            (
+                "numbered alike",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("1", 0), ("2", 1), ("3", 2)],
+            ),
+            (
+                "numbered apart",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("7", 0), ("8", 1), ("9", 2)],
+            ),
+            (
+                "the first counts from 0",
+                &[("0", 0), ("1", 1), ("2", 2)],
+                &[("1", 0), ("2", 1), ("3", 2)],
+            ),
+            (
+                "the second counts from 0",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("0", 0), ("1", 1), ("2", 2)],
+            ),
+            (
+                "the first gives a number twice",
+                &[("1", 0), ("1", 1), ("2", 2)],
+                &[("1", 0), ("2", 1), ("3", 2)],
+            ),
+            (
+                "the second gives a number twice",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("1", 0), ("1", 1), ("2", 2)],
+            ),
+            (
+                "the second has no second measure",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("1", 0), ("3", 2)],
+            ),
+            (
+                "the second has no first measure",
+                &[("1", 0), ("2", 1), ("3", 2)],
+                &[("2", 1), ("3", 2)],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, first, second) in cases {
+            let held = |has: Has, octave: u8| -> Vec<(&str, String)> {
+                let measure = |(index, &(number, which)): (usize, &(&'static str, usize))| {
+                    let note = WHOLE
+                        .replace("<step>C<", &format!("<step>{}<", STEPS[which].0))
+                        .replace("<octave>4<", &format!("<octave>{octave}<"));
+                    let start = if index == 0 { COUNTED } else { "" };
+                    (number, format!("{start}{note}"))
+                };
+                has.iter().enumerate().map(measure).collect()
+            };
+            let (above, below) = (held(first, 5), held(second, 4));
+            let above: Vec<_> = above.iter().map(|(n, it)| (*n, it.as_str())).collect();
+            let below: Vec<_> = below.iter().map(|(n, it)| (*n, it.as_str())).collect();
+            let engraved = parts(&above, &below);
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                    .unwrap();
+            let mut heard: Vec<(i64, u8)> = timeline
+                .notes()
+                .iter()
+                .map(|it| (it.on_ms.round() as i64, it.key))
+                .collect();
+            heard.sort_unstable();
+            // Four beats of half a second each.
+            let of = |has: Has, key: u8| {
+                has.iter()
+                    .map(move |&(_, which)| (which as i64 * 2_000, key + STEPS[which].1))
+            };
+            let mut expected: Vec<(i64, u8)> = of(first, 72).chain(of(second, 60)).collect();
+            expected.sort_unstable();
+            if heard != expected {
+                wrong.push(format!("{name}: {heard:?}, not {expected:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A long piece of slashes, four in each measure, is played; a little more of them is stopped.
+    #[test]
+    fn slashes_are_played_up_to_their_bound() {
+        let slashes = |count: usize| {
+            let start =
+                "<attributes><measure-style><slash type=\"start\"/></measure-style></attributes>";
+            let rest = "<note><rest/><duration>4</duration></note>";
+            let measures: String = (0..count)
+                .map(|n| {
+                    let start = if n == 0 { start } else { "" };
+                    format!("<measure number=\"{}\">{start}{rest}</measure>", n + 2)
+                })
+                .collect();
+            let score = song("</part>", &format!("{measures}</part>"));
+            match engraved_apart("a.musicxml", &score) {
+                Ok(Ok(_)) => "played".to_owned(),
+                Ok(Err(how)) | Err(how) => how,
+            }
+        };
+        assert_eq!(slashes(2_490), "played");
+        let over = slashes(2_510);
+        assert!(over.contains("silences never end"), "{over}");
     }
 
     #[test]

@@ -965,6 +965,46 @@ mod tests {
         }
     }
 
+    /// One more of them than a measure may hold, and nothing else.
+    #[test]
+    fn a_measure_that_holds_too_much_is_refused() {
+        let measure = |held: String| {
+            let measure = format!("<measure number=\"2\">{held}</measure></part>");
+            read(
+                "a.musicxml",
+                MUSICXML.replace("</part>", &measure).as_bytes(),
+            )
+        };
+        let tied = |count: usize| {
+            let ties = "<tied type=\"start\"/>".repeat(count);
+            format!(
+                "<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><notations>{ties}</notations></note>"
+            )
+        };
+        let mut wrong = Vec::new();
+        for (name, most, more) in [
+            (
+                "elements",
+                "<grouping type=\"single\"/>".repeat(10_000),
+                measure("<grouping type=\"single\"/>".repeat(10_001)),
+            ),
+            (
+                "changes",
+                "<attributes/>".repeat(2_000),
+                measure("<attributes/>".repeat(2_001)),
+            ),
+            ("ties", tied(4_000), measure(tied(4_001))),
+        ] {
+            if let Err(why) = measure(most) {
+                wrong.push(format!("{name}: refused, {why}"));
+            }
+            if more.is_ok() {
+                wrong.push(format!("{name}: read"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     #[test]
     fn a_number_that_never_ends_is_refused() {
         let long = "1".repeat(100_000);
