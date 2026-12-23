@@ -1174,10 +1174,8 @@ mod tests {
         let _saves = SAVES.lock();
         let folder = tempfile::tempdir().unwrap();
         // The clicks go to a port: nothing is downloaded, and no sound is made.
-        let settings = Settings {
-            midi_out: Some("Stage Piano MIDI 1".to_owned()),
-            ..Settings::default()
-        };
+        let mut settings = Settings::default();
+        settings.midi_out = Some("Stage Piano MIDI 1".to_owned());
         config::save(&folder.path().join("config"), &settings).unwrap();
         let fake = Fake::new("0.3.0", "stable", "main");
         fake.release("0.3.0", "");
@@ -1225,10 +1223,8 @@ mod tests {
         assert_eq!(asked.get(), 1);
 
         // The piano chosen is not the one plugged in: another can be chosen.
-        let settings = Settings {
-            midi_in: Some("Old piano".to_owned()),
-            ..Settings::default()
-        };
+        let mut settings = Settings::default();
+        settings.midi_in = Some("Old piano".to_owned());
         config::save(&folder.path().join("config"), &settings).unwrap();
         let ports = Arc::new(FakePorts::new(&[], &[KEYBOARD]));
         let (_, _, cx) = page_on(&ports, folder.path(), &fake, (900., 4_000.), cx);
@@ -1305,10 +1301,8 @@ mod tests {
     ) {
         for size in SIZES {
             let folder = tempfile::tempdir().unwrap();
-            let settings = Settings {
-                piano: soundfont::CONCERT_GRAND.id.to_owned(),
-                ..Settings::default()
-            };
+            let mut settings = Settings::default();
+            settings.piano = soundfont::CONCERT_GRAND.id.to_owned();
             config::save(&folder.path().join("config"), &settings).unwrap();
             let fake = Fake::new("0.3.0", "stable", "main");
             fake.release("0.3.0", "");
