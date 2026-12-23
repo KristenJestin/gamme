@@ -31,7 +31,8 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// How the player reads it: the tag of a row.
+    /// Its name, for the tests of what was imported.
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             Kind::MusicXml => "MusicXML",

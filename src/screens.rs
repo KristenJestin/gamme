@@ -52,7 +52,7 @@ enum Screen {
     },
     Repositories {
         screen: Entity<RepositoriesPage>,
-        _back: Subscription,
+        _asked: [Subscription; 2],
     },
     Help {
         screen: Entity<HelpPage>,
@@ -60,7 +60,7 @@ enum Screen {
     },
     Settings {
         screen: Entity<SettingsPage>,
-        /// Where they were opened from: a piece's page, or the home screen.
+        /// Where they were opened from.
         from: Box<Screen>,
         _back: Subscription,
     },
@@ -78,7 +78,7 @@ pub struct Screens {
     toasts: Entity<ToastStack>,
     /// A newer build looked for, said and installed; told when a piece is open.
     updates: Entity<Updates>,
-    _asked: [Subscription; 9],
+    _asked: [Subscription; 11],
 }
 
 impl Screens {
@@ -139,6 +139,13 @@ impl Screens {
             window,
             |this, _, home::OpenPieces(level), window, cx| this.pieces(*level, window, cx),
         );
+        let open_yours = cx.subscribe_in(&home, window, |this, _, home::OpenYours, window, cx| {
+            this.home.update(cx, |home, cx| home.leave(cx));
+            this.pieces
+                .update(cx, |page, cx| page.enter_yours(window, cx));
+            this.screen = Screen::Pieces;
+            cx.notify();
+        });
         let import = cx.subscribe_in(&home, window, |this, _, home::Import(paths), window, cx| {
             this.pieces(None, window, cx);
             let paths = paths.clone();
@@ -149,6 +156,11 @@ impl Screens {
             &pieces,
             window,
             |this, _, pieces_page::OpenRepositories, window, cx| this.repositories(window, cx),
+        );
+        let open_piano = cx.subscribe_in(
+            &pieces,
+            window,
+            |this, _, pieces_page::OpenSettings, window, cx| this.settings(window, cx),
         );
         let open_help = cx.subscribe_in(&home, window, |this, _, home::OpenHelp, window, cx| {
             this.help(window, cx)
@@ -171,9 +183,11 @@ impl Screens {
                 listen,
                 carry_on,
                 open_pieces,
+                open_yours,
                 import,
                 leave_pieces,
                 open_repositories,
+                open_piano,
                 open_help,
                 open_settings,
             ],
@@ -185,7 +199,7 @@ impl Screens {
         let from = match self.screen {
             Screen::Home => "Home",
             Screen::Pieces => "Pieces",
-            Screen::Repositories { .. } => "Repositories",
+            Screen::Repositories { .. } => "More pieces",
             _ => {
                 toast(Toast::success("Downloaded ").quoted_title(&piece.title), cx);
                 return;
@@ -224,14 +238,29 @@ impl Screens {
     fn leave_piece(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match std::mem::replace(&mut self.screen, Screen::Home) {
             Screen::Piece { from, focus, .. } if !matches!(*from, Screen::Home) => {
-                self.screen = *from;
+                self.return_to(*from, window, cx);
                 if let Some(focus) = focus {
                     window.focus(&focus, cx);
                 }
-                cx.notify();
             }
             _ => self.home(cx),
         }
+    }
+
+    /// Shows again, as it was left, the page another was opened from.
+    fn return_to(&mut self, from: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        match &from {
+            Screen::Pieces => self
+                .pieces
+                .update(cx, |page, cx| page.enter(None, window, cx)),
+            Screen::Piece { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
+            Screen::Repositories { screen, .. } => {
+                screen.update(cx, |page, cx| page.enter(window, cx));
+            }
+            _ => return self.home(cx),
+        }
+        self.screen = from;
+        cx.notify();
     }
 
     /// A piece to be listened to, from `at`: one never played has its page first, as it says how.
@@ -280,9 +309,14 @@ impl Screens {
             window,
             |this, _, repositories_page::Back, window, cx| this.pieces(None, window, cx),
         );
+        let piano = cx.subscribe_in(
+            &screen,
+            window,
+            |this, _, repositories_page::OpenSettings, window, cx| this.settings(window, cx),
+        );
         self.screen = Screen::Repositories {
             screen,
-            _back: back,
+            _asked: [back, piano],
         };
         cx.notify();
     }
@@ -336,16 +370,10 @@ impl Screens {
         cx.notify();
     }
 
-    /// Back from the settings, to the page of a piece when they were opened from one.
+    /// Back from the settings to where they were opened from.
     fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match std::mem::replace(&mut self.screen, Screen::Home) {
-            Screen::Settings { from, .. } if matches!(*from, Screen::Piece { .. }) => {
-                self.screen = *from;
-                if let Screen::Piece { screen, .. } = &self.screen {
-                    screen.update(cx, |page, cx| page.enter(window, cx));
-                }
-                cx.notify();
-            }
+            Screen::Settings { from, .. } => self.return_to(*from, window, cx),
             _ => self.home(cx),
         }
     }
@@ -392,12 +420,16 @@ mod tests {
 
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{
+        AppContext as _, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext,
+        VisualTestContext, point, px, size,
+    };
 
     use super::Screens;
     use crate::midi_in::MidiIn;
     use crate::midi_out::testing::FakePorts;
-    use crate::repositories::testing::World;
+    use crate::repositories::OWN;
+    use crate::repositories::testing::{World, score};
     use crate::shelf::Shelf;
     use crate::theme;
     use crate::updates::Updates;
@@ -452,6 +484,37 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_row_of_the_players_pieces_opens_them_the_last_played_first(cx: &mut TestAppContext) {
+        let world = World::new();
+        let library = world.library();
+        let mut ids = Vec::new();
+        for (name, played) in [("never", None), ("before", Some(10)), ("last", Some(20))] {
+            let file = world.home.path().join(format!("{name}.musicxml"));
+            std::fs::write(&file, score(name)).unwrap();
+            let piece = library.import(&file).unwrap();
+            if let Some(at) = played {
+                library.mark_played(&piece.id, at).unwrap();
+            }
+            ids.insert(
+                0,
+                gpui_kit::SharedString::from(format!("piece-{}", piece.id)),
+            );
+        }
+        let cx = window(&world, cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.click("home-all", cx));
+        cx.run_until_parked();
+        let places = cx.update(|window, _| {
+            let place = |id: gpui_kit::SharedString| {
+                let bounds = window.find(id).bounds();
+                (bounds.top(), bounds.left())
+            };
+            ids.into_iter().map(place).collect::<Vec<_>>()
+        });
+        assert!(places.is_sorted(), "{places:?}");
+    }
+
+    #[gpui_kit::test]
     fn a_piece_opens_on_its_page_which_goes_back_to_where_it_was_opened_from(
         cx: &mut TestAppContext,
     ) {
@@ -494,6 +557,55 @@ mod tests {
         assert_eq!(shows(cx), "pieces-back");
         cx.simulate_keystrokes("escape");
         assert_eq!(shows(cx), "home-settings");
+    }
+
+    #[gpui_kit::test]
+    fn back_from_a_piece_returns_to_the_same_list_at_the_same_place(cx: &mut TestAppContext) {
+        let world = World::new();
+        let keys: Vec<_> = (0..40).map(|key| key.to_string()).collect();
+        let scores: Vec<_> = keys.iter().map(|key| score(key)).collect();
+        let pieces: Vec<_> = keys
+            .iter()
+            .zip(&scores)
+            .map(|(key, bytes)| (key.as_str(), bytes.as_slice()))
+            .collect();
+        world.publish(OWN, &pieces);
+        // Those added are in two lists, their level's having more: the one opened from comes back.
+        for (key, score) in keys.iter().zip(&scores).take(30) {
+            let file = world.home.path().join(format!("{key}.musicxml"));
+            std::fs::write(&file, score).unwrap();
+            world.library().import(&file).unwrap();
+        }
+        let cx = window(&world, cx);
+        cx.simulate_resize(size(px(1_100.), px(700.)));
+        cx.run_until_parked();
+        let end = |cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollWheelEvent {
+                position: point(px(200.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        end(cx);
+        cx.update(|window, cx| window.click("home-all", cx));
+        cx.run_until_parked();
+        end(cx);
+        let add =
+            |cx: &mut VisualTestContext| cx.update(|window, _| window.find("import").bounds());
+        let before = add(cx);
+        // The last row in view, above the buttons.
+        cx.simulate_click(
+            point(px(200.), before.top() - px(50.)),
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.try_find("piece-back").is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(add(cx), before, "scrolled to where it was");
+        let yours = cx.update(|window, _| window.try_find("keep-level").is_none());
+        assert!(yours, "a level has a button of its own");
     }
 
     #[gpui_kit::test]
