@@ -907,7 +907,7 @@ fn clear_unfinished(cache: &Path) {
             .is_some_and(|name| name.starts_with(".verovio-"));
         let made = entry.metadata().and_then(|it| it.modified()).ok();
         let age = made.and_then(|made| made.elapsed().ok());
-        if unfinished && age.is_some_and(|age| age.as_secs() > 1_200) {
+        if unfinished && age.is_some_and(|age| age.as_secs() > 300) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }

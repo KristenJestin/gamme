@@ -62,7 +62,7 @@ impl Default for Limits {
             #[cfg(not(test))]
             time: Duration::from_secs(120),
             #[cfg(test)]
-            time: tests::time() * 20,
+            time: tests::time(),
             answer: 256 << 20,
         }
     }
@@ -86,7 +86,7 @@ impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("This score cannot be drawn: ")?;
         match self {
-            Self::Stopped => f.write_str("Gamme failed on it."),
+            Self::Stopped => f.write_str("Gamme failed on it, or it needs too much memory."),
             Self::Late => f.write_str("it takes too long."),
             Self::Full => f.write_str("it needs too much memory."),
             Self::TooLarge => f.write_str("it is too large."),
@@ -162,7 +162,7 @@ pub fn engrave(
     (kind, score): (Kind, &str),
     left: &Left,
 ) -> Result<engraver::Result<Engraved>, Fault> {
-    if cache.is_some_and(|cache| cache.as_os_str().is_empty()) {
+    if cache.is_some_and(|cache| cache.to_str().is_none()) {
         return Ok(Err("the cache folder's path is not UTF-8".into()));
     }
     let until = Instant::now() + limits.time;
@@ -296,6 +296,7 @@ fn checked(engraved: Engraved) -> Option<Engraved> {
     let timed = |at: f64| at.is_finite() && at.abs() < 1e12;
     let events = &engraved.events;
     let sound = !engraved.pages.is_empty()
+        && events.is_sorted_by(|a, b| a.qstamp <= b.qstamp)
         && sounds_bounded(events)
         && events.iter().all(|it| timed(it.tstamp) && timed(it.qstamp))
         && engraved.fingers.values().all(|it| (1..=5).contains(it))
@@ -327,7 +328,7 @@ fn sounds_bounded(events: &[Event]) -> bool {
         now += event.on.len();
         all = all.saturating_add(now);
     }
-    all <= usize::MAX - MOST
+    all <= MOST
 }
 
 /// The process itself, from [`ARGUMENT`] to its end.
@@ -383,7 +384,7 @@ fn answer(asked: Asked, score: String) -> Answer {
 
 fn refusal(why: String) -> Answer {
     // C++'s word for a memory that is full, from an exception Verovio let through.
-    match why.contains("bad_alloc!") {
+    match why.contains("bad_alloc") {
         true => Answer::Full,
         false => Answer::Refused(why),
     }
