@@ -5576,12 +5576,11 @@ mod tests {
         table.clock().play();
         // Right or wrong, each goes to the warm-up.
         for _ in 0..3 {
-            let count = table.warm().count();
             table.strike(127);
             assert_eq!(table.warm().status(), Status::Wrong(127));
             clock.pass(10);
             table.find(Duration::ZERO);
-            assert_eq!(table.warm().count(), count + 1);
+            assert_eq!(table.warm().status(), Status::Asked, "the next note");
             clock.pass(10);
         }
         table.tick();
