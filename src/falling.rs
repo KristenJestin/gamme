@@ -1169,6 +1169,130 @@ mod tests {
         layout.finger(0, &notes).map(|f| (f.plate.times, f.above))
     }
 
+    /// A piece of these keys, struck one after the other.
+    fn piece(keys: impl IntoIterator<Item = u8>) -> Timeline {
+        let notes = keys.into_iter().enumerate().map(|(n, key)| {
+            let on_ms = n as f64 * 500.;
+            note(key, on_ms, on_ms + 500.)
+        });
+        Timeline::new(notes.collect(), vec![0.], 0.)
+    }
+
+    /// The pieces the sizes are tried on: two octaves, every key of a piano, its two ends alone.
+    fn pieces() -> [(&'static str, Timeline); 3] {
+        [
+            ("two octaves", piece(60..=83)),
+            ("the full range", piece(21..=108)),
+            ("both ends", piece([21, 108])),
+        ]
+    }
+
+    const WIDTHS: [f32; 4] = [900., 1_100., 1_900., 2_560.];
+
+    #[test]
+    fn a_white_key_is_neither_huge_nor_tiny_at_every_width() {
+        for (name, piece) in pieces() {
+            for width in WIDTHS {
+                let layout = Layout::new(Keyboard::for_timeline(&piece), width, 800.);
+                let white = layout.white * CELL;
+                assert!(
+                    (16. ..=36.).contains(&white),
+                    "{name} at {width}: a white key is {white} px wide"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_note_is_on_the_keyboard_which_fills_the_width_or_is_centred() {
+        for (name, piece) in pieces() {
+            for width in WIDTHS {
+                let layout = Layout::new(Keyboard::for_timeline(&piece), width, 800.);
+                let keyboard = layout.keyboard;
+                for note in piece.notes() {
+                    let (x, w) = layout.key(note.key);
+                    assert!(
+                        keyboard.shows(note.key) && x >= 0. && x + w <= layout.wide,
+                        "{name} at {width}: {} is out",
+                        note.key
+                    );
+                }
+                // As much room on either side, less than a key's each, but around a whole piano.
+                let right = layout.wide - layout.left - layout.across();
+                assert!((right - layout.left).abs() <= 1., "{name} at {width}");
+                assert!(
+                    keyboard.whites() == 52 || layout.left < layout.white,
+                    "{name} at {width}: {} cells left empty on each side",
+                    layout.left
+                );
+                assert!(
+                    *keyboard.keys().start() >= 21 && *keyboard.keys().end() <= 108,
+                    "{name} at {width}: {keyboard:?} is more than a piano"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_keys_stay_in_proportion() {
+        for (name, piece) in pieces() {
+            for width in WIDTHS {
+                let layout = Layout::new(Keyboard::for_timeline(&piece), width, 800.);
+                let ratio = layout.keys / layout.white;
+                assert!(
+                    (3. ..=4.).contains(&ratio),
+                    "{name} at {width}: a white key is {ratio:.1} times as high as wide"
+                );
+            }
+        }
+    }
+
+    /// Two measures of four at 100 beats a minute last 4.8 s.
+    #[test]
+    fn several_measures_are_seen_ahead_in_a_tall_window() {
+        let layout = Layout::new(Keyboard::fit(60, 83), 1_900., 800.);
+        let third = layout.note(60, 4_800., 5_400., 0.);
+        assert!(third.is_some(), "the third measure is not in view");
+        // Low, as under the score: no less than before.
+        let low = Layout::new(Keyboard::fit(60, 83), 1_900., 300.);
+        assert!(low.note(60, 2_990., 3_500., 0.).is_some());
+    }
+
+    /// The ladder's fading is a time: the room there is changes nothing to it.
+    #[gpui_kit::test]
+    fn a_weaker_note_comes_as_late_whatever_the_height(cx: &mut TestAppContext) {
+        let far = Timeline::new(vec![note(60, 2_450., 2_900.)], vec![0.], 4_000.);
+        // At 80 %, notes show 2.4 s ahead.
+        let [none, weak, whole] = at_strengths(cx, far, 0., false, [0., 0.8, 1.]);
+        assert!(weak == none, "it is still to come");
+        assert!(whole.len() > none.len(), "whole, it is there");
+    }
+
+    #[gpui_kit::test]
+    fn a_key_struck_beside_the_piece_lights_where_it_is(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let lights = Lights::default();
+        // An octave under the two of the piece.
+        lights.press(40);
+        let (_, cx) = cx.add_window_view(|_, _| Struck {
+            lights,
+            flashes: Flashes::default(),
+            now: Instant::now(),
+        });
+        cx.simulate_resize(size(px(1_900.), px(600.)));
+        cx.run_until_parked();
+        let quads = painted(cx);
+        let lit = quads.iter().find(|quad| quad.1 == hex(theme::HIT));
+        let lit = lit.expect("the key struck is on the keyboard").0;
+        let (x, w) = Layout::new(Keyboard::fit(48, 71), 1_900., 600.).key(40);
+        let scale = quads[0].0.size.width.0 / 1_900.;
+        let (from, to) = (lit.origin.x.0 / scale, lit.right().0 / scale);
+        assert_eq!((from, to), ((x + 1.) * CELL, (x + w) * CELL));
+    }
+
     #[test]
     fn a_finger_is_at_the_foot_of_its_note_as_large_as_it_can_be() {
         // A cell is 30 ms here.
