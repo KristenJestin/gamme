@@ -1691,6 +1691,130 @@ mod tests {
     }
 
     #[test]
+    fn a_note_due_before_the_piano_is_plugged_in_is_not_missed() {
+        let (_home, store) = store();
+        let alone = Setting {
+            piano: false,
+            ..both()
+        };
+        let mut recorder = Recorder::start(store.clone(), about(ID), alone).unwrap();
+        recorder.bar(0);
+        recorder.set(both());
+        // The game says a miss some 350 ms after its note.
+        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        std::thread::sleep(Duration::from_millis(500));
+        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        recorder.close().recv_blocking().unwrap_err();
+        assert_eq!(only(&store, ID).notes.len(), 1);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_is_not_removed_to_make_room() {
+        let (_home, mut store) = store();
+        session(&store, ID, HOUR, 2);
+        let closed = files(&store, ID).remove(0);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        store.most = 1;
+        session(&store, ID, 2 * HOUR, 3);
+        assert!(closed.exists());
+    }
+
+    #[test]
+    fn a_file_of_too_many_bars_does_not_keep_the_others_waiting() {
+        let (_home, store) = store();
+        session(&store, ID, HOUR, 2);
+        let file = files(&store, ID).remove(0);
+        let mut text = fs::read_to_string(&file).unwrap();
+        for measure in 0..60_000 {
+            text += &format!("{{\"bar\":{{\"at\":1,\"measure\":{measure}}}}}\n");
+        }
+        fs::write(&file, text).unwrap();
+        let began = Instant::now();
+        assert_eq!(past(&store, ID).sessions[0].counts.right, 2);
+        assert!(
+            began.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_piece_left_while_nothing_can_be_written_is_kept_once_it_can() {
+        let (_home, store) = store();
+        fs::create_dir_all(store.root.parent().unwrap()).unwrap();
+        fs::write(&store.root, b"in the way").unwrap();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        let over = recorder.close();
+        std::thread::sleep(Duration::from_millis(300));
+        fs::remove_file(&store.root).unwrap();
+        over.recv_blocking().unwrap_err();
+        assert_eq!(only(&store, ID).notes.len(), 1);
+    }
+
+    #[test]
+    fn a_link_in_the_place_of_a_piece_erases_nothing_where_it_leads() {
+        let (home, store) = store();
+        let elsewhere = home.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("mine"), b"mine").unwrap();
+        fs::create_dir_all(&store.root).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, store.root.join(ID)).unwrap();
+        store.erase(ID).ok();
+        assert!(elsewhere.join("mine").exists());
+    }
+
+    #[test]
+    fn a_key_the_game_says_nothing_of_is_of_the_pass_being_played() {
+        let (_home, store) = store();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        let fourth = Judgement {
+            pass: 3,
+            ..missed()
+        };
+        recorder.judged(&fourth, 0, Some(Hand::Right), None);
+        recorder.unjudged(61, 40, Instant::now(), 1, 2_100.);
+        recorder.close().recv_blocking().unwrap_err();
+        let passes: Vec<_> = only(&store, ID).notes.iter().map(|it| it.pass).collect();
+        assert_eq!(passes, [3, 3]);
+    }
+
+    #[test]
+    fn what_a_write_that_failed_left_is_written_over() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let right = || note(60, 0, Some(Hand::Right), Some(Grade::Perfect));
+        told.note(0, right());
+        told.save();
+        // Half of the next line, as a full disk leaves it.
+        let file = files(&store, ID).remove(0);
+        let mut half = fs::OpenOptions::new().append(true).open(file).unwrap();
+        half.write_all(b"{\"note\":{\"at\":10,").unwrap();
+        told.note(10, right());
+        told.save();
+        let read = only(&store, ID);
+        assert_eq!((read.notes.len(), read.unread), (2, 0));
+    }
+
+    #[test]
+    fn numbers_beyond_measure_are_read_without_harm() {
+        let (_home, store) = store();
+        session(&store, ID, HOUR, 2);
+        let file = files(&store, ID).remove(0);
+        let mut file = fs::OpenOptions::new().append(true).open(file).unwrap();
+        let (most, last) = (u64::MAX, u32::MAX);
+        for at in [most, 0, most] {
+            let note = format!("\"at\":{at},\"key\":255,\"measure\":{last},\"ms\":{most}");
+            writeln!(file, "{{\"note\":{{{note},\"grade\":\"late\"}}}}").unwrap();
+        }
+        let past = past(&store, ID);
+        assert_eq!(
+            (past.sessions[0].ended, past.sessions[0].counts.late),
+            (most, 3)
+        );
+    }
+
+    #[test]
     fn a_dense_hour_takes_the_room_it_is_counted_for_and_is_told_without_waiting() {
         let (_home, store) = store();
         // Ten notes a second for an hour, on both hands, looped, as long as lines get.
