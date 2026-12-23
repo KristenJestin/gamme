@@ -585,7 +585,7 @@ impl Store {
                 config::is_gone(process).then(|| (entry.path(), self.folder.join(was)))
             })
         };
-        if interrupted().next().is_none() {
+        if interrupted().next().is_some() || self.wait > Duration::ZERO {
             return false;
         }
         // One under way has its turn: those seen in ours are of none.

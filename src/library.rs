@@ -427,7 +427,7 @@ impl Library {
                 config::is_gone(process).then(|| (self.root.join(id), entry.path()))
             })
         };
-        if interrupted().next().is_none() {
+        if interrupted().next().is_some() || self.wait > Duration::ZERO {
             return false;
         }
         // A removal under way has its turn: those seen in ours are of none.
