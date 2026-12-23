@@ -23,7 +23,9 @@ Import a piece with the **Import** button, or drop the file on the window: Music
 copied, with its title and composer, into `$XDG_DATA_HOME/gamme/library` (`~/.local/share/gamme/library`
 by default). The home screen lists the pieces, the last played first; a click on one opens it to
 play, and a piece is removed from the "⋯" menu of its row, which leaves the original file alone.
-A file that is not a score is refused with a sentence that says why. A piece that was played
+A file that is not a score is refused with a sentence that says why. A piece whose own file in the
+library is damaged is not listed: added again, it takes back the hands and the practice chosen for
+it when they can still be read, and the damaged file is kept beside. A piece that was played
 shows its stars and its best score (at the fastest speed that has one) on its row.
 
 **By level**, under your pieces, are those of your **repositories**, from level 1 (first pieces) to 5
