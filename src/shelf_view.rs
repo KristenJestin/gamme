@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use crate::icons;
 use crate::library::Piece;
+use crate::long_card::Room;
 use crate::progress::Glance;
 use crate::progress_bar::ProgressBar;
 use crate::repository::is_gammes;
@@ -87,6 +88,21 @@ pub fn id_of((repository, key): &Place) -> String {
     format!("{repository}-{key}")
 }
 
+/// The name of a row's menu, and what tells it from the row's others: its entries are given once, so
+/// another standing, or another piece, is another menu.
+fn menu_key(name: &str, stand: Option<&Stand>, piece: Option<&str>) -> String {
+    let stand = match stand {
+        Some(Stand::Missing) => "missing",
+        Some(Stand::Changed(_)) => "changed",
+        _ => "here",
+    };
+    format!("{name}-{stand}-{}", piece.unwrap_or_default())
+}
+
+fn row_name(row: &Row) -> String {
+    format!("row-{}", id_of(&row.place))
+}
+
 /// What a dialog says of a piece.
 #[derive(Clone, Default)]
 struct About {
@@ -135,9 +151,19 @@ impl PieceDialogs {
     /// The menu of a row of a level; it changes with where the piece stands.
     pub fn row_menu(&mut self, row: &Row, cx: &mut Context<Self>) -> Entity<Menu> {
         let here = row.stand.piece().map(str::to_owned);
-        let name = format!("row-{}", id_of(&row.place));
         let place = Some((row.place.clone(), row.stand.clone()));
-        self.menu(name, place, here, cx)
+        self.menu(row_name(row), place, here, cx)
+    }
+
+    /// The key of the menu that is open or has the keyboard, if one does: its row stays drawn when
+    /// it leaves the screen, or the keys would go nowhere.
+    pub fn held(&self, window: &Window, cx: &App) -> Option<&str> {
+        let held = |menu: &Entity<Menu>| {
+            let menu = menu.read(cx);
+            menu.is_open() || menu.focus_handle(cx).is_focused(window)
+        };
+        let (key, _) = self.menus.iter().find(|(_, menu)| held(menu))?;
+        Some(key)
     }
 
     fn menu(
@@ -147,13 +173,8 @@ impl PieceDialogs {
         piece: Option<String>,
         cx: &mut Context<Self>,
     ) -> Entity<Menu> {
-        // Its entries are given once: another standing, or another piece, is another menu.
-        let stand = match &row {
-            Some((_, Stand::Missing)) => "missing",
-            Some((_, Stand::Changed(_))) => "changed",
-            _ => "here",
-        };
-        let key = format!("{name}-{stand}-{}", piece.as_deref().unwrap_or_default());
+        let stand = row.as_ref().map(|(_, stand)| stand);
+        let key = menu_key(&name, stand, piece.as_deref());
         if let Some(menu) = self.menus.get(&key) {
             return menu.clone();
         }
@@ -611,18 +632,33 @@ pub fn piece_row(
         .more(menu)
 }
 
-/// A piece of a repository, here or not. `shelf` is the entity its button acts on.
+/// Whether `held` ([`PieceDialogs::held`]) is the menu of this row.
+pub fn has_menu(row: &Row, held: &str) -> bool {
+    menu_key(&row_name(row), Some(&row.stand), row.stand.piece()) == held
+}
+
+/// What makes a [`level_row`] higher than another, for a [`LongCard`](crate::long_card::LongCard):
+/// the line under its title, and the tag beside it.
+pub fn level_row_kind(row: &Row, shelf: &Shelf, narrow: bool) -> u8 {
+    let here = row.stand.piece().is_some();
+    let said = here || shelf.fetch(&row.place).is_some();
+    let line = row.composer.is_some() || row.from.is_some() || (narrow && said);
+    u8::from(line) + 2 * u8::from(here && !narrow)
+}
+
+/// A piece of a repository, here or not. `shelf` is the entity its button acts on, `room` the one it
+/// keeps in a long card. Its height follows [`level_row_kind`] alone.
 pub fn level_row(
     row: &Row,
     shelf: &Entity<Shelf>,
-    menu: Entity<Menu>,
+    room: Room,
     now: u64,
     narrow: bool,
     cx: &App,
 ) -> ListRow {
     let p = palette(cx);
     let it = shelf.read(cx);
-    let id = format!("row-{}", id_of(&row.place));
+    let id = row_name(row);
     let piece = row
         .stand
         .piece()
@@ -690,10 +726,7 @@ pub fn level_row(
         })
         .when_some(trailing, |row, trailing| row.trailing(trailing))
         // Not here: its title is fainter than those that are.
-        .when(missing, |row| {
-            row.decorate(move |row| row.text_color(p.mute))
-        })
-        .more(menu)
+        .decorate(move |row| room.keep(row).when(missing, |row| row.text_color(p.mute)))
         .on_click(move |_, _, cx| {
             open.update(cx, |shelf, cx| shelf.open(&place, cx));
         })
