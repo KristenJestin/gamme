@@ -988,6 +988,24 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn gammes_own_list_is_looked_at_again_when_asked(cx: &mut TestAppContext) {
+        let world = World::new();
+        let (page, cx) = page(&world, cx);
+        let own = page.read_with(cx, |page, cx| page.shelf.read(cx).sources[0].id.clone());
+        let look = named(&own, "read");
+        assert!(has(look.clone(), cx), "nothing asks for it");
+        let scores = ["1", "2", "3"].map(|key| (key, score(key)));
+        let pieces = scores
+            .each_ref()
+            .map(|(key, bytes)| (*key, bytes.as_slice()));
+        world.publish(OWN, &pieces);
+        click(look, cx);
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.shelf.read(cx).rows().len(), 3);
+        });
+    }
+
+    #[gpui_kit::test]
     fn an_address_typed_while_another_is_added_stays(cx: &mut TestAppContext) {
         let world = World::new();
         world.publish(ADDRESS, &[("e", &score("e"))]);

@@ -589,7 +589,7 @@ mod tests {
     use super::{Back, PiecesPage, in_words};
     use crate::library::Piece;
     use crate::piece_file::Kind;
-    use crate::piece_list::YOURS;
+    use crate::piece_list::{Item, YOURS};
     use crate::repositories::testing::{ADDRESS, Apart, Slow, World, score, until};
     use crate::repositories::{Leaving, OWN};
     use crate::repository::{LEVELS, LIST};
@@ -947,6 +947,152 @@ mod tests {
         shown.click("keep-all");
         assert_eq!(world.titles(), titles(&["0", "1", "2", "3", "4", "5"]));
         assert!(!shown.has("keep-all"));
+    }
+
+    #[gpui_kit::test]
+    fn a_level_is_kept_with_the_pieces_the_added_lists_have_in_it(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[2, 1]);
+        // One file is in both lists, and one is of another level.
+        publish_at(&world, ADDRESS, &["0", "e", "f"]);
+        relist(&world, ADDRESS, |pieces| pieces[2]["level"] = 2.into());
+        world.add();
+        let mut shown = page(&world, None, cx);
+        shown.click("level-1");
+        shown.click("keep-level");
+        let titles = ["Study 0", "Study 1", "Study e"].map(str::to_owned);
+        assert_eq!(world.titles(), BTreeSet::from(titles));
+        assert_eq!(
+            world.library().list().len(),
+            3,
+            "the file of both came once"
+        );
+        assert!(!shown.has("keep-level") && shown.has("keep-all"));
+    }
+
+    #[gpui_kit::test]
+    fn what_failed_is_still_tried_again_once_another_level_is_kept(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[2, 1]);
+        let file = format!("{OWN}scores/0.musicxml");
+        world.give(&file, Err(web::Error::Refused(500)));
+        let mut shown = page(&world, None, cx);
+        shown.click("level-1");
+        shown.click("keep-level");
+        assert!(shown.has("job-failed"));
+        world.give(&file, Ok(score("0")));
+        shown.click("level-2");
+        shown.click("keep-level");
+        assert!(shown.has("job-again"), "the first failure is forgotten");
+        shown.click("job-again");
+        let titles = ["Study 0", "Study 1", "Study 2"].map(str::to_owned);
+        assert_eq!(world.titles(), BTreeSet::from(titles));
+        assert!(!shown.has("job-failed"));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_version_shows_whichever_list_of_the_file_has_it(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[2]);
+        publish_at(&world, ADDRESS, &["0"]);
+        let added = world.add();
+        world.all(&added);
+        let new = score("0 again");
+        world.publish(ADDRESS, &[("0", &new)]);
+        relist(&world, ADDRESS, |pieces| pieces[0]["level"] = 3.into());
+        let cancel = web::Cancel::default();
+        world.repositories.refresh(&added, &cancel).unwrap();
+        let mut shown = page(&world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(
+            titles[0],
+            ["Study 0", "Study 1"],
+            "where its first list has it"
+        );
+        assert!(titles[2].is_empty(), "once");
+        let row = shown
+            .page
+            .read_with(shown.cx, |page, _| match &page.places[0][0] {
+                Item::Row(row) => row.clone(),
+                Item::Piece(_) => panic!("a list has it"),
+            });
+        assert!(matches!(row.stand, Stand::Changed(_)), "{:?}", row.stand);
+        shown.pick(&row, "download");
+        let pieces = world.library().list();
+        assert_eq!(pieces.len(), 1);
+        assert!(pieces[0].has_file(&crate::library::sum(&new)));
+    }
+
+    #[gpui_kit::test]
+    fn why_a_piece_did_not_arrive_is_said_under_the_pointer(cx: &mut TestAppContext) {
+        use gpui_design_system::motion::{HOVER, TOOLTIP};
+
+        let world = World::new();
+        publish(&world, &["1", "2"]);
+        let file = format!("{OWN}scores/2.musicxml");
+        world.give(&file, Err(web::Error::Refused(500)));
+        let mut shown = page(&world, None, cx);
+        shown.click("keep-all");
+        let last = shown.last(1);
+        let why = shown.shelf.read_with(shown.cx, |shelf, _| {
+            let Some(Fetch::Failed(why)) = shelf.fetch(&last.place) else {
+                panic!("it did not fail");
+            };
+            why.clone()
+        });
+        assert!(!why.is_empty());
+        let done = format!("{}-done", row_name(&last));
+        let tooltip = named(format!("{done}-tooltip"));
+        assert!(!shown.has(tooltip.clone()));
+        shown.cx.update(|window, cx| window.hover(named(done), cx));
+        let step = std::time::Duration::from_millis(16);
+        for _ in 0..(TOOLTIP + HOVER * 2).as_millis() / step.as_millis() + 1 {
+            shown.cx.executor().advance_clock(step);
+            shown.cx.update(|window, cx| window.simulate_next_frame(cx));
+            shown.cx.run_until_parked();
+        }
+        shown.cx.update(|window, _| {
+            let tooltip = window.try_find(tooltip).expect("nothing under the pointer");
+            assert_eq!(tooltip.label(), Some(why.as_str()));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn probe_a_removed_piece_is_begun_only_when_it_was(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[2]);
+        publish_at(&world, ADDRESS, &["0", "e", "f"]);
+        let added = world.add();
+        world.all(&added);
+        let library = world.library();
+        // Opened and never practised, then removed.
+        for piece in library.list() {
+            library.mark_played(&piece.id, 1_700_000_000).unwrap();
+        }
+        let mut shown = page(&world, None, cx);
+        assert_eq!(shown.titles()[YOURS].len(), 3);
+        for piece in library.list() {
+            shown
+                .shelf
+                .update(shown.cx, |shelf, cx| shelf.remove_piece(&piece.id, cx));
+        }
+        assert_eq!(shown.titles()[YOURS], [""; 0], "opened only");
+        // Practised, then removed with its progress, and its list added again.
+        world.all(&added);
+        let step = BTreeSet::from([("a passage".to_owned(), 1)]);
+        for piece in library.list() {
+            world.store().pass_steps(&piece.id, &step).unwrap();
+        }
+        shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+        assert_eq!(shown.titles()[YOURS].len(), 3);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.remove_source(&added.id, Leaving::Nothing, cx);
+        });
+        shown.cx.run_until_parked();
+        world.add();
+        shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+        assert_eq!(shown.titles()[0].len(), 4);
+        assert_eq!(shown.titles()[YOURS], [""; 0], "its progress was removed");
     }
 
     #[gpui_kit::test]
