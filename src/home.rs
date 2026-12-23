@@ -790,7 +790,7 @@ impl Home {
         // The page's sides and the card's.
         let sides = 2. * (32. + air.pick([28., 36., 48., 48.]));
         let wide = f32::from(window.viewport_size().width) - sides;
-        let room = (most.min(wide.max(1.)), air.pick([84., 108., 132., 160.]));
+        let room = (most.min(wide.max(1.)), air.pick([89., 108., 132., 160.]));
         self.bars.update(cx, |view, _| view.show(bars, room));
         Some(room)
     }
@@ -957,6 +957,7 @@ mod tests {
     use super::{CarryOn, Home, OpenHelp, OpenPieces, OpenSettings};
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
+    use crate::learning::Learning;
     use crate::library::Piece;
     use crate::piano_here::{self, PianoHere};
     use crate::progress::Run;
@@ -1264,7 +1265,7 @@ mod tests {
             );
             shown.says_all(&["Carry on where you stopped", &piece.title, &by]);
             shown.says_all(match piano {
-                true => &["Next: the left hand of bars 9 to 11, slowly.", "Carry on"],
+                true => &["Next: the left hand of bars 9 to 12, slowly.", "Carry on"],
                 false => &["Next: listen from bar 9.", "Listen to it"],
             });
             assert!(shown.has("excerpt-bars"));
@@ -1280,6 +1281,35 @@ mod tests {
             // From the list, its page opens.
             shown.click(SharedString::from(format!("home-piece-{}", piece.id)));
             assert_eq!(shown.asked(), [format!("play {}", piece.title)]);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_card_does_not_move_when_its_bars_arrive(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        days(&world, 0, cx);
+        let mut shown = home(&world, true, None, cx);
+        for size in SIZES {
+            shown.resize(size);
+            let places = |shown: &mut Shown| {
+                shown.cx.update(|window, _| {
+                    ["home-hero", "excerpt", "home-main"].map(|id| window.find(id).bounds())
+                })
+            };
+            // As before the piece is read: nothing is known of it.
+            shown.home.update(shown.cx, |home, cx| {
+                home.learning.update(cx, |it, _| *it = Learning::default());
+                cx.notify();
+            });
+            shown.cx.run_until_parked();
+            assert!(!shown.has("excerpt-bars"));
+            let before = places(&mut shown);
+            shown.home.update(shown.cx, |home, cx| home.look(cx));
+            shown.settle();
+            assert!(shown.has("excerpt-bars"));
+            assert_eq!(places(&mut shown), before, "{size:?}");
         }
     }
 
@@ -1369,7 +1399,7 @@ mod tests {
                 "Wed, open",
             ]);
             assert_eq!(
-                shown.says("Next: the left hand of bars 9 to 11, slowly."),
+                shown.says("Next: the left hand of bars 9 to 12, slowly."),
                 piano
             );
             shown.click("home-main");

@@ -958,15 +958,17 @@ mod tests {
             shown.says_the_piano(piano);
             shown.says(match piano {
                 true => &[
-                    "Go on with bars 9 to 11: the left hand, slowly. The music waits for you.",
+                    "Go on with bars 9 to 12: the left hand, slowly. The music waits for you.",
                     "Carry on",
                     "Best score: 80\u{202f}540 both hands, half speed",
                 ],
                 false => &[
-                    "Hear bars 9 to 11: the left hand, slowly.",
+                    "Hear bars 9 to 12: the left hand, slowly.",
                     "Listen to the left hand",
                 ],
             });
+            // Every bar is played twice there: counted once.
+            shown.says(&["Carl Czerny \u{b7} 24 bars \u{b7} 2 of 6 parts learned"]);
             shown.says(&["Whole piece at half speed, earned", "75 % speed"]);
             let way = if piano { Way::Guide } else { Way::HearNext };
             assert_eq!(shown.click("piece-guide"), [Asked::Open(way)]);

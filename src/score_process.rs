@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::curl::die_with_parent;
-use crate::engraver::{self, Engraved, Event};
+use crate::engraver::{self, Engraved, Event, Layout};
 use crate::piece_file::Kind;
 
 /// What Gamme starts itself again with. Not for a player: `--help` does not name it, and it is an
@@ -131,6 +131,7 @@ impl Left {
 #[derive(Debug, Serialize, Deserialize)]
 struct Asked {
     kind: Kind,
+    layout: Layout,
     cache: Option<PathBuf>,
 }
 
@@ -159,7 +160,7 @@ pub fn engrave(
     mut command: Command,
     limits: Limits,
     cache: Option<&Path>,
-    (kind, score): (Kind, &str),
+    (kind, score, layout): (Kind, &str, Layout),
     left: &Left,
 ) -> Result<engraver::Result<Engraved>, Fault> {
     if cache.is_some_and(|cache| cache.to_str().is_none()) {
@@ -170,6 +171,7 @@ pub fn engrave(
     let (ours, its_own) = UnixStream::pair().map_err(not_started)?;
     let asked = Asked {
         kind,
+        layout,
         cache: cache.map(Path::to_owned),
     };
     let mut asked = serde_json::to_vec(&asked).map_err(|error| not_started(error.into()))?;
@@ -374,7 +376,9 @@ fn answer(asked: Asked, score: String) -> Answer {
     let engraved = std::thread::Builder::new()
         .name("engraver".into())
         .stack_size(STACK)
-        .spawn(move || engraver::engrave_here(asked.cache.as_deref(), asked.kind, &score))
+        .spawn(move || {
+            engraver::engrave_here(asked.cache.as_deref(), asked.kind, &score, &asked.layout)
+        })
         .map(std::thread::JoinHandle::join);
     match engraved {
         Ok(Ok(Ok(engraved))) => Answer::Drawn(engraved.into()),
@@ -418,7 +422,7 @@ mod tests {
     use super::{
         Answer, Fault, Left, Limits, again, answer, asked, checked, give, refusal, socket,
     };
-    use crate::engraver::{Engraved, Engraver, Event, Spelled};
+    use crate::engraver::{Engraved, Engraver, Event, Layout, Spelled};
     use crate::midi_in::MidiIn;
     use crate::midi_out::testing::FakePorts;
     use crate::piece_file::Kind;
@@ -810,7 +814,7 @@ mod tests {
             again(),
             limits,
             Some(&cache),
-            (Kind::MusicXml, &score),
+            (Kind::MusicXml, &score, Layout::Pages),
             &Left::default(),
         )
         .err()
@@ -828,7 +832,7 @@ mod tests {
     #[test]
     fn a_program_that_is_not_there_is_said() {
         let nothing = Command::new("/nothing/is/here");
-        let asked = (Kind::MusicXml, "<score-partwise/>");
+        let asked = (Kind::MusicXml, "<score-partwise/>", Layout::Pages);
         let drawn = super::engrave(nothing, Limits::default(), None, asked, &Left::default());
         assert!(matches!(drawn, Err(Fault::NotStarted(_))));
     }
@@ -846,7 +850,7 @@ mod tests {
     fn a_cache_whose_path_is_no_text_is_said() {
         use std::os::unix::ffi::OsStrExt as _;
         let cache = Path::new(std::ffi::OsStr::from_bytes(b"/nowhere/\xff"));
-        let asked = (Kind::MusicXml, "<score-partwise/>");
+        let asked = (Kind::MusicXml, "<score-partwise/>", Layout::Pages);
         let (limits, left) = (Limits::default(), Left::default());
         let said = super::engrave(again(), limits, Some(cache), asked, &left).map(|it| it.err());
         assert_eq!(
