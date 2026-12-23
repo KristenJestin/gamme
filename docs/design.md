@@ -306,8 +306,7 @@ run as a dialog over it, settings (MIDI in and out, sound and touch, latency, th
 
 The rules of every screen, chosen from a mockup by the maintainer (#229, #230) and applied one
 screen at a time. The home screen follows them; the others do as their issues are done, and until
-then the game is still pixel art (the falling notes, the keyboard, the judgements, the run's figures
-and the stars of its end) and the ladder a column beside the piece (§4.1).
+then the ladder is a column beside the piece (§4.1).
 
 **Hierarchy**
 
@@ -342,7 +341,9 @@ main button are in view without a scroll from 900 by 560 px on.
 section, 12 px between the cards of a row. Corners: 28 px for the main card, 20 px and 18 px for the
 others, 16 px for a notice, 14 px for the main button.
 
-**Drawing**: no pixel art, but for the mark, which is the brand's. Round shapes, the kit's icons, the
+**Drawing**: no pixel art anywhere. The game (the falling notes, the keyboard, the judgements, the
+run's figures and the stars of its end) is drawn as the rest; the mark alone keeps its pixels, as the
+brand's. Round shapes, the kit's icons, the
 engraved score itself for a picture of a piece. The colours are the palette's (Nocturne): the accent
 is for what to do and what is on, green for what is done, amber for a piano that is missing. On a
 light page the cards are white, not the palette's grey, with the palette's line around them: every
