@@ -472,6 +472,12 @@ impl Transport {
         self.look_at_the_end(before, cx);
     }
 
+    /// The piece is about to be left, and no tick comes any more: a run that ended since the last one
+    /// is kept.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.look_at_the_end(PlayedBy::now(&self.player.clock), cx);
+    }
+
     /// Plays what the ladder asks, from its first measure, with a judge of its own.
     pub fn drive(&mut self, drive: &Drive, cx: &mut Context<Self>) {
         self.stop(cx);

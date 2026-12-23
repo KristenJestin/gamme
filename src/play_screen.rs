@@ -756,6 +756,11 @@ impl PlayScreen {
             arrived,
         });
         let attached = midi_in.attach(struck.clone());
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |this, cx| this.look_at_the_end(cx)).ok();
+            true
+        });
         let arrivals = cx.spawn(async move |this, cx| {
             while let Ok(arrival) = arrivals.recv().await {
                 let shown = this.update(cx, |this, cx| match arrival {
@@ -1172,7 +1177,8 @@ impl PlayScreen {
 
     /// Saves something with `write`, off the main thread, then hands what it says to `saved`; a
     /// failure is said in the header, as `what`, or in a toast once the screen is gone. The saves
-    /// may be heard in any order: an older one changes nothing of what a newer one said.
+    /// may be heard in any order: an older one changes nothing of what a newer one said. The app
+    /// quitting waits for it, for as long as GPUI lets it.
     fn save<T: Send + 'static>(
         &self,
         what: Unsaved,
@@ -1184,7 +1190,16 @@ impl PlayScreen {
         let title = self.title.clone();
         let library = self.opening.library.as_ref();
         let from = library.cloned();
+        // Closed once written, whatever came of it.
+        let (writing, over) = async_channel::bounded::<()>(1);
+        let quit = App::on_app_quit(cx, move |_| {
+            let over = over.clone();
+            async move {
+                over.recv().await.ok();
+            }
+        });
         let written = cx.background_executor().spawn(async move {
+            let _writing = writing;
             let (number, written) = write()?;
             let written = written.map_err(|error| {
                 eprintln!("gamme: {what:?} not saved: {error}");
@@ -1195,6 +1210,7 @@ impl PlayScreen {
             Some((number, written))
         });
         cx.spawn(async move |this, cx| {
+            let _quit = quit;
             let Some((number, written)) = written.await else {
                 return;
             };
@@ -1442,10 +1458,24 @@ impl PlayScreen {
         );
     }
 
+    /// Keeps the run that ended since the transport's last tick, before this screen goes.
+    fn look_at_the_end(&self, cx: &mut Context<Self>) {
+        if let State::Ready(ready) = &self.state {
+            ready.transport.update(cx, Transport::leave);
+        }
+    }
+
+    /// Asks for the way back, the run that just ended kept first: the window drops this screen as it
+    /// hears it.
+    fn leave(&self, cx: &mut Context<Self>) {
+        self.look_at_the_end(cx);
+        cx.emit(Back);
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
-            cx.emit(Back);
+            self.leave(cx);
             return;
         }
         let State::Ready(ready) = &self.state else {
@@ -1505,7 +1535,7 @@ impl PlayScreen {
                 .leading(Icon::Previous)
                 .tooltip("Back to the pieces (Escape)")
                 .on_click(move |_, _, cx| {
-                    this.update(cx, |_, cx| cx.emit(Back)).ok();
+                    this.update(cx, |this, cx| this.leave(cx)).ok();
                 })
         };
         let file = self
