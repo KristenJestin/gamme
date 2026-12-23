@@ -34,13 +34,35 @@ fn line(id: &'static str, words: String) -> impl IntoElement {
         .test_support()
 }
 
-/// What failed, its icon in the failure's colour.
-fn failed(id: &'static str, why: String, cx: &App) -> Div {
+fn warned(id: &'static str, words: String, colour: Hsla) -> Div {
     div()
         .flex()
         .gap(space::SM)
-        .child(icon(Icon::Warning).mt(px(3.)).text_color(palette(cx).fail))
-        .child(line(id, why))
+        .child(icon(Icon::Warning).mt(px(3.)).text_color(colour))
+        .child(line(id, words))
+}
+
+/// What went wrong, a line each, if anything did: a failure, its icon in the failure's colour, then
+/// what an update that worked could not keep, which must not look like one.
+fn wrongs(
+    failure: &'static str,
+    warning: &'static str,
+    updates: &Updates,
+    cx: &App,
+) -> Option<Div> {
+    let p = palette(cx);
+    let failure = updates.failure().map(|why| warned(failure, why, p.fail));
+    let warning = updates
+        .warning()
+        .map(|words| warned(warning, words.into(), p.mute));
+    (failure.is_some() || warning.is_some()).then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .children(failure)
+            .children(warning)
+    })
 }
 
 fn bar(id: &'static str, updates: &Updates) -> Option<ProgressBar> {
@@ -118,7 +140,7 @@ pub fn dialog(
                     format!("Downloading: {}", it.progress()),
                 )),
         ),
-        _ => it.failure().map(|why| failed("update-failure", why, cx)),
+        _ => wrongs("update-failure", "update-channel-lost", it, cx),
     };
     let action = match it.state() {
         State::Downloading(_) => Button::secondary("update-cancel", "Cancel download")
@@ -271,10 +293,12 @@ pub fn section(
                 .children(action),
         )
         .children(bar("settings-version-bar", it))
-        .children(
-            it.failure()
-                .map(|why| failed("settings-version-failure", why, cx)),
-        );
+        .children(wrongs(
+            "settings-version-failure",
+            "settings-version-channel-lost",
+            it,
+            cx,
+        ));
 
     let follow = |id: &'static str, label: &'static str, channel: &'static str| {
         Button::secondary(id, label)
@@ -453,6 +477,10 @@ mod tests {
         assert!(there(cx, "update-restart"));
         assert!(!there(cx, "update-failure"), "the update did not fail");
         assert!(says(cx, BETA_LOST));
+        // An update asked from Settings never shows the dialog.
+        for id in ["update-channel-lost", "settings-version-channel-lost"] {
+            assert!(there(cx, id), "{id}");
+        }
     }
 
     #[gpui_kit::test]
