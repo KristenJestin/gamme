@@ -203,9 +203,10 @@ impl Opening {
         library.piece(&piece.id)?.hands
     }
 
-    /// The practice the player chose for the piece.
+    /// The practice the player chose for the piece, read as its hands are. Blocking.
     fn practice(&self) -> Option<Choice> {
-        self.library.as_ref()?.1.practice
+        let (library, piece) = self.library.as_ref()?;
+        library.piece(&piece.id)?.practice
     }
 
     fn title(&self) -> String {
@@ -274,13 +275,19 @@ impl Unsaved {
         let in_library = matches!(self, Unsaved::Hands | Unsaved::Practice);
         // The system has errors of these kinds too, which say something else.
         let ours = error.raw_os_error().is_none();
+        // Added again, the piece takes back what can still be read of its file.
+        let chosen_kept = error
+            .get_ref()
+            .and_then(|error| error.downcast_ref::<library::Damaged>())
+            .is_some_and(|damaged| damaged.chosen_kept);
         let first = match error.kind() {
             io::ErrorKind::TimedOut if ours => "close the other Gamme window",
             io::ErrorKind::Unsupported if ours => "update Gamme",
-            io::ErrorKind::NotFound if ours && in_library => {
-                return format!("{what}: add this piece to the library again.");
+            io::ErrorKind::InvalidData if chosen_kept => "add this piece again",
+            io::ErrorKind::NotFound | io::ErrorKind::InvalidData if ours && in_library => {
+                return format!("{what}: add this piece again; its hands and practice are lost.");
             }
-            io::ErrorKind::InvalidData if ours && !in_library => {
+            io::ErrorKind::InvalidData if ours => {
                 return format!("{what}: this piece's progress file is damaged.");
             }
             // Full, read-only, another user's, failing.
@@ -498,8 +505,8 @@ pub struct PlayScreen {
     hands_open: bool,
     /// Whether the hands kept with the piece do not fit it, and are not used.
     hands_unfit: bool,
-    /// The practice on its way to the library, with its save's number.
-    kept: Arc<Kept<(u64, Choice)>>,
+    /// The number of the save that writes the practice the library was given last.
+    kept: Arc<Kept<u64>>,
     /// The number of the save that writes the hands the library was given last.
     hands_kept: Arc<Kept<u64>>,
     /// The number of the last save asked for of each kind, shared as `heard` is.
@@ -557,6 +564,19 @@ impl<T> Kept<T> {
     }
 }
 
+impl Kept<u64> {
+    /// Writes what the library was given last with `keep`, which says whether any was left, for the
+    /// save of the latest number. Blocking.
+    fn write_given(&self, keep: impl FnOnce() -> io::Result<bool>) -> Written<()> {
+        self.write(|number| match keep() {
+            // Another call took it, and says itself how it went.
+            Ok(false) => None,
+            wrote => Some((number, wrote.map(|_| ()))),
+        })
+        .flatten()
+    }
+}
+
 impl EventEmitter<Back> for PlayScreen {}
 
 impl PlayScreen {
@@ -588,20 +608,30 @@ impl PlayScreen {
             let started = Instant::now();
             // The kept settings and the piano's file are a read: with the piece, off the main
             // thread.
-            let (loaded, (settings, unreadable), installed, progress) = cx
+            let (loaded, practice, (settings, unreadable), installed, progress) = cx
                 .background_executor()
                 .spawn(async move {
                     let loaded = load(&piece, engraved, opened.hands().as_deref());
+                    let practice = opened.practice();
                     let (settings, unreadable) = config::load();
                     let font = asked.unwrap_or_else(|| settings.font());
                     let installed = paths::data().is_some_and(|data| font.installed(&data));
                     // What the piece's runs kept: what the first run to end is compared with.
                     let progress = id.and_then(|id| Some(store?.load(&id)));
-                    (loaded, (settings, unreadable), installed, progress)
+                    (
+                        loaded,
+                        practice,
+                        (settings, unreadable),
+                        installed,
+                        progress,
+                    )
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.settings = settings;
+                if let (Some((_, piece)), Some(_)) = (&mut this.opening.library, practice) {
+                    piece.practice = practice;
+                }
                 this.progress = progress.unwrap_or_default();
                 this.sound_wanted |= installed;
                 if let Some(why) = unreadable {
@@ -775,7 +805,11 @@ impl PlayScreen {
             player.warm();
         }
         let practice = Practice::new(
-            self.opening.practice().unwrap_or_default(),
+            self.opening
+                .library
+                .as_ref()
+                .and_then(|(_, piece)| piece.practice)
+                .unwrap_or_default(),
             player.chords.clone(),
         );
         let midi_in = self.midi_in.clone();
@@ -1198,11 +1232,12 @@ impl PlayScreen {
         // What opens it again on this screen (its hands changed) starts with it too.
         piece.practice = Some(choice);
         let (library, id) = (library.clone(), piece.id.clone());
-        self.kept.wants((number, choice));
+        library.give_practice(&id, choice);
+        self.kept.wants(number);
         let kept = self.kept.clone();
         self.save(
             Unsaved::Practice,
-            move || kept.write(|(number, choice)| (number, library.set_practice(&id, choice))),
+            move || kept.write_given(|| library.keep_practice(&id)),
             |_, ()| {},
             cx,
         );
@@ -1266,14 +1301,7 @@ impl PlayScreen {
             let kept = self.hands_kept.clone();
             self.save(
                 Unsaved::Hands,
-                move || {
-                    kept.write(|number| match library.keep_hands(&id) {
-                        // Another call took them, and says itself how it went.
-                        Ok(false) => None,
-                        wrote => Some((number, wrote.map(|_| ()))),
-                    })
-                    .flatten()
-                },
+                move || kept.write_given(|| library.keep_hands(&id)),
                 |_, ()| {},
                 cx,
             );

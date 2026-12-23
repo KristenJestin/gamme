@@ -8,6 +8,13 @@
 //! or the score out of its archive for a compressed one, `<id>/piece.json` its metadata. A piece is put in place whole (written aside, then renamed), so
 //! that a crash leaves no half piece. Everything here is blocking work: the window runs it off its
 //! main thread.
+//!
+//! **The metadata loses nothing it holds.** A change writes what it changes and leaves the rest as it
+//! is, what this version does not know included (a newer Gamme's). What a piece does without and
+//! that cannot be read (its hands, say) is left out, and the file kept beside as
+//! `piece.json.unreadable-<seconds>` before it is written over. A file that is no piece's metadata
+//! any more is never written over by a change: its piece is not listed, and once added again takes
+//! back what can be read there of what the player chose ([`rescue`]), that file kept beside too.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -20,7 +27,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
 use crate::config;
@@ -231,9 +240,10 @@ impl Library {
             practice: None,
             source: None,
         };
-        self.keep(&piece, &score)
-            .map_err(|error| refuse(format!("could not be kept in the library ({error})")))?;
-        Ok(piece)
+        config::private_folder(&self.root)
+            .and_then(|()| turn(&self.root))
+            .and_then(|_turn| self.keep(piece, &score))
+            .map_err(|error| refuse(format!("could not be kept in the library ({error})")))
     }
 
     /// The piece whose file has this sum, imported or downloaded.
@@ -256,9 +266,9 @@ impl Library {
         let (Spot::At(id) | Spot::Of(id)) = spot;
         check_id(id)?;
         // A removal takes its turn too: none comes between this look and the writing.
-        let _turn = turn(&self.root);
+        let _turn = turn(&self.root)?;
         let folder = self.root.join(id);
-        let existing = read_piece(&folder);
+        let existing = read_metadata(&folder).ok();
         if existing.is_none() && matches!(spot, Spot::Of(_)) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -266,7 +276,7 @@ impl Library {
             ));
         }
         // Another piece than the one asked for: one the player imported, or another repository's.
-        if let Some(piece) = &existing
+        if let Some(Metadata { piece, .. }) = &existing
             && piece
                 .source
                 .as_ref()
@@ -277,7 +287,7 @@ impl Library {
                 format!("its place is “{}”'s", piece.title),
             ));
         }
-        let Some(mut piece) = existing else {
+        let Some(read) = existing else {
             let piece = Piece {
                 id: id.to_owned(),
                 title: title.to_owned(),
@@ -290,9 +300,9 @@ impl Library {
                 practice: None,
                 source: Some(source),
             };
-            self.keep(&piece, bytes)?;
-            return Ok(piece);
+            return self.keep(piece, bytes);
         };
+        let mut piece = read.piece.clone();
         // The new file has a name of its own, and the metadata, replaced whole, goes from the one
         // to the other: a crash leaves the piece with its old file or its new one.
         let file = format!("score-{}.{}", id_of(&source.sha256), found.extension);
@@ -307,15 +317,15 @@ impl Library {
         piece.composer = composer.map(str::to_owned);
         piece.kind = found.kind;
         piece.source = Some(source);
-        if let Err(error) = write_metadata(&folder, &piece) {
+        if let Err(error) = read.write_over(&folder, &piece) {
             // The piece stays as it was, and nothing names the new file.
             if old != piece.file {
                 fs::remove_file(folder.join(&piece.file)).ok();
             }
             return Err(error);
         }
-        if other_kind {
-            given().remove(&folder);
+        if other_kind && let Some(given) = given().get_mut(&folder) {
+            given.hands = None;
         }
         if old != piece.file {
             // Best effort: nothing names it any more.
@@ -346,10 +356,20 @@ impl Library {
     }
 
     /// Puts a piece in place whole: written in a folder of its own that the listing skips, then
-    /// renamed.
-    fn keep(&self, piece: &Piece, bytes: &[u8]) -> io::Result<()> {
+    /// renamed. The piece as it is kept. In the library's [`turn`].
+    fn keep(&self, piece: Piece, bytes: &[u8]) -> io::Result<Piece> {
         static KEPT: AtomicU64 = AtomicU64::new(0);
         config::private_folder(&self.root)?;
+        let folder = self.root.join(&piece.id);
+        if read_piece(&folder).is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "another Gamme has just put it there",
+            ));
+        }
+        if fs::symlink_metadata(&folder).is_ok() {
+            return take_up(&folder, piece, bytes);
+        }
         // Its own, for another Gamme may be keeping the same piece.
         let staging = self.root.join(format!(
             ".import-{}-{}-{}",
@@ -358,28 +378,15 @@ impl Library {
             KEPT.fetch_add(1, Relaxed)
         ));
         let written = config::write_private(&staging, &piece.file, bytes)
-            .and_then(|()| write_metadata(&staging, piece));
-        let placed = written.and_then(|()| {
-            let folder = self.root.join(&piece.id);
-            if read_piece(&folder).is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "another Gamme has just put it there",
-                ));
+            .and_then(|()| write_metadata(&staging, &piece));
+        let placed = written.and_then(|()| fs::rename(&staging, &folder));
+        match placed {
+            Ok(()) => sync(&self.root),
+            Err(_) => {
+                fs::remove_dir_all(&staging).ok();
             }
-            // A folder with no piece in it (a crash, a file dropped there) is in the way.
-            match fs::remove_dir_all(&folder) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
-            fs::rename(&staging, folder)?;
-            sync(&self.root);
-            Ok(())
-        });
-        if placed.is_err() {
-            fs::remove_dir_all(&staging).ok();
         }
-        placed
+        placed.map(|()| piece)
     }
 
     /// Removes a piece and its file. A piece that is not there is already removed. It takes a name
@@ -388,7 +395,7 @@ impl Library {
     pub fn remove(&self, id: &str) -> io::Result<()> {
         static REMOVED: AtomicU64 = AtomicU64::new(0);
         check_id(id)?;
-        let _turn = turn(&self.root);
+        let _turn = turn(&self.root)?;
         let folder = self.root.join(id);
         let aside = self.root.join(format!(
             ".removed-{id}-{}-{}",
@@ -437,29 +444,61 @@ impl Library {
     /// [`Library::list`]), and written by [`Library::keep_hands`]. It waits for no disk: the
     /// window's to call.
     pub fn give_hands(&self, id: &str, hands: Vec<PartHand>) {
-        given().insert(self.root.join(id), hands);
+        given().entry(self.root.join(id)).or_default().hands = Some(hands);
+    }
+
+    /// The practice the player chose for a piece, as [`Library::give_hands`] does his hands: written
+    /// by [`Library::keep_practice`].
+    pub fn give_practice(&self, id: &str, choice: Choice) {
+        given().entry(self.root.join(id)).or_default().practice = Some(choice);
     }
 
     /// Writes the hands given last to a piece, unless a write before took them already. They are
     /// forgotten once they are on the disk, or cannot be: the disk says then what is kept. Whether
     /// there were any left to write.
     pub fn keep_hands(&self, id: &str) -> io::Result<bool> {
+        self.keep_given(
+            id,
+            |given| &mut given.hands,
+            |piece, hands| piece.hands = Some(hands),
+        )
+    }
+
+    /// Writes the practice given last to a piece, as [`Library::keep_hands`] does the hands.
+    pub fn keep_practice(&self, id: &str) -> io::Result<bool> {
+        self.keep_given(
+            id,
+            |given| &mut given.practice,
+            |piece, choice| piece.practice = Some(choice),
+        )
+    }
+
+    /// Writes one of the things given to a piece, `of` them all, where `put` says.
+    fn keep_given<T: Clone + PartialEq>(
+        &self,
+        id: &str,
+        of: fn(&mut Given) -> &mut Option<T>,
+        put: fn(&mut Piece, T),
+    ) -> io::Result<bool> {
         let folder = self.root.join(id);
-        let mut written = given().get(&folder).cloned();
+        let look = || given().get_mut(&folder).and_then(|given| of(given).clone());
+        let mut written = look();
         if written.is_none() {
             return Ok(false);
         }
         let kept = self.change(id, |piece| {
             // Read again in the write's turn: an earlier choice never lands after a later one.
-            written = given().get(&folder).cloned();
-            if written.is_some() {
-                piece.hands.clone_from(&written);
+            written = look();
+            if let Some(written) = &written {
+                put(piece, written.clone());
             }
         });
-        let mut given = given();
-        // Others given meanwhile are written by their own call.
-        if given.get(&folder) == written.as_ref() {
-            given.remove(&folder);
+        if let Some(given) = given().get_mut(&folder) {
+            let given = of(given);
+            // Another given meanwhile is written by its own call.
+            if *given == written {
+                *given = None;
+            }
         }
         kept.map(|()| written.is_some())
     }
@@ -471,9 +510,11 @@ impl Library {
         self.keep_hands(id).map(|_| ())
     }
 
-    /// Keeps the hands the player plays a piece with, and the wait.
+    /// [`Library::give_practice`] then [`Library::keep_practice`].
+    #[cfg(test)]
     pub fn set_practice(&self, id: &str, choice: Choice) -> io::Result<()> {
-        self.change(id, |piece| piece.practice = Some(choice))
+        self.give_practice(id, choice);
+        self.keep_practice(id).map(|_| ())
     }
 
     /// A piece's metadata as it is now; none when it is not there.
@@ -488,15 +529,16 @@ impl Library {
 
     /// Reads a piece's metadata, changes it and writes it again. One change at a time:
     /// two at once (the hands and the practice kept off the main thread, a piece marked played)
-    /// would each write what it read, and the one written last lose the other's.
+    /// would each write what it read, and the one written last lose the other's. `NotFound` for a
+    /// piece that is not there, [`Damaged`] for one whose metadata is no piece's any more.
     fn change(&self, id: &str, change: impl FnOnce(&mut Piece)) -> io::Result<()> {
         check_id(id)?;
-        let _turn = turn(&self.root);
+        let _turn = turn(&self.root)?;
         let folder = self.root.join(id);
-        let mut piece = read_piece(&folder)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such piece"))?;
+        let read = read_metadata(&folder)?;
+        let mut piece = read.piece.clone();
         change(&mut piece);
-        write_metadata(&folder, &piece)
+        read.write_over(&folder, &piece)
     }
 }
 
@@ -522,29 +564,36 @@ fn check_id(id: &str) -> io::Result<()> {
 
 /// The turn of one change of the library in `root`: in this process ([`CHANGES`]), then among all the
 /// Gammes open, by a lock on the folder, which goes with the process that has it. A change lasts
-/// milliseconds: one that is still not over after [`OTHERS`] is of a Gamme that hangs. Then, or
-/// without that lock (no folder yet, a file system that has none), the change is made all the same.
-fn turn(root: &Path) -> (MutexGuard<'static, ()>, Option<fs::File>) {
+/// milliseconds: one that is still not over after [`OTHERS`] is of a Gamme that hangs, and `TimedOut`
+/// says so, for each would undo the other's. Where there is no such lock (no folder yet, a file
+/// system that has none), the change is made all the same.
+fn turn(root: &Path) -> io::Result<(MutexGuard<'static, ()>, Option<fs::File>)> {
     let here = CHANGES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let asked = Instant::now();
-    let folder = fs::File::open(root).ok().filter(|folder| {
-        loop {
-            match folder.try_lock() {
-                Ok(()) => return true,
-                Err(TryLockError::WouldBlock) if asked.elapsed() < OTHERS => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => return false,
+    let Ok(folder) = fs::File::open(root) else {
+        return Ok((here, None));
+    };
+    loop {
+        match folder.try_lock() {
+            Ok(()) => return Ok((here, Some(folder))),
+            Err(TryLockError::WouldBlock) if asked.elapsed() < OTHERS => {
+                std::thread::sleep(Duration::from_millis(5));
             }
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another Gamme window is holding it: close it, then try again",
+                ));
+            }
+            Err(TryLockError::Error(_)) => return Ok((here, None)),
         }
-    });
-    (here, folder)
+    }
 }
 
-/// The longest a change waits for those of another Gamme.
-const OTHERS: Duration = Duration::from_secs(2);
+/// The longest a change waits for those of another Gamme: as a piece's progress does.
+const OTHERS: Duration = Duration::from_secs(5);
 
 /// The process that made the folder `name`, as [`Library::keep`] and [`Library::remove`] name
 /// theirs: `.import-<id>-<process>-<count>`, `.removed-<id>-<process>-<count>`.
@@ -578,38 +627,262 @@ fn is_plain_name(file: &str) -> bool {
     )
 }
 
-fn read_piece(folder: &Path) -> Option<Piece> {
-    let text = fs::read_to_string(folder.join(METADATA)).ok()?;
-    match serde_json::from_str::<Piece>(&text) {
-        Ok(piece) if folder.file_name()?.to_str()? == piece.id && is_plain_name(&piece.file) => {
-            Some(piece)
+/// A piece's metadata as its file has it.
+struct Metadata {
+    piece: Piece,
+    /// The whole file, with what this version does not know, but for what could not be read.
+    file: Map<String, Value>,
+    /// The file as it came, when something in it could not be read.
+    unread: Option<Vec<u8>>,
+}
+
+impl Metadata {
+    /// Writes what `piece` changes of it over the file in `folder`, kept beside first if something in
+    /// it could not be read.
+    fn write_over(self, folder: &Path, piece: &Piece) -> io::Result<()> {
+        let mut file = self.file;
+        overlay(&mut file, &object(&self.piece)?, &object(piece)?);
+        if let Some(unread) = self.unread {
+            config::write_private(folder, &free_aside(folder), &unread)?;
         }
-        Ok(_) => None,
-        Err(error) => {
-            eprintln!(
-                "gamme: {} is not a piece's metadata: {error}",
-                folder.display()
+        write_metadata(folder, &file)
+    }
+}
+
+/// Why a piece whose metadata is there is no piece.
+#[derive(Debug)]
+pub struct Damaged {
+    why: String,
+    /// Whether what the player chose for the piece can be read all the same: added again, it has it.
+    pub chosen_kept: bool,
+}
+
+impl fmt::Display for Damaged {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "not a piece's metadata: {}", self.why)
+    }
+}
+
+impl std::error::Error for Damaged {}
+
+/// The metadata in `folder`: `NotFound` when there is none, [`Damaged`] when it is no piece's.
+fn read_metadata(folder: &Path) -> io::Result<Metadata> {
+    let bytes = fs::read(folder.join(METADATA)).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+            io::Error::new(io::ErrorKind::NotFound, "no such piece")
+        }
+        _ => error,
+    })?;
+    let read = || {
+        let mut file: Map<String, Value> =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        let whole = file.len();
+        leave_out_unread(&mut file);
+        let piece: Piece = serde_json::from_value(Value::Object(file.clone()))
+            .map_err(|error| error.to_string())?;
+        if !is_of(folder, &piece.id) || !is_plain_name(&piece.file) {
+            return Err("it says another piece or no file".to_owned());
+        }
+        Ok((piece, file.len() < whole, file))
+    };
+    match read() {
+        Ok((piece, lossy, file)) => Ok(Metadata {
+            piece,
+            file,
+            unread: lossy.then_some(bytes),
+        }),
+        Err(why) => {
+            let (_, chosen_kept) = rescue(folder, &bytes);
+            let damaged = Damaged { why, chosen_kept };
+            Err(io::Error::new(io::ErrorKind::InvalidData, damaged))
+        }
+    }
+}
+
+/// Whether `id` is the piece's of `folder`.
+fn is_of(folder: &Path, id: &str) -> bool {
+    folder.file_name().is_some_and(|name| name == id)
+}
+
+/// Takes out of a metadata what a piece does without and that cannot be read.
+fn leave_out_unread(file: &mut Map<String, Value>) {
+    fn reads<T: DeserializeOwned>(value: &Value) -> bool {
+        T::deserialize(value).is_ok()
+    }
+    let known: [(&str, fn(&Value) -> bool); 4] = [
+        ("composer", reads::<Option<String>>),
+        ("last_played", reads::<Option<u64>>),
+        ("hands", reads::<Option<Vec<PartHand>>>),
+        ("practice", reads::<Option<Choice>>),
+    ];
+    for (key, reads) in known {
+        if file.get(key).is_some_and(|value| !reads(value)) {
+            file.remove(key);
+        }
+    }
+}
+
+/// What the player made of a piece, as its metadata says it.
+const CHOSEN: [&str; 2] = ["hands", "practice"];
+
+/// What can still be read of a metadata that is no piece's any more, and whether what the player
+/// chose is all there. From a text that is not JSON, what the player made of the piece only.
+fn rescue(folder: &Path, bytes: &[u8]) -> (Map<String, Value>, bool) {
+    if let Ok(mut file) = serde_json::from_slice::<Map<String, Value>>(bytes) {
+        // Another piece's: nothing in it is this one's.
+        let other = file.get("id").and_then(Value::as_str);
+        if other.is_some_and(|id| !is_of(folder, id)) {
+            return (Map::new(), false);
+        }
+        let there = |file: &Map<_, _>| CHOSEN.map(|key| file.contains_key(key));
+        let before = there(&file);
+        leave_out_unread(&mut file);
+        let kept = there(&file) == before;
+        return (file, kept);
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let mut file = Map::new();
+    for key in ["kind", "last_played"].into_iter().chain(CHOSEN) {
+        let quoted = format!("\"{key}\"");
+        let mut values = text.match_indices(&quoted).filter_map(|(at, _)| {
+            let after = text[at + quoted.len()..].trim_start();
+            after.strip_prefix(':')
+        });
+        // Written twice, neither is sure.
+        if let (Some(value), None) = (values.next(), values.next())
+            && let Some(Ok(value)) = serde_json::Deserializer::from_str(value)
+                .into_iter::<Value>()
+                .next()
+        {
+            file.insert(key.to_owned(), value);
+        }
+    }
+    leave_out_unread(&mut file);
+    // One that is not there may never have been chosen, or be what is damaged.
+    let kept = CHOSEN.iter().all(|key| file.contains_key(*key));
+    (file, kept)
+}
+
+/// Puts a piece in the folder that is there under its name with no piece in it: its metadata is
+/// damaged, or a crash or the player left something there. What the player made of the piece comes
+/// back from it ([`rescue`]), its metadata stays beside, and so does all else but the score. The
+/// metadata comes last: a crash leaves the folder as it was, or the piece.
+fn take_up(folder: &Path, mut piece: Piece, bytes: &[u8]) -> io::Result<Piece> {
+    fn read<T: DeserializeOwned>(file: &Map<String, Value>, key: &str) -> Option<T> {
+        Option::<T>::deserialize(file.get(key)?).ok()?
+    }
+    config::write_private(folder, &piece.file, bytes)?;
+    let path = folder.join(METADATA);
+    let mut file = match fs::read(&path) {
+        Ok(old) => {
+            config::write_private(folder, &free_aside(folder), &old)?;
+            rescue(folder, &old).0
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
+        // What it says is not known: it goes aside itself.
+        Err(_) => {
+            fs::rename(&path, folder.join(free_aside(folder)))?;
+            Map::new()
+        }
+    };
+    // Hands were given to the parts of a kind of file, as in [`Library::place`].
+    if read::<Kind>(&file, "kind").is_some_and(|kind| kind != piece.kind) {
+        file.remove("hands");
+    }
+    piece.hands = read(&file, "hands");
+    piece.practice = read(&file, "practice");
+    piece.last_played = read(&file, "last_played");
+    let mut now = object(&piece)?;
+    // These stay as they were written, with what this version does not know of them.
+    for key in CHOSEN {
+        if file.contains_key(key) {
+            now.remove(key);
+        }
+    }
+    overlay(&mut file, &Map::new(), &now);
+    write_metadata(folder, &file)?;
+    Ok(piece)
+}
+
+/// A piece as the object its metadata is.
+fn object(piece: &Piece) -> io::Result<Map<String, Value>> {
+    match serde_json::to_value(piece) {
+        Ok(Value::Object(piece)) => Ok(piece),
+        Ok(_) => Err(io::Error::other("a piece is an object")),
+        Err(error) => Err(io::Error::other(error)),
+    }
+}
+
+/// Puts in `file` what changed from `was` to `now`, key by key, in the objects it holds too. The rest
+/// stays as it is: what is not known here, and what is known but was read as something near.
+fn overlay(file: &mut Map<String, Value>, was: &Map<String, Value>, now: &Map<String, Value>) {
+    for key in was.keys().filter(|key| !now.contains_key(*key)) {
+        file.remove(key);
+    }
+    for (key, value) in now {
+        let before = was.get(key);
+        if before == Some(value) {
+            continue;
+        }
+        if let Value::Object(value) = value
+            && let Some(Value::Object(kept)) = file.get_mut(key)
+        {
+            let none = Map::new();
+            overlay(
+                kept,
+                before.and_then(Value::as_object).unwrap_or(&none),
+                value,
             );
+        } else {
+            file.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+/// The name for a metadata put aside now in `folder`: one nothing there has.
+fn free_aside(folder: &Path) -> String {
+    let first = format!("{METADATA}.unreadable-{}", now());
+    let mut aside = first.clone();
+    let mut copy = 1;
+    while fs::symlink_metadata(folder.join(&aside)).is_ok() {
+        copy += 1;
+        aside = format!("{first}-{copy}");
+    }
+    aside
+}
+
+fn read_piece(folder: &Path) -> Option<Piece> {
+    match read_metadata(folder) {
+        Ok(read) => Some(read.piece),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            eprintln!("gamme: {} is not read: {error}", folder.display());
             None
         }
     }
 }
 
-/// [`read_piece`], with the hands given and not written yet. They are looked at first: gone from
-/// there, they are on the disk, which is read after.
+/// [`read_piece`], with what was given and not written yet. It is looked at first: gone from there,
+/// it is on the disk, which is read after.
 fn read_now(folder: &Path) -> Option<Piece> {
-    let hands = given().get(folder).cloned();
+    let given = given().get(folder).cloned().unwrap_or_default();
     let mut piece = read_piece(folder)?;
-    if hands.is_some() {
-        piece.hands = hands;
-    }
+    piece.hands = given.hands.or(piece.hands);
+    piece.practice = given.practice.or(piece.practice);
     Some(piece)
 }
 
-/// The hands given to pieces and not written yet, by the piece's folder. Held for a moment only,
+/// What the player chose for a piece and is not written yet.
+#[derive(Clone, Debug, Default)]
+struct Given {
+    hands: Option<Vec<PartHand>>,
+    practice: Option<Choice>,
+}
+
+/// What was given to pieces and is not written yet, by the piece's folder. Held for a moment only,
 /// never while the disk is read or written: the window takes it.
-fn given() -> MutexGuard<'static, BTreeMap<PathBuf, Vec<PartHand>>> {
-    static GIVEN: Mutex<BTreeMap<PathBuf, Vec<PartHand>>> = Mutex::new(BTreeMap::new());
+fn given() -> MutexGuard<'static, BTreeMap<PathBuf, Given>> {
+    static GIVEN: Mutex<BTreeMap<PathBuf, Given>> = Mutex::new(BTreeMap::new());
     GIVEN
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -620,9 +893,9 @@ static CHANGES: Mutex<()> = Mutex::new(());
 
 /// Written aside and renamed, so that a metadata file is never half there. The file aside is
 /// this write's own: another write, of another process even, never renames it half written.
-fn write_metadata(folder: &Path, piece: &Piece) -> io::Result<()> {
+fn write_metadata(folder: &Path, metadata: &impl Serialize) -> io::Result<()> {
     static WRITES: AtomicU64 = AtomicU64::new(0);
-    let json = serde_json::to_vec_pretty(piece).map_err(io::Error::other)?;
+    let json = serde_json::to_vec_pretty(metadata).map_err(io::Error::other)?;
     let aside = folder.join(format!(
         ".{METADATA}.{}.{}.new",
         std::process::id(),
@@ -1193,7 +1466,7 @@ mod tests {
     fn a_piece_is_not_removed_in_the_middle_of_a_change() {
         let (_home, library) = library();
         let id = library.import(&fixture("a-tune.mid")).unwrap().id;
-        let change = turn(&library.root);
+        let change = turn(&library.root).unwrap();
         std::thread::scope(|scope| {
             let removing = scope.spawn(|| library.remove(&id));
             std::thread::sleep(std::time::Duration::from_millis(200));
