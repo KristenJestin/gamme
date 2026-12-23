@@ -115,7 +115,7 @@ fn of_client(name: &str, client: &str) -> bool {
 }
 
 /// The ports to listen to among `list`: the one chosen, or every one.
-fn wanted<'a>(list: &'a [PortInfo], choice: Option<&str>) -> Vec<&'a PortInfo> {
+pub fn wanted<'a>(list: &'a [PortInfo], choice: Option<&str>) -> Vec<&'a PortInfo> {
     let own = |port: &PortInfo| of_client(&port.name, midi_out::CLIENT);
     match choice {
         Some(saved) => midi_out::find(list, saved)

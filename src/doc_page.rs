@@ -8,7 +8,7 @@ use gpui_design_system::{Button, Icon, Switch, Type as _, palette};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::display::{self, Air, Display as _, Face, surface};
+use crate::display::{self, Air, Display as _, Face, Heading, surface};
 use crate::piano_here;
 use crate::shelf_view::is_narrow;
 use crate::top_bar::TopBar;
@@ -113,26 +113,7 @@ impl RenderOnce for Doc {
                             .pb(px(64.))
                             .flex()
                             .flex_col()
-                            .child(
-                                div()
-                                    .id(part("title"))
-                                    .aria_label(self.title.clone())
-                                    .face(Face(36., 44.))
-                                    .semibold()
-                                    .text_color(p.text)
-                                    .child(self.title)
-                                    .test_support(),
-                            )
-                            .child(
-                                div()
-                                    .id(part("line"))
-                                    .aria_label(self.line.clone())
-                                    .mt(px(8.))
-                                    .face(Face(17., 26.))
-                                    .text_color(p.mute)
-                                    .child(self.line)
-                                    .test_support(),
-                            )
+                            .child(Heading::new(part("title"), self.title, self.line))
                             .children(self.children),
                     ),
             )

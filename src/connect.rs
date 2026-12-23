@@ -169,7 +169,7 @@ impl ConnectPage {
             (
                 "2",
                 "Plug it into this computer",
-                "Use the piano's USB socket, often marked “USB to host”.",
+                "Use the piano’s USB socket, often marked “USB to host”.",
             ),
             (
                 "3",
@@ -308,11 +308,11 @@ impl ConnectPage {
         };
         let link = div()
             .id("connect-settings")
-            .aria_label("Choose the piano in Settings")
+            .aria_label("choose the piano in Settings")
             .cursor_pointer()
             .medium()
             .border_b_1()
-            .child("Choose the piano in Settings")
+            .child("choose the piano in Settings")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSettings)));
         let link = hoverable(link, move |link, hover| {
             link.text_color(mix(p.mute, p.text, hover))
@@ -327,9 +327,17 @@ impl ConnectPage {
                 tip(
                     "Plugged in, but not found?",
                     "Try another cable: some only charge, and cannot send your notes. Then close \
-                     other music programs. Another piano may also be the chosen one.",
+                     other music programs.",
                 )
-                .child(link),
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .text_color(p.mute)
+                        .child(div().mr(px(4.)).child("You can also"))
+                        .child(link)
+                        .child("."),
+                ),
             )
             .child(tip(
                 "No USB socket on your piano?",

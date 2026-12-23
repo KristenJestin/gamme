@@ -679,8 +679,9 @@ impl SettingsPage {
         let here = self.piano_is_here(cx);
         let saved = self.settings.midi_in.as_deref();
         let input = port_choice(&self.inputs, saved, "Any piano");
-        // Something can be chosen, or was: another may be the one plugged in.
-        let choices = input.values.len() > 1;
+        // A piano can be chosen, or was: another may be the one plugged in. The system's own port, which
+        // is always there, is none.
+        let choices = saved.is_some() || !midi_in::wanted(&self.inputs, None).is_empty();
         let missing = saved.filter(|saved| midi_out::find(&self.inputs, saved).is_none());
         let input = Self::devices("settings-input", input, cx, |this, port, cx| {
             this.choose_input(port, cx)
@@ -1235,7 +1236,10 @@ mod tests {
         let there = |cx: &mut VisualTestContext, id: &'static str| {
             cx.update(|window, _| window.try_find(id).is_some())
         };
-        let (shown, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        // The port every system has.
+        let through = "Midi Through:Midi Through Port-0 14:0";
+        let ports = Arc::new(FakePorts::new(&[], &[through]));
+        let (shown, _, cx) = page_on(&ports, folder.path(), &fake, (900., 4_000.), cx);
         let asked = Rc::new(Cell::new(0));
         let heard = asked.clone();
         cx.update(|_, cx| {
