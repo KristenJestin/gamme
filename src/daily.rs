@@ -51,7 +51,7 @@ const COUNTS: u64 = MINUTE;
 const MINUTE: u64 = 60_000;
 
 /// When a day ends, in seconds after midnight.
-const DAY_ENDS: i64 = 60;
+const DAY_ENDS: i64 = 4 * 60 * 60;
 
 /// How often what was played is saved, and tried again when it could not be.
 const SAVE_EVERY: Duration = Duration::from_secs(15);
@@ -286,9 +286,9 @@ impl Record {
         // One that ends after now was counted before the clock was set back: it says nothing of the
         // same hours come again.
         self.recent
-            .retain(|(_, to)| *to >= now.saturating_sub(REMEMBERED));
+            .retain(|(_, to)| (now.saturating_sub(REMEMBERED)..=now).contains(to));
         let known = self.recent.iter();
-        let known = known.map(|(_, end)| (to.min(*end) - from).max(0));
+        let known = known.map(|(start, end)| (to.min(*end) - from.max(*start)).max(0));
         let new = (to - from - known.sum::<i64>()).max(0) as u64;
         self.recent.push((from, to));
         self.recent.sort_unstable();
@@ -316,7 +316,7 @@ impl Record {
             .skip_while(|day| *day > today)
             .take_while(|day| {
                 // At most one day off between two.
-                let follows = next.0 - day.0 <= 1;
+                let follows = next.0 - day.0 <= 2;
                 next = *day;
                 follows
             })
@@ -442,9 +442,7 @@ impl Going {
             };
             self.now = (now < span.until).then_some(left);
         }
-        let times = spans
-            .iter()
-            .map(|span| (at.max(span.at) - span.ms(now), at.max(span.at)));
+        let times = spans.iter().map(|span| (span.at, span.at + span.ms(now)));
         times.collect()
     }
 
@@ -525,7 +523,7 @@ fn ahead(at: i64) -> i64 {
         tzset();
         match libc::localtime_r(&at, &mut local).is_null() {
             true => 0,
-            false => local.tm_gmtoff.min(0),
+            false => local.tm_gmtoff,
         }
     }
 }
@@ -869,7 +867,7 @@ impl Daily {
         if due {
             self.saved_at = Some(now);
             match self.going.is_empty() && self.changes.is_empty() {
-                true => {}
+                true => self.refresh(cx),
                 false => {
                     self.count();
                     self.show(cx);

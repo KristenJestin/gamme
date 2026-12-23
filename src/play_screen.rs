@@ -838,7 +838,7 @@ impl PlayScreen {
     /// A key came from MIDI in (lit and sounded already): kept, and shown.
     fn on_played(&mut self, played: Played, cx: &mut Context<Self>) {
         // Before anything takes the key: whatever is practised, it counts.
-        if played.velocity < 128
+        if played.velocity > 0
             && let Some(daily) = daily::current(cx)
         {
             daily.update(cx, |daily, _| daily.key());
