@@ -305,8 +305,11 @@ impl Record {
         if let Some(boot) = boot {
             // What was counted before this start is none of what is played since, though a clock set
             // back says the same hours again. An older Gamme may have counted some since: it is kept.
-            if known.is_some_and(|start| start.until.is_some()) {
-                self.recent.clear();
+            if let Some(until) = known.and_then(|start| start.until) {
+                self.recent.retain_mut(|(from, to)| {
+                    *from = until.max(*from);
+                    *from < *to
+                });
             }
             self.start = Some(Start {
                 boot: boot.to_owned(),
