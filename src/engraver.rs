@@ -1336,6 +1336,15 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// Each beat repeats the one before it: the notes were those of a quarter, twice an eighth's, and
+    /// doubled with each.
+    #[test]
+    fn beats_of_an_eighth_are_repeated_without_doubling() {
+        let slashes = "<attributes><divisions>2</divisions><time><beats>40</beats><beat-type>8</beat-type></time></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>eighth</type></note><attributes><measure-style><slash type=\"start\"/></measure-style></attributes><note><rest/><duration>39</duration></note>";
+        let engraved = engraved_apart("a.musicxml", &longer(slashes));
+        assert!(matches!(engraved, Ok(Ok(_))), "{engraved:?}");
+    }
+
     /// Numbers far from what they place: drawn or refused, and Gamme goes on.
     #[test]
     fn a_number_far_from_its_score_closes_nothing() {
@@ -1395,6 +1404,17 @@ mod tests {
                 song(
                     "</clef>",
                     "</clef><staff-details><staff-size>0</staff-size></staff-details>",
+                ),
+            ),
+            (
+                "a repeat on a staff of no size",
+                song(
+                    "</clef>",
+                    "</clef><staff-details><staff-size>1</staff-size></staff-details>",
+                )
+                .replace(
+                    "</measure>",
+                    "<barline location=\"right\"><repeat direction=\"backward\"/></barline></measure>",
                 ),
             ),
             (
