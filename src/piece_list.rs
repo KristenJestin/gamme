@@ -17,7 +17,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui_design_system::{Icon, Type as _, hoverable, icon, palette, space, tipped_when_cut};
+use gpui_design_system::{
+    Icon, Type as _, hoverable, icon, palette, space, tipped, tipped_when_cut,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -192,7 +194,8 @@ fn done(played: bool, stars: u8, standing: Option<&Standing>) -> Option<String> 
 struct Said {
     stars: u8,
     words: Option<String>,
-    failed: bool,
+    /// Why it did not arrive.
+    failed: Option<String>,
 }
 
 /// What the lists of a page share: their menus and dialogs, and where the player stands in their
@@ -296,7 +299,10 @@ impl Pieces {
                 let said = Said {
                     stars,
                     words: Some(words.to_owned()),
-                    failed: matches!(shelf.fetch(&row.place), Some(Fetch::Failed(_))),
+                    failed: match shelf.fetch(&row.place) {
+                        Some(Fetch::Failed(why)) => Some(why.clone()),
+                        _ => None,
+                    },
                 };
                 return (said, false);
             }
@@ -315,7 +321,7 @@ impl Pieces {
         let said = Said {
             stars,
             words: done(played, stars, learning.standing(id)),
-            failed: false,
+            failed: None,
         };
         let known = learning.is_known(id) || self.asked.iter().any(|asked| asked == id);
         (said, played && stars == 0 && !known)
@@ -383,23 +389,34 @@ impl Pieces {
                 .child(whose)
         });
         let end = said.words.map(|words| {
-            div()
+            let label = match &said.failed {
+                Some(why) => format!("{words}: {why}"),
+                None => words.clone(),
+            };
+            let end = div()
                 .id(part("done"))
-                .aria_label(words.clone())
+                .aria_label(label)
                 .flex_none()
                 .flex()
                 .flex_col()
                 .items_end()
                 .gap(space::XS)
                 .face(display::SMALL)
-                .text_color(if said.failed { p.fail } else { p.mute })
+                .text_color(if said.failed.is_some() {
+                    p.fail
+                } else {
+                    p.mute
+                })
                 .whitespace_nowrap()
                 .when(said.stars > 0, |end| {
                     let stars = star_icons(said.stars, cx);
                     end.child(div().flex().gap(px(5.)).children(stars))
                 })
-                .child(words)
-                .test_support()
+                .child(words);
+            match said.failed {
+                Some(why) => tipped(end, why, 20., window, cx).into_any_element(),
+                None => end.test_support().into_any_element(),
+            }
         });
         let tight = is_tight(window);
         // Its menu shows while it is open, or has the keyboard, wherever the pointer is.

@@ -291,6 +291,7 @@ impl RepositoriesPage {
             return;
         };
         self.adding.keeping = true;
+        let typed = self.address.read(cx).value();
         cx.notify();
         let (this, window) = (cx.entity().downgrade(), window.window_handle());
         self.shelf.update(cx, |shelf, cx| {
@@ -310,7 +311,10 @@ impl RepositoriesPage {
                                 window
                                     .update(cx, |_, window, cx| {
                                         address.update(cx, |field, cx| {
-                                            field.set_value("", window, cx);
+                                            // Another may have been typed meanwhile.
+                                            if field.value() == typed {
+                                                field.set_value("", window, cx);
+                                            }
                                         });
                                     })
                                     .ok();
@@ -716,8 +720,8 @@ impl RepositoriesPage {
                     count => format!("Keep its {count} downloaded pieces"),
                 },
                 match count {
-                    1 => "It stays in your pieces, with its stars and progress.",
-                    _ => "They stay in your pieces, with their stars and progress.",
+                    1 => "It stays on this computer, with its stars and progress.",
+                    _ => "They stay on this computer, with their stars and progress.",
                 },
             )
             .choice(
@@ -983,6 +987,25 @@ mod tests {
         click(named(&added.id, "see"), cx);
         assert!(has("repository-list", cx));
         assert!(has("repository-download", cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_address_typed_while_another_is_added_stays(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.publish(ADDRESS, &[("e", &score("e"))]);
+        let (page, cx) = page(&world, cx);
+        look_at(&page, ADDRESS, cx);
+        let next = "https://example.org/next/";
+        page.update_in(cx, |page, window, cx| {
+            page.add(window, cx);
+            page.address
+                .update(cx, |field, cx| field.set_value(next, window, cx));
+        });
+        cx.run_until_parked();
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.shelf.read(cx).sources.len(), 2);
+            assert_eq!(page.address.read(cx).value().to_string(), next);
+        });
     }
 
     #[gpui_kit::test]
