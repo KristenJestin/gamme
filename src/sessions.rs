@@ -13,9 +13,10 @@
 //!   it gave none. While no piano is connected, or the player listens, the notes the piece went over
 //!   are nobody's: what is said missed then is not kept ([`Setting::judges`]).
 //! - **The room taken**: past [`MOST`], the oldest sessions are removed whole, whatever their piece,
-//!   when another begins. Never one being written, nor one of a newer format.
+//!   when another begins. Never one being written, nor one of a newer format or that does not open.
 //! - **What cannot be read** is left out and counted, and changes nothing of the rest: a line in its
-//!   file, a file in its folder. It is not repaired.
+//!   file, a file in its folder. It is not repaired. What is no session's file by its name or its
+//!   kind (a link, a pipe) is not looked at.
 //!
 //! [`Recorder`] is what the play screen has: it only hands what happens to a thread of its own, and
 //! never waits for the disk.
@@ -40,7 +41,8 @@ use crate::{config, library, paths};
 /// The format this version writes.
 pub const FORMAT: u64 = 1;
 
-/// The most room all the sessions take, in bytes (see the module): about 2.5 million notes.
+/// The most room all the sessions take, in bytes (see the module): about 2 million notes, at the 137
+/// bytes measured for one, or some 54 hours of ten notes a second.
 const MOST: u64 = 256 * 1024 * 1024;
 
 /// A session's file goes on in another past this many bytes: one is read whole.
@@ -51,6 +53,14 @@ const SAVE_EVERY: Duration = Duration::from_secs(2);
 
 /// Nothing for this long, and what comes next is another session.
 const PAUSE: Duration = Duration::from_secs(30 * 60);
+
+/// How long after its note the game may say a miss: its late window and what it waits for a key read
+/// late (`judge.rs`), and some more for the window's own ticks.
+const MISS_SAID: Duration = Duration::from_millis(400);
+
+/// How long what is not written yet is tried again once the piece is left, and how often.
+const LAST_TRY: Duration = Duration::from_secs(5);
+const TRY_AGAIN: Duration = Duration::from_millis(100);
 
 /// The most a wait between two lines counts as time played, in ms: as for the daily goal.
 const KEEPS_GOING: u64 = 30_000;
@@ -238,6 +248,10 @@ pub struct Recorder {
     /// The runs of the judges before this one, and the last one of this one.
     before: u32,
     run: u32,
+    /// The pass the judge last said something of.
+    pass: u32,
+    /// When a piano was plugged in, the piece open.
+    plugged: Option<Instant>,
 }
 
 impl Recorder {
@@ -268,6 +282,8 @@ impl Recorder {
             measure: None,
             before: 0,
             run: 0,
+            pass: 0,
+            plugged: None,
         })
     }
 
@@ -280,6 +296,9 @@ impl Recorder {
     /// The hands, the speed, the wait, the loop, the step or the piano, as they are now.
     pub fn set(&mut self, setting: Setting) {
         if setting != self.setting {
+            if setting.piano && !self.setting.piano {
+                self.plugged = Some(Instant::now());
+            }
             self.setting = setting.clone();
             self.say(Instant::now(), What::Setting(setting));
         }
@@ -296,6 +315,7 @@ impl Recorder {
     pub fn judge_anew(&mut self) {
         self.before += self.run + 1;
         self.run = 0;
+        self.pass = 0;
     }
 
     /// What the judge said in its run `run` (`judge::Live::runs`), of a note of `hand`, with the key
@@ -308,8 +328,10 @@ impl Recorder {
         struck: Option<(u8, Instant)>,
     ) {
         self.run = u32::try_from(run).unwrap_or(u32::MAX);
-        // Played by nobody, not missed.
-        if judgement.grade == Grade::Missed && !self.setting.judges() {
+        self.pass = judgement.pass;
+        // Played by nobody, not missed; nor when it was due before the piano was there.
+        let just_plugged = self.plugged.is_some_and(|at| at.elapsed() < MISS_SAID);
+        if judgement.grade == Grade::Missed && (!self.setting.judges() || just_plugged) {
             return;
         }
         let only = match self.setting.hands {
@@ -342,7 +364,7 @@ impl Recorder {
             velocity: Some(velocity),
             measure,
             run: self.before.saturating_add(self.run),
-            pass: 0,
+            pass: self.pass,
             ms: ms.max(0.).round() as u64,
             hand: None,
             grade: None,
@@ -351,7 +373,7 @@ impl Recorder {
         self.say(at, What::Note(note));
     }
 
-    /// The piece is left: what is closed once all of it is written.
+    /// The piece is left: what is closed once all of it is written, or was tried for [`LAST_TRY`].
     pub fn close(self) -> async_channel::Receiver<()> {
         self.over
     }
@@ -410,11 +432,11 @@ impl Writer {
     /// Until the recorder goes. What cannot be written is kept, and tried again as often.
     fn run(&mut self, heard: &mpsc::Receiver<Said>, every: Duration) {
         let mut said_why = false;
+        // Said once each time it stops working.
         let mut save = |writer: &mut Self| {
             let saved = writer.save();
-            if let Err(error) = &saved
-                && !std::mem::replace(&mut said_why, true)
-            {
+            let said = std::mem::replace(&mut said_why, saved.is_err());
+            if let (Err(error), false) = (&saved, said) {
                 eprintln!("gamme: what is played is not recorded: {error}");
             }
             saved.is_ok()
@@ -434,7 +456,10 @@ impl Writer {
                     due = (!save(self)).then(|| Instant::now() + every);
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    save(self);
+                    let until = Instant::now() + LAST_TRY;
+                    while !save(self) && Instant::now() < until {
+                        std::thread::sleep(TRY_AGAIN);
+                    }
                     return;
                 }
             }
@@ -623,38 +648,35 @@ impl Session {
 
     /// The setting of each note, in their order.
     fn settings_played(&self) -> Vec<&Setting> {
-        let mut played: Vec<&Setting> = Vec::new();
-        let ends = self.settings.iter().skip(1).map(|(at, _)| *at);
-        for ((from, setting), to) in self.settings.iter().zip(ends.chain([u64::MAX])) {
-            let within = |at: u64| (*from..to).contains(&at) || (to == u64::MAX && at >= *from);
-            let any = self.notes.iter().any(|note| within(note.at))
-                || self.measures.iter().any(|(at, _)| within(*at));
-            if any {
-                played.push(setting);
-            }
-        }
-        played
+        let notes = self.notes.iter().map(|note| note.at);
+        let mut times: Vec<u64> = notes.chain(self.measures.iter().map(|it| it.0)).collect();
+        times.sort_unstable();
+        let ends = self.settings.iter().skip(1).map(|(at, _)| Some(*at));
+        let spans = self.settings.iter().zip(ends.chain([None]));
+        let played = spans.filter(|((from, _), to)| {
+            let first = times.get(times.partition_point(|at| at < from));
+            first.is_some_and(|first| to.is_none_or(|to| *first < to))
+        });
+        played.map(|((_, setting), _)| setting).collect()
     }
 
     fn glance(&self, name: String) -> Glance {
-        let (mut hands, mut speeds) = (Vec::new(), Vec::new());
+        // A damaged file may hold any number of them.
+        let (mut hands, mut speeds, mut seen) = (Vec::new(), Vec::new(), BTreeSet::new());
         for setting in self.settings_played() {
             if !hands.contains(&setting.hands) {
                 hands.push(setting.hands);
             }
-            if !speeds.contains(&setting.speed) {
+            if seen.insert(setting.speed) {
                 speeds.push(setting.speed);
             }
         }
         let noted = self.notes.iter().filter(|note| note.grade.is_some());
         let measures = self.measures.iter().map(|(_, measure)| *measure);
         let measures: BTreeSet<u32> = measures.chain(noted.map(|note| note.measure)).collect();
-        let mut bars = Vec::new();
-        for bar in measures.into_iter().map(|measure| self.bar(measure)) {
-            if !bars.contains(&bar) {
-                bars.push(bar);
-            }
-        }
+        let mut seen = BTreeSet::new();
+        let bars = measures.into_iter().map(|measure| self.bar(measure));
+        let bars = bars.filter(|bar| seen.insert(bar.clone())).collect();
         let mut counts = Counts::default();
         let mut judged = false;
         for grade in self.notes.iter().filter_map(|note| note.grade) {
@@ -734,6 +756,15 @@ fn head(line: Option<io::Result<Vec<u8>>>) -> Result<Head, Unread> {
     }
 }
 
+/// Whether a file may be removed to make room: not another version's, nor one that does not say.
+fn may_go(path: &Path) -> bool {
+    let first = lines(path).map(|mut lines| lines.next());
+    match first {
+        Err(_) | Ok(Some(Err(_))) => false,
+        Ok(first) => !matches!(head(first), Err(Unread::Newer)),
+    }
+}
+
 fn read(path: &Path) -> Result<Session, Unread> {
     let mut lines = lines(path)?;
     let head = head(lines.next())?;
@@ -806,13 +837,19 @@ impl Store {
             let path = folder.join(format!("{}-{process}-{count}.{EXTENSION}", began.epoch));
             let mut options = fs::OpenOptions::new();
             match options.write(true).create_new(true).mode(0o600).open(&path) {
-                Ok(file) => break (file, path),
+                Ok(file) => {
+                    // Another window that makes room may have taken it before it was locked. Where
+                    // files cannot be locked, only the oldest are at risk.
+                    let taken = matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock));
+                    if !taken && file.metadata()?.nlink() > 0 {
+                        break (file, path);
+                    }
+                    fs::remove_file(&path).ok();
+                }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
         };
-        // Where files cannot be locked, only the oldest are at risk.
-        file.try_lock().ok();
         let mut open = Open {
             file,
             began: began.at,
@@ -886,31 +923,33 @@ impl Store {
         let pieces = self.pieces().unwrap_or_default();
         let kept = pieces.iter().filter_map(|piece| Self::kept(piece).ok());
         let mut kept: Vec<Kept> = kept.flatten().collect();
-        let size = |kept: &[Kept]| kept.iter().map(|it| it.len).sum::<u64>();
+        let size = |kept: &[Kept]| {
+            kept.iter()
+                .fold(0_u64, |sum, it| sum.saturating_add(it.len))
+        };
         if size(&kept) <= self.most {
             return;
         }
         // Another version's are not ours to count nor to remove.
-        kept.retain(|it| {
-            let first = lines(&it.path).map(|mut lines| lines.next());
-            !matches!(first.map(head), Ok(Err(Unread::Newer)))
-        });
+        kept.retain(|it| may_go(&it.path));
         kept.sort_by_key(|it| it.started);
         let mut left = size(&kept);
         for it in &kept {
             if left <= self.most {
                 break;
             }
-            let written = fs::File::open(&it.path)
-                .is_ok_and(|file| matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
-            if written {
+            let Ok(file) = fs::File::open(&it.path) else {
+                continue;
+            };
+            // Being written. Held until it is removed, no other window begins to write it.
+            if matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)) {
                 continue;
             }
             match fs::remove_file(&it.path) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {
                     eprintln!("gamme: an old session is not removed: {error}");
                 }
-                _ => left -= it.len,
+                _ => left = left.saturating_sub(it.len),
             }
         }
     }
@@ -989,6 +1028,12 @@ impl Store {
     }
 
     fn erase_folder(folder: &Path) -> io::Result<()> {
+        // What a link leads to is not Gamme's.
+        if folder.is_symlink() {
+            return Err(io::Error::other(
+                "the piece's sessions are a link: left as they are",
+            ));
+        }
         let entries = match fs::read_dir(folder) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             entries => entries?,

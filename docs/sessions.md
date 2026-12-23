@@ -20,7 +20,8 @@ session. A piece opened and not played has none. Folders are `0700`, files `0600
 ## A file
 
 JSON Lines: each line is one object with one key, which says what the line is. The first is `session`,
-the second `setting`. Times are whole milliseconds; `at` is since the session began.
+the second `setting`. Times are whole milliseconds; `at` is since the session
+began, the time the computer sleeps left out.
 
 ```json
 {"session":{"version":1,"app":"0.5.0","piece":"0123456789abcdef01234567","file":"…64 hex digits…","started":1767200000000,"bars":["1","2","1","2","3"]}}
@@ -55,8 +56,8 @@ How the piece is played from there on, until the next one.
 | `loop` | The measures looped, each stretch its first and last, as places in `bars` from 0. Left out for none |
 | `step` | The step of the practice ladder, while it leads: its passage, and its place in the ladder from 0. Left out otherwise |
 
-**Nothing is judged while `piano` is false or `hands` is `listen`**: no `missed` is written then,
-whatever the piece went over.
+**Nothing is missed while `piano` is false or `hands` is `listen`**: no `missed` is written then,
+whatever the piece went over, nor for the notes due just before a piano is plugged in.
 
 ### `bar`
 
@@ -75,11 +76,12 @@ A key struck, or a note missed.
 | `run`, `pass` | Which time over it was: another `run` each time the piece ends or other hands play, another `pass` of it at each turn of the loop and each jump. Left out for 0 |
 | `ms` | Where in the piece, at its own tempo: the moment of the note, or where a key for no note was struck |
 | `hand` | `right` or `left`: the note's, or the only one played. Left out for a wrong key while both play: the game does not say whose it is |
-| `grade` | What the game said: `perfect` and `good` (right), `late`, `missed`, `wrong`. Left out when it said nothing of that key: on a pause, or while the computer plays |
+| `grade` | What the game said: `perfect` and `good` (right), `late`, `missed`, `wrong`. Left out when it said nothing of that key: on a pause, while the computer plays, or struck again for a chord the music waits for |
 | `offset` | How far after its note it was struck, before when negative, in real time, the keyboard's delay taken away. Left out when the timing does not count: the music waits, or the key is for no note |
 
-- **Early**: the game does not say it. A key struck more than 120 ms before its note is `wrong`, and
-  its note `missed`; both are there, with `key`, `at` and `ms`, and nothing pairs them.
+- **Early**: the game does not say it. A key struck more than 120 ms before its note (200 ms when the
+  music waits) is `wrong`, and its note is `missed` unless it is struck again; both are there, with
+  `key`, `at` and `ms`, and nothing pairs them.
 - **Notes in unison** (one key on two staves) are two lines for one strike.
 - **The order** is the one the game said them in: a note missed comes after keys struck later than it.
 
@@ -94,7 +96,9 @@ A key struck, or a note missed.
 ## How long they are kept
 
 256 MiB for all the pieces. Past that, the oldest sessions are removed whole when another begins,
-whatever their piece; one being recorded never is.
+whatever their piece; one being recorded never is, and may go over by its own 8 MiB. The files of a
+newer format are neither counted nor removed. The oldest are told by their names, so by the computer's
+clock when they began.
 
 The player may erase the sessions of a piece, or all of them. The stars, the best scores and the parts
 learnt are kept elsewhere and stay.
