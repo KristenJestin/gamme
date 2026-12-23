@@ -285,6 +285,10 @@ const HANDS_SHARE: f32 = 0.2;
 /// hands together.
 const LOW: Pixels = px(720.);
 
+/// The least a window leaves under the system played for what the numbers are to be said over the
+/// falling notes: with less, it would hide those asked.
+const FINGERS_ROOM: Pixels = px(440.);
+
 /// What the panel says of hands kept that do not fit the piece.
 const HANDS_UNFIT: &str =
     "The hands saved for this piece do not fit this score, so they were not used.";
@@ -3187,7 +3191,10 @@ impl PlayScreen {
             let (_, keys) = self.asked_from(ready, said.playing, from, cx);
             keys.iter().any(|key| key.finger.is_some())
         };
-        let fingers = first && (said.piano || !said.plays) && numbered();
+        let strip = ready.score.as_ref().filter(|_| self.view == View::Both);
+        let strip = strip.map_or(px(0.), |score| score.read(cx).strip_height(window));
+        let roomy = window.viewport_size().height - strip >= FINGERS_ROOM;
+        let fingers = first && roomy && (said.piano || !said.plays) && numbered();
         let notes = || {
             let guide = self.guide_on_the_notes(ready, &said, wrong, cx);
             div()

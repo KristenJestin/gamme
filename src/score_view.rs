@@ -50,6 +50,8 @@ const CURSOR_WIDE: f32 = 28.;
 const CURSOR_ROUND: Pixels = px(12.);
 const CURSOR_INK: f32 = 0.2;
 const CURSOR_OVER: f32 = 14.;
+/// The same in a strip: the piece's title, or the next system, may start just past this one's ink.
+const STRIP_OVER: f32 = 4.;
 /// How far past its system the frame of the measures chosen goes, around the cursor.
 const FRAME_OVER: f32 = 18.;
 /// How far the view goes toward the cursor at each frame while it follows it.
@@ -1256,6 +1258,7 @@ impl ScoreView {
         // A strip is the system played alone, unless the player looks elsewhere in the pages.
         let there = (self.scrolled() - self.placed).abs() < 1. && self.drag.is_none();
         let alone = moment.cursor.filter(|_| self.strip && there);
+        let past = if self.strip { STRIP_OVER } else { CURSOR_OVER };
         // The hand played; the right one's for both.
         let hand = match self.quiet {
             Some(Hand::Right) => theme::SECOND,
@@ -1367,9 +1370,9 @@ impl ScoreView {
                         .id("score-cursor")
                         .absolute()
                         .left(px((c.x + self.half_head) * k - CURSOR_WIDE / 2.))
-                        .top(px(c.top * k - CURSOR_OVER))
+                        .top(px(c.top * k - past))
                         .w(px(CURSOR_WIDE))
-                        .h(px((c.bottom - c.top) * k + 2. * CURSOR_OVER))
+                        .h(px((c.bottom - c.top) * k + 2. * past))
                         .rounded(CURSOR_ROUND)
                         .bg(hex(hand).opacity(CURSOR_INK))
                         .test_support()
@@ -1391,10 +1394,7 @@ impl ScoreView {
                 });
                 // The title, and the systems before and after.
                 let hidden = alone.map(|c| match c.page == page {
-                    true => [
-                        (0., c.top * k - CURSOR_OVER),
-                        (c.bottom * k + CURSOR_OVER, height * k),
-                    ],
+                    true => [(0., c.top * k - past), (c.bottom * k + past, height * k)],
                     false => [(0., height * k), (0., 0.)],
                 });
                 let hidden = hidden.into_iter().flatten().enumerate();
