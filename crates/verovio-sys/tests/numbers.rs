@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use verovio_sys::ffi;
 
@@ -13,17 +14,51 @@ const SCORE: &str = "VEROVIO_TEST_SCORE";
 
 /// Draws a score in a process of its own.
 fn drawn(name: &str, score: &str) {
+    if let Err(how) = drawn_apart(name, score) {
+        panic!("{name}: {how}");
+    }
+}
+
+/// Draws, or refuses, each of these scores: what ends or never ends is told all together.
+fn all_drawn(scores: &[(&str, String)]) {
+    let ended: Vec<_> = scores
+        .iter()
+        .filter_map(|(name, score)| {
+            let how = drawn_apart(name, score).err()?;
+            Some(format!("{name}: {how}"))
+        })
+        .collect();
+    assert!(ended.is_empty(), "{ended:#?}");
+}
+
+fn drawn_apart(name: &str, score: &str) -> Result<(), String> {
+    let kind = match score.starts_with("<mei") {
+        true => "mei",
+        false => "musicxml",
+    };
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("numbers-{name}"));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    let file = folder.join("score.musicxml");
+    let file = folder.join("score").with_extension(kind);
     std::fs::write(&file, score).unwrap();
-    let ended = Command::new(std::env::current_exe().unwrap())
+    let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "the_score_drawn_apart", "--nocapture"])
         .env(SCORE, &file)
-        .status()
+        .spawn()
         .unwrap();
-    assert!(ended.success(), "{name}: {ended}");
+    let started = Instant::now();
+    loop {
+        match child.try_wait().unwrap() {
+            Some(ended) if ended.success() => return Ok(()),
+            Some(ended) => return Err(ended.to_string()),
+            None if started.elapsed().as_secs() > 60 => {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                return Err("it never ended".into());
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
 }
 
 /// Not a test: the process [`drawn`] starts.
@@ -43,8 +78,14 @@ fn the_score_drawn_apart() {
         toolkit.as_mut(),
         resources.to_str().unwrap()
     ));
-    assert!(ffi::set_input_from(toolkit.as_mut(), "musicxml"));
-    assert!(ffi::load_data(toolkit.as_mut(), &score).unwrap());
+    let kind = file.extension().unwrap().to_str().unwrap();
+    assert!(ffi::set_input_from(toolkit.as_mut(), kind));
+    let read = ffi::load_data(toolkit.as_mut(), &score);
+    // What Verovio says it cannot read is refused by Gamme.
+    if kind == "mei" && !matches!(read, Ok(true)) {
+        return;
+    }
+    assert!(read.unwrap());
     let pages = ffi::page_count(toolkit.as_mut()).unwrap();
     assert!(pages > 0);
     for page in 1..=pages {
@@ -212,6 +253,163 @@ fn notes_named_as_their_copies() {
         .concat();
     let again = "<barline location=\"right\"><repeat direction=\"backward\" times=\"6\"/></barline>";
     drawn("copies", &score("", &format!("{notes}{again}")));
+}
+
+/// An MEI score of one measure: what its layer holds, and what comes after its staff.
+fn mei(layer: &str, after: &str) -> String {
+    format!(
+        r#"<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0"><meiHead><fileDesc><titleStmt><title>Dance</title></titleStmt><pubStmt/></fileDesc></meiHead><music><body><mdiv><score><scoreDef meter.count="4" meter.unit="4"><staffGrp><staffDef n="1" lines="5" clef.shape="G" clef.line="2"/></staffGrp></scoreDef><section><measure n="1"><staff n="1"><layer n="1">{layer}</layer></staff>{after}</measure></section></score></mdiv></body></music></mei>"#
+    )
+}
+
+/// Two notes of an MEI score, named `a` and `b`.
+const PAIR: &str = r#"<note xml:id="a" pname="c" oct="4" dur="4"/><note xml:id="b" pname="e" oct="4" dur="4"/>"#;
+
+#[test]
+fn a_staff_that_is_not_defined() {
+    let score = mei(PAIR, "").replace("<staff n=\"1\">", "<staff n=\"2\">");
+    drawn("no-definition", &score);
+}
+
+/// What belongs to a note, with none.
+#[test]
+fn what_is_of_no_note() {
+    let alone = [
+        ("artic", "<artic artic=\"stacc\"/>"),
+        ("verse", "<verse n=\"1\"><syl>la</syl></verse>"),
+        ("refrain", "<refrain><syl>la</syl></refrain>"),
+        ("volta", "<volta><syl>la</syl></volta>"),
+        ("syl", "<syl con=\"u\">la</syl><syl con=\"u\">la</syl>"),
+        ("stem", "<stem/>"),
+        ("tab-dur-sym", "<tabDurSym/>"),
+        ("key-accid", "<keyAccid pname=\"c\" accid=\"s\"/>"),
+        ("accid", "<accid accid=\"s\"/>"),
+        ("dot", "<dot/>"),
+        ("custos", "<custos pname=\"c\" oct=\"4\"/>"),
+    ];
+    all_drawn(&alone.map(|(name, what)| (name, mei(&format!("{what}{PAIR}{what}"), ""))));
+}
+
+/// What stands for an element of another kind.
+#[test]
+fn what_stands_for_another_kind() {
+    let beam = r#"<beam xml:id="g"><note pname="c" oct="4" dur="8"/><note pname="d" oct="4" dur="8"/></beam>"#;
+    let scores = [
+        ("rest-note", "rest", "a"),
+        ("note-beam", "note", "g"),
+        ("note-measure", "note", "m"),
+        ("note-staff", "note", "s"),
+        ("chord-note", "chord", "a"),
+        ("chord-measure", "chord", "m"),
+        ("beam-note", "beam", "a"),
+        ("beam-measure", "beam", "m"),
+        ("tuplet-note", "tuplet", "a"),
+        ("rest-direction", "rest", "d"),
+        ("space-beam", "space", "g"),
+    ];
+    all_drawn(&scores.map(|(name, kind, target)| {
+        let layer = format!("{PAIR}{beam}<{kind} sameas=\"#{target}\"/>");
+        let score = mei(&layer, r#"<dir xml:id="d" tstamp="1">slow</dir>"#)
+            .replace("<measure n", "<measure xml:id=\"m\" n")
+            .replace("<staff n", "<staff xml:id=\"s\" n");
+        (name, score)
+    }));
+}
+
+/// What is placed on a group of notes, which has no place of its own.
+#[test]
+fn what_is_placed_on_a_group() {
+    let notes = r#"<note pname="c" oct="4" dur="4"/><note pname="e" oct="4" dur="4"/>"#;
+    let layer = format!(
+        "{PAIR}<fTrem xml:id=\"t\" beams=\"3\">{notes}</fTrem><graceGrp xml:id=\"g\">{}</graceGrp>{PAIR}",
+        r#"<note grace="acc" pname="c" oct="5" dur="8"/>"#
+    )
+    .replacen(PAIR, &PAIR.replace("id=\"", "id=\"first-"), 1);
+    let mut scores = Vec::new();
+    for (group, at) in [("tremolo", "t"), ("graces", "g")] {
+        for (name, what) in [
+            ("pedal", format!("<pedal dir=\"down\" staff=\"1\" startid=\"#{at}\"/>")),
+            ("harm", format!("<harm staff=\"1\" startid=\"#{at}\">C</harm>")),
+            ("dynam", format!("<dynam staff=\"1\" startid=\"#{at}\">p</dynam>")),
+            ("fermata", format!("<fermata staff=\"1\" startid=\"#{at}\"/>")),
+            ("slur", format!("<slur startid=\"#{at}\" endid=\"#b\"/>")),
+            ("hairpin", format!("<hairpin form=\"cres\" startid=\"#first-a\" endid=\"#{at}\"/>")),
+        ] {
+            scores.push((format!("{group}-{name}"), mei(&layer, &what)));
+        }
+    }
+    let scores: Vec<_> = scores
+        .iter()
+        .map(|(name, score)| (name.as_str(), score.clone()))
+        .collect();
+    all_drawn(&scores);
+}
+
+#[test]
+fn an_octave_line_on_a_staff_of_no_layer() {
+    let line = r#"<octave staff="2" tstamp="1" tstamp2="0m+2" dis="8" dis.place="above"/>"#;
+    let score = mei(PAIR, &format!("<staff n=\"2\"/>{line}")).replace(
+        "</staffGrp>",
+        r#"<staffDef n="2" lines="5" clef.shape="G" clef.line="2"/></staffGrp>"#,
+    );
+    drawn("octave-no-layer", &score);
+}
+
+#[test]
+fn a_direction_that_goes_on_to_none() {
+    let scores = [
+        ("next-nowhere", "<dir xml:id=\"d\">b</dir>", "d"),
+        ("next-note", "", "b"),
+        ("next-measure", "", "m"),
+    ];
+    all_drawn(&scores.map(|(name, more, next)| {
+        let first = format!("<dir tstamp=\"1\" extender=\"true\" next=\"#{next}\">a</dir>");
+        let score = mei(PAIR, &format!("{first}{more}"));
+        (name, score.replace("<measure n", "<measure xml:id=\"m\" n"))
+    }));
+}
+
+#[test]
+fn a_beam_over_what_has_no_duration() {
+    let layer = format!("<clef xml:id=\"c\" shape=\"G\" line=\"2\"/>{PAIR}");
+    let scores = [("beam-clef", "#c #a #b"), ("beam-measure-of", "#m #a #b"), ("beam-staff", "#a #s #b")];
+    all_drawn(&scores.map(|(name, plist)| {
+        let beam = format!("<beamSpan startid=\"#a\" endid=\"#b\" plist=\"{plist}\"/>");
+        let score = mei(&layer, &beam)
+            .replace("<measure n", "<measure xml:id=\"m\" n")
+            .replace("<staff n", "<staff xml:id=\"s\" n");
+        (name, score)
+    }));
+}
+
+#[test]
+fn a_hairpin_of_no_length() {
+    let hairpin = |form: &str| {
+        format!("<hairpin form=\"{form}\" niente=\"true\" staff=\"1\" startid=\"#a\" endid=\"#a\" startho=\"0\" endho=\"0\"/><hairpin form=\"{form}\" niente=\"true\" staff=\"1\" tstamp=\"2\" tstamp2=\"0m+2\"/>")
+    };
+    all_drawn(&[
+        ("hairpin-opens", mei(PAIR, &hairpin("cres"))),
+        ("hairpin-closes", mei(PAIR, &hairpin("dim"))),
+    ]);
+}
+
+#[test]
+fn an_ossia_of_no_layer() {
+    let ossia = "<ossia><oStaff n=\"1\"/></ossia>";
+    let with = format!("<ossia><oStaff n=\"1\"/><staff n=\"1\"><layer n=\"1\">{PAIR}</layer></staff></ossia>");
+    all_drawn(&[
+        ("ossia-alone", mei(PAIR, ossia)),
+        ("ossia-beside", mei(PAIR, &with)),
+    ]);
+}
+
+#[test]
+fn an_image_of_no_zone() {
+    let score = mei(PAIR, "")
+        .replace("<measure n", "<measure facs=\"#none\" n")
+        .replace("<staff n", "<staff facs=\"#none\" n")
+        .replace("<body>", "<facsimile><surface/></facsimile><body>");
+    drawn("no-zone", &score);
 }
 
 #[test]

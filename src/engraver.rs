@@ -1251,6 +1251,218 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// The dance of the fixtures with `new` in the place of `old`.
+    fn dance(old: &str, new: &str) -> String {
+        let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();
+        assert!(dance.contains(old), "{old}");
+        dance.replacen(old, new, 1)
+    }
+
+    /// An MEI score of numbers no score has: refused before Verovio.
+    #[test]
+    fn an_mei_of_numbers_no_score_has_is_refused_before_verovio() {
+        let defined = r#"<staffDef n="1" lines="5" clef.shape="G" clef.line="2"/>"#;
+        let staff = |more: &str| dance("<staffDef n=\"1\"", &format!("<staffDef n=\"1\" {more}"));
+        let track = |number: &str| {
+            let inside = format!("<instrDef midi.track=\"{number}\"/></staffDef>");
+            dance(defined, &defined.replace("/>", &format!(">{inside}")))
+        };
+        let numbered = |number: &str| {
+            dance("<staffDef n=\"1\"", &format!("<staffDef n=\"{number}\""))
+                .replace("<staff n=\"1\"", &format!("<staff n=\"{number}\""))
+        };
+        let first = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let meters = |meters: &str| metered(&dance("", ""), meters);
+        let tremolo = |beams: &str| {
+            let second = r#"<note pname="e" oct="4" dur="4"/>"#;
+            dance(first, &format!("<fTrem {beams}>{first}{second}</fTrem>"))
+        };
+        let small = dance("<staffDef n=\"1\"", "<staffDef n=\"1\" scale=\"1%\"")
+            .replace("<measure n=\"1\"", "<measure n=\"1\" right=\"rptend\"");
+        let scores = [
+            ("a track before the first", track("-3")),
+            ("a track far away", track("2000000000")),
+            ("a staff before the first", numbered("-3")),
+            ("a staff far away", numbered("2000000000")),
+            (
+                "a meter in another element",
+                meters(
+                    r#"<meterSigGrp func="alternating"><app><rdg><meterSig count="4" unit="4"/></rdg></app></meterSigGrp>"#,
+                ),
+            ),
+            (
+                "a meter in hexadecimal",
+                meters(
+                    r#"<meterSigGrp func="mixed"><meterSig count="4" unit="0x4"/><meterSig count="4" unit="4"/></meterSigGrp>"#,
+                ),
+            ),
+            ("a staff of no size", small),
+            (
+                "a meter below zero",
+                dance("meter.unit=\"4\"", "meter.unit=\"-4\""),
+            ),
+            (
+                "a staff of too many lines",
+                dance("lines=\"5\"", "lines=\"2000000000\""),
+            ),
+            ("beams without end", tremolo("beams=\"2000000000\"")),
+            (
+                "floating beams without end",
+                tremolo("beams=\"3\" beams.float=\"2000000000\""),
+            ),
+            (
+                "a note far above",
+                dance(first, r#"<note loc="2000000000" dur="4"/>"#),
+            ),
+            (
+                "a note of an octave far above",
+                dance("oct=\"4\"", "oct=\"2000000000\""),
+            ),
+            (
+                "a clef far away",
+                dance("clef.line=\"2\"", "clef.line=\"120\""),
+            ),
+            (
+                "a string far away",
+                staff("notationtype=\"tab.guitar\"").replacen(
+                    first,
+                    r#"<tabGrp dur="4"><note tab.course="2000000000" tab.fret="1"/></tabGrp>"#,
+                    1,
+                ),
+            ),
+            (
+                "an image as the score",
+                dance(
+                    "<body>",
+                    "<facsimile type=\"transcription\"><surface/></facsimile><body>",
+                ),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, score) in scores {
+            let engraved = engraved_apart("a.mei", &score);
+            if !matches!(&engraved, Ok(Err(why)) if why.contains("no score has")) {
+                wrong.push((name, engraved));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Mensural notation and neumes are said so, whatever says them.
+    #[test]
+    fn an_mei_in_an_old_notation_is_refused() {
+        let first = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let staff = |more: &str| dance("<staffDef n=\"1\"", &format!("<staffDef n=\"1\" {more}"));
+        let whole = dance("", "");
+        let scores = [
+            ("mensural", staff("notationtype=\"mensural\"")),
+            ("white mensural", staff("notationtype=\"mensural.white\"")),
+            ("neumes", staff("notationtype=\"neume\"")),
+            (
+                "a mensuration",
+                dance(first, &format!("<mensur sign=\"O\"/>{first}")),
+            ),
+            (
+                "a mensuration of the score",
+                dance("<scoreDef ", "<scoreDef mensur.sign=\"C\" "),
+            ),
+            (
+                "a ligature",
+                dance(first, &format!("<ligature>{first}</ligature>")),
+            ),
+            (
+                "a syllable",
+                dance(
+                    first,
+                    &format!(
+                        "<syllable><neume><nc pname=\"c\" oct=\"4\"/></neume></syllable>{first}"
+                    ),
+                ),
+            ),
+            (
+                "a neume alone",
+                dance(first, &format!("<nc pname=\"c\" oct=\"4\"/>{first}")),
+            ),
+            ("a duration", dance("dur=\"4\"", "dur=\"semibrevis\"")),
+            (
+                "no measures",
+                whole
+                    .replace("<measure n=\"1\">", "")
+                    .replace("</measure>", ""),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, score) in scores {
+            let engraved = engraved_apart("a.mei", &score);
+            if !matches!(&engraved, Ok(Err(why)) if why.contains("mensural notation or neumes")) {
+                wrong.push((name, engraved));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// What a score has of all that is bounded: read, and as it was.
+    const RICH: &str = r##"<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0"><meiHead><fileDesc><titleStmt><title>All of It</title></titleStmt><pubStmt/></fileDesc></meiHead><music><facsimile><surface><zone xml:id="z" ulx="0" uly="0" lrx="100" lry="100"/></surface></facsimile><body><mdiv><score><scoreDef keysig="2s"><meterSigGrp func="mixed"><meterSig count="2" unit="4"/><meterSig count="4" unit="8"/></meterSigGrp><staffGrp><staffDef n="1" lines="5" clef.shape="G" clef.line="2" scale="75%"><instrDef midi.channel="1" midi.track="1" midi.instrnum="0"/></staffDef><staffDef n="2" lines="5" clef.shape="F" clef.line="4" notationtype="cmn"/></staffGrp></scoreDef><section><measure n="1" facs="#z"><staff n="1"><layer n="1"><beam><note xml:id="a" pname="c" oct="5" dur="8" accid.ges="s"><artic artic="stacc"/><verse n="1"><syl con="d" wordpos="i">la</syl></verse></note><note xml:id="b" pname="d" oct="5" dur="8"><verse n="1"><syl wordpos="t">la</syl></verse></note></beam><tuplet num="3" numbase="2"><note pname="e" oct="5" dur="8"/><note pname="g" oct="5" dur="8"/><note pname="a" oct="5" dur="8"/></tuplet><graceGrp><note grace="acc" pname="b" oct="5" dur="16"/></graceGrp><chord xml:id="c" dur="4"><artic artic="acc"/><note pname="a" oct="4"/><note pname="d" oct="5"/></chord><rest xml:id="r" dur="4"/></layer></staff><staff n="2"><layer n="1"><fTrem beams="3"><note pname="d" oct="3" dur="2"/><note pname="a" oct="3" dur="2"/></fTrem></layer></staff><hairpin form="cres" niente="true" staff="1" startid="#a" endid="#c"/><slur startid="#a" endid="#b"/><dir tstamp="1" staff="1" extender="true" next="#d" xml:id="e">poco</dir><dir xml:id="d" tstamp="3" staff="1">a poco</dir><pedal dir="down" staff="2" tstamp="1"/><octave staff="2" tstamp="1" tstamp2="0m+2" dis="8" dis.place="below"/></measure><measure n="2" right="rptend"><staff n="1"><layer n="1"><note xml:id="f" pname="d" oct="5" dur="2"/><note sameas="#f"/></layer></staff><staff n="2"><layer n="1"><bTrem><note pname="d" oct="3" dur="2" stem.mod="2slash"/></bTrem><clef shape="G" line="2"/><note pname="d" oct="4" dur="2"/></layer></staff></measure></section></score></mdiv></body></music></mei>"##;
+
+    #[test]
+    fn an_mei_of_all_that_is_bounded_is_read() {
+        assert_eq!(engraved_apart("a.mei", RICH), Ok(Ok("".into())));
+    }
+
+    /// Not a test, and here for a while: what the published pieces, and the scores of the tests, are
+    /// played as.
+    #[test]
+    #[ignore]
+    fn the_pieces_as_they_are_played() {
+        use sha2::Digest as _;
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::write(cache.path().join("rich.mei"), RICH).unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("cache")));
+        let mut files = vec![
+            cache.path().join("rich.mei"),
+            fixture("short-dance.mei").into(),
+            fixture("octave-lines.mei").into(),
+        ];
+        let scores = concat!(env!("CARGO_MANIFEST_DIR"), "/pieces/scores");
+        let mut pieces: Vec<_> = std::fs::read_dir(scores)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        pieces.sort();
+        files.extend(pieces);
+        for file in files {
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            let Ok((kind, score)) = crate::library::open_score(&file) else {
+                println!("PIECE {name} refused");
+                continue;
+            };
+            let engraved = match engraver.engrave_score(kind, String::from_utf8(score).unwrap()) {
+                Ok(engraved) => engraved,
+                Err(why) => {
+                    println!("PIECE {name} not read: {why}");
+                    continue;
+                }
+            };
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                    .unwrap();
+            let mut all = sha2::Sha256::new();
+            for it in timeline.notes() {
+                let written = timeline.element(it).map(|id| &engraved.written[id]);
+                let line = format!(
+                    "{} {} {} {:?} {} {} {written:?}\n",
+                    it.key, it.on_ms, it.off_ms, it.hand, it.part, it.measure
+                );
+                all.update(line.as_bytes());
+            }
+            let sum: String = all.finalize()[..8]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            println!("PIECE {name} {} {sum}", timeline.notes().len());
+        }
+    }
+
     /// A voice of its own for each of `count` notes, all after a long silence.
     fn voices(count: usize) -> String {
         let voice = |n| {
