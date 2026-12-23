@@ -1222,7 +1222,7 @@ MeterSig *MeterSigGrp::GetSimplifiedMeterSig() const
 /// are followed for so long only.
 const LINK_TO_THE_END: (&str, &str) = (
     "namespace vrv {\n",
-    r"namespace vrv {
+    r#"namespace vrv {
 
 static void LinkToTheEnd(Object *object, int &left)
 {
@@ -1239,7 +1239,7 @@ static void LinkToTheEnd(Object *object, int &left)
     }
     for (Object *child : object->GetChildren()) LinkToTheEnd(child, left);
 }
-",
+"#,
 );
 
 const LINKS_FOLLOWED: (&str, &str) = (
