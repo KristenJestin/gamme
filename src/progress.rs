@@ -31,8 +31,9 @@
 //!   whose parts are not what they should be, shows what could be read and nothing more. Before
 //!   the next change replaces it, its content is kept beside it as
 //!   `<id>.json.unreadable-<seconds>` (then `-2`, `-3`… for others of the same second). Keys
-//!   this version does not know are written back as they were. A file of a newer format (`version` above [`FORMAT`], or not written as a whole number)
-//!   is read the same way for what is shown, but never written nor copied aside: another version's
+//!   this version does not know are written back as they were. A file of a newer format
+//!   (`version` above [`FORMAT`]), or damaged there (`version` not written as a whole number), is
+//!   read the same way for what is shown, but never written nor copied aside: another version's
 //!   meanings are not ours to change. A key written twice in one object, which Gamme never does,
 //!   is read as the last one says, unnoticed.
 
@@ -517,7 +518,7 @@ impl Store {
 
     /// Changes a piece's progress and keeps it: one change at a time ([`Store::turn`]), the file
     /// read again each time. A file that was not read whole is kept aside first, and one of a
-    /// newer format is refused (see the module).
+    /// newer format, or whose version is damaged, is refused (see the module).
     fn change<T>(&self, id: &str, change: impl FnOnce(&mut Progress) -> T) -> io::Result<T> {
         let name = Self::name(id)?;
         let _turn = self.turn()?;

@@ -497,8 +497,8 @@ pub struct PlayScreen {
     kept: Arc<Kept<(u64, Choice)>>,
     /// The number of the save that writes the hands the library was given last.
     hands_kept: Arc<Kept<u64>>,
-    /// The number of the last save asked for.
-    saves: u64,
+    /// The number of the last save asked for of each kind, shared as `heard` is.
+    asked: Rc<Cell<[u64; Unsaved::COUNT]>>,
     /// The highest number heard of each kind of save. Shared with those on their way, which may end
     /// once the screen is gone.
     heard: Rc<Cell<[u64; Unsaved::COUNT]>>,
@@ -676,7 +676,7 @@ impl PlayScreen {
             hands_unfit: false,
             kept: Arc::default(),
             hands_kept: Arc::default(),
-            saves: 0,
+            asked: Rc::default(),
             heard: Rc::default(),
             store,
             progress: Progress::default(),
@@ -1047,10 +1047,12 @@ impl PlayScreen {
         }
     }
 
-    /// The number of the save about to be asked for.
-    fn next_save(&mut self) -> u64 {
-        self.saves += 1;
-        self.saves
+    /// The number of the save of `what` about to be asked for.
+    fn next_save(&self, what: Unsaved) -> u64 {
+        let mut asked = self.asked.get();
+        asked[what as usize] += 1;
+        self.asked.set(asked);
+        asked[what as usize]
     }
 
     /// Saves something with `write`, off the main thread, then hands what it says to `saved`; a
@@ -1063,7 +1065,8 @@ impl PlayScreen {
         saved: impl FnOnce(&mut Self, T) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let (heard, title) = (self.heard.clone(), self.title.clone());
+        let (asked, heard) = (self.asked.clone(), self.heard.clone());
+        let title = self.title.clone();
         let written = cx.background_executor().spawn(async move {
             let written = write();
             if let Some((_, Err(error))) = &written {
@@ -1080,8 +1083,11 @@ impl PlayScreen {
             highest[what as usize] = highest[what as usize].max(number);
             heard.set(highest);
 
+            // A toast stays: a save still on its way may yet write what this one did not, but for
+            // a run, which no other one writes.
+            let last = what == Unsaved::Run || number == asked.get()[what as usize];
             let once_left = match &written {
-                Err(error) if newest => Some(what.said_once_left(error)),
+                Err(error) if last => Some(what.said_once_left(error)),
                 _ => None,
             };
             let shown = this.update(cx, |this, cx| {
@@ -1137,7 +1143,7 @@ impl PlayScreen {
             return;
         }
         let (id, steps) = (piece.id.clone(), self.steps.clone());
-        let number = self.next_save();
+        let number = self.next_save(Unsaved::Step);
         self.save(
             Unsaved::Step,
             move || Some((number, store.pass_steps(&id, &steps).map(|()| steps))),
@@ -1166,7 +1172,7 @@ impl PlayScreen {
             return;
         };
         let ended = self.runs;
-        let number = self.next_save();
+        let number = self.next_save(Unsaved::Run);
         self.save(
             Unsaved::Run,
             move || Some((number, store.record(&id, run))),
@@ -1184,7 +1190,7 @@ impl PlayScreen {
     /// The hands played and the wait, kept with the piece, off the main thread: only the latest
     /// choice, whatever came between.
     fn keep_practice(&mut self, choice: Choice, cx: &mut Context<Self>) {
-        let number = self.next_save();
+        let number = self.next_save(Unsaved::Practice);
         let Some((library, piece)) = &mut self.opening.library else {
             return;
         };
@@ -1254,7 +1260,7 @@ impl PlayScreen {
         if let Some((library, piece)) = &self.opening.library {
             let (library, id) = (library.clone(), piece.id.clone());
             library.give_hands(&id, hands);
-            let number = self.next_save();
+            let number = self.next_save(Unsaved::Hands);
             self.hands_kept.wants(number);
             let kept = self.hands_kept.clone();
             self.save(
@@ -1289,7 +1295,7 @@ impl PlayScreen {
         cx.background_executor()
             .spawn(async move {
                 if let Some(folder) = file.parent() {
-                    config::remove_abandoned(folder);
+                    config::remove_abandoned(folder, config::writer_of_metadata);
                 }
                 if let Err(error) = library.mark_played(&id, now) {
                     eprintln!("gamme: the piece was not marked played: {error}");
@@ -3238,10 +3244,28 @@ mod tests {
     #[gpui_kit::test]
     fn what_is_not_saved_is_said_after_the_piece_is_left(cx: &mut TestAppContext) {
         let table = Table::open(cx, &[], true);
-        let store = unwritable(&table);
+        let stores = [unwritable(&table)];
+        let said = said_once_left(table, stores);
+        assert_eq!(said.len(), 1, "{said:?}");
+        let why = "This step was not saved: check your disk, then play it again.";
+        assert!(said[0].ends_with(why), "{said:?}");
+    }
+
+    #[gpui_kit::test(iterations = 12)]
+    fn a_step_saved_with_the_next_is_not_said_once_the_piece_is_left(cx: &mut TestAppContext) {
+        let table = Table::open(cx, &[], true);
+        let stores = [unwritable(&table), table.store.clone()];
+        let said = said_once_left(table, stores);
+        assert!(said.is_empty(), "{said:?}");
+    }
+
+    /// What the toasts say of a piece left at once after a step was passed for each of `stores`.
+    fn said_once_left<const N: usize>(table: Table<'_>, stores: [Store; N]) -> Vec<String> {
         table.screen.update(table.cx, |screen, cx| {
-            screen.store = Some(store);
-            screen.keep_step("1-4", 0, cx);
+            for (step, store) in (0..).zip(stores) {
+                screen.store = Some(store);
+                screen.keep_step("1-4", step, cx);
+            }
         });
         let Table { screen, cx, .. } = table;
         let left = screen.downgrade();
@@ -3249,16 +3273,13 @@ mod tests {
         drop(screen);
         cx.run_until_parked();
         assert!(left.upgrade().is_none(), "the screen is gone");
-        let said = toasts.read_with(cx, |toasts, _| {
+        toasts.read_with(cx, |toasts, _| {
             let lines = toasts.toasts().map(|toast| {
                 let detail = toast.second_line().unwrap_or_default();
                 format!("{} {detail}", toast.title())
             });
-            lines.collect::<Vec<_>>()
-        });
-        assert_eq!(said.len(), 1, "{said:?}");
-        let why = "This step was not saved: check your disk, then play it again.";
-        assert!(said[0].ends_with(why), "{said:?}");
+            lines.collect()
+        })
     }
 
     #[gpui_kit::test]
@@ -3288,6 +3309,7 @@ mod tests {
             leave(format!(".piece.json.{ended}.1.new"), 5),
             // Not named as Gamme's are.
             leave(format!("piece.json.{ended}.0.new"), 48),
+            leave(format!("notes.{ended}.tmp"), 48),
             leave(format!(".piece.json.{ended}.new"), 48),
             leave(format!(".piece.json.{ended}.+1.new"), 48),
             leave(format!(".piece.json.{ended}.0.1.new"), 48),
