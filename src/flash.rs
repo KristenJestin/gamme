@@ -4,8 +4,7 @@
 //!
 //! The play screen draws them: on the falling notes and the keyboard (`falling.rs`), on the
 //! engraved note (`score_view.rs`). Here is what they are, pure, how long they last, and their
-//! look: every colour and size they are drawn with, so that the game's restyle (#29) re-skins
-//! them in one place. The colours are the palette's (the hit colour, the done, waiting and failed
+//! look: every colour and size they are drawn with, in one place. The colours are the palette's (the hit colour, the done, waiting and failed
 //! states), none of their own.
 //!
 //! A judgement flashes from when it reaches the window: a miss is said some 350 ms after its note
@@ -24,22 +23,22 @@ use gpui_design_system::color::hex;
 use gpui_kit::Hsla;
 
 use crate::judge::{Grade, Judgement};
-use crate::pixel;
 use crate::theme;
 
 /// How long a judgement shows.
 pub const FLASH: Duration = Duration::from_millis(700);
-/// How far a word rises while it fades, in pixels: six cells of the falling notes' grid.
+/// How far a word rises while it fades, in pixels.
 pub const RISE: f32 = 24.;
-/// The size of a word over the keys, in pixels: the pixel face at its own size.
-pub const WORD_SIZE: f32 = pixel::SIZE;
-/// The room on either side of a word over the keys, on the ground's colour, in pixels: a cell.
+/// The size of a word over the keys, in pixels.
+pub const WORD_SIZE: f32 = 15.;
+/// The room on either side of a word over the keys, on the ground's colour, in pixels.
+pub const WORD_SIDE: f32 = 9.;
+/// The same, over an engraved note.
 pub const WORD_PAD: f32 = 4.;
 /// How opaque the ground under a word over the keys is, at its brightest.
 pub const WORD_GROUND: f32 = 0.85;
-/// The size of a word over an engraved note, in pixels: the pixel face at its own
-/// size.
-pub const SCORE_WORD_SIZE: f32 = pixel::SIZE;
+/// The size of a word over an engraved note, in pixels.
+pub const SCORE_WORD_SIZE: f32 = 14.;
 /// How far a flash spreads around an engraved notehead at its brightest, in pixels.
 pub const HALO: f32 = 6.;
 /// How much of its grade's colour a key or a note takes at the brightest of a flash.

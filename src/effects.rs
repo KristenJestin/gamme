@@ -1,8 +1,8 @@
 //! Hit effects for the judgements (#48), a prototype behind a switch that is off by default: what
 //! each effect is, how strong it is, and how it is drawn over the falling notes and the keyboard
-//! (`falling.rs`), in pixel art, on the grid of `CELL`s and in Nocturne's colours.
+//! (`falling.rs`), in light and round sparks of Nocturne's colours, from the edge of the keys.
 //!
-//! - **Perfect**: the key whitens under a column of light, particles burst from it (fewer for good
+//! - **Perfect**: the key whitens under a column of light, sparks burst from it (fewer for good
 //!   and late, in their colour), its word pops up and falls back.
 //! - **Combo**: at each step (10, 25, 50...) the count pops over the keys, and a wave runs along
 //!   them from their middle.
@@ -20,12 +20,12 @@
 use std::time::Instant;
 
 use gpui_design_system::color::hex;
-use gpui_kit::{App, Global, Hsla};
+use gpui_kit::{App, Global, Hsla, linear_color_stop, linear_gradient};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::config;
-use crate::falling::{LIP, Layout, Rect};
+use crate::falling::{LIP, Layout, Rect, Shape};
 use crate::flash::{FLASH, Flash, Flashes, Inks};
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights};
@@ -35,8 +35,8 @@ use crate::theme;
 /// the keys' own.
 pub const MOST: usize = 400;
 
-/// How fast what is thrown up falls back, in cells per second, per second.
-const GRAVITY: f32 = 110.;
+/// How fast what is thrown up falls back, in pixels per second, per second.
+const GRAVITY: f32 = 440.;
 
 /// How strong the effects are; off, nothing of them is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -211,23 +211,23 @@ impl Effects {
         self.level([0.25, 0.45, 0.65]) * (1. - ms / 90.)
     }
 
-    /// How many cells aside the key of `flash` is at `now`: a wrong key shakes once, and is still.
+    /// How many pixels aside the key of `flash` is at `now`: a wrong key shakes once, and is still.
     pub fn shake(self, flash: &Flash, now: Instant) -> f32 {
         if flash.grade != Grade::Wrong || !self.draws(Effect::Shake) {
             return 0.;
         }
-        let swings = self.level([[1., 0.], [1., -1.], [2., -2.]]);
+        let swings = self.level([[4., 0.], [4., -4.], [8., -8.]]);
         let at = (flash.ms(now) / 60.) as usize;
         swings.get(at).copied().unwrap_or(0.)
     }
 
-    /// How many cells a key held down stands above its lowest, `ms` after it was struck: it goes
+    /// How many pixels a key held down stands above its lowest, `ms` after it was struck: it goes
     /// down at once, springs back, and settles.
     pub fn bounce(self, ms: Option<f32>) -> f32 {
         let Some(ms) = ms.filter(|_| self.draws(Effect::Bounce)) else {
             return 0.;
         };
-        let (from, to, lift) = self.level([(40., 80., 1.), (40., 110., 1.), (35., 110., LIP)]);
+        let (from, to, lift) = self.level([(40., 80., 2.), (40., 110., 2.), (35., 110., LIP)]);
         if (from..to).contains(&ms) { lift } else { 0. }
     }
 
@@ -246,8 +246,8 @@ impl Effects {
         let ms = now.saturating_duration_since(step.at).as_secs_f32() * 1e3;
         Some(Counter {
             text: step.text,
-            times: self.level([1., 2., 3.]),
-            rise: (self.level([2., 4., 6.]) * pop(ms)).round(),
+            size: self.level([18., 28., 40.]),
+            rise: (self.level([8., 16., 24.]) * pop(ms)).round(),
             opacity: fade(ms / (FLASH.as_secs_f32() * 1e3)),
         })
     }
@@ -257,9 +257,9 @@ impl Effects {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Counter {
     pub text: &'static str,
-    /// Its size, in whole times the pixel face's own.
-    pub times: f32,
-    /// How far it has popped up, in whole cells.
+    /// The size of its text, in pixels.
+    pub size: f32,
+    /// How far it has popped up, in pixels.
     pub rise: f32,
     pub opacity: f32,
 }
@@ -342,13 +342,9 @@ fn pop(ms: f32) -> f32 {
     }
 }
 
-/// How opaque something is at `age`, 0 to 1 of its life: in three steps, as pixels fade.
+/// How opaque something is at `age`, 0 to 1 of its life: it fades faster toward its end.
 fn fade(age: f32) -> f32 {
-    match age {
-        age if age < 0.5 => 1.,
-        age if age < 0.75 => 0.7,
-        _ => 0.4,
-    }
+    1. - age * age
 }
 
 /// A number from 0 to 1, always the same for the same `seed` and `n`: what a particle is thrown
@@ -375,46 +371,50 @@ pub fn moving(effects: Effects, keyboard: Keyboard, lights: &Lights, now: Instan
             .any(|key| lights.struck_ms(key, now).is_some_and(|ms| ms < STRUCK_MS))
 }
 
-/// What puts the effects' cells on the canvas: in the falling area only, at most [`MOST`].
+/// What puts the effects' shapes on the canvas: in the falling area only, at most [`MOST`].
 struct Brush<'a, Q> {
     layout: &'a Layout,
     left: usize,
     quad: Q,
 }
 
-impl<Q: FnMut(Rect, Hsla)> Brush<'_, Q> {
-    fn put(&mut self, rect: Rect, color: Hsla) {
+impl<Q: FnMut(Shape)> Brush<'_, Q> {
+    fn put(&mut self, shape: Shape) {
+        let rect = shape.rect;
         let inside = rect.x >= 0.
             && rect.y >= 0.
             && rect.x + rect.w <= self.layout.wide
             && rect.y + rect.h <= self.layout.area;
         if inside && self.left > 0 {
             self.left -= 1;
-            (self.quad)(rect, color);
+            (self.quad)(shape);
         }
     }
 
-    /// A particle, `side` cells square, at the cell nearest to `x` and `y`.
-    fn particle(&mut self, x: f32, y: f32, side: f32, color: Hsla) {
-        self.put(Rect::new(x.round(), y.round(), side, side), color);
+    /// A spark `side` pixels wide, its middle at `x` and its foot `up` over the keys.
+    fn spark(&mut self, x: f32, up: f32, side: f32, color: Hsla) {
+        let (x, y) = (x - side / 2., self.layout.area - side - up);
+        let rect = Rect::new(x.round(), y.round(), side, side);
+        self.put(Shape::round(rect, side / 2., color));
     }
 
-    /// A column of light `rows` high on `key`, fainter toward its top, gone after `life` ms.
-    fn column(&mut self, key: u8, ms: f32, (rows, peak, life): (u8, f32, f32), color: Hsla) {
+    /// A column of light `high` over `key`, fainter toward its top, gone after `life` ms.
+    fn column(&mut self, key: u8, ms: f32, (high, peak, life): (f32, f32, f32), color: Hsla) {
         if ms >= life {
             return;
         }
         let (x, w) = self.layout.key(key);
-        let bright = peak * (1. - ms / life);
-        for row in 0..rows {
-            let up = f32::from(row);
-            let color = color.opacity(bright * (1. - up / f32::from(rows)));
-            let y = self.layout.area - 1. - up;
-            self.put(Rect::new(x + 1., y, (w - 1.).max(1.), 1.), color);
-        }
+        let high = high.min(self.layout.area);
+        let light = linear_gradient(
+            180.,
+            linear_color_stop(color.opacity(0.), 0.),
+            linear_color_stop(color.opacity(peak * (1. - ms / life)), 1.),
+        );
+        let rect = Rect::new(x + 1., self.layout.area - high, (w - 1.).max(1.), high);
+        self.put(Shape::plain(rect, light));
     }
 
-    /// Particles thrown up from the key of `flash`.
+    /// Sparks thrown up from the key of `flash`.
     fn burst(&mut self, effects: Effects, flash: &Flash, ms: f32, inks: &Inks) {
         let most: u32 = effects.level([6, 10, 16]);
         let count = match flash.grade {
@@ -427,7 +427,7 @@ impl<Q: FnMut(Rect, Hsla)> Brush<'_, Q> {
         if ms >= life {
             return;
         }
-        let (across, up) = effects.level([(10., 28.), (14., 36.), (20., 46.)]);
+        let (across, up) = effects.level([(40., 112.), (56., 144.), (80., 184.)]);
         let (x, w) = self.layout.key(flash.key);
         let t = ms / 1e3;
         let own = inks.get(flash.grade);
@@ -441,17 +441,21 @@ impl<Q: FnMut(Rect, Hsla)> Brush<'_, Q> {
                 (Grade::Perfect, 2) => hex(theme::SECOND),
                 _ => own,
             };
-            let big = effects.strength == Strength::Strong && n % 4 == 0 && ms < life / 2.;
-            self.particle(
+            let side = match n % 4 {
+                0 if effects.strength == Strength::Strong => 7.,
+                3 => 3.,
+                _ => 5.,
+            };
+            self.spark(
                 from + aside * t,
-                self.layout.area - 1. - speed * t + GRAVITY / 2. * t * t,
-                if big { 2. } else { 1. },
+                speed * t - GRAVITY / 2. * t * t,
+                side,
                 color.opacity(fade(ms / life)),
             );
         }
     }
 
-    /// Dust falling where a note was missed.
+    /// Dust raised from the key of a note that was missed.
     fn dust(&mut self, effects: Effects, flash: &Flash, ms: f32, inks: &Inks) {
         let count: u32 = effects.level([3, 5, 8]);
         let life = effects.level([320., 400., 480.]);
@@ -459,12 +463,13 @@ impl<Q: FnMut(Rect, Hsla)> Brush<'_, Q> {
             return;
         }
         let (x, w) = self.layout.key(flash.key);
+        let left = 1. - ms / life;
         for n in 0..count {
             let dice = [0, 1].map(|of| roll(flash.seed, n * 2 + of));
-            self.particle(
-                x + (w - 1.) * dice[0],
-                self.layout.area - 3. - 5. * dice[1] + 14. * ms / 1e3,
-                1.,
+            self.spark(
+                x + w * (0.1 + 0.8 * dice[0]),
+                (8. + 20. * dice[1]) * (1. - left * left),
+                4.,
                 inks.get(flash.grade).opacity(fade(ms / life)),
             );
         }
@@ -482,14 +487,14 @@ impl<Q: FnMut(Rect, Hsla)> Brush<'_, Q> {
         for n in 0..count {
             let dice = [0, 1].map(|of| roll(u32::from(key), n * 2 + of));
             let (from, way) = if n % 2 == 0 {
-                (x, -1.)
+                (x + 2., -1.)
             } else {
-                (x + w - 1., 1.)
+                (x + w - 2., 1.)
             };
-            self.particle(
-                from + way * (10. + 14. * dice[0]) * t,
-                self.layout.area - 1. - (8. + 8. * dice[1]) * t + GRAVITY / 2. * t * t,
-                1.,
+            self.spark(
+                from + way * (40. + 56. * dice[0]) * t,
+                (32. + 32. * dice[1]) * t - GRAVITY / 2. * t * t,
+                3.,
                 hex(theme::HIT).opacity(0.8 * fade(ms / life)),
             );
         }
@@ -501,21 +506,28 @@ impl<Q: FnMut(Rect, Hsla)> Brush<'_, Q> {
         if ms >= life {
             return;
         }
-        let (tail, high) = effects.level([(4u8, 1.), (8, 2.), (12, 3.)]);
-        let across = self.layout.across();
-        let half = (across / 2.).floor();
+        let (tail, high) = effects.level([(48., 3.), (80., 5.), (120., 8.)]);
+        let half = (self.layout.across() / 2.).floor();
         let middle = self.layout.left + half;
-        let front = (ms / life * (half + f32::from(tail))).floor();
+        let front = ms / life * (half + tail);
+        let (from, to) = ((front - tail).max(0.).round(), front.min(half).round());
+        if to <= from {
+            return;
+        }
         let y = self.layout.area - high;
-        for behind in 0..tail {
-            let far = front - f32::from(behind);
-            if far < 0. || far >= half {
-                continue;
-            }
-            let color =
-                hex(theme::ACCENT).opacity(0.9 * (1. - f32::from(behind) / f32::from(tail)));
-            self.put(Rect::new(middle + far, y, 1., high), color);
-            self.put(Rect::new(middle - 1. - far, y, 1., high), color);
+        let color = hex(theme::ACCENT);
+        let (faint, bright) = (color.opacity(0.), color.opacity(0.9));
+        for (x, [left, right]) in [
+            (middle + from, [faint, bright]),
+            (middle - to, [bright, faint]),
+        ] {
+            let light = linear_gradient(
+                90.,
+                linear_color_stop(left, 0.),
+                linear_color_stop(right, 1.),
+            );
+            let rect = Rect::new(x, y, to - from, high);
+            self.put(Shape::round(rect, high / 2., light));
         }
     }
 }
@@ -530,7 +542,7 @@ pub fn draw(
     now: Instant,
     layout: &Layout,
     inks: &Inks,
-    quad: impl FnMut(Rect, Hsla),
+    quad: impl FnMut(Shape),
 ) -> usize {
     if effects.strength == Strength::Off {
         return 0;
@@ -552,7 +564,8 @@ pub fn draw(
         match flash.grade {
             Grade::Perfect | Grade::Good | Grade::Late => {
                 if flash.light && effects.draws(Effect::Glow) {
-                    let light = effects.level([(6, 0.25, 160.), (10, 0.4, 220.), (16, 0.55, 280.)]);
+                    let light =
+                        effects.level([(24., 0.35, 160.), (40., 0.5, 220.), (64., 0.65, 280.)]);
                     brush.column(flash.key, ms, light, inks.get(flash.grade));
                 }
                 if effects.draws(Effect::Burst) {
@@ -561,7 +574,7 @@ pub fn draw(
             }
             Grade::Wrong => {
                 if effects.draws(Effect::Mist) {
-                    let mist = effects.level([(2, 0.2, 220.), (4, 0.3, 280.), (6, 0.4, 340.)]);
+                    let mist = effects.level([(8., 0.3, 220.), (16., 0.4, 280.), (24., 0.5, 340.)]);
                     brush.column(flash.key, ms, mist, inks.get(flash.grade));
                 }
             }
@@ -622,25 +635,14 @@ mod tests {
     }
 
     /// What is drawn at `now`, and that it is what `draw` counted.
-    fn drawn(
-        effects: Effects,
-        flashes: &Flashes,
-        lights: &Lights,
-        now: Instant,
-    ) -> Vec<(Rect, Hsla)> {
+    fn drawn(effects: Effects, flashes: &Flashes, lights: &Lights, now: Instant) -> Vec<Shape> {
         let inks = Inks::of(&theme::nocturne(Shade::Dark));
-        let mut quads = Vec::new();
-        let count = draw(
-            effects,
-            flashes,
-            lights,
-            now,
-            &layout(),
-            &inks,
-            |rect, color| quads.push((rect, color)),
-        );
-        assert_eq!(count, quads.len());
-        quads
+        let mut shapes = Vec::new();
+        let count = draw(effects, flashes, lights, now, &layout(), &inks, |shape| {
+            shapes.push(shape);
+        });
+        assert_eq!(count, shapes.len());
+        shapes
     }
 
     #[test]
@@ -722,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn the_particles_are_bounded_and_on_the_grid_inside_the_falling_area() {
+    fn the_sparks_are_bounded_and_on_whole_pixels_inside_the_falling_area() {
         let start = Instant::now();
         let layout = layout();
         let lights = Lights::default();
@@ -736,9 +738,9 @@ mod tests {
         }
         for strength in ON {
             for ms in 0..700 {
-                let quads = drawn(Effects::new(strength), &flashes, &lights, start + ms * MS);
-                assert!(quads.len() <= MOST, "{} at {ms}", quads.len());
-                for (rect, _) in quads {
+                let shapes = drawn(Effects::new(strength), &flashes, &lights, start + ms * MS);
+                assert!(shapes.len() <= MOST, "{} at {ms}", shapes.len());
+                for Shape { rect, .. } in shapes {
                     for value in [rect.x, rect.y, rect.w, rect.h] {
                         assert_eq!(value.fract(), 0., "{rect:?} at {ms}");
                     }
@@ -752,16 +754,36 @@ mod tests {
     }
 
     #[test]
-    fn a_stronger_effect_draws_more() {
+    fn the_effects_start_at_the_edge_of_the_keys() {
+        let start = Instant::now();
+        let layout = layout();
+        for grade in GRADES {
+            let mut flashes = Flashes::default();
+            flashes.add(&judged(grade, 60, 0.), start);
+            for strength in ON {
+                let effects = Effects::new(strength);
+                let shapes = drawn(effects, &flashes, &Lights::default(), start);
+                assert!(!shapes.is_empty());
+                for Shape { rect, .. } in shapes {
+                    let foot = rect.y + rect.h;
+                    assert_eq!(foot, layout.area, "{strength:?} {grade:?}: {rect:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stronger_effect_covers_more() {
         let start = Instant::now();
         for grade in GRADES {
             let mut flashes = Flashes::default();
             flashes.add(&judged(grade, 60, 0.), start);
-            let count = |strength| {
+            let covered = |strength| {
                 let now = start + 20 * MS;
-                drawn(Effects::new(strength), &flashes, &Lights::default(), now).len()
+                let shapes = drawn(Effects::new(strength), &flashes, &Lights::default(), now);
+                shapes.iter().map(|s| s.rect.w * s.rect.h).sum::<f32>()
             };
-            let [light, medium, strong] = ON.map(count);
+            let [light, medium, strong] = ON.map(covered);
             assert!(light < medium && medium < strong, "{grade:?}");
         }
     }
@@ -773,7 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn a_key_shakes_and_bounces_by_whole_cells_then_is_still() {
+    fn a_key_shakes_and_bounces_by_whole_pixels_then_is_still() {
         let start = Instant::now();
         let mut flashes = Flashes::default();
         flashes.add(&judged(Grade::Wrong, 60, 0.), start);
@@ -787,7 +809,7 @@ mod tests {
                     effects.bounce(Some(f32::from(ms))),
                 );
                 assert_eq!((shake.fract(), bounce.fract()), (0., 0.));
-                assert!(shake.abs() <= 2. && (0. ..=LIP).contains(&bounce));
+                assert!(shake.abs() <= 8. && (0. ..=LIP).contains(&bounce));
                 if ms >= 200 {
                     assert_eq!((shake, bounce), (0., 0.), "{strength:?} at {ms}");
                 }

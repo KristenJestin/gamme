@@ -303,8 +303,8 @@ mod tests {
     use crate::midi_out::testing::FakePorts;
     use crate::repositories::testing::World;
     use crate::shelf::Shelf;
+    use crate::theme;
     use crate::updates::Updates;
-    use crate::{pixel, theme};
 
     /// The window on its home screen, on a library with nothing in it, as high as its pages: their
     /// ends are reached without scrolling.
@@ -312,7 +312,6 @@ mod tests {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
-            pixel::register(cx);
         });
         let (library, store) = (world.library().clone(), world.store().clone());
         let repositories = world.repositories.clone();
