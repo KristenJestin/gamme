@@ -903,8 +903,7 @@ impl PlayScreen {
         // started.
         if self.warming.is_some() && played.velocity > 0 {
             self.read_key(played, cx);
-        }
-        if let State::Ready(ready) = &self.state {
+        } else if let State::Ready(ready) = &self.state {
             ready.transport.update(cx, |transport, cx| {
                 transport.key(played, cx);
             });
@@ -1183,8 +1182,7 @@ impl PlayScreen {
     fn tell_keyboard(&mut self, cx: &mut Context<Self>) {
         let keyboard = self.keyboard(cx);
         if let Some(warming) = &mut self.warming
-            && warming.warm.held()
-            && keyboard
+            && warming.warm.held() == keyboard
         {
             warming.warm.hold(keyboard, Instant::now());
         }
@@ -1367,7 +1365,6 @@ impl PlayScreen {
     fn end_if_all_found(&mut self, cx: &mut Context<Self>) {
         if let Some(warming) = &self.warming
             && warming.warm.all_found()
-            && warming.turn == 0
         {
             self.next_note(warming.turn, cx);
         }
@@ -1404,7 +1401,7 @@ impl PlayScreen {
                     {
                         // One that failed to be saved before may be the best written now.
                         warming.best = Some(BestKept {
-                            new_best: kept.new_best,
+                            new_best: kept.new_best && kept.best == best,
                             ..kept
                         });
                     }
@@ -1455,7 +1452,7 @@ impl PlayScreen {
         if let State::Ready(ready) = &self.state {
             if let Some(score) = &ready.score {
                 score.update(cx, |score, cx| {
-                    score.set_zoom(score.zoom().min(warming.zoom), cx);
+                    score.set_zoom(warming.zoom, cx);
                     score.set_whole_under(whole_under, cx);
                 });
             }
