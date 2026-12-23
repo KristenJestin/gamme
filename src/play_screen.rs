@@ -556,9 +556,15 @@ fn given(timeline: Timeline, hands: Option<&[PartHand]>) -> Timeline {
 /// Engraves the piece and reads its timeline, or reads a MIDI file, with the hands kept for it. Its
 /// file is read once, within the bounds of an import (`library::open_score`): one of the library may
 /// date from before them.
-fn load(piece: &Path, engraved: bool, hands: Option<&[PartHand]>) -> Result<Loaded, String> {
+/// Given up once the piece is `left`.
+fn load(
+    piece: &Path,
+    engraved: bool,
+    hands: Option<&[PartHand]>,
+    left: &crate::score_process::Left,
+) -> Result<Loaded, String> {
     load_by(piece, engraved, hands, |kind, score| {
-        engraver::shared().engrave_score(kind, score)
+        engraver::shared().engrave_until(kind, score, left)
     })
 }
 
@@ -745,6 +751,10 @@ impl PlayScreen {
         });
         let screen = Self::loading(opening, Store::open(), make_player, midi_in, window, cx);
         let store = screen.store.clone();
+        // The process that draws the score ends with the screen.
+        let left = crate::score_process::Left::default();
+        let leaving = left.clone();
+        cx.on_release(move |_, _| leaving.leave()).detach();
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
             // The kept settings and the piano's file are a read: with the piece, off the main
@@ -752,7 +762,7 @@ impl PlayScreen {
             let (loaded, practice, (settings, unreadable), installed, progress) = cx
                 .background_executor()
                 .spawn(async move {
-                    let loaded = load(&piece, engraved, opened.hands().as_deref());
+                    let loaded = load(&piece, engraved, opened.hands().as_deref(), &left);
                     let practice = opened.practice();
                     let (settings, unreadable) = config::load();
                     let font = asked.unwrap_or_else(|| settings.font());
@@ -2679,7 +2689,7 @@ mod tests {
             let hands = opening.hands();
             let loaded = match opening.engraved() {
                 true => Loaded::engraved(engraved(&opening.piece), hands.as_deref()),
-                false => super::load(&opening.piece, false, hands.as_deref()),
+                false => super::load(&opening.piece, false, hands.as_deref(), &Default::default()),
             };
             let loaded = loaded.unwrap();
             Self::seat(cx, home, opening, id, loaded, audio)

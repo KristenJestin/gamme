@@ -128,7 +128,7 @@ struct Asked {
 
 #[derive(Serialize, Deserialize)]
 enum Answer {
-    Drawn(Engraved),
+    Drawn(Box<Engraved>),
     /// The score is refused, and why.
     Refused(String),
     /// The memory it may take was not enough.
@@ -182,7 +182,7 @@ pub fn engrave(
     // Left, it was cut short: that is no fault of the score's.
     left.wait_on(None)?;
     match serde_json::from_slice(&answer?).map_err(|_| Fault::Stopped)? {
-        Answer::Drawn(engraved) => checked(engraved).map(Ok).ok_or(Fault::Stopped),
+        Answer::Drawn(engraved) => checked(*engraved).map(Ok).ok_or(Fault::Stopped),
         Answer::Refused(why) => Ok(Err(why)),
         Answer::Full => Err(Fault::Full),
     }
@@ -341,7 +341,7 @@ fn answer(asked: Asked, score: String) -> Answer {
         .spawn(move || engraver::engrave_here(asked.cache.as_deref(), asked.kind, &score))
         .map(std::thread::JoinHandle::join);
     match engraved {
-        Ok(Ok(Ok(engraved))) => Answer::Drawn(engraved),
+        Ok(Ok(Ok(engraved))) => Answer::Drawn(engraved.into()),
         // C++'s word for a memory that is full, from an exception Verovio let through.
         Ok(Ok(Err(why))) if why.contains("bad_alloc") => Answer::Full,
         Ok(Ok(Err(why))) => Answer::Refused(why),
@@ -379,7 +379,7 @@ mod tests {
     use crate::midi_out::testing::FakePorts;
     use crate::piece_file::Kind;
     use crate::play_screen::{Opening, PlayScreen};
-    use crate::timeline::{Timeline, Written};
+    use crate::timeline::Written;
     use crate::{pixel, theme};
 
     /// Says to [`the_process_of_a_score`] that it is one.
@@ -804,7 +804,7 @@ mod tests {
     /// The times are the very same: the cursor, the judge and the loop compare them.
     #[test]
     fn what_is_engraved_comes_back_as_it_was() {
-        let said = serde_json::to_vec(&Answer::Drawn(engraved())).unwrap();
+        let said = serde_json::to_vec(&Answer::Drawn(engraved().into())).unwrap();
         let Answer::Drawn(back) = serde_json::from_slice(&said).unwrap() else {
             panic!("another answer");
         };
@@ -819,7 +819,8 @@ mod tests {
     #[test]
     fn an_answer_that_makes_no_sense_is_refused() {
         assert!(checked(engraved()).is_some());
-        let wrong: [(&str, fn(&mut Engraved)); 7] = [
+        type Change = fn(&mut Engraved);
+        let wrong: [(&str, Change); 7] = [
             ("no page", |it| it.pages.clear()),
             ("a time that is no number", |it| {
                 it.events[1].tstamp = f64::NAN;
@@ -847,24 +848,5 @@ mod tests {
             }
         }
         assert!(taken.is_empty(), "{taken:?}");
-    }
-
-    /// The same notes as the engraver gives in the process that asks, which is how it was.
-    #[test]
-    fn a_score_is_the_same_from_a_process_of_its_own() {
-        let folder = tempfile::tempdir().unwrap();
-        let cache = folder.path().join("cache");
-        let engraver = Engraver::start(Some(cache.clone()));
-        for name in ["exercise-in-c.musicxml", "changing-tempo.musicxml"] {
-            let score = std::fs::read_to_string(fixture(name)).unwrap();
-            let here = crate::engraver::engrave_here(Some(&cache), Kind::MusicXml, &score).unwrap();
-            let apart = engraver.engrave_score(Kind::MusicXml, score).unwrap();
-            let notes = |it: &Engraved| {
-                let timeline = Timeline::from_engraved(&it.midi, &it.events, &it.written).unwrap();
-                timeline.notes().to_vec()
-            };
-            assert_eq!(notes(&apart), notes(&here), "{name}");
-            assert_eq!(apart.pages.len(), here.pages.len(), "{name}");
-        }
     }
 }

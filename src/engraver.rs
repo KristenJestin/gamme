@@ -136,6 +136,7 @@ impl Engraver {
     /// Engraves a score that was read and checked already as `kind` (`library.rs`): its
     /// text and not its file, for Verovio to open nothing by itself, an archive least of all. Blocks
     /// until it is done: call it off the main thread.
+    #[cfg(test)]
     pub fn engrave_score(&self, kind: Kind, score: String) -> Result<Engraved> {
         self.engrave_until(kind, score, &Left::default())
     }
