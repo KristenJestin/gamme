@@ -59,7 +59,7 @@ const CORRECTED: [(&str, &[(&str, &str)]); 8] = [
         "src/expansionmap.cpp",
         &[COPIES_FROM_NONE, COPIES_COUNTED, COPIES_OF_THEMSELVES],
     ),
-    ("src/midibuilder.cpp", &[BEAT_ENDS]),
+    ("src/midibuilder.cpp", &[BEAT_ENDS, BEAT_LOOKED_AT]),
 ];
 
 fn main() {
@@ -768,6 +768,12 @@ const BEAT_ENDS: (&str, &str) = (
         const bool ends = event.isNoteOff() && (event.tick > firstTick);
         if (starts || ends) {
 ",
+);
+
+/// All that is played before a slash was copied to be looked at, for each slash.
+const BEAT_LOOKED_AT: (&str, &str) = (
+    "    smf::MidiEvent event;\n    for (int i = 0; i < eventCount; ++i) {\n        event = m_midiFile->getEvent(track, i);\n",
+    "    for (int i = 0; i < eventCount; ++i) {\n        smf::MidiEvent &event = m_midiFile->getEvent(track, i);\n",
 );
 
 /// A tremolo is played as the notes it stands for: as many as its tuplet says, for each note. All

@@ -1690,27 +1690,30 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// A long piece of slashes, four in each measure, is played; a little more of them is stopped.
+    /// The song, then `count` measures of slashes, `beats` in each.
+    fn slashes(count: usize, beats: usize) -> String {
+        let start = format!(
+            "<attributes><time><beats>{beats}</beats><beat-type>4</beat-type></time><measure-style><slash type=\"start\"/></measure-style></attributes>"
+        );
+        let rest = format!("<note><rest/><duration>{beats}</duration></note>");
+        let measures: String = (0..count)
+            .map(|n| {
+                let start = if n == 0 { start.as_str() } else { "" };
+                format!("<measure number=\"{}\">{start}{rest}</measure>", n + 2)
+            })
+            .collect();
+        song("</part>", &format!("{measures}</part>"))
+    }
+
+    /// Just under 10,000 slashes are played, and just over are stopped.
     #[test]
     fn slashes_are_played_up_to_their_bound() {
-        let slashes = |count: usize| {
-            let start =
-                "<attributes><measure-style><slash type=\"start\"/></measure-style></attributes>";
-            let rest = "<note><rest/><duration>4</duration></note>";
-            let measures: String = (0..count)
-                .map(|n| {
-                    let start = if n == 0 { start } else { "" };
-                    format!("<measure number=\"{}\">{start}{rest}</measure>", n + 2)
-                })
-                .collect();
-            let score = song("</part>", &format!("{measures}</part>"));
-            match engraved_apart("a.musicxml", &score) {
-                Ok(Ok(_)) => "played".to_owned(),
-                Ok(Err(how)) | Err(how) => how,
-            }
+        let played = |count: usize| match engraved_apart("a.musicxml", &slashes(count, 40)) {
+            Ok(Ok(_)) => "played".to_owned(),
+            Ok(Err(how)) | Err(how) => how,
         };
-        assert_eq!(slashes(2_490), "played");
-        let over = slashes(2_510);
+        assert_eq!(played(249), "played");
+        let over = played(251);
         assert!(over.contains("silences never end"), "{over}");
     }
 
