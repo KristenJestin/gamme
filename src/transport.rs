@@ -160,7 +160,10 @@ impl Transport {
                         }
                         // A keyboard plugged in or out: the wait can be had, or not.
                         let keyboard = this.midi_in.listening_to_any();
-                        if this.practice.set_keyboard(keyboard, &this.player) {
+                        if keyboard != this.practice.keyboard() {
+                            this.change(cx, |practice, player| {
+                                practice.set_keyboard(keyboard, player)
+                            });
                             cx.notify();
                         }
                         // Idle, nothing changes: no frame to draw.
@@ -460,9 +463,18 @@ impl Transport {
         }
     }
 
+    /// Pauses before another judge is made for the ladder, or out of it. A run played freely may
+    /// have ended since the last tick: it is kept. The buffer being rendered may still end the piece
+    /// after this look; coming back to the ladder paused it well before.
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        let before = PlayedBy::now(&self.player.clock);
+        self.player.pause();
+        self.look_at_the_end(before, cx);
+    }
+
     /// Plays what the ladder asks, from its first measure, with a judge of its own.
     pub fn drive(&mut self, drive: &Drive, cx: &mut Context<Self>) {
-        self.player.pause();
+        self.stop(cx);
         self.practice.lead(drive, &self.player);
         self.player.seek_measure(drive.measures.start);
         self.judge_anew(self.new_judge());
@@ -471,7 +483,7 @@ impl Transport {
 
     /// Out of the ladder: paused where the piece stands, the player's own settings back.
     pub fn leave_ladder(&mut self, cx: &mut Context<Self>) {
-        self.player.pause();
+        self.stop(cx);
         self.practice.unlead(&self.player);
         self.judge_anew(self.new_judge());
         cx.notify();
@@ -479,7 +491,7 @@ impl Transport {
 
     /// Out of the ladder: the piece from its start, whole, with the player's own settings.
     pub fn play_whole(&mut self, cx: &mut Context<Self>) {
-        self.player.pause();
+        self.stop(cx);
         self.practice.unlead(&self.player);
         self.practice.clear_loop(&self.player);
         self.player.clock.seek_ms(0.);
@@ -1068,7 +1080,7 @@ mod tests {
         VisualTestContext, Window, div, px, size,
     };
 
-    use super::{Ended, REWORK_SPEEDS, Sound, Stage, Transport, sound_text, time_text};
+    use super::{Ended, REFRESH, REWORK_SPEEDS, Sound, Stage, Transport, sound_text, time_text};
     use crate::clock::Clock;
     use crate::judge::Grade;
     use crate::midi_in::{MidiIn, Played};
@@ -1479,6 +1491,40 @@ mod tests {
             let summary = t.end().expect("the run has its end").0;
             assert_eq!(summary.feat.accuracy, Some(90));
             assert!(!summary.feat.waited, "judged with the wait chosen since");
+            assert_eq!(summary.stars, 3);
+        });
+    }
+
+    /// The wait was chosen with a keyboard, unplugged since: plugged in again, it is had again.
+    #[gpui_kit::test]
+    fn the_wait_a_keyboard_brings_back_as_the_piece_ends_is_not_its_run_s(cx: &mut TestAppContext) {
+        let ports = FakePorts::new(&[], &["Keys:Keys 1 20:0"]);
+        let midi_in = MidiIn::start(Arc::new(ports), || None);
+        let started = Instant::now();
+        while !midi_in.listening_to_any() {
+            assert!(started.elapsed() < Duration::from_secs(10), "no keyboard");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.set_aid(false);
+            t.practice.set_keyboard(true, &t.player);
+            t.set_wait(true, cx);
+            t.practice.set_keyboard(false, &t.player);
+            ends_before_the_change(t, 0, cx);
+            t.listen_to(midi_in);
+        });
+        // The tick that sees the keyboard.
+        cx.executor().advance_clock(REFRESH);
+        cx.run_until_parked();
+        view.update(cx, |t, cx| {
+            assert!(ended_meanwhile());
+            assert!(t.practice.keyboard(), "the keyboard is seen");
+            assert!(t.practice.choice().wait, "the wait is had");
+            t.look(cx);
+            let summary = t.end().expect("the run has its end").0;
+            assert_eq!(summary.feat.accuracy, Some(90));
+            assert!(!summary.feat.waited, "judged with the wait had since");
             assert_eq!(summary.stars, 3);
         });
     }
