@@ -538,7 +538,7 @@ impl Going {
             self.now = (now < span.until).then_some(left);
         }
         let times = spans.iter().map(|span| Time {
-            at: at - span.ms(now),
+            at: at.max(span.at) - span.ms(now),
             up: span.up,
             ms: span.ms(now),
         });
