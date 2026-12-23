@@ -3,6 +3,7 @@
 //! dialogs these open, about a piece and to remove one; and the card of a whole repository's
 //! download.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use gpui_design_system::{
@@ -13,6 +14,7 @@ use gpui_kit::*;
 
 use crate::icons;
 use crate::library::Piece;
+use crate::long_card::Room;
 use crate::progress::Glance;
 use crate::progress_bar::ProgressBar;
 use crate::repository::is_gammes;
@@ -87,6 +89,21 @@ pub fn id_of((repository, key): &Place) -> String {
     format!("{repository}-{key}")
 }
 
+/// The name of a row's menu, and what tells it from the row's others: its entries are given once, so
+/// another standing, or another piece, is another menu.
+fn menu_key(name: &str, stand: Option<&Stand>, piece: Option<&str>) -> String {
+    let stand = match stand {
+        Some(Stand::Missing) => "missing",
+        Some(Stand::Changed(_)) => "changed",
+        _ => "here",
+    };
+    format!("{name}-{stand}-{}", piece.unwrap_or_default())
+}
+
+fn row_name(row: &Row) -> String {
+    format!("row-{}", id_of(&row.place))
+}
+
 /// What a dialog says of a piece.
 #[derive(Clone, Default)]
 struct About {
@@ -110,7 +127,9 @@ struct Removal {
 /// A screen draws it last, once.
 pub struct PieceDialogs {
     shelf: Entity<Shelf>,
-    menus: HashMap<String, Entity<Menu>>,
+    /// Not written through the entity: a row asks for its menu while the page is laid out, and an
+    /// entity written then has GPUI paint the page whole again at each step of a scroll.
+    menus: RefCell<HashMap<String, Entity<Menu>>>,
     /// Each dialog keeps what it says while it fades away.
     about: (About, bool),
     removal: (Option<Removal>, bool),
@@ -120,44 +139,50 @@ impl PieceDialogs {
     pub fn new(shelf: Entity<Shelf>, _: &mut Context<Self>) -> Self {
         Self {
             shelf,
-            menus: HashMap::new(),
+            menus: RefCell::default(),
             about: Default::default(),
             removal: (None, false),
         }
     }
 
     /// The menu of a piece of the library.
-    pub fn piece_menu(&mut self, piece: &Piece, cx: &mut Context<Self>) -> Entity<Menu> {
+    pub fn piece_menu(this: &Entity<Self>, piece: &Piece, cx: &mut App) -> Entity<Menu> {
         let id = piece.id.clone();
-        self.menu(format!("piece-{id}"), None, Some(id), cx)
+        Self::menu(this, format!("piece-{id}"), None, Some(id), cx)
     }
 
     /// The menu of a row of a level; it changes with where the piece stands.
-    pub fn row_menu(&mut self, row: &Row, cx: &mut Context<Self>) -> Entity<Menu> {
+    pub fn row_menu(this: &Entity<Self>, row: &Row, cx: &mut App) -> Entity<Menu> {
         let here = row.stand.piece().map(str::to_owned);
-        let name = format!("row-{}", id_of(&row.place));
         let place = Some((row.place.clone(), row.stand.clone()));
-        self.menu(name, place, here, cx)
+        Self::menu(this, row_name(row), place, here, cx)
+    }
+
+    /// The key of the menu that is open or has the keyboard, if one does: its row stays drawn when
+    /// it leaves the screen, or the keys would go nowhere.
+    pub fn held(&self, window: &Window, cx: &App) -> Option<String> {
+        let held = |menu: &Entity<Menu>| {
+            let menu = menu.read(cx);
+            menu.is_open() || menu.focus_handle(cx).is_focused(window)
+        };
+        let menus = self.menus.borrow();
+        let (key, _) = menus.iter().find(|(_, menu)| held(menu))?;
+        Some(key.clone())
     }
 
     fn menu(
-        &mut self,
+        this: &Entity<Self>,
         name: String,
         row: Option<(Place, Stand)>,
         piece: Option<String>,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) -> Entity<Menu> {
-        // Its entries are given once: another standing, or another piece, is another menu.
-        let stand = match &row {
-            Some((_, Stand::Missing)) => "missing",
-            Some((_, Stand::Changed(_))) => "changed",
-            _ => "here",
-        };
-        let key = format!("{name}-{stand}-{}", piece.as_deref().unwrap_or_default());
-        if let Some(menu) = self.menus.get(&key) {
+        let stand = row.as_ref().map(|(_, stand)| stand);
+        let key = menu_key(&name, stand, piece.as_deref());
+        if let Some(menu) = this.read(cx).menus.borrow().get(&key) {
             return menu.clone();
         }
-        let this = cx.entity().downgrade();
+        let (dialogs, this) = (this, this.downgrade());
         let menu = cx.new(|cx| {
             let mut menu = Menu::new(named(format!("{name}-more")), "Actions of this piece", cx);
             if let Some((place, stand)) = row.clone()
@@ -205,7 +230,8 @@ impl PieceDialogs {
             }
             menu
         });
-        self.menus.insert(key, menu.clone());
+        let menus = &dialogs.read(cx).menus;
+        menus.borrow_mut().insert(key, menu.clone());
         menu
     }
 
@@ -611,18 +637,33 @@ pub fn piece_row(
         .more(menu)
 }
 
-/// A piece of a repository, here or not. `shelf` is the entity its button acts on.
+/// Whether `held` ([`PieceDialogs::held`]) is the menu of this row.
+pub fn has_menu(row: &Row, held: &str) -> bool {
+    menu_key(&row_name(row), Some(&row.stand), row.stand.piece()) == held
+}
+
+/// What makes a [`level_row`] higher than another, for a [`LongCard`](crate::long_card::LongCard):
+/// the line under its title, and the tag beside it.
+pub fn level_row_kind(row: &Row, shelf: &Shelf, narrow: bool) -> u8 {
+    let here = row.stand.piece().is_some();
+    let said = here || shelf.fetch(&row.place).is_some();
+    let line = row.composer.is_some() || row.from.is_some() || (narrow && said);
+    u8::from(line) + 2 * u8::from(here && !narrow)
+}
+
+/// A piece of a repository, here or not. `shelf` is the entity its button acts on, `room` the one it
+/// keeps in a long card. Its height follows [`level_row_kind`] alone.
 pub fn level_row(
     row: &Row,
     shelf: &Entity<Shelf>,
-    menu: Entity<Menu>,
+    room: Room,
     now: u64,
     narrow: bool,
     cx: &App,
 ) -> ListRow {
     let p = palette(cx);
     let it = shelf.read(cx);
-    let id = format!("row-{}", id_of(&row.place));
+    let id = row_name(row);
     let piece = row
         .stand
         .piece()
@@ -690,10 +731,7 @@ pub fn level_row(
         })
         .when_some(trailing, |row, trailing| row.trailing(trailing))
         // Not here: its title is fainter than those that are.
-        .when(missing, |row| {
-            row.decorate(move |row| row.text_color(p.mute))
-        })
-        .more(menu)
+        .decorate(move |row| room.keep(row).when(missing, |row| row.text_color(p.mute)))
         .on_click(move |_, _, cx| {
             open.update(cx, |shelf, cx| shelf.open(&place, cx));
         })
@@ -727,7 +765,7 @@ mod tests {
         let dialogs = cx.new(|cx| PieceDialogs::new(shelf, cx));
         let mut menu = |id: &str| {
             row.stand = Stand::Here(id.to_owned());
-            dialogs.update(cx, |dialogs, cx| dialogs.row_menu(&row, cx))
+            cx.update(|cx| PieceDialogs::row_menu(&dialogs, &row, cx))
         };
         // The same file, imported, then removed and downloaded: another piece.
         let imported = menu("imported");
