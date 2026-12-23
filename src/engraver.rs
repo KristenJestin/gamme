@@ -54,9 +54,24 @@ pub struct Engraved {
     /// The finger the score writes on each engraved note, 1 (the thumb) to 5, by the note's id; a
     /// note without one is not there.
     pub fingers: HashMap<String, u8>,
+    /// How each engraved note is spelled, by its id: what the warm-up reads (`warm_up.rs`).
+    pub spelled: HashMap<String, Spelled>,
     /// The slurs and the phrases (MEI's own mark) of the score, in its order: the ids of the notes
     /// each starts and ends on. Which of them mark a phrase is said by `passages.rs`.
     pub slurs: Vec<(String, String)>,
+}
+
+/// A note's letter and accidental, as its score writes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spelled {
+    /// 0 (C) to 6 (B).
+    pub letter: u8,
+    /// How many keys its accidental moves it, -2 to 2.
+    pub alter: i8,
+    /// Whether the accidental is written on the note itself.
+    pub written: bool,
+    /// Whether it is drawn on another staff than its own.
+    pub crossed: bool,
 }
 
 /// A moment of the timemap.
@@ -248,7 +263,8 @@ impl Toolkit {
         let mei = ffi::get_mei(tk.pin_mut(), "{}").map_err(unread)?;
         let mei = document(&mei)?;
         let midi = follow_tempi(&mut events, midi, &tempi(&mei))?;
-        let (written, fingers, slurs) = (written(&mei), fingers(&mei), slurs(&mei));
+        let (written, spelled) = (written(&mei), spelled(&mei));
+        let (fingers, slurs) = (fingers(&mei), slurs(&mei));
         Ok(Engraved {
             pages,
             events,
@@ -256,6 +272,7 @@ impl Toolkit {
             midi,
             written,
             fingers,
+            spelled,
             slurs,
         })
     }
@@ -306,6 +323,30 @@ fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
         written.insert(id.to_owned(), Written { staff, key, octave });
     }
     written
+}
+
+/// How each note of an MEI document is spelled, by its id.
+fn spelled(document: &roxmltree::Document) -> HashMap<String, Spelled> {
+    let notes = document
+        .descendants()
+        .filter(|node| node.tag_name().name() == "note");
+    notes
+        .filter_map(|note| {
+            let letter = "cdefgab".find(note.attribute("pname")?)? as u8;
+            // The staff a note is moved to is said on it, its chord or its beam.
+            let crossed = note
+                .ancestors()
+                .take_while(|above| above.tag_name().name() != "staff")
+                .any(|above| above.has_attribute("staff"));
+            let spelled = Spelled {
+                letter,
+                alter: alteration(&note),
+                written: accidental(&note, "accid").is_some(),
+                crossed,
+            };
+            Some((note.attribute((XML, "id"))?.to_owned(), spelled))
+        })
+        .collect()
 }
 
 /// How many keys an 8va (8vb, 15ma) may move each note that does not say it itself (`@oct.ges`), by
@@ -435,18 +476,20 @@ fn octaves<'a>(document: &'a roxmltree::Document) -> HashMap<&'a str, i8> {
 /// How many keys the accidental of an MEI note moves it, by its sound (`@accid.ges`: a key
 /// signature's, or one before it in the measure) or else as written on it.
 fn alteration(note: &roxmltree::Node) -> i8 {
-    let said = |name: &str| {
-        note.descendants()
-            .filter(|node| matches!(node.tag_name().name(), "note" | "accid"))
-            .find_map(|node| node.attribute(name))
-    };
-    match said("accid.ges").or(said("accid")) {
+    match accidental(note, "accid.ges").or(accidental(note, "accid")) {
         Some("s") => 1,
         Some("ss" | "x") => 2,
         Some("f") => -1,
         Some("ff") => -2,
         _ => 0,
     }
+}
+
+/// What a note, or the accidental in it, says as `name`.
+fn accidental<'a>(note: &roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str> {
+    note.descendants()
+        .filter(|node| matches!(node.tag_name().name(), "note" | "accid"))
+        .find_map(|node| node.attribute(name))
 }
 
 /// The finger written on each note of an MEI document, by the note's id. Verovio puts each
@@ -2472,6 +2515,30 @@ mod tests {
             }
         );
         assert!(document("<mei").is_err());
+    }
+
+    #[test]
+    fn the_notes_of_an_mei_say_how_they_are_spelled() {
+        let mei = r#"<mei xmlns="http://www.music-encoding.org/ns/mei"><music><body><mdiv><score><section>
+            <measure><staff n="1"><layer n="1">
+              <note xml:id="n1" pname="f" oct="5" accid.ges="s"/><note xml:id="n2" pname="b" oct="4"><accid accid="f"/></note>
+              <chord staff="2"><note xml:id="n3" pname="c" oct="4"/></chord><note xml:id="n4"/>
+            </layer></staff></measure>
+            </section></score></mdiv></body></music></mei>"#;
+        let found = spelled(&document(mei).unwrap());
+        let is = |letter, alter, written, crossed| Spelled {
+            letter,
+            alter,
+            written,
+            crossed,
+        };
+        let wanted = [
+            ("n1", is(3, 1, false, false)),
+            ("n2", is(6, -1, true, false)),
+            ("n3", is(0, 0, false, true)),
+        ];
+        let wanted = HashMap::from(wanted.map(|(id, spelled)| (id.to_owned(), spelled)));
+        assert_eq!(found, wanted);
     }
 
     #[test]

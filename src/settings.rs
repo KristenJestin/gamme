@@ -1,6 +1,6 @@
-//! The settings page: MIDI (the output the piece sounds on, the input the keys come from), sound
+//! The settings page: the daily goal (`daily.rs`, which keeps it), MIDI (the output the piece sounds on, the input the keys come from), sound
 //! (which piano the built-in one plays, and the touch of your keys on it), the latency of your keys,
-//! the hit effects (a prototype, off by default, with their preview: `effects_preview.rs`),
+//! how the notes are named, the hit effects (a prototype, off by default, with their preview: `effects_preview.rs`),
 //! colours (Omarchy's or Gamme's) and the version, its channel and its updates (`update_view.rs`),
 //! from the kit's components. Opened from the home screen's header (`screens.rs`), which it replaces until "Back"
 //! (or Escape).
@@ -20,21 +20,23 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_design_system::{
-    Button, Field, Icon, PageHeader, Section, Select, SelectOption, Switch, Toast, Type as _,
-    palette, space, toast,
+    Button, Field, Icon, PageHeader, Section, Segmented, Select, SelectOption, Switch, Toast,
+    Type as _, palette, space, toast,
 };
 use gpui_kit::*;
 
 use crate::clock::Clock;
 use crate::config::{self, Settings};
+use crate::daily;
 use crate::effects::{Effect, Effects, Strength};
 use crate::effects_preview::Preview;
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{self, PortInfo, Ports};
 use crate::player::{Player, Sound};
+use crate::spelling::NoteNames;
 use crate::touch::Touch;
 use crate::updates::Updates;
-use crate::{appearance, latency, paths, soundfont, update_view};
+use crate::{appearance, goal_card, latency, paths, soundfont, update_view};
 
 /// How often a calibration is looked at while its clicks play.
 const WATCH_EVERY: Duration = Duration::from_millis(33);
@@ -177,6 +179,9 @@ impl SettingsPage {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        if let Some(daily) = daily::current(cx) {
+            cx.observe(&daily, |_, _, cx| cx.notify()).detach();
+        }
         // For Escape.
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -329,6 +334,14 @@ impl SettingsPage {
         }
     }
 
+    /// The next piece opened names its notes so.
+    fn choose_names(&mut self, names: NoteNames, cx: &mut Context<Self>) {
+        if self.read && self.settings.note_names != names {
+            self.settings.note_names = names;
+            self.keep(cx);
+        }
+    }
+
     /// Whether newer versions are looked for: used at once, and kept.
     fn choose_checks(&mut self, checks: bool, cx: &mut Context<Self>) {
         if self.read {
@@ -337,6 +350,26 @@ impl SettingsPage {
                 .update(cx, |updates, cx| updates.set_checks(checks, cx));
             self.keep(cx);
         }
+    }
+
+    /// The daily goal, where it is found again once refused or turned off.
+    fn goal(cx: &App) -> Option<Section> {
+        let daily = daily::current(cx).filter(|daily| daily.read(cx).is_read())?;
+        let goal = daily.read(cx).goal();
+        let length = goal_card::lengths("settings-goal", goal, true, move |minutes, _, cx| {
+            daily.update(cx, |daily, cx| daily.set_goal(minutes, cx));
+        });
+        let section = Section::new("settings-daily", "Daily goal")
+            .sentence("A few minutes a day, and the days you played.")
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::LG)
+                    .child(Field::new("settings-goal-field", "Each day", length))
+                    .child(goal_card::rules(cx)),
+            );
+        Some(section)
     }
 
     /// The hit effects: how strong, which of them, and their preview.
@@ -696,6 +729,21 @@ impl Render for SettingsPage {
         };
         let version = update_view::section(&self.updates, self.read, on_checks, cx);
         let effects = self.effects(cx);
+        let this = cx.entity().downgrade();
+        let chosen = NoteNames::ALL
+            .iter()
+            .position(|names| *names == self.settings.note_names)
+            .unwrap_or(0);
+        let names = Segmented::new(
+            "settings-note-names",
+            "Note names",
+            NoteNames::ALL.map(|names| (names.id(), names.name())),
+            chosen,
+        )
+        .on_choose(move |index, _, cx| {
+            this.update(cx, |this, cx| this.choose_names(NoteNames::ALL[index], cx))
+                .ok();
+        });
 
         let back = {
             let this = cx.entity().downgrade();
@@ -743,6 +791,7 @@ impl Render for SettingsPage {
                         PageHeader::new("settings-header", "Settings")
                             .crumb(div().flex().child(back)),
                     )
+                    .children(Self::goal(cx))
                     .child(
                         Section::new("settings-midi", "MIDI")
                             .sentence("Your piano and your keyboard, as the system lists them.")
@@ -794,6 +843,15 @@ impl Render for SettingsPage {
                             ),
                     )
                     .child(
+                        Section::new("settings-reading", "Reading")
+                            .sentence("How the warm-up of the practice ladder names the notes.")
+                            .child(Field::new(
+                                "settings-note-names-field",
+                                "Note names",
+                                div().flex().child(names),
+                            )),
+                    )
+                    .child(
                         Section::new("settings-effects", "Hit effects")
                             .sentence(
                                 "A prototype, to try: what a judgement does on the falling notes and \
@@ -826,9 +884,13 @@ mod tests {
     };
 
     use super::{PortInfo, SettingsPage, latency_text, mib, port_choice};
+    use crate::daily::testing::FakeClock;
+    use crate::daily::{self, Daily};
     use crate::effects::{self, Effects, Strength};
     use crate::midi_in::{Keys, MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
+    use crate::progress::Store;
+    use crate::spelling::NoteNames;
     use crate::update::testing::Fake;
     use crate::updates::Updates;
     use crate::{config, soundfont, theme};
@@ -853,6 +915,9 @@ mod tests {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
         });
+        let (store, clock) = (Store::at(&folder.join("state")), FakeClock::at(18).clock());
+        let daily = cx.new(|cx| Daily::new(Some(store), clock, || true, cx));
+        cx.update(|cx| daily::share(daily, cx));
         let (config, data) = (folder.join("config"), folder.join("data"));
         let ports = Arc::new(FakePorts::new(&[], &[]));
         let midi_in = MidiIn::start(ports.clone(), || None);
@@ -885,12 +950,38 @@ mod tests {
         assert_eq!(cx.update(|_, cx| effects::current(cx)), strong);
         assert_eq!(config::read(&kept).unwrap().effects, strong);
 
+        // The names of the notes, for the next piece opened.
+        cx.update(|window, cx| window.click("settings-note-names-syllables", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            config::read(&kept).unwrap().note_names,
+            NoteNames::Syllables
+        );
+
         // The check for new versions, turned off here, is off at once and at the next start.
         assert!(updates.read_with(cx, |updates, _| updates.checks()));
         cx.update(|window, cx| window.click("settings-version-checks", cx));
         cx.run_until_parked();
         assert!(!updates.read_with(cx, |updates, _| updates.checks()));
         assert!(!config::read(&kept).unwrap().check_updates);
+    }
+
+    #[gpui_kit::test]
+    fn the_daily_goal_is_set_and_turned_off_here(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 2_400.), cx);
+        let daily = cx.update(|_, cx| daily::current(cx).unwrap());
+        for (option, minutes) in [("settings-goal-15", 15), ("settings-goal-0", 0)] {
+            cx.update(|window, cx| window.click("settings-goal", cx));
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.click(option, cx));
+            cx.run_until_parked();
+            assert_eq!(daily.read_with(cx, |daily, _| daily.goal()), minutes);
+            assert!(!daily.read_with(cx, |daily, _| daily.offers()));
+        }
     }
 
     #[gpui_kit::test]

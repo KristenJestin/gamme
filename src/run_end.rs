@@ -276,6 +276,14 @@ pub fn best_text(outcome: &Outcome, summary: &Summary) -> Option<String> {
     }
 }
 
+/// What the end says of the daily goal: "6 of 10 min today", "Reached, 14 min today".
+fn goal_text(minutes: &str, reached: bool) -> String {
+    match reached {
+        true => format!("Reached, {minutes}"),
+        false => minutes.to_owned(),
+    }
+}
+
 /// The stars of a piece, as many as the most, the first `earned` filled, as the home screen's rows
 /// show them: the kit's icons, where the end of a run has the game's (`pixel.rs`).
 pub fn star_icons(earned: u8, cx: &App) -> Vec<AnyElement> {
@@ -310,11 +318,13 @@ pub struct Actions {
 /// run did to the piece's progress, none when it is not kept (a file opened, not a piece of the
 /// library).
 ///
-/// A run that beat what the piece had says so (`progress.rs`).
+/// A run that beat what the piece had says so (`progress.rs`). `today` is the day's minutes and
+/// whether its goal is reached (`daily.rs`), none without a goal.
 pub fn view(
     summary: &Summary,
     names: &[impl AsRef<str>],
     best: Option<&Outcome>,
+    today: Option<(String, bool)>,
     open: bool,
     actions: Actions,
     cx: &App,
@@ -359,6 +369,13 @@ pub fn view(
             )
             .into_any_element(),
     ];
+    let today = today.map(|(minutes, reached)| {
+        let said = goal_text(&minutes, reached);
+        LabelledLine::new("run-end-goal", icons::TODAY, "Daily goal", said.clone())
+            .child(said)
+            .into_any_element()
+    });
+    let lines = lines.into_iter().chain(today);
     let said_of_stars = summary
         .why_no_star()
         .or_else(|| stars::third_asks(&summary.feat).map(str::to_owned));
@@ -435,7 +452,7 @@ pub fn view(
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use super::{
-        Faults, Grade, Judgement, MOST_MISSED, Outcome, Summary, best_text, faults_text,
+        Faults, Grade, Judgement, MOST_MISSED, Outcome, Summary, best_text, faults_text, goal_text,
         measure_name, measures_text, most_missed, ordinal, rework, rework_text, sentence,
     };
 
@@ -579,6 +596,12 @@ mod tests {
             .unwrap(),
             "New best: 1 star."
         );
+    }
+
+    #[test]
+    fn the_daily_goal_is_said_reached_or_not() {
+        assert_eq!(goal_text("6 of 10 min today", false), "6 of 10 min today");
+        assert_eq!(goal_text("14 min today", true), "Reached, 14 min today");
     }
 
     #[test]

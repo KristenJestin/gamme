@@ -3,7 +3,8 @@
 //! on the window) and opens the repositories' pages, the help and the settings; what a row does
 //! (play, download, remove) goes through the shelf (`shelf.rs`), which asks for the piece to be played.
 //!
-//! A level is a [`LongCard`]: it makes and draws only its rows on screen, however many it has.
+//! A level is a [`LongCard`]: it makes and draws only its rows on screen, however many it has. So is
+//! the first list once it shows more than [`WHOLE`] pieces.
 //!
 //! The library's work (reading, copying, listing) is blocking and runs off the main thread; the
 //! screen only puts its results in place and says them in toasts.
@@ -11,6 +12,8 @@
 //! When a newer build can be installed, a button of the header says so and opens its dialog
 //! (`updates.rs`, `update_view.rs`). The header holds two buttons: that one takes the place of Help,
 //! which goes in the header's "⋯" menu meanwhile.
+//!
+//! The daily goal has a card above the pieces (`goal_card.rs`), offered once a piece was played.
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,21 +24,27 @@ use gpui_design_system::{
 };
 use gpui_kit::*;
 
+use crate::daily;
+use crate::goal_card::GoalCard;
 use crate::icons;
 use crate::library::{ImportError, Piece};
-use crate::long_card::LongCard;
+use crate::long_card::{LongCard, Room};
 use crate::meter;
 use crate::repository::LEVELS;
 use crate::shelf::{Fetch, Shelf};
 use crate::shelf_view::{
-    LEVEL_NAMES, PieceDialogs, has_menu, is_narrow, job_card, level_row, level_row_kind, megabytes,
-    notice, piece_row, summary,
+    LEVEL_NAMES, PieceDialogs, has_menu, has_piece_menu, is_narrow, job_card, level_row,
+    level_row_kind, megabytes, notice, piece_row, piece_row_kind, summary,
 };
 use crate::update_view;
 use crate::updates::{State, Updates};
 
 /// How many pieces are listed before the levels, until all are asked for.
 const FEW: usize = 3;
+
+/// The most pieces the first list draws whole, each row moving as the list changes. A row costs a
+/// tenth of a millisecond a frame: past this, only those in view are drawn, and nothing moves.
+const WHOLE: usize = 40;
 
 /// The first row of a level's card, which folds it, as a kind of row: none of [`level_row_kind`]'s.
 const HEAD: u8 = u8::MAX;
@@ -62,6 +71,8 @@ pub struct Home {
     listing: Listing<Row>,
     /// Whether every piece of the library is listed, not the first ones alone.
     all: bool,
+    /// Whether that list is drawn as a long one.
+    long: bool,
     /// The levels unfolded.
     unfolded: [bool; LEVELS as usize],
     /// How many imports are under way.
@@ -71,6 +82,7 @@ pub struct Home {
     update_open: bool,
     /// The header's "⋯", where Help is while an update is offered.
     more: Entity<Menu>,
+    goal: GoalCard,
 }
 
 impl EventEmitter<OpenSettings> for Home {}
@@ -80,6 +92,9 @@ impl EventEmitter<OpenRepositories> for Home {}
 impl Home {
     pub fn new(shelf: Entity<Shelf>, updates: Entity<Updates>, cx: &mut Context<Self>) -> Self {
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        if let Some(daily) = daily::current(cx) {
+            cx.observe(&daily, |_, _, cx| cx.notify()).detach();
+        }
         cx.observe(&shelf, |this, _, cx| {
             this.hold_updates(cx);
             cx.notify();
@@ -103,11 +118,13 @@ impl Home {
             shelf,
             listing: Listing::default(),
             all: false,
+            long: false,
             unfolded,
             importing: 0,
             updates,
             update_open: false,
             more,
+            goal: GoalCard::default(),
         }
     }
 
@@ -244,36 +261,24 @@ impl Home {
     }
 
     /// The library's pieces: the first ones, or all.
-    fn pieces(&mut self, now: u64, narrow: bool, cx: &mut Context<Self>) -> Section {
+    fn pieces(
+        &mut self,
+        now: u64,
+        narrow: bool,
+        held: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Section {
         let shelf = self.shelf.read(cx);
         let (loaded, count) = (shelf.loaded, shelf.pieces.len());
         let choice = !shelf.rows().is_empty();
-        let most = if self.all { count } else { FEW };
-        let shown: Vec<Piece> = shelf.pieces.iter().take(most).cloned().collect();
-        let rows: Vec<_> = shown
-            .into_iter()
-            .map(|piece| {
-                let menu = PieceDialogs::piece_menu(&self.dialogs, &piece, cx);
-                (piece.id.clone(), Row { piece, menu })
-            })
-            .collect();
-        let reduce = cx.reduce_motion();
-        self.listing
-            .sync(rows, cx.background_executor().now(), reduce);
-
-        let mut list = ListCard::new("pieces-list");
-        for slot in self.listing.rows() {
-            let Row { piece, menu } = slot.value;
-            let (shelf, id) = (self.shelf.clone(), piece.id.clone());
-            let row = piece_row(piece, self.shelf.read(cx), menu.clone(), now, narrow, cx)
-                .on_click(move |_, _, cx| shelf.update(cx, |shelf, cx| shelf.play(&id, cx)));
-            list = list.item(
-                ElementId::Name(format!("piece-{}-item", slot.key).into()),
-                slot.placement,
-                row,
-            );
-        }
-        let empty = self.listing.rows().next().is_none();
+        // Once long, it stays so while all is shown: short again, all its rows would unfold anew.
+        self.long = self.all && count > 0 && (self.long || count > WHOLE);
+        let list = match self.long {
+            true => Some(self.long_list(now, narrow, held, cx).into_any_element()),
+            false => self
+                .short_list(now, narrow, cx)
+                .map(IntoElement::into_any_element),
+        };
 
         let importing = self.importing > 0;
         let repositories = Button::quiet("repositories", "Repositories")
@@ -295,7 +300,7 @@ impl Home {
         if !loaded {
             return section;
         }
-        if empty {
+        let Some(list) = list else {
             return section.child(EmptyLine::new(
                 "pieces-empty",
                 icons::MUSIC,
@@ -310,7 +315,7 @@ impl Home {
                     }
                 },
             ));
-        }
+        };
         section = section.child(list);
         if count > FEW {
             let label = match self.all {
@@ -327,16 +332,79 @@ impl Home {
         section
     }
 
+    /// The first list, each of its rows drawn: they unfold, fold away and slide as the pieces change.
+    /// None when it has none.
+    fn short_list(&mut self, now: u64, narrow: bool, cx: &mut Context<Self>) -> Option<ListCard> {
+        let most = if self.all { WHOLE } else { FEW };
+        let shown: Vec<Piece> = self
+            .shelf
+            .read(cx)
+            .pieces
+            .iter()
+            .take(most)
+            .cloned()
+            .collect();
+        let rows: Vec<_> = shown
+            .into_iter()
+            .map(|piece| {
+                let menu = PieceDialogs::piece_menu(&self.dialogs, &piece, cx);
+                (piece.id.clone(), Row { piece, menu })
+            })
+            .collect();
+        let reduce = cx.reduce_motion();
+        self.listing
+            .sync(rows, cx.background_executor().now(), reduce);
+
+        self.listing.rows().next()?;
+        let mut list = ListCard::new("pieces-list");
+        for slot in self.listing.rows() {
+            let Row { piece, menu } = slot.value;
+            let row = piece_row(piece, &self.shelf, Room::default(), now, narrow, cx);
+            list = list.item(
+                ElementId::Name(format!("piece-{}-item", slot.key).into()),
+                slot.placement,
+                row.more(menu.clone()),
+            );
+        }
+        Some(list)
+    }
+
+    /// The first list when it is long: only its rows in view are drawn, and they change at once.
+    fn long_list(
+        &mut self,
+        now: u64,
+        narrow: bool,
+        held: Option<&str>,
+        cx: &Context<Self>,
+    ) -> LongCard {
+        // Once short again, it comes in as when the screen opens.
+        self.listing = Listing::default();
+        let pieces = &self.shelf.read(cx).pieces;
+        let kinds = pieces.iter().map(|piece| piece_row_kind(piece, narrow));
+        let held = held.and_then(|held| pieces.iter().position(|it| has_piece_menu(it, held)));
+        let (shelf, dialogs) = (self.shelf.clone(), self.dialogs.clone());
+        LongCard::new("pieces-list", kinds.collect(), move |index, room, cx| {
+            let piece = shelf.read(cx).pieces.get(index)?.clone();
+            let kept = room.unwrap_or_default();
+            let drawn = piece_row(&piece, &shelf, kept, now, narrow, cx);
+            // As in a level, below.
+            if room.is_none() {
+                return Some(drawn);
+            }
+            Some(drawn.more(PieceDialogs::piece_menu(&dialogs, &piece, cx)))
+        })
+        .held(held)
+    }
+
     /// The repositories' pieces, a level under the other; none when there is nothing to say.
     fn levels(
         &self,
         now: u64,
         narrow: bool,
-        window: &Window,
+        held: Option<&str>,
         cx: &Context<Self>,
     ) -> Option<Section> {
         let shelf = self.shelf.read(cx);
-        let held = self.dialogs.read(cx).held(window, cx);
         let (reading, no_list) = (shelf.first_reading(), shelf.no_list());
         let levels: Vec<(u8, Vec<_>)> = (1..=LEVELS)
             .map(|level| (level, shelf.level(level).collect::<Vec<_>>()))
@@ -377,9 +445,7 @@ impl Home {
             let kinds = std::iter::once(HEAD)
                 .chain(rows.iter().map(|row| level_row_kind(row, shelf, narrow)))
                 .collect();
-            let held = held
-                .as_deref()
-                .and_then(|held| rows.iter().position(|row| has_menu(row, held)));
+            let held = held.and_then(|held| rows.iter().position(|row| has_menu(row, held)));
             let (home, dialogs) = (cx.entity().downgrade(), self.dialogs.clone());
             let shelf = self.shelf.clone();
             let card = LongCard::new(
@@ -446,8 +512,12 @@ impl Render for Home {
         let narrow = is_narrow(window);
         let start = self.start(cx);
         let job = job_card(&self.shelf, cx);
-        let pieces = self.pieces(now, narrow, cx);
-        let levels = self.levels(now, narrow, window, cx);
+        let played = |piece: &Piece| piece.last_played.is_some();
+        let played = self.shelf.read(cx).pieces.iter().any(played);
+        let goal = self.goal.draw(played, |home: &mut Self| &mut home.goal, cx);
+        let held = self.dialogs.read(cx).held(window, cx);
+        let pieces = self.pieces(now, narrow, held.as_deref(), cx);
+        let levels = self.levels(now, narrow, held.as_deref(), cx);
         let home = cx.entity().downgrade();
 
         // Left of Settings: the button of the update while there is something to install, or Help.
@@ -528,6 +598,7 @@ impl Render for Home {
                             )),
                     )
                     .children(update_view::lost_before(self.updates.read(cx), cx))
+                    .children(goal)
                     .children(start)
                     .children(job)
                     .child(pieces)
@@ -545,7 +616,7 @@ mod tests {
     use std::sync::atomic::Ordering::Relaxed;
     use std::time::Duration;
 
-    use gpui_design_system::{Identity, Theme};
+    use gpui_design_system::{Identity, Menu, Theme};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         App, AppContext as _, ElementId, Entity, ScrollDelta, ScrollWheelEvent, TestAppContext,
@@ -553,7 +624,11 @@ mod tests {
     };
 
     use super::{Home, OpenHelp};
-    use crate::library;
+    use crate::daily::testing::FakeClock;
+    use crate::daily::{self, Daily};
+    use crate::library::{self, Piece};
+    use crate::piece_file::Kind;
+    use crate::progress::Glance;
     use crate::repositories::OWN;
     use crate::repositories::testing::{Apart, Slow, World, score, until};
     use crate::repository::{LEVELS, LIST};
@@ -814,7 +889,56 @@ mod tests {
         ElementId::Name(format!("row-{}", id_of(&row.place)).into())
     }
 
+    /// The row of a piece of the first list.
+    fn listed(piece: &Piece) -> ElementId {
+        ElementId::Name(format!("piece-{}", piece.id).into())
+    }
+
+    /// A run that earned two stars.
+    const STARRED: Glance = Glance {
+        stars: 2,
+        top: Some((75, 4_200)),
+        played: true,
+    };
+
     impl Shown<'_> {
+        /// The library holds `count` pieces, some with no composer, some with no score.
+        fn fill(&mut self, count: usize) {
+            let piece = |index: usize| Piece {
+                id: format!("{index:024x}"),
+                title: format!("Study {index}"),
+                composer: (!index.is_multiple_of(3)).then(|| "A. Writer".to_owned()),
+                kind: match index % 4 {
+                    0 => Kind::Midi,
+                    _ => Kind::MusicXml,
+                },
+                file: "score.musicxml".to_owned(),
+                imported_at: 1_700_000_000,
+                last_played: None,
+                hands: None,
+                practice: None,
+                source: None,
+            };
+            self.shelf.update(self.cx, |shelf, cx| {
+                shelf.pieces = (0..count).map(piece).collect();
+                cx.notify();
+            });
+            self.cx.run_until_parked();
+        }
+
+        /// Lets what unfolds or folds away end.
+        fn settle(&mut self) {
+            self.cx.executor().advance_clock(Duration::from_secs(1));
+            self.cx.update(|window, _| window.refresh());
+            self.cx.run_until_parked();
+        }
+
+        /// A piece of the library, by its place in the first list.
+        fn piece(&mut self, at: usize) -> Piece {
+            self.shelf
+                .read_with(self.cx, |shelf, _| shelf.pieces[at].clone())
+        }
+
         fn first(&mut self) -> Row {
             self.shelf
                 .read_with(self.cx, |shelf, _| shelf.first().unwrap().clone())
@@ -881,9 +1005,21 @@ mod tests {
 
         /// How many of the levels' rows are drawn, in view or not.
         fn drawn(&mut self) -> usize {
-            let rows: Vec<_> = self
+            let rows = self
                 .shelf
                 .read_with(self.cx, |shelf, _| shelf.rows().iter().map(named).collect());
+            self.count(rows)
+        }
+
+        /// How many of the first list's rows are.
+        fn drawn_pieces(&mut self) -> usize {
+            let rows = self.shelf.read_with(self.cx, |shelf, _| {
+                shelf.pieces.iter().map(listed).collect()
+            });
+            self.count(rows)
+        }
+
+        fn count(&mut self, rows: Vec<ElementId>) -> usize {
             self.cx.update(|window, _| {
                 let drawn = rows.into_iter().filter_map(|id| window.try_find(id));
                 drawn.count()
@@ -895,16 +1031,167 @@ mod tests {
     /// piece of `level`, there.
     fn plays_the_last(shown: &mut Shown, level: u8) {
         let last = shown.last(level);
+        plays_at_the_end(shown, named(&last), &last.title);
+    }
+
+    /// The same of the row `id`, of the piece `title`.
+    fn plays_at_the_end(shown: &mut Shown, id: ElementId, title: &str) {
         let played = shown.played();
         for size in SIZES {
             shown.resize(size);
             shown.turn(100_000.);
-            assert!(!shown.sees(named(&last)), "in view at first, {size:?}");
+            assert!(!shown.sees(id.clone()), "in view at first, {size:?}");
             shown.turn(-100_000.);
-            assert!(shown.sees(named(&last)), "{size:?}");
-            shown.click(named(&last));
-            assert_eq!(played.borrow_mut().pop(), Some(last.title.clone()));
+            assert!(shown.sees(id.clone()), "{size:?}");
+            shown.click(id.clone());
+            assert_eq!(played.borrow_mut().pop().as_deref(), Some(title));
         }
+    }
+
+    /// The days of the window opened next, on a clock of the test's, a goal set or not.
+    fn days(world: &World, goal: u32, cx: &mut TestAppContext) -> (Entity<Daily>, FakeClock) {
+        let (store, clock) = (world.store().clone(), FakeClock::at(18));
+        let given = clock.clock();
+        let daily = cx.new(|cx| Daily::new(Some(store), given, || true, cx));
+        cx.run_until_parked();
+        cx.update(|cx| daily::share(daily.clone(), cx));
+        if goal > 0 {
+            daily.update(cx, |daily, cx| daily.set_goal(goal, cx));
+            cx.run_until_parked();
+        }
+        (daily, clock)
+    }
+
+    #[gpui_kit::test]
+    fn a_goal_is_offered_after_a_first_piece_set_changed_and_turned_off(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1"]);
+        let (daily, _) = days(&world, 0, cx);
+        let mut shown = home(&world, None, cx);
+        let goal = |shown: &mut Shown| daily.read_with(shown.cx, |daily, _| daily.goal());
+        shown.fill(5);
+        assert!(!shown.has("goal-offer"), "nothing was played yet");
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.pieces[0].last_played = Some(1_700_000_000);
+            cx.notify();
+        });
+        assert!(shown.has("goal-offer"));
+        shown.resize(SIZES[0]);
+        shown.click("goal-set");
+        assert!(shown.has("goal-choice") && !shown.has("goal-off"));
+        shown.click("goal-cancel");
+        assert!(shown.has("goal-offer"));
+        shown.click("goal-set");
+        shown.click("goal-save");
+        assert_eq!(goal(&mut shown), 10, "the one suggested");
+        assert!(shown.has("goal-card") && !shown.has("goal-streak"));
+
+        shown.click("goal-change");
+        shown.click("goal-length");
+        shown.settle();
+        shown.click("goal-length-20");
+        // The list goes away over the buttons.
+        shown.settle();
+        assert_eq!(goal(&mut shown), 10, "not yet");
+        shown.click("goal-save");
+        assert_eq!(goal(&mut shown), 20);
+        shown.click("goal-change");
+        shown.click("goal-off");
+        assert_eq!(goal(&mut shown), 0);
+        assert!(!shown.has("goal-card") && !shown.has("goal-offer"));
+    }
+
+    #[gpui_kit::test]
+    fn an_offer_refused_goes_for_good(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1"]);
+        days(&world, 0, cx);
+        let mut shown = home(&world, None, cx);
+        shown.fill(1);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.pieces[0].last_played = Some(1_700_000_000);
+            cx.notify();
+        });
+        assert!(shown.has("goal-offer"));
+        shown.click("goal-refuse");
+        assert!(!shown.has("goal-offer"));
+    }
+
+    #[gpui_kit::test]
+    fn under_the_goal_s_card_long_lists_draw_their_rows_in_view_and_the_last_plays(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        publish_levels(&world, &[1, 1, 1, 1, 300]);
+        let (daily, clock) = days(&world, 10, cx);
+        for _ in 0..12 {
+            daily.update(cx, |daily, _| daily.key());
+            clock.pass(10);
+        }
+        daily.update(cx, |daily, cx| daily.leave(cx));
+        let mut shown = home(&world, None, cx);
+        shown.fill(1_000);
+        shown.unfold();
+        shown.settle();
+        for size in SIZES {
+            shown.resize(size);
+            shown.turn(100_000.);
+            for part in ["goal-today", "goal-week", "goal-streak", "goal-change"] {
+                assert!(shown.sees(part), "{part}, {size:?}");
+                let right = shown
+                    .cx
+                    .update(|window, _| window.find(part).bounds().right());
+                assert!(right <= px(size.0), "{part} at {right:?}, {size:?}");
+            }
+            for by in [0., -20_000., -100_000.] {
+                shown.turn(by);
+                let (levels, pieces) = (shown.drawn(), shown.drawn_pieces());
+                assert!(levels < 100 && pieces < 100, "{levels} and {pieces}");
+                assert!(levels + pieces > 0, "after {by}");
+            }
+        }
+        plays_the_last(&mut shown, 5);
+    }
+
+    #[gpui_kit::test]
+    fn the_first_list_of_a_thousand_pieces_draws_those_in_view_alone(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1"]);
+        let mut shown = home(&world, None, cx);
+        shown.fill(1_000);
+        shown.resize(SIZES[0]);
+        shown.settle();
+        assert_eq!(shown.drawn_pieces(), 3, "the first ones alone");
+        shown.click("pieces-all");
+        shown.settle();
+        for by in [0., -20_000., -100_000.] {
+            shown.turn(by);
+            let drawn = shown.drawn_pieces();
+            // As in a level, below.
+            assert!((1..100).contains(&drawn), "{drawn} drawn after {by}");
+        }
+        let last = shown.piece(999);
+        plays_at_the_end(&mut shown, listed(&last), &last.title);
+
+        // At the end of the page: it is short again, its first pieces there to click.
+        shown.click("pieces-all");
+        shown.settle();
+        let first = shown.piece(0);
+        assert!(shown.sees(listed(&first)));
+        assert_eq!(shown.drawn_pieces(), 3);
+    }
+
+    #[gpui_kit::test]
+    fn the_last_of_a_few_pieces_all_shown_is_scrolled_to_and_played(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1"]);
+        let mut shown = home(&world, None, cx);
+        shown.fill(30);
+        shown.settle();
+        shown.click("pieces-all");
+        shown.settle();
+        let last = shown.piece(29);
+        plays_at_the_end(&mut shown, listed(&last), &last.title);
     }
 
     #[gpui_kit::test]
@@ -1012,6 +1299,65 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_row_with_stars_is_as_high_as_one_without(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[4, 1]);
+        let mut shown = home(&world, None, cx);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let places: Vec<_> = shelf.level(1).map(|row| row.place.clone()).collect();
+            for place in &places[..3] {
+                shelf.download(place, false, cx);
+            }
+        });
+        shown.cx.run_until_parked();
+        fits(&mut shown);
+        // The first of its kind has none: it is the one measured.
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            let second = shelf.level(1).nth(1).unwrap();
+            let id = second.stand.piece().unwrap().to_owned();
+            shelf.glances.insert(id, STARRED);
+            cx.notify();
+        });
+        fits(&mut shown);
+    }
+
+    #[gpui_kit::test]
+    fn a_row_of_the_first_list_is_as_high_as_its_kind_says(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1"]);
+        let mut shown = home(&world, None, cx);
+        shown.fill(100);
+        // From the card to the button under it: as under a card that is drawn whole.
+        let gap = |shown: &mut Shown| {
+            shown.settle();
+            shown.cx.update(|window, _| {
+                window.find("pieces-all").bounds().top()
+                    - window.find("pieces-list").bounds().bottom()
+            })
+        };
+        let whole = gap(&mut shown);
+        shown.click("pieces-all");
+        for size in [(1_100., 1_400.), (480., 1_400.)] {
+            shown.resize(size);
+            assert_eq!(gap(&mut shown), whole, "{size:?}");
+        }
+        // Of each kind, and none the first of it, which is the one measured.
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            for at in [4, 5, 6] {
+                let id = shelf.pieces[at].id.clone();
+                shelf.glances.insert(id, STARRED);
+            }
+            cx.notify();
+        });
+        for size in [(1_100., 1_400.), (480., 1_400.)] {
+            shown.resize(size);
+            let starred = shown.piece(6);
+            assert!(shown.sees(listed(&starred)));
+            assert_eq!(gap(&mut shown), whole, "with stars, {size:?}");
+        }
+    }
+
+    #[gpui_kit::test]
     fn a_level_folds_while_the_page_is_scrolled_down(cx: &mut TestAppContext) {
         let world = World::new();
         publish_levels(&world, &[300, 5]);
@@ -1079,6 +1425,88 @@ mod tests {
         let menu = shown.home.update(shown.cx, |home, cx| {
             PieceDialogs::row_menu(&home.dialogs, &row, cx)
         });
+        keeps_the_keyboard(&mut shown, named(&row), &menu);
+    }
+
+    #[gpui_kit::test]
+    fn the_piece_with_the_keyboard_keeps_it_out_of_view(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1"]);
+        let mut shown = home(&world, None, cx);
+        shown.fill(300);
+        shown.resize(SIZES[0]);
+        shown.settle();
+        shown.click("pieces-all");
+        shown.settle();
+        let piece = shown.piece(1);
+        let menu = shown.home.update(shown.cx, |home, cx| {
+            PieceDialogs::piece_menu(&home.dialogs, &piece, cx)
+        });
+        keeps_the_keyboard(&mut shown, listed(&piece), &menu);
+    }
+
+    #[gpui_kit::test]
+    fn a_long_list_that_loses_a_piece_stays_where_it_is(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world, &["1"]);
+        let mut shown = home(&world, None, cx);
+        // One more than it draws whole.
+        shown.fill(41);
+        shown.resize(SIZES[0]);
+        shown.settle();
+        shown.click("pieces-all");
+        shown.settle();
+        shown.turn(-100_000.);
+        let left = shown.piece(39);
+        assert!(shown.sees(listed(&left)));
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.pieces.pop();
+            cx.notify();
+        });
+        shown.cx.run_until_parked();
+        shown.settle();
+        assert!(shown.sees(listed(&left)), "the page jumped");
+
+        // The others go too: it is empty.
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.pieces.clear();
+            cx.notify();
+        });
+        shown.settle();
+        shown.settle();
+        assert!(shown.has("pieces-empty"));
+    }
+
+    #[gpui_kit::test]
+    fn a_menu_left_open_by_a_row_that_changed_takes_no_keyboard(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[300]);
+        let mut shown = home(&world, None, cx);
+        shown.resize((1_100., 1_400.));
+        let rows: Vec<Row> = shown.shelf.read_with(shown.cx, |shelf, _| {
+            shelf.level(1).take(9).cloned().collect()
+        });
+        let menu = |shown: &mut Shown, row: &Row| {
+            shown.home.update(shown.cx, |home, cx| {
+                PieceDialogs::row_menu(&home.dialogs, row, cx)
+            })
+        };
+        // Open as their pieces arrive: they have other menus from there on.
+        for row in &rows[..8] {
+            let menu = menu(&mut shown, row);
+            menu.update_in(shown.cx, |menu, window, cx| menu.open(window, cx));
+            shown
+                .shelf
+                .update(shown.cx, |shelf, cx| shelf.download(&row.place, false, cx));
+        }
+        shown.cx.run_until_parked();
+        let last = menu(&mut shown, &rows[8]);
+        keeps_the_keyboard(&mut shown, named(&rows[8]), &last);
+    }
+
+    /// The row `id`, in view at the top of the page, keeps the keyboard its `menu` has when it leaves
+    /// the view, and is let go once the keyboard is elsewhere.
+    fn keeps_the_keyboard(shown: &mut Shown, id: ElementId, menu: &Entity<Menu>) {
         // Opens it, then closes it with the keyboard, which it keeps.
         let escapes = |shown: &mut Shown| {
             menu.update_in(shown.cx, |menu, window, cx| menu.open(window, cx));
@@ -1087,13 +1515,13 @@ mod tests {
             shown.cx.simulate_keystrokes("escape");
             !menu.read_with(shown.cx, |menu, _| menu.is_open())
         };
-        assert!(escapes(&mut shown));
+        assert!(escapes(shown));
         shown.turn(-100_000.);
-        assert!(shown.has(named(&row)));
-        assert!(!shown.sees(named(&row)));
-        assert!(escapes(&mut shown), "the key did not reach it");
+        assert!(shown.has(id.clone()));
+        assert!(!shown.sees(id.clone()));
+        assert!(escapes(shown), "the key did not reach it");
         shown.turn(100_000.);
-        assert!(shown.sees(named(&row)));
+        assert!(shown.sees(id.clone()));
 
         // The keyboard elsewhere, it is a row as the others.
         shown.turn(-100_000.);
@@ -1101,7 +1529,7 @@ mod tests {
             let elsewhere = cx.focus_handle();
             window.focus(&elsewhere, cx);
         });
-        assert!(!shown.has(named(&row)));
+        assert!(!shown.has(id));
     }
 
     #[gpui_kit::test]

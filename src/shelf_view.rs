@@ -147,8 +147,7 @@ impl PieceDialogs {
 
     /// The menu of a piece of the library.
     pub fn piece_menu(this: &Entity<Self>, piece: &Piece, cx: &mut App) -> Entity<Menu> {
-        let id = piece.id.clone();
-        Self::menu(this, format!("piece-{id}"), None, Some(id), cx)
+        Self::menu(this, piece_name(piece), None, Some(piece.id.clone()), cx)
     }
 
     /// The menu of a row of a level; it changes with where the piece stands.
@@ -158,15 +157,15 @@ impl PieceDialogs {
         Self::menu(this, row_name(row), place, here, cx)
     }
 
-    /// The key of the menu that is open or has the keyboard, if one does: its row stays drawn when
-    /// it leaves the screen, or the keys would go nowhere.
+    /// The key of the menu that has the keyboard, else of one that is open: its row stays drawn when
+    /// it leaves the screen, or the keys would go nowhere. In that order: a menu stays open when its
+    /// row changed and has another.
     pub fn held(&self, window: &Window, cx: &App) -> Option<String> {
-        let held = |menu: &Entity<Menu>| {
-            let menu = menu.read(cx);
-            menu.is_open() || menu.focus_handle(cx).is_focused(window)
-        };
         let menus = self.menus.borrow();
-        let (key, _) = menus.iter().find(|(_, menu)| held(menu))?;
+        let (key, _) = menus
+            .iter()
+            .find(|(_, menu)| menu.focus_handle(cx).is_focused(window))
+            .or_else(|| menus.iter().find(|(_, menu)| menu.read(cx).is_open()))?;
         Some(key.clone())
     }
 
@@ -607,23 +606,46 @@ fn under(who: Option<String>, more: Option<String>) -> Option<String> {
     }
 }
 
-/// A piece of the library, on the home screen's first list.
+/// Whether `held` ([`PieceDialogs::held`]) is the menu of this piece of the library.
+pub fn has_piece_menu(piece: &Piece, held: &str) -> bool {
+    menu_key(&piece_name(piece), None, Some(&piece.id)) == held
+}
+
+fn piece_name(piece: &Piece) -> String {
+    format!("piece-{}", piece.id)
+}
+
+/// Whose a piece of the library is. One with no composer says what its kind gives, which MIDI has
+/// less of.
+fn whose(piece: &Piece) -> Option<&str> {
+    match (&piece.composer, piece.kind.engraved()) {
+        (Some(composer), _) => Some(composer),
+        (None, false) => Some("Falling notes only, no score"),
+        (None, true) => None,
+    }
+}
+
+/// What makes a [`piece_row`] higher than another, for a [`LongCard`](crate::long_card::LongCard):
+/// the line under its title.
+pub fn piece_row_kind(piece: &Piece, narrow: bool) -> u8 {
+    u8::from(narrow || whose(piece).is_some())
+}
+
+/// A piece of the library, on the home screen's first list. `shelf` and `room` are as
+/// [`level_row`]'s; its height follows [`piece_row_kind`] alone.
 pub fn piece_row(
     piece: &Piece,
-    shelf: &Shelf,
-    menu: Entity<Menu>,
+    shelf: &Entity<Shelf>,
+    room: Room,
     now: u64,
     narrow: bool,
     cx: &App,
 ) -> ListRow {
-    let glance = shelf.glances.get(&piece.id).copied().unwrap_or_default();
-    // A piece with no composer says what its kind gives, which MIDI has less of.
-    let who = match (&piece.composer, piece.kind.engraved()) {
-        (Some(composer), _) => Some(composer.clone()),
-        (None, false) => Some("Falling notes only, no score".to_owned()),
-        (None, true) => None,
-    };
-    let id = format!("piece-{}", piece.id);
+    let glances = &shelf.read(cx).glances;
+    let glance = glances.get(&piece.id).copied().unwrap_or_default();
+    let who = whose(piece).map(str::to_owned);
+    let (shelf, played_id) = (shelf.clone(), piece.id.clone());
+    let id = piece_name(piece);
     let said = played(piece, glance, now, !narrow);
     ListRow::new(named(id.clone()), piece.title.clone())
         .leading(icon(icons::MUSIC).text_color(palette(cx).faint))
@@ -634,7 +656,10 @@ pub fn piece_row(
             row.line(line)
         })
         .when_some(stars(&id, glance, cx), |row, stars| row.trailing(stars))
-        .more(menu)
+        .decorate(move |row| room.keep(row))
+        .on_click(move |_, _, cx| {
+            shelf.update(cx, |shelf, cx| shelf.play(&played_id, cx));
+        })
 }
 
 /// Whether `held` ([`PieceDialogs::held`]) is the menu of this row.

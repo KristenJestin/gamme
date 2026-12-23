@@ -206,6 +206,17 @@ impl Layout {
         }
     }
 
+    /// The same with `area` cells over the keys, which take the rest.
+    fn with_area(self, area: f32) -> Self {
+        let height = self.area + self.keys;
+        let area = area.min(height);
+        Self {
+            area,
+            keys: height - area,
+            ..self
+        }
+    }
+
     /// The keyboard's width.
     pub fn across(&self) -> f32 {
         self.white * self.keyboard.whites() as f32
@@ -499,6 +510,8 @@ pub fn faded(
                 flashes: &flashes,
                 now,
                 effects: effects::current(cx),
+                marks: &[],
+                alone: false,
             };
             let started = meter::start();
             paint(
@@ -522,6 +535,55 @@ pub fn faded(
         .child(notes)
 }
 
+/// How many cells are over the keys drawn alone: the room of a word that rises.
+const OVER_KEYS: f32 = 10.;
+
+/// A key coloured whatever else it does, and whether it is down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KeyMark {
+    pub key: u8,
+    pub ink: Hsla,
+    pub down: bool,
+}
+
+/// The keyboard alone, no note falling, filling its parent: for the warm-up. The keys struck and
+/// judged show as under the notes, but those of `marks`.
+pub fn keys(
+    keyboard: Keyboard,
+    marks: Vec<KeyMark>,
+    lights: Lights,
+    flashes: Flashes,
+    now: Instant,
+    p: &Palette,
+) -> impl IntoElement {
+    let look = Look::of(p);
+    let nothing = Timeline::new(Vec::new(), Vec::new(), 0.);
+    let keys = canvas(
+        |_, _, _| {},
+        move |bounds, (), window, cx| {
+            let shown = Shown {
+                strength: 0.,
+                lights: &lights,
+                flashes: &flashes,
+                now,
+                effects: effects::current(cx),
+                marks: &marks,
+                alone: true,
+            };
+            paint(&nothing, keyboard, 0., &shown, look, bounds, window, cx);
+            if effects::moving(shown.effects, keyboard, shown.lights, Instant::now()) {
+                window.request_animation_frame();
+            }
+        },
+    )
+    .size_full();
+    div()
+        .size_full()
+        .font_family(pixel::FACE)
+        .text_size(px(flash::WORD_SIZE))
+        .child(keys)
+}
+
 /// How strong the notes are, and what is lit and judged from outside the piece, at the frame's
 /// moment.
 struct Shown<'a> {
@@ -530,6 +592,9 @@ struct Shown<'a> {
     flashes: &'a Flashes,
     now: Instant,
     effects: Effects,
+    marks: &'a [KeyMark],
+    /// Whether the keyboard is all there is.
+    alone: bool,
 }
 
 #[expect(
@@ -549,7 +614,10 @@ fn paint(
     let (now, effects) = (shown.now, shown.effects);
     let width = f32::from(bounds.size.width);
     let height = f32::from(bounds.size.height);
-    let layout = Layout::new(keyboard, width, height);
+    let layout = match shown.alone {
+        true => Layout::new(keyboard, width, height).with_area(OVER_KEYS),
+        false => Layout::new(keyboard, width, height),
+    };
     // The grid starts on a whole pixel of the window.
     let origin = point(bounds.origin.x.round(), bounds.origin.y.round());
     let mut quad = |rect: Rect, color: Hsla| {
@@ -563,7 +631,8 @@ fn paint(
         look.ground,
     );
     // A line above each C, and across at each measure to come.
-    for key in keyboard.keys().filter(|key| key % 12 == 0) {
+    let lines = keyboard.keys().filter(|key| key % 12 == 0 && !shown.alone);
+    for key in lines {
         let (x, _) = layout.key(key);
         quad(Rect::new(x, 0., 1., layout.area), look.line);
     }
@@ -689,6 +758,9 @@ fn paint(
     // either is pressed. A key judged takes its grade's colour, fading. With each, how many cells
     // of its front edge show (none pressed, but as it bounces), and how far aside it shakes.
     let pose = |key: u8, idle: Hsla| {
+        if let Some(mark) = shown.marks.iter().find(|mark| mark.key == key) {
+            return (mark.ink, mark.down, if mark.down { 0. } else { LIP }, 0.);
+        }
         let (color, down) = match (shown.lights.lit(key), sounding[usize::from(key)]) {
             (true, _) => (hex(theme::HIT), true),
             (false, Some(hand)) => (Look::hand(hand, is_black(key)), true),
