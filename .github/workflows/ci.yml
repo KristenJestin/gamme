@@ -151,11 +151,11 @@ jobs:
       - name: Have Weston and bubblewrap
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends weston xwayland bubblewrap dbus imagemagick libx11-6 libxtst6
+          sudo apt-get install -y weston xwayland x11-xkb-utils xkb-data bubblewrap dbus imagemagick libx11-6 libxtst6
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Test the captures
         timeout-minutes: 8
-        run: tools/test-capture.sh
+        run: timeout -k 10 360 tools/test-capture.sh
 
   # The packages (docs/releases.md): main is stable, dev beta, a feature branch with a pull request
   # its own alpha. `build` runs the branch's code with a token that can only read; `publish`, once
