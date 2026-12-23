@@ -300,14 +300,7 @@ impl Shelf {
             })
             .collect();
         if let Some(job) = &mut self.job {
-            // For now, to see its test fail: what was imported is left out.
-            let mine = |key: &String| {
-                self.pieces
-                    .iter()
-                    .any(|piece| piece.source.as_ref().is_some_and(|from| from.key == *key))
-            };
-            job.here
-                .extend(here(&self.rows, &job.repository).filter(mine));
+            job.here.extend(here(&self.rows, &job.repository));
         }
     }
 
@@ -490,13 +483,6 @@ impl Shelf {
         // One that was stopped, and has not ended, would take this one's place in `alone`.
         if self.busy(place) || self.alone.contains_key(place) {
             return;
-        }
-        // For now, to see its test fail: a changed piece is forgotten, not a missing one.
-        let stand = self.rows.iter().find(|row| row.place == *place);
-        if stand.is_some_and(|row| row.stand != Stand::Missing)
-            && let Some(job) = &mut self.job
-        {
-            job.here.remove(&place.1);
         }
         let cancel = Cancel::default();
         self.fetches.insert(place.clone(), Fetch::Getting);
