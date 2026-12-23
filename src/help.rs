@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::aid;
-use crate::falling::{LOOKAHEAD_MS, faded};
+use crate::falling::{Guide, LOOKAHEAD_MS, faded};
 use crate::figures::{self, RunBox};
 use crate::flash::Flashes;
 use crate::keyboard::{Keyboard, Lights};
@@ -342,6 +342,7 @@ impl HelpPage {
             self.lights.clone(),
             Flashes::default(),
             Instant::now(),
+            Guide::default(),
             p,
         );
         div()
