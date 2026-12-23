@@ -1048,23 +1048,31 @@ mod tests {
     /// An output with no sound, that is being made ready until it is let go, as the built-in piano
     /// while it downloads.
     #[derive(Default)]
-    struct Late(AtomicBool);
+    struct Late {
+        let_go: AtomicBool,
+        /// Once let go, it plays the piece to its end before it is said to be ready.
+        plays_it_out: bool,
+    }
 
     impl Audio for Late {
         fn open(
             &self,
             _: &Path,
             _: &Timeline,
-            _: &Clock,
+            clock: &Clock,
             _: &Hands,
             _: &Arc<AtomicBool>,
         ) -> Result<Box<dyn Any>, String> {
             let started = Instant::now();
-            while !self.0.load(Relaxed) {
+            while !self.let_go.load(Relaxed) {
                 if started.elapsed() > Duration::from_secs(20) {
                     return Err("never let go".into());
                 }
                 std::thread::sleep(Duration::from_millis(1));
+            }
+            if self.plays_it_out {
+                clock.claim();
+                assert!(clock.advance(&clock.snapshot(), 60_000_000));
             }
             Ok(Box::new(()))
         }
@@ -1376,7 +1384,7 @@ mod tests {
     }
 
     fn ready(piano: &Late, view: &Entity<Transport>, cx: &mut VisualTestContext) {
-        piano.0.store(true, Relaxed);
+        piano.let_go.store(true, Relaxed);
         let started = Instant::now();
         while view.read_with(cx, |t, _| t.player.sound()) != Sound::Ready {
             assert!(started.elapsed() < Duration::from_secs(10), "not ready");
@@ -1411,6 +1419,34 @@ mod tests {
         });
         ready(&piano, &view, cx);
         view.read_with(cx, |t, _| assert!(t.player.clock.playing()));
+    }
+
+    /// The output moves the piece from the moment it opens, a little before it is said to be ready.
+    #[gpui_kit::test]
+    fn a_piece_the_piano_ends_as_it_opens_does_not_start_again_by_itself(cx: &mut TestAppContext) {
+        let piano = Arc::new(Late {
+            plays_it_out: true,
+            ..Late::default()
+        });
+        let (view, cx) = transport_on(cx, piano.clone());
+        view.update(cx, |t, cx| t.toggle(cx));
+        ready(&piano, &view, cx);
+        view.read_with(cx, |t, _| {
+            assert!(!t.player.clock.playing(), "it started again by itself");
+            assert_eq!(t.player.clock.snapshot().position_us, 5_000_000);
+        });
+    }
+
+    /// The piano ready right after the play asked of it, before the transport starts the clock.
+    #[gpui_kit::test]
+    fn a_play_asked_at_the_end_is_kept_however_soon_the_piano_is_ready(cx: &mut TestAppContext) {
+        let (piano, view, cx) = ended_before_the_piano(cx);
+        view.update(cx, |t, _| t.player.toggle());
+        ready(&piano, &view, cx);
+        view.read_with(cx, |t, _| {
+            assert!(t.player.clock.playing(), "the play is lost");
+            assert_eq!(t.player.clock.snapshot().position_us, 0);
+        });
     }
 
     #[gpui_kit::test]
