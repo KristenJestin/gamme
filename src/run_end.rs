@@ -231,11 +231,6 @@ pub fn faults_text(faults: &Faults) -> String {
     parts.join(", ")
 }
 
-/// What the transport says of a Rework under way: "Rework: measures 3 and 7".
-pub fn rework_text(plan: &Plan, names: &[impl AsRef<str>]) -> String {
-    format!("Rework: {}", measures_text(&plan.measures, names))
-}
-
 /// Upper-cased first letter.
 pub fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
@@ -444,7 +439,7 @@ mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use super::{
         Faults, Grade, Judgement, MOST_MISSED, Outcome, Summary, best_text, faults_text, goal_text,
-        measure_name, measures_text, most_missed, ordinal, rework, rework_text, sentence,
+        measure_name, measures_text, most_missed, ordinal, rework, sentence,
     };
 
     fn judged(grade: Grade, measure: u32, pass: u32, at_ms: f64) -> Judgement {
@@ -484,7 +479,6 @@ mod tests {
         let plan = summary.rework.as_ref().unwrap();
         assert_eq!(plan.spans.as_slice(), [(2, 2), (6, 6)]);
         assert_eq!(plan.speed, 50);
-        assert_eq!(rework_text(plan, &names), "Rework: measures 3 and 7");
         assert_eq!(
             sentence(&summary, &names),
             "Measures 3 and 7 to rework most: Rework loops them at 50 %."

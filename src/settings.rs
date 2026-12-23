@@ -692,6 +692,11 @@ impl Render for SettingsPage {
         } else {
             "The built-in piano's sound. A piano is downloaded once, then kept."
         };
+        // Said here alone in the app: a licence may ask for it.
+        let piano_hint = format!(
+            "{piano_hint} {}: by {} ({}).",
+            current.name, current.author, current.licence
+        );
 
         let touches = Touch::ALL
             .iter()
@@ -816,7 +821,7 @@ impl Render for SettingsPage {
                                     .flex_col()
                                     .gap(space::LG)
                                     .child(Field::new("settings-piano-field", "Piano", piano))
-                                    .child(hint(piano_hint.to_owned()))
+                                    .child(hint(piano_hint))
                                     .child(Field::new("settings-touch-field", "Touch", touch))
                                     .child(hint(touch_hint.to_owned())),
                             ),

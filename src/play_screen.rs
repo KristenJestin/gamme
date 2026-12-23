@@ -60,25 +60,27 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{
-    Button, EmptyLine, Icon, PageHeader, Segmented, Skeleton, Switch, Toast, Type as _, palette,
-    space, toast,
+    Button, EmptyLine, Icon, PageHeader, Segmented, Skeleton, Toast, Type as _, palette, space,
+    toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::aid;
 use crate::clock::{Clock, Spans};
-use crate::coach::{Coach, Mode};
+use crate::coach::{Coach, Mode, Said as Came};
 use crate::config::{self, Settings};
 use crate::daily;
 use crate::engraver::{self, Engraved};
-use crate::falling::faded;
+use crate::excerpt::{Excerpt, ExcerptView};
+use crate::falling::{Bubble, Guide, Said as Of, faded};
 use crate::flash::Flashes;
 use crate::icons;
-use crate::judge::Judgement;
+use crate::instruction::{self, Guided, Now, Press};
+use crate::judge::{Grade, Judgement};
 use crate::keyboard::{Keyboard, Lights};
 use crate::ladder::{Ladder, STEPS};
 use crate::library::{self, Library, Piece};
@@ -87,6 +89,8 @@ use crate::midi_out::{PortInfo, Ports};
 use crate::passages::{self, Passage};
 use crate::paths;
 use crate::piece_file::Kind;
+use crate::play_panels::{self, More, Offers, OnPassed, OnSteps, Repeat};
+use crate::play_view::{self, Act, Figures, OnAct, Panel};
 use crate::player::{self, Player};
 use crate::practice::{Choice, Playing, Practice};
 use crate::progress::{self, Best, BestKept, Outcome, Progress, Readings, Run, Store};
@@ -94,10 +98,11 @@ use crate::rail::{self, Ask, Rail};
 use crate::repositories::{self, Needs};
 use crate::run_end::{self, Summary};
 use crate::score::Score;
-use crate::score_view::{Playhead, ScoreView, timing};
+use crate::score_view::{Bars, Playhead, ScoreView, timing};
 use crate::soundfont::{self, Font};
-use crate::timeline::{PartHand, Timeline};
-use crate::transport::{Asked, Ended, LadderAt, Transport};
+use crate::spelling::{self, Pitch};
+use crate::timeline::{Hand, PartHand, Timeline};
+use crate::transport::{Ended, Transport};
 use crate::warm_up::{self, FOUND, Mark, Read, Status, WarmUp};
 use crate::warm_up_view::{self, Do};
 
@@ -234,8 +239,22 @@ impl Opening {
     }
 }
 
-/// The play screen asks to go back to the pieces.
+/// The play screen asks to go back to the home page.
 pub struct Back;
+
+/// The play screen asks for another page, to come back from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// Where a piano is connected.
+    Settings,
+    Help,
+}
+
+/// How long the name of a wrong key stays, when the music did not wait for the right one.
+const WRONG_SHOWN: Duration = Duration::from_millis(1_600);
+
+/// The room of the music of the next step, on the pause between two.
+const NEXT_MUSIC: [(f32, f32); 4] = [(620., 90.), (620., 104.), (700., 130.), (960., 170.)];
 
 /// The most of the window's height the parts' hands take, before they scroll.
 const HANDS_SHARE: f32 = 0.2;
@@ -613,11 +632,13 @@ struct Ready {
     /// What the ladder climbs: the measures and the phrases make it, not the hands.
     passages: Arc<Vec<Vec<Passage>>>,
     keyboard: Keyboard,
+    /// What the falling notes call the measures, made once.
+    bars: Arc<[SharedString]>,
     /// The practice ladder; none for a file that is not a piece of the library, or with no note.
     rail: Option<Entity<Rail>>,
     _rail: Vec<Subscription>,
-    /// What the transport's buttons ask.
-    _asked: Subscription,
+    /// The bars chosen in the music, to be repeated.
+    _bars: Option<Subscription>,
     _observe: Subscription,
     /// The practice chosen, kept with the piece.
     _keep: Subscription,
@@ -654,6 +675,17 @@ pub struct PlayScreen {
     sound_wanted: bool,
     /// Whether the piece was marked played in the library.
     marked: bool,
+    /// What is open over the piece.
+    panel: Option<Panel>,
+    /// Whether the bars to repeat are being chosen in the music.
+    choosing: bool,
+    /// What the score was last told: the quiet hand, and the bars framed.
+    music: (Option<Hand>, Option<(usize, usize)>),
+    /// The wrong key struck last out of the wait, and when.
+    wrong: Option<(u8, Instant)>,
+    /// The music of the next step, and the passage it is of.
+    next_music: Entity<ExcerptView>,
+    next_bars: Option<(usize, Option<Arc<Excerpt>>)>,
     /// Whether the hands of the parts are shown, to be changed.
     hands_open: bool,
     /// Whether the hands kept with the piece do not fit it, and are not used.
@@ -769,6 +801,7 @@ fn kept_progress(store: Option<Store>, id: Option<String>, cx: &mut App) -> Task
 }
 
 impl EventEmitter<Back> for PlayScreen {}
+impl EventEmitter<Open> for PlayScreen {}
 
 impl PlayScreen {
     pub fn new(
@@ -901,6 +934,12 @@ impl PlayScreen {
             pedal: VecDeque::new(),
             sound_wanted: false,
             marked: false,
+            panel: None,
+            choosing: false,
+            music: (None, None),
+            wrong: None,
+            next_music: cx.new(|_| ExcerptView::default()),
+            next_bars: None,
             hands_open: false,
             hands_unfit: false,
             kept: Arc::default(),
@@ -963,10 +1002,15 @@ impl PlayScreen {
         // started.
         if self.warming.is_some() && played.velocity > 0 {
             self.read_key(played, cx);
-        } else if let State::Ready(ready) = &self.state {
-            ready.transport.update(cx, |transport, cx| {
-                transport.key(played, cx);
+        } else if played.velocity > 0 && self.waits_to_start(cx) {
+            // The step waits for its first key: this one starts it, then is played.
+            self.play_or_pause(cx);
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| this.tell_key(played, cx)).ok();
             });
+        } else {
+            self.tell_key(played, cx);
         }
         if played.velocity > 0 {
             // The first key struck opens the output, if nothing did yet; the next ones are heard.
@@ -976,6 +1020,71 @@ impl PlayScreen {
             }
         }
         cx.notify();
+    }
+
+    /// The transport hears a key, and a wrong one is kept to be named.
+    fn tell_key(&mut self, played: Played, cx: &mut Context<Self>) {
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        let transport = ready.transport.clone();
+        let count = |cx: &App| {
+            let judged = transport.read(cx).judged();
+            judged.map_or(0, |(_, said, _)| said.len())
+        };
+        let before = count(cx);
+        transport.update(cx, |transport, cx| transport.key(played, cx));
+        let judged = transport.read(cx).judged();
+        let last = judged.and_then(|(_, said, _)| said.last().filter(|_| said.len() > before));
+        if let Some(last) = last {
+            let wrong = last.grade == Grade::Wrong;
+            self.wrong = wrong.then(|| (last.key, Instant::now()));
+        }
+        cx.notify();
+    }
+
+    /// Whether the guide's step waits for a key, and nothing plays: a key starts it.
+    fn waits_to_start(&self, cx: &App) -> bool {
+        let State::Ready(ready) = &self.state else {
+            return false;
+        };
+        let transport = ready.transport.read(cx);
+        self.step(cx).is_some_and(|step| STEPS[step].wait)
+            && transport.practice().keyboard()
+            && !transport.player().wants_to_play()
+            && !self.resting(cx)
+    }
+
+    /// The step the guide plays; none out of it.
+    fn step(&self, cx: &App) -> Option<usize> {
+        let State::Ready(ready) = &self.state else {
+            return None;
+        };
+        let rail = ready.rail.as_ref()?.read(cx);
+        rail.shown().then(|| rail.coach().ladder().practised().1)
+    }
+
+    /// Whether a step was just passed, and the guide waits for him to go on; or the whole piece is
+    /// learnt, and it has nothing more to lead.
+    fn resting(&self, cx: &App) -> bool {
+        let State::Ready(Ready {
+            rail: Some(rail), ..
+        }) = &self.state
+        else {
+            return false;
+        };
+        let coach = rail.read(cx).coach();
+        coach.ladder().waiting() || (coach.mode() == Mode::Opening && coach.ladder().learnt())
+    }
+
+    /// Whether the pause between two steps is over the piece.
+    fn pausing(&self, cx: &App) -> bool {
+        match &self.state {
+            State::Ready(Ready {
+                rail: Some(rail), ..
+            }) => rail.read(cx).passed().is_some(),
+            _ => false,
+        }
     }
 
     /// Makes the player of `loaded`, at `at`, playing or not.
@@ -1006,7 +1115,8 @@ impl PlayScreen {
                 .collect()
         });
         let keyboard = Keyboard::for_timeline(&player.timeline);
-        let rail = self.make_rail(&passages, &player.timeline, &names, score.is_some(), cx);
+        let bars = Guide::bar_labels(&names);
+        let rail = self.make_rail(&passages, &player.timeline, &names, cx);
         let (clock, timeline) = (player.clock.clone(), player.timeline.clone());
         clock.seek_ms(at);
         // The keys struck sound on this player's output from now on.
@@ -1032,23 +1142,13 @@ impl PlayScreen {
             transport.set_aid(aid);
             transport
         });
-        let asked = cx.subscribe(&transport, |this, _, asked: &Asked, cx| match asked {
-            Asked::Play => this.play_or_pause(cx),
-            Asked::Ladder => {
-                if let State::Ready(Ready {
-                    rail: Some(rail), ..
-                }) = &this.state
-                {
-                    rail.update(cx, |rail, cx| rail.come_back(cx));
-                }
-            }
-        });
         let rail_heard = Self::hear_rail(rail.as_ref(), &transport, cx);
         // The score is drawn again with the screen: a view is drawn only when told to, and it
         // asks for its own frames only once it sees the clock move or a judgement fade.
         let observe = cx.observe(&transport, |this, _, cx| {
             this.tell_rail(cx);
             this.tell_keyboard(cx);
+            this.tell_music(cx);
             if let State::Ready(Ready {
                 score: Some(score), ..
             }) = &this.state
@@ -1073,12 +1173,20 @@ impl PlayScreen {
                 .map(|note| timeline.element(note).and_then(|id| score.head(id)))
                 .collect();
             let whole_under = self.hands_open.then_some(LOW);
+            let strip = self.view == View::Both;
             cx.new(|cx| {
                 let mut view = ScoreView::new(score, head).judged(flashes, heads);
                 view.set_whole_under(whole_under, cx);
+                view.set_strip(strip, cx);
                 view
             })
         });
+        let chosen = score.as_ref().map(|score| {
+            cx.subscribe(score, |this, _, &Bars(first, last), cx| {
+                this.repeat((first, last), cx);
+            })
+        });
+        self.music = (None, None);
         if play {
             transport.update(cx, |transport, cx| transport.toggle(cx));
         }
@@ -1089,17 +1197,19 @@ impl PlayScreen {
             score,
             passages,
             keyboard,
+            bars,
             rail,
             _rail: rail_heard,
-            _asked: asked,
+            _bars: chosen,
             _observe: observe,
             _keep: keep,
             _ended: ended,
         });
+        self.tell_hands(cx);
         self.place_ladder(cx);
     }
 
-    /// What the rail asks is done here, and it takes or leaves its place beside the piece.
+    /// What the guide asks is done here.
     fn hear_rail(
         rail: Option<&Entity<Rail>>,
         transport: &Entity<Transport>,
@@ -1125,7 +1235,6 @@ impl PlayScreen {
         passages: &[Vec<Passage>],
         timeline: &Timeline,
         names: &[SharedString],
-        engraved: bool,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Rail>> {
         self.opening.library.as_ref()?;
@@ -1141,7 +1250,7 @@ impl PlayScreen {
         // Names that do not fit the measures played are not used (as `Transport::names`).
         let fit = names.len() == timeline.measure_count();
         let names = if fit { names.to_vec() } else { Vec::new() };
-        Some(cx.new(|_| Rail::new(coach, names, engraved)))
+        Some(cx.new(|_| Rail::new(coach, names)))
     }
 
     /// Whether the ladder is on screen: it leads what is played.
@@ -1209,30 +1318,71 @@ impl PlayScreen {
         cx.notify();
     }
 
-    /// The transport shows what the ladder leaves to it, and the score takes the width it leaves;
-    /// the step played says how strong the falling notes are.
+    /// The step played says how strong the falling notes are, and which hand is quiet.
     fn place_ladder(&mut self, cx: &mut Context<Self>) {
+        self.tell_aid(cx);
+        self.tell_keyboard(cx);
+        self.tell_music(cx);
+    }
+
+    /// The score hears who plays each of its notes.
+    fn tell_hands(&self, cx: &mut Context<Self>) {
+        let State::Ready(Ready {
+            score: Some(score),
+            timeline,
+            ..
+        }) = &self.state
+        else {
+            return;
+        };
+        score.update(cx, |view, cx| {
+            let score = view.score().clone();
+            let notes: Vec<_> = timeline
+                .notes()
+                .iter()
+                .filter_map(|note| Some((score.head(timeline.element(note)?)?, note.hand)))
+                .collect();
+            view.set_hands(timeline.hands(), notes, cx);
+        });
+    }
+
+    /// The hand the player does not play, when he plays the other.
+    fn quiet(&self, ready: &Ready, cx: &App) -> Option<Hand> {
+        match self.hands_now(ready, cx) {
+            Playing::Right => Some(Hand::Left),
+            Playing::Left => Some(Hand::Right),
+            Playing::Both | Playing::Listen => None,
+        }
+    }
+
+    /// The hands of his part: the guide's step's, before it is played too.
+    fn hands_now(&self, ready: &Ready, cx: &App) -> Playing {
+        match self.step(cx) {
+            Some(step) => STEPS[step].playing,
+            None => ready.transport.read(cx).practice().playing(),
+        }
+    }
+
+    /// The score hears which hand is quiet and which bars are repeated, when that changed.
+    fn tell_music(&mut self, cx: &mut Context<Self>) {
         let State::Ready(ready) = &self.state else {
             return;
         };
-        let at = match &ready.rail {
-            None => LadderAt::Absent,
-            Some(rail) if rail.read(cx).shown() => LadderAt::Shown,
-            Some(_) => LadderAt::Left,
+        let looped = match self.laddered(cx) {
+            true => None,
+            false => ready.transport.read(cx).practice().looped(),
         };
-        ready
-            .transport
-            .update(cx, |transport, cx| transport.set_ladder(at, cx));
-        if let Some(score) = &ready.score {
-            let beside = match at {
-                LadderAt::Shown => rail::WIDTH,
-                LadderAt::Absent | LadderAt::Left => px(0.),
-            };
-            score.update(cx, |score, cx| score.set_beside(beside, cx));
+        let music = (self.quiet(ready, cx), looped);
+        if music == self.music {
+            return;
         }
-        self.tell_aid(cx);
-        self.tell_notes(cx);
-        self.tell_keyboard(cx);
+        if let Some(score) = &ready.score {
+            score.update(cx, |score, cx| {
+                score.set_quiet(music.0, cx);
+                score.set_framed(music.1, cx);
+            });
+        }
+        self.music = music;
     }
 
     /// Whether a keyboard is listened to.
@@ -1243,7 +1393,7 @@ impl PlayScreen {
         }
     }
 
-    /// The rail hears whether the warm-up can be had, and the one under way whether it is heard.
+    /// The warm-up under way hears whether a keyboard is there.
     fn tell_keyboard(&mut self, cx: &mut Context<Self>) {
         let keyboard = self.keyboard(cx);
         if let Some(warming) = &mut self.warming
@@ -1251,16 +1401,6 @@ impl PlayScreen {
         {
             warming.warm.hold(keyboard, Instant::now());
         }
-        let State::Ready(ready) = &self.state else {
-            return;
-        };
-        let Some(rail) = ready.rail.clone() else {
-            return;
-        };
-        let reads = self.to_read(ready, cx).next().is_some();
-        rail.update(cx, |rail, cx| {
-            rail.set_warm_up(reads.then_some(keyboard), cx)
-        });
     }
 
     /// The notes of the passage practised that can be read; none without a score.
@@ -1297,7 +1437,12 @@ impl PlayScreen {
         let transport = ready.transport.clone();
         if let Some(score) = &ready.score {
             // A whole system is seen, however low what is left to it.
-            score.update(cx, |score, cx| score.set_whole_under(Some(LOW), cx));
+            score.update(cx, |score, cx| {
+                score.set_whole_under(Some(LOW), cx);
+                score.set_strip(false, cx);
+                score.set_quiet(None, cx);
+                score.set_beside(rail::WIDTH, cx);
+            });
         }
         transport.update(cx, Transport::pause);
         self.warm_up_on(notes, (passage, title), playing, None, cx);
@@ -1529,15 +1674,16 @@ impl PlayScreen {
             return;
         };
         let whole_under = self.hands_open.then_some(LOW);
+        let (strip, quiet) = (self.view == View::Both, self.music.0);
         if let State::Ready(ready) = &self.state {
             if let Some(score) = &ready.score {
                 score.update(cx, |score, cx| {
                     score.set_zoom(warming.zoom, cx);
                     score.set_whole_under(whole_under, cx);
+                    score.set_strip(strip, cx);
+                    score.set_quiet(quiet, cx);
+                    score.set_beside(px(0.), cx);
                 });
-            }
-            if let Some(rail) = &ready.rail {
-                rail.update(cx, |rail, cx| rail.reveal(cx));
             }
         }
         self.show_reading(cx);
@@ -1604,19 +1750,6 @@ impl PlayScreen {
         })
     }
 
-    /// The rail hears where the falling notes show under the score, as [`PlayScreen::crowded`] has it.
-    fn tell_notes(&self, cx: &mut Context<Self>) {
-        let State::Ready(Ready {
-            rail: Some(rail), ..
-        }) = &self.state
-        else {
-            return;
-        };
-        let from = if self.hands_open { LOW } else { px(0.) };
-        let from = (self.view == View::Both).then_some(from);
-        rail.update(cx, |rail, cx| rail.set_notes_from(from, cx));
-    }
-
     /// What the judge said so far, to the rail: it hears what is new.
     fn tell_rail(&self, cx: &mut Context<Self>) {
         let State::Ready(Ready {
@@ -1636,7 +1769,7 @@ impl PlayScreen {
     }
 
     fn on_ask(&mut self, ask: &Ask, cx: &mut Context<Self>) {
-        if matches!(ask, Ask::Drive(_) | Ask::Whole) {
+        if matches!(ask, Ask::Drive(_) | Ask::Hear(_) | Ask::Whole) {
             // The run starts with the notes of its own step, not with those of the step before.
             self.tell_aid(cx);
         }
@@ -1646,11 +1779,11 @@ impl PlayScreen {
         let transport = ready.transport.clone();
         match ask {
             Ask::Drive(drive) => transport.update(cx, |transport, cx| transport.drive(drive, cx)),
+            Ask::Hear(drive) => transport.update(cx, |transport, cx| transport.hear(drive, cx)),
             Ask::Pause => transport.update(cx, Transport::pause),
             Ask::Keep { passage, step } => self.keep_step(passage, *step, cx),
             Ask::Whole => transport.update(cx, Transport::play_whole),
             Ask::Leave => transport.update(cx, Transport::leave_ladder),
-            Ask::WarmUp => self.start_warm_up(cx),
         }
     }
 
@@ -1877,10 +2010,12 @@ impl PlayScreen {
         }
         self.view = view;
         if let Some(score) = &ready.score {
-            score.update(cx, |score, cx| score.reveal(cx));
+            score.update(cx, |score, cx| {
+                score.set_strip(view == View::Both, cx);
+                score.reveal(cx);
+            });
         }
         self.tell_aid(cx);
-        self.tell_notes(cx);
         cx.notify();
     }
 
@@ -1921,14 +2056,14 @@ impl PlayScreen {
             let timeline = transport.player().timeline.clone();
             (timeline, transport.names().to_vec())
         });
-        let engraved = ready.score.is_some();
-        let rail = self.make_rail(&ready.passages, &timeline, &names, engraved, cx);
+        let rail = self.make_rail(&ready.passages, &timeline, &names, cx);
         let rail_heard = Self::hear_rail(rail.as_ref(), &transport, cx);
         if let State::Ready(ready) = &mut self.state {
             ready.timeline = timeline;
             ready.rail = rail;
             ready._rail = rail_heard;
         }
+        self.tell_hands(cx);
         self.place_ladder(cx);
         if std::mem::take(&mut self.hands_unfit)
             && let State::Ready(Ready {
@@ -2023,15 +2158,20 @@ impl PlayScreen {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
-            match self.warming.is_some() {
-                true => self.stop_warm_up(cx),
-                false => self.leave(cx),
+            match () {
+                () if self.warming.is_some() => self.stop_warm_up(cx),
+                () if self.panel.is_some() || self.choosing || self.hands_open => self.close(cx),
+                () => self.leave(cx),
             }
             return;
         }
         let State::Ready(ready) = &self.state else {
             return;
         };
+        // The pause between two steps takes Space alone: what is under it does not move.
+        if self.warming.is_none() && self.pausing(cx) && key != "space" {
+            return;
+        }
         let transport = ready.transport.clone();
         let score = ready.score.clone();
         let held = &event.keystroke.modifiers;
@@ -2088,16 +2228,781 @@ impl PlayScreen {
         }
     }
 
-    fn header(&self, window: &Window, cx: &mut Context<Self>) -> PageHeader {
+    // ---- What the controls ask.
+
+    /// What the controls call.
+    fn asked(cx: &Context<Self>) -> OnAct {
+        let this = cx.entity().downgrade();
+        Rc::new(move |act, window, cx| {
+            this.update(cx, |this, cx| this.act(act, window, cx)).ok();
+        })
+    }
+
+    fn act(&mut self, act: Act, _: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            Act::Back => self.leave(cx),
+            Act::Guide => self.be_guided(cx),
+            Act::Choose => self.out_of_the_guide(|_, _| {}, cx),
+            Act::Open(panel) => {
+                self.panel = Some(panel).filter(|_| self.panel != Some(panel));
+            }
+            Act::Close => self.close(cx),
+            Act::StopRepeating => self.with_transport(Transport::clear_loop, cx),
+            Act::Connect => cx.emit(Open::Settings),
+            Act::Play => self.press_play(cx),
+            Act::Hands(playing) => self.out_of_the_guide(
+                move |this, cx| this.with_transport(|t, cx| t.set_playing(playing, cx), cx),
+                cx,
+            ),
+            // Its own speed is what a step teaches: another one is his own choice.
+            Act::Speed(speed) => self.out_of_the_guide(
+                move |this, cx| this.with_transport(|t, cx| t.set_speed(speed, cx), cx),
+                cx,
+            ),
+        }
+        cx.notify();
+    }
+
+    fn with_transport(
+        &self,
+        what: impl FnOnce(&mut Transport, &mut Context<Transport>),
+        cx: &mut Context<Self>,
+    ) {
+        if let State::Ready(ready) = &self.state {
+            ready.transport.clone().update(cx, what);
+        }
+    }
+
+    /// Closes what is open over the piece, or gives up choosing bars.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.panel = None;
+        self.choose_bars(false, cx);
+        self.show_hands(false, cx);
+        if let State::Ready(Ready {
+            rail: Some(rail), ..
+        }) = &self.state
+        {
+            rail.update(cx, |rail, cx| rail.look(None, cx));
+        }
+        cx.notify();
+    }
+
+    /// Back in the guide, where it was left.
+    fn be_guided(&mut self, cx: &mut Context<Self>) {
+        let laddered = self.laddered(cx);
+        self.close(cx);
+        if let State::Ready(Ready {
+            rail: Some(rail), ..
+        }) = &self.state
+            && !laddered
+        {
+            rail.clone().update(cx, |rail, cx| rail.come_back(cx));
+        }
+    }
+
+    /// Does `then` once the guide is left, if it leads: it says so in an event, heard first.
+    fn out_of_the_guide(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.close(cx);
+        if !self.laddered(cx) {
+            then(self, cx);
+            return;
+        }
+        if let State::Ready(Ready {
+            rail: Some(rail), ..
+        }) = &self.state
+        {
+            rail.clone().update(cx, |rail, cx| rail.leave(cx));
+        }
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            this.update(cx, |this, cx| {
+                then(this, cx);
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// The play button: at a step that waits, it plays the part for him to hear; elsewhere it does
+    /// what Space does.
+    fn press_play(&mut self, cx: &mut Context<Self>) {
+        if self.hears_first(cx)
+            && let State::Ready(Ready {
+                rail: Some(rail), ..
+            }) = &self.state
+        {
+            rail.clone().update(cx, |rail, cx| rail.hear_first(cx));
+            return;
+        }
+        self.play_or_pause(cx);
+    }
+
+    /// Whether the play button offers to hear the step first: it waits for him, on a piano.
+    fn hears_first(&self, cx: &App) -> bool {
+        let State::Ready(ready) = &self.state else {
+            return false;
+        };
+        let practice = ready.transport.read(cx).practice();
+        self.step(cx).is_some_and(|step| STEPS[step].wait)
+            && !practice.played_for_him()
+            && !self.resting(cx)
+    }
+
+    /// The bars to repeat are chosen in the music, or no more.
+    fn choose_bars(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.choosing == on {
+            return;
+        }
+        self.choosing = on;
+        if let State::Ready(Ready {
+            score: Some(score), ..
+        }) = &self.state
+        {
+            score.update(cx, |score, cx| score.set_choosing(on, cx));
+        }
+        cx.notify();
+    }
+
+    /// These bars again and again, until he stops them.
+    fn repeat(&mut self, bars: (usize, usize), cx: &mut Context<Self>) {
+        self.choose_bars(false, cx);
+        self.with_transport(|transport, cx| transport.repeat(bars, cx), cx);
+        // The score took its frame away as the bars were let go.
+        self.music.1 = None;
+        self.tell_music(cx);
+    }
+
+    /// The hands of the parts are shown, to be changed, or no more.
+    fn show_hands(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.hands_open == shown {
+            return;
+        }
+        self.hands_open = shown;
+        let whole_under = shown.then_some(LOW);
+        // The score has another height: the cursor may be out of it.
+        if let State::Ready(Ready {
+            score: Some(score), ..
+        }) = &self.state
+        {
+            score.update(cx, |score, cx| {
+                score.set_whole_under(whole_under, cx);
+                score.reveal(cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// A line of "More".
+    fn on_more(&mut self, what: More, window: &Window, cx: &mut Context<Self>) {
+        if !matches!(what, More::Wait | More::BringBack | More::Show(_)) {
+            self.panel = None;
+        }
+        match what {
+            More::Wait => self.with_transport(
+                |transport, cx| {
+                    let wait = !transport.practice().choice().wait;
+                    transport.set_wait(wait, cx);
+                },
+                cx,
+            ),
+            More::Repeat(Repeat::Drag) => {
+                if self.view == View::Falling {
+                    self.set_view(View::Both, cx);
+                }
+                self.choose_bars(true, cx);
+            }
+            More::Repeat(Repeat::From) => self.with_transport(Transport::set_a, cx),
+            More::Repeat(Repeat::To) => self.with_transport(Transport::set_b, cx),
+            More::Rework => self.with_transport(Transport::rework, cx),
+            More::LearnNotes => self.start_warm_up(cx),
+            More::BringBack => self.bring_back(window, cx),
+            More::MixedUp => self.show_hands(true, cx),
+            More::Help => cx.emit(Open::Help),
+            More::Show(at) => self.set_view(View::ALL[at], cx),
+        }
+        cx.notify();
+    }
+
+    fn on_steps(&mut self, what: OnSteps, cx: &mut Context<Self>) {
+        let State::Ready(Ready {
+            rail: Some(rail), ..
+        }) = &self.state
+        else {
+            return;
+        };
+        let rail = rail.clone();
+        match what {
+            OnSteps::Close => self.close(cx),
+            OnSteps::Look(passage) => rail.update(cx, |rail, cx| rail.look(Some(passage), cx)),
+            OnSteps::Play(step) => {
+                self.panel = None;
+                rail.update(cx, |rail, cx| rail.practise(step, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_passed(&mut self, what: OnPassed, cx: &mut Context<Self>) {
+        let State::Ready(Ready {
+            rail: Some(rail), ..
+        }) = &self.state
+        else {
+            return;
+        };
+        let rail = rail.clone();
+        match what {
+            OnPassed::GoOn => self.play_or_pause(cx),
+            OnPassed::Again => rail.update(cx, |rail, cx| rail.play_again(cx)),
+            OnPassed::Stop => self.leave(cx),
+        }
+    }
+
+    // ---- What is shown.
+
+    /// The notes of `playing` struck together from `from` on, the lowest first, as they are named.
+    fn asked_from(
+        &self,
+        ready: &Ready,
+        playing: Playing,
+        from: f64,
+        cx: &App,
+    ) -> (f64, Vec<Press>) {
+        /// The clock and the notes round apart; and a chord is not written to the millisecond.
+        const SLACK_MS: f64 = 1.;
+        const TOGETHER_MS: f64 = 30.;
+        let notes = ready.timeline.notes();
+        let first = notes.partition_point(|note| note.on_ms < from - SLACK_MS);
+        let mut his = notes[first..]
+            .iter()
+            .filter(|note| warm_up::plays(playing, note.hand))
+            .peekable();
+        let Some(on_ms) = his.peek().map(|note| note.on_ms) else {
+            return (from, Vec::new());
+        };
+        let score = ready.score.as_ref().map(|score| score.read(cx).score());
+        let names = self.settings.note_names;
+        let mut keys: Vec<Press> = his
+            .take_while(|note| note.on_ms - on_ms <= TOGETHER_MS)
+            .map(|note| {
+                // As it is written, where there is a score.
+                let written = score
+                    .and_then(|score| score.reading(ready.timeline.element(note)?))
+                    .and_then(|written| Pitch::of(written.letter, written.alter, note.key));
+                Press {
+                    name: match written {
+                        Some(pitch) => pitch.name(names),
+                        None => spelling::key_name(note.key, names),
+                    },
+                    key: note.key,
+                    hand: note.hand,
+                    finger: ready.timeline.finger(note),
+                }
+            })
+            .collect();
+        keys.sort_by_key(|press| press.key);
+        keys.dedup_by_key(|press| press.key);
+        (on_ms, keys)
+    }
+
+    /// The keys to press now, and when they are in the piece: the chord the clock owes, or the first
+    /// of the step that waits to start.
+    fn keys_now(&self, ready: &Ready, cx: &App) -> (f64, Vec<Press>) {
+        let player = ready.transport.read(cx).player();
+        let playing = self.hands_now(ready, cx);
+        if let Some(owed) = player.clock.owed_at(Instant::now())
+            && let Some(chord) = player.chords.get(owed.wait, owed.index)
+        {
+            return self.asked_from(ready, playing, chord.on_ms, cx);
+        }
+        self.asked_from(ready, playing, self.part_start(ready, cx), cx)
+    }
+
+    /// Where the guide's part starts, in ms; 0 out of it.
+    fn part_start(&self, ready: &Ready, cx: &App) -> f64 {
+        let Some(rail) = ready.rail.as_ref().map(|rail| rail.read(cx)) else {
+            return 0.;
+        };
+        let ladder = rail.coach().ladder();
+        let first = ladder.climbs()[ladder.practised().0].measures.start;
+        ready.timeline.measure_start_ms(first).unwrap_or(0.)
+    }
+
+    /// What the sentence is made from, and the wrong key struck last while it is said.
+    fn now(&self, ready: &Ready, cx: &App) -> (Now, Option<u8>) {
+        let transport = ready.transport.read(cx);
+        let practice = transport.practice();
+        let clock = &transport.player().clock;
+        let judged = transport.judged();
+        let said = judged.map_or(&[][..], |(_, said, _)| said);
+        let step = self.step(cx);
+        let waits = match step {
+            Some(step) => STEPS[step].wait,
+            None => practice.choice().wait && practice.can_wait(),
+        };
+        let asks = waits && !practice.played_for_him();
+        let (at, keys) = match asks {
+            true => self.keys_now(ready, cx),
+            false => (0., Vec::new()),
+        };
+        let wrong = match asks {
+            // Until a right one is struck.
+            true => said
+                .last()
+                .filter(|last| last.grade == Grade::Wrong)
+                .map(|last| last.key),
+            false => self
+                .wrong
+                .filter(|(_, since)| since.elapsed() < WRONG_SHOWN)
+                .map(|(key, _)| key),
+        };
+        let guided = ready.rail.as_ref().zip(step).map(|(rail, step)| {
+            let rail = rail.read(cx);
+            let coach = rail.coach();
+            let (first, _) =
+                self.asked_from(ready, STEPS[step].playing, self.part_start(ready, cx), cx);
+            // A mistake was made in the time before, and the part starts again.
+            let after = matches!(coach.said(), Some(Came::Fault { .. })) && coach.lost() == 0;
+            Guided {
+                waits,
+                fades: self.fades(ready, cx),
+                first: self.progress.ladder.is_empty() && said.is_empty() && step == 0,
+                again: (after && (at - first).abs() < 1.).then(|| rail.first_bar()),
+                fault: rail.fault().filter(|_| !waits),
+            }
+        });
+        let plays = transport.player().wants_to_play();
+        let now = Now {
+            piano: practice.keyboard(),
+            playing: self.hands_now(ready, cx),
+            guided,
+            plays,
+            hearing: practice.hearing(),
+            keys,
+            wrong: wrong.map(|key| spelling::key_name(key, self.settings.note_names)),
+            repeating: self.repeating(transport),
+            waits,
+            ready: step.is_none() && !plays && clock.position_ms() < 1.,
+        };
+        (now, wrong)
+    }
+
+    /// The bars that go round, chosen or to rework: "bars 6 and 7"; none while the guide leads.
+    fn repeating(&self, transport: &Transport) -> Option<String> {
+        let practice = transport.practice();
+        if practice.led().is_some() {
+            return None;
+        }
+        let names = transport.names();
+        if let Some(plan) = practice.reworking() {
+            let measures = run_end::measures_text(&plan.measures, names);
+            return Some(measures.replacen("measure", "bar", 1));
+        }
+        let (first, last) = practice.looped()?;
+        let name = |at| run_end::measure_name(at, names);
+        Some(instruction::bars(
+            &name(first),
+            &name(last),
+            last + 1 - first,
+        ))
+    }
+
+    /// The points and the row, where something is counted.
+    fn figures(&self, ready: &Ready, cx: &App) -> Option<Figures> {
+        let transport = ready.transport.read(cx);
+        let practice = transport.practice();
+        let counted = transport.counted()?;
+        let whole = !self.laddered(cx) && practice.spans().is_empty();
+        let speed = transport.player().clock.speed().percent();
+        let best = match (practice.playing(), self.progress.best.get(&speed)) {
+            (Playing::Both, Some(&best)) => play_view::Best::Of(best),
+            (Playing::Both, None) => play_view::Best::None,
+            _ => play_view::Best::OneHand,
+        };
+        Some(Figures {
+            points: counted.points,
+            row: counted.row,
+            longest: counted.longest,
+            whole: whole.then_some(best),
+        })
+    }
+
+    /// What could not be saved, under the sentence.
+    fn unsaved_line(&self, cx: &App) -> Option<AnyElement> {
+        let p = palette(cx);
+        let (said, whole) = self.unsaved_words(cx)?;
+        Some(
+            div()
+                .id("play-unsaved")
+                .aria_label(said.clone())
+                .max_w_full()
+                .mt(space::XS)
+                .ui_text()
+                .when(!whole, |line| line.line_clamp(2).text_ellipsis())
+                .text_color(p.text)
+                .child(said)
+                .test_support()
+                .into_any_element(),
+        )
+    }
+
+    /// What is not saved, the piece's before the day's minutes, which are tried again; and whether it
+    /// is said whole however many lines that takes: an address in it is one long word.
+    fn unsaved_words(&self, cx: &App) -> Option<(SharedString, bool)> {
+        let minutes = daily::current(cx).and_then(|daily| daily.read(cx).unsaved().cloned());
+        let said = self.unsaved.last().map(|(_, said)| said.clone());
+        let said = said.or(minutes)?;
+        let long = |word: &str| word.chars().count() > Anew::NAME;
+        let whole = said.split(' ').any(long);
+        Some((said, whole))
+    }
+
+    fn coach_shown(&self, ready: &Ready, now: &Now, cx: &App) -> play_view::Coach {
+        let mut said = instruction::say(now);
+        if self.choosing {
+            said = instruction::choosing();
+        }
+        let counts = now.piano && !now.hearing;
+        let step = self.step(cx);
+        let tries = ready.rail.as_ref().filter(|_| counts && step.is_some());
+        let tries = tries.map(|rail| {
+            let ladder = rail.read(cx).coach().ladder();
+            let bars = ladder.climbs()[ladder.practised().0].measures.len();
+            (ladder.clean(), bars)
+        });
+        play_view::Coach {
+            said,
+            tries: tries.filter(|_| !self.choosing),
+            step,
+            repeating: now.repeating.is_some(),
+            figures: self.figures(ready, cx),
+            unsaved: self.unsaved_line(cx),
+        }
+    }
+
+    fn bar_shown(&self, ready: &Ready, now: &Now, cx: &App) -> play_view::Bar {
+        let transport = ready.transport.read(cx);
+        let clock = &transport.player().clock;
+        let at = clock.position_ms();
+        let measure = ready.timeline.measure_at(at);
+        let name = match transport.names().get(measure) {
+            Some(name) => name.to_string(),
+            None => (measure + 1).to_string(),
+        };
+        let first = self.hears_first(cx);
+        let word = match () {
+            () if first => Some("Hear it first"),
+            () if now.guided.is_some() && !now.piano && !now.plays => Some("Play it for me"),
+            () if now.ready => Some("Start"),
+            () => None,
+        };
+        play_view::Bar {
+            playing: now.plays && !first,
+            word,
+            soft: first,
+            at: (name, ready.timeline.measure_count()),
+            gone: (at / ready.timeline.duration_ms().max(1.)) as f32,
+            hands: now.playing,
+            guided: now.guided.is_some(),
+            piano: now.piano,
+            speed: match self.step(cx) {
+                Some(step) => STEPS[step].speed,
+                None => clock.speed().percent(),
+            },
+        }
+    }
+
+    /// What is said on the falling notes: the names, the bars, and a wrong key beside the right one.
+    fn guide_on_the_notes(&self, ready: &Ready, now: &Now, wrong: Option<u8>, cx: &App) -> Guide {
+        let bubbles: Arc<[Bubble]> = match (wrong, now.keys.first()) {
+            (Some(wrong), Some(right)) if wrong != right.key => {
+                let finger = right.finger;
+                let finger = finger.and_then(|n| Some((instruction::finger(right.hand, n)?, n)));
+                let line = match finger {
+                    Some((finger, n)) => format!("{finger} ({n})"),
+                    None => "the lit key".to_owned(),
+                };
+                // Each on its own side, so that neither hides the other's key.
+                let after = wrong > right.key;
+                let here = Bubble {
+                    key: right.key,
+                    title: format!("{} is here", right.name).into(),
+                    line: Some(line.into()),
+                    of: Of::Hand(right.hand),
+                    before: after,
+                };
+                let name = now.wrong.clone().unwrap_or_default();
+                let struck = Bubble {
+                    key: wrong,
+                    title: format!("You pressed {name}").into(),
+                    line: None,
+                    of: Of::Wrong,
+                    before: !after,
+                };
+                [here, struck].into()
+            }
+            _ => Arc::default(),
+        };
+        Guide {
+            quiet: self.quiet(ready, cx),
+            names: Some(self.settings.note_names),
+            bars: Some(ready.bars.clone()),
+            bubbles,
+            beams: true,
+        }
+    }
+
+    /// What "More" holds now.
+    fn offers(&self, ready: &Ready, window: &Window, cx: &App) -> Offers {
+        let transport = ready.transport.read(cx);
+        let practice = transport.practice();
+        let guided = self.laddered(cx);
+        let repeat = match (&ready.score, practice.half_loop()) {
+            (Some(_), _) => Repeat::Drag,
+            (None, None) => Repeat::From,
+            (None, Some(_)) => Repeat::To,
+        };
+        let reads = guided && practice.keyboard() && self.to_read(ready, cx).next().is_some();
+        Offers {
+            wait: (!guided && practice.can_wait()).then(|| practice.choice().wait),
+            repeat: (!guided).then_some(repeat),
+            rework: transport.rework_at_hand().map(|plan| plan.speed),
+            learn_notes: reads,
+            brought_back: self
+                .offers_back(ready, window, cx)
+                .then_some(self.brought_back),
+            show: ready.score.as_ref().map(|_| self.view.index()),
+            // A score without a note has no part to give.
+            mixed_up: !ready.timeline.parts().is_empty(),
+        }
+    }
+
+    /// What is open over the piece.
+    fn panel_shown(
+        &self,
+        ready: &Ready,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let act = Self::asked(cx);
+        let close = {
+            let act = act.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| act(Act::Close, window, cx))
+        };
+        let this = cx.entity().downgrade();
+        let practice = ready.transport.read(cx).practice();
+        let piano = practice.keyboard();
+        Some(match self.panel? {
+            Panel::Steps => {
+                let steps = ready.rail.as_ref()?.read(cx).steps();
+                let on = Rc::new(move |what, _: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| this.on_steps(what, cx)).ok();
+                });
+                play_panels::steps(steps, on, window, cx)
+            }
+            Panel::More => {
+                let offers = self.offers(ready, window, cx);
+                let on = Rc::new(move |what, window: &mut Window, cx: &mut App| {
+                    this.update(cx, |this, cx| this.on_more(what, window, cx))
+                        .ok();
+                });
+                play_panels::more(&offers, on, close, window, cx)
+            }
+            Panel::Hands => {
+                let on = Rc::new(move |hands, window: &mut Window, cx: &mut App| {
+                    let asks = match hands {
+                        Some(playing) => Act::Hands(playing),
+                        None => Act::Close,
+                    };
+                    act(asks, window, cx)
+                });
+                play_panels::hands(piano, on, close, window, cx)
+            }
+            Panel::Speed => {
+                let speed = match self.step(cx) {
+                    Some(step) => STEPS[step].speed,
+                    None => ready.clock.speed().percent(),
+                };
+                let on = Rc::new(move |speed, window: &mut Window, cx: &mut App| {
+                    act(Act::Speed(speed), window, cx)
+                });
+                play_panels::speeds(speed, on, close, window, cx)
+            }
+        })
+    }
+
+    /// The pause between two steps, over the piece.
+    fn passed_shown(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let State::Ready(ready) = &self.state else {
+            return None;
+        };
+        let rail = ready.rail.as_ref()?.read(cx);
+        let words = rail.passed()?;
+        let ladder = rail.coach().ladder();
+        let (passage, _) = ladder.standing();
+        let transport = ready.transport.read(cx);
+        let (points, longest) = (
+            transport.step_points(),
+            transport.counted().map_or(0, |counted| counted.longest),
+        );
+        let music = words.next.as_ref().and(ready.score.as_ref()).map(|score| {
+            let known = self.next_bars.as_ref().filter(|(of, _)| *of == passage);
+            match known {
+                Some((_, bars)) => bars.clone(),
+                None => {
+                    let measures = ladder.climbs()[passage].measures.clone();
+                    let bars = Excerpt::of("next", score.read(cx).score(), measures);
+                    bars.map(Arc::new)
+                }
+            }
+        });
+        let room = crate::display::Air::of(window).pick(NEXT_MUSIC);
+        let music = music.map(|bars| {
+            self.next_bars = Some((passage, bars.clone()));
+            self.next_music.update(cx, |view, _| view.show(bars, room));
+            self.next_music.clone().into_any_element()
+        });
+        let this = cx.entity().downgrade();
+        let on = Rc::new(move |what, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.on_passed(what, cx)).ok();
+        });
+        let passed = play_panels::Passed {
+            title: words.title,
+            line: words.line,
+            points,
+            longest,
+            go_on: match words.next.is_some() {
+                true => "Go on",
+                false => "Play the whole piece",
+            },
+            next: words.next,
+            music,
+            again: words.again,
+        };
+        Some(play_panels::passed(passed, on, window, cx))
+    }
+
+    /// What the sound or a loop half made has to say, over the bottom row; nothing while all is well.
+    fn status_line(&self, ready: &Ready, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = palette(cx);
+        let status = ready.transport.read(cx).status()?;
+        let words = SharedString::from(status.words);
+        let cancel = status.cancel.then(|| {
+            Button::quiet("transport-cancel-download", "Cancel").on_click(
+                cx.listener(|this, _, _, cx| this.with_transport(Transport::cancel_download, cx)),
+            )
+        });
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(space::MD)
+                .px(px(28.))
+                .py(space::XS)
+                .border_t_1()
+                .border_color(p.line)
+                .child(
+                    div()
+                        .id("transport-sound")
+                        .aria_label(words.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .ui_text()
+                        .text_color(p.mute)
+                        .child(words)
+                        .test_support(),
+                )
+                .children(cancel)
+                .into_any_element(),
+        )
+    }
+
+    /// The piece being played, and what stands around it.
+    fn play_body(
+        &self,
+        ready: &Ready,
+        now: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx);
+        let act = Self::asked(cx);
+        let (said, wrong) = self.now(ready, cx);
+        let top = play_view::Top {
+            title: self.title.clone(),
+            guided: ready.rail.as_ref().map(|_| self.laddered(cx)),
+        };
+        let top = play_view::top(top, &act, window, cx);
+        let coach = play_view::coach(self.coach_shown(ready, &said, cx), &act, window, cx);
+        let bar = play_view::bar(self.bar_shown(ready, &said, cx), &act, window, cx);
+        let low = Self::low(ready, window);
+        let hands = self.hands_open.then(|| self.hands(ready, low, window, cx));
+        let flashes = ready.transport.read(cx).flashes().borrow().clone();
+        let strength = self.strength(ready, self.view, self.brought_back, cx);
+        let first = said.guided.as_ref().is_some_and(|guided| guided.first);
+        let fingers = first && said.piano && said.keys.iter().any(|key| key.finger.is_some());
+        let notes = || {
+            let guide = self.guide_on_the_notes(ready, &said, wrong, cx);
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .border_t_1()
+                .border_color(p.line)
+                .child(faded(
+                    ready.timeline.clone(),
+                    ready.keyboard,
+                    ready.clock.position_ms(),
+                    strength,
+                    self.lights.clone(),
+                    flashes.clone(),
+                    now,
+                    guide,
+                    &p,
+                ))
+                .children(fingers.then(|| play_view::fingers(cx)))
+        };
+        let body = div().flex_1().min_h_0().flex().flex_col();
+        let body = match (self.view, ready.score.clone()) {
+            (View::Both, Some(score)) if !self.crowded(ready, window) => {
+                let high = score.read(cx).strip_height(window);
+                body.child(div().flex_none().h(high).child(score))
+                    .child(notes())
+            }
+            (View::Both | View::Score, Some(score)) => {
+                body.child(div().flex_1().min_h_0().child(score))
+            }
+            _ => body.child(notes()),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(top)
+            .child(coach)
+            .children(hands)
+            .child(body)
+            .children(self.status_line(ready, cx))
+            .child(bar)
+            .children(self.panel_shown(ready, window, cx))
+            .into_any_element()
+    }
+
+    /// The header of the screen while its piece is opened, and of the warm-up.
+    fn header(&self, cx: &mut Context<Self>) -> PageHeader {
         let p = palette(cx);
         let this = cx.entity().downgrade();
         let back = {
             let this = this.clone();
-            Button::quiet("play-back", "Pieces")
+            Button::quiet("play-back", "Home")
                 .leading(Icon::Previous)
                 .tooltip(match self.warming.is_some() {
-                    true => "Back to the pieces",
-                    false => "Back to the pieces (Escape)",
+                    true => "Back to the home page",
+                    false => "Back to the home page (Escape)",
                 })
                 .on_click(move |_, _, cx| {
                     this.update(cx, |this, cx| this.leave(cx)).ok();
@@ -2156,9 +3061,6 @@ impl PlayScreen {
             State::Loading if self.opening.engraved() => "Engraving…",
             State::Loading => "Reading…",
             State::Failed(_) => "Not opened",
-            State::Ready(ready) if ready.score.is_none() => {
-                "Falling notes only: a MIDI file has no score."
-            }
             State::Ready(_) => "",
         };
         if !status.is_empty() {
@@ -2172,78 +3074,6 @@ impl PlayScreen {
         if let Some(warming) = &self.warming {
             let hands = self.read_by(warming, cx);
             return header.below(div().flex().items_center().min_h(px(32.)).child(hands));
-        }
-        if let State::Ready(ready) = &self.state {
-            if ready.score.is_some() {
-                let views = {
-                    let this = this.clone();
-                    Segmented::new(
-                        "play-view",
-                        "View (v)",
-                        [
-                            ("both", "Score and notes"),
-                            ("falling", "Falling notes"),
-                            ("score", "Score"),
-                        ],
-                        self.view.index(),
-                    )
-                    .on_choose(move |index, _, cx| {
-                        this.update(cx, |screen, cx| screen.set_view(View::ALL[index], cx))
-                            .ok();
-                    })
-                };
-                let back = self.offers_back(ready, window, cx).then(|| {
-                    let this = this.clone();
-                    let label = aid::BRING_BACK;
-                    Switch::new("play-notes-back", self.brought_back, label).on_click(
-                        move |_, window, cx| {
-                            this.update(cx, |screen, cx| screen.bring_back(window, cx))
-                                .ok();
-                        },
-                    )
-                });
-                header = header.below(
-                    div()
-                        .flex()
-                        .items_center()
-                        // The switch's height: the row keeps it as it comes and goes.
-                        .min_h(px(32.))
-                        .gap(space::LG)
-                        .child(views)
-                        .children(back),
-                );
-            }
-            // A score without a note has no part to give.
-            if !ready.timeline.parts().is_empty() {
-                let this = this.clone();
-                let open = self.hands_open;
-                header = header.action(
-                    "play-hands",
-                    if open { "Hide hands" } else { "Hands" },
-                    None,
-                    move |_, cx| {
-                        this.update(cx, |screen, cx| {
-                            screen.hands_open = !screen.hands_open;
-                            let whole_under = screen.hands_open.then_some(LOW);
-                            // The score and the rail have another height: the cursor, or the step
-                            // practised, may be out of them.
-                            if let State::Ready(ready) = &screen.state {
-                                if let Some(score) = &ready.score {
-                                    score.update(cx, |score, cx| {
-                                        score.set_whole_under(whole_under, cx)
-                                    });
-                                }
-                                if let Some(rail) = &ready.rail {
-                                    rail.update(cx, |rail, cx| rail.reveal(cx));
-                                }
-                            }
-                            screen.tell_notes(cx);
-                            cx.notify();
-                        })
-                        .ok();
-                    },
-                );
-            }
         }
         header
     }
@@ -2335,11 +3165,29 @@ impl PlayScreen {
                 .child(HANDS_UNFIT)
                 .test_support()
         });
-        let what = (!low).then(|| {
-            div().ui_text().text_color(p.mute).child(
-                "Which hand plays each part. \u{201c}Both\u{201d} splits it at the middle C.",
+        let words = match low {
+            true => "Which hand plays each part.",
+            false => "Which hand plays each part. \u{201c}Both\u{201d} splits it at the middle C.",
+        };
+        let what = div()
+            .flex()
+            .items_center()
+            .gap(space::MD)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .ui_text()
+                    .text_color(p.mute)
+                    .child(words),
             )
-        });
+            .child(
+                Button::secondary("play-hands-done", "Done").on_click(cx.listener(
+                    |screen, _, _, cx| {
+                        screen.show_hands(false, cx);
+                    },
+                )),
+            );
         div()
             .flex_none()
             .px(space::XXL)
@@ -2350,7 +3198,7 @@ impl PlayScreen {
             .border_b_1()
             .border_color(p.line)
             .children(unfit)
-            .children(what)
+            .child(what)
             .child(
                 div()
                     .id("play-hand-rows")
@@ -2388,65 +3236,39 @@ impl Render for PlayScreen {
                 self.marked = false;
             }
         }
-        let header = self.header(window, cx);
+        let passed = match self.warming.is_none() {
+            true => self.passed_shown(window, cx),
+            false => None,
+        };
+        let screen = div()
+            .id("play")
+            .relative()
+            .size_full()
+            .bg(p.bg)
+            .flex()
+            .flex_col()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key));
+        if let (State::Ready(ready), None) = (&self.state, &self.warming) {
+            let body = self.play_body(ready, now, window, cx);
+            let end = self.end_shown(ready, cx);
+            return screen.child(body).children(passed).children(end);
+        }
+        // The piece is being opened, could not be, or gives way to the warm-up.
+        let header = self.header(cx);
         let low = matches!(&self.state, State::Ready(ready) if Self::low(ready, window));
-        let mut hands = None;
         let body = match (&self.state, &self.warming) {
-            (State::Loading, _) => div()
-                .flex_1()
-                .p(space::XXL)
-                .child(Skeleton::new("play-skeleton").w(px(640.)).h(px(320.)))
-                .into_any_element(),
+            (State::Ready(ready), Some(warming)) => self.warm_up_body(ready, warming, low, now, cx),
             (State::Failed(error), _) => div()
                 .flex_1()
                 .p(space::XXL)
                 .child(EmptyLine::new("play-failed", icons::MUSIC, error.clone()))
                 .into_any_element(),
-            (State::Ready(ready), Some(warming)) => self.warm_up_body(ready, warming, low, now, cx),
-            (State::Ready(ready), None) => {
-                if self.hands_open {
-                    hands = Some(self.hands(ready, low, window, cx));
-                }
-                let flashes = ready.transport.read(cx).flashes().borrow().clone();
-                let strength = self.strength(ready, self.view, self.brought_back, cx);
-                let notes = || {
-                    faded(
-                        ready.timeline.clone(),
-                        ready.keyboard,
-                        ready.clock.position_ms(),
-                        strength,
-                        self.lights.clone(),
-                        flashes.clone(),
-                        now,
-                        &p,
-                    )
-                };
-                let score = ready.score.clone();
-                let body = div().flex_1().min_h_0().flex().flex_col();
-                match (self.view, score) {
-                    (View::Both, Some(score)) => {
-                        let room = !self.crowded(ready, window);
-                        body.child(div().flex_1().min_h_0().child(score))
-                            .children(room.then(|| {
-                                div()
-                                    .flex_none()
-                                    .h(relative(0.42))
-                                    .border_t_1()
-                                    .border_color(p.line)
-                                    .child(notes())
-                            }))
-                    }
-                    (View::Score, Some(score)) => body.child(div().flex_1().min_h_0().child(score)),
-                    _ => body.child(div().flex_1().min_h_0().child(notes())),
-                }
-                .into_any_element()
-            }
-        };
-        let (transport, rail) = match &self.state {
-            State::Ready(ready) if self.warming.is_none() => {
-                (Some(ready.transport.clone()), ready.rail.clone())
-            }
-            _ => (None, None),
+            _ => div()
+                .flex_1()
+                .p(space::XXL)
+                .child(Skeleton::new("play-skeleton").w(px(640.)).h(px(320.)))
+                .into_any_element(),
         };
         let column = self.warming.as_ref().map(|warming| {
             let this = cx.entity().downgrade();
@@ -2455,39 +3277,7 @@ impl Render for PlayScreen {
             });
             warm_up_view::column(&self.warm_up_shown(warming, cx), &act, cx)
         });
-        let end = transport.as_ref().and_then(|transport| {
-            let (summary, shown) = transport.read(cx).end()?;
-            let names = transport.read(cx).names();
-            let act = |what: fn(&mut Transport, &mut Context<Transport>)| {
-                let transport = transport.clone();
-                Box::new(move |_: &mut Window, cx: &mut App| transport.update(cx, what))
-                    as run_end::Action
-            };
-            let actions = run_end::Actions {
-                rework: act(Transport::rework),
-                again: act(Transport::play_again),
-                close: act(Transport::close_end),
-            };
-            Some(run_end::view(
-                summary,
-                names,
-                self.outcome.as_ref(),
-                daily::current(cx)
-                    .filter(|_| shown)
-                    .and_then(|daily| daily.read(cx).today()),
-                shown,
-                actions,
-                cx,
-            ))
-        });
-        div()
-            .id("play")
-            .size_full()
-            .bg(p.bg)
-            .flex()
-            .flex_col()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
+        screen
             .child(
                 div()
                     .flex_none()
@@ -2498,9 +3288,6 @@ impl Render for PlayScreen {
                     .border_color(p.line)
                     .child(header),
             )
-            .children(hands)
-            // The rail stands beside the piece and its transport: it covers neither the notes nor
-            // the keyboard.
             .child(
                 div()
                     .flex_1()
@@ -2513,13 +3300,35 @@ impl Render for PlayScreen {
                             .h_full()
                             .flex()
                             .flex_col()
-                            .child(body)
-                            .children(transport),
+                            .child(body),
                     )
-                    .children(rail)
                     .children(column),
             )
-            .children(end)
+    }
+}
+
+impl PlayScreen {
+    /// The end of the run that ended last, over the piece.
+    fn end_shown(&self, ready: &Ready, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let transport = &ready.transport;
+        let (summary, shown) = transport.read(cx).end()?;
+        let names = transport.read(cx).names();
+        let act = |what: fn(&mut Transport, &mut Context<Transport>)| {
+            let transport = transport.clone();
+            Box::new(move |_: &mut Window, cx: &mut App| transport.update(cx, what))
+                as run_end::Action
+        };
+        let actions = run_end::Actions {
+            rework: act(Transport::rework),
+            again: act(Transport::play_again),
+            close: act(Transport::close_end),
+        };
+        let today = daily::current(cx)
+            .filter(|_| shown)
+            .and_then(|daily| daily.read(cx).today());
+        let outcome = self.outcome.as_ref();
+        let end = run_end::view(summary, names, outcome, today, shown, actions, cx);
+        Some(end.into_any_element())
     }
 }
 
@@ -2750,6 +3559,18 @@ mod tests {
         Timeline::from_smf(&file).unwrap()
     }
 
+    /// MIDI in with a piano plugged in and listened to, or with none.
+    fn piano(there: bool) -> MidiIn {
+        let keyboards: &[&str] = if there { &["Keys:Keys 1 20:0"] } else { &[] };
+        let midi_in = MidiIn::start(Arc::new(FakePorts::new(&[], keyboards)), || None);
+        let started = Instant::now();
+        while midi_in.listening_to_any() != there {
+            assert!(started.elapsed() < Duration::from_secs(10), "no keyboard");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        midi_in
+    }
+
     /// A piece opened on the play screen, and the one who plays it.
     struct Table<'a> {
         screen: Entity<PlayScreen>,
@@ -2859,8 +3680,9 @@ mod tests {
             let store = Store::at(&home.path().join("state"));
             let (kept, data) = (store.clone(), home.path().join("data"));
             let progress = store.load(&id);
+            // Without a piano nothing is judged: he has one, until a test unplugs it.
+            let midi_in = piano(true);
             let (screen, cx) = cx.add_window_view(move |window, cx| {
-                let midi_in = MidiIn::start(Arc::new(FakePorts::new(&[], &[])), || None);
                 let players = players(data, audio);
                 let mut screen =
                     PlayScreen::loading(opening, Some(kept), players, &midi_in, window, cx);
@@ -3130,13 +3952,7 @@ mod tests {
 
         /// A keyboard is plugged in, or out.
         fn plug(&mut self, there: bool) {
-            let keyboards: &[&str] = if there { &["Keys:Keys 1 20:0"] } else { &[] };
-            let midi_in = MidiIn::start(Arc::new(FakePorts::new(&[], keyboards)), || None);
-            let started = Instant::now();
-            while midi_in.listening_to_any() != there {
-                assert!(started.elapsed() < Duration::from_secs(10), "no keyboard");
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let midi_in = piano(there);
             let transport = self.transport();
             transport.update(self.cx, |t, _| t.listen_to(midi_in));
             self.tick();

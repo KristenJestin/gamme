@@ -19,6 +19,10 @@
 //! - **The ladder** (`ladder.rs`) leads: its step's hands, wait and speed, and its passage looped,
 //!   take the place of the player's own ([`Practice::lead`]) until he leaves it, and his come back.
 //!
+//! - **Listening to his own part**: with no keyboard, or when he asks to hear it first
+//!   ([`Practice::set_hearing`]), the computer plays the player's hands in his place, and those only.
+//!   Nothing waits, and nothing is judged ([`Practice::judged`]).
+//!
 //! The choice of hands and the wait are kept with a piece of the library; the loop is not.
 
 use std::sync::Arc;
@@ -73,6 +77,15 @@ impl Playing {
             Playing::Right => (false, true),
             Playing::Left => (true, false),
             Playing::Both => (false, false),
+        }
+    }
+
+    /// The hands the computer plays in the player's place, when he listens to his own part.
+    fn in_his_place(self) -> (bool, bool) {
+        match self {
+            Playing::Listen | Playing::Both => (true, true),
+            Playing::Right => (true, false),
+            Playing::Left => (false, true),
         }
     }
 
@@ -275,6 +288,8 @@ pub struct Practice {
     /// Whether a MIDI keyboard is listened to: with none, nothing would ever release a wait, and
     /// the clock does not wait, whatever is chosen.
     keyboard: bool,
+    /// Whether the player listens to his own part, though a keyboard is there.
+    hearing: bool,
     waiter: Waiter,
 }
 
@@ -288,6 +303,7 @@ impl Practice {
             b: None,
             rework: None,
             keyboard: false,
+            hearing: false,
             waiter: Waiter::new(chords),
         }
     }
@@ -296,6 +312,7 @@ impl Practice {
     /// the loop and the keyboard the same. The ladder leads no more, the player's own speed is
     /// back: it opens again where the player now stands.
     pub fn hands_given(&mut self, player: &Player) {
+        self.hearing = false;
         if let Some(led) = self.led.take() {
             player.set_speed(led.own_speed);
         }
@@ -334,6 +351,7 @@ impl Practice {
     /// moved.
     pub fn lead(&mut self, drive: &Drive, player: &Player) {
         let own_speed = self.own_speed(player);
+        self.hearing = false;
         self.led = Some(Led {
             choice: Choice {
                 playing: drive.step.playing,
@@ -357,6 +375,7 @@ impl Practice {
     /// that loop. Also when it led nothing any more (a hand changed): the piece may stand where it
     /// had led it.
     pub fn unlead(&mut self, player: &Player) {
+        self.hearing = false;
         if let Some(led) = self.led.take() {
             player.set_speed(led.own_speed);
         }
@@ -375,11 +394,36 @@ impl Practice {
 
     /// What the clock waits for: the choice, while there is a keyboard to release it.
     fn wait_now(&self) -> Wait {
-        if self.keyboard {
-            self.now().wait_for()
-        } else {
+        if self.played_for_him() {
             Wait::Off
+        } else {
+            self.now().wait_for()
         }
+    }
+
+    /// Whether the computer plays the player's part in his place.
+    pub fn played_for_him(&self) -> bool {
+        self.hearing || !self.keyboard
+    }
+
+    /// The hands whose notes are judged: none while his part is played for him.
+    pub fn judged(&self) -> Playing {
+        if self.played_for_him() {
+            Playing::Listen
+        } else {
+            self.playing()
+        }
+    }
+
+    /// Whether he listens to his own part though a keyboard is there.
+    pub fn hearing(&self) -> bool {
+        self.hearing
+    }
+
+    /// He listens to his own part from now on, or plays it.
+    pub fn set_hearing(&mut self, hearing: bool, player: &Player) {
+        self.hearing = hearing;
+        self.apply(player);
     }
 
     /// A keyboard is listened to, or none any more; true when that changed.
@@ -422,7 +466,10 @@ impl Practice {
 
     /// Puts the choice and the loop on `player`'s output and clock.
     pub fn apply(&self, player: &Player) {
-        let (right, left) = self.now().playing.computer();
+        let (right, left) = match self.now().playing {
+            playing if self.played_for_him() => playing.in_his_place(),
+            playing => playing.computer(),
+        };
         player.hands.set(right, left);
         player.clock.set_wait(self.wait_now());
         player.clock.set_spans(self.spans());
@@ -430,6 +477,7 @@ impl Practice {
 
     pub fn set_playing(&mut self, playing: Playing, player: &Player) {
         self.choice.playing = playing;
+        self.hearing = false;
         self.apply(player);
     }
 

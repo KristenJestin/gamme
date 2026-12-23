@@ -23,6 +23,13 @@ pub const UPDATE: Icon = Icon::Lucide("circle-arrow-down");
 pub const HELP: Icon = Icon::Lucide("circle-question-mark");
 pub const KEYBOARD: Icon = Icon::Lucide("keyboard-music");
 pub const PLUG: Icon = Icon::Lucide("plug");
+pub const DOWN: Icon = Icon::Lucide("chevron-down");
+pub const LISTEN: Icon = Icon::Lucide("headphones");
+pub const OPTIONS: Icon = Icon::Lucide("sliders-horizontal");
+pub const GUIDE: Icon = Icon::Lucide("eye");
+pub const HAND: Icon = Icon::Lucide("hand");
+pub const LIGHT: Icon = Icon::Lucide("sparkles");
+pub const SHOW: Icon = Icon::Lucide("book-open");
 
 gpui_kit::assets::icon_assets!(
     Lucide,
@@ -43,7 +50,14 @@ gpui_kit::assets::icon_assets!(
         CircleArrowDown,
         CircleQuestionMark,
         KeyboardMusic,
-        Plug
+        Plug,
+        ChevronDown,
+        Headphones,
+        SlidersHorizontal,
+        Eye,
+        Hand,
+        Sparkles,
+        BookOpen
     ]
 );
 

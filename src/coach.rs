@@ -15,8 +15,7 @@
 use std::ops::Range;
 
 use crate::judge::{Grade, Judgement};
-use crate::ladder::{CLEAN_RUNS, Ladder, News, STEPS, Step};
-use crate::run_end::measure_name;
+use crate::ladder::{Ladder, News, STEPS, Step};
 
 /// Where the player is with the ladder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,30 +49,6 @@ pub enum Said {
         again: bool,
         learnt: bool,
     },
-}
-
-impl Said {
-    /// In words, the measures named as the score prints them (`names`, in the order of play).
-    pub fn words(&self, names: &[impl AsRef<str>]) -> String {
-        match *self {
-            Said::Fault { grade, measure } => {
-                let what = match grade {
-                    Grade::Wrong => "Wrong key",
-                    Grade::Late => "Late note",
-                    _ => "Missed note",
-                };
-                let measure = measure_name(measure as usize, names);
-                format!("{what} in measure {measure}. The count starts again.")
-            }
-            Said::Clean(n) => match CLEAN_RUNS.saturating_sub(n) {
-                1 => "Clean run! One more passes the step.".to_owned(),
-                left => format!("Clean run! {left} more pass the step."),
-            },
-            Said::Passed { learnt: true, .. } => "Passage learnt!".to_owned(),
-            Said::Passed { again: true, .. } => "Step passed again!".to_owned(),
-            Said::Passed { .. } => "Step passed!".to_owned(),
-        }
-    }
 }
 
 /// What came of what the judge said.
@@ -130,6 +105,7 @@ impl Coach {
     }
 
     /// Whether the player practises the step he stands at, not one he passed.
+    #[cfg(test)]
     pub fn at_standing(&self) -> bool {
         self.ladder.practised() == self.ladder.standing()
     }
@@ -143,6 +119,11 @@ impl Coach {
     /// Practises a step again; none, and nothing done, for one that is not open.
     pub fn practise(&mut self, passage: usize, step: usize) -> Option<Drive> {
         self.ladder.practise(passage, step).then(|| self.climb())
+    }
+
+    /// The step practised, from its start: the count stays.
+    pub fn same_again(&mut self) -> Drive {
+        self.climb()
     }
 
     fn climb(&mut self) -> Drive {
@@ -250,6 +231,7 @@ mod tests {
 
     use super::*;
     use crate::judge::{GRACE_MS, Judge, Moment, Windows, expected};
+    use crate::ladder::CLEAN_RUNS;
     use crate::passages;
     use crate::practice::Playing;
     use crate::timeline::{Hand, Note, Timeline};
@@ -441,10 +423,11 @@ mod tests {
         played.strike(0, true);
         assert!(played.told(&mut coach).changed);
         assert_eq!((coach.ladder().clean(), coach.lost()), (0, 2));
-        assert_eq!(
-            coach.said().unwrap().words(&NONE),
-            "Wrong key in measure 1. The count starts again."
-        );
+        let wrong = Said::Fault {
+            grade: Grade::Wrong,
+            measure: 0,
+        };
+        assert_eq!(coach.said(), Some(wrong));
         played.wrap();
         assert!(played.told(&mut coach).changed);
         assert_eq!(coach.lost(), 0);
@@ -505,7 +488,8 @@ mod tests {
         played.run(&mut coach, false);
         let heard = played.run(&mut coach, false);
         assert_eq!((heard.pause, heard.passed), (true, None));
-        assert_eq!(coach.said().unwrap().words(&NONE), "Step passed again!");
+        let again = matches!(coach.said(), Some(Said::Passed { again: true, .. }));
+        assert!(again, "it was passed already");
         assert_eq!(coach.go_on().measures, 4..8);
         assert!(coach.at_standing());
     }
@@ -524,24 +508,5 @@ mod tests {
         assert_eq!(coach.ladder().clean(), 0);
         assert_eq!(played.run(&mut coach, false), Heard::default());
         assert_eq!(coach.go_on().step, STEPS[0]);
-    }
-
-    #[test]
-    fn what_came_is_said_in_words() {
-        let names = ["1", "2", "1", "2"];
-        let fault = |grade| Said::Fault { grade, measure: 3 }.words(&names);
-        assert_eq!(
-            fault(Grade::Missed),
-            "Missed note in measure 2 (2nd time). The count starts again."
-        );
-        assert!(fault(Grade::Late).starts_with("Late note in"));
-        assert_eq!(
-            Said::Clean(1).words(&names),
-            "Clean run! 2 more pass the step."
-        );
-        assert_eq!(
-            Said::Clean(2).words(&names),
-            "Clean run! One more passes the step."
-        );
     }
 }

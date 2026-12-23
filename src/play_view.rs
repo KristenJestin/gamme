@@ -1,0 +1,660 @@
+//! What stands around the music on the play screen (design §8.1): the top, the one sentence with the
+//! game's figures in its corners, and the row at the bottom. It draws what it is given and says what is
+//! asked ([`Act`]); `play_screen.rs` knows and does.
+
+use std::rc::Rc;
+
+use gpui_design_system::{Button, Icon, Type as _, palette};
+use gpui_kit::*;
+
+use crate::display::{Air, Display as _, Face, surface};
+use crate::icons;
+use crate::instruction::{Ink, Said};
+use crate::ladder::{CLEAN_RUNS, STEPS};
+use crate::piano_here;
+use crate::play_parts::{Choices, One, Picker, PlayButton, ink, narrow, pill, tries};
+use crate::practice::Playing;
+use crate::tally::grouped;
+
+/// The speeds offered, in percent.
+pub const SPEEDS: [u32; 4] = [25, 50, 75, 100];
+
+/// What the screen's controls ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Back,
+    /// Be guided, from where the guide was left.
+    Guide,
+    /// Leave the guide.
+    Choose,
+    Open(Panel),
+    /// Whatever is open over the piece closes.
+    Close,
+    StopRepeating,
+    Connect,
+    Play,
+    Hands(Playing),
+    Speed(u32),
+}
+
+/// What opens over the piece, one at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    /// All the steps: where the player is.
+    Steps,
+    More,
+    Hands,
+    Speed,
+}
+
+pub type OnAct = Rc<dyn Fn(Act, &mut Window, &mut App)>;
+
+/// A click that asks `act`.
+fn asks(on: &OnAct, act: Act) -> impl Fn(&mut Window, &mut App) + 'static {
+    let on = on.clone();
+    move |window, cx| on(act, window, cx)
+}
+
+/// The words of the hands chosen, short in a narrow window.
+pub fn hands_words(playing: Playing, short: bool) -> &'static str {
+    match (playing, short) {
+        (Playing::Right, false) => "Right hand",
+        (Playing::Right, true) => "Right",
+        (Playing::Left, false) => "Left hand",
+        (Playing::Left, true) => "Left",
+        (Playing::Both, false) => "Both hands",
+        (Playing::Both, true) => "Both",
+        (Playing::Listen, false) => "Just listen",
+        (Playing::Listen, true) => "Listen",
+    }
+}
+
+/// "Half speed", "60 % speed".
+pub fn speed_words(percent: u32) -> String {
+    match percent {
+        50 => "Half speed".to_owned(),
+        100 => "Full speed".to_owned(),
+        percent => format!("{percent} % speed"),
+    }
+}
+
+/// The hands that can be chosen: without a piano, only what there is to hear.
+pub fn hands_offered(piano: bool) -> &'static [Playing] {
+    const OFFERED: [Playing; 4] = [
+        Playing::Right,
+        Playing::Left,
+        Playing::Both,
+        Playing::Listen,
+    ];
+    match piano {
+        true => &OFFERED,
+        false => &OFFERED[..3],
+    }
+}
+
+/// The top of the screen.
+pub struct Top {
+    pub title: SharedString,
+    /// Whether the piece has a guide, and whether it leads; none without one.
+    pub guided: Option<bool>,
+}
+
+pub fn top(top: Top, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
+    let p = palette(cx);
+    let (air, short) = (Air::of(window), narrow(window));
+    let back = {
+        let go = asks(on, Act::Back);
+        Button::quiet("play-back", "Home")
+            .leading(Icon::Previous)
+            .tooltip("Back to the home page (Escape)")
+            .on_click(move |_, window, cx| go(window, cx))
+    };
+    let title = (!short).then(|| {
+        div()
+            .id("play-title")
+            .aria_label(top.title.clone())
+            .min_w_0()
+            .face(Face(15., 22.))
+            .medium()
+            .text_color(p.text)
+            .truncate()
+            .child(top.title)
+            .test_support()
+    });
+    let ways = top.guided.map(|guided| {
+        let on = on.clone();
+        let one = |id, label: &'static str| One {
+            id,
+            label: label.into(),
+            hands: None,
+        };
+        let ways = vec![
+            one("play-guide", "Guide me"),
+            one("rail-leave", "I\u{2019}ll choose"),
+        ];
+        Choices::new(
+            "play-way",
+            "How you play the piece",
+            ways,
+            usize::from(!guided),
+            move |at, window, cx| on([Act::Guide, Act::Choose][at], window, cx),
+        )
+    });
+    let more = {
+        let go = asks(on, Act::Open(Panel::More));
+        Button::quiet("play-more", "More")
+            .leading(icons::OPTIONS)
+            .on_click(move |_, window, cx| go(window, cx))
+    };
+    let side = || div().flex_1().min_w_0().flex().items_center().gap(px(6.));
+    div()
+        .id("play-top")
+        .flex_none()
+        .w_full()
+        .h(px(air.pick([48., 60., 60., 60.])))
+        .px(px(20.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(side().child(back).children(title))
+        .children(ways)
+        .child(
+            side()
+                .justify_end()
+                .children(piano_here::chip(false, asks(on, Act::Connect), cx))
+                .child(more),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// What the game counts, beside the sentence.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Figures {
+    pub points: u64,
+    pub row: u32,
+    pub longest: u32,
+    /// The whole piece is played: what its points are compared with, at this speed.
+    pub whole: Option<Best>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Best {
+    None,
+    /// One was never kept for one hand alone.
+    OneHand,
+    Of(u64),
+}
+
+/// The line under the points, and whether it is good news.
+fn best_words(figures: &Figures) -> Option<(String, bool)> {
+    match figures.whole? {
+        Best::OneHand => None,
+        Best::None => Some(("No best score yet".to_owned(), false)),
+        Best::Of(best) if figures.points > best => Some(("New best score".to_owned(), true)),
+        Best::Of(best) => Some((format!("Best: {}", grouped(best)), false)),
+    }
+}
+
+/// The sentence and what goes with it.
+pub struct Coach {
+    pub said: Said,
+    /// The times in a row without a mistake, and the bars of the part; none out of the guide.
+    pub tries: Option<(u32, usize)>,
+    /// The step played, from 0; none out of the guide.
+    pub step: Option<usize>,
+    pub repeating: bool,
+    /// None where nothing is counted.
+    pub figures: Option<Figures>,
+    /// What could not be saved.
+    pub unsaved: Option<AnyElement>,
+}
+
+/// "2 of 3 times without a mistake", "These 4 bars, 3 times without a mistake".
+pub fn tries_words(clean: u32, bars: usize) -> String {
+    match (clean, bars) {
+        (0, 1) => format!("This bar, {CLEAN_RUNS} times without a mistake"),
+        (0, bars) => format!("These {bars} bars, {CLEAN_RUNS} times without a mistake"),
+        (clean, _) => format!("{clean} of {CLEAN_RUNS} times without a mistake"),
+    }
+}
+
+const SENTENCE: [Face; 4] = [
+    Face(23., 29.),
+    Face(26., 33.),
+    Face(34., 42.),
+    Face(40., 48.),
+];
+const LINE: [Face; 4] = [
+    Face(14., 20.),
+    Face(14.5, 22.),
+    Face(16., 24.),
+    Face(16., 24.),
+];
+
+/// A figure with its word, larger than it.
+fn figure(value: String, word: &'static str, value_ink: Hsla, air: Air) -> Div {
+    let (size, high) = air.pick([(19., 29.), (22., 33.), (26., 40.), (34., 46.)]);
+    div()
+        .flex()
+        .items_baseline()
+        .gap(px(4.))
+        .child(
+            div()
+                .face(Face(size, high))
+                .semibold()
+                .text_color(value_ink)
+                .child(value),
+        )
+        .child(word)
+}
+
+/// The two corners: the points on the left, the right keys in a row on the right. Under two in a row,
+/// the longest row is said instead: never a zero.
+fn corners(figures: &Figures, window: &Window, cx: &App) -> [Stateful<Div>; 2] {
+    let (p, air) = (palette(cx), Air::of(window));
+    let far = px(if narrow(window) { 24. } else { 44. });
+    let corner = |id: &'static str, said: String| {
+        div()
+            .id(id)
+            .aria_label(SharedString::from(said))
+            .absolute()
+            .top(px(air.pick([0., 0., 10., 12.])))
+            .face(air.pick([
+                Face(14., 17.),
+                Face(15., 18.),
+                Face(15., 18.),
+                Face(18., 22.),
+            ]))
+            .whitespace_nowrap()
+            .text_color(p.mute)
+    };
+    let points = grouped(figures.points);
+    let best = best_words(figures);
+    let left = corner("play-points", format!("{points} points"))
+        .left(far)
+        .child(figure(points, "points", p.text, air))
+        .children(best.map(|(words, new)| match new {
+            true => div().text_color(p.ok).semibold().child(words),
+            false => div().child(words),
+        }));
+    let (row, longest) = (figures.row, figures.longest);
+    let right = match (row, longest) {
+        (2.., _) => {
+            let hot = match row >= 10 {
+                true => ink(crate::timeline::Hand::Right, &p),
+                false => p.text,
+            };
+            corner("play-row", format!("{row} in a row")).child(figure(
+                row.to_string(),
+                "in a row",
+                hot,
+                air,
+            ))
+        }
+        (_, 2..) => {
+            let words = format!("Longest: {longest} in a row");
+            corner("play-row", words.clone()).child(words)
+        }
+        _ => corner("play-row", String::new()),
+    };
+    [left, right.right(far)]
+}
+
+pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
+    let (p, air) = (palette(cx), Air::of(window));
+    let words = SharedString::from(coach.said.sentence());
+    let inks: Vec<(std::ops::Range<usize>, HighlightStyle)> = coach
+        .said
+        .title
+        .iter()
+        .scan(0, |from, (words, of)| {
+            let range = *from..*from + words.len();
+            *from = range.end;
+            Some((range, *of))
+        })
+        .filter_map(|(range, of)| {
+            let color = match of {
+                Ink::Plain => return None,
+                Ink::Of(hand) => ink(hand, &p),
+                Ink::Wrong => p.fail,
+            };
+            Some((range, HighlightStyle::color(color)))
+        })
+        .collect();
+    let sentence = div()
+        .id("play-sentence")
+        .aria_label(words.clone())
+        .max_w_full()
+        .face(air.pick(SENTENCE))
+        .semibold()
+        .text_color(p.text)
+        .child(StyledText::new(words).with_highlights(inks))
+        .test_support();
+    let line = div()
+        .id("play-line")
+        .aria_label(SharedString::from(coach.said.line.clone()))
+        .child(coach.said.line)
+        .test_support();
+    let connect = coach.said.connect.then(|| {
+        let go = asks(on, Act::Connect);
+        Button::quiet("play-connect", "Connect a piano")
+            .on_click(move |_, window, cx| go(window, cx))
+    });
+    let count = coach.tries.map(|(clean, bars)| {
+        let words = SharedString::from(tries_words(clean, bars));
+        div()
+            .id("play-tries")
+            .aria_label(words.clone())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .whitespace_nowrap()
+            .child(tries(clean, &p))
+            .child(words)
+            .test_support()
+    });
+    let step = coach.step.map(|step| {
+        let label = format!("Step {} of {}", step + 1, STEPS.len());
+        let glyphs = (None, Some(icons::DOWN));
+        pill(
+            "play-step",
+            label,
+            glyphs,
+            &p,
+            asks(on, Act::Open(Panel::Steps)),
+        )
+    });
+    let stop = coach.repeating.then(|| {
+        let glyphs = (Some(Icon::Close), None);
+        let go = asks(on, Act::StopRepeating);
+        pill("play-stop-repeating", "Stop repeating", glyphs, &p, go)
+    });
+    let corners = coach
+        .figures
+        .as_ref()
+        .map(|figures| corners(figures, window, cx).map(|corner| corner.test_support()));
+    let (over, under, side) = air.pick([
+        (0., 4., 20.),
+        (0., 8., 20.),
+        (10., 16., 24.),
+        (10., 16., 24.),
+    ]);
+    div()
+        .id("play-coach")
+        .relative()
+        .flex_none()
+        .w_full()
+        .pt(px(over))
+        .pb(px(under))
+        .px(px(side))
+        .flex()
+        .flex_col()
+        .items_center()
+        .text_center()
+        .children(corners.into_iter().flatten())
+        .child(sentence)
+        .child(
+            div()
+                .mt(px(air.pick([1., 3., 8., 8.])))
+                .max_w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap_x(px(22.))
+                .gap_y(px(6.))
+                .face(air.pick(LINE))
+                .text_color(p.mute)
+                .child(line)
+                .children(connect)
+                .children(count)
+                .children(step)
+                .children(stop),
+        )
+        .children(coach.unsaved)
+        .test_support()
+        .into_any_element()
+}
+
+/// What the numbers on the notes are, for who never read any: the fingers, over the falling notes.
+pub fn fingers(cx: &App) -> AnyElement {
+    let p = palette(cx);
+    let skin = gpui_design_system::color::mix(surface(&p), p.acc, 0.35);
+    // The thumb, then the four others: how high each starts, and how long it is.
+    let finger = |(at, (top, long)): (usize, (f32, f32))| {
+        div()
+            .absolute()
+            .left(px(at as f32 * 15.))
+            .top(px(top))
+            .w(px(13.))
+            .h(px(long))
+            .rounded(px(6.5))
+            .bg(skin)
+            .text_center()
+            .face(Face(10., 13.))
+            .semibold()
+            .text_color(p.text)
+            .child((at + 1).to_string())
+    };
+    let long = [(34., 34.), (9., 44.), (2., 48.), (7., 44.), (18., 36.)];
+    let hand = div()
+        .relative()
+        .flex_none()
+        .w(px(73.))
+        .h(px(76.))
+        .child(
+            div()
+                .absolute()
+                .left(px(12.))
+                .top(px(44.))
+                .w(px(61.))
+                .h(px(32.))
+                .rounded(px(12.))
+                .bg(skin),
+        )
+        .children(long.into_iter().enumerate().map(finger));
+    div()
+        .id("play-fingers")
+        .aria_label("Numbers are fingers")
+        .absolute()
+        .top(px(12.))
+        .right(px(16.))
+        .flex()
+        .items_center()
+        .gap(px(18.))
+        .pl(px(16.))
+        .pr(px(20.))
+        .py(px(12.))
+        .rounded(px(16.))
+        .bg(surface(&p))
+        .border_1()
+        .border_color(p.line2)
+        .face(Face(14., 21.))
+        .text_color(p.mute)
+        .child(hand)
+        .child(
+            div()
+                .w(px(142.))
+                .child(
+                    div()
+                        .semibold()
+                        .text_color(p.text)
+                        .child("Numbers are fingers"),
+                )
+                .child("1 is the thumb, 5 the little finger, on both hands."),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// The row at the bottom.
+pub struct Bar {
+    pub playing: bool,
+    /// The word of the play button, where it does not only play or pause.
+    pub word: Option<&'static str>,
+    pub soft: bool,
+    /// The bar the piece is in, as the music prints it, and how many it has.
+    pub at: (String, usize),
+    /// How far the piece is, from 0 to 1.
+    pub gone: f32,
+    pub hands: Playing,
+    pub guided: bool,
+    pub piano: bool,
+    pub speed: u32,
+}
+
+pub fn bar(bar: Bar, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
+    let p = palette(cx);
+    let (air, short) = (Air::of(window), narrow(window));
+    let play = PlayButton::new(bar.playing, bar.word, bar.soft, asks(on, Act::Play));
+    let (at, count) = bar.at;
+    let place = div()
+        .id("transport-position")
+        .aria_label(SharedString::from(format!("Bar {at} of {count}")))
+        .flex()
+        .gap(px(4.))
+        .face(Face(14., 20.))
+        .medium()
+        .whitespace_nowrap()
+        .text_color(p.text)
+        .child(format!("Bar {at}"))
+        .child(div().text_color(p.faint).child(format!("of {count}")))
+        .test_support();
+    let offered = hands_offered(bar.piano);
+    // Without a piano, what is heard when nothing is played is both hands.
+    let shown = match bar.hands {
+        Playing::Listen if !bar.piano => Playing::Both,
+        hands => hands,
+    };
+    let hands = match bar.guided {
+        true => Picker::new(
+            "transport-hands",
+            hands_words(shown, false),
+            asks(on, Act::Open(Panel::Hands)),
+        )
+        .about(Some("Guided:"))
+        .hands(shown)
+        .into_any_element(),
+        false => {
+            let ids = [
+                "transport-hands-right",
+                "transport-hands-left",
+                "transport-hands-both",
+                "transport-hands-listen",
+            ];
+            let of = offered.iter().zip(ids).map(|(&hands, id)| One {
+                id,
+                label: hands_words(hands, short).into(),
+                hands: (hands != Playing::Listen).then_some(hands),
+            });
+            let chosen = offered.iter().position(|&hands| hands == shown);
+            let on = on.clone();
+            let about = if bar.piano { "You play" } else { "You hear" };
+            let choices = Choices::new(
+                "transport-hands",
+                about,
+                of.collect(),
+                chosen.unwrap_or(0),
+                move |at, window, cx| on(Act::Hands(offered[at]), window, cx),
+            );
+            let about = (!short).then(|| {
+                div()
+                    .face(Face(15., 22.))
+                    .whitespace_nowrap()
+                    .text_color(p.mute)
+                    .child(about)
+            });
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .children(about)
+                .child(choices)
+                .into_any_element()
+        }
+    };
+    let speed = Picker::new(
+        "transport-speed",
+        speed_words(bar.speed),
+        asks(on, Act::Open(Panel::Speed)),
+    )
+    .about((!short).then_some("Speed"));
+    let side = || div().flex_1().flex().items_center();
+    let (inside, between) = if short { (18., 12.) } else { (28., 20.) };
+    div()
+        .id("transport")
+        .relative()
+        .flex_none()
+        .w_full()
+        .h(px(air.pick([56., 62., 72., 72.])))
+        .px(px(inside))
+        .flex()
+        .items_center()
+        .gap(px(between))
+        .bg(p.bg)
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(5.))
+                .bg(p.card2)
+                .child(div().h_full().w(relative(bar.gone.clamp(0., 1.))).bg(p.acc)),
+        )
+        .child(side().gap(px(16.)).child(play).child(place))
+        .child(hands)
+        .child(side().justify_end().child(speed))
+        .test_support()
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use super::{Best, Figures, best_words, hands_offered, speed_words, tries_words};
+    use crate::practice::Playing;
+
+    #[test]
+    fn the_tries_are_said_with_their_marks_and_never_as_a_zero() {
+        assert_eq!(tries_words(0, 4), "These 4 bars, 3 times without a mistake");
+        assert_eq!(tries_words(0, 1), "This bar, 3 times without a mistake");
+        assert_eq!(tries_words(2, 4), "2 of 3 times without a mistake");
+    }
+
+    #[test]
+    fn the_whole_piece_is_compared_with_its_best_at_its_speed() {
+        let of = |points, whole| {
+            best_words(&Figures {
+                points,
+                whole,
+                ..Figures::default()
+            })
+        };
+        assert_eq!(of(500, None), None, "a step has no best");
+        assert_eq!(of(500, Some(Best::OneHand)), None);
+        assert_eq!(
+            of(0, Some(Best::None)),
+            Some(("No best score yet".to_owned(), false))
+        );
+        assert_eq!(
+            of(500, Some(Best::Of(500))),
+            Some(("Best: 500".to_owned(), false))
+        );
+        assert_eq!(
+            of(501, Some(Best::Of(500))),
+            Some(("New best score".to_owned(), true))
+        );
+    }
+
+    #[test]
+    fn without_a_piano_there_are_only_hands_to_hear() {
+        assert!(!hands_offered(false).contains(&Playing::Listen));
+        assert_eq!(hands_offered(true).len(), 4);
+        assert_eq!(speed_words(50), "Half speed");
+        assert_eq!(speed_words(60), "60 % speed");
+    }
+}
