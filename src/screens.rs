@@ -90,7 +90,7 @@ impl Screens {
     }
 
     /// The home screen, on what the window shares.
-    fn with(
+    pub fn with(
         shelf: Entity<Shelf>,
         updates: Entity<Updates>,
         ports: Arc<dyn Ports>,
@@ -159,6 +159,11 @@ impl Screens {
         }
         let (ports, midi_in) = (self.ports.clone(), self.midi_in.clone());
         let screen = cx.new(|cx| PlayScreen::new(opening, ports, &midi_in, window, cx));
+        self.show(screen, cx);
+    }
+
+    /// A piece's screen, until its way back is asked for.
+    pub fn show(&mut self, screen: Entity<PlayScreen>, cx: &mut Context<Self>) {
         let back = cx.subscribe(&screen, |this, _, play_screen::Back, cx| this.home(cx));
         self.screen = Screen::Play {
             screen,
@@ -190,11 +195,16 @@ impl Screens {
     }
 
     fn home(&mut self, cx: &mut Context<Self>) {
+        let saving = match &self.screen {
+            Screen::Play { screen, .. } => screen.read(cx).saving(),
+            _ => Vec::new(),
+        };
         // The play screen goes, and its piano with it.
         self.screen = Screen::Home;
         self.updates
             .update(cx, |updates, cx| updates.set_playing(false, cx));
-        self.shelf.update(cx, |shelf, cx| shelf.refresh(cx));
+        self.shelf
+            .update(cx, |shelf, cx| shelf.refresh_after(saving, cx));
         if let Some(daily) = daily::current(cx) {
             daily.update(cx, |daily, cx| daily.leave(cx));
         }

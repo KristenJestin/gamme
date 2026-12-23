@@ -649,6 +649,8 @@ pub struct PlayScreen {
     /// The highest number heard of each kind of save. Shared with those on their way, which may end
     /// once the screen is gone.
     heard: Rc<Cell<[u64; Unsaved::COUNT]>>,
+    /// See [`PlayScreen::saving`]; those written since are still there.
+    saving: Vec<async_channel::Receiver<()>>,
     /// Where the piece's progress is kept; none without a home.
     store: Option<Store>,
     /// What was kept of the piece, read with it and brought up to date by what is done here: where
@@ -673,6 +675,9 @@ pub struct PlayScreen {
     /// Whether a keyboard is listened to, for the wait.
     midi_in: MidiIn,
     focus: FocusHandle,
+    /// What the saves asked for from now on wait for before they write: its closing.
+    #[cfg(test)]
+    held: Option<async_channel::Receiver<()>>,
 }
 
 /// A choice on its way to the library: the latest one only, written one at a time and in the
@@ -859,6 +864,7 @@ impl PlayScreen {
             hands_kept: Arc::default(),
             asked: Rc::default(),
             heard: Rc::default(),
+            saving: Vec::new(),
             store,
             progress: Progress::default(),
             runs: 0,
@@ -870,6 +876,8 @@ impl PlayScreen {
             unsaved: Vec::new(),
             midi_in: midi_in.clone(),
             focus,
+            #[cfg(test)]
+            held: None,
         }
     }
 
@@ -1611,7 +1619,7 @@ impl PlayScreen {
     /// may be heard in any order: an older one changes nothing of what a newer one said. The app
     /// quitting waits for it, for as long as GPUI lets it.
     fn save<T: Send + 'static>(
-        &self,
+        &mut self,
         what: Unsaved,
         write: impl FnOnce() -> Written<T> + Send + 'static,
         saved: impl FnOnce(&mut Self, T) + 'static,
@@ -1623,14 +1631,20 @@ impl PlayScreen {
         let from = library.cloned();
         // Closed once written, whatever came of it.
         let (writing, over) = async_channel::bounded::<()>(1);
+        self.saving.retain(|over| !over.is_closed());
+        self.saving.push(over.clone());
         let quit = App::on_app_quit(cx, move |_| {
             let over = over.clone();
             async move {
                 over.recv().await.ok();
             }
         });
+        #[cfg(test)]
+        let held = self.held.clone();
         let written = cx.background_executor().spawn(async move {
             let _writing = writing;
+            #[cfg(test)]
+            tests::let_go(held).await;
             let (number, written) = write()?;
             let written = written.map_err(|error| {
                 eprintln!("gamme: {what:?} not saved: {error}");
@@ -1895,16 +1909,23 @@ impl PlayScreen {
         );
     }
 
-    /// Keeps the run that ended since the transport's last tick, or the warm-up whose last note was
-    /// just found, before this screen goes.
+    /// Keeps the run that ended or the step passed since the transport's last tick, or the warm-up
+    /// whose last note was just found, before this screen goes.
     fn look_at_the_end(&mut self, cx: &mut Context<Self>) {
         self.end_if_all_found(cx);
         if let State::Ready(ready) = &self.state {
             ready.transport.update(cx, Transport::leave);
         }
+        self.tell_rail(cx);
     }
 
-    /// Asks for the way back, the run that just ended kept first: the window drops this screen as it
+    /// The saves not written yet: each closes once it is, whatever came of it.
+    pub fn saving(&self) -> Vec<async_channel::Receiver<()>> {
+        let on_their_way = self.saving.iter().filter(|over| !over.is_closed());
+        on_their_way.cloned().collect()
+    }
+
+    /// Asks for the way back, what just ended kept first: the window drops this screen as it
     /// hears it.
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.look_at_the_end(cx);
@@ -2425,7 +2446,7 @@ mod tests {
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         AppContext as _, Bounds, ElementId, Entity, Pixels, ScrollDelta, ScrollWheelEvent,
-        SharedString, TestAppContext, VisualTestContext, point, px, size,
+        SharedString, TestAppContext, VisualTestContext, WeakEntity, point, px, size,
     };
 
     use super::{
@@ -2451,12 +2472,22 @@ mod tests {
     use crate::repositories::Needs;
     use crate::score::Score;
     use crate::score_view::{LitInk, ScoreView};
+    use crate::screens::Screens;
+    use crate::shelf::Shelf;
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::spelling::NoteNames;
     use crate::timeline::{Hand, Note, PartHand, Timeline};
     use crate::transport::Transport;
+    use crate::updates::Updates;
     use crate::warm_up::{FOUND, Read, Status, WarmUp};
     use crate::{passages, pixel, theme};
+
+    /// A save held by its test waits here.
+    pub(super) async fn let_go(held: Option<async_channel::Receiver<()>>) {
+        if let Some(held) = held {
+            held.recv().await.ok();
+        }
+    }
 
     /// No sound and no download: the tests move the clock themselves.
     struct Nothing;
@@ -2889,6 +2920,24 @@ mod tests {
 
         /// [`Table::run`], the machine doing nothing for `stall` of real time before each tick.
         fn run_on_a_machine_that_stalls(&mut self, wrong: bool, stall: Duration) {
+            self.run_but_its_last_tick(wrong, stall);
+            std::thread::sleep(stall);
+            self.tick();
+        }
+
+        /// The run is over, and the tick that says so has not come.
+        fn run_but_its_last_tick(&mut self, wrong: bool, stall: Duration) {
+            self.play_its_notes(wrong);
+            std::thread::sleep(stall);
+            self.tick();
+            let (_, _, led) = self.played();
+            let (_, last) = led.expect("the ladder leads");
+            let end = (last + 1) as f64 * MEASURE;
+            self.go_to(end + 200.);
+        }
+
+        /// The notes of the passage, up to its last: the run is not over.
+        fn play_its_notes(&mut self, wrong: bool) {
             let (playing, _, led) = self.played();
             let (first, last) = led.expect("the ladder leads");
             for beat in (first * 4..(last + 1) * 4).filter(|beat| beat % 4 != 0) {
@@ -2902,12 +2951,48 @@ mod tests {
                     }
                 }
             }
-            std::thread::sleep(stall);
-            self.tick();
-            let end = (last + 1) as f64 * MEASURE;
-            self.go_to(end + 200.);
-            std::thread::sleep(stall);
-            self.tick();
+        }
+
+        /// The saves asked for from now on write nothing until what this gives is dropped.
+        fn hold_saves(&mut self) -> async_channel::Sender<()> {
+            let (hold, held) = async_channel::bounded(1);
+            self.screen
+                .update(self.cx, |screen, _| screen.held = Some(held));
+            hold
+        }
+
+        /// The piece on the window's own screens, the home screen behind it.
+        fn over_home(self) -> OverHome<'a> {
+            let Table {
+                screen,
+                store,
+                id,
+                cx,
+                home,
+            } = self;
+            let library = Library::at(home.path().join("library"));
+            let kept = store.clone();
+            let shelf = cx.new(|cx| Shelf::with(Some(library), None, Some(kept), cx));
+            let updates = cx.new(|cx| Updates::new(None, None, false, cx));
+            let ports = Arc::new(FakePorts::new(&[], &[]));
+            let midi_in = MidiIn::start(ports.clone(), || None);
+            let (piece, listed) = (screen.downgrade(), shelf.clone());
+            cx.update(|window, cx| {
+                window.replace_root(cx, |window, cx| {
+                    let mut screens = Screens::with(listed, updates, ports, midi_in, window, cx);
+                    screens.show(screen, cx);
+                    screens
+                })
+            });
+            cx.run_until_parked();
+            OverHome {
+                piece,
+                shelf,
+                store,
+                id,
+                cx,
+                _home: home,
+            }
         }
 
         fn playing(&mut self) -> bool {
@@ -3083,6 +3168,33 @@ mod tests {
             near(band.left(), left + measure.area.left * k);
             near(band.right(), left + measure.area.right * k);
             wide
+        }
+    }
+
+    /// A piece on the window's screens, which drop it as it is left.
+    struct OverHome<'a> {
+        piece: WeakEntity<PlayScreen>,
+        shelf: Entity<Shelf>,
+        store: Store,
+        id: String,
+        cx: &'a mut VisualTestContext,
+        _home: tempfile::TempDir,
+    }
+
+    impl OverHome<'_> {
+        /// The piece is left by `leave`, and what can be done without another tick is.
+        fn left(&mut self, leave: impl FnOnce(&mut Self)) {
+            leave(self);
+            self.cx.run_until_parked();
+            assert!(self.piece.upgrade().is_none(), "the screen is gone");
+        }
+
+        /// The piece's stars, as the home screen has them.
+        fn stars(&mut self) -> u8 {
+            let id = &self.id;
+            self.shelf.read_with(self.cx, |shelf, _| {
+                shelf.glances.get(id).map_or(0, |glance| glance.stars)
+            })
         }
     }
 
@@ -3854,6 +3966,113 @@ mod tests {
             .update(table.cx, |screen, cx| screen.keep_run(&summary, cx));
         table.quit();
         assert_eq!(table.store.load(&table.id).history.len(), 2);
+    }
+
+    /// The piece left by `leave`, its run written only once the home screen has read the stars:
+    /// they are the new ones there all the same, with nothing else done.
+    fn new_stars_at_home(
+        table: Table<'_>,
+        hold: async_channel::Sender<()>,
+        leave: impl FnOnce(&mut OverHome<'_>),
+    ) {
+        let mut over = table.over_home();
+        over.left(leave);
+        assert_eq!(over.stars(), 0, "read before the run is written");
+        drop(hold);
+        over.cx.run_until_parked();
+        assert_eq!(over.store.load(&over.id).stars, 3, "the run is lost");
+        assert_eq!(over.stars(), 3, "the home screen has the old stars");
+    }
+
+    #[gpui_kit::test]
+    fn the_stars_of_a_run_that_ends_as_the_piece_is_left_are_on_the_home_screen(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        let hold = table.hold_saves();
+        new_stars_at_home(table, hold, |over| over.cx.simulate_keystrokes("escape"));
+    }
+
+    #[gpui_kit::test]
+    fn the_stars_of_a_run_whose_end_was_seen_are_on_the_home_screen(cx: &mut TestAppContext) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        let hold = table.hold_saves();
+        table.tick();
+        // Not by a key: the first Escape is the end's own, which it closes.
+        new_stars_at_home(table, hold, |over| {
+            let piece = over.piece.upgrade().unwrap();
+            piece.update(over.cx, |screen, cx| screen.leave(cx));
+        });
+    }
+
+    /// The third clean run of the first step is over, and the tick that says so has not come.
+    fn as_a_step_is_passed(cx: &mut TestAppContext) -> Table<'_> {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        table.run(false);
+        table.run(false);
+        table.run_but_its_last_tick(false, Duration::ZERO);
+        assert_eq!(table.clean(), 2, "not seen yet");
+        assert!(table.store.load(&table.id).ladder.is_empty());
+        table
+    }
+
+    /// Its notes are all played, but the passage is not over.
+    #[gpui_kit::test]
+    fn a_step_not_passed_yet_is_not_kept_as_the_piece_is_left(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.press("space");
+        table.run(false);
+        table.run(false);
+        table.play_its_notes(false);
+        let mut over = table.over_home();
+        over.left(|over| over.cx.simulate_keystrokes("escape"));
+        assert!(over.store.load(&over.id).ladder.is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_run_left_midway_is_not_kept(cx: &mut TestAppContext) {
+        let mut table = before_a_whole_run(cx);
+        table.press("space");
+        table.tick();
+        let clock = table.clock();
+        let half = table
+            .transport()
+            .read_with(table.cx, |t, _| t.player().timeline.duration_ms() / 2.);
+        table.go_to(half);
+        assert!(clock.playing());
+        let mut over = table.over_home();
+        over.left(|over| over.cx.simulate_keystrokes("escape"));
+        let kept = over.store.load(&over.id);
+        assert_eq!((kept.history.len(), kept.stars), (0, 0));
+    }
+
+    fn assert_step_kept(store: &Store, id: &str) {
+        let kept = store.load(id).ladder;
+        let steps: Vec<u32> = kept.get("1-4").into_iter().flatten().copied().collect();
+        assert_eq!(steps, [0], "the step is lost");
+    }
+
+    #[gpui_kit::test]
+    fn escape_within_the_tick_that_passes_a_step_keeps_it(cx: &mut TestAppContext) {
+        let mut over = as_a_step_is_passed(cx).over_home();
+        over.left(|over| over.cx.simulate_keystrokes("escape"));
+        assert_step_kept(&over.store, &over.id);
+    }
+
+    #[gpui_kit::test]
+    fn the_way_back_within_the_tick_that_passes_a_step_keeps_it(cx: &mut TestAppContext) {
+        let mut over = as_a_step_is_passed(cx).over_home();
+        over.left(|over| over.cx.update(|window, cx| window.click("play-back", cx)));
+        assert_step_kept(&over.store, &over.id);
+    }
+
+    #[gpui_kit::test]
+    fn the_window_closed_within_the_tick_that_passes_a_step_keeps_it(cx: &mut TestAppContext) {
+        let mut table = as_a_step_is_passed(cx);
+        table.cx.simulate_close();
+        table.quit();
+        assert_step_kept(&table.store, &table.id);
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when

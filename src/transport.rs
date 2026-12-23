@@ -478,10 +478,10 @@ impl Transport {
         self.look_at_the_end(before, cx);
     }
 
-    /// The piece is about to be left, and no tick comes any more: a run that ended since the last one
-    /// is kept.
+    /// The piece is about to be left, and no tick comes any more: what happened since the last one is
+    /// looked at, a run that ended or a pass of the ladder's.
     pub fn leave(&mut self, cx: &mut Context<Self>) {
-        self.look_at_the_end(PlayedBy::now(&self.player.clock), cx);
+        self.look(cx);
     }
 
     /// Plays what the ladder asks, from its first measure, with a judge of its own.
