@@ -231,9 +231,6 @@ const HANDS_SHARE: f32 = 0.2;
 /// hands together.
 const LOW: Pixels = px(720.);
 
-/// Under this width, the views and the switch beside them leave what is not saved no room to be read.
-const NARROW: Pixels = px(900.);
-
 /// What the panel says of hands kept that do not fit the piece.
 const HANDS_UNFIT: &str =
     "The hands saved for this piece do not fit this score, so they were not used.";
@@ -1517,8 +1514,8 @@ impl PlayScreen {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // In the place of the status, beside the views or beside the way back: the piece keeps its
-        // room. A window too narrow for it cuts it.
+        // Beside the way back, or in the place of the status when there is no score: the piece keeps
+        // its room. A window too narrow for it cuts it.
         let unsaved = |lines: usize, line: DefiniteLength| {
             self.unsaved.last().map(|(_, said)| {
                 div()
@@ -1533,11 +1530,10 @@ impl PlayScreen {
                     .test_support()
             })
         };
-        let beside = |unsaved| div().flex_1().min_w_0().child(unsaved);
         let scored = matches!(&self.state, State::Ready(ready) if ready.score.is_some());
-        let narrow = scored && window.viewport_size().width < NARROW;
-        // Two lines of it are no higher than the button.
-        let above = narrow.then(|| unsaved(2, px(15.).into())).flatten();
+        // Not beside the views: the switch that comes there leaves it no room to be read. Two lines of
+        // it are no higher than the button.
+        let above = scored.then(|| unsaved(2, px(15.).into())).flatten();
         // In a row of its own, the button keeps its size rather than the header's width.
         let crumb = div()
             .w_full()
@@ -1545,7 +1541,7 @@ impl PlayScreen {
             .items_center()
             .gap(space::LG)
             .child(back)
-            .children(above.map(beside));
+            .children(above.map(|unsaved| div().flex_1().min_w_0().child(unsaved)));
         let mut header = PageHeader::new("play-header", self.title.clone())
             .crumb(crumb)
             .path(file);
@@ -1597,22 +1593,13 @@ impl PlayScreen {
                 });
                 header = header.below(
                     div()
-                        // Not as wide as what it says: what is not saved wraps in it.
-                        .w_full()
                         .flex()
                         .items_center()
                         // The switch's height: the row keeps it as it comes and goes.
                         .min_h(px(32.))
                         .gap(space::LG)
                         .child(views)
-                        .children(back)
-                        // Two lines of it are no higher than the views.
-                        .children(
-                            (!narrow)
-                                .then(|| unsaved(2, px(16.).into()))
-                                .flatten()
-                                .map(beside),
-                        ),
+                        .children(back),
                 );
             }
             // A score without a note has no part to give.
@@ -3726,7 +3713,7 @@ mod tests {
     /// Not only its room: how many lines the whole of it takes there. The letters of the tests are
     /// wider than those of the window.
     #[gpui_kit::test]
-    fn what_is_not_saved_is_read_to_its_end_beside_the_switch(cx: &mut TestAppContext) {
+    fn what_is_not_saved_is_read_to_its_end_with_the_switch_there(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
         for (width, height) in [(900., 560.), (1000., 700.), (1100., 700.)] {
             table.resize(width, height);
@@ -3787,7 +3774,7 @@ mod tests {
         assert_eq!(height(longest()), one * 2.);
     }
 
-    /// A long sentence, where the least room is left to it.
+    /// A long sentence, over the views and the switch.
     #[gpui_kit::test]
     fn what_is_not_saved_takes_no_room_from_the_piece(cx: &mut TestAppContext) {
         let mut table = at_the_last_step(cx);
@@ -3803,8 +3790,8 @@ mod tests {
         let said = table.bounds("play-unsaved");
         let back = table.bounds("play-notes-back");
         assert!(
-            said.right() <= px(900.) && said.left() >= back.right(),
-            "{said:?} after {back:?}"
+            said.right() <= px(900.) && said.bottom() <= back.top(),
+            "{said:?} over {back:?}"
         );
         assert_eq!(table.bounds("score-scroll"), place);
     }
