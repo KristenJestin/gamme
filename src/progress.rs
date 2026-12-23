@@ -32,8 +32,8 @@
 //! - **What cannot be read** never loses the piece nor stops a run: a file that is not JSON, or
 //!   whose parts are not what they should be, shows what could be read and nothing more. Before
 //!   the next change replaces it, its content is kept beside it as
-//!   `<id>.json.unreadable-<seconds>` (then `-2`, `-3`… for others of the same second). Keys
-//!   this version does not know are written back as they were. A file of a newer format
+//!   `<id>.json.unreadable-<seconds>` (then `-2`, `-3`… for others of the same second), once
+//!   for the same content, however many changes fail after it. Keys this version does not know are written back as they were. A file of a newer format
 //!   (`version` above [`FORMAT`]), or damaged there (`version` not written as a whole number), is
 //!   read the same way for what is shown, but never written nor copied aside: another version's
 //!   meanings are not ours to change. A key written twice in one object, which Gamme never does,
@@ -46,7 +46,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, Once};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -381,7 +381,7 @@ impl Forgetting {
         if self.turn.is_none() {
             return Ok(());
         }
-        let unreadable = format!("{name}.unreadable-");
+        let unreadable = library::unreadable(&name);
         // All of them before any takes another name.
         let files = fs::read_dir(&self.folder)?.collect::<io::Result<Vec<_>>>()?;
         for file in files {
@@ -647,21 +647,6 @@ impl Store {
         }
     }
 
-    /// The name of a copy of `name` put aside now: one no other copy has.
-    fn free_aside(&self, name: &str) -> String {
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let first = format!("{name}.unreadable-{at}");
-        let mut aside = first.clone();
-        let mut copy = 1;
-        while fs::symlink_metadata(self.folder.join(&aside)).is_ok() {
-            copy += 1;
-            aside = format!("{first}-{copy}");
-        }
-        aside
-    }
-
     /// Changes a piece's progress and keeps it: one change at a time ([`Store::turn`]), the file
     /// read again each time. A file that was not read whole is kept aside first, and one of a
     /// newer format, or whose version is damaged, is refused (see the module).
@@ -685,7 +670,7 @@ impl Store {
             ));
         }
         if let Some(bytes) = original.filter(|_| progress.held.lossy) {
-            config::write_private(&self.folder, &self.free_aside(&name), &bytes)?;
+            library::put_aside(&self.folder, &name, &bytes)?;
         }
         let outcome = change(&mut progress);
         let json = progress.to_json().map_err(io::Error::other)?;
@@ -697,6 +682,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
 
@@ -1404,6 +1390,81 @@ mod tests {
         // Forgotten with the piece.
         store.forget(ID).unwrap();
         assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
+    }
+
+    /// A change puts the file aside before it writes over it: when that write fails, the file is
+    /// there as it was for the next change.
+    #[test]
+    fn saves_that_fail_on_a_damaged_file_keep_one_copy_of_it() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        // A folder where the temporary file goes: the progress cannot be written, a copy can.
+        let blocked = format!("{ID}.json.{}.tmp", std::process::id());
+        fs::create_dir(store.folder.join(&blocked)).unwrap();
+        let copies = || {
+            let paths = fs::read_dir(&store.folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path());
+            paths
+                .filter(|path| path.to_string_lossy().contains(".unreadable-"))
+                .map(|path| (path.clone(), fs::read_to_string(path).unwrap()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let save_three_times = |id: &str, text: &str| {
+            fs::write(file(&store, id), text).unwrap();
+            for _ in 0..3 {
+                assert!(store.record(id, run(50, 1, 1)).is_err());
+                assert_eq!(fs::read_to_string(file(&store, id)).unwrap(), text);
+            }
+        };
+        save_three_times(ID, "not json 1");
+        let first = copies();
+        let texts: Vec<_> = first.values().collect();
+        assert_eq!(texts, ["not json 1"]);
+
+        // Another damage, of the same length, is another copy, and the first stays.
+        save_three_times(ID, "not json 2");
+        let both = copies();
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(
+            first
+                .iter()
+                .all(|(path, text)| both.get(path) == Some(text))
+        );
+        assert!(both.values().any(|text| text == "not json 2"));
+        save_three_times(ID, "not json 1");
+        assert_eq!(copies(), both, "kept already");
+
+        // Another piece's copy is not this one's.
+        fs::write(file(&store, OTHER), "not json 1").unwrap();
+        store.record(OTHER, run(50, 1, 1)).unwrap();
+        assert_eq!(copies().len(), 3);
+
+        fs::remove_dir(store.folder.join(blocked)).unwrap();
+        store.record(ID, run(50, 1, 1)).unwrap();
+        assert_eq!(store.load(ID).stars, 1);
+        assert_eq!(copies().len(), 3);
+    }
+
+    /// A crash left a copy before it had its name: it goes a day later, and keeps nothing.
+    #[test]
+    fn a_copy_a_crash_left_unfinished_is_not_one() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let name = format!("{ID}.json.unreadable-1.{}.tmp", ended.id());
+        fs::write(store.folder.join(name), "not json").unwrap();
+        fs::write(file(&store, ID), "not json").unwrap();
+        store.record(ID, run(50, 1, 1)).unwrap();
+        let kept = fs::read_dir(&store.folder).unwrap().any(|entry| {
+            let path = entry.unwrap().path();
+            let name = path.to_string_lossy();
+            name.contains(".unreadable-")
+                && !name.ends_with(".tmp")
+                && fs::read(&path).unwrap() == b"not json"
+        });
+        assert!(kept, "it is kept under a name of its own");
     }
 
     #[test]
