@@ -154,8 +154,8 @@ pub fn control(state: Option<PathBuf>, cx: &App) -> (Select, String) {
     }
     let line = match refused {
         Some(why) if shown == desktop => why,
-        Some(_) => "Gamme's own, dark or light.".to_owned(),
-        None => "Gamme's own, dark or light, or those of your desktop.".to_owned(),
+        Some(_) => "Gamme’s own, dark or light.".to_owned(),
+        None => "Gamme’s own, dark or light, or those of your desktop.".to_owned(),
     };
     let chosen = choices.iter().position(|(kept, _)| *kept == shown);
     let (kept, options): (Vec<_>, Vec<_>) = choices.into_iter().unzip();

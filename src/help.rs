@@ -15,10 +15,13 @@ use crate::figures;
 use crate::ladder::{CLEAN_RUNS, STEPS};
 use crate::tally::grouped;
 
-/// The hand of the picture, palm away, drawn 132 by 118.
+/// The hand of the picture, palm away, drawn 132 by 118 with a margin on each side: the thumb leans
+/// out of the 132.
 const HAND: &[u8] = include_bytes!("../assets/help/hand.svg");
-const HAND_WIDE: f32 = 96.;
-const HAND_HIGH: f32 = HAND_WIDE * 118. / 132.;
+const HAND_MARGIN: f32 = 6.;
+const HAND_SCALE: f32 = 96. / 132.;
+const HAND_WIDE: f32 = (132. + 2. * HAND_MARGIN) * HAND_SCALE;
+const HAND_HIGH: f32 = 118. * HAND_SCALE;
 
 /// Where the number of each finger is on it, the thumb's first: the middle of its foot.
 const FINGERS: [(f32, f32); 5] = [(8., 76.), (43., 38.), (66., 24.), (89., 34.), (111.5, 56.)];
@@ -159,7 +162,6 @@ fn fading(cx: &App) -> Div {
 
 fn hand(cx: &App) -> Div {
     let p = palette(cx);
-    let scale = HAND_WIDE / 132.;
     div()
         .relative()
         .w(px(HAND_WIDE))
@@ -173,8 +175,8 @@ fn hand(cx: &App) -> Div {
         .children(FINGERS.iter().enumerate().map(|(at, (x, y))| {
             div()
                 .absolute()
-                .left(px(x * scale - 8.))
-                .top(px(y * scale - 11.))
+                .left(px((x + HAND_MARGIN) * HAND_SCALE - 8.))
+                .top(px(y * HAND_SCALE - 11.))
                 .w(px(16.))
                 .text_center()
                 .face(Face(11., 14.))
