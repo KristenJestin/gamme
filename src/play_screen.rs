@@ -7307,6 +7307,17 @@ mod tests {
             way: Some(way),
             ..Opening::piece(library, piece)
         };
+        opened_by(cx, opening, piano, (home, store, id))
+    }
+
+    /// A piece opened as asked, its progress in this store.
+    fn opened_by<'a>(
+        cx: &'a mut TestAppContext,
+        opening: Opening,
+        piano: bool,
+        (home, store, id): (tempfile::TempDir, Store, String),
+    ) -> Table<'a> {
+        let (at, play) = (opening.at, opening.play);
         let loaded = Loaded::engraved(engraved(&opening.piece), None).unwrap();
         let inputs: &[&str] = if piano { &["A piano"] } else { &[] };
         let midi_in = MidiIn::start(Arc::new(FakePorts::new(&[], inputs)), || None);
@@ -7321,7 +7332,7 @@ mod tests {
             let mut screen =
                 PlayScreen::loading(opening, Some(kept), players, &midi_in, window, cx);
             screen.progress = progress;
-            screen.ready(loaded, 0., false, cx);
+            screen.ready(loaded, at, play, cx);
             screen
         });
         cx.run_until_parked();
@@ -7504,6 +7515,114 @@ mod tests {
             table.cx.run_until_parked();
             assert_eq!(*asked.borrow(), vec![Open::Again; again]);
         }
+    }
+
+    /// The latency changed in the settings, as they are read back.
+    fn late(table: &mut Table<'_>) -> Settings {
+        let kept = table.screen.read_with(table.cx, |s, _| s.settings.clone());
+        let mut late: Settings = kept;
+        late.latency_ms += 40;
+        late
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_opened_again_is_played_as_he_had_it(cx: &mut TestAppContext) {
+        for (way, listed) in [
+            (Way::Play(Playing::Right), true),
+            (Way::Play(Playing::Right), false),
+            (Way::Hear(Some(Hand::Left)), true),
+        ] {
+            let mut table = opened(cx, way, true, 1);
+            let transport = table.transport();
+            transport.update(table.cx, |transport, cx| {
+                transport.pause(cx);
+                transport.set_speed(75, cx);
+                transport.set_wait(true, cx);
+                transport.repeat((4, 6), cx);
+            });
+            table.press("v");
+            let at = table.clock().position_ms() + 500.;
+            table.clock().seek_ms(at);
+            let shown = |table: &mut Table<'_>| {
+                let view = table.screen.read_with(table.cx, |screen, _| screen.view);
+                (table.played(), heard(table), table.clock().wait(), view)
+            };
+            let before = shown(&mut table);
+            assert_eq!((before.0.1, before.1.1), (75, Some((4, 6))), "{way:?}");
+            assert_ne!(before.3, View::Both);
+
+            let settings = late(&mut table);
+            table
+                .screen
+                .update(table.cx, |screen, cx| screen.take_settings(settings, cx));
+            let mut opening = table.screen.read_with(table.cx, |s, _| s.opening());
+            if !listed {
+                opening.library = None;
+            }
+            let Table {
+                store,
+                id,
+                cx,
+                home,
+                ..
+            } = table;
+            let mut again = opened_by(cx, opening, true, (home, store, id));
+            assert_eq!(shown(&mut again), before, "{way:?}, listed: {listed}");
+            assert!((again.clock().position_ms() - at).abs() < 1., "{way:?}");
+            assert!(!again.playing(), "paused, as he left it");
+        }
+    }
+
+    /// He asks for the settings again before those he changed are read.
+    #[gpui_kit::test]
+    fn settings_read_while_another_page_is_open_wait_for_the_way_back(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        let asked = asked_to_open(&mut table);
+        table.more("more-help");
+        let settings = late(&mut table);
+        for wanted in [vec![Open::Help], vec![Open::Help, Open::Again]] {
+            let (screen, settings) = (table.screen.clone(), settings.clone());
+            screen.update(table.cx, |screen, cx| screen.take_settings(settings, cx));
+            table.cx.run_until_parked();
+            assert_eq!(*asked.borrow(), wanted);
+            table
+                .cx
+                .update(|window, cx| screen.update(cx, |screen, cx| screen.resume(window, cx)));
+        }
+    }
+
+    /// Struck on the page he left, told once he is back.
+    #[gpui_kit::test]
+    fn a_key_struck_before_the_way_back_is_not_for_the_piece(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.more("more-help");
+        let at = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        let screen = table.screen.clone();
+        table
+            .cx
+            .update(|window, cx| screen.update(cx, |screen, cx| screen.resume(window, cx)));
+        let (key, velocity) = (73, 90);
+        screen.update(table.cx, |screen, cx| {
+            screen.on_played(Played { key, velocity, at }, cx)
+        });
+        table.cx.run_until_parked();
+        assert!(!table.playing(), "the step waits for a key of his");
+        table.strike(key);
+        table.cx.run_until_parked();
+        assert!(table.playing());
+    }
+
+    #[gpui_kit::test]
+    fn guided_after_a_hand_heard_alone_he_is_told_what_to_press(cx: &mut TestAppContext) {
+        let mut table = opened(cx, Way::Hear(Some(Hand::Right)), true, 0);
+        assert_eq!(
+            table.label("play-sentence"),
+            "Just listen to the right hand"
+        );
+        table.click("play-guide");
+        let said = table.label("play-sentence");
+        assert!(said.starts_with("Press "), "{said}");
     }
 
     #[gpui_kit::test]
