@@ -140,9 +140,9 @@ used_display() {
   local before after
   # As a desktop may leave it: a socket's file, with neither a lock nor an abstract socket.
   python3 -c 'import socket, time
-s = socket.socket(socket.AF_UNIX); s.bind("/tmp/.X11-unix/X0"); s.listen(); time.sleep(600)' 9>&- &
-  local holder=$!
-  trap 'kill $holder; rm -f /tmp/.X11-unix/X0' EXIT
+s = socket.socket(socket.AF_UNIX); s.bind("/tmp/.X11-unix/X0"); s.listen(); time.sleep(600)' >/dev/null 9>&- &
+  HOLDER=$! # not local: the trap runs once the function is left
+  trap 'kill $HOLDER; rm -f /tmp/.X11-unix/X0' EXIT
   for _ in $(seq 50); do [ -S /tmp/.X11-unix/X0 ] && break; sleep 0.1; done
   before=$(displays)
   capture "$T/files/piece" "$T/files/out.png"
@@ -204,7 +204,8 @@ someone_elses() {
 
 keys_elsewhere() {
   other_display
-  DISPLAY=$OTHER XKEYS_SERVER=$$ python3 "$T/tools/xkeys.py" click:321,123 >"$T/out" 2>&1 \
+  sleep 60 >/dev/null 9>&- & # a process that serves no display
+  DISPLAY=$OTHER XKEYS_SERVER=$! python3 "$T/tools/xkeys.py" click:321,123 >"$T/out" 2>&1 \
     && no "xkeys.py did not refuse a display that is not the nested one"
   [ "$(DISPLAY=$OTHER pointer)" != 321,123 ] || no "xkeys.py clicked in it"
   DISPLAY=$OTHER python3 "$T/tools/xkeys.py" click:321,123 >"$T/out" 2>&1 \
