@@ -48,7 +48,7 @@ const SOURCES: [&str; 6] = [
 
 /// The sources compiled otherwise than Verovio wrote them, each with its corrections:
 /// [`corrected`].
-const CORRECTED: [(&str, &[(&str, &str)]); 18] = [
+const CORRECTED: [(&str, &[(&str, &str)]); 19] = [
     ("src/iomusxmlinput.cpp", &CORRECTIONS),
     ("src/midifunctor.cpp", &TIMING_CORRECTIONS),
     ("src/keysig.cpp", &[KEY_OF_NO_STEP]),
@@ -73,6 +73,7 @@ const CORRECTED: [(&str, &[(&str, &str)]); 18] = [
     ("src/view_element.cpp", &[COUNT_OF_NO_UNIT]),
     ("src/metersiggrp.cpp", &METERS_OF_A_GROUP),
     ("src/doc.cpp", &[LINK_TO_THE_END, LINKS_FOLLOWED]),
+    ("src/layerelement.cpp", &[LENGTH_OF_ALL]),
 ];
 
 fn main() {
@@ -372,7 +373,9 @@ const NO_DIVISIONS: (&str, &str) = (
 ///   low before the line, and an octave high under one that had stopped since. Verovio draws a line
 ///   from the next note it reads: one that sounds before the line's own time is under it too.
 /// - The notes of this measure. A voice may be written whole before the one a line starts or stops in:
-///   how they are written is known once all the measure is read (#160).
+///   how they are written is known once all the measure is read (#160). A line ends on the last note
+///   read before its stop, however far back that is written. A grace note has the time of the next
+///   note: what is written after it does not change it.
 /// - The order clefs and notes are read in.
 const KEPT_ASIDE: (&str, &str) = (
     "void MusicXmlInput::ProcessClefChangeQueue(Section *section)\n{",
@@ -382,6 +385,8 @@ const KEPT_ASIDE: (&str, &str) = (
         int time;
         int octaves;
         bool drawn; // whether the note it is drawn from was read
+        int after; // how many notes were read before it, and when it is for them
+        int timeForThem;
     };
     thread_local std::vector<OctaveChange> t_octaveChanges;
     thread_local std::vector<int> t_octavesBefore;
@@ -390,8 +395,12 @@ const KEPT_ASIDE: (&str, &str) = (
         int staffOfVoice;
         int time;
         int octave; // the one it sounds at
+        int place; // among the notes read
+        bool grace;
     };
     thread_local std::map<Note *, NoteRead> t_notes;
+    thread_local int t_notesRead = 0;
+    thread_local int t_lastTime = -1; // of the last one read that is no grace note
     thread_local std::map<const Object *, int> t_read;
     thread_local int t_readCount = 0;
     thread_local int t_written = 0;
@@ -408,27 +417,35 @@ const KEPT_ASIDE: (&str, &str) = (
         if (t_written > 200000) throw std::runtime_error("its silences never end");
     }
 
-    // The octaves the notes of a staff are written below where they sound, at a time of the measure.
-    int OctavesAt(int staff, int time)
+    // The octaves a note is written below where it sounds, were it on this staff.
+    int OctavesOf(const NoteRead &note, int staff)
     {
         int octaves = (staff >= 0 && staff < (int)t_octavesBefore.size()) ? t_octavesBefore[staff] : 0;
         int last = std::numeric_limits<int>::min();
         for (const OctaveChange &change : t_octaveChanges) {
-            if (change.staff == staff && change.time <= time && change.time >= last) {
+            const bool before = (note.place <= change.after);
+            const int time = before ? change.timeForThem : change.time;
+            const bool changed = (time < note.time) || ((time == note.time) && !(before && note.grace));
+            if ((change.staff == staff) && changed && (time >= last)) {
                 octaves = change.octaves;
-                last = change.time;
+                last = time;
             }
         }
         return octaves;
     }
 
-    // A note, or a rest, is read at this time.
-    void DrawOctavesFrom(int time)
+    // A note, or a rest, is read on this staff at this time.
+    void DrawOctavesFrom(int staff, int time, bool grace)
     {
         for (OctaveChange &change : t_octaveChanges) {
-            if (!change.drawn) change.time = std::min(change.time, time);
+            if (!change.drawn && (change.staff == staff)) {
+                change.time = std::min(change.time, time);
+                change.timeForThem = std::min(change.timeForThem, time);
+            }
             change.drawn = true;
         }
+        ++t_notesRead;
+        if (!grace) t_lastTime = time;
     }
 
     // Whether a line starts or stops on a staff in this measure.
@@ -443,9 +460,9 @@ const KEPT_ASIDE: (&str, &str) = (
     void WriteOctaves()
     {
         for (const auto &[note, read] : t_notes) {
-            const int octaves = OctavesAt(read.staff, read.time);
+            const int octaves = OctavesOf(read, read.staff);
             note->SetOct(read.octave - octaves);
-            if ((octaves != 0) || (OctavesAt(read.staffOfVoice, read.time) != 0) || OctavesChange(read.staffOfVoice)) {
+            if ((octaves != 0) || (OctavesOf(read, read.staffOfVoice) != 0) || OctavesChange(read.staffOfVoice)) {
                 note->SetOctGes(read.octave);
             }
         }
@@ -464,7 +481,7 @@ const SCORE_START: (&str, &str) = (
 
 const MEASURE_START: (&str, &str) = (
     "    // reset clef changed flag\n",
-    "    t_octaveChanges.clear();\n    t_notes.clear();\n    t_octavesBefore = m_octDis;\n    // reset clef changed flag\n",
+    "    t_octaveChanges.clear();\n    t_notes.clear();\n    t_notesRead = 0;\n    t_lastTime = -1;\n    t_octavesBefore = m_octDis;\n    // reset clef changed flag\n",
 );
 
 const CLEF_READ: (&str, &str) = (
@@ -551,17 +568,20 @@ const SPACE_PARTS: (&str, &str) = (
 
 const OCTAVE_STOP: (&str, &str) = (
     "            m_octDis[staffNum] = 0;",
-    "            m_octDis[staffNum] = 0;\n            t_octaveChanges.push_back({ staffNum, m_durTotal, 0, true });",
+    "            m_octDis[staffNum] = 0;\n            t_octaveChanges.push_back(\n                { staffNum, m_durTotal, 0, true, t_notesRead, std::max(m_durTotal, t_lastTime + 1) });",
 );
 
 const OCTAVE_START: (&str, &str) = (
     "            m_octaveStack.push_back(octave);",
-    "            m_octaveStack.push_back(octave);\n            t_octaveChanges.push_back({ staffNum, m_durTotal, m_octDis[staffNum], false });",
+    "            m_octaveStack.push_back(octave);\n            t_octaveChanges.push_back(\n                { staffNum, m_durTotal, m_octDis[staffNum], false, t_notesRead, m_durTotal });",
 );
 
 const NOTE_READ: (&str, &str) = (
     "    Fraction onset = m_durTotal; // keep note onsets for later\n",
-    "    Fraction onset = m_durTotal; // keep note onsets for later\n    DrawOctavesFrom(m_durTotal);\n",
+    r#"    Fraction onset = m_durTotal; // keep note onsets for later
+    const int staffRead = node.child("staff").text().as_int();
+    DrawOctavesFrom((staffRead > 0) ? staffRead + staffOffset : staff->GetN(), m_durTotal, node.child("grace"));
+"#,
 );
 
 const NOTE_OCTAVE: (&str, &str) = (
@@ -574,7 +594,8 @@ const NOTE_OCTAVE: (&str, &str) = (
             }
 ",
     r"            note->SetOct(octaveNum);
-            t_notes[note] = { notationStaffN, staff->GetN(), m_durTotal, octaveNum };
+            t_notes[note]
+                = { notationStaffN, staff->GetN(), m_durTotal, octaveNum, t_notesRead, static_cast<bool>(grace) };
 ",
 );
 
@@ -1256,11 +1277,21 @@ const TIMED_ONCE: (&str, &str) = (
 );
 
 /// The notes of a reading left aside are given no time: those of a beam that is stood for get theirs
-/// where it is.
+/// where it is. Its grace notes are not moved before their note, as others are later: they are struck
+/// with it, and let go as soon as others.
 const PLACED_ASIDE: (&str, &str) = (
     "    else if (layerElement->IsAnyOf(std::array{ BEAM, LIGATURE, FTREM, TUPLET }) && layerElement->HasSameasLink()) {\n",
     r"    else if (layerElement->IsAnyOf(std::array{ BEAM, FTREM, TUPLET }) && IsAside(layerElement->GetSameasLink())) {
-        layerElement->GetSameasLink()->Process(*this);
+        Object *aside = layerElement->GetSameasLink();
+        aside->Process(*this);
+        const Fraction length = UNACC_GRACENOTE_FRACTION * (int)m_currentTempo;
+        for (Object *one : aside->FindAllDescendantsByType(NOTE)) {
+            Note *note = vrv_cast<Note *>(one);
+            if (!note->IsGraceNote()) continue;
+            const Fraction stopTime = note->GetScoreTimeOnset() + length;
+            note->SetScoreTimeOffset(stopTime);
+            note->SetRealTimeOffsetSeconds(stopTime.ToDouble() * 60.0 / m_currentTempo);
+        }
     }
     else if (layerElement->IsAnyOf(std::array{ BEAM, LIGATURE, FTREM, TUPLET }) && layerElement->HasSameasLink()) {
 ",
@@ -1429,6 +1460,20 @@ static void LinkAside(Object *object, const MapOfLinkingInterfaceIDPairs &left)
     for (Object *child : object->GetChildren()) LinkAside(child, left);
 }
 "#,
+);
+
+/// What stands for a tuplet was as long as the notes right in it, none when a beam holds them: the next
+/// measure came early.
+const LENGTH_OF_ALL: (&str, &str) = (
+    "        // Skip everything that does not have a duration interface and notes in chords\n",
+    r"        if (child->IsAnyOf(std::array{ BEAM, FTREM, TUPLET })) {
+            const LayerElement *group = vrv_cast<const LayerElement *>(child);
+            duration = duration + group->GetContentAlignmentDuration(params, notGraceOnly, notationType)
+                + group->GetSameAsContentAlignmentDuration(params, notGraceOnly, notationType);
+            continue;
+        }
+        // Skip everything that does not have a duration interface and notes in chords
+",
 );
 
 const LINKS_FOLLOWED: (&str, &str) = (
