@@ -779,10 +779,12 @@ mod tests {
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::{
         AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, RenderImage,
-        Styled as _, TestAppContext, VisualTestContext, Window, div,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
     };
 
     use super::{Lit, LitInk, Playhead, Reading, ScoreView, read_at};
+    use crate::engraver::Engraver;
+    use crate::piece_file::Kind;
     use crate::score::Score;
     use crate::theme;
     use crate::timeline::{Timeline, testing};
@@ -813,11 +815,18 @@ mod tests {
     }
 
     fn hosted(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
+        let score = Score::place(testing::engraved_apart()).unwrap();
+        hosting(Arc::new(score), cx)
+    }
+
+    fn hosting(
+        score: Arc<Score>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Host>, &mut VisualTestContext) {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
         });
-        let score = Arc::new(Score::place(testing::engraved_apart()).unwrap());
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             score: Some(cx.new(|_| ScoreView::new(score, Box::new(Still)))),
             shown: true,
@@ -897,6 +906,173 @@ mod tests {
                 cx.notify();
             });
             cx.run_until_parked();
+        }
+    }
+
+    /// The song of the fixtures, its one measure `measures` times: pages alike.
+    fn long_song(measures: usize) -> String {
+        let song = include_str!("../tests/fixtures/little-song.musicxml");
+        let start = song.find("      <note>").unwrap();
+        let end = song.find("    </measure>").unwrap();
+        let again: String = (2..=measures)
+            .map(|n| {
+                let notes = &song[start..end];
+                format!("    </measure>\n    <measure number=\"{n}\">\n{notes}")
+            })
+            .collect();
+        format!("{}{again}{}", &song[..end], &song[end..])
+    }
+
+    fn engraved(score: String) -> Score {
+        let folder = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(folder.path().join("gamme")));
+        Score::place(engraver.engrave_score(Kind::MusicXml, score).unwrap()).unwrap()
+    }
+
+    /// What the pages' images weigh, without the copies the window makes to draw them.
+    fn weight(view: &Entity<ScoreView>, cx: &mut VisualTestContext) -> usize {
+        view.read_with(cx, |view, _| {
+            let images = view.images.iter();
+            images.map(|image| image.as_bytes(0).unwrap().len()).sum()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_images_of_a_long_score_are_bounded(cx: &mut TestAppContext) {
+        let score = Arc::new(engraved(long_song(1_000)));
+        let pages = score.pages().len();
+        let (host, cx) = hosting(score, cx);
+        cx.simulate_resize(size(px(1_664.), px(900.)));
+        settle(cx);
+        let view = host.read_with(cx, |host, _| host.score.clone().unwrap());
+        let kept = weight(&view, cx) >> 20;
+        assert!(kept <= 256, "{pages} pages keep {kept} MiB");
+    }
+
+    /// What the process holds in memory, in MiB.
+    fn resident() -> usize {
+        let said = std::fs::read_to_string("/proc/self/statm").unwrap();
+        let pages: usize = said.split(' ').nth(1).unwrap().parse().unwrap();
+        (pages * 4096) >> 20
+    }
+
+    /// Two staves of sixteenths, `measures` long.
+    fn dense(measures: usize) -> String {
+        let staff = |staff: u8, octave: u8| -> String {
+            (0..16)
+                .map(|n| {
+                    let step = ["C", "E", "G", "B", "D", "F", "A", "C"][n % 8];
+                    format!(
+                        "<note><pitch><step>{step}</step><octave>{octave}</octave></pitch><duration>1</duration><voice>{staff}</voice><type>16th</type><staff>{staff}</staff></note>"
+                    )
+                })
+                .collect()
+        };
+        let notes = format!(
+            "{}<backup><duration>16</duration></backup>{}",
+            staff(1, 5),
+            staff(2, 3)
+        );
+        let all: String = (1..=measures)
+            .map(|n| {
+                let start = match n {
+                    1 => "<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number=\"1\"><sign>G</sign><line>2</line></clef><clef number=\"2\"><sign>F</sign><line>4</line></clef></attributes>",
+                    _ => "",
+                };
+                format!("<measure number=\"{n}\">{start}{notes}</measure>")
+            })
+            .collect();
+        format!(
+            "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list><part id=\"P1\">{all}</part></score-partwise>"
+        )
+    }
+
+    /// Temporary: the figures of #208, said by failing.
+    #[gpui_kit::test]
+    fn measure_208(cx: &mut TestAppContext) {
+        let mut said = Vec::new();
+        let weigh = |score: &Score, wide: f32| {
+            let page = |at| {
+                let (w, h) = score.page_size(at);
+                (wide * (wide * h / w).ceil() * 4.) as usize
+            };
+            (0..score.pages().len()).map(page).sum::<usize>() >> 20
+        };
+        let scores = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let mut published = Vec::new();
+        for piece in std::fs::read_dir(scores).unwrap() {
+            let piece = piece.unwrap().path();
+            let name = piece.file_name().unwrap().to_str().unwrap().to_owned();
+            let bytes = std::fs::read(&piece).unwrap();
+            let (_, score) = crate::piece_file::read_untrusted(&name, &bytes).unwrap();
+            let score = engraved(String::from_utf8(score).unwrap());
+            published.push((score.pages().len(), name, score));
+        }
+        published.sort_by_key(|it| std::cmp::Reverse(it.0));
+        let counts: Vec<_> = published.iter().map(|it| it.0).collect();
+        said.push(format!("published, pages: {counts:?}"));
+        let (_, name, largest) = published.swap_remove(0);
+        drop(published);
+        let mut cases = vec![(name, Some(largest))];
+        cases.extend([100, 250, 500, 1_000, 2_000].map(|n| (n.to_string(), None)));
+        let (host, cx) = hosted(cx);
+        cx.simulate_resize(size(px(1_664.), px(900.)));
+        for (name, score) in cases {
+            let before = resident();
+            let score = score.unwrap_or_else(|| engraved(dense(name.parse().unwrap())));
+            let score = Arc::new(score);
+            let pages = score.pages().len();
+            let (one, two) = (weigh(&score, 1_600.), weigh(&score, 3_200.));
+            said.push(format!(
+                "{name}: {pages} pages, trees {} MiB, all images {one} MiB at x1, {two} at x2",
+                resident().saturating_sub(before)
+            ));
+            for wide in [1_600, 3_200] {
+                let started = std::time::Instant::now();
+                let ink = gpui_kit::rgb(0x202020);
+                let page = crate::raster::page(&score.pages()[pages / 2], wide, ink);
+                said.push(format!("  a page {wide} wide in {:?}", started.elapsed()));
+                drop(page);
+            }
+            if two > 6_000 {
+                continue;
+            }
+            let before = resident();
+            let started = std::time::Instant::now();
+            let at = std::rc::Rc::new(std::cell::Cell::new(0.));
+            host.update(cx, |host, cx| {
+                let head = Box::new(Sent(at.clone()));
+                host.score = Some(cx.new(|_| ScoreView::new(score.clone(), head)));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let opened = started.elapsed();
+            settle(cx);
+            let view = host.read_with(cx, |host, _| host.score.clone().unwrap());
+            let (weight, held) = (weight(&view, cx), resident().saturating_sub(before));
+            let started = std::time::Instant::now();
+            at.set(score.duration() - 1.);
+            cx.update(|window, _| window.refresh());
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            said.push(format!(
+                "  window: images {} MiB, resident +{held} MiB, opened in {opened:?}, sent to its end in {:?}",
+                weight >> 20,
+                started.elapsed()
+            ));
+        }
+        panic!("{}", said.join("\n"));
+    }
+
+    /// A piece sent where the test says.
+    struct Sent(std::rc::Rc<std::cell::Cell<f64>>);
+
+    impl Playhead for Sent {
+        fn position(&self) -> f64 {
+            self.0.get()
+        }
+        fn moving(&self) -> bool {
+            false
         }
     }
 

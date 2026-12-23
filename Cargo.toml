@@ -62,5 +62,9 @@ zip = { version = "9.6.0", default-features = false, features = ["deflate-flate2
 gpui-kit = { version = "=0.8.0", default-features = false, features = ["assets", "gpui-fast", "test-support"] }
 tempfile = "3"
 
+# Temporary: the figures of #208.
+[profile.dev]
+opt-level = 2
+
 [profile.release]
 strip = true
