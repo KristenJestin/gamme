@@ -249,8 +249,10 @@ itself, on the falling note, the engraved one and the key, and is animated.
 ### 5.2 Score and combo
 
 Points per judgement (perfect 100, good 70, late 30, missed and wrong 0), multiplied by the combo
-(consecutive notes without missed or wrong, capped). Accuracy is the share of notes judged perfect
-or good.
+(consecutive notes without missed or wrong, ten at most). With wait on, there is no timing: a right
+key is worth 50, multiplied the same way. The score shown never goes down.
+
+Accuracy is the share of notes judged perfect or good; those played with wait on are not in it.
 
 ### 5.3 The end of a run
 
@@ -259,6 +261,9 @@ measures, slowed. Stars per piece: one at 50 % speed, two at 75 %, three at 100 
 gone; each needs at least 90 % accuracy with wait off.
 
 ### 5.4 Progress
+
+The best score is that of the whole piece, both hands, wait off, one per speed. A piece written for one
+hand can set one with that hand. A run of any other kind sets none, and none is ever lowered.
 
 Per piece: best score per speed, stars, the ladder's state (from v0.3), the best warm-ups (§4.5), the
 history of runs. Kept
@@ -356,8 +361,8 @@ their line, it says "bars 9 to 11".
 the steps open on demand.
 
 **The game** (§5) is no mode apart: it is in the guided steps, in what the player chooses alone and in
-the whole piece. These rules come with the play screen's own redesign; until then §5 says what it
-does.
+the whole piece. Its points and its best score are §5's; how it looks comes with the play screen's own
+redesign.
 
 - **The sentence comes first.** The game's figures are smaller, beside it, never in it.
 - **The keys and the falling notes are what reads best.** An effect starts at the edge of the
@@ -366,12 +371,9 @@ does.
 - **Points never go down.** A fault ends the keys in a row, and is said with no figure at zero. The
   screen also says what does start again: the 3 times without a mistake, from the first bar of the
   part.
-- **Points for a key**: 50 for a right one while the music waits; otherwise 100 for perfect, 70 for
-  good, 30 for late. Each is multiplied by the keys in a row, ten at most.
 - **A step passed** shows three things: the 3 times without a mistake, the points it gave, the most
   keys in a row. Points never decide whether a step is passed.
-- **The best score** is of the whole piece with both hands, one for each speed.
-- **Stars are apart from it**: they say how well the piece was played (9 notes in 10 on time), and at
+- **Stars are apart from the best score**: they say how well the piece was played (9 notes in 10 on time), and at
   which speed.
 - **Without a piano**, nothing is counted and no figure is shown; the reason is written.
 - **"Light and sparks"** can be turned off, in Settings and under "More": points and words stay. A
