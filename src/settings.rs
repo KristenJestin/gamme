@@ -1066,6 +1066,10 @@ mod tests {
         let option = SharedString::from(format!("{select}-{option}"));
         cx.update(|window, cx| window.click(option, cx));
         cx.run_until_parked();
+        // And fades out, over the row below meanwhile, whose click it would take.
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
     }
 
     fn says(cx: &mut VisualTestContext, words: &str) -> bool {
