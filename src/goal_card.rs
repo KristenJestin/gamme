@@ -11,6 +11,10 @@ use crate::ring::Ring;
 use crate::week::Week;
 
 /// What the goal is, in two sentences.
+#[allow(
+    dead_code,
+    reason = "the settings' new page says it in its own words: to remove with the old one"
+)]
 pub fn rules(cx: &App) -> Div {
     let p = palette(cx);
     div()
