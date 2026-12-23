@@ -8,13 +8,20 @@ use resvg::{tiny_skia, usvg};
 
 use crate::score::Score;
 
-/// Every page `width` device pixels wide, each on a thread of its own, drawn in `ink` on
+/// The most an image is high, in pixels: a graphics card takes none higher, and draws nothing of it.
+const HIGHEST: f32 = 1e9;
+
+/// The most an image weighs, in bytes. A page of a published piece weighs less than half of it at
+/// its widest, on a screen that draws at twice the size.
+const HEAVIEST: f32 = 1e18;
+
+/// `pages` of `score`, `width` device pixels wide, each on a thread of its own, drawn in `ink` on
 /// nothing: the page under it shows through, and the score takes the theme's colours.
-pub fn pages(score: &Score, width: u32, ink: Rgba) -> Vec<Arc<RenderImage>> {
+pub fn pages(score: &Score, pages: &[usize], width: u32, ink: Rgba) -> Vec<Arc<RenderImage>> {
     std::thread::scope(|scope| {
-        let pages: Vec<_> = score
-            .pages()
+        let pages: Vec<_> = pages
             .iter()
+            .map(|&at| &score.pages()[at])
             .map(|tree| scope.spawn(move || page(tree, width, ink)))
             .collect();
         pages
@@ -24,11 +31,27 @@ pub fn pages(score: &Score, width: u32, ink: Rgba) -> Vec<Arc<RenderImage>> {
     })
 }
 
+/// The width and the height of the image of a page of `size`, `width` device pixels wide: less for a
+/// page so tall that its image would be too large, which is then drawn larger than it is.
+fn image_size(size: (f32, f32), width: u32) -> (u32, u32) {
+    let shape = size.1 / size.0;
+    let most = (HIGHEST / shape).min((HEAVIEST / 4. / shape).sqrt());
+    let width = width.min(most as u32).max(1);
+    let height = (width as f32 * shape).ceil() as u32;
+    (width, height.max(1))
+}
+
+/// What the image of a page of `size` weighs, `width` device pixels wide, in bytes.
+pub fn weight(size: (f32, f32), width: u32) -> usize {
+    let (width, height) = image_size(size, width);
+    width as usize * height as usize * 4
+}
+
 /// One page, `width` device pixels wide.
 pub fn page(tree: &usvg::Tree, width: u32, ink: Rgba) -> RenderImage {
-    let width = width.max(1);
-    let scale = width as f32 / tree.size().width();
-    let height = ((tree.size().height() * scale).ceil() as u32).max(1);
+    let size = (tree.size().width(), tree.size().height());
+    let (width, height) = image_size(size, width);
+    let scale = width as f32 / size.0;
     let mut pixmap = tiny_skia::Pixmap::new(width, height).expect("a page has a size");
     resvg::render(
         tree,
@@ -97,6 +120,17 @@ mod tests {
         // BGRA: the ink where the rectangle is, nothing where it is not.
         assert_eq!(at(5, 40), [0, 128, 255, 255]);
         assert_eq!(at(30, 40)[3], 0);
+    }
+
+    #[test]
+    fn a_page_too_tall_for_an_image_is_drawn_smaller() {
+        let tall = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="1000"/>"#;
+        let tree = usvg::Tree::from_str(tall, &usvg::Options::default()).unwrap();
+        let ink = Rgba::default();
+        let size = page(&tree, 400, ink).size(0);
+        let (wide, high) = (size.width.0, size.height.0);
+        assert!(high <= 16_384, "{wide} by {high}");
+        assert!((high - 100 * wide).abs() <= 1, "{wide} by {high}");
     }
 
     #[test]
