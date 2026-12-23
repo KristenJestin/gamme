@@ -2534,8 +2534,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use gpui_design_system::color::{hex, mix};
-    use gpui_design_system::{Identity, Theme, ToastStack, space};
+    use gpui_design_system::color::hex;
+    use gpui_design_system::{Identity, Theme, ToastStack, palette, space};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         AppContext as _, Bounds, ElementId, Entity, Pixels, ScrollDelta, ScrollWheelEvent,
@@ -2552,6 +2552,8 @@ mod tests {
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
     use crate::engraver::{Engraved, Engraver};
+    use crate::falling::{key_fill, note_fill};
+    use crate::figures;
     use crate::judge::Grade;
     use crate::library::Library;
     use crate::midi_in::{MidiIn, Played};
@@ -2573,7 +2575,7 @@ mod tests {
     use crate::transport::Transport;
     use crate::updates::Updates;
     use crate::warm_up::{FOUND, Read, Status, WarmUp};
-    use crate::{passages, pixel, theme};
+    use crate::{passages, theme};
 
     /// A save held by its test waits here.
     pub(super) async fn let_go(held: Option<async_channel::Receiver<()>>) {
@@ -2761,7 +2763,6 @@ mod tests {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
-            pixel::register(cx);
         });
     }
 
@@ -2902,15 +2903,12 @@ mod tests {
             text.contains("\"hands\"")
         }
 
-        /// How many outlines of the right hand's falling notes the window paints: a colour nothing
-        /// else has.
+        /// How many of the right hand's falling notes the window paints on white keys: nothing else is
+        /// filled as they are.
         fn notes_painted(&mut self) -> usize {
-            let outline = mix(hex(theme::ACCENT), hex(theme::NIGHT), 0.55);
+            let note = note_fill(hex(theme::ACCENT));
             let quads = self.cx.update(|window, _| window.painted_quads());
-            quads
-                .iter()
-                .filter(|quad| quad.background.as_solid() == Some(outline))
-                .count()
+            quads.iter().filter(|quad| quad.background == note).count()
         }
 
         fn resize(&mut self, width: f32, height: f32) {
@@ -3830,6 +3828,31 @@ mod tests {
     #[gpui_kit::test]
     fn a_whole_run_on_the_score_alone_earns_the_third_star(cx: &mut TestAppContext) {
         assert_eq!(stars_of_a_whole_run(cx, |_| {}), 3);
+    }
+
+    /// What a run came to is said line by line, its figures in the height they have, at every size.
+    #[gpui_kit::test]
+    fn the_end_of_a_run_shows_its_figures_and_its_stars(cx: &mut TestAppContext) {
+        let mut table = before_a_whole_run(cx);
+        table.press("v");
+        table.press("v");
+        table.play_to_the_end(|_| {});
+        for (width, height) in [(1900., 1020.), (1100., 700.), (900., 560.)] {
+            table.resize(width, height);
+            assert!(table.says("Accuracy 100 %"));
+            assert!(table.says("Stars 3 of 3"));
+            let figures = ["run-end-score", "run-end-accuracy", "run-end-combo"];
+            let mut above = px(0.);
+            for id in figures.into_iter().chain(["run-end-stars"]) {
+                let line = table.bounds(id);
+                assert!(line.top() >= above, "{id} at {width}: {line:?}");
+                assert!(line.left() >= px(0.) && line.right() <= px(width));
+                if id != "run-end-stars" {
+                    assert!(line.size.height >= px(figures::TALL), "{id}: {line:?}");
+                }
+                above = line.bottom();
+            }
+        }
     }
 
     #[gpui_kit::test]
@@ -6373,6 +6396,45 @@ mod tests {
         assert!(table.says("7 of 8"));
         assert!(table.says("To see again: F\u{266f}."));
         assert_eq!(lit(&mut table)[0].name.as_deref(), Some("F\u{266f}"));
+    }
+
+    /// The keys of a wrong note are lit, the struck one and its own, and each note leaves a round
+    /// dot in the colour of how it went.
+    #[gpui_kit::test]
+    fn a_warm_up_lights_its_keys_and_draws_a_dot_for_each_note(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
+        table.click("rail-warm-up");
+        while table.warm().note().key != 78 {
+            table.find(Duration::ZERO);
+        }
+        table.strike(76);
+        table.settle();
+        let (ok, fail) = table.cx.update(|_, cx| {
+            let p = palette(cx);
+            (p.ok, p.fail)
+        });
+        let quads = table.cx.update(|window, _| window.painted_quads());
+        for color in [fail, hex(theme::ACCENT)] {
+            let lit = quads.iter().filter(|q| q.background == key_fill(color));
+            assert_eq!(lit.count(), 1, "{color:?}");
+        }
+
+        table.read(|_| false);
+        table.settle();
+        let mut dots = |color| {
+            table.cx.update(|window, _| {
+                let k = window.scale_factor();
+                let (wide, round) = (px(12.).scale(k), px(6.).scale(k));
+                let quads = window.painted_quads();
+                let dots = quads.iter().filter(|q| {
+                    q.background.as_solid() == Some(color)
+                        && q.bounds.size == size(wide, wide)
+                        && q.corner_radii.top_left == round
+                });
+                dots.count()
+            })
+        };
+        assert_eq!((dots(ok), dots(fail)), (7, 1));
     }
 
     #[gpui_kit::test]

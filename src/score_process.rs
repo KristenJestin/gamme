@@ -427,8 +427,8 @@ mod tests {
     use crate::midi_out::testing::FakePorts;
     use crate::piece_file::Kind;
     use crate::play_screen::{Opening, PlayScreen};
+    use crate::theme;
     use crate::timeline::Written;
-    use crate::{pixel, theme};
 
     /// Says to [`the_process_of_a_score`] that it is one.
     pub const PROCESS: &str = "GAMME_TEST_PROCESS_OF_A_SCORE";
@@ -596,7 +596,6 @@ mod tests {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
-            pixel::register(cx);
         });
         let (shown, cx) =
             cx.add_window_view(|window, cx| Shown(file.map(|file| open(file, window, cx))));

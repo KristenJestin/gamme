@@ -15,7 +15,7 @@
 //!   50 % to 25 %; 25 % stays), each one the speed control shows.
 //!
 //! The pure parts are [`most_missed`], [`rework`] and [`Summary::of`]; [`view`] draws them with
-//! the kit's components, the run's figures and its stars in the game's pixel art (`pixel.rs`).
+//! the kit's components, the run's figures and its stars as the game's (`figures.rs`).
 
 use std::collections::BTreeMap;
 
@@ -25,9 +25,9 @@ use gpui_design_system::{
 use gpui_kit::*;
 
 use crate::clock::Spans;
+use crate::figures;
 use crate::icons;
 use crate::judge::{Grade, Judgement};
-use crate::pixel;
 use crate::progress::Outcome;
 use crate::stars::{self, Feat};
 use crate::tally::{self, Standing, Tally};
@@ -289,22 +289,9 @@ fn goal_text(minutes: &str, reached: bool) -> String {
 }
 
 /// The stars of a piece, as many as the most, the first `earned` filled, as the home screen's rows
-/// show them: the kit's icons, where the end of a run has the game's (`pixel.rs`).
+/// show them: smaller than those of the end of a run.
 pub fn star_icons(earned: u8, cx: &App) -> Vec<AnyElement> {
-    let p = palette(cx);
-    (0..stars::MOST)
-        .map(|at| {
-            let earned = at < earned;
-            gpui_design_system::icon(if earned {
-                icons::STAR_FILL
-            } else {
-                icons::STAR
-            })
-            .size(px(14.))
-            .text_color(if earned { p.acc } else { p.faint })
-            .into_any_element()
-        })
-        .collect()
+    figures::stars_of(earned, 14., cx)
 }
 
 /// What a button of the end of a run does.
@@ -346,7 +333,7 @@ pub fn view(
             "Score",
             tally::grouped(standing.score),
         )
-        .child(pixel::figure(&tally::grouped(standing.score), p.text))
+        .child(figures::figure(&tally::grouped(standing.score), p.text))
         .into_any_element(),
         LabelledLine::new(
             "run-end-accuracy",
@@ -354,7 +341,7 @@ pub fn view(
             "Accuracy",
             accuracy.clone(),
         )
-        .child(pixel::figure(&accuracy, p.text))
+        .child(figures::figure(&accuracy, p.text))
         .into_any_element(),
         LabelledLine::new(
             "run-end-combo",
@@ -362,10 +349,10 @@ pub fn view(
             "Best combo",
             standing.best_combo.to_string(),
         )
-        .child(pixel::figure(&standing.best_combo.to_string(), p.text))
+        .child(figures::figure(&standing.best_combo.to_string(), p.text))
         .into_any_element(),
         LabelledLine::new("run-end-stars", icons::STAR, "Stars", stars_said.clone())
-            .children(pixel::stars(summary.stars, cx))
+            .children(figures::stars(summary.stars, cx))
             .child(
                 div()
                     .pl(space::XS)
