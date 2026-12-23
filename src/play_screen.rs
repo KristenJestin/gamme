@@ -1401,7 +1401,7 @@ impl PlayScreen {
                     {
                         // One that failed to be saved before may be the best written now.
                         warming.best = Some(BestKept {
-                            new_best: kept.new_best && kept.best == best,
+                            new_best: kept.new_best,
                             ..kept
                         });
                     }
