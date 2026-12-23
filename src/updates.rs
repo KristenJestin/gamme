@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config;
 use crate::update::{
-    Cancelled, ChannelChanged, Checked, DoesNotStart, Following, Here, Offer, Offline, Watch,
-    WrongSum,
+    Cancelled, ChannelChanged, Checked, DoesNotStart, Following, Here, Installed, Offer, Offline,
+    Watch, WrongSum,
 };
 
 /// How often a newer build is looked for while the window stays open.
@@ -143,6 +143,13 @@ pub struct Updates {
     check_failed: Option<Trouble>,
     download_failed: Option<Trouble>,
     restart_failed: Option<String>,
+    /// The build in place was brought by the beta channel, which could not be kept.
+    beta_lost: bool,
+    /// The same of the update that put this very build in place, asked once ([`Self::ask_lost`]),
+    /// and whether a channel was chosen since.
+    lost_before: bool,
+    lost_asked: bool,
+    chosen: bool,
     state: State,
     watch: Arc<Watch>,
     /// A piece is open; a check came due meanwhile.
@@ -176,6 +183,10 @@ impl Updates {
             check_failed: None,
             download_failed: None,
             restart_failed: None,
+            beta_lost: false,
+            lost_before: false,
+            lost_asked: false,
+            chosen: false,
             state: State::Nothing,
             watch: Arc::default(),
             playing,
@@ -201,6 +212,7 @@ impl Updates {
                 this.checks = checks;
                 this.following = Some(following);
                 this.checked = checked;
+                this.ask_lost(cx);
                 cx.notify();
             });
             if read.is_err() {
@@ -255,6 +267,38 @@ impl Updates {
         was
     }
 
+    /// Asks whether the update that put this build in place lost the beta channel. It is known once,
+    /// so not while a piece is open, where it would not be seen: on the way back then. Each way back
+    /// after, and each check, asks whether a channel was chosen elsewhere since.
+    fn ask_lost(&mut self, cx: &mut Context<Self>) {
+        let Some(here) = self.here.clone().filter(|here| !here.is_local()) else {
+            return;
+        };
+        let again = self.lost_asked;
+        if self.playing || (again && !self.lost_before) {
+            return;
+        }
+        self.lost_asked = true;
+        cx.spawn(async move |this, cx| {
+            let lost = cx
+                .background_executor()
+                .spawn(async move {
+                    if again {
+                        here.still_lost()
+                    } else {
+                        here.beta_lost_before()
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.lost_before = lost;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn check_by_itself(&mut self, cx: &mut Context<Self>) {
         if !self.checks {
             return;
@@ -269,6 +313,7 @@ impl Updates {
     /// A piece is open, or no longer: a check it stopped, or that came due meanwhile, is made then.
     pub fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
         self.playing = playing;
+        self.ask_lost(cx);
         if playing {
             self.due |= self.stop_check();
         } else if std::mem::take(&mut self.due) {
@@ -326,6 +371,7 @@ impl Updates {
                     if !this.is_busy() {
                         this.found(found, at);
                     }
+                    this.ask_lost(cx);
                     cx.notify();
                 }
             })
@@ -389,6 +435,7 @@ impl Updates {
                 .await;
             this.update(cx, |this, cx| {
                 this.choosing = false;
+                this.chosen |= kept.is_ok();
                 match kept {
                     Ok(()) if !this.is_busy() => this.now_following(following, cx),
                     Ok(()) => this.following = Some(following),
@@ -433,9 +480,10 @@ impl Updates {
                         cx.notify();
                         return;
                     }
-                    Ok(version) => {
+                    Ok(Installed { version, beta_lost }) => {
                         // The build in place may be another's, of a channel chosen with it.
                         this.following = Some(following);
+                        this.beta_lost = beta_lost;
                         State::Ready {
                             notes: if version == offer.version.to_string() {
                                 offer.notes
@@ -568,6 +616,34 @@ impl Updates {
             }
             why => format!("The download stopped: {}. Nothing was changed.", why.why()),
         })
+    }
+
+    /// What the update in place, or the last one, could not keep, in a sentence. It is no failure,
+    /// and is not said beside one.
+    pub fn warning(&self) -> Option<&'static str> {
+        if self.failure().is_some() {
+            return None;
+        }
+        if self.beta_lost {
+            return Some(
+                "The update worked, but the Beta channel was not kept: choose it again in Settings \
+                 after the restart.",
+            );
+        }
+        self.lost_before()
+    }
+
+    /// That the update before this start lost the beta channel, in a sentence: until a channel is
+    /// chosen, and not at the starts after.
+    pub fn lost_before(&self) -> Option<&'static str> {
+        let stable = self
+            .following
+            .as_ref()
+            .is_some_and(|f| f.channel == "stable");
+        (self.lost_before && !self.chosen && stable).then_some(
+            "The last update worked, but the Beta channel was not kept: Gamme now follows Stable. \
+             Choose Beta again in Settings.",
+        )
     }
 
     /// The settings' line when there is nothing to install. `ago` says how long ago a time was.
@@ -975,6 +1051,139 @@ mod tests {
             standing(&updates, cx),
             "This build is newer than Stable's 0.3.0: it stays until a newer one is out."
         );
+    }
+
+    const LOST_BEFORE: &str = "The last update worked, but the Beta channel was not kept: Gamme now \
+                               follows Stable. Choose Beta again in Settings.";
+
+    fn warning(updates: &Entity<Updates>, cx: &TestAppContext) -> Option<&'static str> {
+        updates.read_with(cx, |updates, _| updates.warning())
+    }
+
+    /// A stable release taken on beta, whose channel could not be kept.
+    fn beta_lost(cx: &mut TestAppContext) -> Fake {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        fake.keep_no_channel();
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert_eq!(fake.installed(), "0.4.0");
+        assert!(warning(&updates, cx).is_some_and(|words| words != LOST_BEFORE));
+        fake
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_lost_is_said_at_the_next_start_once_no_piece_is_open(cx: &mut TestAppContext) {
+        let mut fake = beta_lost(cx);
+        fake.start_again();
+        // A window opened on a piece, and closed there, says nothing.
+        let on_a_piece = updates(&fake, true, cx);
+        assert_eq!(warning(&on_a_piece, cx), None);
+        // The next one does, back from the piece, until a channel is chosen.
+        let back = updates(&fake, true, cx);
+        back.update(cx, |updates, cx| updates.set_playing(false, cx));
+        cx.run_until_parked();
+        assert_eq!(warning(&back, cx), Some(LOST_BEFORE));
+        fake.keep_channels();
+        back.update(cx, |updates, cx| updates.follow("beta", cx));
+        cx.run_until_parked();
+        assert_eq!(warning(&back, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_lost_is_not_said_to_who_chose_stable(cx: &mut TestAppContext) {
+        // Before the update.
+        let mut fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        let before = updates(&fake, false, cx);
+        before.update(cx, |updates, cx| updates.follow("stable", cx));
+        cx.run_until_parked();
+        fake.keep_no_channel();
+        before.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert_eq!(fake.installed(), "0.4.0");
+        fake.start_again();
+        assert_eq!(warning(&updates(&fake, false, cx), cx), None, "before");
+
+        // Since, before the next start.
+        type Choose = fn(&Fake);
+        let since: [(&str, Choose); 4] = [
+            ("kept", |fake| {
+                fake.keep_channels();
+                fake.here().follow("stable").unwrap();
+            }),
+            ("not kept", |fake| {
+                assert!(fake.here().follow("stable").is_err());
+            }),
+            ("installed again", Fake::install_again),
+            ("not known", Fake::spoil_choice),
+        ];
+        for (how, choose) in since {
+            let mut fake = beta_lost(cx);
+            choose(&fake);
+            fake.start_again();
+            assert_eq!(warning(&updates(&fake, false, cx), cx), None, "{how}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn stable_chosen_and_not_kept_before_the_update_is_no_channel_lost(cx: &mut TestAppContext) {
+        // The last choice counts: beta, asked for again, is lost all the same.
+        for (choices, lost) in [(&["stable"][..], false), (&["stable", "beta"], true)] {
+            let mut fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+            fake.release("0.4.0", "");
+            fake.keep_no_channel();
+            let before = updates(&fake, false, cx);
+            for &channel in choices {
+                before.update(cx, |updates, cx| updates.follow(channel, cx));
+                cx.run_until_parked();
+            }
+            before.update(cx, |updates, cx| updates.download(cx));
+            cx.run_until_parked();
+            assert_eq!(fake.installed(), "0.4.0");
+            assert_eq!(warning(&before, cx).is_some(), lost, "{choices:?}");
+            fake.start_again();
+            let next = updates(&fake, false, cx);
+            assert_eq!(warning(&next, cx).is_some(), lost, "{choices:?}, then");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_chosen_elsewhere_ends_the_sentence_back_from_a_piece(cx: &mut TestAppContext) {
+        for kept in [true, false] {
+            let mut fake = beta_lost(cx);
+            fake.start_again();
+            let next = updates(&fake, false, cx);
+            assert_eq!(warning(&next, cx), Some(LOST_BEFORE));
+            if kept {
+                fake.keep_channels();
+            }
+            // As `gamme update --channel stable` in a terminal does.
+            assert_eq!(fake.here().follow("stable").is_ok(), kept);
+            next.update(cx, |updates, cx| {
+                updates.set_playing(true, cx);
+                updates.set_playing(false, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(warning(&next, cx), None, "kept: {kept}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_choice_that_could_not_be_read_at_the_update_is_never_said_lost(cx: &mut TestAppContext) {
+        let mut fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        fake.spoil_choice();
+        fake.keep_no_channel();
+        let before = updates(&fake, false, cx);
+        before.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        assert_eq!(fake.installed(), "0.4.0");
+        // Removed since, it may have been stable all the same.
+        fake.forget_state();
+        fake.start_again();
+        assert_eq!(warning(&updates(&fake, false, cx), cx), None);
     }
 
     #[gpui_kit::test]

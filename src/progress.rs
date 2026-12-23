@@ -27,11 +27,13 @@
 //!   takes no lock: a file is replaced whole. A lock still held by another process after [`WAIT`]
 //!   fails the change, and the file stays as it is. Where folders cannot be locked (some network
 //!   file systems), the changes take turns in the process only, and the error output says so.
+//! - **Forgetting** ([`Store::forgetting`]) renames the files before it removes them, so that one
+//!   that fails, or that a crash interrupts, gives them all back.
 //! - **What cannot be read** never loses the piece nor stops a run: a file that is not JSON, or
 //!   whose parts are not what they should be, shows what could be read and nothing more. Before
 //!   the next change replaces it, its content is kept beside it as
-//!   `<id>.json.unreadable-<seconds>` (then `-2`, `-3`… for others of the same second). Keys
-//!   this version does not know are written back as they were. A file of a newer format
+//!   `<id>.json.unreadable-<seconds>` (then `-2`, `-3`… for others of the same second), once
+//!   for the same content, however many changes fail after it. Keys this version does not know are written back as they were. A file of a newer format
 //!   (`version` above [`FORMAT`]), or damaged there (`version` not written as a whole number), is
 //!   read the same way for what is shown, but never written nor copied aside: another version's
 //!   meanings are not ours to change. A key written twice in one object, which Gamme never does,
@@ -42,8 +44,9 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, Once};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -357,6 +360,111 @@ impl Drop for Turn {
     }
 }
 
+/// Progress being forgotten ([`Store::forgetting`]). Each file takes a name nothing reads first,
+/// its own and `.forgotten-<process>-<count>`. They are removed for good once it is
+/// [`done`](Forgetting::done), and are all back under their names if it is dropped before, or at the
+/// next start after a crash ([`Store::put_back`]).
+pub struct Forgetting {
+    turn: Option<Turn>,
+    folder: PathBuf,
+    /// The path of each file taken, and the one it has meanwhile.
+    aside: Vec<(PathBuf, PathBuf)>,
+    /// What a crash left of the same pieces.
+    left: Vec<PathBuf>,
+}
+
+impl Forgetting {
+    /// Takes a piece's progress away, what was set aside of it included.
+    pub fn take(&mut self, id: &str) -> io::Result<()> {
+        static FORGOTTEN: AtomicU64 = AtomicU64::new(0);
+        let name = Store::name(id)?;
+        if self.turn.is_none() {
+            return Ok(());
+        }
+        let unreadable = library::unreadable(&name);
+        // All of them before any takes another name.
+        let files = fs::read_dir(&self.folder)?.collect::<io::Result<Vec<_>>>()?;
+        for file in files {
+            let (path, file) = (file.path(), file.file_name());
+            let file = file.to_string_lossy();
+            let (was, left) = match forgotten(&file) {
+                Some((was, _)) => (was, true),
+                None => (&*file, false),
+            };
+            if was != name && !was.starts_with(&unreadable) {
+                continue;
+            }
+            if left {
+                self.left.push(path);
+            } else {
+                let aside = self.folder.join(format!(
+                    "{file}{MARK}{}-{}",
+                    std::process::id(),
+                    FORGOTTEN.fetch_add(1, Relaxed)
+                ));
+                fs::rename(&path, &aside)?;
+                self.aside.push((path, aside));
+            }
+        }
+        Ok(())
+    }
+
+    /// The progress taken is forgotten for good.
+    pub fn done(mut self) {
+        let aside = std::mem::take(&mut self.aside).into_iter();
+        let aside = aside.map(|(_, aside)| aside);
+        for file in aside.chain(std::mem::take(&mut self.left)) {
+            if let Err(error) = fs::remove_file(&file) {
+                eprintln!("gamme: {} is left behind: {error}", file.display());
+            }
+        }
+    }
+}
+
+impl Drop for Forgetting {
+    fn drop(&mut self) {
+        if self.aside.is_empty() {
+            return;
+        }
+        for (path, aside) in self.aside.drain(..) {
+            if let Err(error) = give_back(&aside, &path) {
+                eprintln!("gamme: {} is not put back: {error}", aside.display());
+            }
+        }
+        sync(&self.folder);
+    }
+}
+
+/// What comes after the name of a file being forgotten.
+const MARK: &str = ".forgotten-";
+
+/// The name `file` had before it was being forgotten, and the process that forgets it.
+fn forgotten(file: &str) -> Option<(&str, u32)> {
+    let (was, by) = file.rsplit_once(MARK)?;
+    let (process, _) = by.split_once('-')?;
+    Some((was, process.parse().ok()?))
+}
+
+/// Gives a file its name back. One written there since stays, for nothing old goes over it: the file
+/// is then kept beside, as one that could not be read is.
+fn give_back(aside: &Path, path: &Path) -> io::Result<()> {
+    let mut to = path.to_owned();
+    let mut copy = 1;
+    while fs::symlink_metadata(&to).is_ok() {
+        copy += 1;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        to = path.with_file_name(format!("{name}.unreadable-{copy}"));
+    }
+    fs::rename(aside, to)
+}
+
+/// Puts a folder's names on disk. Best effort: some file systems do not take it.
+fn sync(folder: &Path) {
+    if let Ok(folder) = fs::File::open(folder) {
+        folder.sync_all().ok();
+    }
+}
+
 /// Whether `folder` is still the one at `path`, not one removed or moved since it was opened.
 fn is_at(folder: &fs::File, path: &Path) -> io::Result<bool> {
     let opened = folder.metadata()?;
@@ -376,6 +484,12 @@ impl Store {
             wait: WAIT,
             lock: fs::File::try_lock,
         }
+    }
+
+    /// The same store, whose changes wait for another process's for `wait` at most.
+    #[cfg(test)]
+    pub fn waiting(self, wait: Duration) -> Self {
+        Self { wait, ..self }
     }
 
     fn name(id: &str) -> io::Result<String> {
@@ -437,23 +551,55 @@ impl Store {
         Self::name(id).is_ok_and(|name| self.folder.join(name).is_file())
     }
 
-    /// Forgets a piece's progress for good, what was set aside of it included: only when the player
-    /// asks for it. Blocking.
+    /// [`Store::forgetting`], of one piece.
+    #[cfg(test)]
     pub fn forget(&self, id: &str) -> io::Result<()> {
-        let name = Self::name(id)?;
-        if !self.folder.is_dir() {
-            return Ok(());
-        }
-        let _turn = self.turn()?;
-        let aside = format!("{name}.unreadable-");
-        for entry in fs::read_dir(&self.folder)?.filter_map(Result::ok) {
-            let file = entry.file_name();
-            let file = file.to_string_lossy();
-            if file == name.as_str() || file.starts_with(&aside) {
-                fs::remove_file(entry.path())?;
-            }
-        }
+        let mut forgetting = self.forgetting()?;
+        forgetting.take(id)?;
+        forgetting.done();
         Ok(())
+    }
+
+    /// Forgets the progress of pieces together, all of it or none: only when the player asks for it.
+    /// It has the store's turn until it is over: nothing is forgotten yet when that turn does not
+    /// come. Blocking.
+    pub fn forgetting(&self) -> io::Result<Forgetting> {
+        // Nothing was ever kept: no folder is made for it.
+        let turn = self.folder.is_dir().then(|| self.turn()).transpose()?;
+        Ok(Forgetting {
+            turn,
+            folder: self.folder.clone(),
+            aside: Vec::new(),
+            left: Vec::new(),
+        })
+    }
+
+    /// Gives back their names to the files a crash left while they were being forgotten: whether
+    /// there was any. For the window's start. Blocking.
+    pub fn put_back(&self) -> bool {
+        let interrupted = || {
+            let entries = fs::read_dir(&self.folder).into_iter().flatten();
+            entries.filter_map(Result::ok).filter_map(|entry| {
+                let name = entry.file_name();
+                let (was, process) = forgotten(name.to_str()?)?;
+                config::is_gone(process).then(|| (entry.path(), self.folder.join(was)))
+            })
+        };
+        if interrupted().next().is_none() {
+            return false;
+        }
+        // One under way has its turn: those seen in ours are of none.
+        let Ok(_turn) = self.turn() else {
+            return false;
+        };
+        let mut any = false;
+        for (aside, path) in interrupted().collect::<Vec<_>>() {
+            any |= give_back(&aside, &path).is_ok();
+        }
+        if any {
+            sync(&self.folder);
+        }
+        any
     }
 
     /// Waits until no other change is under way: as long as it takes in this process, where each
@@ -501,21 +647,6 @@ impl Store {
         }
     }
 
-    /// The name of a copy of `name` put aside now: one no other copy has.
-    fn free_aside(&self, name: &str) -> String {
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let first = format!("{name}.unreadable-{at}");
-        let mut aside = first.clone();
-        let mut copy = 1;
-        while fs::symlink_metadata(self.folder.join(&aside)).is_ok() {
-            copy += 1;
-            aside = format!("{first}-{copy}");
-        }
-        aside
-    }
-
     /// Changes a piece's progress and keeps it: one change at a time ([`Store::turn`]), the file
     /// read again each time. A file that was not read whole is kept aside first, and one of a
     /// newer format, or whose version is damaged, is refused (see the module).
@@ -539,7 +670,7 @@ impl Store {
             ));
         }
         if let Some(bytes) = original.filter(|_| progress.held.lossy) {
-            config::write_private(&self.folder, &self.free_aside(&name), &bytes)?;
+            library::put_aside(&self.folder, &name, &bytes)?;
         }
         let outcome = change(&mut progress);
         let json = progress.to_json().map_err(io::Error::other)?;
@@ -551,6 +682,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
 
@@ -1258,6 +1390,133 @@ mod tests {
         // Forgotten with the piece.
         store.forget(ID).unwrap();
         assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 0);
+    }
+
+    /// A change puts the file aside before it writes over it: when that write fails, the file is
+    /// there as it was for the next change.
+    #[test]
+    fn saves_that_fail_on_a_damaged_file_keep_one_copy_of_it() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        // A folder where the temporary file goes: the progress cannot be written, a copy can.
+        let blocked = format!("{ID}.json.{}.tmp", std::process::id());
+        fs::create_dir(store.folder.join(&blocked)).unwrap();
+        let copies = || {
+            let paths = fs::read_dir(&store.folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().path());
+            paths
+                .filter(|path| path.to_string_lossy().contains(".unreadable-"))
+                .map(|path| (path.clone(), fs::read_to_string(path).unwrap()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let save_three_times = |id: &str, text: &str| {
+            fs::write(file(&store, id), text).unwrap();
+            for _ in 0..3 {
+                assert!(store.record(id, run(50, 1, 1)).is_err());
+                assert_eq!(fs::read_to_string(file(&store, id)).unwrap(), text);
+            }
+        };
+        save_three_times(ID, "not json 1");
+        let first = copies();
+        let texts: Vec<_> = first.values().collect();
+        assert_eq!(texts, ["not json 1"]);
+
+        // Another damage, of the same length, is another copy, and the first stays.
+        save_three_times(ID, "not json 2");
+        let both = copies();
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(
+            first
+                .iter()
+                .all(|(path, text)| both.get(path) == Some(text))
+        );
+        assert!(both.values().any(|text| text == "not json 2"));
+        save_three_times(ID, "not json 1");
+        assert_eq!(copies(), both, "kept already");
+
+        // Another piece's copy is not this one's.
+        fs::write(file(&store, OTHER), "not json 1").unwrap();
+        store.record(OTHER, run(50, 1, 1)).unwrap();
+        assert_eq!(copies().len(), 3);
+
+        fs::remove_dir(store.folder.join(blocked)).unwrap();
+        store.record(ID, run(50, 1, 1)).unwrap();
+        assert_eq!(store.load(ID).stars, 1);
+        assert_eq!(copies().len(), 3);
+    }
+
+    /// A crash left a copy before it had its name: it goes a day later, and keeps nothing.
+    #[test]
+    fn a_copy_a_crash_left_unfinished_is_not_one() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let name = format!("{ID}.json.unreadable-1.{}.tmp", ended.id());
+        fs::write(store.folder.join(name), "not json").unwrap();
+        fs::write(file(&store, ID), "not json").unwrap();
+        store.record(ID, run(50, 1, 1)).unwrap();
+        let kept = fs::read_dir(&store.folder).unwrap().any(|entry| {
+            let path = entry.unwrap().path();
+            let name = path.to_string_lossy();
+            name.contains(".unreadable-")
+                && !name.ends_with(".tmp")
+                && fs::read(&path).unwrap() == b"not json"
+        });
+        assert!(kept, "it is kept under a name of its own");
+    }
+
+    #[test]
+    fn progress_whose_forgetting_is_given_up_is_all_back() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        fs::write(file(&store, ID), "not json").unwrap();
+        for id in [ID, OTHER] {
+            store.record(id, run(50, 1, 1)).unwrap();
+        }
+        let names = || {
+            let entries = fs::read_dir(&store.folder).unwrap();
+            entries
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<BTreeSet<_>>()
+        };
+        let before = names();
+        assert_eq!(before.len(), 3, "one put aside");
+        let mut forgetting = store.forgetting().unwrap();
+        for id in [ID, OTHER] {
+            forgetting.take(id).unwrap();
+            assert!(!store.has(id));
+        }
+        drop(forgetting);
+        assert_eq!(names(), before);
+        assert_eq!(store.load(ID).stars, 1);
+
+        // A crash in the middle: the next start gives them back, over nothing written since.
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let crash = |id: &str, n: u32| {
+            let aside = format!("{id}.json.forgotten-{}-{n}", ended.id());
+            fs::rename(file(&store, id), store.folder.join(aside)).unwrap();
+        };
+        crash(ID, 0);
+        crash(OTHER, 1);
+        store.record(OTHER, run(50, 1, 3)).unwrap();
+        let back = store.put_back();
+        let stars = (store.load(ID).stars, store.load(OTHER).stars);
+        assert_eq!(stars, (1, 3), "the stars a crash took are back");
+        assert!(back);
+        assert_eq!(names().len(), before.len() + 1, "the older one is beside");
+        assert!(!store.put_back(), "once");
+        store.forget(OTHER).unwrap();
+        store.record(OTHER, run(50, 1, 1)).unwrap();
+
+        // One still there goes with the rest of its piece.
+        let left = store.folder.join(format!("{ID}.json.forgotten-1-0"));
+        fs::write(&left, "{}").unwrap();
+        store.forget(ID).unwrap();
+        assert!(!left.exists() && !store.has(ID) && store.has(OTHER));
+        assert_eq!(names().len(), 1);
     }
 
     #[test]

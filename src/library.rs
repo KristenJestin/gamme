@@ -12,7 +12,7 @@
 //! **The metadata loses nothing it holds.** A change writes what it changes and leaves the rest as it
 //! is, what this version does not know included (a newer Gamme's). What a piece does without and
 //! that cannot be read (its hands, say) is left out, and the file kept beside as
-//! `piece.json.unreadable-<seconds>` before it is written over. A file that is no piece's metadata
+//! `piece.json.unreadable-<seconds>` before it is written over, once for the same content. A file that is no piece's metadata
 //! any more is never written over by a change: its piece is not listed, and once added again takes
 //! back what can be read there of what the player chose ([`rescue`]), that file kept beside too.
 
@@ -189,6 +189,17 @@ impl Library {
 
     pub fn at(root: PathBuf) -> Self {
         Self { root, wait: OTHERS }
+    }
+
+    /// The folder of the repositories, beside the library's (`paths::repositories`).
+    pub fn repositories(&self) -> PathBuf {
+        self.root.with_file_name("repositories")
+    }
+
+    /// The same library, whose changes wait for another Gamme's for `wait` at most.
+    #[cfg(test)]
+    pub fn waiting(self, wait: Duration) -> Self {
+        Self { wait, ..self }
     }
 
     /// The pieces, the last played first, then the latest imported. A folder that is not a piece
@@ -391,32 +402,51 @@ impl Library {
         placed.map(|()| piece)
     }
 
-    /// Removes a piece and its file. A piece that is not there is already removed. It takes a name
-    /// the listing skips first: a crash, or a change made at the same time, leaves no half piece.
-    /// From then on it is removed, even if its files cannot all go: [`Library::sweep`] tries again.
+    /// Removes a piece and its file. A piece that is not there is already removed. From then on it is
+    /// removed, even if its files cannot all go: [`Library::sweep`] tries again.
     pub fn remove(&self, id: &str) -> io::Result<()> {
-        static REMOVED: AtomicU64 = AtomicU64::new(0);
-        check_id(id)?;
-        let _turn = self.turn()?;
-        let folder = self.root.join(id);
-        let aside = self.root.join(format!(
-            ".removed-{id}-{}-{}",
-            std::process::id(),
-            REMOVED.fetch_add(1, Relaxed)
-        ));
-        let there = match fs::rename(&folder, &aside) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-            renamed => renamed.map(|()| true)?,
-        };
-        // Not for the piece that may be imported there next.
-        given().remove(&folder);
-        if there {
-            sync(&self.root);
-            if let Err(error) = fs::remove_dir_all(&aside) {
-                eprintln!("gamme: {} is left behind: {error}", aside.display());
-            }
-        }
+        let mut removal = self.removal()?;
+        removal.take(&[id])?;
+        removal.done();
         Ok(())
+    }
+
+    /// The removal of pieces together, all of them or none. It has the library's turn until it is
+    /// over: nothing is removed yet when that turn does not come.
+    pub fn removal(&self) -> io::Result<Removal> {
+        Ok(Removal {
+            turn: Some(self.turn()?),
+            root: self.root.clone(),
+            aside: Vec::new(),
+        })
+    }
+
+    /// Puts back the pieces whose removal a crash interrupted before it was sure: whether any was.
+    /// One that is there again since stays as it is. For the window's start.
+    pub fn put_back(&self) -> bool {
+        let interrupted = || {
+            let entries = fs::read_dir(&self.root).into_iter().flatten();
+            entries.filter_map(Result::ok).filter_map(|entry| {
+                let name = entry.file_name();
+                let (id, process) = maker(name.to_str()?.strip_prefix(REMOVING)?)?;
+                config::is_gone(process).then(|| (self.root.join(id), entry.path()))
+            })
+        };
+        if interrupted().next().is_none() {
+            return false;
+        }
+        // A removal under way has its turn: those seen in ours are of none.
+        let Ok(_turn) = self.turn() else {
+            return false;
+        };
+        let mut any = false;
+        for (folder, aside) in interrupted().collect::<Vec<_>>() {
+            any |= fs::rename(aside, folder).is_ok();
+        }
+        if any {
+            sync(&self.root);
+        }
+        any
     }
 
     /// Removes what a crash left of the pieces being kept or removed: old, their process gone
@@ -548,7 +578,7 @@ impl Library {
     /// milliseconds: one that is still not over after [`OTHERS`] is of a Gamme that hangs, and
     /// `TimedOut` says so, for each would undo the other's. Where there is no such lock (no folder
     /// yet, a file system that has none), the change is made all the same.
-    fn turn(&self) -> io::Result<(MutexGuard<'static, ()>, Option<fs::File>)> {
+    fn turn(&self) -> io::Result<Turn> {
         let here = CHANGES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -576,6 +606,93 @@ impl Library {
     }
 }
 
+/// What [`Library::turn`] gives: the turn lasts as long as it is kept.
+type Turn = (MutexGuard<'static, ()>, Option<fs::File>);
+
+/// Pieces being removed ([`Library::removal`]). Each takes a name the listing skips first: a crash,
+/// or a change made at the same time, leaves no half piece. They are removed once it is
+/// [`done`](Removal::done), and are all back in their place if it is dropped before, or at the next
+/// start after a crash ([`Library::put_back`]).
+pub struct Removal {
+    turn: Option<Turn>,
+    root: PathBuf,
+    /// The folder of each piece taken, and the one it is in meanwhile.
+    aside: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Removal {
+    /// Takes these pieces out of the library. One that is not there is already removed.
+    pub fn take(&mut self, ids: &[impl AsRef<str>]) -> io::Result<()> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        for id in ids {
+            let id = id.as_ref();
+            check_id(id)?;
+            let folder = self.root.join(id);
+            let aside = self.root.join(format!(
+                "{REMOVING}{id}-{}-{}",
+                std::process::id(),
+                COUNT.fetch_add(1, Relaxed)
+            ));
+            match fs::rename(&folder, &aside) {
+                Ok(()) => self.aside.push((folder, aside)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    given().remove(&folder);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // On the disk before what goes with them does, their progress say.
+        if !self.aside.is_empty() {
+            sync(&self.root);
+        }
+        Ok(())
+    }
+
+    /// The pieces taken are removed for good.
+    pub fn done(mut self) {
+        let aside = std::mem::take(&mut self.aside);
+        for (folder, _) in &aside {
+            // Not for the piece that may be imported there next.
+            given().remove(folder);
+        }
+        // From here on they do not come back.
+        let mut removed = Vec::new();
+        for (_, aside) in aside {
+            let name = aside.file_name().unwrap_or_default().to_string_lossy();
+            let gone = self.root.join(name.replacen(REMOVING, REMOVED, 1));
+            match fs::rename(&aside, &gone) {
+                Ok(()) => removed.push(gone),
+                Err(error) => eprintln!("gamme: {} is left behind: {error}", aside.display()),
+            }
+        }
+        if !removed.is_empty() {
+            sync(&self.root);
+        }
+        // No one else looks at what is left to do, however long it takes.
+        drop(self.turn.take());
+        for folder in removed {
+            if let Err(error) = fs::remove_dir_all(&folder) {
+                eprintln!("gamme: {} is left behind: {error}", folder.display());
+            }
+        }
+    }
+}
+
+impl Drop for Removal {
+    fn drop(&mut self) {
+        if self.aside.is_empty() {
+            return;
+        }
+        for (folder, aside) in self.aside.drain(..) {
+            // One that is there since is not written over: a folder takes the place of an empty one only.
+            if let Err(error) = fs::rename(&aside, &folder) {
+                eprintln!("gamme: {} is not put back: {error}", aside.display());
+            }
+        }
+        sync(&self.root);
+    }
+}
+
 impl Piece {
     /// Whether its file has this sum. An imported piece keeps it as its id only.
     pub fn has_file(&self, sum: &str) -> bool {
@@ -599,19 +716,29 @@ fn check_id(id: &str) -> io::Result<()> {
 /// The longest a change waits for those of another Gamme: as a piece's progress does.
 const OTHERS: Duration = Duration::from_secs(5);
 
-/// The process that made the folder `name`, as [`Library::keep`] and [`Library::remove`] name
+/// What a piece's folder is named by while its removal can still be undone.
+const REMOVING: &str = ".removing-";
+
+/// The same, once it cannot.
+const REMOVED: &str = ".removed-";
+
+/// The process that made the folder `name`, as [`Library::keep`] and [`Removal::done`] name
 /// theirs: `.import-<id>-<process>-<count>`, `.removed-<id>-<process>-<count>`.
 fn process_of(name: &str) -> Option<u32> {
+    let kinds = [".import-", REMOVED];
+    let rest = kinds.iter().find_map(|kind| name.strip_prefix(kind))?;
+    maker(rest).map(|(_, process)| process)
+}
+
+/// The piece and the process of `<id>-<process>-<count>`.
+fn maker(rest: &str) -> Option<(&str, u32)> {
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    let rest = name
-        .strip_prefix(".import-")
-        .or_else(|| name.strip_prefix(".removed-"))?;
     let mut parts = rest.split('-');
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(id), Some(process), Some(count), None)
             if is_id(id) && digits(process) && digits(count) =>
         {
-            process.parse().ok()
+            Some((id, process.parse().ok()?))
         }
         _ => None,
     }
@@ -647,7 +774,7 @@ impl Metadata {
         let mut file = self.file;
         overlay(&mut file, &object(&self.piece)?, &object(piece)?);
         if let Some(unread) = self.unread {
-            config::write_private(folder, &free_aside(folder), &unread)?;
+            put_aside(folder, METADATA, &unread)?;
         }
         write_metadata(folder, &file)
     }
@@ -779,13 +906,13 @@ fn take_up(folder: &Path, mut piece: Piece, bytes: &[u8]) -> io::Result<Piece> {
     let path = folder.join(METADATA);
     let mut file = match fs::read(&path) {
         Ok(old) => {
-            config::write_private(folder, &free_aside(folder), &old)?;
+            put_aside(folder, METADATA, &old)?;
             rescue(folder, &old).0
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
         // What it says is not known: it goes aside itself.
         Err(_) => {
-            fs::rename(&path, folder.join(free_aside(folder)))?;
+            fs::rename(&path, folder.join(free_aside(folder, METADATA)))?;
             Map::new()
         }
     };
@@ -845,9 +972,37 @@ fn overlay(file: &mut Map<String, Value>, was: &Map<String, Value>, now: &Map<St
     }
 }
 
-/// The name for a metadata put aside now in `folder`: one nothing there has.
-fn free_aside(folder: &Path) -> String {
-    let first = format!("{METADATA}.unreadable-{}", now());
+/// What the copies of the file `name` put aside are named by, before the time.
+pub(crate) fn unreadable(name: &str) -> String {
+    format!("{name}.unreadable-")
+}
+
+/// Keeps what the file `name` of `folder` holds beside it, unless a copy of it is there already: a
+/// save that fails after this one, however often it is asked for again, leaves no second one. For a
+/// piece's metadata, and its progress (`progress.rs`).
+pub(crate) fn put_aside(folder: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let copies = unreadable(name);
+    let same = |entry: fs::DirEntry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name.starts_with(&copies)
+            // One a crash left before it had its name goes in time ([`config::write_private`]).
+            && config::writer_of(&name).is_none()
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .metadata()
+                .is_ok_and(|about| about.len() == bytes.len() as u64)
+            && fs::read(entry.path()).is_ok_and(|kept| kept == bytes)
+    };
+    if fs::read_dir(folder)?.filter_map(Result::ok).any(same) {
+        return Ok(());
+    }
+    config::write_private(folder, &free_aside(folder, name), bytes)
+}
+
+/// The name for a copy of the file `name` put aside now in `folder`: one nothing there has.
+fn free_aside(folder: &Path, name: &str) -> String {
+    let first = format!("{}{}", unreadable(name), now());
     let mut aside = first.clone();
     let mut copy = 1;
     while fs::symlink_metadata(folder.join(&aside)).is_ok() {
@@ -1115,6 +1270,37 @@ mod tests {
         assert_eq!(library.piece(&id), None);
     }
 
+    /// The disk takes nothing any more in the middle of a removal: what cannot be put back then is at
+    /// the next start, however old the piece is.
+    #[test]
+    fn a_piece_that_could_not_be_put_back_is_at_the_next_start() {
+        let (_home, library) = library();
+        let piece = library.import(&fixture("a-tune.mid")).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(48 * 60 * 60);
+        let folder = fs::File::open(library.root.join(&piece.id)).unwrap();
+        folder.set_modified(old).unwrap();
+        let mut removal = library.removal().unwrap();
+        removal.take(&[&piece.id]).unwrap();
+        allow(&library.root, 0o500);
+        drop(removal);
+        allow(&library.root, 0o700);
+        assert_eq!(library.list(), [], "it could not be put back");
+
+        // This process ends: its folder is a dead one's.
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let entry = fs::read_dir(&library.root).unwrap().next().unwrap();
+        let aside = entry.unwrap().path();
+        let (here, ended) = (std::process::id(), ended.id());
+        let name = name_of(&aside).replace(&format!("-{here}-"), &format!("-{ended}-"));
+        fs::rename(&aside, library.root.join(name)).unwrap();
+
+        library.sweep();
+        let back = library.put_back();
+        assert_eq!(library.list(), [piece], "the piece is back");
+        assert!(back);
+    }
+
     /// Made without its turn, a change could undo the other Gamme's.
     #[test]
     fn a_change_is_not_made_while_another_gamme_hangs_in_one() {
@@ -1263,6 +1449,34 @@ mod tests {
         assert_eq!(fs::read_to_string(&first[0]).unwrap(), text);
         library.set_hands(&id, &[PartHand::Left]).unwrap();
         assert_eq!(asides(&library, &id), first, "once");
+    }
+
+    /// A save puts the file aside before it writes over it: when that write fails, the file is there
+    /// as it was for the next save.
+    #[test]
+    fn saves_that_fail_on_a_damaged_file_keep_one_copy_of_it() {
+        let (_home, library) = library();
+        let (id, text) = damaged(&library, |text| text.replacen("\"split\"", "\"feet\"", 1));
+        let path = library.root.join(&id).join(METADATA);
+        for at in 0..3 {
+            fs::write(&path, &text).unwrap();
+            library.mark_played(&id, at).unwrap();
+        }
+        let copies = asides(&library, &id);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(fs::read_to_string(&copies[0]).unwrap(), text);
+
+        // The same for a piece added again, whose file is damaged through and through.
+        for _ in 0..3 {
+            fs::write(&path, "not json").unwrap();
+            library.import(&fixture("a-tune.mid")).unwrap();
+        }
+        assert_eq!(asides(&library, &id).len(), 2, "one of each");
+
+        // Another damage is another copy.
+        fs::write(&path, "not json!").unwrap();
+        library.import(&fixture("a-tune.mid")).unwrap();
+        assert_eq!(asides(&library, &id).len(), 3);
     }
 
     #[test]

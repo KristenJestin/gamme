@@ -527,6 +527,7 @@ impl Render for Home {
                                 "Learn the piano: the score first, the falling notes as a help.",
                             )),
                     )
+                    .children(update_view::lost_before(self.updates.read(cx), cx))
                     .children(start)
                     .children(job)
                     .child(pieces)
@@ -545,10 +546,10 @@ mod tests {
     use std::time::Duration;
 
     use gpui_design_system::{Identity, Theme};
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AppContext as _, ElementId, Entity, ScrollDelta, ScrollWheelEvent, TestAppContext,
-        VisualTestContext, point, px, size,
+        App, AppContext as _, ElementId, Entity, ScrollDelta, ScrollWheelEvent, TestAppContext,
+        VisualTestContext, Window, point, px, size,
     };
 
     use super::{Home, OpenHelp};
@@ -1150,6 +1151,32 @@ mod tests {
             }
             assert_eq!(asked.get(), 1, "{width}");
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_lost_by_an_update_is_said_once_at_the_next_start(cx: &mut TestAppContext) {
+        const LOST: &str = "The last update worked, but the Beta channel was not kept: Gamme now \
+                            follows Stable. Choose Beta again in Settings.";
+        let says = |shown: &mut Shown| {
+            shown.cx.run_until_parked();
+            let there = |window: &mut Window, _: &mut App| window.try_find_by_label(LOST).is_some();
+            shown.cx.update(there)
+        };
+        let world = World::new();
+        let mut fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        fake.release("0.4.0", "");
+        fake.keep_no_channel();
+        let mut shown = home(&world, Some(&fake), cx);
+        let updates = shown.updates.clone();
+        updates.update(shown.cx, |updates, cx| updates.download(cx));
+        assert!(!says(&mut shown));
+        assert_eq!(fake.installed(), "0.4.0");
+
+        // Closed without a look at the update.
+        fake.start_again();
+        assert!(says(&mut home(&world, Some(&fake), cx)), "the next start");
+        fake.start_again();
+        assert!(!says(&mut home(&world, Some(&fake), cx)), "the one after");
     }
 
     #[gpui_kit::test]

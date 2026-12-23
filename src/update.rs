@@ -220,7 +220,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> std::result::Result<Requ
 
 /// The channel last chosen with `--channel`, kept in the state folder (not a setting to edit: it
 /// is Gamme's own memory). A plain `gamme update` follows it.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Serialize, Deserialize)]
 struct Choice {
     channel: Option<String>,
     branch: Option<String>,
@@ -240,6 +240,75 @@ fn remembered(state: &Path) -> Choice {
 fn remember(state: &Path, choice: &Choice) -> Result<()> {
     config::write_private(state, CHOICE, &serde_json::to_vec(choice)?)?;
     Ok(())
+}
+
+/// Whether no choice is kept, for certain: one that cannot be read may be any.
+fn nothing_chosen(state: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    std::fs::symlink_metadata(state.join(CHOICE))
+        .is_err_and(|error| matches!(error.kind(), NotFound | NotADirectory))
+}
+
+/// The note that an update could not keep the beta channel, for the next start to say it. It is in
+/// Gamme's data folder, as the state folder is the one that could not be written.
+const LOST: &str = "update-channel-lost.json";
+
+/// What the note says: the very file the update put in place. The same version installed again is
+/// another file, of which the note says nothing. The device is left out: its number may change when
+/// the machine starts again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Stamp {
+    inode: u64,
+    /// When the file, its name included, last changed: an inode is used again.
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(path: &Path) -> Option<Self> {
+        let file = std::fs::metadata(path).ok()?;
+        Some(Self {
+            inode: file.ino(),
+            changed: (file.ctime(), file.ctime_nsec()),
+        })
+    }
+}
+
+/// Where the note is.
+fn lost_note(data_home: &Path) -> PathBuf {
+    data_home.join("gamme").join(LOST)
+}
+
+/// A channel was chosen, so none is lost any more. Another than beta that could not be kept is noted
+/// in the note's place, `null`: beta is still followed, but its loss is no news to this player.
+fn settle_lost(data_home: &Path, channel: &str, kept: bool) {
+    let _ = std::fs::remove_file(lost_note(data_home));
+    if !kept && channel != "beta" {
+        // Best effort: where this cannot be written, the note of a loss hardly can.
+        let _ = config::write_private(&data_home.join("gamme"), LOST, b"null");
+    }
+}
+
+/// Whether a choice that could not be kept is noted there, or may be.
+fn choice_noted(data_home: &Path) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::read(lost_note(data_home)) {
+        Ok(note) => note == b"null",
+        Err(error) => !matches!(error.kind(), NotFound | NotADirectory),
+    }
+}
+
+/// Notes that the build at `binary` came from the beta channel, which could not be kept. Whoever
+/// calls it holds the folder ([`hold`]).
+fn note_lost(data_home: &Path, binary: &Path) {
+    let noted = || -> Result<()> {
+        let stamp = Stamp::of(binary).ok_or("the new version cannot be read")?;
+        let folder = data_home.join("gamme");
+        config::write_private(&folder, LOST, &serde_json::to_vec(&stamp)?)?;
+        Ok(())
+    };
+    if let Err(error) = noted() {
+        eprintln!("gamme: the next start will not say that the channel was lost: {error}");
+    }
 }
 
 /// The channel followed, and for an alpha its branch.
@@ -356,7 +425,10 @@ pub fn run(request: Request) -> Result<ExitCode> {
                     eprintln!("gamme: the launcher entry was not updated: {error}");
                 }
                 if chosen || (stays_beta && !switched()) {
-                    remember_choice(&state, &following);
+                    let kept = remember_choice(&state, &following);
+                    if chosen {
+                        settle_lost(&data_home, &following.channel, kept);
+                    }
                 }
                 return Ok(ExitCode::SUCCESS);
             }
@@ -396,7 +468,10 @@ pub fn run(request: Request) -> Result<ExitCode> {
     let (placed, held) = replace(&launcher, &binary, &name, &archive, watch, kept, flush)?;
     // Whoever put another build there settled what is followed, unless it was asked here.
     if chosen || (stays_beta && matches!(placed, Placed::New(_))) {
-        remember_choice(&state, &following);
+        let kept = remember_choice(&state, &following);
+        if chosen {
+            settle_lost(&data_home, &following.channel, kept);
+        }
     }
     drop(held);
     match (placed, new) {
@@ -447,6 +522,24 @@ pub enum Checked {
     Installed(String),
 }
 
+/// What an update from the window came to: a build is in place.
+#[derive(Debug, PartialEq)]
+pub struct Installed {
+    pub version: String,
+    /// The beta channel followed until then could not be kept, and this build says stable: once it
+    /// runs, stable is followed.
+    pub beta_lost: bool,
+}
+
+impl Installed {
+    fn by_another(version: String) -> Self {
+        Self {
+            version,
+            beta_lost: false,
+        }
+    }
+}
+
 /// The build that runs, and where it keeps things: what the window updates.
 #[derive(Clone)]
 pub struct Here {
@@ -462,6 +555,8 @@ pub struct Here {
     binary: PathBuf,
     /// The file this process runs from (its device and inode), told from one put in its place.
     running: (u64, u64),
+    /// The same file as the note of a lost channel names it, read at the start.
+    stamp: Option<Stamp>,
 }
 
 /// The file at `path`, told from another put there.
@@ -484,6 +579,7 @@ impl Here {
             data_home,
             binary: std::env::current_exe().ok()?.canonicalize().ok()?,
             running: file_id(Path::new("/proc/self/exe"))?,
+            stamp: Stamp::of(Path::new("/proc/self/exe")),
         })
     }
 
@@ -523,13 +619,36 @@ impl Here {
     pub fn follow(&self, channel: &str) -> Result<()> {
         let folder = self.binary.parent().ok_or("the binary has no folder")?;
         let _held = hold(folder, &Watch::default())?;
-        remember(
+        let kept = remember(
             &self.state,
             &Choice {
                 channel: Some(channel.to_owned()),
                 branch: None,
             },
-        )
+        );
+        settle_lost(&self.data_home, channel, kept.is_ok());
+        kept
+    }
+
+    /// Whether the update that put this very build in place lost the beta channel, so that stable is
+    /// followed though no one chose it. True once: the note goes first, and is not believed when it
+    /// cannot be removed. Another build's note is left for that build.
+    pub fn beta_lost_before(&self) -> bool {
+        let note = lost_note(&self.data_home);
+        let noted: Option<Stamp> = std::fs::read(&note)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        noted.is_some()
+            && noted == self.stamp
+            && std::fs::remove_file(&note).is_ok()
+            && self.channel == "stable"
+            && nothing_chosen(&self.state)
+    }
+
+    /// Whether [`Self::beta_lost_before`] still holds: no channel was chosen since, in another window
+    /// or with `gamme update --channel`.
+    pub fn still_lost(&self) -> bool {
+        nothing_chosen(&self.state) && !choice_noted(&self.data_home)
     }
 
     /// The version of the build put in this one's place since it started, if one was.
@@ -578,16 +697,16 @@ impl Here {
         }))
     }
 
-    /// Downloads `offer`, checks its sum and puts it in this binary's place: the version the next
-    /// start is. Until then nothing is replaced, and a failure or [`Watch::cancel`] leaves nothing.
+    /// Downloads `offer`, checks its sum and puts it in this binary's place: what the next start
+    /// is. Until then nothing is replaced, and a failure or [`Watch::cancel`] leaves nothing.
     /// Nor is anything replaced when another channel was chosen since it was found
     /// ([`ChannelChanged`]).
-    pub fn install(&self, offer: &Offer, watch: &Watch) -> Result<String> {
+    pub fn install(&self, offer: &Offer, watch: &Watch) -> Result<Installed> {
         if self.is_local() || offer.version <= self.version {
             return Err("only a newer build is installed".into());
         }
         if let Some(version) = self.installed() {
-            return Ok(version);
+            return Ok(Installed::by_another(version));
         }
         let folder = self.binary.parent().ok_or("the binary has no folder")?;
         let launcher = &Launcher {
@@ -616,13 +735,17 @@ impl Here {
         let (placed, held) = replace(launcher, binary, name, &archive, watch, kept, flush)?;
         match placed {
             Placed::New(version) => {
-                if leaves_beta(&offer.following.channel, Some(&offer.version)) {
-                    remember_choice(&self.state, &offer.following);
+                let beta_lost = leaves_beta(&offer.following.channel, Some(&offer.version))
+                    && !remember_choice(&self.state, &offer.following)
+                    && !choice_noted(&self.data_home);
+                // A choice that cannot be read now may be of stable, and be gone by the next start.
+                if beta_lost && nothing_chosen(&self.state) {
+                    note_lost(&self.data_home, binary);
                 }
                 drop(held);
-                Ok(version)
+                Ok(Installed { version, beta_lost })
             }
-            Placed::Other(version) => Ok(version),
+            Placed::Other(version) => Ok(Installed::by_another(version)),
             Placed::Switched => Err(ChannelChanged.into()),
         }
     }
@@ -763,15 +886,18 @@ fn leaves_beta(channel: &str, new: Option<&Version>) -> bool {
 }
 
 /// The binary is in place: a memory that cannot be written is said, not undone. Whoever calls it
-/// holds the folder ([`hold`]), so that the channel followed is that of the build in place.
-fn remember_choice(state: &Path, following: &Following) {
+/// holds the folder ([`hold`]), so that the channel followed is that of the build in place. Whether
+/// it is kept: it still is when it could not be written again but was there before.
+fn remember_choice(state: &Path, following: &Following) -> bool {
     let choice = Choice {
         channel: Some(following.channel.clone()),
         branch: following.branch.clone(),
     };
-    if let Err(error) = remember(state, &choice) {
-        eprintln!("gamme: the channel was not remembered: {error}");
-    }
+    let Err(error) = remember(state, &choice) else {
+        return true;
+    };
+    eprintln!("gamme: the channel was not remembered: {error}");
+    remembered(state) == choice
 }
 
 /// `text` as the exact version of a release: a semantic version, nothing else (it is written
@@ -1444,6 +1570,7 @@ pub mod testing {
                 data_home: folder.path().join("data"),
                 had_entry: false,
                 running: file_id(&binary).unwrap(),
+                stamp: Stamp::of(&binary),
                 binary,
             };
             Self {
@@ -1526,6 +1653,47 @@ pub mod testing {
         /// The binary in place is now a build of `version`.
         pub fn put_version(&self, version: &str) {
             copy_program(&self.here.binary, &says(version));
+        }
+
+        /// No channel can be kept from now on; the one kept before is still read.
+        pub fn keep_no_channel(&self) {
+            let temp = format!("{CHOICE}.{}.tmp", std::process::id());
+            std::fs::create_dir_all(self.here.state.join(temp)).unwrap();
+        }
+
+        /// A channel can be kept again.
+        pub fn keep_channels(&self) {
+            let temp = format!("{CHOICE}.{}.tmp", std::process::id());
+            std::fs::remove_dir(self.here.state.join(temp)).unwrap();
+        }
+
+        /// There is a choice of a channel, and it cannot be read.
+        pub fn spoil_choice(&self) {
+            std::fs::create_dir_all(&self.here.state).unwrap();
+            std::fs::write(self.here.state.join(CHOICE), "{").unwrap();
+        }
+
+        /// The state folder is removed, with what it kept.
+        pub fn forget_state(&self) {
+            std::fs::remove_dir_all(&self.here.state).unwrap();
+        }
+
+        /// The build in place is installed again, as `install.sh --channel stable` does.
+        pub fn install_again(&self) {
+            let version = self.installed();
+            std::fs::remove_file(&self.here.binary).unwrap();
+            self.put_version(&version);
+        }
+
+        /// Gamme is closed, and started again from the binary in place.
+        pub fn start_again(&mut self) {
+            let version = Version::parse(&self.installed()).unwrap();
+            let stable = version.pre.is_empty();
+            self.here.channel = if stable { "stable" } else { "beta" }.into();
+            self.here.branch = if stable { "main" } else { "dev" }.into();
+            self.here.version = version;
+            self.here.running = file_id(&self.here.binary).unwrap();
+            self.here.stamp = Stamp::of(&self.here.binary);
         }
 
         pub fn requests(&self) -> usize {
@@ -1675,7 +1843,7 @@ mod tests {
         let here = fake.here();
         let offer = newer(check(&fake));
         let watch = Watch::default();
-        assert_eq!(here.install(&offer, &watch).unwrap(), "0.4.0");
+        assert_eq!(here.install(&offer, &watch).unwrap().version, "0.4.0");
         assert_eq!(watch.received(), offer.size.unwrap());
         assert_eq!(fake.installed(), "0.4.0");
         assert!(fake.nothing_left());
@@ -1687,7 +1855,7 @@ mod tests {
         // The window that did it, or another one, now finds it there and downloads no more.
         let before = fake.requests();
         assert_eq!(check(&fake), Checked::Installed("0.4.0".to_owned()));
-        assert_eq!(here.install(&offer, &watch).unwrap(), "0.4.0");
+        assert_eq!(here.install(&offer, &watch).unwrap().version, "0.4.0");
         assert_eq!(fake.requests(), before);
     }
 
@@ -1969,33 +2137,50 @@ mod tests {
     }
 
     /// Checks that the folder of the binary is held while `act` keeps a channel: the file it writes
-    /// is a pipe, where it waits for whoever reads it. A pipe cannot be flushed to the disk: `act`
-    /// then always fails to keep it, with "Invalid argument", which is not what is looked at.
+    /// is a full pipe, where it waits until what fills it is read. The folder is looked at once the
+    /// file is open, so whatever time `act` took to come to it. A pipe cannot be flushed to the disk:
+    /// `act` then always fails to keep the channel, with "Invalid argument", which is not what is
+    /// looked at.
     fn held_while_kept(fake: &Fake, act: impl FnOnce() + Send) {
+        use std::io::{Read as _, Write as _};
+        use std::os::unix::fs::OpenOptionsExt as _;
         assert!(becomes_held(fake, false, LONG));
         let state = fake.here().state;
         config::private_folder(&state).unwrap();
         let pipe = state.join(format!("{CHOICE}.{}.tmp", std::process::id()));
         let made = Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
-        let (held, stays) = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let acted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(act));
-                // It wrote nothing, or failed: the reader is let go.
-                let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
-                if let Err(why) = acted {
-                    std::panic::resume_unwind(why);
-                }
-            });
-            // Before the pipe is opened: the writer waits there, and still holds the folder a second
-            // later when it writes in its turn.
-            let held = becomes_held(fake, true, LONG);
-            let stays = !becomes_held(fake, false, Duration::from_secs(1));
-            let mut kept = std::fs::File::open(&pipe).unwrap();
-            std::io::copy(&mut kept, &mut std::io::sink()).unwrap();
-            (held, stays)
+        // Open for both, it waits for no other side; and it fails rather than waits when it is full.
+        let mut full = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+            .unwrap();
+        // Whole pages: no room is left in the last one.
+        let mut page = [0; 4096];
+        while full.write(&page).is_ok() {}
+        let its_id = file_id(&pipe);
+        // How many times this process has the pipe open: the writer is there from the second on.
+        let opened = || {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .filter(|open| file_id(&open.as_ref().unwrap().path()) == its_id)
+                .count()
+        };
+        let (kept, stays) = std::thread::scope(|scope| {
+            let acts = scope.spawn(act);
+            let mut kept = false;
+            while !kept && !acts.is_finished() {
+                std::thread::sleep(Duration::from_millis(5));
+                kept = opened() > 1;
+            }
+            let stays = kept && !becomes_held(fake, false, Duration::from_secs(1));
+            // The writer goes on.
+            while full.read(&mut page).is_ok_and(|read| read > 0) {}
+            (kept, stays)
         });
-        assert!(held, "the folder was not held within {LONG:?}");
+        assert!(kept, "no channel was kept");
         assert!(stays, "the folder was let go before the channel was kept");
     }
 
@@ -2013,6 +2198,19 @@ mod tests {
             let _ = here.follow("stable");
         });
         assert!(becomes_held(&fake, false, LONG));
+    }
+
+    #[test]
+    #[should_panic(expected = "the folder was let go before the channel was kept")]
+    fn a_folder_let_go_before_the_save_is_seen_however_long_the_steps_before_take() {
+        let fake = Fake::new("0.3.0", "stable", "main");
+        held_while_kept(&fake, || {
+            let held = hold(fake.binary().parent().unwrap(), &Watch::default()).unwrap();
+            // The slow steps before the save, longer than the folder is looked at.
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(held);
+            let _ = remember(fake.here().state(), &Choice::default());
+        });
     }
 
     #[test]
