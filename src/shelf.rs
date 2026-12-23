@@ -100,6 +100,18 @@ impl Job {
 /// The shelf asks for a piece to be played: a click on its row, once it is downloaded.
 pub struct Play(pub Piece);
 
+/// The shelf asks for a piece to be listened to, from this moment of it, in ms: no piano is there to
+/// play it.
+pub struct Listen(pub Piece, pub f64);
+
+/// What a piece is downloaded for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Then {
+    Nothing,
+    Play,
+    Listen,
+}
+
 /// What the library and the repositories hold, read together.
 struct Read {
     pieces: Vec<Piece>,
@@ -139,6 +151,7 @@ pub struct Shelf {
 }
 
 impl EventEmitter<Play> for Shelf {}
+impl EventEmitter<Listen> for Shelf {}
 
 fn now() -> u64 {
     SystemTime::now()
@@ -207,6 +220,11 @@ impl Shelf {
 
     pub fn library(&self) -> Option<&Library> {
         self.library.as_ref()
+    }
+
+    /// Where the pieces' progress is kept.
+    pub fn store(&self) -> Option<&Store> {
+        self.store.as_ref()
     }
 
     /// Reads the library and the lists kept again, off the main thread; the first time, then asks
@@ -470,14 +488,38 @@ impl Shelf {
         }
     }
 
+    /// Asks for a piece of the library to be listened to, from `at`, in ms.
+    pub fn listen(&mut self, id: &str, at: f64, cx: &mut Context<Self>) {
+        if let Some(piece) = self.pieces.iter().find(|piece| piece.id == id) {
+            cx.emit(Listen(piece.clone(), at));
+        }
+    }
+
     /// The piece of a row, played when it is here, else downloaded then played.
     pub fn open(&mut self, place: &Place, cx: &mut Context<Self>) {
+        self.open_to(place, Then::Play, cx);
+    }
+
+    /// The same, to be listened to from its start.
+    pub fn open_to_listen(&mut self, place: &Place, cx: &mut Context<Self>) {
+        self.open_to(place, Then::Listen, cx);
+    }
+
+    fn open_to(&mut self, place: &Place, then: Then, cx: &mut Context<Self>) {
         let Some(row) = self.rows.iter().find(|row| &row.place == place) else {
             return;
         };
         match row.stand.piece().map(str::to_owned) {
-            Some(id) => self.play(&id, cx),
-            None => self.download(place, true, cx),
+            Some(id) => self.go_on(&id, then, cx),
+            None => self.download_to(place, then, cx),
+        }
+    }
+
+    fn go_on(&mut self, id: &str, then: Then, cx: &mut Context<Self>) {
+        match then {
+            Then::Nothing => {}
+            Then::Play => self.play(id, cx),
+            Then::Listen => self.listen(id, 0., cx),
         }
     }
 
@@ -490,6 +532,11 @@ impl Shelf {
 
     /// Downloads one piece; then plays it, if that is what was asked.
     pub fn download(&mut self, place: &Place, play: bool, cx: &mut Context<Self>) {
+        let then = if play { Then::Play } else { Then::Nothing };
+        self.download_to(place, then, cx);
+    }
+
+    fn download_to(&mut self, place: &Place, then: Then, cx: &mut Context<Self>) {
         let Some(repositories) = self.repositories.clone() else {
             return;
         };
@@ -530,10 +577,11 @@ impl Shelf {
                         this.arrived(piece);
                         // For its stars, if it was here before.
                         this.refresh(cx);
-                        if play {
-                            this.play(&id, cx);
-                        } else {
-                            toast(Toast::success("Downloaded ").quoted_title(&title), cx);
+                        match then {
+                            Then::Nothing => {
+                                toast(Toast::success("Downloaded ").quoted_title(&title), cx);
+                            }
+                            then => this.go_on(&id, then, cx),
                         }
                     }
                     Err(PieceError::Web(web::Error::Cancelled) | PieceError::Removed) => {}

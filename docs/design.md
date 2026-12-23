@@ -47,6 +47,23 @@ Linux only, on GPUI through `gpui-kit` and the shared `gpui-design-system`.
 | Step | One rung of the practice ladder of a passage (§4.1). |
 | Star | A mark of a piece mastered at a speed (§5.3). |
 
+These are the words of this document and of the code. **The player reads others**, a teacher's, on
+every screen redrawn since §8.1:
+
+| Here | On screen |
+|---|---|
+| Measure | bar: "bars 9 to 12" |
+| Passage | part: "2 of 6 parts learned", or its bars |
+| Clean run | time without a mistake: "3 times without a mistake" |
+| Run | time |
+| Score, engraved | music, or sheet music |
+| Repository | more pieces from the web |
+| MIDI keyboard, input, port | your piano |
+| Slow, 50 % | slowly, half speed |
+| Wait on | the music waits for you |
+
+A file's kind (MusicXML, MEI, MIDI) is named only where a file is added.
+
 ## 3. Architecture
 
 One process, one window, and one more process for each score while it is engraved
@@ -232,8 +249,10 @@ itself, on the falling note, the engraved one and the key, and is animated.
 ### 5.2 Score and combo
 
 Points per judgement (perfect 100, good 70, late 30, missed and wrong 0), multiplied by the combo
-(consecutive notes without missed or wrong, capped). Accuracy is the share of notes judged perfect
-or good.
+(consecutive notes without missed or wrong, ten at most). With wait on, there is no timing: a right
+key is worth 50, multiplied the same way. The score shown never goes down.
+
+Accuracy is the share of notes judged perfect or good; those played with wait on are not in it.
 
 ### 5.3 The end of a run
 
@@ -242,6 +261,9 @@ measures, slowed. Stars per piece: one at 50 % speed, two at 75 %, three at 100 
 gone; each needs at least 90 % accuracy with wait off.
 
 ### 5.4 Progress
+
+The best score is that of the whole piece, both hands, wait off, one per speed. A piece written for one
+hand can set one with that hand. A run of any other kind sets none, and none is ever lowered.
 
 Per piece: best score per speed, stars, the ladder's state (from v0.3), the best warm-ups (§4.5), the
 history of runs. Kept
@@ -268,7 +290,8 @@ locally, never sent anywhere.
 
 Pieces are imported by file (MusicXML `.mxl`/`.musicxml`, MEI, MIDI) or dropped on the window.
 MIDI pieces have no score: falling notes only, and no star beyond the second. The home screen
-lists the pieces played last, then the rest.
+has the pieces played last; all of them, the levels, the imports and the downloads are one click
+further, on a page of their own.
 
 From v0.4, a curated selection of public-domain piano pieces from PDMX (a public-domain MusicXML
 dataset drawn from MuseScore, with a complexity score per piece), sorted by level. Its licence is
@@ -278,12 +301,83 @@ are in [`pdmx.md`](pdmx.md).
 ## 8. The window
 
 Every screen is built from `gpui-design-system`'s components; a component it lacks is added to the
-kit, not drawn in Gamme. The game alone is pixel art: the falling notes, the keyboard, the
-judgements, the run's figures and the stars of its end. Everything that moves is animated. The theme follows the desktop
+kit, not drawn in Gamme. Everything that moves is animated. The theme follows the desktop
 (Omarchy) unless the player chooses one.
 
-Screens: home (pieces), play, with the end of a run as a dialog over it, settings (MIDI in and out,
-sound and touch, latency, theme), help (§4.4).
+Screens: home, choose a piece (the library, the levels, the repositories), play, with the end of a
+run as a dialog over it, settings (MIDI in and out, sound and touch, latency, theme), help (§4.4).
+
+### 8.1 One step at a time
+
+The rules of every screen, chosen from a mockup by the maintainer (#229, #230) and applied one
+screen at a time. The home screen follows them; the others do as their issues are done, and until
+then the ladder is a column beside the piece (§4.1).
+
+**Hierarchy**
+
+- A screen answers **one question**, in one large sentence at its top, centred, with a line under it
+  that says how. The home screen's is "what do I do now?".
+- **One large main button** a screen at most (`main_button.rs`). It says what it does in two or three
+  words, and those change with what is there: "Start here", "Carry on", "Listen to it".
+- What the sentence is about is in one card, lit from above by the accent (`glow.rs`). The rest is
+  quiet: plain cards, secondary or quiet buttons of the kit, links.
+- What is secondary is put away, one click further, never lost. A thing is in one place only.
+- Nothing is offered before it has a use: no daily goal before the first practice.
+- A sign is always written beside: the stars with what earned them, the days with their names.
+
+**Without a piano**, every screen says so at the same place (the chip at the top), and the pages one
+starts from say it in full, once, with what can be done now (`piano_here.rs`). The main button
+changes its words, and does what they say: nothing waits, nothing is marked.
+
+**Sizes** follow the window (`display.rs`): a low window has the same things with less air, a large
+one the same page larger.
+
+| Window | Sentence | Its line | Title of a card | Main button | Column |
+|---|---|---|---|---|---|
+| up to 600 px high | 29 px | 16 px | 23 px | 46 px | 1080 px |
+| up to 760 px high | 34 px | 16 px | 23 px | 52 px | 1080 px |
+| usual | 44 px | 18 px | 27 px | 52 px | 1080 px |
+| from 1600 by 900 px | 54 px | 20 px | 31 px | 52 px | 1280 px |
+
+A section's title is 20 px, the body 15 px, what is said beside it 13.5 px. The sentence and the
+main button are in view without a scroll from 900 by 560 px on.
+
+**Spacing**: the page's sides are 32 px, 24 px between two cards that go together, 48 px above a
+section, 12 px between the cards of a row. Corners: 28 px for the main card, 20 px and 18 px for the
+others, 16 px for a notice, 14 px for the main button.
+
+**Drawing**: no pixel art anywhere. The game (the falling notes, the keyboard, the judgements, the
+run's figures and the stars of its end) is drawn as the rest; the mark alone keeps its pixels, as the
+brand's. Round shapes, the kit's icons, the
+engraved score itself for a picture of a piece. The colours are the palette's (Nocturne): the accent
+is for what to do and what is on, green for what is done, amber for a piano that is missing. On a
+light page the cards are white, not the palette's grey, with the palette's line around them: every
+redesigned page takes them from one place (`surface`, in `display.rs`).
+
+**Bars drawn** beside a sentence that names bars are the ones it names: when only three of four fit on
+their line, it says "bars 9 to 11".
+
+**On the play screen** there is no column at the side: the step is one line near the music, and all
+the steps open on demand.
+
+**The game** (§5) is no mode apart: it is in the guided steps, in what the player chooses alone and in
+the whole piece. Its points and its best score are §5's; how it looks comes with the play screen's own
+redesign.
+
+- **The sentence comes first.** The game's figures are smaller, beside it, never in it.
+- **The keys and the falling notes are what reads best.** An effect starts at the edge of the
+  keyboard, stays within a hand's width of its key and lasts 0.7 s at most, 0.9 s when a number of keys
+  in a row is reached. In the music, it is a ring around the note and nothing else.
+- **Points never go down.** A fault ends the keys in a row, and is said with no figure at zero. The
+  screen also says what does start again: the 3 times without a mistake, from the first bar of the
+  part.
+- **A step passed** shows three things: the 3 times without a mistake, the points it gave, the most
+  keys in a row. Points never decide whether a step is passed.
+- **Stars are apart from the best score**: they say how well the piece was played (9 notes in 10 on time), and at
+  which speed.
+- **Without a piano**, nothing is counted and no figure is shown; the reason is written.
+- **"Light and sparks"** can be turned off, in Settings and under "More": points and words stay. A
+  system set to reduce motion has no sparks.
 
 ## 9. Releases
 

@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::progress::Store;
+use crate::week::{DayMark, WeekDay};
 use crate::{config, library, run_end};
 
 /// The goals offered, in minutes.
@@ -98,7 +99,13 @@ impl Day {
         Self(self.0 - days)
     }
 
-    pub fn name(self) -> &'static str {
+    /// The Monday of its week.
+    fn monday(self) -> Self {
+        // 1970-01-01 was a Thursday.
+        self.before((self.0 + 3).rem_euclid(7))
+    }
+
+    fn name(self) -> &'static str {
         // 1970-01-01 was a Thursday.
         ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][self.0.rem_euclid(7) as usize]
     }
@@ -707,28 +714,19 @@ fn ahead(at: i64) -> i64 {
     }
 }
 
-/// One of the last seven days, as the card draws it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cell {
-    pub day: Day,
-    /// How much of the day's goal was played, from 0 to 1; none before the first day of all.
-    pub share: Option<f32>,
-    pub reached: bool,
-}
-
-/// The goal, today and the days before, as the card says them.
+/// The goal, today and its week, as the card says them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
-    /// "6 of 10 min today".
+    /// "6 of 10 minutes today".
     pub today: String,
+    /// Today's minutes.
+    pub minutes: u64,
+    /// How much of the goal they are, up to 1.
     pub share: f32,
-    pub reached: bool,
     /// The sentence under it.
     pub words: String,
-    /// The last seven days, today the last.
-    pub week: [Cell; 7],
-    pub streak: usize,
-    pub best: usize,
+    /// The week of today, from its Monday.
+    pub week: [WeekDay; 7],
 }
 
 /// "1 day", "2 days".
@@ -746,29 +744,41 @@ impl Look {
             goal: record.goal,
             ..now
         };
-        let first = record.days.keys().next().copied().unwrap_or(today);
+        let counts = |day: Day| record.days.get(&day).is_some_and(|day| day.ms >= COUNTS);
+        let monday = today.monday();
         let week = std::array::from_fn(|at| {
-            let day = today.before(6 - at as i64);
-            let played = match day == today {
-                true => now.clone(),
-                false => record.days.get(&day).cloned().unwrap_or_default(),
-            };
-            Cell {
-                day,
-                share: (day >= first.min(today)).then(|| played.share()),
-                reached: played.reached(),
+            let day = Day(monday.0 + at as i64);
+            WeekDay {
+                name: day.name(),
+                // Today has its tick once its goal is reached, a day before it as it counts.
+                mark: match day == today {
+                    true if now.reached() => DayMark::Played,
+                    true => DayMark::Today,
+                    false if day < today && counts(day) => DayMark::Played,
+                    false => DayMark::Open,
+                },
             }
         });
         let streak = record.streak(today);
-        let counts = |day: Day| record.days.get(&day).is_some_and(|day| day.ms >= COUNTS);
-        let to_go = u64::from(record.goal).saturating_sub(now.ms / MINUTE);
-        let plug_in = || "Plug in a MIDI keyboard: its keys count the minutes.".to_owned();
+        let minutes = now.ms / MINUTE;
+        let to_go = u64::from(record.goal).saturating_sub(minutes);
+        let plug_in = || "Connect your piano: its keys count the minutes.".to_owned();
+        // A streak may hold days off: it is said "in a row" only when it has none.
+        let in_a_row = |last: Day, days: usize| {
+            (days > 1 && (0..days).all(|before| counts(last.before(before as i64))))
+                .then(|| format!("You played {days} days in a row."))
+        };
         let words = if now.reached() {
-            "Goal reached.".to_owned()
+            match in_a_row(today, streak) {
+                Some(row) => format!("{row} See you tomorrow."),
+                None => "See you tomorrow.".to_owned(),
+            }
         } else if now.ms > 0 {
-            match keyboard {
-                true => format!("{} to go.", plural(to_go as usize, "minute")),
-                false => plug_in(),
+            let before = (monday.0..today.0).filter(|day| counts(Day(*day))).count();
+            match (keyboard, before) {
+                (false, _) => plug_in(),
+                (true, 0) => format!("{} to go.", plural(to_go as usize, "minute")),
+                (true, days) => format!("You played on {} this week.", plural(days, "day")),
             }
         } else if record.counted().next().is_none() {
             match keyboard {
@@ -776,29 +786,38 @@ impl Look {
                 false => plug_in(),
             }
         } else if streak == 0 {
-            "Good to see you. A new streak starts today.".to_owned()
+            match record.best() {
+                0 | 1 => "Good to see you. Play when you like.".to_owned(),
+                best => format!("Good to see you. Your best was {best} days: a new start today."),
+            }
         } else if !counts(today.before(1)) {
             let days = plural(streak, "day");
             let verb = if streak == 1 { "stays" } else { "stay" };
             format!("Yesterday was a rest day. Your {days} {verb}.")
         } else if keyboard {
-            "Play when you like.".to_owned()
+            in_a_row(today.before(1), streak).unwrap_or_else(|| "You played yesterday.".to_owned())
         } else {
             plug_in()
         };
+        let goal = record.goal;
         Self {
-            today: minutes(now.ms, record.goal),
+            today: match minutes {
+                played if now.reached() => {
+                    format!("Done for today: {}", plural(played as usize, "minute"))
+                }
+                0 => format!("{goal} minutes for today"),
+                played => format!("{played} of {goal} minutes today"),
+            },
+            minutes,
             share: now.share(),
-            reached: now.reached(),
             words,
             week,
-            streak,
-            best: record.best(),
         }
     }
 }
 
-/// "6 of 10 min today", or "14 min today" once the goal is reached.
+/// "6 of 10 min today", or "14 min today" once the goal is reached: beside a piece, and at the end of
+/// a run.
 fn minutes(ms: u64, goal: u32) -> String {
     let played = ms / MINUTE;
     match played >= u64::from(goal) {
@@ -969,6 +988,11 @@ impl Daily {
         let ms = self.today_ms();
         let reached = ms >= u64::from(goal) * MINUTE;
         (goal > 0).then(|| (minutes(ms, goal), reached))
+    }
+
+    /// Whether the moment `at` (seconds since the epoch) is of a day before today.
+    pub fn before_today(&self, at: u64) -> bool {
+        (self.clock.day_of)(at as i64 * 1_000) < self.clock.today()
     }
 
     /// What the card says; none without a goal.
@@ -1245,6 +1269,7 @@ mod tests {
     use super::testing::FakeClock;
     use super::{Change, Daily, Day, FILE, Look, Moment, Played, Record, ahead, load, up};
     use crate::progress::Store;
+    use crate::week::DayMark::{self, Open, Played as Ticked, Today};
 
     /// Makes `changes`, at `now` by every clock.
     fn change(store: &Store, changes: &[Change], now: impl Fn() -> i64) -> std::io::Result<Record> {
@@ -1282,6 +1307,10 @@ mod tests {
     fn streak(minutes: &[u64]) -> usize {
         let (record, today) = days(minutes);
         record.streak(today)
+    }
+
+    fn week(record: &Record, today: Day) -> [DayMark; 7] {
+        Look::of(record, today, true).week.map(|day| day.mark)
     }
 
     fn words(minutes: &[u64]) -> String {
@@ -1369,11 +1398,12 @@ mod tests {
     fn a_day_counts_from_one_minute_goal_reached_or_not() {
         let (mut record, today) = days(&[10, 1, 10]);
         assert_eq!(record.streak(today), 3);
-        let look = Look::of(&record, today, true);
-        assert_eq!(look.week.map(|cell| cell.reached)[4..], [true, false, true]);
+        // Today is a Tuesday.
+        assert_eq!(week(&record, today)[..2], [Ticked, Ticked]);
         let yesterday = record.days.get_mut(&today.before(1)).unwrap();
         yesterday.ms = 59_999;
         assert_eq!(record.streak(today), 2, "a day off");
+        assert_eq!(week(&record, today)[..2], [Open, Ticked]);
         assert_eq!(Record::default().streak(today), 0);
     }
 
@@ -1388,15 +1418,33 @@ mod tests {
     #[test]
     fn the_card_never_blames() {
         assert_eq!(words(&[0]), "Your first day. Play when you like.");
-        assert_eq!(words(&[10, 10, 0]), "Play when you like.");
-        assert_eq!(words(&[10, 9]), "1 minute to go.");
-        assert_eq!(words(&[10, 14]), "Goal reached.");
+        assert_eq!(words(&[10, 0]), "You played yesterday.");
+        assert_eq!(words(&[10, 10, 0]), "You played 2 days in a row.");
+        assert_eq!(words(&[10, 0, 10, 0]), "You played yesterday.");
+        assert_eq!(words(&[9]), "1 minute to go.");
+        assert_eq!(words(&[10, 9]), "You played on 1 day this week.");
+        assert_eq!(words(&[14]), "See you tomorrow.");
+        let row = "You played 2 days in a row. See you tomorrow.";
+        assert_eq!(words(&[10, 14]), row);
         let rest = "Yesterday was a rest day. Your 2 days stay.";
         assert_eq!(words(&[10, 10, 0, 0]), rest);
         let one = "Yesterday was a rest day. Your 1 day stays.";
         assert_eq!(words(&[10, 0, 0]), one);
-        let back = "Good to see you. A new streak starts today.";
+        let back = "Good to see you. Your best was 2 days: a new start today.";
         assert_eq!(words(&[10, 10, 0, 0, 0]), back);
+        let once = "Good to see you. Play when you like.";
+        assert_eq!(words(&[10, 0, 0, 0]), once);
+    }
+
+    #[test]
+    fn the_card_says_what_is_left_then_what_was_done() {
+        let said = |minutes: &[u64]| {
+            let (record, today) = days(minutes);
+            Look::of(&record, today, true).today
+        };
+        assert_eq!(said(&[10, 0]), "10 minutes for today");
+        assert_eq!(said(&[10, 6]), "6 of 10 minutes today");
+        assert_eq!(said(&[10, 12]), "Done for today: 12 minutes");
     }
 
     #[test]
@@ -1405,21 +1453,27 @@ mod tests {
             let (record, today) = days(minutes);
             Look::of(&record, today, false).words
         };
-        let plug_in = "Plug in a MIDI keyboard: its keys count the minutes.";
+        let plug_in = "Connect your piano: its keys count the minutes.";
         assert_eq!(said(&[0]), plug_in);
         assert_eq!(said(&[10, 6]), plug_in);
         assert_eq!(said(&[10, 0]), plug_in);
-        assert_eq!(said(&[10, 10]), "Goal reached.");
+        let done = "You played 2 days in a row. See you tomorrow.";
+        assert_eq!(said(&[10, 10]), done);
     }
 
     #[test]
-    fn the_days_before_the_first_are_not_misses() {
+    fn the_week_goes_from_monday_to_sunday_and_marks_no_miss() {
+        // A Tuesday, its goal half reached; Monday off, Sunday of the week before.
         let (record, today) = days(&[10, 0, 5]);
         let look = Look::of(&record, today, true);
-        let shares = look.week.map(|cell| cell.share);
-        assert_eq!(shares[..4], [None; 4]);
-        assert_eq!(shares[4..], [Some(1.), Some(0.), Some(0.5)]);
-        assert_eq!(look.week[6].day, today);
+        let names = look.week.map(|day| day.name);
+        assert_eq!(names, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+        let marks = [Open, Today, Open, Open, Open, Open, Open];
+        assert_eq!(week(&record, today), marks);
+        // The Sunday after: the days to come are none.
+        let sunday = Day(today.0 + 5);
+        let marks = [Open, Ticked, Open, Open, Open, Open, Today];
+        assert_eq!(week(&record, sunday), marks);
     }
 
     #[test]
@@ -1430,10 +1484,10 @@ mod tests {
             day: today,
         };
         record.make(&goal, 0, 0);
+        assert_eq!(week(&record, today)[..2], [Ticked, Today]);
         let look = Look::of(&record, today, true);
-        assert_eq!(look.week.map(|cell| cell.reached)[5..], [true, false]);
-        assert_eq!(look.today, "10 of 20 min today");
-        assert_eq!(look.streak, 2);
+        assert_eq!(look.today, "10 of 20 minutes today");
+        assert_eq!(record.streak(today), 2);
     }
 
     /// The days of a window, on a folder and a clock of the test's.
@@ -1496,6 +1550,15 @@ mod tests {
 
         fn look(&self, cx: &mut TestAppContext) -> Look {
             self.daily.read_with(cx, |daily, _| daily.look().unwrap())
+        }
+
+        fn today(&self, cx: &mut TestAppContext) -> Day {
+            self.daily.read_with(cx, |daily, _| daily.clock.today())
+        }
+
+        fn streak(&self, cx: &mut TestAppContext) -> usize {
+            self.daily
+                .read_with(cx, |daily, _| daily.shown.streak(daily.clock.today()))
         }
     }
 
@@ -1561,7 +1624,7 @@ mod tests {
         });
         assert_eq!(kept(&store), [on("2026-03-02", 120)]);
         window.goal(5, cx);
-        assert_eq!(window.look(cx).today, "2 of 5 min today");
+        assert_eq!(window.look(cx).today, "2 of 5 minutes today");
     }
 
     #[gpui_kit::test]
@@ -1593,16 +1656,15 @@ mod tests {
         assert_eq!(kept(&store), [on("2026-03-02", 2 * 120 + 2 * 20)]);
         // From 3:58 to 4:03, saved once: cut at 4:00.
         clock.pass(114 * 60);
-        let today = window.look(cx).week[6].day;
-        assert_eq!(today.date(), "2026-03-02");
+        assert_eq!(window.today(cx).date(), "2026-03-02");
         window.play(&clock, 300, 10, cx);
         window.leave(cx);
         assert_eq!(
             kept(&store),
             [on("2026-03-02", 280 + 120), on("2026-03-03", 180)]
         );
-        assert_eq!(window.look(cx).today, "3 of 10 min today");
-        assert_eq!(window.look(cx).streak, 2);
+        assert_eq!(window.look(cx).today, "3 of 10 minutes today");
+        assert_eq!(window.streak(cx), 2);
     }
 
     #[gpui_kit::test]
@@ -1615,20 +1677,20 @@ mod tests {
         window.leave(cx);
         // Nine hours ahead, it is tomorrow, past 3:00 then past 4:00.
         clock.travel(9);
-        assert_eq!(window.look(cx).week[6].day, day("2026-03-02"));
+        assert_eq!(window.today(cx), day("2026-03-02"));
         clock.pass(3_600);
-        assert_eq!(window.look(cx).week[6].day, day("2026-03-03"));
+        assert_eq!(window.today(cx), day("2026-03-03"));
         window.play(&clock, 120, 10, cx);
         window.leave(cx);
         let both = [on("2026-03-02", 120), on("2026-03-03", 120)];
         assert_eq!(kept(&store), both);
-        assert_eq!(window.look(cx).streak, 2);
+        assert_eq!(window.streak(cx), 2);
         // Back: it is the day before again, and what is ahead waits.
         clock.travel(0);
-        assert_eq!(window.look(cx).today, "2 of 10 min today");
-        assert_eq!(window.look(cx).streak, 1);
+        assert_eq!(window.look(cx).today, "2 of 10 minutes today");
+        assert_eq!(window.streak(cx), 1);
         clock.pass(24 * 3_600);
-        assert_eq!(window.look(cx).streak, 2);
+        assert_eq!(window.streak(cx), 2);
     }
 
     #[gpui_kit::test]
@@ -1652,7 +1714,7 @@ mod tests {
         window.play(&clock, 120, 10, cx);
         window.leave(cx);
         assert_eq!(kept(&store)[0], on("2026-03-02", 200));
-        assert_eq!(window.look(cx).streak, 1);
+        assert_eq!(window.streak(cx), 1);
         // Two hours back, then the same hours again.
         clock.set(-2);
         window.play(&clock, 60, 10, cx);
@@ -1931,9 +1993,9 @@ mod tests {
         one.leave(cx);
         let record = load(&store);
         assert_eq!(record.goal, 20);
-        assert_eq!(one.look(cx).today, "3 of 20 min today");
+        assert_eq!(one.look(cx).today, "3 of 20 minutes today");
         other.leave(cx);
-        assert_eq!(other.look(cx).today, "3 of 20 min today");
+        assert_eq!(other.look(cx).today, "3 of 20 minutes today");
     }
 
     #[gpui_kit::test]
@@ -2102,7 +2164,11 @@ mod tests {
         };
         let newer = "Your minutes are not saved yet: update Gamme.";
         assert_eq!(said(cx).as_deref(), Some(newer));
-        assert_eq!(window.look(cx).today, "2 of 10 min today", "still shown");
+        assert_eq!(
+            window.look(cx).today,
+            "2 of 10 minutes today",
+            "still shown"
+        );
         assert_eq!(read(&store), json!({"version": 2, "goal": 10}));
 
         fs::write(file(&store), before).unwrap();
