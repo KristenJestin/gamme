@@ -158,11 +158,12 @@ impl Transport {
                         if this.look(cx) {
                             cx.notify();
                         }
-                        #[cfg(test)]
-                        tests::meanwhile();
                         // A keyboard plugged in or out: the wait can be had, or not.
                         let keyboard = this.midi_in.listening_to_any();
-                        if this.practice.set_keyboard(keyboard, &this.player) {
+                        if keyboard != this.practice.keyboard() {
+                            this.change(cx, |practice, player| {
+                                practice.set_keyboard(keyboard, player)
+                            });
                             cx.notify();
                         }
                         // Idle, nothing changes: no frame to draw.
@@ -462,9 +463,17 @@ impl Transport {
         }
     }
 
+    /// Pauses before another judge is made for the ladder, or out of it. A run played freely may
+    /// have ended since the last tick: it is kept.
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        let before = PlayedBy::now(&self.player.clock);
+        self.player.pause();
+        self.look_at_the_end(before, cx);
+    }
+
     /// Plays what the ladder asks, from its first measure, with a judge of its own.
     pub fn drive(&mut self, drive: &Drive, cx: &mut Context<Self>) {
-        self.player.pause();
+        self.stop(cx);
         self.practice.lead(drive, &self.player);
         self.player.seek_measure(drive.measures.start);
         self.judge_anew(self.new_judge());
@@ -473,7 +482,7 @@ impl Transport {
 
     /// Out of the ladder: paused where the piece stands, the player's own settings back.
     pub fn leave_ladder(&mut self, cx: &mut Context<Self>) {
-        self.player.pause();
+        self.stop(cx);
         self.practice.unlead(&self.player);
         self.judge_anew(self.new_judge());
         cx.notify();
@@ -481,7 +490,7 @@ impl Transport {
 
     /// Out of the ladder: the piece from its start, whole, with the player's own settings.
     pub fn play_whole(&mut self, cx: &mut Context<Self>) {
-        self.player.pause();
+        self.stop(cx);
         self.practice.unlead(&self.player);
         self.practice.clear_loop(&self.player);
         self.player.clock.seek_ms(0.);
