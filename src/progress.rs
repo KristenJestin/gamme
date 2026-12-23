@@ -24,7 +24,10 @@
 //!   - `reading` is the best warm-up on each passage's notes (`warm_up.rs`), by the passage's id and
 //!     the hand read (`right`, `left`, `both`): `{"1-4": {"right": [7, 8]}}`, 7 notes of 8 right the
 //!     first time. Never lowered, and as the ladder for a version that does not know it. It is no run,
-//!     and no star.
+//!     and no star. What is there in another shape, a later version's (the whole of it, a passage's
+//!     or a hand's), stays as it was: a warm-up whose place it has is not kept
+//!     ([`Store::keep_readings`]). Two whole numbers that cannot be a result, for one of those
+//!     hands, are no other shape but damage: what cannot be read.
 //! - **A change** reads the file, applies the run or the steps and writes it again, one at a time
 //!   whatever the process (`Store::change`): it holds a lock (`flock`) on the progress folder
 //!   itself, so no lock file is ever left, and the system frees it when its process dies. Reading
@@ -145,6 +148,15 @@ impl Best {
         (of > 0 && right <= of).then_some(Self { right, of })
     }
 
+    /// Whether `value`, which is none, is a damaged one of `hand` rather than a later version's: it
+    /// is written as one, and says what cannot be.
+    fn is_damaged(hand: &str, value: &Value) -> bool {
+        let two = value.as_array().filter(|numbers| numbers.len() == 2);
+        let whole = |number: &Value| number.is_u64() || number.is_i64();
+        ["right", "left", "both"].contains(&hand)
+            && two.is_some_and(|numbers| numbers.iter().all(whole))
+    }
+
     /// A greater share of its notes, or the same of more notes.
     fn beats(self, other: Self) -> bool {
         let share = |a: Self, b: Self| u64::from(a.right) * u64::from(b.of);
@@ -180,6 +192,9 @@ struct Held {
     foreign: Option<Foreign>,
     /// The keys this version does not know.
     extra: Map<String, Value>,
+    /// What `reading` had in a shape this version does not know, at its place there: a hand's in its
+    /// passage's object, a passage's, or the whole.
+    reading: Option<Value>,
     /// Whether something was left out for want of being readable.
     lossy: bool,
 }
@@ -293,26 +308,38 @@ impl Progress {
             Some(_) => lossy = true,
         }
         let mut reading: BTreeMap<String, BTreeMap<String, Best>> = BTreeMap::new();
+        let mut unknown = None;
         match file.remove("reading") {
             None => {}
             Some(Value::Object(passages)) => {
+                let mut others = Map::new();
                 for (passage, hands) in passages {
                     let Value::Object(hands) = hands else {
-                        lossy = true;
+                        others.insert(passage, hands);
                         continue;
                     };
-                    let kept = reading.entry(passage).or_default();
+                    let mut other = Map::new();
+                    let kept = reading.entry(passage.clone()).or_default();
                     for (hand, best) in hands {
                         match Best::parse(&best) {
                             Some(best) => {
                                 kept.insert(hand, best);
                             }
-                            None => lossy = true,
+                            None if Best::is_damaged(&hand, &best) => lossy = true,
+                            None => {
+                                other.insert(hand, best);
+                            }
                         }
                     }
+                    if !other.is_empty() {
+                        others.insert(passage, Value::Object(other));
+                    }
+                }
+                if !others.is_empty() {
+                    unknown = Some(Value::Object(others));
                 }
             }
-            Some(_) => lossy = true,
+            whole => unknown = whole,
         }
         Self {
             stars,
@@ -323,6 +350,7 @@ impl Progress {
             held: Held {
                 foreign,
                 extra: file,
+                reading: unknown,
                 lossy,
             },
         }
@@ -344,16 +372,34 @@ impl Progress {
         if !self.ladder.is_empty() {
             file.insert("ladder".into(), serde_json::to_value(&self.ladder)?);
         }
-        if !self.reading.is_empty() {
-            let hands = |hands: &BTreeMap<String, Best>| {
-                let hand = |(hand, best): (&String, &Best)| {
-                    (hand.clone(), Value::from(vec![best.right, best.of]))
-                };
-                Value::Object(hands.iter().map(hand).collect())
+        let hands = |hands: &BTreeMap<String, Best>| {
+            let hand = |(hand, best): (&String, &Best)| {
+                (hand.clone(), Value::from(vec![best.right, best.of]))
             };
-            let passages = self.reading.iter();
-            let passages = passages.map(|(passage, of)| (passage.clone(), hands(of)));
-            file.insert("reading".into(), Value::Object(passages.collect()));
+            Value::Object(hands.iter().map(hand).collect())
+        };
+        let passages = self.reading.iter();
+        let passages = passages.map(|(passage, of)| (passage.clone(), hands(of)));
+        let mut passages: Map<String, Value> = passages.collect();
+        let reading = match &self.held.reading {
+            None => (!passages.is_empty()).then_some(Value::Object(passages)),
+            Some(Value::Object(others)) => {
+                for (passage, other) in others {
+                    match (passages.get_mut(passage), other) {
+                        (Some(Value::Object(hands)), Value::Object(other)) => {
+                            hands.extend(other.clone());
+                        }
+                        _ => {
+                            passages.insert(passage.clone(), other.clone());
+                        }
+                    }
+                }
+                Some(Value::Object(passages))
+            }
+            whole => whole.clone(),
+        };
+        if let Some(reading) = reading {
+            file.insert("reading".into(), reading);
         }
         serde_json::to_vec_pretty(&Value::Object(file))
     }
@@ -364,6 +410,19 @@ impl Progress {
             .entry(passage.to_owned())
             .or_default()
             .insert(step);
+    }
+
+    /// Whether the place of a warm-up has something this version does not know.
+    fn holds_unknown(&self, passage: &str, hand: &str) -> bool {
+        match &self.held.reading {
+            None => false,
+            Some(Value::Object(passages)) => match passages.get(passage) {
+                None => false,
+                Some(Value::Object(hands)) => hands.contains_key(hand),
+                Some(_) => true,
+            },
+            Some(_) => true,
+        }
     }
 
     /// A warm-up on the notes of `passage` with `hand` is over: its best is never lowered.
@@ -419,7 +478,7 @@ impl Progress {
 #[derive(Clone, Debug)]
 pub struct Store {
     folder: PathBuf,
-    /// [`WAIT`], but in the tests.
+    /// [`WAIT`], but for a save as the app quits ([`Store::waiting`]) and in the tests.
     wait: Duration,
     /// [`fs::File::try_lock`], but in the tests: no file system there refuses a lock.
     lock: fn(&fs::File) -> Result<(), fs::TryLockError>,
@@ -573,7 +632,6 @@ impl Store {
     }
 
     /// The same store, whose changes wait for another process's for `wait` at most.
-    #[cfg(test)]
     pub fn waiting(self, wait: Duration) -> Self {
         Self { wait, ..self }
     }
@@ -626,19 +684,32 @@ impl Store {
         })
     }
 
-    /// Keeps these warm-ups, unless better ones are: what each did to what was kept. Blocking.
+    /// Keeps these warm-ups, unless better ones are: what each did to what was kept. One whose
+    /// place has what this version does not know is not among them; none kept is an error. Not one
+    /// left out beside others: it would be said of those kept, for it comes back with each of them.
+    /// Blocking.
     pub fn keep_readings(
         &self,
         id: &str,
         readings: &Readings,
     ) -> io::Result<BTreeMap<(String, &'static str), BestKept>> {
-        self.change(id, |progress| {
+        let kept: BTreeMap<_, _> = self.change(id, |progress| {
             let keep = |((passage, hand), best): (&(String, &'static str), &Best)| {
+                if progress.holds_unknown(passage, hand) {
+                    return None;
+                }
                 let kept = progress.read(passage, hand, *best);
-                ((passage.clone(), *hand), kept)
+                Some(((passage.clone(), *hand), kept))
             };
-            readings.iter().map(keep).collect()
-        })
+            readings.iter().filter_map(keep).collect()
+        })?;
+        if kept.is_empty() && !readings.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a warm-up kept there is of a shape this version does not know: left as it is",
+            ));
+        }
+        Ok(kept)
     }
 
     /// [`Store::pass_steps`], of one.
@@ -1190,6 +1261,88 @@ mod tests {
         assert_eq!(read.reading["1-4"].len(), 1);
         assert_eq!(read.reading["1-4"]["both"], Best { right: 3, of: 4 });
         assert!(read.held.lossy);
+        for damaged in ["[9,8]", "[0,0]", "[-1,8]"] {
+            let text = format!(r#"{{"version":1,"reading":{{"1-4":{{"left":{damaged}}}}}}}"#);
+            let held = Progress::parse(text.as_bytes()).held;
+            assert!(held.lossy && held.reading.is_none(), "{damaged}");
+        }
+    }
+
+    #[test]
+    fn warm_ups_of_a_shape_not_known_here_stay_as_they_were() {
+        for reading in [
+            r#""well""#,
+            "[7,8]",
+            "null",
+            r#"{"1-4":"well"}"#,
+            r#"{"1-4":[7,8],"5-8":{"right":[3,4]}}"#,
+            r#"{"1-4":{"right":{"first":7,"of":8},"left":[3,4]}}"#,
+            r#"{"1-4":{"right":[7,8,2],"left":[7.5,8],"both":null}}"#,
+            r#"{"1-4":{"right":[7,8],"tempo":[120,90]}}"#,
+        ] {
+            let (_home, store) = state();
+            fs::create_dir_all(&store.folder).unwrap();
+            let text = format!(r#"{{"version":1,"stars":2,"reading":{reading}}}"#);
+            fs::write(file(&store, ID), text).unwrap();
+            store.record(ID, run(50, 10, 1)).unwrap();
+            store.pass_step(ID, "1-4", 0).unwrap();
+            let after: Value =
+                serde_json::from_slice(&fs::read(file(&store, ID)).unwrap()).unwrap();
+            let before: Value = serde_json::from_str(reading).unwrap();
+            assert_eq!(after.get("reading"), Some(&before), "{reading}");
+            assert_eq!(after["stars"], 2, "{reading}");
+            assert_eq!(
+                fs::read_dir(&store.folder).unwrap().count(),
+                1,
+                "{reading}: nothing lost, nothing put aside"
+            );
+        }
+    }
+
+    #[test]
+    fn warm_ups_known_here_are_kept_beside_those_that_are_not() {
+        let (_home, store) = state();
+        fs::create_dir_all(&store.folder).unwrap();
+        let text = r#"{"version":1,"reading":{"5-8":"well",
+            "1-4":{"right":{"first":7,"of":8},"left":[3,4]}}}"#;
+        fs::write(file(&store, ID), text).unwrap();
+        let keep = |of: &[(&str, &'static str, u32)]| {
+            let of = of.iter();
+            let of = of
+                .map(|&(passage, hand, right)| ((passage.to_owned(), hand), Best { right, of: 4 }));
+            store.keep_readings(ID, &of.collect())
+        };
+        let kept = keep(&[("1-4", "left", 4)]).unwrap();
+        assert!(kept.values().all(|kept| kept.new_best));
+        keep(&[("1-4", "left", 2)]).unwrap();
+        // One in the place of what is not known is not kept, and that is said; beside it, another
+        // is, and is not said to have failed.
+        for (right, (passage, hand)) in [(1, ("1-4", "right")), (2, ("5-8", "left"))] {
+            let refused = keep(&[(passage, hand, 4)]).unwrap_err();
+            assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+            let kept = keep(&[(passage, hand, 4), ("9-12", "both", right)]).unwrap();
+            let best = Best { right, of: 4 };
+            let new_best = right == 2;
+            let wanted = (("9-12".to_owned(), "both"), BestKept { new_best, best });
+            assert_eq!(kept, BTreeMap::from([wanted]));
+        }
+        let after: Value = serde_json::from_slice(&fs::read(file(&store, ID)).unwrap()).unwrap();
+        assert_eq!(
+            after["reading"],
+            serde_json::json!({
+                "1-4": {"right": {"first": 7, "of": 8}, "left": [4, 4]},
+                "5-8": "well",
+                "9-12": {"both": [2, 4]},
+            })
+        );
+
+        // The whole of it is not known: there is no place for any.
+        let text = r#"{"version":1,"reading":[7,8]}"#;
+        fs::write(file(&store, ID), text).unwrap();
+        let refused = keep(&[("1-4", "left", 4)]).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::Unsupported);
+        let after: Value = serde_json::from_slice(&fs::read(file(&store, ID)).unwrap()).unwrap();
+        assert_eq!(after["reading"], serde_json::json!([7, 8]));
     }
 
     #[test]

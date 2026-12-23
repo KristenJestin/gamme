@@ -76,8 +76,9 @@ pub struct Job {
     pub failed: Vec<String>,
     /// Their names in its list.
     missed: HashSet<String>,
-    /// The names of those that had an older file here when it started.
-    changed: HashSet<String>,
+    /// The names of those that were here at some time since it started, whatever they came from, but
+    /// for one the player asked for again once it was removed.
+    here: HashSet<String>,
     pub running: bool,
     /// Tells it from another: the steps of one that was put away are not the next one's.
     number: usize,
@@ -253,6 +254,27 @@ impl Shelf {
         .detach();
     }
 
+    /// [`Shelf::refresh`] now, and again once `saving` are over: what a piece just left is still
+    /// writing may not be there yet, and may take long (another window in the way). Each closes once
+    /// written.
+    pub fn refresh_after(
+        &mut self,
+        saving: Vec<async_channel::Receiver<()>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh(cx);
+        if saving.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for over in saving {
+                over.recv().await.ok();
+            }
+            this.update(cx, |this, cx| this.refresh(cx)).ok();
+        })
+        .detach();
+    }
+
     /// Works the rows out again, once the pieces or the lists changed.
     fn settle(&mut self) {
         self.rows = self
@@ -278,6 +300,9 @@ impl Shelf {
                     .collect::<Vec<_>>()
             })
             .collect();
+        if let Some(job) = &mut self.job {
+            job.here.extend(here(&self.rows, &job.repository));
+        }
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -460,6 +485,13 @@ impl Shelf {
         if self.busy(place) || self.alone.contains_key(place) {
             return;
         }
+        // Asked for again since it was removed, it is one to try again.
+        let row = self.rows.iter().find(|row| row.place == *place);
+        if row.is_some_and(|row| row.stand == Stand::Missing)
+            && let Some(job) = self.job.as_mut().filter(|job| job.repository == place.0)
+        {
+            job.here.remove(&place.1);
+        }
         let cancel = Cancel::default();
         self.fetches.insert(place.clone(), Fetch::Getting);
         self.alone.insert(place.clone(), cancel.clone());
@@ -546,25 +578,20 @@ impl Shelf {
             );
             return;
         }
-        let wanted: Vec<Place> = self
+        // With the piece each is the new file of: gone by its turn, it was removed.
+        let wanted: Vec<(String, Option<String>)> = self
             .rows
             .iter()
             .filter(|row| row.place.0 == id && !matches!(row.stand, Stand::Here(_)))
-            .filter(|row| asked(row))
-            .map(|row| row.place.clone())
-            .filter(|place| !self.busy(place))
+            .filter(|row| asked(row) && !self.busy(&row.place))
+            .map(|row| (row.place.1.clone(), row.stand.piece().map(str::to_owned)))
             .collect();
         if wanted.is_empty() {
             return;
         }
-        let changed = self
-            .rows
-            .iter()
-            .filter(|row| row.place.0 == id && matches!(row.stand, Stand::Changed(_)))
-            .map(|row| row.place.1.clone())
-            .collect();
-        for place in &wanted {
-            self.fetches.insert(place.clone(), Fetch::Waiting);
+        for (key, _) in &wanted {
+            self.fetches
+                .insert((id.to_owned(), key.clone()), Fetch::Waiting);
         }
         let cancel = Cancel::default();
         self.jobs += 1;
@@ -576,18 +603,17 @@ impl Shelf {
             arrived: 0,
             failed: Vec::new(),
             missed: HashSet::new(),
-            changed,
+            here: here(&self.rows, id).collect(),
             running: true,
             number,
             cancel: cancel.clone(),
         });
         cx.notify();
-        let keys: Vec<_> = wanted.into_iter().map(|(_, key)| key).collect();
         let (send, steps) = async_channel::unbounded();
         let executor = cx.background_executor().clone();
         cx.background_executor()
             .spawn(web::apart(executor, move || {
-                repositories.download_all(&source, &keys, &cancel, |step| {
+                repositories.download_all(&source, &wanted, &cancel, |step| {
                     send.try_send(step).ok();
                 });
             }))
@@ -676,12 +702,13 @@ impl Shelf {
         }
     }
 
-    /// Downloads again what the last job did not get, but for a piece the player removed since.
+    /// Downloads again what the last job did not get, but for a piece the player removed since: one
+    /// that was here and is not any more.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = self.job.take_if(|job| !job.running) {
             self.forget_failures(&job.repository);
             let missed = |row: &Row| {
-                let removed = row.stand == Stand::Missing && job.changed.contains(&row.place.1);
+                let removed = row.stand == Stand::Missing && job.here.contains(&row.place.1);
                 job.missed.contains(&row.place.1) && !removed
             };
             self.download_those(&job.repository, missed, cx);
@@ -850,6 +877,13 @@ impl Shelf {
         })
         .detach();
     }
+}
+
+/// The names of a repository's pieces that are here, in `rows`.
+fn here(rows: &[Row], repository: &str) -> impl Iterator<Item = String> {
+    rows.iter()
+        .filter(move |row| row.place.0 == repository && row.stand != Stand::Missing)
+        .map(|row| row.place.1.clone())
 }
 
 /// Why a piece did not come, as a sentence, with what to look at.
@@ -1038,6 +1072,164 @@ mod tests {
         shelf.read_with(cx, |shelf, _| {
             assert!(shelf.job.is_none());
             assert_eq!(shelf.pieces.len(), 1);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn what_failed_then_came_and_was_removed_is_not_tried_again(cx: &mut TestAppContext) {
+        came_then_removed(false, cx);
+    }
+
+    #[gpui_kit::test]
+    fn what_failed_then_was_imported_and_removed_is_not_tried_again(cx: &mut TestAppContext) {
+        came_then_removed(true, cx);
+    }
+
+    /// "2" fails, comes by its own row or as a file the player has, and is removed.
+    fn came_then_removed(imported: bool, cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let url = format!("{}scores/2.musicxml", crate::repositories::OWN);
+        world.give(&url, Err(web::Error::Refused(500)));
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        world.give(&url, Ok(score("2")));
+        // It comes by its own row, or the player has its file.
+        if imported {
+            let file = world.home.path().join("mine.musicxml");
+            std::fs::write(&file, score("2")).unwrap();
+            world.library().import(&file).unwrap();
+            shelf.update(cx, |shelf, cx| shelf.refresh(cx));
+        } else {
+            shelf.update(cx, |shelf, cx| {
+                shelf.download(&(id.clone(), "2".into()), false, cx);
+            });
+        }
+        cx.run_until_parked();
+        shelf.update(cx, |shelf, cx| {
+            assert_eq!(shelf.count(&id), (2, 2));
+            let row = shelf.rows().iter().find(|row| row.place.1 == "2");
+            let piece = row.unwrap().stand.piece().unwrap().to_owned();
+            shelf.remove_piece(&piece, cx);
+        });
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.count(&id), (1, 2)));
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| shelf.retry(cx));
+        cx.run_until_parked();
+        let back = world.asked();
+        assert!(
+            back.is_empty(),
+            "removed, it came back (imported: {imported}): {back:?}"
+        );
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert_eq!(shelf.count(&id), (1, 2));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn what_was_removed_then_asked_for_again_is_tried_again(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let place = (id.clone(), "2".to_owned());
+        let url = format!("{}scores/2.musicxml", crate::repositories::OWN);
+        world.give(&url, Err(web::Error::Refused(500)));
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        world.give(&url, Ok(score("2")));
+        shelf.update(cx, |shelf, cx| shelf.download(&place, false, cx));
+        cx.run_until_parked();
+        shelf.update(cx, |shelf, cx| {
+            let row = shelf.rows().iter().find(|row| row.place == place);
+            let piece = row.unwrap().stand.piece().unwrap().to_owned();
+            shelf.remove_piece(&piece, cx);
+        });
+        cx.run_until_parked();
+        // The player wants it back, and it does not come.
+        world.give(&url, Err(web::Error::Refused(500)));
+        shelf.update(cx, |shelf, cx| shelf.download(&place, false, cx));
+        cx.run_until_parked();
+        world.give(&url, Ok(score("2")));
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| shelf.retry(cx));
+        cx.run_until_parked();
+        assert_eq!(world.asked(), [url], "wanted again, it was left out");
+        shelf.read_with(cx, |shelf, _| assert_eq!(shelf.count(&id), (2, 2)));
+    }
+
+    #[gpui_kit::test]
+    fn a_changed_piece_asked_for_alone_then_removed_is_not_tried_again(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        let again = score("1 again");
+        world.publish(crate::repositories::OWN, &[("1", &again)]);
+        shelf.update(cx, |shelf, cx| shelf.read_list(&id, true, cx));
+        cx.run_until_parked();
+        let url = format!("{}scores/1.musicxml", crate::repositories::OWN);
+        world.give(&url, Err(web::Error::Refused(500)));
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        // Its new file does not come by its own row either.
+        shelf.update(cx, |shelf, cx| {
+            shelf.download(&(id.clone(), "1".into()), false, cx);
+        });
+        cx.run_until_parked();
+        world.give(&url, Ok(again));
+        shelf.update(cx, |shelf, cx| {
+            let piece = shelf.pieces[0].id.clone();
+            shelf.remove_piece(&piece, cx);
+        });
+        cx.run_until_parked();
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| shelf.retry(cx));
+        cx.run_until_parked();
+        let back = world.asked();
+        assert!(back.is_empty(), "removed, it came back: {back:?}");
+    }
+
+    #[gpui_kit::test]
+    fn a_changed_piece_removed_just_before_a_new_try_stays_removed(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        let again = score("1 again");
+        world.publish(crate::repositories::OWN, &[("1", &again)]);
+        shelf.update(cx, |shelf, cx| shelf.read_list(&id, true, cx));
+        cx.run_until_parked();
+        let url = format!("{}scores/1.musicxml", crate::repositories::OWN);
+        world.give(&url, Err(web::Error::Refused(500)));
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        world.give(&url, Ok(again));
+        let piece = shelf.read_with(cx, |shelf, _| shelf.pieces[0].id.clone());
+        shelf.update(cx, |shelf, cx| shelf.remove_piece(&piece, cx));
+        // Until it has left the disk, and no further: the window does not know it yet.
+        while world.library().piece(&piece).is_some() {
+            assert!(cx.executor().tick(), "nothing removes it");
+        }
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| {
+            assert_eq!(shelf.rows()[0].stand, Stand::Changed(piece.clone()));
+            shelf.retry(cx);
+        });
+        cx.run_until_parked();
+        let back = world.asked();
+        assert!(back.is_empty(), "removed, it came back: {back:?}");
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert!(shelf.pieces.is_empty());
         });
     }
 
