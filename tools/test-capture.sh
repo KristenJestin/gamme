@@ -119,7 +119,7 @@ other_display() {
   for _ in $(seq 50); do grep -q 'listening on display' "$T/other.log" && break; sleep 0.2; done
   OTHER=$(grep -o 'listening on display :[0-9]*' "$T/other.log" | grep -o ':[0-9]*')
   [ -n "$OTHER" ] || no "the test's own display did not start: $(cat "$T/other.log")"
-  DISPLAY=$OTHER pointer >/dev/null || no "the test's own display does not answer"
+  DISPLAY=$OTHER pointer >/dev/null || no "the test's own display does not answer: $(cat "$T/other.log")"
 }
 
 # --- The tests ---------------------------------------------------------------------------------
