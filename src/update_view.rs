@@ -42,27 +42,16 @@ fn warned(id: &'static str, words: String, colour: Hsla) -> Div {
         .child(line(id, words))
 }
 
-/// What went wrong, a line each, if anything did: a failure, its icon in the failure's colour, then
-/// what an update that worked could not keep, which must not look like one.
-fn wrongs(
-    failure: &'static str,
-    warning: &'static str,
-    updates: &Updates,
-    cx: &App,
-) -> Option<Div> {
+/// What went wrong, if anything did: a failure, its icon in the failure's colour, or what an update
+/// that worked could not keep, which must not look like one.
+fn wrong(failure: &'static str, warning: &'static str, updates: &Updates, cx: &App) -> Option<Div> {
     let p = palette(cx);
-    let failure = updates.failure().map(|why| warned(failure, why, p.fail));
-    let warning = updates
-        .warning()
-        .map(|words| warned(warning, words.into(), p.mute));
-    (failure.is_some() || warning.is_some()).then(|| {
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .children(failure)
-            .children(warning)
-    })
+    match updates.failure() {
+        Some(why) => Some(warned(failure, why, p.fail)),
+        None => updates
+            .warning()
+            .map(|words| warned(warning, words.into(), p.mute)),
+    }
 }
 
 fn bar(id: &'static str, updates: &Updates) -> Option<ProgressBar> {
@@ -140,7 +129,7 @@ pub fn dialog(
                     format!("Downloading: {}", it.progress()),
                 )),
         ),
-        _ => wrongs("update-failure", "update-channel-lost", it, cx),
+        _ => wrong("update-failure", "update-channel-lost", it, cx),
     };
     let action = match it.state() {
         State::Downloading(_) => Button::secondary("update-cancel", "Cancel download")
@@ -293,7 +282,7 @@ pub fn section(
                 .children(action),
         )
         .children(bar("settings-version-bar", it))
-        .children(wrongs(
+        .children(wrong(
             "settings-version-failure",
             "settings-version-channel-lost",
             it,
@@ -440,6 +429,10 @@ mod tests {
         cx.update(|window, _| window.try_find_by_label(words).is_some())
     }
 
+    fn times_said(cx: &mut VisualTestContext, words: &str) -> usize {
+        cx.update(|window, _| window.find_all_by_label(words).len())
+    }
+
     fn there(cx: &mut VisualTestContext, id: &'static str) -> bool {
         cx.update(|window, _| window.try_find(id).is_some())
     }
@@ -476,11 +469,13 @@ mod tests {
         assert!(says(cx, "Gamme 0.4.0 is ready"));
         assert!(there(cx, "update-restart"));
         assert!(!there(cx, "update-failure"), "the update did not fail");
-        assert!(says(cx, BETA_LOST));
-        // An update asked from Settings never shows the dialog.
-        for id in ["update-channel-lost", "settings-version-channel-lost"] {
-            assert!(there(cx, id), "{id}");
-        }
+        // In Settings too: an update asked from there never shows the dialog.
+        assert_eq!(times_said(cx, BETA_LOST), 2);
+        // Not beside a build that does not start: it did not work.
+        fake.break_installed("a library is missing");
+        click(cx, "update-restart");
+        assert!(there(cx, "update-failure"));
+        assert_eq!(times_said(cx, BETA_LOST), 0);
     }
 
     #[gpui_kit::test]

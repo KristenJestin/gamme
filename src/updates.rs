@@ -574,9 +574,10 @@ impl Updates {
         })
     }
 
-    /// What the update in place could not keep, in a sentence. It is no failure: the build is there.
+    /// What the update in place could not keep, in a sentence. It is no failure, and is not
+    /// said beside one.
     pub fn warning(&self) -> Option<&'static str> {
-        self.beta_lost.then_some(
+        (self.beta_lost && self.failure().is_none()).then_some(
             "The update worked, but the Beta channel was not kept: choose it again in Settings \
              after the restart.",
         )
