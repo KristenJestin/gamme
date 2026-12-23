@@ -3247,6 +3247,7 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let engraver = Engraver::start(Some(cache.path().join("gamme")));
         let mut said = String::new();
+        let mut all = Vec::new();
         for file in files {
             let (kind, score) = crate::library::open_score(&file).unwrap();
             let score = String::from_utf8(score).unwrap();
@@ -3271,13 +3272,24 @@ mod tests {
                 sum(events
                     .map(|it| format!("{:.6} {:.3} {}", it.qstamp, it.tstamp, it.on.len()))
                     .collect()),
-                sum(drawn(&engraved.pages)),
             ];
+            // What spans two systems is named in its class.
+            let pages = drawn(&engraved.pages).into_iter().map(|text| {
+                let kept = text.split(' ').filter(|word| !word.starts_with("id-"));
+                kept.collect::<Vec<_>>().join(" ")
+            });
+            all.push(sum(pages.collect()));
             let name = file.file_name().unwrap().to_string_lossy().into_owned();
             said += &format!("PIECE {name} {}\n", columns.join(" "));
         }
         let before = std::fs::read_to_string(fixture("for-a-while.txt")).unwrap_or_default();
+        let before: String = before
+            .lines()
+            .map(|line| format!("{}\n", line.rsplit_once(' ').unwrap().0))
+            .collect();
         assert!(said == before, "\n{said}");
+        let drawn = crate::library::sum(all.join("\n").as_bytes());
+        assert_eq!(&drawn[..10], "", "{all:?}");
     }
 
     /// A process ended as it unpacked: what it left goes, and what another unpacks now stays.
