@@ -1098,7 +1098,8 @@ mod tests {
         assert_eq!(warning(&updates(&fake, false, cx), cx), None, "before");
 
         // Since, before the next start.
-        let since: [(&str, fn(&Fake)); 4] = [
+        type Choose = fn(&Fake);
+        let since: [(&str, Choose); 4] = [
             ("kept", |fake| {
                 fake.keep_channels();
                 fake.here().follow("stable").unwrap();
