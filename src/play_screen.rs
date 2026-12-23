@@ -6527,6 +6527,151 @@ mod tests {
         assert!(table.says("Strike the key of the lit note."));
     }
 
+    /// Out of the guide, `playing` chosen, the piece at its start.
+    fn on_his_own(table: &mut Table<'_>, playing: Playing) {
+        table.click("rail-leave");
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_playing(playing, cx));
+    }
+
+    /// How many judgements the run being played has.
+    fn judged(table: &mut Table<'_>) -> usize {
+        let transport = table.transport();
+        transport.read_with(table.cx, |t, _| {
+            t.judged().map_or(0, |(_, said, _)| said.len())
+        })
+    }
+
+    /// The step played without a piano, past its first measures.
+    fn a_step_without_a_piano(cx: &mut TestAppContext) -> Table<'_> {
+        let mut table = Table::open(cx, &[], true);
+        table.plug(false);
+        table.press("space");
+        assert!(table.playing(), "it is played for him");
+        table.go_to(2. * MEASURE);
+        table.tick();
+        table
+    }
+
+    #[gpui_kit::test]
+    fn without_a_piano_a_step_marks_nothing(cx: &mut TestAppContext) {
+        let mut table = a_step_without_a_piano(cx);
+        assert_eq!(judged(&mut table), 0, "nothing is marked");
+    }
+
+    #[gpui_kit::test]
+    fn without_a_piano_a_step_that_waits_counts_no_fault(cx: &mut TestAppContext) {
+        let mut table = a_step_without_a_piano(cx);
+        let rail = table.rail().unwrap();
+        let said = rail.read_with(table.cx, |rail, _| rail.coach().said());
+        assert_eq!(said, None, "no fault");
+    }
+
+    #[gpui_kit::test]
+    fn without_a_piano_a_step_is_played_once_and_does_not_run_on(cx: &mut TestAppContext) {
+        let mut table = a_step_without_a_piano(cx);
+        table.go_to(4. * MEASURE + 200.);
+        table.tick();
+        assert!(!table.playing(), "it stops at the end of its part");
+        assert_eq!(table.clean(), 0);
+        assert!(table.store.load(&table.id).ladder.is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_step_that_waits_does_not_run_on_once_the_piano_is_unplugged(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.plug(true);
+        if !table.playing() {
+            table.press("space");
+        }
+        table.prepared();
+        table.tick();
+        assert!(table.clock().held(), "the music waits for its first key");
+        table.plug(false);
+        for _ in 0..20 {
+            table.tick();
+        }
+        let at = table.clock().position_ms();
+        assert!(at < 1., "the music went on to {at} ms");
+        assert_eq!(judged(&mut table), 0);
+    }
+
+    #[gpui_kit::test]
+    fn without_a_piano_the_hand_to_learn_is_the_one_played(cx: &mut TestAppContext) {
+        dressed(cx);
+        let home = tempfile::tempdir().unwrap();
+        let library = Library::at(home.path().join("library"));
+        library.import(&fixture("three-staves.musicxml")).unwrap();
+        let output = Arc::new(Deviceless::default());
+        let mut table = Table::reopen_on(cx, home, output.clone());
+        table.plug(false);
+        table.press("space");
+        table.sounds();
+        table.clock().seek_ms(0.);
+        let transport = table.transport();
+        let mut right: Vec<u8> = transport.read_with(table.cx, |t, _| {
+            let notes = t.player().timeline.notes().iter();
+            let first = notes.filter(|note| note.on_ms < 1. && note.hand == Hand::Right);
+            first.map(|note| note.key).collect()
+        });
+        let mut ringing = output.render(10).ringing;
+        right.sort_unstable();
+        ringing.sort_unstable();
+        assert_eq!(ringing, right, "the right hand, and it alone");
+    }
+
+    #[gpui_kit::test]
+    fn a_run_without_a_piano_is_not_kept(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.plug(false);
+        on_his_own(&mut table, Playing::Both);
+        table.press("space");
+        table.go_to(8. * MEASURE + 1.);
+        table.tick();
+        let kept = table.store.load(&table.id).history.len();
+        assert_eq!(kept, 0, "no run is saved");
+    }
+
+    #[gpui_kit::test]
+    fn a_run_whose_piano_is_unplugged_midway_is_not_kept(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.plug(true);
+        on_his_own(&mut table, Playing::Both);
+        table.press("space");
+        table.go_to(0.);
+        table.strike(72);
+        table.strike(48);
+        assert_eq!(judged(&mut table), 2, "the piano is heard");
+        table.plug(false);
+        if !table.playing() {
+            table.press("space");
+        }
+        table.go_to(8. * MEASURE + 1.);
+        table.tick();
+        let kept = table.store.load(&table.id).history.len();
+        assert_eq!(kept, 0, "no run is saved");
+    }
+
+    #[gpui_kit::test]
+    fn what_was_played_before_the_piano_is_plugged_in_is_not_missed(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.plug(false);
+        on_his_own(&mut table, Playing::Both);
+        table.press("space");
+        table.go_to(4. * MEASURE);
+        table.tick();
+        table.plug(true);
+        assert_eq!(judged(&mut table), 0, "nothing before it is marked");
+    }
+
+    #[gpui_kit::test]
+    fn without_a_piano_the_screen_says_why_nothing_is_counted(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.plug(false);
+        let why = "No piano is connected: this part is played for you, and nothing is counted.";
+        assert!(table.says(why));
+    }
+
     #[gpui_kit::test]
     fn a_hand_with_no_note_in_the_passage_cannot_be_read(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[("1-4", &[0, 1, 2, 3, 4, 5, 6, 7])]);
