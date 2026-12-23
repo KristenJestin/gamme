@@ -30,9 +30,9 @@ the page of the pieces.
 
 ## The library
 
-The page of the pieces, "Choose a piece", has all of them, each once: at one of five levels, from first
-pieces to advanced, or, for those with no level, under **My own music**, which is there when you have
-one. A click on a piece opens it, downloaded first if it is not here. Beside it is what you did of it:
+The page of the pieces, "Choose a piece", has all of them, at five levels, from first pieces to
+advanced. After the levels, **Your pieces** has those you played, the files you added and those with no
+level, the last played first; it is there when you have one. A piece is once in each list. A click on a piece opens it, downloaded first if it is not here. Beside it is what you did of it:
 its stars and what earned them, or how many of its parts you have learned.
 
 **Add my own music** adds a file, chosen or dropped on the window: MusicXML (`.mxl`,

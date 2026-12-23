@@ -73,8 +73,8 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `main.rs` | The entry: arguments (`--help`, `--version`, `update`, `play`, a piece), the window and its theme |
 | `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help and the settings; the window's toasts |
 | `home.rs` | The home screen (design §8.1): one piece and one button, by what the library holds and whether a piano is there; the notice without one, the daily goal, the pieces played last, the levels; the update's button (Help goes in a "⋯" menu while one is offered) |
-| `pieces_page.rs` | "Choose a piece": the pieces by level, and those with none; adding a file (its dialog, the picker, a drop), keeping a level or all of Gamme's pieces here; a restart waits for its imports and the downloads |
-| `piece_list.rs` | The pieces as the pages list them, each once, with what was done of it in words; what a click on one does; the card in two columns that makes and draws only those in view, waiting to be in the kit |
+| `pieces_page.rs` | "Choose a piece": the pieces by level, then the player's own, the last played first; adding a file (its dialog, the picker, a drop), keeping a level or all of Gamme's pieces here; a restart waits for its imports and the downloads |
+| `piece_list.rs` | The pieces as the pages list them, each once in a list, with what was done of it in words; what a click on one does; the card in two columns that makes and draws only those in view, waiting to be in the kit |
 | `back_bar.rs`, `choice_bar.rs`, `notice.rs` | The top of a page opened from another (the way back, the piano's chip), a bar of a few choices, a plain notice with one button: waiting to be in the kit |
 | `learning.rs` | Where the player stands in the pieces a page shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
 | `excerpt.rs` | A few bars cut out of a score's page, after the clefs of their line, drawn off the main thread at the size of their room |

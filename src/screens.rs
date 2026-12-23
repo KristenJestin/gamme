@@ -42,7 +42,7 @@ enum Screen {
     },
     Repositories {
         screen: Entity<RepositoriesPage>,
-        _back: Subscription,
+        _asked: [Subscription; 2],
     },
     Help {
         screen: Entity<HelpPage>,
@@ -66,7 +66,7 @@ pub struct Screens {
     toasts: Entity<ToastStack>,
     /// A newer build looked for, said and installed; told when a piece is open.
     updates: Entity<Updates>,
-    _asked: [Subscription; 8],
+    _asked: [Subscription; 9],
 }
 
 impl Screens {
@@ -131,6 +131,11 @@ impl Screens {
             window,
             |this, _, pieces_page::OpenRepositories, window, cx| this.repositories(window, cx),
         );
+        let open_piano = cx.subscribe_in(
+            &pieces,
+            window,
+            |this, _, pieces_page::OpenSettings, window, cx| this.settings(window, cx),
+        );
         let open_help = cx.subscribe_in(&home, window, |this, _, home::OpenHelp, window, cx| {
             this.help(window, cx)
         });
@@ -154,6 +159,7 @@ impl Screens {
                 import,
                 leave_pieces,
                 open_repositories,
+                open_piano,
                 open_help,
                 open_settings,
             ],
@@ -203,9 +209,14 @@ impl Screens {
             window,
             |this, _, repositories_page::Back, window, cx| this.pieces(None, window, cx),
         );
+        let piano = cx.subscribe_in(
+            &screen,
+            window,
+            |this, _, repositories_page::OpenSettings, window, cx| this.settings(window, cx),
+        );
         self.screen = Screen::Repositories {
             screen,
-            _back: back,
+            _asked: [back, piano],
         };
         cx.notify();
     }

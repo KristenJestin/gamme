@@ -1,10 +1,11 @@
-//! "Choose a piece": every piece, once, at its level (`piece_list.rs`), what was done of it beside it.
-//! Those with no level, the player's own files first, are a sixth choice after the levels, there when
-//! there is one. Under them, the ways to more: a file of the player's (a file picker, or a file dropped
-//! on the window), the lists of the web (`repositories_page.rs`), and keeping Gamme's own pieces on
-//! this computer, a level or all of them.
+//! "Choose a piece": every piece at its level (`piece_list.rs`), what was done of it beside it. The
+//! player's own (those played, the files added, those with no level) are a sixth choice after the
+//! levels, the last played first, there when there is one. Under them, the ways to more: a file of the
+//! player's (a file picker, or a file dropped on the window), the lists of the web
+//! (`repositories_page.rs`), and keeping Gamme's own pieces on this computer, a level or all of them.
 //!
-//! The home screen (`home.rs`) opens it, at a level or not, and it goes back there.
+//! The home screen (`home.rs`) opens it, at a level, at the player's own or not, and it goes back
+//! there.
 //!
 //! The library's work (reading, copying, listing) is blocking and runs off the main thread; the
 //! page only puts its results in place and says them in toasts.
@@ -25,7 +26,7 @@ use crate::icons;
 use crate::library::{ImportError, Piece};
 use crate::meter;
 use crate::notice::Notice;
-use crate::piece_list::{self, Item, NO_LEVEL, Pieces, is_tight};
+use crate::piece_list::{self, Item, Pieces, YOURS, is_tight};
 use crate::shelf::Shelf;
 use crate::shelf_view::{LEVEL_NAMES, job_card, megabytes};
 use crate::updates::Updates;
@@ -42,8 +43,10 @@ pub struct OpenSettings;
 pub struct PiecesPage {
     shelf: Entity<Shelf>,
     pieces: Entity<Pieces>,
-    /// The pieces of each level, then those with none.
-    places: [Rc<Vec<Item>>; NO_LEVEL + 1],
+    /// The pieces of each level, then the player's own.
+    places: [Rc<Vec<Item>>; YOURS + 1],
+    /// How many pieces they are: one may be in two of them.
+    count: usize,
     /// Which of them shows: none until one is chosen.
     chosen: Option<usize>,
     /// A piece just added, to be shown where it is.
@@ -120,6 +123,7 @@ impl PiecesPage {
             shelf,
             pieces,
             places: Default::default(),
+            count: 0,
             chosen: None,
             added: None,
             adding: false,
@@ -139,6 +143,12 @@ impl PiecesPage {
         self.pieces.update(cx, |pieces, cx| pieces.read(cx));
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// The page is shown, as [`PiecesPage::enter`] does, at the player's own pieces.
+    pub fn enter_yours(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chosen = Some(YOURS);
+        self.enter(None, window, cx);
     }
 
     /// Another page takes its place.
@@ -161,14 +171,16 @@ impl PiecesPage {
 
     /// Lists the pieces again, once the shelf changed.
     fn place(&mut self, cx: &mut Context<Self>) {
-        self.places = piece_list::places(self.shelf.read(cx)).map(Rc::new);
+        let (places, count) = piece_list::places(self.shelf.read(cx));
+        self.places = places.map(Rc::new);
+        self.count = count;
         if let Some(at) = self.added.as_deref().and_then(|added| self.place_of(added)) {
             self.chosen = Some(at);
             self.added = None;
         }
     }
 
-    /// Where the piece `id` of the library is listed.
+    /// Where the piece `id` of the library is listed: its level, when it has one.
     fn place_of(&self, id: &str) -> Option<usize> {
         let has = |items: &Rc<Vec<Item>>| items.iter().any(|item| item.piece() == Some(id));
         self.places.iter().position(has)
@@ -177,7 +189,7 @@ impl PiecesPage {
     /// Which list shows: the one chosen, else the one of the piece played last, else the first with a
     /// piece.
     fn shown(&self, cx: &App) -> usize {
-        let there = |at: &usize| *at != NO_LEVEL || !self.places[*at].is_empty();
+        let there = |at: &usize| *at != YOURS || !self.places[*at].is_empty();
         let last = || {
             let last = self.shelf.read(cx).pieces.first();
             let last = last.filter(|piece| piece.last_played.is_some())?;
@@ -267,7 +279,7 @@ impl PiecesPage {
         .detach();
     }
 
-    /// The levels, and the pieces with none when there are some.
+    /// The levels, and the player's own pieces when there are some.
     fn levels(&self, shown: usize, tight: bool, cx: &mut Context<Self>) -> ChoiceBar {
         let this = cx.entity().downgrade();
         let choose = move |at: usize, _: &mut Window, cx: &mut App| {
@@ -278,12 +290,12 @@ impl PiecesPage {
             .ok();
         };
         let mut bar = ChoiceBar::new("levels", "The level", shown, choose).tight(tight);
-        for at in 0..NO_LEVEL {
+        for at in 0..YOURS {
             bar = bar.choice(format!("level-{}", at + 1), level_name(at, tight));
         }
-        match self.places[NO_LEVEL].is_empty() {
+        match self.places[YOURS].is_empty() {
             true => bar,
-            false => bar.choice("level-none", "My own music"),
+            false => bar.choice("level-yours", "Your pieces"),
         }
     }
 
@@ -315,7 +327,7 @@ impl PiecesPage {
         let own = shelf.sources.iter().find(|source| source.own());
         let count = own.map_or(0, |own| own.entries().len());
         let (all, weight) = shelf.to_keep(None);
-        let level = (shown < NO_LEVEL).then(|| shown as u8 + 1);
+        let level = (shown < YOURS).then(|| shown as u8 + 1);
         let (some, some_weight) = level.map_or((0, 0), |level| shelf.to_keep(Some(level)));
         let keep = |id: &'static str, words: String, level: Option<u8>| {
             let shelf = self.shelf.clone();
@@ -441,8 +453,7 @@ impl Render for PiecesPage {
         let tight = is_tight(window);
         let shown = self.shown(cx);
         let items = self.places[shown].clone();
-        let count: usize = self.places.iter().map(|items| items.len()).sum();
-        let line = match count {
+        let line = match self.count {
             0 => "Pick one to see it and hear it.".to_owned(),
             1 => "One piece. Pick it to see it and hear it.".to_owned(),
             count => format!(
@@ -451,7 +462,7 @@ impl Render for PiecesPage {
             ),
         };
         let asks = match shown {
-            NO_LEVEL => "Files you added, and pieces that have no level.",
+            YOURS => "Those you played and the files you added, the last played first.",
             level => LEVEL_NAMES[level].1,
         };
         let list = match items.is_empty() {
@@ -561,7 +572,7 @@ mod tests {
     use super::{Back, PiecesPage, in_words};
     use crate::library::Piece;
     use crate::piece_file::Kind;
-    use crate::piece_list::NO_LEVEL;
+    use crate::piece_list::YOURS;
     use crate::repositories::testing::{ADDRESS, Apart, Slow, World, score, until};
     use crate::repositories::{Leaving, OWN};
     use crate::repository::{LEVELS, LIST};
@@ -823,8 +834,45 @@ mod tests {
             assert!(matches!(shelf.first().unwrap().stand, Stand::Here(_)));
         });
         assert_eq!(all(&mut shown), titles);
-        assert_eq!(shown.titles()[NO_LEVEL], [""; 0]);
-        assert!(!shown.has("level-none"));
+        assert_eq!(shown.titles()[YOURS], [""; 0]);
+        assert!(!shown.has("level-yours"));
+    }
+
+    #[gpui_kit::test]
+    fn the_players_own_pieces_are_the_last_played_first_and_at_their_level_too(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        publish_levels(&world, &[2, 2]);
+        // Kept for offline and never played: its level alone has it.
+        let own = world.repositories.list().remove(0);
+        world
+            .repositories
+            .refresh(&own, &web::Cancel::default())
+            .unwrap();
+        world.all(&own);
+        let library = world.library();
+        for name in ["mine", "other"] {
+            let file = world.home.path().join(format!("{name}.musicxml"));
+            std::fs::write(&file, score(name)).unwrap();
+            library.import(&file).unwrap();
+        }
+        for (title, at) in [("Study 0", 10), ("other", 20), ("Study 3", 30)] {
+            let pieces = library.list();
+            let piece = pieces.iter().find(|piece| piece.title == title).unwrap();
+            library.mark_played(&piece.id, at).unwrap();
+        }
+        let mut shown = page(&world, None, cx);
+        shown
+            .page
+            .update_in(shown.cx, |page, window, cx| page.enter_yours(window, cx));
+        assert_eq!(shown.shows(), YOURS);
+        let titles = shown.titles();
+        assert_eq!(titles[YOURS], ["Study 3", "other", "Study 0", "mine"]);
+        assert_eq!(titles[0], ["Study 0", "Study 1"]);
+        assert_eq!(titles[1], ["Study 2", "Study 3"]);
+        // One in two lists is one piece.
+        assert_eq!(shown.page.read_with(shown.cx, |page, _| page.count), 6);
     }
 
     #[gpui_kit::test]
@@ -861,7 +909,7 @@ mod tests {
         let world = World::new();
         publish_levels(&world, &[2, 1]);
         let mut shown = page(&world, None, cx);
-        assert!(!shown.has("level-none"));
+        assert!(!shown.has("level-yours"));
         assert!(!shown.has("add-music"));
         shown.click("import");
         assert!(shown.has("add-music-files"), "the kinds of file are said");
@@ -875,11 +923,11 @@ mod tests {
             .cx
             .simulate_event(FileDropEvent::Entered { position, paths });
         shown.cx.simulate_event(FileDropEvent::Submit { position });
-        assert_eq!(shown.shows(), NO_LEVEL);
-        assert_eq!(shown.titles()[NO_LEVEL], ["mine"]);
+        assert_eq!(shown.shows(), YOURS);
+        assert_eq!(shown.titles()[YOURS], ["mine"]);
         assert!(!shown.page.read_with(shown.cx, |page, _| page.adding));
 
-        // The very file of a listed piece is that piece, at its level.
+        // The very file of a listed piece is that piece, at its level, and one of the player's.
         let file = world.home.path().join("listed.musicxml");
         std::fs::write(&file, score("2")).unwrap();
         shown
@@ -887,7 +935,9 @@ mod tests {
             .update(shown.cx, |page, cx| page.import(vec![file], cx));
         assert_eq!(shown.shows(), 1);
         assert_eq!(shown.titles()[1].len(), 1);
-        assert_eq!(shown.titles()[NO_LEVEL], ["mine"]);
+        let yours: BTreeSet<_> = shown.titles().remove(YOURS).into_iter().collect();
+        let both = ["mine", "Study 2"].map(str::to_owned);
+        assert_eq!(yours, BTreeSet::from(both));
     }
 
     #[gpui_kit::test]
@@ -926,7 +976,11 @@ mod tests {
         assert_eq!(titles[0], [own[0], own[1], "Study g"]);
         assert_eq!(titles[1], ["Study 2"]);
         assert_eq!(titles[3], ["Study e"]);
-        assert_eq!(titles[NO_LEVEL], ["mine", "Study f"]);
+        let mine = |titles: &[Vec<String>]| -> BTreeSet<String> {
+            titles[YOURS].iter().cloned().collect()
+        };
+        let both = BTreeSet::from(["mine", "Study f"].map(str::to_owned));
+        assert_eq!(mine(&titles), both);
         // What was there is as it was: only Gamme's own list came.
         let after = world.files();
         assert!(before.iter().all(|(file, held)| after[file] == *held));
@@ -938,8 +992,7 @@ mod tests {
         let titles = shown.titles();
         assert_eq!(titles[0], [own[0], own[1], "Study g"]);
         assert_eq!(titles[3], ["Study e"]);
-        let mine: BTreeSet<_> = titles[NO_LEVEL].iter().map(String::as_str).collect();
-        assert_eq!(mine, BTreeSet::from(["mine", "Study f"]));
+        assert_eq!(mine(&titles), both);
     }
 
     #[gpui_kit::test]
@@ -1003,7 +1056,7 @@ mod tests {
         shown
             .page
             .update(shown.cx, |page, cx| page.import(vec![file], cx));
-        assert!(shown.has("level-none"));
+        assert!(shown.has("level-yours"));
         let played = shown.played();
         let mine = shown.shelf.read_with(shown.cx, |shelf, _| {
             let mut pieces = shelf.pieces.iter();
@@ -1155,7 +1208,7 @@ mod tests {
         publish(&world, &["1"]);
         let mut shown = page(&world, None, cx);
         shown.fill(1_000);
-        shown.click("level-none");
+        shown.click("level-yours");
         shown.resize(SIZES[0]);
         for by in [0., -20_000., -100_000.] {
             shown.turn(by);

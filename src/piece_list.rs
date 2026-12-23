@@ -1,5 +1,6 @@
-//! The pieces as the pages list them: each once, by level, whatever holds it (the library, a
-//! repository, or both), with what was done of it in words. Two columns where there is room for them.
+//! The pieces as the pages list them: by level, then the player's own, each once in a list, whatever
+//! holds it (the library, a repository, or both), with what was done of it in words. Two columns where
+//! there is room for them.
 //!
 //! What a click on a piece does is in one place, [`Pieces::open`]. Its other actions are in its "⋯"
 //! menu (`shelf_view.rs`), which takes the place of its arrow under the pointer, and opens on a right
@@ -13,7 +14,7 @@
 //! for those that were in view, and never while a piece opens.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_design_system::{Icon, Type as _, hoverable, icon, palette, space, tipped_when_cut};
@@ -93,45 +94,76 @@ impl Item {
     }
 }
 
-/// The place of the pieces with no level, after the levels'.
-pub const NO_LEVEL: usize = LEVELS as usize;
+/// The place of the player's own pieces, after the levels'.
+pub const YOURS: usize = LEVELS as usize;
 
-/// The pieces of each level, then those with none.
-pub type Places = [Vec<Item>; NO_LEVEL + 1];
+/// The pieces of each level, then the player's own.
+pub type Lists = [Vec<Item>; YOURS + 1];
 
-/// Every piece of the shelf, once: at the level its first list gives, Gamme's own list first, else at
-/// the one kept with it when it was downloaded. Those with none are the player's own files, the last
-/// played first, then those of lists.
-pub fn places(shelf: &Shelf) -> Places {
-    let mut places = Places::default();
+/// Every piece of the shelf, and how many they are. A level has those its lists give it, a piece at
+/// the level of its first list, Gamme's own first, else at the one kept with it when it was
+/// downloaded.
+///
+/// The player's own are those played, the files they added and those with no level, whatever level
+/// they are at too: the last played first, then those never played, then those not here.
+pub fn places(shelf: &Shelf) -> (Lists, usize) {
+    let mut lists = Lists::default();
     let mut unplaced = Vec::new();
-    let (mut pieces, mut files) = (HashSet::new(), HashSet::new());
+    let mut count = 0;
+    // The row of each piece of the library that a list has.
+    let mut pieces: HashMap<&str, &Row> = HashMap::new();
+    let mut files = HashSet::new();
     // The rows are the entries of the lists, in their order.
     let entries = shelf.sources.iter().flat_map(|source| source.entries());
     for (row, entry) in shelf.rows().iter().zip(entries) {
         // The same file in two lists is one piece, here or not. One left out here is still listed
         // below, if it is in the library.
         let here = row.stand.piece();
-        if here.is_some_and(|id| pieces.contains(id)) || !files.insert(entry.sha256.as_str()) {
+        if here.is_some_and(|id| pieces.contains_key(id)) || !files.insert(entry.sha256.as_str()) {
             continue;
         }
-        pieces.extend(here);
-        let item = Item::Row(row.clone());
+        pieces.extend(here.map(|id| (id, row)));
+        count += 1;
         match row.level {
-            Some(level) => places[usize::from(level.clamp(1, LEVELS)) - 1].push(item),
-            None => unplaced.push(item),
+            Some(level) => lists[place(level)].push(Item::Row(row.clone())),
+            None => unplaced.push(row),
         }
     }
+    // The library is in the order of the last played.
     for piece in &shelf.pieces {
-        if pieces.contains(piece.id.as_str()) {
-            continue;
+        let (item, level) = match pieces.get(piece.id.as_str()) {
+            Some(row) => (Item::Row((*row).clone()), row.level),
+            None => {
+                let level = piece.source.as_ref().and_then(|source| source.level);
+                let item = Item::Piece(piece.clone());
+                count += 1;
+                if let Some(level) = level {
+                    lists[place(level)].push(item.clone());
+                }
+                (item, level)
+            }
+        };
+        if level.is_none() || piece.source.is_none() || is_played(shelf, piece) {
+            lists[YOURS].push(item);
         }
-        let level = piece.source.as_ref().and_then(|source| source.level);
-        let at = level.map_or(NO_LEVEL, |level| usize::from(level.clamp(1, LEVELS)) - 1);
-        places[at].push(Item::Piece(piece.clone()));
     }
-    places[NO_LEVEL].append(&mut unplaced);
-    places
+    let listed: HashSet<&str> = shelf.pieces.iter().map(|piece| piece.id.as_str()).collect();
+    let away = |row: &&Row| !row.stand.piece().is_some_and(|id| listed.contains(id));
+    let away = unplaced.into_iter().filter(away);
+    lists[YOURS].extend(away.map(|row| Item::Row(row.clone())));
+    (lists, count)
+}
+
+/// The place of a level.
+fn place(level: u8) -> usize {
+    usize::from(level.clamp(1, LEVELS)) - 1
+}
+
+/// Whether the player ever played or began a piece: one removed then downloaded again has kept its
+/// progress, and not when it was played.
+fn is_played(shelf: &Shelf, piece: &Piece) -> bool {
+    let glance = shelf.glances.get(&piece.id);
+    piece.last_played.is_some() || glance.is_some_and(|glance| glance.played || glance.stars > 0)
 }
 
 /// What was done of a piece, in words: nothing of one never played. `standing` is where the player
