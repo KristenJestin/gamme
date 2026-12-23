@@ -664,6 +664,10 @@ impl Repositories {
         if orphan || cancel.cancelled() {
             return Err(PieceError::Web(web::Error::Cancelled));
         }
+        // Even if it is there again: it was asked for again since, by another download.
+        if gone() {
+            return Err(PieceError::Removed);
+        }
         let source = source_of(repository, entry);
         let made;
         let spot = match of {
@@ -733,9 +737,9 @@ impl Repositories {
     /// Downloads those of `wanted` that are missing or changed, one after the other, and says each
     /// step: each its name in the list, with the piece it was seen to be here as, which stays
     /// removed when it is not there any more. One that is `gone` before its file is here, come and
-    /// removed meanwhile, stays removed too, and one that is here by its turn is not asked for. One
-    /// that fails does not stop the others, unless nobody answers any more; a stop leaves what
-    /// arrived.
+    /// removed meanwhile, stays removed too, whatever becomes of its file, and one that is here by its
+    /// turn is not asked for. One that fails does not stop the others, unless nobody answers any
+    /// more; a stop leaves what arrived.
     pub fn download_all(
         &self,
         repository: &Repository,
@@ -751,7 +755,10 @@ impl Repositories {
             .filter_map(|(entry, standing)| {
                 let (_, seen) = wanted.iter().find(|(key, _)| *key == entry.key)?;
                 match standing {
-                    Standing::Here(_) => None,
+                    Standing::Here(_) => {
+                        said(Step::Unwanted(entry.key.clone()));
+                        None
+                    }
                     Standing::Changed(piece) => Some((entry, Some(piece.id.as_str()))),
                     Standing::Missing => Some((entry, seen.as_deref())),
                 }
@@ -779,6 +786,7 @@ impl Repositories {
                 }
                 Err(PieceError::Web(web::Error::Cancelled)) => return,
                 Err(PieceError::Removed) => said(Step::Unwanted(entry.key.clone())),
+                Err(_) if gone(&entry.key) => said(Step::Unwanted(entry.key.clone())),
                 Err(error) => {
                     unanswered = match error {
                         PieceError::Web(web::Error::NoAnswer(_)) => unanswered + 1,
@@ -1097,6 +1105,7 @@ pub(crate) mod testing {
 mod tests {
     use std::collections::BTreeSet;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
     use serde_json::Value;
@@ -1466,7 +1475,8 @@ mod tests {
         let repository = world.add();
         world.all(&repository);
         world.forget_asked();
-        assert!(world.all(&repository).is_empty());
+        let here = ["1", "2", "3"].map(|key| Step::Unwanted(key.into()));
+        assert_eq!(world.all(&repository), here);
         assert!(world.asked().is_empty());
 
         // One changes there, one is removed here.
@@ -1908,6 +1918,78 @@ mod tests {
 
         // They come back when they are asked for again.
         assert_eq!(arrived(&world.all(&repository)), ["1", "2", "3"]);
+    }
+
+    /// The steps of a download of "1", which is `gone` from the moment `meanwhile`, run while its file
+    /// is on its way, is over.
+    fn removed_meanwhile(
+        world: &mut World,
+        repository: &Repository,
+        meanwhile: impl FnOnce(&World),
+    ) -> Vec<Step> {
+        let slow = world.slow_down();
+        let world = &*world;
+        let gone = AtomicBool::new(false);
+        let mut steps = Vec::new();
+        slow.during(
+            || {
+                world.repositories.download_all(
+                    repository,
+                    &[("1".into(), None)],
+                    |_| gone.load(Relaxed),
+                    &Cancel::default(),
+                    |step| steps.push(step),
+                );
+            },
+            || {
+                meanwhile(world);
+                gone.store(true, Relaxed);
+            },
+        );
+        steps
+    }
+
+    #[test]
+    fn a_piece_removed_then_downloaded_again_is_not_written_by_the_first_download() {
+        let mut world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        world.all(&repository);
+        world.publish(ADDRESS, &[("1", &score("1, corrected"))]);
+        let repository = world
+            .repositories
+            .refresh(&repository, &Cancel::default())
+            .unwrap();
+        let fast = world.repositories.clone();
+        let mut files = HashMap::new();
+        let steps = removed_meanwhile(&mut world, &repository, |world| {
+            let piece = piece_of(world, "1").id;
+            world.library().remove(&piece).unwrap();
+            let entry = &repository.entries()[0];
+            fast.download(&repository, entry, &Cancel::default())
+                .unwrap();
+            files = world.files();
+        });
+        assert!(world.files() == files, "it is written again: {steps:?}");
+        assert_eq!(
+            steps,
+            [Step::Started("1".into()), Step::Unwanted("1".into())]
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_come_for_a_piece_removed_meanwhile_is_no_failure() {
+        let mut world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let repository = world.add();
+        let steps = removed_meanwhile(&mut world, &repository, |world| {
+            let url = format!("{ADDRESS}scores/1.musicxml");
+            world.give(&url, Err(web::Error::Refused(500)));
+        });
+        assert_eq!(
+            steps,
+            [Step::Started("1".into()), Step::Unwanted("1".into())]
+        );
     }
 
     #[test]
