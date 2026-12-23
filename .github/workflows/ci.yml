@@ -277,6 +277,25 @@ jobs:
           # Checked above to hold only the characters a branch is named with here.
           GAMME_BUILD_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: cargo build --release --locked
+      - name: Measure (temporary)
+        timeout-minutes: 45
+        run: |
+          base="$RUNNER_TEMP/base"
+          git worktree add "$base" origin/dev
+          (cd "$base" && git submodule update --init --depth 1)
+          cp src/measure.rs "$base/src/"
+          sed -i 's/^mod meter;/#[cfg(test)]\nmod measure;\nmod meter;/' "$base/src/main.rs"
+          export CARGO_TARGET_DIR="$PWD/target" MEASURE_PIECES="$PWD/pieces/scores"
+          said="$RUNNER_TEMP/said"
+          for tree in "$base" "$PWD" "$base" "$PWD"; do
+            (cd "$tree" && MEASURE_OUT="$RUNNER_TEMP/$(basename "$tree").txt" cargo test --release --locked --bin gamme measure_published -- --nocapture) > "$said" 2>&1 || { tail -n 60 "$said"; exit 1; }
+            echo "== $(basename "$tree")"
+            grep MEASURE "$said"
+          done
+          sha256sum "$RUNNER_TEMP/base.txt" "$RUNNER_TEMP/$(basename "$PWD").txt"
+          cmp "$RUNNER_TEMP/base.txt" "$RUNNER_TEMP/$(basename "$PWD").txt" && echo "MEASURE the same, to the byte"
+          cargo test --release --locked --bin gamme measure_large -- --nocapture > "$said" 2>&1 || { tail -n 60 "$said"; exit 1; }
+          grep MEASURE "$said"
       # No C++ library of the system's, and no newer a C library or libgcc than this Ubuntu's.
       - name: What the binary needs of the system
         if: steps.version.outputs.skip != 'true'
