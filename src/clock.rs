@@ -985,6 +985,7 @@ impl Clock {
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     use super::*;
