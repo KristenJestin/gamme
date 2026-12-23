@@ -410,6 +410,7 @@ impl RepositoriesPage {
                             .min_w(px(220.))
                             .flex()
                             .flex_col()
+                            .gap(px(2.))
                             .child(div().medium().child(name))
                             .child(
                                 div()

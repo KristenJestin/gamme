@@ -393,6 +393,8 @@ pub fn facts(id: &'static str, lines: &[(&'static str, String)], cx: &App) -> im
         .gap(space::SM)
         .ui_text()
         .text_size(px(13.))
+        // A page gives its text no colour, as a dialog does.
+        .text_color(p.text)
         .children(lines.iter().map(|(what, value)| {
             div()
                 .id(named(format!("{id}-{}", what.to_lowercase())))
