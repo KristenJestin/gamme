@@ -767,6 +767,49 @@ mod tests {
     }
 
     #[test]
+    fn a_name_in_hooked_or_barred_letters_passes_for_gammes() {
+        let names = [
+            "Ga\u{1d86}\u{1d86}e",
+            "Ga\u{ab3a}\u{ab3a}e",
+            "\u{a7a1}amme",
+            "\u{a7a0}AMME",
+            "G\u{2c65}mme",
+            "G\u{23a}MME",
+            "G\u{1d8f}mme",
+            "Gamm\u{1d92}",
+            "Gamm\u{2c78}",
+            "Gamm\u{ab34}",
+            "Gamme o\u{1d82}\u{1d82}icial",
+            "Gamme off\u{1d96}cial",
+            "Gamme offi\u{188}ial",
+            "Gamme offi\u{a794}ial",
+        ];
+        let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
+        assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
+    }
+
+    #[test]
+    fn a_trade_mark_in_raised_letters_does_not_make_gammes_name_another() {
+        let names = [
+            "Gamme\u{1d40}\u{1d39}",
+            "Gamme \u{1d40}\u{1d39}",
+            "The Gamme\u{1d40}\u{1d39} library",
+            "Gamme\u{1d57}\u{1d50}",
+            "Gamme\u{2e2}\u{1d50}",
+        ];
+        let honest: Vec<_> = names.into_iter().filter(|name| !is_gammes(name)).collect();
+        assert!(honest.is_empty(), "not taken for Gamme's: {honest:?}");
+        // Raised letters that are no mark are read as any other.
+        for name in [
+            "Gamme n\u{1d52} 1",
+            "Gamme\u{2e2}",
+            "Gamme 1\u{2b3}\u{1d49}",
+        ] {
+            assert!(!is_gammes(name), "{name}");
+        }
+    }
+
+    #[test]
     fn a_name_in_letters_between_parentheses_passes_for_gammes() {
         let names = [
             "\u{24a2}\u{249c}\u{24a8}\u{24a8}\u{24a0}",

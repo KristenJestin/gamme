@@ -1608,6 +1608,53 @@ mod tests {
         assert!(broken.is_empty(), "changed: {broken:?}");
     }
 
+    #[test]
+    fn a_keycap_keeps_its_style_in_a_title() {
+        let titles = [
+            "Study 1\u{fe0f}\u{20e3}",
+            "#\u{fe0f}\u{20e3} *\u{fe0f}\u{20e3}",
+        ];
+        let broken: Vec<_> = titles
+            .into_iter()
+            .filter(|title| clean(title).as_deref() != Some(*title))
+            .collect();
+        assert!(broken.is_empty(), "changed: {broken:?}");
+        // Nowhere else: a digit alone, a letter, one selector too many.
+        for (title, shown) in [
+            ("Study 1\u{fe0f}", "Study 1"),
+            ("Study 1\u{fe0f}2", "Study 12"),
+            ("a\u{fe0f}\u{20e3}", "a\u{20e3}"),
+            ("1\u{fe0f}\u{fe0f}\u{20e3}", "1\u{fe0f}\u{20e3}"),
+        ] {
+            assert_eq!(clean(title).as_deref(), Some(shown));
+        }
+    }
+
+    #[test]
+    fn hieroglyphs_keep_their_layout_in_a_title() {
+        let titles = [
+            // One over the other, side by side, one in a corner of another.
+            "\u{13000}\u{13430}\u{13001}",
+            "\u{13000}\u{13431}\u{13001} \u{13000}\u{13432}\u{13001}",
+            // A group in a group, and a name in its ring.
+            "\u{13000}\u{13430}\u{13437}\u{13001}\u{13431}\u{13002}\u{13438}",
+            "\u{1343c}\u{13000}\u{13430}\u{13001}\u{1343d}",
+            "\u{1343c}\u{13437}\u{13000}\u{13431}\u{13001}\u{13438}\u{1343d}",
+        ];
+        let broken: Vec<_> = titles
+            .into_iter()
+            .filter(|title| clean(title).as_deref() != Some(*title))
+            .collect();
+        assert!(broken.is_empty(), "changed: {broken:?}");
+        // Nowhere else.
+        for (title, shown) in [
+            ("Lit\u{13430}tle\u{13437} Song\u{13438}", "Little Song"),
+            ("\u{13430}\u{13000}\u{13431}", "\u{13000}"),
+        ] {
+            assert_eq!(clean(title).as_deref(), Some(shown));
+        }
+    }
+
     /// As the file has them, not as `repository.rs` reads them.
     #[test]
     fn the_texts_of_gammes_own_list_stay_as_they_are() {

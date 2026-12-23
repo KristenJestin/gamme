@@ -1234,6 +1234,67 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn what_came_and_was_removed_during_a_new_try_stays_removed(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1", "2"]);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let url = |key: &str| format!("{}scores/{key}.musicxml", crate::repositories::OWN);
+        for key in ["1", "2"] {
+            world.give(&url(key), Err(web::Error::Refused(500)));
+        }
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        for key in ["1", "2"] {
+            world.give(&url(key), Ok(score(key)));
+        }
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("2")).unwrap();
+        let mine = world.library().import(&file).unwrap();
+        world.library().remove(&mine.id).unwrap();
+        world.forget_asked();
+        shelf.update(cx, |shelf, cx| {
+            shelf.retry(cx);
+            // The window sees it come, then go, before its turn.
+            shelf.pieces.push(mine);
+            shelf.settle();
+            assert_eq!(shelf.count(&id), (1, 2));
+            shelf.pieces.clear();
+            shelf.settle();
+        });
+        cx.run_until_parked();
+        assert_eq!(world.asked(), [url("1")], "removed, it came back");
+        shelf.read_with(cx, |shelf, _| {
+            assert!(shelf.job.is_none());
+            assert_eq!(shelf.count(&id), (1, 2));
+            assert_eq!(shelf.fetch(&(id.clone(), "2".into())), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_title_kept_by_an_older_gamme_is_cleaned_as_shown_and_not_on_the_disk(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("mine")).unwrap();
+        let piece = world.library().import(&file).unwrap();
+        let kept = world.library().file(&piece).with_file_name("piece.json");
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
+        old["title"] = "Lit\u{202e}tle\u{2800}Étude\u{200b}".into();
+        old["composer"] = "A. Wri\u{200d}ter".into();
+        let old = old.to_string();
+        std::fs::write(&kept, &old).unwrap();
+        let shelf = shelf(&world, cx);
+        shelf.read_with(cx, |shelf, _| {
+            assert_eq!(shelf.pieces[0].title, "Little Étude");
+            assert_eq!(shelf.pieces[0].composer.as_deref(), Some("A. Writer"));
+        });
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), old);
+    }
+
+    #[gpui_kit::test]
     fn a_stop_keeps_what_arrived_and_waits_for_nothing(cx: &mut TestAppContext) {
         let world = World::new();
         own(&world, &["1", "2", "3"]);
