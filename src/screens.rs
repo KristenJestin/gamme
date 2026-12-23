@@ -388,6 +388,7 @@ impl Render for Screens {
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::sync::Arc;
+    use std::time::Duration;
 
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
@@ -466,6 +467,12 @@ mod tests {
             pages.into_iter().find(there).expect("one of them shows")
         };
         let click = |cx: &mut VisualTestContext, id: &str| {
+            // The rows of a list unfold as its page opens.
+            for _ in 0..4 {
+                cx.executor().advance_clock(Duration::from_millis(500));
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
             let id = gpui_kit::SharedString::from(id.to_owned());
             cx.update(|window, cx| window.click(id, cx));
         };
