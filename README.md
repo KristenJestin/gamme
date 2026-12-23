@@ -7,7 +7,7 @@ score stays at the centre; falling notes over a keyboard are an aid that goes aw
 piece, because apps that only show falling notes teach to follow, not to read.
 
 **Status: first notes.** What exists today is one window with the shared design system's look
-(it follows the Omarchy theme), a home screen that lists your pieces and downloads others by level, a play screen that shows a
+(it follows the Omarchy theme), a home screen that says what to do now and carries on where you stopped, a page of your pieces and of others to download by level, a play screen that shows a
 piece engraved and falling over a keyboard and plays it with a built-in piano or a MIDI output,
 your MIDI keyboard lighting and sounding its keys, practice with one hand or both (the piece
 waiting for you, or looping over a few measures), every note you play judged as you play it, with a
@@ -16,12 +16,24 @@ publish, install and update the app, the stars and best scores kept per piece, t
 which teaches a piece a few measures at a time, its falling notes fading as you master them, and the
 fingerings of the score on the falling notes.
 
+## The home screen
+
+One piece and one button. The first time, a first piece, short and slow, whose first bars are shown
+before it is downloaded; afterwards the piece you played last, at the place where you stopped: the
+hand, the bars and the speed that come next, and how many of its parts you have learned. **Without a
+piano** connected, the screen says so, and the button plays the piece for you to listen to, from that
+place.
+
+Under it are your daily goal once you have played (below), the pieces you played last, and the five
+levels. A piece opens on a click; a level, "All your pieces" and "All pieces, or a file of yours" open
+the page of the pieces.
+
 ## The library
 
-Import a piece with the **Import** button, or drop the file on the window: MusicXML (`.mxl`,
+The page of the pieces, "Choose a piece", has all of them. Import a piece with its **Import** button, or drop the file on the window: MusicXML (`.mxl`,
 `.musicxml`) and MEI are engraved, MIDI (`.mid`, `.midi`) has falling notes only. The file is
 copied, with its title and composer, into `$XDG_DATA_HOME/gamme/library` (`~/.local/share/gamme/library`
-by default). The home screen lists the pieces, the last played first; a click on one opens it to
+by default). The page lists the pieces, the last played first; a click on one opens it to
 play, and a piece is removed from the "⋯" menu of its row, which leaves the original file alone.
 A file that is not a score is refused with a sentence that says why. A piece whose own file in the
 library is damaged is not listed: added (or downloaded) again, it takes back the hands and the practice chosen for
@@ -62,9 +74,10 @@ that piece is not kept.
 
 ## The daily goal
 
-Off until you set it. Once you have played a first piece, a card above your pieces offers a goal of a
+Off until you set it. Once you have played a first piece, a card under the main button offers a goal of a
 few minutes a day (10 suggested; 5, 15, 20 or 30); **No thanks** removes the offer for good, and the
-settings keep the choice. With a goal, the card shows today, the last seven days and your streak;
+settings keep the choice. With a goal, the card shows today's minutes, how many days in a row you
+played, and the week from Monday to Sunday, a tick on each day you played (on today once its goal is reached);
 **Change** sets another length, or turns it off, which hides the days and keeps them.
 
 - **What counts** is the keys you strike on your MIDI keyboard with a piece open: each keeps the
@@ -220,16 +233,16 @@ and change nothing of the clock, the judgements or the sound.
 The row under the transport keeps the run's account:
 
 - **Score**: a note is worth 100 when perfect, 70 when good, 30 when late, nothing when missed,
-  times the combo, up to ×10.
+  times the combo, up to ×10. It never goes down: when a miss is said after notes struck since, it
+  waits there until your next notes catch it up.
 - **Combo**: the notes struck in a row, back to 0 at a note missed or a wrong key; a late note
   keeps it going.
 - **Accuracy**: the share of the notes judged that were perfect or good. A wrong key is no note:
   it breaks the combo but leaves the accuracy.
 - **Wrong**: the wrong keys.
 
-Under **Wait for me** there is no timing, so the notes you play there build the combo but earn no
-points and stay out of the accuracy: the row says how many were played with the wait, not
-scored.
+Under **Wait for me** there is no timing: a note you play there is worth 50, times the combo, and
+stays out of the accuracy. The row says how many were played with the wait.
 
 ## The end of a run
 
@@ -242,7 +255,8 @@ the stars it earned, and the measures to rework.
   at. A MIDI piece has no score, so it stops at two. When no star came, the dialog says what they
   ask. They are kept with the piece, and the dialog says "New best" when the run earned more
   stars than any before, or beat the best score kept at its speed. A best score counts only for a
-  run over the whole piece with the wait off.
+  run over the whole piece, both hands, with the wait off (a piece written for one hand is played
+  whole by that hand).
 - **The measures to rework**: the three that weigh most, a note missed or a wrong key weighing
   two and a late note one, every time through the loop counted. They are named as the score prints
   them; a measure played again by a repeat says which time (“3 (2nd time)”).

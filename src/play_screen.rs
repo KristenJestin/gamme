@@ -4395,6 +4395,7 @@ mod tests {
             waited: false,
             aided: false,
             whole: true,
+            both: Some(true),
         }
     }
 

@@ -747,9 +747,9 @@ impl Render for SettingsPage {
 
         let back = {
             let this = cx.entity().downgrade();
-            Button::quiet("settings-back", "Pieces")
+            Button::quiet("settings-back", "Home")
                 .leading(Icon::Previous)
-                .tooltip("Back to the pieces (Escape)")
+                .tooltip("Back to the home screen (Escape)")
                 .on_click(move |_, _, cx| {
                     this.update(cx, |this, cx| this.back(cx)).ok();
                 })

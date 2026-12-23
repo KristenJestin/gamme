@@ -1,23 +1,14 @@
 //! The daily goal as it is seen (`daily.rs` has its rules): the home screen's card, which offers it,
-//! shows the last seven days and the streak, and opens in place to change it; the choice of its
-//! length, the settings' too.
+//! shows today and the week, and opens in place to change it; the choice of its length, the settings'
+//! too.
 
-use gpui_design_system::theme::radius;
-use gpui_design_system::{
-    Button, Card, Icon, Select, SelectOption, Type as _, icon, palette, space,
-};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_design_system::{Button, Select, SelectOption, Type as _, palette, space};
 use gpui_kit::*;
 
-use crate::daily::{self, Cell, Daily, GOALS, Look, SUGGESTED};
-use crate::progress_bar::ProgressBar;
-use crate::shelf_view::notice;
-
-/// The side of a day's square.
-const SQUARE: Pixels = px(26.);
-
-/// The width of a day, its name under its square.
-const DAY: Pixels = px(34.);
+use crate::daily::{self, Daily, GOALS, Look, SUGGESTED};
+use crate::display::{self, Display as _, surface};
+use crate::ring::Ring;
+use crate::week::Week;
 
 /// What the goal is, in two sentences.
 pub fn rules(cx: &App) -> Div {
@@ -81,7 +72,7 @@ impl GoalCard {
         piece: bool,
         reach: fn(&mut V) -> &mut GoalCard,
         cx: &Context<V>,
-    ) -> Option<Card> {
+    ) -> Option<AnyElement> {
         let daily = daily::current(cx)?;
         let act = |act: Act| {
             let (daily, view) = (daily.clone(), cx.entity().downgrade());
@@ -122,28 +113,67 @@ impl GoalCard {
                         daily.update(cx, |daily, cx| daily.set_goal(minutes, cx));
                     }
                 }));
-            return Some(Card::new().child(choice(length, off, cancel, save, cx)));
+            return Some(choice(length, off, cancel, save, cx).into_any_element());
         }
         if let Some(look) = it.look() {
             let change = Button::quiet("goal-change", "Change").on_click(act(choose));
-            return Some(Card::new().child(days(&look, change, cx)));
+            return Some(days(look, change, cx).into_any_element());
         }
         (piece && it.offers()).then(|| {
             let refuse = Button::quiet("goal-refuse", "No thanks").on_click(act(|_, daily, cx| {
                 daily.update(cx, |daily, cx| daily.refuse(cx));
             }));
-            let set = Button::secondary("goal-set", "Set a goal").on_click(act(choose));
-            let words = "A few minutes a day, and the days you played. Off until you set it.";
-            Card::new().child(notice(
-                "goal-offer",
-                None,
-                "A daily goal",
-                words.to_owned(),
-                vec![refuse, set],
-                cx,
-            ))
+            let set = Button::secondary("goal-set", "Set a daily goal").on_click(act(choose));
+            card("goal-offer", cx)
+                .child(said(
+                    div().child("A few minutes a day?"),
+                    div().child(
+                        "Pick a length you can keep. Gamme counts only the time you really play.",
+                    ),
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .gap(space::SM)
+                        .child(set)
+                        .child(refuse),
+                )
+                .test_support()
+                .into_any_element()
         })
     }
+}
+
+/// The card: what it holds is side by side, and goes to a line of its own when there is no room.
+fn card(id: &'static str, cx: &App) -> Stateful<Div> {
+    let p = palette(cx);
+    div()
+        .id(id)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(space::XL)
+        .px(space::XL)
+        .py(px(20.))
+        .rounded(px(20.))
+        .bg(surface(&p))
+        .border_1()
+        .border_color(p.line)
+        .face(display::BODY)
+        .text_color(p.text)
+}
+
+/// What the card says, and the words under it.
+fn said(title: impl IntoElement, words: impl IntoElement, cx: &App) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(220.))
+        .flex()
+        .flex_col()
+        .child(div().semibold().child(title))
+        .child(div().text_color(palette(cx).mute).child(words))
 }
 
 /// The inside of the card while a length is chosen.
@@ -154,9 +184,17 @@ fn choice(
     save: Button,
     cx: &App,
 ) -> impl IntoElement {
+    let p = palette(cx);
     div()
         .id("goal-choice")
-        .p(space::LG)
+        .px(space::XL)
+        .py(px(20.))
+        .rounded(px(20.))
+        .bg(surface(&p))
+        .border_1()
+        .border_color(p.line)
+        .face(display::BODY)
+        .text_color(p.text)
         .flex()
         .flex_col()
         .gap(space::MD)
@@ -165,7 +203,7 @@ fn choice(
                 .flex()
                 .items_center()
                 .gap(space::LG)
-                .child(div().flex_1().medium().child("How long each day?"))
+                .child(div().flex_1().semibold().child("How long each day?"))
                 .child(length),
         )
         .child(rules(cx))
@@ -182,132 +220,22 @@ fn choice(
         .test_support()
 }
 
-/// The inside of the card once there is a goal: today, the week, the streak.
-fn days(look: &Look, change: Button, cx: &App) -> impl IntoElement {
-    let p = palette(cx);
+/// The card once there is a goal: today, then the week.
+fn days(look: Look, change: Button, cx: &App) -> impl IntoElement {
     let today = div()
-        .flex_1()
-        .min_w(px(220.))
-        .flex()
-        .flex_col()
-        .gap(space::XS)
-        .child(
-            div()
-                .id("goal-today")
-                .aria_label(look.today.clone())
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .medium()
-                .when(look.reached, |row| {
-                    row.child(icon(Icon::Check).text_color(p.ok))
-                })
-                .child(look.today.clone())
-                .test_support(),
-        )
-        .child(
-            div()
-                .id("goal-words")
-                .aria_label(look.words.clone())
-                .text_size(px(13.))
-                .text_color(p.mute)
-                .child(look.words.clone())
-                .test_support(),
-        )
-        .child(
-            div()
-                .w(px(220.))
-                .max_w_full()
-                .mt(space::XS)
-                .child(ProgressBar::new("goal-bar", look.today.clone(), look.share)),
-        );
-    let week = div()
-        .id("goal-week")
-        .flex_none()
-        .flex()
-        .gap(px(6.))
-        .children(look.week.iter().enumerate().map(|(at, cell)| {
-            let now = at + 1 == look.week.len();
-            div()
-                .w(DAY)
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(space::XS)
-                .child(square(cell, now, cx))
-                .child(
-                    div()
-                        .mono(11.)
-                        .text_color(if now { p.text } else { p.faint })
-                        .child(if now { "Today" } else { cell.day.name() }),
-                )
-        }))
+        .id("goal-today")
+        .aria_label(look.today.clone())
+        .child(look.today)
         .test_support();
-    // The best streak takes the place of the one that is over.
-    let (count, what) = match look.streak {
-        0 => (look.best, "best streak"),
-        streak => (streak, "streak"),
-    };
-    let streak = (count > 0).then(|| {
-        let days = daily::plural(count, "day");
-        div()
-            .id("goal-streak")
-            .aria_label(format!("{days}, {what}"))
-            .flex_none()
-            .w(px(76.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .child(div().text_size(px(15.)).semibold().child(days))
-            .child(div().text_size(px(13.)).text_color(p.mute).child(what))
-            .test_support()
-    });
-    div()
-        .id("goal-card")
-        .p(space::LG)
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(space::LG)
-        .child(today)
-        .child(week)
-        .children(streak)
+    let words = div()
+        .id("goal-words")
+        .aria_label(look.words.clone())
+        .child(look.words)
+        .test_support();
+    card("goal-card", cx)
+        .child(Ring::new(look.share, look.minutes.to_string(), "min"))
+        .child(said(today, words, cx))
+        .child(Week::new("goal-week", look.week))
         .child(change)
         .test_support()
-}
-
-/// A day: a tick once its goal is reached, filled as far as it went, a dot before the first of all.
-fn square(cell: &Cell, today: bool, cx: &App) -> Div {
-    let p = palette(cx);
-    let square = div()
-        .size(SQUARE)
-        .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(radius::ROW)
-        .border_1();
-    let Some(share) = cell.share else {
-        return square
-            .border_color(transparent_black())
-            .child(div().size(px(4.)).rounded(px(2.)).bg(p.line2));
-    };
-    let edge = match (today, cell.reached) {
-        (true, _) => p.text,
-        (false, true) => p.ok,
-        (false, false) => p.line2,
-    };
-    let square = square.border_color(edge).overflow_hidden();
-    match cell.reached {
-        true => square.bg(p.ok).child(icon(Icon::Check).text_color(p.bg)),
-        false => square.bg(p.field).child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(relative(share))
-                .bg(p.acc),
-        ),
-    }
 }

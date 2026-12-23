@@ -71,9 +71,18 @@ tools/commit-message.sh --range origin/dev..HEAD
 | File | What it is |
 |---|---|
 | `main.rs` | The entry: arguments (`--help`, `--version`, `update`, `play`, a piece), the window and its theme |
-| `screens.rs` | The window's screens and the way between them: home, a piece played, the repositories, the help and the settings; the window's toasts |
-| `home.rs` | The home screen: the library's pieces, those of the repositories by level, a first piece to start with, import (picker, drop); its header's buttons, two at most (Help goes in a "⋯" menu while an update is offered); a restart waits for its imports and the downloads |
-| `shelf.rs` | The library and the repositories as the window knows them, one state for the home screen and the repositories' pages: what is here, what downloads, their work off the main thread |
+| `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help and the settings; the window's toasts |
+| `home.rs` | The home screen (design §8.1): one piece and one button, by what the library holds and whether a piano is there; the notice without one, the daily goal, the pieces played last, the levels; the update's button (Help goes in a "⋯" menu while one is offered) |
+| `pieces_page.rs` | The page of the pieces, today's lists until it is redrawn: the library's, those of the repositories by level, import (picker, drop); a restart waits for its imports and the downloads |
+| `learning.rs` | Where the player stands in the pieces the home screen shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
+| `excerpt.rs` | A few bars cut out of a score's page, after the clefs of their line, drawn off the main thread at the size of their room |
+| `display.rs` | The display sizes of the typeface, by the room the window has (`Air`), and the top of a page (`Hello`), waiting to be in the kit |
+| `main_button.rs` | The large main button, one a page at most, waiting to be in the kit |
+| `glow.rs` | The light of the accent behind the main card of a page, waiting to be in the kit |
+| `top_bar.rs` | The top of a page: the mark, then what the page gives |
+| `piano_here.rs` | Whether a piano is connected, one answer for the window; the chip and the notice that say it, waiting to be in the kit |
+| `week.rs`, `ring.rs` | The seven days of a week with their names, and a ring that fills, waiting to be in the kit |
+| `shelf.rs` | The library and the repositories as the window knows them, one state for the home screen, the page of the pieces and the repositories' pages: what is here, what downloads, their work off the main thread |
 | `shelf_view.rs` | What the shelf's pieces look like: their rows, menus and dialogs (about, remove), the card of a whole repository's download |
 | `repositories_page.rs` | The repositories' pages: their list, adding one (checked, then confirmed), removing one, the page of each |
 | `repositories.rs` | The repositories in `$XDG_DATA_HOME/gamme/repositories`: Gamme's own (`OWN`) and those added, their lists kept, their pieces downloaded into the library, removal (`docs/repositories.md`) |
@@ -87,7 +96,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `updates.rs` | Updating from the window: when it looks for a newer build, the download asked for, the channel chosen, the restart, nothing while a piece is open |
 | `update_view.rs` | What it looks like: the dialog of the main screen's button and the settings' Version section |
 | `progress_bar.rs` | A thin bar that fills, waiting to be in the kit |
-| `long_card.rs` | A card of many rows, the kit's `ListCard` to the pixel, that makes and draws only those in view (the levels and the long first list of the home screen, a repository's page), waiting to be in the kit |
+| `long_card.rs` | A card of many rows, the kit's `ListCard` to the pixel, that makes and draws only those in view (the levels and the long first list of the page of the pieces, a repository's page), waiting to be in the kit |
 | `desktop.rs` | The launcher entry and the icon, written by `update` as `install.sh` writes them |
 | `paths.rs` | `$XDG_STATE_HOME/gamme`, `$XDG_CONFIG_HOME/gamme`, `$XDG_CACHE_HOME/gamme`, `$XDG_DATA_HOME`, `$XDG_DATA_HOME/gamme` and the library's folder |
 | `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the notes' names, the check for new versions), written atomically, and the output they choose (`Settings::audio`) |
