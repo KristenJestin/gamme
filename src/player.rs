@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustysynth::SoundFont as RustySoundFont;
 
@@ -32,6 +32,7 @@ use crate::practice::Chords;
 use crate::soundfont::{self, Fetcher, Font, Progress};
 use crate::timeline::{PartHand, Timeline};
 use crate::touch::Touch;
+use crate::wall_clock::WallClock;
 
 /// How long a player that goes waits for its output to be closed: a port that does not answer
 /// must not hold the window.
@@ -280,6 +281,18 @@ impl Player {
             *sound = Sound::Preparing;
             drop(sound);
             self.prepare();
+        }
+    }
+
+    /// Moves the clock on by the wall clock while no output does (`wall_clock.rs`). A piece that
+    /// ends so was played: the wish to play it ends with it, or it would start again by itself once
+    /// the piano is ready. Under the lock the thread that makes the piano ready takes to say it is:
+    /// the piece never ends between that thread's look at the wish and its play.
+    pub fn tick(&self, wall: &mut WallClock, now: Instant) {
+        let _sound = self.shared.sound.lock().expect("the sound's lock");
+        wall.tick_at(&self.clock, now);
+        if self.clock.ended() {
+            self.shared.play_when_ready.store(false, Relaxed);
         }
     }
 
@@ -554,8 +567,6 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
     use crate::midi_in::{self, MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
