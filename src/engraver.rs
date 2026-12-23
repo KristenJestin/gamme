@@ -1835,16 +1835,35 @@ mod tests {
         assert_eq!(engraved, Ok(Ok("[60, 64, 67, 72]".into())));
     }
 
-    /// What stands for a beam that is not played itself is what is heard of it.
+    /// The keys heard, and when, of these voices on a staff and of this one written over it.
+    fn heard_under_an_ossia(voices: &[&str], over: &str) -> Vec<(i64, u8)> {
+        let score = voiced(&voices.iter().map(ToString::to_string).collect::<Vec<_>>())
+            .replacen("<staff n=", "<ossia><staff n=", 1)
+            .replacen(
+                "</staff>",
+                &format!("</staff><oStaff n=\"1\"><layer n=\"1\">{over}</layer></oStaff></ossia>"),
+                1,
+            );
+        let (notes, _) = opened("a.mei", &score).unwrap();
+        notes.into_iter().map(|(at, key, _)| (at, key)).collect()
+    }
+
+    const BEAM: &str = r#"<beam xml:id="o"><note pname="d" oct="4" dur="8"/><note pname="f" oct="4" dur="8"/></beam>"#;
+    const SAME: &str = r##"<beam sameas="#o"/>"##;
+    const LAST: &str = r#"<note pname="g" oct="4" dur="2"/>"#;
+
+    /// An ossia is not played: what stands for a beam of one is what is heard of it.
     #[test]
-    fn what_stands_for_a_hidden_beam_is_heard() {
-        let beam = r#"<beam xml:id="o"><note pname="d" oct="4" dur="8"/><note pname="f" oct="4" dur="8"/></beam>"#;
-        let first = r#"<note pname="c" oct="4" dur="4"/>"#;
-        let read = format!("<app><lem><beam sameas=\"#o\"/></lem><rdg>{beam}</rdg></app>");
-        let (notes, _) = opened("a.mei", &dance(first, &read)).unwrap();
-        let mut keys: Vec<u8> = notes.iter().map(|note| note.1).collect();
-        keys.sort_unstable();
-        assert_eq!(keys, [62, 64, 65, 67, 72], "{notes:?}");
+    fn what_stands_for_a_beam_of_an_ossia_is_heard() {
+        let notes = heard_under_an_ossia(&[&format!("{SAME}{LAST}")], &format!("{BEAM}{LAST}"));
+        assert_eq!(notes, [(0, 62), (250, 65), (500, 67)]);
+    }
+
+    /// The staff an ossia is written over is played, and what its voices share is heard once.
+    #[test]
+    fn a_beam_shared_under_an_ossia_is_heard_once() {
+        let notes = heard_under_an_ossia(&[&format!("{BEAM}{LAST}"), SAME], LAST);
+        assert_eq!(notes, [(0, 62), (250, 65), (500, 67)]);
     }
 
     /// One part of two says its staves late: the other keeps its own notes, before it or after.
