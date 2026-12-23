@@ -182,15 +182,25 @@ impl Rail {
         }
     }
 
+    /// Whether the guide waits for the player to start or to go on.
+    fn waits(&self) -> bool {
+        let waits = self.coach.mode() == Mode::Opening || self.coach.ladder().waiting();
+        self.shown() && waits
+    }
+
+    /// Whether what play gives next is the whole piece, out of the guide: every part is learnt.
+    pub fn whole_next(&self) -> bool {
+        let again = matches!(self.coach.said(), Some(Said::Passed { again: true, .. }));
+        self.waits() && self.coach.ladder().learnt() && !again
+    }
+
     /// What play does when it is asked for while the guide waits for the player: starts the step,
     /// goes on, or plays the whole piece once it is learnt. False when it waits for nothing.
     pub fn play(&mut self, cx: &mut Context<Self>) -> bool {
-        let waits = self.coach.mode() == Mode::Opening || self.coach.ladder().waiting();
-        if !self.shown() || !waits {
+        if !self.waits() {
             return false;
         }
-        let again = matches!(self.coach.said(), Some(Said::Passed { again: true, .. }));
-        match self.coach.ladder().learnt() && !again {
+        match self.whole_next() {
             true => self.whole(cx),
             false => self.go_on(cx),
         }

@@ -60,6 +60,8 @@ pub struct Guided {
     pub again: Option<String>,
     /// The mistake just made, when the music did not wait: "A missed note in bar 3".
     pub fault: Option<String>,
+    /// Every part is learnt: what play gives is the whole piece, its falling notes whole.
+    pub whole: bool,
 }
 
 /// What the screen knows.
@@ -252,7 +254,16 @@ fn without_a_piano(now: &Now) -> Said {
 }
 
 fn said_of_the_guide(now: &Now, guided: &Guided) -> Said {
-    let (title, line) = if !guided.waits || now.keys.is_empty() {
+    let (title, line) = if guided.whole {
+        (
+            vec![plain("Play the whole piece, both hands")],
+            match guided.fades {
+                true => "You learned every part. The falling notes are shown in full.",
+                false => "You learned every part.",
+            }
+            .to_owned(),
+        )
+    } else if !guided.waits || now.keys.is_empty() {
         let title = vec![plain(format!("Play along, {}", hands(now.playing)))];
         let line = match (&guided.fault, guided.fades) {
             (Some(fault), _) => format!("{fault}. Your points stay. The 3 tries start again."),
@@ -393,6 +404,26 @@ mod tests {
             waits: false,
             ..first()
         }
+    }
+
+    #[test]
+    fn a_piece_wholly_learnt_is_played_whole_with_its_notes_whole() {
+        let mut now = first();
+        now.playing = Playing::Both;
+        now.guided = Some(Guided {
+            whole: true,
+            fades: true,
+            ..Guided::default()
+        });
+        let said = say(&now);
+        assert_eq!(said.sentence(), "Play the whole piece, both hands");
+        assert_eq!(
+            said.line,
+            "You learned every part. The falling notes are shown in full."
+        );
+        // None was fading: a MIDI piece, or the music alone.
+        now.guided.as_mut().unwrap().fades = false;
+        assert_eq!(say(&now).line, "You learned every part.");
     }
 
     #[test]
