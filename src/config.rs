@@ -272,17 +272,19 @@ pub(crate) fn writer_of_metadata(name: &str) -> Option<u32> {
 /// Whether a crash left `entry`, which `process` was making: it is old ([`ABANDONED`]), and its
 /// process gone. What is not sure is not.
 pub(crate) fn is_abandoned(entry: &std::fs::DirEntry, process: u32) -> bool {
-    let processes = Path::new("/proc");
-    // Without it, every process would seem gone.
-    if !processes.join("self").exists() {
-        return false;
-    }
     let old = entry.metadata().is_ok_and(|entry| {
         let age = entry.modified().ok().and_then(|at| at.elapsed().ok());
         age.is_some_and(|age| age >= ABANDONED)
     });
-    let alive = processes.join(process.to_string()).try_exists();
-    old && matches!(alive, Ok(false))
+    old && is_gone(process)
+}
+
+/// Whether `process` is no longer there. What is not sure is not.
+pub(crate) fn is_gone(process: u32) -> bool {
+    let processes = Path::new("/proc");
+    // Without it, every process would seem gone.
+    processes.join("self").exists()
+        && matches!(processes.join(process.to_string()).try_exists(), Ok(false))
 }
 
 /// Removes the temporary files a crash left in `folder` ([`is_abandoned`]): those `writer_of` knows

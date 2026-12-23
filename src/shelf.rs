@@ -182,9 +182,18 @@ impl Shelf {
             jobs: 0,
         };
         if let Some(library) = shelf.library.clone() {
-            cx.background_executor()
-                .spawn(async move { library.sweep() })
-                .detach();
+            let store = shelf.store.clone();
+            let back = cx.background_executor().spawn(async move {
+                library.sweep();
+                let progress = store.is_some_and(|store| store.put_back());
+                library.put_back() || progress
+            });
+            cx.spawn(async move |this, cx| {
+                if back.await {
+                    this.update(cx, |this, cx| this.refresh(cx)).ok();
+                }
+            })
+            .detach();
         }
         shelf.refresh(cx);
         shelf

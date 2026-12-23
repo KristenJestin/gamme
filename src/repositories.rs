@@ -550,12 +550,17 @@ impl Repositories {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
-        fs::remove_dir_all(folder).ok();
-        if let Some(progress) = progress {
-            progress.done();
+        // On the disk before what cannot be undone.
+        if let Ok(folder) = fs::File::open(&folder) {
+            folder.sync_all().ok();
         }
+        fs::remove_dir_all(folder).ok();
+        // The pieces first here too: after a crash in between, only the progress is back.
         if let Some(pieces) = pieces {
             pieces.done();
+        }
+        if let Some(progress) = progress {
+            progress.done();
         }
         Ok(())
     }
@@ -1528,6 +1533,49 @@ mod tests {
     fn the_pieces_and_their_stars_come_back_when_their_repository_cannot_be_removed() {
         stopped(Leaving::Nothing, Stop::FixedRepository);
         stopped(Leaving::Progress, Stop::FixedRepository);
+    }
+
+    /// Gamme killed in the middle of a removal: the next start has every piece, and its stars.
+    #[test]
+    fn a_removal_a_crash_interrupts_is_undone_at_the_next_start() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1")), ("2", &score("2"))]);
+        let repository = world.add();
+        world.all(&repository);
+        let pieces = world.library().list();
+        for piece in &pieces {
+            world.store().record(&piece.id, run(4_200)).unwrap();
+        }
+        let before = world.files();
+        let ids: Vec<_> = pieces.iter().map(|piece| piece.id.clone()).collect();
+        let mut removal = world.library().removal().unwrap();
+        let mut forgetting = world.store().forgetting().unwrap();
+        removal.take(&ids).unwrap();
+        forgetting.take(&ids[0]).unwrap();
+        // Neither done nor dropped, as when the process dies: its turns go, its files stay.
+        let taken = world.files();
+        drop((removal, forgetting));
+        for path in world.files().into_keys() {
+            fs::remove_file(path).unwrap();
+        }
+        for id in &ids {
+            fs::remove_dir(world.home.path().join(LIBRARY).join(id)).unwrap();
+        }
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let (here, ended) = (std::process::id(), ended.id());
+        for (path, bytes) in taken {
+            let path = path.to_str().unwrap();
+            let path = PathBuf::from(path.replace(&format!("-{here}-"), &format!("-{ended}-")));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        assert_eq!(world.library().list(), []);
+        world.library().sweep();
+        assert!(world.library().put_back() && world.store().put_back());
+        assert!(world.files() == before);
+        assert_eq!(world.library().list(), pieces);
+        assert!(!world.library().put_back(), "once");
     }
 
     /// It gives up at the first: the list is read again another day.

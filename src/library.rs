@@ -416,6 +416,34 @@ impl Library {
         })
     }
 
+    /// Puts back the pieces whose removal a crash interrupted before it was sure: whether any was.
+    /// One that is there again since stays as it is. For the window's start.
+    pub fn put_back(&self) -> bool {
+        let interrupted = || {
+            let entries = fs::read_dir(&self.root).into_iter().flatten();
+            entries.filter_map(Result::ok).filter_map(|entry| {
+                let name = entry.file_name();
+                let (id, process) = maker(name.to_str()?.strip_prefix(REMOVING)?)?;
+                config::is_gone(process).then(|| (self.root.join(id), entry.path()))
+            })
+        };
+        if interrupted().next().is_none() {
+            return false;
+        }
+        // A removal under way has its turn: those seen in ours are of none.
+        let Ok(_turn) = self.turn() else {
+            return false;
+        };
+        let mut any = false;
+        for (folder, aside) in interrupted().collect::<Vec<_>>() {
+            any |= fs::rename(aside, folder).is_ok();
+        }
+        if any {
+            sync(&self.root);
+        }
+        any
+    }
+
     /// Removes what a crash left of the pieces being kept or removed: old, their process gone
     /// ([`config::is_abandoned`]). Best effort, and what is not sure stays. For the window's start.
     pub fn sweep(&self) {
@@ -578,7 +606,8 @@ type Turn = (MutexGuard<'static, ()>, Option<fs::File>);
 
 /// Pieces being removed ([`Library::removal`]). Each takes a name the listing skips first: a crash,
 /// or a change made at the same time, leaves no half piece. They are removed once it is
-/// [`done`](Removal::done), and are all back in their place if it is dropped before.
+/// [`done`](Removal::done), and are all back in their place if it is dropped before, or at the next
+/// start after a crash ([`Library::put_back`]).
 pub struct Removal {
     turn: Option<Turn>,
     root: PathBuf,
@@ -589,15 +618,15 @@ pub struct Removal {
 impl Removal {
     /// Takes these pieces out of the library. One that is not there is already removed.
     pub fn take(&mut self, ids: &[impl AsRef<str>]) -> io::Result<()> {
-        static REMOVED: AtomicU64 = AtomicU64::new(0);
+        static COUNT: AtomicU64 = AtomicU64::new(0);
         for id in ids {
             let id = id.as_ref();
             check_id(id)?;
             let folder = self.root.join(id);
             let aside = self.root.join(format!(
-                ".removed-{id}-{}-{}",
+                "{REMOVING}{id}-{}-{}",
                 std::process::id(),
-                REMOVED.fetch_add(1, Relaxed)
+                COUNT.fetch_add(1, Relaxed)
             ));
             match fs::rename(&folder, &aside) {
                 Ok(()) => self.aside.push((folder, aside)),
@@ -621,11 +650,24 @@ impl Removal {
             // Not for the piece that may be imported there next.
             given().remove(folder);
         }
-        // No one else looks at what is left to do, however long it takes.
-        self.turn = None;
+        // From here on they do not come back.
+        let mut removed = Vec::new();
         for (_, aside) in aside {
-            if let Err(error) = fs::remove_dir_all(&aside) {
-                eprintln!("gamme: {} is left behind: {error}", aside.display());
+            let name = aside.file_name().unwrap_or_default().to_string_lossy();
+            let gone = self.root.join(name.replacen(REMOVING, REMOVED, 1));
+            match fs::rename(&aside, &gone) {
+                Ok(()) => removed.push(gone),
+                Err(error) => eprintln!("gamme: {} is left behind: {error}", aside.display()),
+            }
+        }
+        if !removed.is_empty() {
+            sync(&self.root);
+        }
+        // No one else looks at what is left to do, however long it takes.
+        drop(self.turn.take());
+        for folder in removed {
+            if let Err(error) = fs::remove_dir_all(&folder) {
+                eprintln!("gamme: {} is left behind: {error}", folder.display());
             }
         }
     }
@@ -633,12 +675,16 @@ impl Removal {
 
 impl Drop for Removal {
     fn drop(&mut self) {
+        if self.aside.is_empty() {
+            return;
+        }
         for (folder, aside) in self.aside.drain(..) {
             // One that is there since is not written over: a folder takes the place of an empty one only.
             if let Err(error) = fs::rename(&aside, &folder) {
                 eprintln!("gamme: {} is not put back: {error}", aside.display());
             }
         }
+        sync(&self.root);
     }
 }
 
@@ -665,19 +711,29 @@ fn check_id(id: &str) -> io::Result<()> {
 /// The longest a change waits for those of another Gamme: as a piece's progress does.
 const OTHERS: Duration = Duration::from_secs(5);
 
-/// The process that made the folder `name`, as [`Library::keep`] and [`Removal::take`] name
+/// What a piece's folder is named by while its removal can still be undone.
+const REMOVING: &str = ".removing-";
+
+/// The same, once it cannot.
+const REMOVED: &str = ".removed-";
+
+/// The process that made the folder `name`, as [`Library::keep`] and [`Removal::done`] name
 /// theirs: `.import-<id>-<process>-<count>`, `.removed-<id>-<process>-<count>`.
 fn process_of(name: &str) -> Option<u32> {
+    let kinds = [".import-", REMOVED];
+    let rest = kinds.iter().find_map(|kind| name.strip_prefix(kind))?;
+    maker(rest).map(|(_, process)| process)
+}
+
+/// The piece and the process of `<id>-<process>-<count>`.
+fn maker(rest: &str) -> Option<(&str, u32)> {
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    let rest = name
-        .strip_prefix(".import-")
-        .or_else(|| name.strip_prefix(".removed-"))?;
     let mut parts = rest.split('-');
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(id), Some(process), Some(count), None)
             if is_id(id) && digits(process) && digits(count) =>
         {
-            process.parse().ok()
+            Some((id, process.parse().ok()?))
         }
         _ => None,
     }

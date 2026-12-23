@@ -27,6 +27,8 @@
 //!   takes no lock: a file is replaced whole. A lock still held by another process after [`WAIT`]
 //!   fails the change, and the file stays as it is. Where folders cannot be locked (some network
 //!   file systems), the changes take turns in the process only, and the error output says so.
+//! - **Forgetting** ([`Store::forgetting`]) renames the files before it removes them, so that one
+//!   that fails, or that a crash interrupts, gives them all back.
 //! - **What cannot be read** never loses the piece nor stops a run: a file that is not JSON, or
 //!   whose parts are not what they should be, shows what could be read and nothing more. Before
 //!   the next change replaces it, its content is kept beside it as
@@ -359,8 +361,9 @@ impl Drop for Turn {
 }
 
 /// Progress being forgotten ([`Store::forgetting`]). Each file takes a name nothing reads first,
-/// `<id>.json.forgotten-<process>-<count>`. They are removed for good once it is
-/// [`done`](Forgetting::done), and are all back under their names if it is dropped before.
+/// its own and `.forgotten-<process>-<count>`. They are removed for good once it is
+/// [`done`](Forgetting::done), and are all back under their names if it is dropped before, or at the
+/// next start after a crash ([`Store::put_back`]).
 pub struct Forgetting {
     turn: Option<Turn>,
     folder: PathBuf,
@@ -378,17 +381,24 @@ impl Forgetting {
         if self.turn.is_none() {
             return Ok(());
         }
-        let (unreadable, forgotten) = (format!("{name}.unreadable-"), format!("{name}.forgotten-"));
+        let unreadable = format!("{name}.unreadable-");
         // All of them before any takes another name.
         let files = fs::read_dir(&self.folder)?.collect::<io::Result<Vec<_>>>()?;
         for file in files {
             let (path, file) = (file.path(), file.file_name());
             let file = file.to_string_lossy();
-            if file.starts_with(&forgotten) {
+            let (was, left) = match forgotten(&file) {
+                Some((was, _)) => (was, true),
+                None => (&*file, false),
+            };
+            if was != name && !was.starts_with(&unreadable) {
+                continue;
+            }
+            if left {
                 self.left.push(path);
-            } else if file == name.as_str() || file.starts_with(&unreadable) {
+            } else {
                 let aside = self.folder.join(format!(
-                    "{forgotten}{}-{}",
+                    "{file}{MARK}{}-{}",
                     std::process::id(),
                     FORGOTTEN.fetch_add(1, Relaxed)
                 ));
@@ -413,16 +423,45 @@ impl Forgetting {
 
 impl Drop for Forgetting {
     fn drop(&mut self) {
+        if self.aside.is_empty() {
+            return;
+        }
         for (path, aside) in self.aside.drain(..) {
-            // Written since, where the folder cannot be locked: the newer one stays.
-            let back = match fs::symlink_metadata(&path) {
-                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-                Err(_) => fs::rename(&aside, &path),
-            };
-            if let Err(error) = back {
+            if let Err(error) = give_back(&aside, &path) {
                 eprintln!("gamme: {} is not put back: {error}", aside.display());
             }
         }
+        sync(&self.folder);
+    }
+}
+
+/// What comes after the name of a file being forgotten.
+const MARK: &str = ".forgotten-";
+
+/// The name `file` had before it was being forgotten, and the process that forgets it.
+fn forgotten(file: &str) -> Option<(&str, u32)> {
+    let (was, by) = file.rsplit_once(MARK)?;
+    let (process, _) = by.split_once('-')?;
+    Some((was, process.parse().ok()?))
+}
+
+/// Gives a file its name back. One written there since stays, for nothing old goes over it: the file
+/// is then kept beside, as one that could not be read is.
+fn give_back(aside: &Path, path: &Path) -> io::Result<()> {
+    let mut to = path.to_owned();
+    let mut copy = 1;
+    while fs::symlink_metadata(&to).is_ok() {
+        copy += 1;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        to = path.with_file_name(format!("{name}.unreadable-{copy}"));
+    }
+    fs::rename(aside, to)
+}
+
+/// Puts a folder's names on disk. Best effort: some file systems do not take it.
+fn sync(folder: &Path) {
+    if let Ok(folder) = fs::File::open(folder) {
+        folder.sync_all().ok();
     }
 }
 
@@ -533,6 +572,34 @@ impl Store {
             aside: Vec::new(),
             left: Vec::new(),
         })
+    }
+
+    /// Gives back their names to the files a crash left while they were being forgotten: whether
+    /// there was any. For the window's start. Blocking.
+    pub fn put_back(&self) -> bool {
+        let interrupted = || {
+            let entries = fs::read_dir(&self.folder).into_iter().flatten();
+            entries.filter_map(Result::ok).filter_map(|entry| {
+                let name = entry.file_name();
+                let (was, process) = forgotten(name.to_str()?)?;
+                config::is_gone(process).then(|| (entry.path(), self.folder.join(was)))
+            })
+        };
+        if interrupted().next().is_none() {
+            return false;
+        }
+        // One under way has its turn: those seen in ours are of none.
+        let Ok(_turn) = self.turn() else {
+            return false;
+        };
+        let mut any = false;
+        for (aside, path) in interrupted().collect::<Vec<_>>() {
+            any |= give_back(&aside, &path).is_ok();
+        }
+        if any {
+            sync(&self.folder);
+        }
+        any
     }
 
     /// Waits until no other change is under way: as long as it takes in this process, where each
@@ -1364,7 +1431,24 @@ mod tests {
         assert_eq!(names(), before);
         assert_eq!(store.load(ID).stars, 1);
 
-        // One a crash left in the middle goes with the rest of its piece.
+        // A crash in the middle: the next start gives them back, over nothing written since.
+        let mut ended = std::process::Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let crash = |id: &str, n: u32| {
+            let aside = format!("{id}.json.forgotten-{}-{n}", ended.id());
+            fs::rename(file(&store, id), store.folder.join(aside)).unwrap();
+        };
+        crash(ID, 0);
+        crash(OTHER, 1);
+        store.record(OTHER, run(50, 1, 3)).unwrap();
+        assert!(store.put_back());
+        assert_eq!((store.load(ID).stars, store.load(OTHER).stars), (1, 3));
+        assert_eq!(names().len(), before.len() + 1, "the older one is beside");
+        assert!(!store.put_back(), "once");
+        store.forget(OTHER).unwrap();
+        store.record(OTHER, run(50, 1, 1)).unwrap();
+
+        // One still there goes with the rest of its piece.
         let left = store.folder.join(format!("{ID}.json.forgotten-1-0"));
         fs::write(&left, "{}").unwrap();
         store.forget(ID).unwrap();

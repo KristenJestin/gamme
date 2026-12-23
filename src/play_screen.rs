@@ -1334,9 +1334,16 @@ impl PlayScreen {
         cx.notify();
     }
 
+    /// Whether the header has it that the last time played is not saved.
+    fn played_unsaved(&self) -> bool {
+        self.unsaved
+            .iter()
+            .any(|(what, _)| *what == Unsaved::Played)
+    }
+
     /// The first time the piece plays, the library hears of it, and what a crash left of the
-    /// piece's metadata goes. Only another window in the way is said, since the player can close it:
-    /// what else is wrong with the disk or the piece, his next choice or the end of his run says.
+    /// piece's metadata goes. Only another window in the way is said, since the player can close it,
+    /// and then whatever keeps the next try from being written.
     fn mark_played(&mut self, cx: &mut Context<Self>) {
         let Some((library, piece)) = &self.opening.library else {
             return;
@@ -1348,6 +1355,7 @@ impl PlayScreen {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         let number = self.next_save(Unsaved::Played);
+        let again = self.played_unsaved();
         self.save(
             Unsaved::Played,
             move || {
@@ -1357,6 +1365,7 @@ impl PlayScreen {
                 let marked = library.mark_played(&id, now);
                 if let Err(error) = &marked
                     && error.kind() != io::ErrorKind::TimedOut
+                    && !again
                 {
                     eprintln!("gamme: the piece was not marked played: {error}");
                     return None;
@@ -1673,12 +1682,7 @@ impl Render for PlayScreen {
             }
             if playing && !self.marked {
                 self.mark_played(cx);
-            } else if !playing
-                && self
-                    .unsaved
-                    .iter()
-                    .any(|(what, _)| *what == Unsaved::Played)
-            {
+            } else if !playing && self.played_unsaved() {
                 // Tried again when he plays again.
                 self.marked = false;
             }
