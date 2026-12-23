@@ -755,10 +755,7 @@ impl Repositories {
             .filter_map(|(entry, standing)| {
                 let (_, seen) = wanted.iter().find(|(key, _)| *key == entry.key)?;
                 match standing {
-                    Standing::Here(_) => {
-                        said(Step::Unwanted(entry.key.clone()));
-                        None
-                    }
+                    Standing::Here(_) => None,
                     Standing::Changed(piece) => Some((entry, Some(piece.id.as_str()))),
                     Standing::Missing => Some((entry, seen.as_deref())),
                 }
@@ -1475,7 +1472,8 @@ mod tests {
         let repository = world.add();
         world.all(&repository);
         world.forget_asked();
-        assert!(world.all(&repository).is_empty());
+        let here = ["1", "2", "3"].map(|key| Step::Unwanted(key.into()));
+        assert_eq!(world.all(&repository), here);
         assert!(world.asked().is_empty());
 
         // One changes there, one is removed here.
