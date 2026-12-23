@@ -49,8 +49,9 @@ Linux only, on GPUI through `gpui-kit` and the shared `gpui-design-system`.
 
 ## 3. Architecture
 
-One process, one window. The main thread only draws and puts results in place; everything slow
-runs off it.
+One process, one window, and one more process for each score while it is engraved
+(`src/score_process.rs`): a fault of the engraver ends that one, never the window. The main thread
+only draws and puts results in place; everything slow runs off it.
 
 | Part | What it does | Built on |
 |---|---|---|
@@ -80,7 +81,8 @@ mind:
 - **Verovio's `midi_values_for_element` re-rendered the timemap at every call** (20 s for a
   rag): take the notes from Verovio's MIDI output instead (one track per staff, ties joined,
   ~135 ms).
-- Build one toolkit per process, with its resources in the cache folder, unpacked once.
+- Build one toolkit per process, with its resources in the cache folder, unpacked once. It takes
+  about 35 ms, at each score since each has its own process.
 - **A new Verovio can move every clef, note and text of every score**: before taking one, engrave
   pieces with clef changes, and read each note in the clef drawn before it (`score.rs`'s tests).
 - Rasterizing three pages takes 100–150 ms: fine on resize or zoom, never per frame. The cursor and

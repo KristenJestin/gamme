@@ -41,6 +41,7 @@ mod repositories_page;
 mod repository;
 mod run_end;
 mod score;
+mod score_process;
 mod score_view;
 mod screens;
 mod settings;
@@ -101,6 +102,8 @@ fn main() -> std::process::ExitCode {
             println!("{}", version());
             return std::process::ExitCode::SUCCESS;
         }
+        // Gamme's own, for a score: no window, nothing of the player's, no update (`score_process.rs`).
+        Some(score_process::ARGUMENT) => return score_process::run(),
         Some("update") => return update_command(args.collect()),
         // Before a piece: `play` is a command, as `update` is.
         Some("play") => return play_command(args.collect()),

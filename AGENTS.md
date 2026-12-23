@@ -56,8 +56,8 @@ tools/commit-message.sh --range origin/dev..HEAD
   longer, and any change in that folder makes one. `git submodule update --init --depth 1` fetches
   the sources, which `cargo` needs, and `tools/package.sh`; `cargo fmt --check` does not.
 - **Verovio 6.2.1 found its elements' classes by name only on the main thread** (its registry was
-  `thread_local`, filled at start-up; not tried again since), and Gamme's toolkit lives on the engraver's thread
-  (`engraver.rs`). An option that names classes, such as `svgAdditionalAttribute`, failed there
+  `thread_local`, filled at start-up; not tried again since), and Gamme's toolkit lives on another thread of its
+  process (`score_process.rs`). An option that names classes, such as `svgAdditionalAttribute`, failed there
   ("ClassId for 'note' not found"): read what a note is from `get_mei` instead.
 - **Keep `gpui-fast` at 0.1.10 in `Cargo.lock`** (`cargo update -p gpui-fast --precise 0.1.10`
   after any update): 0.1.11 breaks `gpui-base` 0.8.
@@ -93,7 +93,8 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `touch.rs` | The touch of the player's keys on the built-in piano: the pure velocity curve (light, normal, heavy, fixed), applied before the keys enter `piano.rs`'s ring |
 | `theme.rs` | Gamme's palette, "Nocturne", light and dark, on the kit's tokens |
 | `appearance.rs` | Omarchy's colours or Gamme's: the choice, kept in the state folder, and its control |
-| `engraver.rs` | The one Verovio toolkit of the process, on its own thread; its resources unpacked once into the cache; a piece's pages, timemap, MIDI, written notes, fingerings and slurs |
+| `engraver.rs` | What Verovio makes of a score, its resources unpacked once into the cache: a piece's pages, timemap, MIDI, written notes, fingerings and slurs; the `Engraver` the window asks |
+| `score_process.rs` | The process each score is engraved in: Gamme started again with a hidden argument, held to a limit of memory and of time, ended with the piece or with Gamme; its answer bounded and checked, and what is said when there is none |
 | `score.rs` | A piece engraved: its pages, where its measures and notes sit, how each note is read, the cursor at each moment |
 | `raster.rs` | The pages rasterized (resvg), off the main thread |
 | `score_view.rs` | The score as the play screen holds it, the cursor, the sounding notes and the judgements on their notes drawn over it every frame, or what the warm-up lights; the `Playhead` the clock feeds |
@@ -138,6 +139,7 @@ Besides `src/`:
 - `crates/verovio-sys/`: Verovio, compiled from its sources (`verovio/`, a git submodule never
   changed here) with a few corrections, and the bridge to it; its README says what is whose and how to
   move to another version.
+- `tests/score_process.rs`: the hidden argument of `score_process.rs`, on the program itself.
 - `tests/fixtures/`: the small scores the library's tests import (written by hand, free to
   redistribute): one of each kind, and broken ones; and the pieces the score's, the timeline's and the play screen's tests read (a
   piece with repeats, one on three staves, a MIDI file of three tracks), written for them (CC0).
