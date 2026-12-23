@@ -2968,13 +2968,13 @@ mod tests {
         let high = WHOLE.replace("<octave>4<", "<octave>5<");
         let second = format!("{COUNTED}{}{high}{}", line("down"), line("stop"));
         assert_eq!(
-            heard(&[("1", &first)], &[("1", &second)]),
+            heard(&[("1", first.as_str())], &[("1", second.as_str())]),
             [(0, 60), (0, 72)]
         );
     }
 
-    /// Those of `keys` in a [`played`] score: the key, when it is struck and when it is let go. What
-    /// is wanted is met to a tick or so.
+    /// The notes of the wanted keys in a [`played`] score, each its key, when it is struck and when it
+    /// is let go, to a tick or so.
     fn assert_struck(score: &(Engraved, Timeline), wanted: &[(u8, f64, f64)]) {
         let notes = score.1.notes().iter();
         let found: Vec<(u8, f64, f64)> = notes
