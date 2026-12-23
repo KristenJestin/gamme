@@ -9,11 +9,11 @@ use resvg::{tiny_skia, usvg};
 use crate::score::Score;
 
 /// The most an image is high, in pixels: a graphics card takes none higher, and draws nothing of it.
-const HIGHEST: f32 = 1e9;
+const HIGHEST: f32 = 16_384.;
 
 /// The most an image weighs, in bytes. A page of a published piece weighs less than half of it at
 /// its widest, on a screen that draws at twice the size.
-const HEAVIEST: f32 = 1e18;
+const HEAVIEST: f32 = 128. * 1024. * 1024.;
 
 /// `pages` of `score`, `width` device pixels wide, each on a thread of its own, drawn in `ink` on
 /// nothing: the page under it shows through, and the score takes the theme's colours.

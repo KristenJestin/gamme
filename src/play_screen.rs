@@ -70,7 +70,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::aid;
-use crate::clock::Clock;
+use crate::clock::{Clock, Spans};
 use crate::coach::{Coach, Mode};
 use crate::config::{self, Settings};
 use crate::daily;
@@ -519,6 +519,10 @@ impl Playhead for ClockHead {
 
     fn moving(&self) -> bool {
         self.0.playing()
+    }
+
+    fn looped(&self) -> Spans {
+        self.0.looped()
     }
 }
 
