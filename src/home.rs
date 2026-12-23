@@ -1278,7 +1278,15 @@ mod tests {
             let mut others = Vec::new();
             for (at, stars) in [(1, 1), (2, 2), (3, 3), (4, 0), (5, 0), (6, 0)] {
                 let file = world.home.path().join(format!("{at}.musicxml"));
-                std::fs::write(&file, score(&format!("Tune {at}"))).unwrap();
+                // The one just begun is really read: it needs notes to play.
+                let tune = match at {
+                    4 => {
+                        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+                        std::fs::read(fixtures.join("exercise-in-c.musicxml")).unwrap()
+                    }
+                    _ => score(&format!("Tune {at}")),
+                };
+                std::fs::write(&file, tune).unwrap();
                 let piece = world.library().import(&file).unwrap();
                 if at < 6 {
                     let played = TODAY - 60 * (at + 1);
