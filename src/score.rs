@@ -121,6 +121,11 @@ impl Score {
     pub fn place(engraved: Engraved) -> Result<Self> {
         let options = usvg::Options {
             fontdb: fonts(),
+            // A score may name a picture: any file of the machine, which would be read.
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_data: Box::new(|_, _, _| None),
+                resolve_string: Box::new(|_, _| None),
+            },
             ..usvg::Options::default()
         };
         let mut pages = Vec::with_capacity(engraved.pages.len());
@@ -922,6 +927,52 @@ mod tests {
             .map(|event| event.qstamp)
             .collect();
         assert_eq!(starts, [0., 4., 8., 12., 16., 20., 24., 28., 30.]);
+    }
+
+    /// Verovio puts the pictures of an MEI score in its page, by a path or whole.
+    #[test]
+    fn a_picture_a_score_names_is_never_read_and_the_score_opens_without_it() {
+        fn pictures(group: &usvg::Group) -> usize {
+            let of = |node: &usvg::Node| match node {
+                usvg::Node::Group(child) => pictures(child),
+                usvg::Node::Image(_) => 1,
+                _ => 0,
+            };
+            group.children().iter().map(of).sum()
+        }
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("picture.svg");
+        let picture = r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><path d="M0 0 L9 0 L9 9 Z"/></svg>"#;
+        std::fs::write(&file, picture).unwrap();
+        // Where the file system says when a file was read, it says so of this one from now on.
+        let long_ago = std::time::SystemTime::UNIX_EPOCH;
+        let times = std::fs::FileTimes::new().set_accessed(long_ago);
+        let opened = std::fs::File::options().write(true).open(&file).unwrap();
+        opened.set_times(times).unwrap();
+        let inside = {
+            use base64::Engine as _;
+            let picture = base64::engine::general_purpose::STANDARD.encode(picture);
+            format!("data:image/svg+xml;base64,{picture}")
+        };
+        let dance = std::fs::read_to_string(here.join("tests/fixtures/short-dance.mei")).unwrap();
+        let engraver = engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let mut shown = Vec::new();
+        for named in [file.to_str().unwrap(), &inside] {
+            let head = format!(
+                r#"<pgHead func="first"><fig><svg xmlns="http://www.w3.org/2000/svg" width="20px" height="20px"><image href="{named}" width="9" height="9"/></svg></fig></pgHead><staffGrp>"#
+            );
+            let piece = folder.path().join("dance.mei");
+            std::fs::write(&piece, dance.replacen("<staffGrp>", &head, 1)).unwrap();
+            let engraved = engraver.engrave(&piece).unwrap();
+            assert!(engraved.pages[0].contains(named), "Verovio left it out");
+            let score = Score::place(engraved).unwrap();
+            assert!(!score.heads.is_empty());
+            shown.push(pictures(score.pages()[0].root()));
+        }
+        assert_eq!(shown, [0, 0], "the pictures of the page");
+        let read = std::fs::metadata(&file).unwrap().accessed().unwrap();
+        assert_eq!(read, long_ago);
     }
 
     /// Gamme's own pieces (`pieces/`), each note against its file: the line it is drawn on, under

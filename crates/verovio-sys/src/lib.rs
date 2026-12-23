@@ -30,10 +30,13 @@ pub mod ffi {
         /// for diagnostics / log correlation. Non-`const` upstream.
         fn get_id(tk: Pin<&mut Toolkit>) -> String;
 
+        // What Gamme calls on a score returns a `Result`: an exception that
+        // Verovio lets through is an error, and does not end the process.
+
         // LoadData and SetOptions return bool: true on success, false on
         // failure (Verovio logs the reason internally; the log surface is
         // gated by a crate-level mutex in the safe wrapper).
-        fn load_data(tk: Pin<&mut Toolkit>, data: &str) -> bool;
+        fn load_data(tk: Pin<&mut Toolkit>, data: &str) -> Result<bool>;
         /// Delegate to `Toolkit::LoadFile` — handles UTF-16 MusicXML and
         /// compressed `.mxl` transparently. Use when you want the full
         /// upstream loader rather than reading into a `String` first.
@@ -50,7 +53,7 @@ pub mod ffi {
 
         // Toolkit::GetPageCount is non-const upstream — Verovio computes
         // layout lazily on this call. Surface it as `Pin<&mut>` accordingly.
-        fn page_count(tk: Pin<&mut Toolkit>) -> i32;
+        fn page_count(tk: Pin<&mut Toolkit>) -> Result<i32>;
 
         // Const-correct getters.
         fn get_options(tk: &Toolkit) -> String;
@@ -75,9 +78,13 @@ pub mod ffi {
 
         // Rendering surface. All are non-const upstream — Verovio computes
         // layout lazily and stores it on the Toolkit instance.
-        fn render_to_svg(tk: Pin<&mut Toolkit>, page_no: i32, xml_declaration: bool) -> String;
-        fn render_to_midi(tk: Pin<&mut Toolkit>) -> String;
-        fn render_to_timemap(tk: Pin<&mut Toolkit>, json_options: &str) -> String;
+        fn render_to_svg(
+            tk: Pin<&mut Toolkit>,
+            page_no: i32,
+            xml_declaration: bool,
+        ) -> Result<String>;
+        fn render_to_midi(tk: Pin<&mut Toolkit>) -> Result<String>;
+        fn render_to_timemap(tk: Pin<&mut Toolkit>, json_options: &str) -> Result<String>;
         fn render_to_expansion_map(tk: Pin<&mut Toolkit>) -> String;
         /// Render the document as Plaine & Easie code. Only the top staff
         /// / layer is exported (upstream limitation).
@@ -90,7 +97,7 @@ pub mod ffi {
         /// Serialize the loaded document as MEI. `json_options` is upstream's
         /// `{pageNo, scoreBased, basic, removeIds}` JSON document; pass an
         /// empty string for defaults.
-        fn get_mei(tk: Pin<&mut Toolkit>, json_options: &str) -> String;
+        fn get_mei(tk: Pin<&mut Toolkit>, json_options: &str) -> Result<String>;
 
         /// Extract descriptive features tailored for incipit search.
         /// `json_options` is upstream's feature-extraction option schema.
@@ -120,10 +127,10 @@ pub mod ffi {
         fn get_times_for_element(tk: Pin<&mut Toolkit>, xml_id: &str) -> String;
         /// JSON object of every MEI attribute on `xml_id` (including
         /// attributes Verovio itself doesn't honor).
-        fn get_element_attr(tk: Pin<&mut Toolkit>, xml_id: &str) -> String;
+        fn get_element_attr(tk: Pin<&mut Toolkit>, xml_id: &str) -> Result<String>;
         /// MEI ID of the **notated** element when the input id refers to
         /// an expansion clone. Returns `xml_id` itself if no expansion.
-        fn get_notated_id_for_element(tk: Pin<&mut Toolkit>, xml_id: &str) -> String;
+        fn get_notated_id_for_element(tk: Pin<&mut Toolkit>, xml_id: &str) -> Result<String>;
         /// JSON array of every expansion clone id sharing a notated id.
         fn get_expansion_ids_for_element(tk: Pin<&mut Toolkit>, xml_id: &str) -> String;
 
