@@ -24,7 +24,9 @@
 //!   - `reading` is the best warm-up on each passage's notes (`warm_up.rs`), by the passage's id and
 //!     the hand read (`right`, `left`, `both`): `{"1-4": {"right": [7, 8]}}`, 7 notes of 8 right the
 //!     first time. Never lowered, and as the ladder for a version that does not know it. It is no run,
-//!     and no star.
+//!     and no star. What is there in another shape, a later version's (the whole of it, a passage's
+//!     or a hand's), stays as it was: a warm-up whose place it has is not kept, which is an error
+//!     ([`Store::keep_readings`]).
 //! - **A change** reads the file, applies the run or the steps and writes it again, one at a time
 //!   whatever the process (`Store::change`): it holds a lock (`flock`) on the progress folder
 //!   itself, so no lock file is ever left, and the system frees it when its process dies. Reading
@@ -145,6 +147,13 @@ impl Best {
         (of > 0 && right <= of).then_some(Self { right, of })
     }
 
+    /// Whether `value` is written as one, though it may say what cannot be: a damaged one, not a
+    /// later version's.
+    fn is_shaped(value: &Value) -> bool {
+        let two = value.as_array().filter(|numbers| numbers.len() == 2);
+        two.is_some_and(|numbers| numbers.iter().all(Value::is_u64))
+    }
+
     /// A greater share of its notes, or the same of more notes.
     fn beats(self, other: Self) -> bool {
         let share = |a: Self, b: Self| u64::from(a.right) * u64::from(b.of);
@@ -180,6 +189,9 @@ struct Held {
     foreign: Option<Foreign>,
     /// The keys this version does not know.
     extra: Map<String, Value>,
+    /// What `reading` had in a shape this version does not know, at its place there: a hand's in its
+    /// passage's object, a passage's, or the whole.
+    reading: Option<Value>,
     /// Whether something was left out for want of being readable.
     lossy: bool,
 }
@@ -293,26 +305,38 @@ impl Progress {
             Some(_) => lossy = true,
         }
         let mut reading: BTreeMap<String, BTreeMap<String, Best>> = BTreeMap::new();
+        let mut unknown = None;
         match file.remove("reading") {
             None => {}
             Some(Value::Object(passages)) => {
+                let mut others = Map::new();
                 for (passage, hands) in passages {
                     let Value::Object(hands) = hands else {
-                        lossy = true;
+                        others.insert(passage, hands);
                         continue;
                     };
-                    let kept = reading.entry(passage).or_default();
+                    let mut other = Map::new();
+                    let kept = reading.entry(passage.clone()).or_default();
                     for (hand, best) in hands {
                         match Best::parse(&best) {
                             Some(best) => {
                                 kept.insert(hand, best);
                             }
-                            None => lossy = true,
+                            None if Best::is_shaped(&best) => lossy = true,
+                            None => {
+                                other.insert(hand, best);
+                            }
                         }
                     }
+                    if !other.is_empty() {
+                        others.insert(passage, Value::Object(other));
+                    }
+                }
+                if !others.is_empty() {
+                    unknown = Some(Value::Object(others));
                 }
             }
-            Some(_) => lossy = true,
+            whole => unknown = whole,
         }
         Self {
             stars,
@@ -323,6 +347,7 @@ impl Progress {
             held: Held {
                 foreign,
                 extra: file,
+                reading: unknown,
                 lossy,
             },
         }
@@ -344,16 +369,34 @@ impl Progress {
         if !self.ladder.is_empty() {
             file.insert("ladder".into(), serde_json::to_value(&self.ladder)?);
         }
-        if !self.reading.is_empty() {
-            let hands = |hands: &BTreeMap<String, Best>| {
-                let hand = |(hand, best): (&String, &Best)| {
-                    (hand.clone(), Value::from(vec![best.right, best.of]))
-                };
-                Value::Object(hands.iter().map(hand).collect())
+        let hands = |hands: &BTreeMap<String, Best>| {
+            let hand = |(hand, best): (&String, &Best)| {
+                (hand.clone(), Value::from(vec![best.right, best.of]))
             };
-            let passages = self.reading.iter();
-            let passages = passages.map(|(passage, of)| (passage.clone(), hands(of)));
-            file.insert("reading".into(), Value::Object(passages.collect()));
+            Value::Object(hands.iter().map(hand).collect())
+        };
+        let passages = self.reading.iter();
+        let passages = passages.map(|(passage, of)| (passage.clone(), hands(of)));
+        let mut passages: Map<String, Value> = passages.collect();
+        let reading = match &self.held.reading {
+            None => (!passages.is_empty()).then_some(Value::Object(passages)),
+            Some(Value::Object(others)) => {
+                for (passage, other) in others {
+                    match (passages.get_mut(passage), other) {
+                        (Some(Value::Object(hands)), Value::Object(other)) => {
+                            hands.extend(other.clone());
+                        }
+                        _ => {
+                            passages.insert(passage.clone(), other.clone());
+                        }
+                    }
+                }
+                Some(Value::Object(passages))
+            }
+            whole => whole.clone(),
+        };
+        if let Some(reading) = reading {
+            file.insert("reading".into(), reading);
         }
         serde_json::to_vec_pretty(&Value::Object(file))
     }
@@ -364,6 +407,19 @@ impl Progress {
             .entry(passage.to_owned())
             .or_default()
             .insert(step);
+    }
+
+    /// Whether the place of a warm-up has something this version does not know.
+    fn holds_unknown(&self, passage: &str, hand: &str) -> bool {
+        match &self.held.reading {
+            None => false,
+            Some(Value::Object(passages)) => match passages.get(passage) {
+                None => false,
+                Some(Value::Object(hands)) => hands.contains_key(hand),
+                Some(_) => true,
+            },
+            Some(_) => true,
+        }
     }
 
     /// A warm-up on the notes of `passage` with `hand` is over: its best is never lowered.
@@ -626,19 +682,31 @@ impl Store {
         })
     }
 
-    /// Keeps these warm-ups, unless better ones are: what each did to what was kept. Blocking.
+    /// Keeps these warm-ups, unless better ones are: what each did to what was kept. One whose
+    /// place has what this version does not know is not kept: an error, the others kept all the
+    /// same. Blocking.
     pub fn keep_readings(
         &self,
         id: &str,
         readings: &Readings,
     ) -> io::Result<BTreeMap<(String, &'static str), BestKept>> {
-        self.change(id, |progress| {
+        let kept: BTreeMap<_, _> = self.change(id, |progress| {
             let keep = |((passage, hand), best): (&(String, &'static str), &Best)| {
+                if progress.holds_unknown(passage, hand) {
+                    return None;
+                }
                 let kept = progress.read(passage, hand, *best);
-                ((passage.clone(), *hand), kept)
+                Some(((passage.clone(), *hand), kept))
             };
-            readings.iter().map(keep).collect()
-        })
+            readings.iter().filter_map(keep).collect()
+        })?;
+        if kept.len() < readings.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a warm-up kept there is of a shape this version does not know: left as it is",
+            ));
+        }
+        Ok(kept)
     }
 
     /// [`Store::pass_steps`], of one.

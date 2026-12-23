@@ -125,6 +125,21 @@ struct LitImages {
     images: Vec<Option<(Arc<RenderImage>, [f32; 4])>>,
 }
 
+impl LitImages {
+    fn drawn(self) -> impl Iterator<Item = Arc<RenderImage>> {
+        self.images.into_iter().flatten().map(|(image, _)| image)
+    }
+}
+
+/// Gives images back to the windows: once none is being updated, which would keep them.
+fn give_back(images: Vec<Arc<RenderImage>>, cx: &mut App) {
+    cx.defer(move |cx| {
+        for image in images {
+            cx.drop_image(image, None);
+        }
+    });
+}
+
 /// What the pages are rasterized for: their width in device pixels and their ink.
 #[derive(Clone, Copy, PartialEq)]
 struct Look {
@@ -214,7 +229,19 @@ impl ScoreView {
             self.shown = false;
         }
         self.reading = reading;
+        if self.reading.is_none() {
+            // Not at the next frame: what is shown now may leave the score out.
+            let lit = self.unlit();
+            give_back(lit, cx);
+        }
         cx.notify();
+    }
+
+    /// Takes what is lit, and all that waits to be given back.
+    fn unlit(&mut self) -> Vec<Arc<RenderImage>> {
+        let mut images = std::mem::take(&mut self.retired);
+        images.extend(self.lit.take().into_iter().flat_map(LitImages::drawn));
+        images
     }
 
     #[cfg(test)]
@@ -233,8 +260,7 @@ impl ScoreView {
             return;
         }
         if let Some(old) = self.lit.take() {
-            let old = old.images.into_iter().flatten();
-            self.retired.extend(old.map(|(image, _)| image));
+            self.retired.extend(old.drawn());
         }
         let Some(of) = wanted else {
             return;
@@ -434,6 +460,15 @@ impl ScoreView {
                     look.width,
                     started.elapsed().as_millis()
                 ));
+                if this.drawn.is_none() {
+                    // The first images: the window keeps them after the score, unless told.
+                    cx.on_release(|this, cx| {
+                        let mut images = this.unlit();
+                        images.append(&mut this.images);
+                        give_back(images, cx);
+                    })
+                    .detach();
+                }
                 let old = std::mem::replace(&mut this.images, images);
                 this.retired.extend(old);
                 this.drawn = Some(look);
