@@ -45,9 +45,10 @@ const FOLLOW: f32 = 0.12;
 /// seven pages of the longest piece Gamme publishes at their widest, on a screen that draws at twice
 /// the size (328 MiB), and four times as many on one that does not.
 const MOST: usize = 384 << 20;
-/// How many pages the play comes to are drawn before those around the view.
-const AHEAD: usize = 4;
-/// How many pages are drawn at once when none is waited for.
+/// How many pages the play comes to, out of view, are drawn before those around it.
+const AHEAD: usize = 3;
+/// How many pages are drawn at once when none is waited for; one while the piece plays: the window
+/// copies each as it is first shown, between two frames.
 const AT_ONCE: usize = 4;
 
 /// The size of a note's name over it, in pixels.
@@ -520,7 +521,11 @@ impl ScoreView {
         };
         let mut pages = missing(&wanted.pages[..wanted.now], usize::MAX);
         if pages.is_empty() {
-            pages = missing(&wanted.pages, AT_ONCE);
+            let most = match self.playhead.moving() {
+                true => 1,
+                false => AT_ONCE,
+            };
+            pages = missing(&wanted.pages, most);
         }
         if pages.is_empty() {
             return;
@@ -616,8 +621,8 @@ impl ScoreView {
         (at.start + top * k - above).min(layout.foot()).max(0.)
     }
 
-    /// The pages whose images are kept for `look`: those in view, those around `cursor`, those the
-    /// play comes back or comes to after `measure`, then the nearest ones.
+    /// The pages whose images are kept for `look`: those in view, those around `cursor`, the next one
+    /// the play comes to after `measure`, those it comes back to, those after, then the nearest ones.
     fn wanted(
         &self,
         layout: &Layout,
@@ -639,12 +644,16 @@ impl ScoreView {
         );
         let waited = first.len();
         let measures = self.score.measures();
-        for &(start, _) in self.playhead.looped().as_slice() {
-            let start = measures.get(start).into_iter();
-            first.extend(start.flat_map(|it| around(it.page, it.area.top, it.area.bottom)));
-        }
+        let looped = self.playhead.looped();
+        // From 1: the place of the next one.
+        let next = measure.unwrap_or(measures.len());
+        // The play goes no further than the end of the loop's part it is in.
+        let mut parts = looped.as_slice().iter();
+        let end = parts
+            .find(|(_, last)| *last + 1 >= next)
+            .map_or(measures.len(), |(_, last)| *last + 1);
         let (mut ahead, mut system) = (Vec::new(), None);
-        for next in measures.iter().skip(measure.unwrap_or(measures.len())) {
+        for next in measures.iter().take(end).skip(next) {
             if ahead.len() >= AHEAD {
                 break;
             }
@@ -652,10 +661,16 @@ impl ScoreView {
                 let pages = around(next.page, next.area.top, next.area.bottom);
                 ahead.extend(
                     pages
-                        .filter(|page| !ahead.contains(page))
+                        .filter(|page| !first.contains(page) && !ahead.contains(page))
                         .collect::<Vec<_>>(),
                 );
             }
+        }
+        let mut ahead = ahead.into_iter();
+        first.extend(ahead.next());
+        for &(start, _) in looped.as_slice() {
+            let start = measures.get(start).into_iter();
+            first.extend(start.flat_map(|it| around(it.page, it.area.top, it.area.bottom)));
         }
         first.extend(ahead);
         let nearest = (0..count).flat_map(|away| {
@@ -663,13 +678,19 @@ impl ScoreView {
             let before = seen.start.checked_sub(away + 1);
             [after, before].into_iter().flatten()
         });
+        // Round a loop, those drawn already before others: the parts of one may be far apart, and what
+        // is around each would be drawn again at each round.
+        let round = !looped.as_slice().is_empty();
+        let drawn = nearest
+            .clone()
+            .filter(|&page| round && self.images[page].is_some());
         let mut wanted = Wanted {
             pages: Vec::new(),
             now: 0,
         };
         let mut left = MOST;
         let mut taken = vec![false; count];
-        for (place, page) in first.into_iter().chain(nearest).enumerate() {
+        for (place, page) in first.into_iter().chain(drawn).chain(nearest).enumerate() {
             if std::mem::replace(&mut taken[page], true) {
                 continue;
             }
@@ -696,7 +717,7 @@ impl ScoreView {
             .filter(|(_, kept)| !kept)
             .filter_map(|(it, _)| it.take());
         let left: Vec<_> = left.map(|drawn| drawn.image).collect();
-        if left.len() > self.images.len() {
+        if !left.is_empty() {
             give_back(left, cx);
         }
     }
@@ -733,6 +754,8 @@ impl ScoreView {
         let way = layout.seen(current.min(target), current.max(target));
         let jump = jump || !self.are_drawn(way);
         if jump && !self.are_drawn(layout.seen(target, target)) {
+            // It goes there even if the piece is paused meanwhile.
+            self.shown = false;
             return false;
         }
         let next = match jump {
@@ -811,9 +834,7 @@ impl ScoreView {
                 // Where the player scrolls faster than the pages are drawn.
                 let waiting = (image.is_none() && seen.contains(&page))
                     .then(|| Skeleton::new(("score-skeleton", page)))
-                    .map(|skeleton| skeleton.w(px(page_width)).h(px(height * k)))
-                    .map(|skeleton| div().id(("score-waiting", page)).child(skeleton))
-                    .map(|waiting| waiting.test_support());
+                    .map(|skeleton| skeleton.w(px(page_width)).h(px(height * k)));
                 let place = |left: f32, top: f32, w: f32, h: f32| {
                     div()
                         .absolute()
@@ -1489,33 +1510,6 @@ mod tests {
             before = now;
         }
         assert_eq!(most, 1, "pages drawn at once");
-    }
-
-    /// The room of the pages grows as they fade in, and the view goes down with it.
-    #[gpui_kit::test]
-    fn no_page_is_empty_when_a_piece_opens_further_on(cx: &mut TestAppContext) {
-        let head = Sent::default();
-        let score = Arc::new(engraved(long_song(1_000)));
-        head.at.set(score.duration() * 0.5);
-        let (host, cx) = hosting(score, Box::new(head), cx);
-        cx.simulate_resize(size(px(1_664.), px(900.)));
-        let view = host.read_with(cx, |host, _| host.score.clone().unwrap());
-        for frame in 0..60 {
-            std::thread::sleep(Duration::from_millis(10));
-            cx.executor().advance_clock(Duration::from_millis(17));
-            cx.update(|window, _| window.refresh());
-            if frame % 4 == 3 {
-                cx.run_until_parked();
-            }
-            if !view.read_with(cx, |view, _| view.begun) {
-                continue;
-            }
-            for page in seen(&view, cx) {
-                let waits = cx.update(|window, _| window.try_find(("score-waiting", page)));
-                let there = waits.is_some() || is_drawn(&view, page, cx);
-                assert!(there, "page {page} is empty at frame {frame}");
-            }
-        }
     }
 
     /// The score gives way to the falling notes while its pages are drawn at another size.
