@@ -48,7 +48,7 @@ const SOURCES: [&str; 6] = [
 
 /// The sources compiled otherwise than Verovio wrote them, each with its corrections:
 /// [`corrected`].
-const CORRECTED: [(&str, &[(&str, &str)]); 8] = [
+const CORRECTED: [(&str, &[(&str, &str)]); 15] = [
     ("src/iomusxmlinput.cpp", &CORRECTIONS),
     ("src/midifunctor.cpp", &TIMING_CORRECTIONS),
     ("src/keysig.cpp", &[KEY_OF_NO_STEP]),
@@ -60,6 +60,16 @@ const CORRECTED: [(&str, &[(&str, &str)]); 8] = [
         &[COPIES_FROM_NONE, COPIES_COUNTED, COPIES_OF_THEMSELVES],
     ),
     ("src/midibuilder.cpp", &[BEAT_ENDS, BEAT_LOOKED_AT]),
+    ("src/setscoredeffunctor.cpp", &[STAFF_OF_NO_DEFINITION]),
+    ("src/alignfunctor.cpp", &[ARTIC_OF_NO_NOTE, VERSE_OF_NO_NOTE]),
+    ("src/calcstemfunctor.cpp", &[STEM_OF_NO_NOTE, BEAM_OF_NOTHING]),
+    (
+        "src/preparedatafunctor.cpp",
+        &[SIGN_OF_NO_GROUP, SAME_KIND, NEXT_OF_NO_PLACE],
+    ),
+    ("src/timeinterface.cpp", &[START_OF_GROUP, END_OF_GROUP]),
+    ("src/drawinginterface.cpp", &[BEAM_OF_NO_DURATION]),
+    ("src/view_page.cpp", &[MARK_OF_NO_START]),
 ];
 
 fn main() {
@@ -251,13 +261,15 @@ const CORRECTIONS: [(&str, &str); 42] = [
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 6] = [
+const TIMING_CORRECTIONS: [(&str, &str); 8] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
     BEAT_LENGTH,
     TREMOLO_FROM_NONE,
     TREMOLO_COUNTED,
+    LINE_OF_NO_LAYER,
+    OSSIA_OF_NO_DEFINITION,
 ];
 
 /// Verovio reads a hidden rest without a written value (`<type>`), as a silent voice is often
@@ -896,6 +908,110 @@ const KEY_OF_NO_STEP: (&str, &str) = (
 const STRING_OF_NONE: (&str, &str) = (
     "course <= pitchSize)",
     "course <= pitchSize / (int)sizeof(int))",
+);
+
+/// What follows is of its reader of MEI, which takes a file at its word (#181). A staff that no
+/// `staffDef` defines was looked at all the same: the score is refused.
+const STAFF_OF_NO_DEFINITION: (&str, &str) = (
+    "    m_currentStaffDef = m_currentScoreDef->GetStaffDef(staff->GetN());\n    assert(m_currentStaffDef);\n",
+    r#"    m_currentStaffDef = m_currentScoreDef->GetStaffDef(staff->GetN());
+    if (!m_currentStaffDef) throw std::runtime_error("a staff of it is not defined");
+"#,
+);
+
+/// What belongs to a note, in a voice with none around it, was placed where that note is.
+const ARTIC_OF_NO_NOTE: (&str, &str) = (
+    "        assert(note);\n        layerElement->SetAlignment(note->GetAlignment());\n    }\n    else if (layerElement->Is(SYL)) {",
+    "        if (!note) throw std::runtime_error(\"an articulation of it is of no note\");\n        layerElement->SetAlignment(note->GetAlignment());\n    }\n    else if (layerElement->Is(SYL)) {",
+);
+
+const VERSE_OF_NO_NOTE: (&str, &str) = (
+    "        assert(parent);\n",
+    "        if (!parent) throw std::runtime_error(\"words of it are of no note\");\n",
+);
+
+const STEM_OF_NO_NOTE: (&str, &str) = (
+    "    assert(m_staff);\n    assert(m_layer);\n    assert(m_interface);\n\n    const int staffSize",
+    "    if (!m_staff || !m_layer || !m_interface) throw std::runtime_error(\"a stem of it is of no note\");\n\n    const int staffSize",
+);
+
+const SIGN_OF_NO_GROUP: (&str, &str) = (
+    "    assert(tabGrp);\n",
+    "    if (!tabGrp) throw std::runtime_error(\"a duration of its tablature is of no note\");\n",
+);
+
+/// What stands for another element (`@sameas`) is read as one of its kind, whatever that is: a measure
+/// even. It stands for one of its own kind only.
+const SAME_KIND: (&str, &str) = (
+    "            j->second->SetSameasLink(object);\n",
+    "            const Object *standing = dynamic_cast<const Object *>(j->second);\n            if (standing && (standing->GetClassId() == object->GetClassId())) j->second->SetSameasLink(object);\n",
+);
+
+/// A word goes on to the next (`@next`), which may be placed nowhere.
+const NEXT_OF_NO_PLACE: (&str, &str) = (
+    "                assert(nextInterface);\n                endParent = vrv_cast<Measure *>(nextInterface->GetStart()->GetFirstAncestor(MEASURE));\n",
+    "                if (nextInterface && nextInterface->GetStart()) {\n                    endParent = vrv_cast<Measure *>(nextInterface->GetStart()->GetFirstAncestor(MEASURE));\n                }\n",
+);
+
+/// A tremolo of two notes and a group of grace notes have no place of their own: what starts or ends on
+/// one does on its first note or chord, or its last.
+const START_OF_GROUP: (&str, &str) = (
+    "    m_start = start;\n",
+    r"    if (start && start->IsAnyOf(std::array{ FTREM, GRACEGRP })) {
+        ClassIdsComparison notes({ NOTE, CHORD });
+        start = dynamic_cast<LayerElement *>(start->FindDescendantByComparison(&notes));
+    }
+    m_start = start;
+",
+);
+
+const END_OF_GROUP: (&str, &str) = (
+    "    m_end = end;\n",
+    r"    if (end && end->IsAnyOf(std::array{ FTREM, GRACEGRP })) {
+        ClassIdsComparison notes({ NOTE, CHORD });
+        end = dynamic_cast<LayerElement *>(end->FindDescendantByComparison(&notes, UNLIMITED_DEPTH, BACKWARD));
+    }
+    m_end = end;
+",
+);
+
+/// A beam over a list of elements (`beamSpan`) takes any: those with no duration are left out, and the
+/// notes of a tablature, which have no stem.
+const BEAM_OF_NO_DURATION: (&str, &str) = (
+    "void BeamDrawingInterface::InitCoords(const ListOfObjects &childList, Staff *staff, data_BEAMPLACE place)\n{\n",
+    r"void BeamDrawingInterface::InitCoords(const ListOfObjects &all, Staff *staff, data_BEAMPLACE place)
+{
+    ListOfObjects childList;
+    for (Object *one : all) {
+        if (!dynamic_cast<LayerElement *>(one) || !one->GetDurationInterface()) continue;
+        if (one->Is(NOTE) && vrv_cast<Note *>(one)->IsTabGrpNote()) continue;
+        childList.push_back(one);
+    }
+",
+);
+
+/// None may be left: the beam is of no measure then, and is not drawn.
+const BEAM_OF_NOTHING: (&str, &str) = (
+    "    BeamSpanSegment *firstSegment = beamSpan->GetSegment(0);\n",
+    "    if (beamSpan->m_beamElementCoords.empty()) return FUNCTOR_CONTINUE;\n    BeamSpanSegment *firstSegment = beamSpan->GetSegment(0);\n",
+);
+
+/// A rehearsal mark placed on what is not there starts nowhere.
+const MARK_OF_NO_START: (&str, &str) = (
+    "        const bool hasRehearsal = reh\n",
+    "        const bool hasRehearsal = reh && reh->GetStart()\n",
+);
+
+/// An octave line on a staff with no voice moves no note.
+const LINE_OF_NO_LAYER: (&str, &str) = (
+    "    assert(layer);\n",
+    "    if (!layer) return FUNCTOR_CONTINUE;\n",
+);
+
+/// An ossia that is hidden, or that is of no staff, is given no definition.
+const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
+    "    assert(drawingStaffDef);\n\n    m_notationType = (drawingStaffDef->HasNotationtype())",
+    "    m_notationType = (drawingStaffDef && drawingStaffDef->HasNotationtype())",
 );
 
 /// Each of [`CORRECTED`] with its corrections, in `out`.
