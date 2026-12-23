@@ -232,9 +232,12 @@ last line, so a download cut short runs nothing. It follows Flottille's `install
   It waits, a minute at most, for an update or an install that is replacing the binary, then removes what that one put
   in place ("Updating", "Two updates at once"). One still downloading or unpacking is not waited for:
   it finds the binary it was to replace gone, says so, exits 1 and puts nothing back. A first install,
-  which had no binary to replace when it started, installs its own. This is about the binary in
-  `~/.local/bin`: when that is a link, only the link is removed, and an update of the binary it leads to
-  goes on, and writes the launcher's files again.
+  which had no binary to replace when it started, installs its own. **When `~/.local/bin/gamme` is a link**, only the link is
+  removed: the binary it leads to is the player's, and stays. It waits for an update of that binary too, a minute at
+  most again. One still downloading or unpacking goes on and replaces that binary, but does not put the
+  launcher's files back: an update that finds the entry gone, when it was there as it began (as the
+  window was opened, from there), writes none. With no entry to begin with, nothing tells it of the
+  uninstall: it writes them.
 
 `GAMME_RELEASES` names another root of the API than
 `https://api.github.com/repos/KristenJestin/gamme`, for tests: `tools/test-install.sh` serves
@@ -328,7 +331,7 @@ former binary until it is closed.
   its turn too. `install.sh` takes the same lock to rename its binary, keep its channel and write the
   launcher's files, when a `flock` that can wait (`-w`, which BusyBox's lacks) is there, goes on without it after a minute, and installs what it
   was asked for (but over a build uninstalled meanwhile, as above). `install.sh --uninstall` takes it too, before it removes anything and until all is
-  removed, and goes on without it in the same cases. On a file
+  removed (with that of the binary's folder when `gamme` is a link), and goes on without it in the same cases. On a file
   system without locks, both are read again all the same.
 - **A power cut**: the new binary is flushed to the disk before it is renamed over the old one, and
   the folder after. A binary that cannot be flushed replaces nothing. A folder that cannot be is
