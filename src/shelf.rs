@@ -1,5 +1,5 @@
 //! The shelf: the library and the repositories (`library.rs`, `repositories.rs`) as the window knows
-//! them, and what is being downloaded, one state for the home screen and the repositories' pages.
+//! them, and what is being downloaded, one state for the home screen and the pages of the pieces.
 //! Their work is blocking and runs off the main thread; this only puts its results in place, and
 //! says them in toasts.
 //!
@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, EventEmitter};
 
-use crate::library::{Library, Piece};
+use crate::library::{self, Library, Piece};
 use crate::piece_file;
 use crate::progress::{Glance, Store};
 use crate::repositories::{
@@ -116,7 +116,22 @@ enum Then {
 struct Read {
     pieces: Vec<Piece>,
     glances: HashMap<String, Glance>,
+    begun: HashSet<Place>,
     repositories: Vec<Repository>,
+}
+
+/// The pieces of the lists that have a progress kept, here or removed since: under the id a download
+/// gives them, or that of their file imported ([`Repositories`] chooses between the two).
+fn begun(store: &Store, repositories: &[Repository]) -> HashSet<Place> {
+    let places = repositories.iter().flat_map(|repository| {
+        repository.entries().iter().filter_map(|entry| {
+            let named = library::sum(format!("{}\n{}", repository.id, entry.key).as_bytes());
+            let ids = [library::id_of(&named), library::id_of(&entry.sha256)];
+            let begun = ids.iter().any(|id| store.has(id));
+            begun.then(|| (repository.id.clone(), entry.key.clone()))
+        })
+    });
+    places.collect()
 }
 
 pub struct Shelf {
@@ -127,6 +142,8 @@ pub struct Shelf {
     pub pieces: Vec<Piece>,
     /// What was kept of each piece's runs, by its id.
     pub glances: HashMap<String, Glance>,
+    /// The pieces of the lists the player began.
+    begun: HashSet<Place>,
     pub sources: Vec<Repository>,
     /// Every piece of every list, in order.
     rows: Vec<Row>,
@@ -188,6 +205,7 @@ impl Shelf {
             store,
             pieces: Vec::new(),
             glances: HashMap::new(),
+            begun: HashSet::new(),
             sources: Vec::new(),
             rows: Vec::new(),
             fetches: HashMap::new(),
@@ -242,13 +260,18 @@ impl Shelf {
                 .spawn(async move {
                     let mut pieces = library.list();
                     pieces.iter_mut().for_each(clean);
+                    let repositories = repositories.map(|all| all.list()).unwrap_or_default();
                     Read {
+                        begun: store
+                            .as_ref()
+                            .map(|store| begun(store, &repositories))
+                            .unwrap_or_default(),
                         glances: store
                             .map(|store| {
                                 store.glances(pieces.iter().map(|piece| piece.id.as_str()))
                             })
                             .unwrap_or_default(),
-                        repositories: repositories.map(|all| all.list()).unwrap_or_default(),
+                        repositories,
                         pieces,
                     }
                 })
@@ -265,6 +288,7 @@ impl Shelf {
                 }
                 this.pieces = read.pieces;
                 this.glances = read.glances;
+                this.begun = read.begun;
                 this.sources = read.repositories;
                 this.loaded = true;
                 this.settle();
@@ -343,6 +367,11 @@ impl Shelf {
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// Whether the player began the piece `place`, here or removed since.
+    pub fn is_begun(&self, place: &Place) -> bool {
+        self.begun.contains(place)
     }
 
     /// The pieces of a level, Gamme's own first.
@@ -625,6 +654,30 @@ impl Shelf {
             .unwrap_or(self.pieces.len());
         self.pieces.insert(at, piece);
         self.settle();
+    }
+
+    /// How many of Gamme's own pieces are missing or changed, of a `level` or of all, and their weight.
+    pub fn to_keep(&self, level: Option<u8>) -> (usize, u64) {
+        let Some(own) = self.own() else {
+            return (0, 0);
+        };
+        let wanted: HashSet<&str> = self
+            .rows
+            .iter()
+            .filter(|row| row.place.0 == own.id && !matches!(row.stand, Stand::Here(_)))
+            .filter(|row| level.is_none() || row.level == level)
+            .map(|row| row.place.1.as_str())
+            .collect();
+        let entries = own.entries().iter();
+        let bytes = entries.filter(|entry| wanted.contains(entry.key.as_str()));
+        (wanted.len(), bytes.map(|entry| entry.bytes).sum())
+    }
+
+    /// Downloads them.
+    pub fn keep(&mut self, level: Option<u8>, cx: &mut Context<Self>) {
+        if let Some(id) = self.own().map(|own| own.id.clone()) {
+            self.download_those(&id, |row| level.is_none() || row.level == level, cx);
+        }
     }
 
     /// Downloads what is missing or changed of a repository.
@@ -962,10 +1015,7 @@ impl Shelf {
                             }
                             _ => error.to_string(),
                         };
-                        toast(
-                            Toast::failure("The repository was not removed").detail(why),
-                            cx,
-                        )
+                        toast(Toast::failure("The list was not removed").detail(why), cx)
                     }
                 }
                 this.refresh(cx);
@@ -1933,7 +1983,7 @@ mod tests {
                 });
                 lines.collect()
             });
-            let why = "The repository was not removed: Nothing was removed. Close the other Gamme \
+            let why = "The list was not removed: Nothing was removed. Close the other Gamme \
                        window, then try again.";
             assert_eq!(said, [why], "{held}");
             shelf.read_with(cx, |shelf, _| {

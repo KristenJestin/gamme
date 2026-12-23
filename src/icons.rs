@@ -26,6 +26,7 @@ pub const OPTIONS: Icon = Icon::Lucide("sliders-horizontal");
 pub const GUIDE: Icon = Icon::Lucide("eye");
 pub const HAND: Icon = Icon::Lucide("hand");
 pub const SHOW: Icon = Icon::Lucide("book-open");
+pub const BOOK: Icon = Icon::Lucide("book");
 
 gpui_kit::assets::icon_assets!(
     Lucide,
@@ -49,7 +50,8 @@ gpui_kit::assets::icon_assets!(
         SlidersHorizontal,
         Eye,
         Hand,
-        BookOpen
+        BookOpen,
+        Book
     ]
 );
 

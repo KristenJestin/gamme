@@ -27,6 +27,7 @@ use crate::library::Piece;
 use crate::main_button::MainButton;
 use crate::meter;
 use crate::piano_here::{self, NoPiano};
+use crate::piece_list::{self, YOURS};
 use crate::repository::LEVELS;
 use crate::run_end::star_icons;
 use crate::shelf::{Fetch, Row, Shelf};
@@ -49,6 +50,9 @@ pub struct OpenHelp;
 
 /// The home screen asks for the page of the pieces, at a level or not.
 pub struct OpenPieces(pub Option<u8>);
+
+/// The home screen asks for the player's own pieces.
+pub struct OpenYours;
 
 /// The home screen asks for the piece played last to go on where it stopped, without its page.
 pub struct CarryOn(pub Piece);
@@ -102,6 +106,7 @@ pub struct Home {
 impl EventEmitter<OpenSettings> for Home {}
 impl EventEmitter<OpenHelp> for Home {}
 impl EventEmitter<OpenPieces> for Home {}
+impl EventEmitter<OpenYours> for Home {}
 impl EventEmitter<Import> for Home {}
 impl EventEmitter<CarryOn> for Home {}
 
@@ -538,14 +543,18 @@ impl Home {
         }
         let shown = cells.len();
         let columns = if tight || shown == 1 { 1 } else { 2 };
-        if count > 1 {
+        // Those of the list it opens: none when every piece is only kept for offline.
+        let yours = piece_list::places(shelf).0[YOURS].len();
+        if yours > 0 {
             let all = cell(
                 "home-all".to_owned(),
                 "All your pieces".to_owned(),
-                Some(format!("{count}, the last played first")),
+                Some(format!("{yours}, the last played first")),
                 None,
             );
-            let all = all.on_click(cx.listener(|_, _, _, cx| cx.emit(OpenPieces(None))));
+            let all = all
+                .aria_label(format!("All your pieces, {yours}"))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenYours)));
             // Alone on its line, it takes all of it.
             cells.push(all.when(shown.is_multiple_of(columns), |all| {
                 all.col_span(columns as u16)
@@ -954,7 +963,7 @@ mod tests {
         TestAppContext, VisualTestContext, Window, point, px, size,
     };
 
-    use super::{CarryOn, Home, OpenHelp, OpenPieces, OpenSettings};
+    use super::{CarryOn, Home, OpenHelp, OpenPieces, OpenSettings, OpenYours};
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
     use crate::learning::Learning;
@@ -968,6 +977,7 @@ mod tests {
     use crate::theme;
     use crate::update::testing::Fake;
     use crate::updates::Updates;
+    use crate::web::Cancel;
 
     /// The sizes a page is tried at.
     const SIZES: [(f32, f32); 3] = [(1_100., 700.), (1_100., 560.), (900., 560.)];
@@ -1105,6 +1115,11 @@ mod tests {
             let to = asked.clone();
             cx.subscribe(&home, move |_, OpenPieces(level), _| {
                 say(&to, format!("pieces {level:?}"));
+            })
+            .detach();
+            let to = asked.clone();
+            cx.subscribe(&home, move |_, _: &OpenYours, _| {
+                say(&to, "yours".to_owned())
             })
             .detach();
             let to = asked.clone();
@@ -1251,6 +1266,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_way_to_the_players_pieces_is_there_once_one_is_his(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        // Two of them kept for offline, never played.
+        let own = world.repositories.list().remove(0);
+        let own = world
+            .repositories
+            .refresh(&own, &Cancel::default())
+            .unwrap();
+        world.all(&own);
+        let kept = world.library().list();
+        assert!(kept.len() > 1);
+        let mut shown = home(&world, true, None, cx);
+        assert!(shown.has("home-pieces") && !shown.has("home-all"));
+
+        world
+            .library()
+            .mark_played(&kept[0].id, 1_700_000_000)
+            .unwrap();
+        shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+        assert!(shown.has("home-all") && shown.says("All your pieces, 1"));
+    }
+
+    #[gpui_kit::test]
     fn one_piece_begun_goes_on_where_it_stopped(cx: &mut TestAppContext) {
         for piano in [true, false] {
             let world = World::new();
@@ -1271,7 +1310,8 @@ mod tests {
             assert!(shown.has("excerpt-bars"));
             // The goal is offered from here on, and the piece is in its list, alone.
             assert!(shown.has("goal-offer") && shown.has("home-pieces"));
-            assert!(shown.says("2 of 6 parts learned") && !shown.has("home-all"));
+            assert!(shown.says("2 of 6 parts learned"));
+            assert!(shown.has("home-all") && shown.says("All your pieces, 1"));
             shown.click("home-main");
             let wanted = match piano {
                 true => format!("carry on with {}", piece.title),
@@ -1369,7 +1409,7 @@ mod tests {
             assert!(!shown.has(SharedString::from(format!("home-piece-{}", others[4].id))));
             shown.click("home-all");
             shown.click("home-choose");
-            assert_eq!(shown.asked(), ["pieces None", "pieces None"]);
+            assert_eq!(shown.asked(), ["yours", "pieces None"]);
             shown.click("home-main");
             let wanted = match piano {
                 true => format!("carry on with {}", first.title),

@@ -57,7 +57,8 @@ every screen redrawn since §8.1:
 | Clean run | time without a mistake: "3 times without a mistake" |
 | Run | time |
 | Score, engraved | music, or sheet music |
-| Repository | more pieces from the web |
+| Repository | a list; more pieces from the web |
+| Downloaded | kept for offline |
 | MIDI keyboard, input, port | your piano |
 | Slow, 50 % | slowly, half speed |
 | Wait on | the music waits for you |
@@ -312,13 +313,15 @@ run as a dialog over it, settings (MIDI in and out, sound and touch, latency, th
 ### 8.1 One step at a time
 
 The rules of every screen, chosen from a mockup by the maintainer (#229, #230) and applied one
-screen at a time. The home screen, the page of a piece and the play screen follow them; the others do as
-their issues are done.
+screen at a time. The home screen, the choice of a piece, its page, the lists of the web and the play
+screen follow them; the others do as their issues are done.
 
 **Hierarchy**
 
 - A screen answers **one question**, in one large sentence at its top, centred, with a line under it
   that says how. The home screen's is "what do I do now?".
+- **A page that is a list** (the pieces, the lists of the web) has its title on the left, 36 px, the
+  way back above it, and no large button. Each thing is in it once.
 - **One large main button** a screen at most (`main_button.rs`). It says what it does in two or three
   words, and those change with what is there: "Start here", "Carry on", "Listen to it".
 - What the sentence is about is in one card, lit from above by the accent (`glow.rs`). The rest is
