@@ -1305,7 +1305,7 @@ mod tests {
         assert!(third.is_some(), "the third measure is not in view");
         // Low, as under the score: no less than before.
         let low = Layout::new(Keyboard::fit(60, 83), 1_900., 300.);
-        assert!(low.note(60, 2_990., 3_500., 0.).is_some());
+        assert!(low.note(60, 2_850., 3_500., 0.).is_some());
     }
 
     /// The ladder's fading is a time: the room there is changes nothing to it.
