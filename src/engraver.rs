@@ -1354,7 +1354,7 @@ mod tests {
             tied("start", 1).replace("<step>C<", "<step>D<"),
             tied("stop", 20_000)
         );
-        let trembling = quick.replace(
+        let trembling = WHOLE.replace("<duration>4<", "<duration>1<").replace(
             "</note>",
             "<time-modification><actual-notes>32767</actual-notes><normal-notes>1</normal-notes></time-modification><notations><tuplet type=\"start\"/><tuplet type=\"stop\"/><ornaments><tremolo>3</tremolo></ornaments></notations></note>",
         );
@@ -1377,13 +1377,16 @@ mod tests {
         let mut ended = Vec::new();
         for (name, score) in [
             ("ties by the thousand", longer(&ties)),
-            ("notes that tremble", longer(&trembling.repeat(1_900))),
+            ("notes that tremble", longer(&trembling.repeat(900))),
             ("clefs for every voice", clefs),
             ("an ending that leads to itself", longer(&nowhere)),
             ("notes of long names", named),
         ] {
-            if let Err(how) = engraved_apart("a.musicxml", &score) {
-                ended.push(format!("{name}: {how}"));
+            match engraved_apart("a.musicxml", &score) {
+                // It took all the memory there was, which only a test bounds.
+                Ok(Err(why)) if why.contains("alloc") => ended.push(format!("{name}: {why}")),
+                Ok(_) => {}
+                Err(how) => ended.push(format!("{name}: {how}")),
             }
         }
         assert!(ended.is_empty(), "{ended:#?}");

@@ -203,10 +203,11 @@ fn parts_that_number_their_measures_apart() {
     }
 }
 
-/// Its notes are named as Verovio names the copies of what is played again.
+/// Its notes are named as Verovio names the copies of what is played again, two of them alike: the list
+/// of their copies grows, and moves, while it is read.
 #[test]
 fn notes_named_as_their_copies() {
-    let notes: String = ["a", "a-rend2", "a-rend3", "a-rend4"]
+    let notes: String = ["a", "a-rend2", "a-rend2"]
         .map(|id| NOTE.replace("<note>", &format!("<note id=\"{id}\">")))
         .concat();
     let again = "<barline location=\"right\"><repeat direction=\"backward\" times=\"6\"/></barline>";
