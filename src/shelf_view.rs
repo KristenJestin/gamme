@@ -529,16 +529,19 @@ pub fn job_card(shelf: &Entity<Shelf>, cx: &App) -> Option<Card> {
                 .child(div().px(space::LG).pb(space::LG).child(bar)),
         );
     }
+    let failed = it.failures(job);
+    if failed.is_empty() {
+        return None;
+    }
     let (here, all) = it.count_of(job);
-    let mut words = job
-        .failed
+    let mut words = failed
         .iter()
         .take(3)
         .map(|it| it.title.as_str())
         .collect::<Vec<_>>()
         .join("; ");
-    if job.failed.len() > 3 {
-        words = format!("{words}; and {} more", job.failed.len() - 3);
+    if failed.len() > 3 {
+        words = format!("{words}; and {} more", failed.len() - 3);
     }
     words.push('.');
     if here > 0 {
@@ -549,7 +552,7 @@ pub fn job_card(shelf: &Entity<Shelf>, cx: &App) -> Option<Card> {
     Some(Card::new().child(notice(
         "job-failed",
         Some(Icon::Warning),
-        format!("{} did not arrive", pieces(job.failed.len())),
+        format!("{} did not arrive", pieces(failed.len())),
         words,
         vec![later, again],
         cx,

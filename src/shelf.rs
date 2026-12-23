@@ -95,6 +95,8 @@ pub struct Job {
     /// Those of `here` removed since, for its thread, which leaves them out when their turn comes, or
     /// their file: for good, as one asked for again is downloaded alone.
     gone: Arc<Mutex<HashSet<Place>>>,
+    /// The way to stop each repository's part, for one that is removed meanwhile.
+    parts: HashMap<String, Cancel>,
     pub running: bool,
     /// Tells it from another: the steps of one that was put away are not the next one's.
     number: usize,
@@ -360,6 +362,14 @@ impl Shelf {
                     .collect::<Vec<_>>()
             })
             .collect();
+        // One that came another way did arrive.
+        for row in &self.rows {
+            if matches!(row.stand, Stand::Here(_))
+                && matches!(self.fetches.get(&row.place), Some(Fetch::Failed(_)))
+            {
+                self.fetches.remove(&row.place);
+            }
+        }
         if let Some(job) = &mut self.job {
             let here: HashSet<_> = here(&self.rows).collect();
             job.here.extend(here.iter().cloned());
@@ -749,6 +759,10 @@ impl Shelf {
             _ => None,
         };
         let cancel = Cancel::default();
+        let stops = parts
+            .iter()
+            .map(|(source, _)| (source.id.clone(), Cancel::default()));
+        let stops: HashMap<_, _> = stops.collect();
         self.jobs += 1;
         let number = self.jobs;
         let gone = Arc::<Mutex<HashSet<Place>>>::default();
@@ -761,6 +775,7 @@ impl Shelf {
             earlier,
             here: here(&self.rows).collect(),
             gone: gone.clone(),
+            parts: stops.clone(),
             running: true,
             number,
             cancel: cancel.clone(),
@@ -779,7 +794,7 @@ impl Shelf {
                         let place = (id.clone(), key.to_owned());
                         gone.lock().unwrap().contains(&place)
                     };
-                    repositories.download_all(source, wanted, gone, &cancel, |step| {
+                    repositories.download_all(source, wanted, gone, &stops[id], |step| {
                         send.try_send((id.clone(), step)).ok();
                     });
                 }
@@ -855,6 +870,12 @@ impl Shelf {
         failed.cloned().collect()
     }
 
+    /// What `job`, once over, has to say of the pieces that did not come: one that came since, or that
+    /// the player removed, is not said.
+    pub fn failures(&self, job: &Job) -> Vec<Failure> {
+        self.left(&job.failed, &job.here)
+    }
+
     /// The job is over: done, stopped, or with pieces that did not come.
     fn finished(&mut self, number: usize, cx: &mut Context<Self>) {
         let Some(job) = self.job.take_if(|job| job.number == number) else {
@@ -905,6 +926,7 @@ impl Shelf {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = &self.job {
             job.cancel.cancel();
+            job.parts.values().for_each(Cancel::cancel);
             cx.notify();
         }
     }
@@ -914,7 +936,7 @@ impl Shelf {
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = self.job.take_if(|job| !job.running) {
             self.forget_failures(&job);
-            let left = self.left(&job.failed, &job.here).into_iter();
+            let left = self.failures(&job).into_iter();
             let left: HashSet<Place> = left.map(|it| it.place).collect();
             self.keep(&left, cx);
             cx.notify();
@@ -1039,9 +1061,9 @@ impl Shelf {
         job.repositories.retain(|it| it != id);
         job.failed.retain(|it| !its(&it.place));
         job.earlier.retain(|it| !its(&it.place));
-        let rows = self.rows.iter().map(|row| &row.place);
-        let gone = rows.filter(|place| its(place)).cloned();
-        job.gone.lock().unwrap().extend(gone);
+        if let Some(part) = job.parts.get(id) {
+            part.cancel();
+        }
         if job.running && job.repositories.is_empty() {
             job.cancel.cancel();
             // What is left of it is no longer its thread's.
@@ -1824,10 +1846,11 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), old);
     }
 
-    fn failed(shelf: &Shelf) -> Vec<&str> {
+    /// The titles said not to have come.
+    fn failed(shelf: &Shelf) -> Vec<String> {
         let job = shelf.job.iter().filter(|job| !job.running);
-        let failed = job.flat_map(|job| &job.failed);
-        failed.map(|it| it.title.as_str()).collect()
+        let failed = job.flat_map(|job| shelf.failures(job));
+        failed.map(|it| it.title).collect()
     }
 
     #[gpui_kit::test]
@@ -1856,7 +1879,11 @@ mod tests {
             });
             cx.run_until_parked();
             if ends == "come alone" {
-                shelf.read_with(cx, |shelf, _| assert!(shelf.job.is_none(), "{ends}"));
+                shelf.read_with(cx, |shelf, _| {
+                    assert!(failed(shelf).is_empty(), "{ends}");
+                    assert_eq!(shelf.fetch(&(id.clone(), "2".into())), None);
+                    assert_eq!(shelf.count(&id), (2, 2));
+                });
                 continue;
             }
             assert_eq!(world.titles().len(), 1, "{ends}");
