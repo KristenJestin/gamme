@@ -8,7 +8,8 @@
 //! last one only, and only when it is what holds the frames back.
 //!
 //! And each time a page of pieces is drawn, what it cost ([`page`]). Its lists draw their pieces in
-//! view alone (`piece_list.rs`).
+//! view alone (`piece_list.rs`). So is what reading a piece for them takes, off the main thread
+//! ([`work`]).
 
 use std::cell::RefCell;
 use std::sync::LazyLock;
@@ -79,6 +80,14 @@ pub fn page(name: &'static str) -> Option<impl IntoElement> {
         },
     );
     Some(said.absolute().size_0())
+}
+
+/// Says how long `what` took, begun at `started`.
+pub fn work(started: Option<Instant>, what: &str) {
+    if let Some(started) = started {
+        let spent = started.elapsed().as_secs_f64() * 1e3;
+        eprintln!("gamme: {what} in {spent:.2} ms");
+    }
 }
 
 /// The median, the 95th percentile and the worst of `times`, in ms; they are let go.

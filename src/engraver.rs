@@ -6,6 +6,7 @@
 //! `$XDG_CACHE_HOME/gamme/verovio-<version>`.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -23,6 +24,30 @@ use crate::timeline::Written;
 /// Verovio's layout: pages 2200 units wide drawn at half size, systems broken to fit, each page
 /// as tall as what it holds, and no footer of Verovio's own.
 const LAYOUT: &str = r#"{"pageWidth": 2200, "adjustPageHeight": true, "scale": 50, "breaks": "auto", "footer": "none"}"#;
+
+/// How a few bars are read: with no layout of the whole piece, which nothing would show, and without
+/// its title.
+const BARS_READ: &str = r#"{"breaks": "none", "header": "none"}"#;
+
+/// How they are laid out, over [`LAYOUT`]: from one side of the page to the other, unless they would be
+/// drawn more than six times as wide as they need (a bar alone), and without the number of their first
+/// one, which only a 64th bar keeps: the page says it in words.
+const BARS_LAYOUT: &str = r#"{"breaks": "auto", "minLastJustification": 0.15, "mnumInterval": 64}"#;
+
+/// The most bars engraved apart: more than a line of the page holds.
+const MOST_BARS: usize = 12;
+
+/// What of a score is engraved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Layout {
+    /// All its pages, as the play screen shows them.
+    #[default]
+    Pages,
+    /// These bars alone, in the order of play: a page whose first line has as many of the first ones as
+    /// it holds, evenly wide. A bar that is not written after the one before it, and those that follow,
+    /// are left out.
+    Bars(Range<usize>),
+}
 
 /// Written last in a resource folder: a folder without it was never finished.
 const UNPACKED: &str = ".unpacked";
@@ -154,11 +179,22 @@ impl Engraver {
         score: &str,
         left: &Left,
     ) -> std::result::Result<Result<Engraved>, Fault> {
+        self.draw_as(kind, score, Layout::Pages, left)
+    }
+
+    /// The same, laid out otherwise than the play screen's pages.
+    pub fn draw_as(
+        &self,
+        kind: Kind,
+        score: &str,
+        layout: Layout,
+        left: &Left,
+    ) -> std::result::Result<Result<Engraved>, Fault> {
         score_process::engrave(
             score_process::again(),
             Limits::default(),
             self.cache.as_deref(),
-            (kind, score),
+            (kind, score, layout),
             left,
         )
     }
@@ -181,8 +217,17 @@ pub fn shared() -> &'static Engraver {
 }
 
 /// Engraves a score in this very process, which a fault of Verovio's ends: that of the score alone.
-pub fn engrave_here(cache: Option<&Path>, kind: Kind, score: &str) -> Result<Engraved> {
-    Toolkit::new(cache)?.engrave(kind, score)
+pub fn engrave_here(
+    cache: Option<&Path>,
+    kind: Kind,
+    score: &str,
+    layout: &Layout,
+) -> Result<Engraved> {
+    let mut toolkit = Toolkit::new(cache)?;
+    match layout {
+        Layout::Pages => toolkit.engrave(kind, score),
+        Layout::Bars(bars) => toolkit.engrave_bars(kind, score, bars.clone()),
+    }
 }
 
 struct Toolkit(cxx::UniquePtr<ffi::Toolkit>);
@@ -209,7 +254,8 @@ impl Toolkit {
         Ok(Self(inner))
     }
 
-    fn engrave(&mut self, kind: Kind, score: &str) -> Result<Engraved> {
+    /// Has Verovio read the score, and says how many pages it has.
+    fn read(&mut self, kind: Kind, score: &str) -> Result<i32> {
         let format = match kind {
             Kind::MusicXml => "musicxml",
             Kind::Mei => "mei",
@@ -234,9 +280,12 @@ impl Toolkit {
         if count <= 0 {
             return Err("This score has nothing to engrave".into());
         }
-        let pages = (1..=count)
-            .map(|page| ffi::render_to_svg(tk.pin_mut(), page, false).map_err(unread))
-            .collect::<Result<_>>()?;
+        Ok(count)
+    }
+
+    /// The timemap of the score read, its ids those of the engraved elements.
+    fn events(&mut self) -> Result<Vec<Event>> {
+        let tk = &mut self.0;
         let timemap =
             ffi::render_to_timemap(tk.pin_mut(), r#"{"includeMeasures": true}"#).map_err(unread)?;
         let mut events: Vec<Event> = serde_json::from_str(&timemap)
@@ -259,6 +308,12 @@ impl Toolkit {
                 }
             }
         }
+        Ok(events)
+    }
+
+    /// [`Engraved::numbers`], for the measures of `events`.
+    fn numbers(&mut self, events: &[Event]) -> Result<HashMap<String, String>> {
+        let tk = &mut self.0;
         let mut numbers = HashMap::new();
         for id in events.iter().filter_map(|event| event.measure_on.as_ref()) {
             if numbers.contains_key(id) {
@@ -275,6 +330,82 @@ impl Toolkit {
                 numbers.insert(id.clone(), number);
             }
         }
+        Ok(numbers)
+    }
+
+    /// [`Layout::Bars`]: a page, and an event for each bar asked that may be on it, with nothing of
+    /// its notes.
+    fn engrave_bars(&mut self, kind: Kind, score: &str, bars: Range<usize>) -> Result<Engraved> {
+        const NO_BARS: &str = "These bars cannot be drawn apart";
+        if !ffi::set_options(self.0.pin_mut(), BARS_READ) {
+            return Err("Verovio refused its layout".into());
+        }
+        self.read(kind, score)?;
+        let played: Vec<Event> = self
+            .events()?
+            .into_iter()
+            .filter(|event| event.measure_on.is_some())
+            .map(|event| Event {
+                on: Vec::new(),
+                off: Vec::new(),
+                ..event
+            })
+            .collect();
+        let asked = played.get(bars).ok_or(NO_BARS)?;
+        let mei = ffi::get_mei(self.0.pin_mut(), "{}").map_err(unread)?;
+        let mei = document(&mei)?;
+        let written: HashMap<&str, usize> = mei
+            .descendants()
+            .filter(|node| node.tag_name().name() == "measure")
+            .filter_map(|node| node.attribute((XML, "id")))
+            .enumerate()
+            .map(|(at, id)| (id, at))
+            .collect();
+        let place = |event: &Event| written.get(event.measure_on.as_deref()?).copied();
+        let follows = |pair: &&[Event]| {
+            place(&pair[0]).is_some_and(|before| place(&pair[1]) == Some(before + 1))
+        };
+        let count = 1 + asked.windows(2).take_while(follows).count();
+        let events = asked.get(..count.min(MOST_BARS)).ok_or(NO_BARS)?.to_vec();
+        let id = |event: Option<&Event>| event.and_then(|event| event.measure_on.clone());
+        let (first, last) = id(events.first()).zip(id(events.last())).ok_or(NO_BARS)?;
+        let numbers = self.numbers(&events)?;
+
+        let tk = &mut self.0;
+        let selection = serde_json::json!({"start": &first, "end": last}).to_string();
+        if !ffi::set_options(tk.pin_mut(), BARS_LAYOUT) || !ffi::select(tk.pin_mut(), &selection) {
+            return Err(NO_BARS.into());
+        }
+        ffi::redo_layout(tk.pin_mut(), "{}");
+        if ffi::page_count(tk.pin_mut()).map_err(unread)? <= 0 {
+            return Err(NO_BARS.into());
+        }
+        let page = ffi::render_to_svg(tk.pin_mut(), 1, false).map_err(unread)?;
+        // A selection Verovio does not find leaves the whole piece.
+        if !page.contains(&first) {
+            return Err(NO_BARS.into());
+        }
+        Ok(Engraved {
+            pages: vec![page],
+            events,
+            numbers,
+            midi: Vec::new(),
+            written: HashMap::new(),
+            fingers: HashMap::new(),
+            spelled: HashMap::new(),
+            slurs: Vec::new(),
+        })
+    }
+
+    fn engrave(&mut self, kind: Kind, score: &str) -> Result<Engraved> {
+        let count = self.read(kind, score)?;
+        let tk = &mut self.0;
+        let pages = (1..=count)
+            .map(|page| ffi::render_to_svg(tk.pin_mut(), page, false).map_err(unread))
+            .collect::<Result<_>>()?;
+        let mut events = self.events()?;
+        let numbers = self.numbers(&events)?;
+        let tk = &mut self.0;
         let midi = base64::engine::general_purpose::STANDARD
             .decode(ffi::render_to_midi(tk.pin_mut()).map_err(unread)?.trim())
             .map_err(|error| format!("Verovio's MIDI cannot be read: {error}"))?;
@@ -3396,6 +3527,36 @@ mod tests {
         unpack(cache.path(), "1.0").unwrap();
         assert!(!ended.exists(), "it stays in the cache");
         assert!(running.exists(), "another's work is gone");
+    }
+
+    /// Drawn, not read: Verovio's ids are new at each reading.
+    #[test]
+    fn the_pages_are_drawn_the_same_whether_bars_are_engraved_apart_or_not() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exercise-in-c.musicxml");
+        let score = std::fs::read_to_string(&file).unwrap();
+        let ink = gpui_kit::Rgba {
+            a: 1.,
+            ..gpui_kit::Rgba::default()
+        };
+        let drawn = |engraved: Engraved| -> Vec<Vec<u8>> {
+            let score = crate::score::Score::place(engraved).unwrap();
+            let pages = score.pages().iter();
+            let pages = pages.map(|page| crate::raster::page(page, 1_100, ink));
+            pages
+                .map(|page| page.as_bytes(0).unwrap().to_vec())
+                .collect()
+        };
+        let whole = || drawn(engraver.engrave(&file).unwrap());
+        let before = whole();
+        assert!(before.iter().flatten().any(|&byte| byte > 0), "nothing");
+        let (layout, left) = (Layout::Bars(0..2), Left::default());
+        let bars = engraver.draw_as(Kind::MusicXml, &score, layout, &left);
+        let bars = drawn(bars.unwrap().unwrap());
+        assert!(before == whole(), "the pages changed");
+        assert!(before != bars, "the bars are not drawn apart");
     }
 
     #[test]

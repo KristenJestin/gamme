@@ -253,6 +253,13 @@ impl Hands {
         self.computer.store(bits, Relaxed);
     }
 
+    /// Whether the computer plays the right hand, and the left.
+    #[cfg(test)]
+    pub fn computer(&self) -> (bool, bool) {
+        let bits = self.computer.load(Relaxed);
+        (bits & Self::RIGHT != 0, bits & Self::LEFT != 0)
+    }
+
     /// The notes have the hands they have in `timeline`: the same piece, its parts given to other
     /// hands. A note that sounds is still ended by whoever struck it.
     pub fn give(&self, timeline: &Timeline) {

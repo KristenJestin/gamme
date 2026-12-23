@@ -19,16 +19,17 @@ use gpui_design_system::{Button, EmptyLine, Icon, Modal, Toast, layer, palette, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::back_bar::BackBar;
 use crate::choice_bar::ChoiceBar;
 use crate::display::{self, Air, Display as _, Heading};
 use crate::icons;
 use crate::library::{ImportError, Piece};
 use crate::meter;
 use crate::notice::Notice;
+use crate::piano_here;
 use crate::piece_list::{self, Item, Pieces, YOURS, is_tight};
 use crate::shelf::Shelf;
-use crate::shelf_view::{LEVEL_NAMES, job_card, megabytes};
+use crate::shelf_view::{LEVEL_NAMES, is_narrow, job_card, megabytes};
+use crate::top_bar::TopBar;
 use crate::updates::Updates;
 
 /// The page asks to go back to the home screen.
@@ -56,6 +57,8 @@ pub struct PiecesPage {
     /// How many imports are under way.
     importing: usize,
     updates: Entity<Updates>,
+    /// Where the page is scrolled to: it is found there again after a piece's page.
+    scroll: ScrollHandle,
     focus: FocusHandle,
 }
 
@@ -129,6 +132,7 @@ impl PiecesPage {
             adding: false,
             importing: 0,
             updates,
+            scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
         };
         page.place(cx);
@@ -139,6 +143,10 @@ impl PiecesPage {
     pub fn enter(&mut self, level: Option<u8>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(level) = level {
             self.chosen = Some(usize::from(level.max(1)) - 1);
+        }
+        // Emptied since, it is no longer a choice.
+        if self.chosen == Some(YOURS) && self.places[YOURS].is_empty() {
+            self.chosen = None;
         }
         self.pieces.update(cx, |pieces, cx| pieces.read(cx));
         window.focus(&self.focus, cx);
@@ -166,6 +174,7 @@ impl PiecesPage {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         self.leave(cx);
+        self.scroll.set_offset(Point::default());
         cx.emit(Back);
     }
 
@@ -186,18 +195,16 @@ impl PiecesPage {
         self.places.iter().position(has)
     }
 
-    /// Which list shows: the one chosen, else the one of the piece played last, else the first with a
-    /// piece.
+    /// Which list shows: the one chosen, even emptied since, else the one of the piece played last, else
+    /// the first with a piece.
     fn shown(&self, cx: &App) -> usize {
-        let there = |at: &usize| *at != YOURS || !self.places[*at].is_empty();
         let last = || {
             let last = self.shelf.read(cx).pieces.first();
             let last = last.filter(|piece| piece.last_played.is_some())?;
             self.place_of(&last.id)
         };
         let first = || self.places.iter().position(|items| !items.is_empty());
-        let chosen = self.chosen.filter(there);
-        chosen.or_else(last).or_else(first).unwrap_or(0)
+        self.chosen.or_else(last).or_else(first).unwrap_or(0)
     }
 
     /// A restart waits for the imports and the downloads of pieces, whichever screen shows.
@@ -279,7 +286,7 @@ impl PiecesPage {
         .detach();
     }
 
-    /// The levels, and the player's own pieces when there are some.
+    /// The levels, and the player's own pieces when there are some, or they show.
     fn levels(&self, shown: usize, tight: bool, cx: &mut Context<Self>) -> ChoiceBar {
         let this = cx.entity().downgrade();
         let choose = move |at: usize, _: &mut Window, cx: &mut App| {
@@ -293,7 +300,7 @@ impl PiecesPage {
         for at in 0..YOURS {
             bar = bar.choice(format!("level-{}", at + 1), level_name(at, tight));
         }
-        match self.places[YOURS].is_empty() {
+        match self.places[YOURS].is_empty() && shown != YOURS {
             true => bar,
             false => bar.choice("level-yours", "Your pieces"),
         }
@@ -481,26 +488,28 @@ impl Render for PiecesPage {
             true => EmptyLine::new(
                 "pieces-empty",
                 icons::MUSIC,
-                match self.shelf.read(cx).first_reading() {
-                    true => "Gamme is getting its list of pieces…",
-                    false => "No piece at this level yet.",
+                match (shown, self.shelf.read(cx).first_reading()) {
+                    (YOURS, _) => "Nothing here yet: play a piece, or add your own music below.",
+                    (_, true) => "Gamme is getting its list of pieces…",
+                    (_, false) => "No piece at this level yet.",
                 },
             )
             .into_any_element(),
         };
-        let (this, piano) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let bar = BackBar::new("pieces-back", "Home")
-            .on_back(move |_, cx| {
-                this.update(cx, |this, cx| this.back(cx)).ok();
+        let back = Button::quiet("pieces-back", "Home")
+            .leading(Icon::Previous)
+            .tooltip("Go back (Escape)")
+            .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
+        let this = cx.entity().downgrade();
+        let settings = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.leave(cx);
+                cx.emit(OpenSettings);
             })
-            .on_piano(move |_, cx| {
-                piano
-                    .update(cx, |this, cx| {
-                        this.leave(cx);
-                        cx.emit(OpenSettings);
-                    })
-                    .ok();
-            });
+            .ok();
+        };
+        let chip = piano_here::chip(is_narrow(window), settings, cx);
+        let bar = TopBar::default().back(back).children(chip);
         let above = |element: AnyElement| div().w_full().mt(space::XL).child(element);
         let no_list = self.no_list(cx).map(|it| above(it.into_any_element()));
         let job = job_card(&self.shelf, cx).map(|it| above(it.into_any_element()));
@@ -517,6 +526,7 @@ impl Render for PiecesPage {
             .size_full()
             .bg(p.bg)
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             // A file dragged over the window says where it would go.
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(palette(cx).hover))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
@@ -975,6 +985,28 @@ mod tests {
         let yours: BTreeSet<_> = shown.titles().remove(YOURS).into_iter().collect();
         let both = ["mine", "Study 2"].map(str::to_owned);
         assert_eq!(yours, BTreeSet::from(both));
+    }
+
+    #[gpui_kit::test]
+    fn the_players_pieces_emptied_while_they_show_say_what_to_do(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[2]);
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("mine")).unwrap();
+        let mine = world.library().import(&file).unwrap();
+        let mut shown = page(&world, None, cx);
+        shown
+            .page
+            .update_in(shown.cx, |page, window, cx| page.enter_yours(window, cx));
+        assert!(shown.has(piece_of(&mine)) && !shown.has("pieces-empty"));
+        world.library().remove(&mine.id).unwrap();
+        shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+        assert!(shown.has("pieces-empty") && shown.has("level-yours"));
+        assert_eq!(shown.shows(), YOURS);
+        assert!(shown.has("import"));
+        // Left, it is no longer a choice.
+        shown.click("level-1");
+        assert!(!shown.has("level-yours") && !shown.has("pieces-empty"));
     }
 
     #[gpui_kit::test]

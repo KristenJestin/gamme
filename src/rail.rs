@@ -8,8 +8,8 @@
 //!   step passed asks before it is practised again. Going on comes back to what is practised.
 //! - **The warm-up** on the notes of the passage practised (`warm_up.rs`) is offered where there is
 //!   a score to read; it needs a keyboard. It is the play screen's: the rail waits as it was.
-//! - **The look**: it is read and set, so its texts and controls are the kit's; only the three
-//!   boxes and the words of a step passed, which are won, are in the game's pixel art (`pixel.rs`).
+//! - **The look**: it is read and set, so its texts and controls are the kit's; the three
+//!   boxes and the words of a step passed, which are won, are the game's (`figures.rs`).
 //! - **On a low window** only the steps scroll, to the one that counts: the passage stays above
 //!   them; the three runs, what to do next, the map and the way out under them.
 //! - **On a long piece** the map's cells are too narrow to click: two buttons go from one passage to
@@ -23,10 +23,10 @@ use gpui_design_system::{
 use gpui_kit::*;
 
 use crate::coach::{Coach, Drive, Heard, Mode, Said};
+use crate::figures::{self, RunBox};
 use crate::icons;
 use crate::judge::Judgement;
 use crate::ladder::{CLEAN_RUNS, Climb, STEPS, usual_words};
-use crate::pixel::{self, RunBox};
 use crate::run_end::capitalised;
 use crate::transport::Transport;
 
@@ -453,7 +453,7 @@ impl Rail {
                     () if at < lost => RunBox::Lost,
                     () => RunBox::Empty,
                 };
-                pixel::run_box(state, cx)
+                figures::run_box(state, cx)
             }))
             .test_support()
     }
@@ -557,7 +557,7 @@ impl Rail {
             let won = div()
                 .id("rail-won")
                 .aria_label(SharedString::from(words.clone()))
-                .child(pixel::figure(&words, p.ok))
+                .child(figures::figure(&words, p.ok))
                 .test_support();
             let below = below.child(won);
             if ladder.learnt() && !again {
@@ -859,7 +859,7 @@ mod tests {
     use crate::judge::{Grade, Judgement};
     use crate::ladder::{Ladder, STEPS};
     use crate::timeline::{Hand, Note, Timeline};
-    use crate::{passages, pixel, theme};
+    use crate::{passages, theme};
 
     /// A note of each hand in each measure of 2 s.
     fn timeline(measures: u32) -> Timeline {
@@ -892,7 +892,6 @@ mod tests {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
-            pixel::register(cx);
         });
         let timeline = timeline(measures);
         let passed: BTreeMap<String, BTreeSet<u32>> = passed

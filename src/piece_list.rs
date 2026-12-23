@@ -633,6 +633,8 @@ mod tests {
         let standing = |learnt| Standing {
             learnt,
             parts: 6,
+            count: 24,
+            hands: [true; 2],
             next: None,
             bars: None,
         };

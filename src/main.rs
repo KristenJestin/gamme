@@ -1,6 +1,5 @@
 mod aid;
 mod appearance;
-mod back_bar;
 mod choice_bar;
 mod clock;
 mod coach;
@@ -14,6 +13,7 @@ mod effects_preview;
 mod engraver;
 mod excerpt;
 mod falling;
+mod figures;
 mod flash;
 mod glow;
 mod goal_card;
@@ -37,8 +37,8 @@ mod piano;
 mod piano_here;
 mod piece_file;
 mod piece_list;
+mod piece_page;
 mod pieces_page;
-mod pixel;
 mod play_screen;
 mod player;
 mod practice;
@@ -73,6 +73,7 @@ mod updates;
 mod wall_clock;
 mod warm_up;
 mod warm_up_view;
+mod way;
 mod web;
 mod week;
 
@@ -234,7 +235,6 @@ fn window<V: Render>(
                 )])
                 .desktop(desktop);
             gpui_design_system::init(identity, cx);
-            pixel::register(cx);
             appearance::restore(cx);
             match effects {
                 Some(effects) => cx.set_global(effects),

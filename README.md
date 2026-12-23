@@ -7,7 +7,7 @@ score stays at the centre; falling notes over a keyboard are an aid that goes aw
 piece, because apps that only show falling notes teach to follow, not to read.
 
 **Status: first notes.** What exists today is one window with the shared design system's look
-(it follows the Omarchy theme), a home screen that says what to do now and carries on where you stopped, a page of your pieces and of others to download by level, a play screen that shows a
+(it follows the Omarchy theme), a home screen that says what to do now and carries on where you stopped, a page of your pieces and of others to download by level, a page for each piece where you choose to be guided, your hands or to listen, a play screen that shows a
 piece engraved and falling over a keyboard and plays it with a built-in piano or a MIDI output,
 your MIDI keyboard lighting and sounding its keys, practice with one hand or both (the piece
 waiting for you, or looping over a few measures), every note you play judged as you play it, with a
@@ -25,14 +25,34 @@ piano** connected, the screen says so, and the button plays the piece for you to
 place.
 
 Under it are your daily goal once you have played (below), the pieces you played last, and the five
-levels. A piece opens on a click; a level, "All your pieces" and "All pieces, or a file of yours" open
+levels. A piece opens its page on a click; a level, "All your pieces" and "All pieces, or a file of yours" open
 the page of the pieces.
+
+## The page of a piece
+
+A piece you click, there or in a list, opens on its page, which shows the bars that come next, how many
+of its parts you have learned, and the ways in, side by side:
+
+- **Guide me**, with the large button, is the one to take first: a few bars at a time, one hand, the
+  other, then both (The practice ladder, below), from where you stopped. When the music waits for you, it
+  starts at once. Once every part is learned, it is the whole piece at full speed.
+- **I’ll choose**: **Right hand**, **Left hand** or **Both hands** open the whole piece at half speed,
+  ready to start, the music not waiting; the computer plays the other hand. **Just listen** plays it all
+  for you. A piece written for one hand offers no other.
+
+Under them are your **best scores**, of the whole piece with both hands, one for each speed, then what
+the three stars are for and those you have earned. Whatever you choose can be changed while you play, and
+choosing here does not change what the piece keeps (Practice, below).
+
+**Without a piano**, the same ways are for listening: the next bars, again and again, with the hand that
+is to be learned alone, or the whole piece, one hand on its own or both. Nothing is judged. The page
+changes as soon as a piano is found.
 
 ## The library
 
 The page of the pieces, "Choose a piece", has all of them, at five levels, from first pieces to
 advanced. After the levels, **Your pieces** has those you played, the files you added and those with no
-level, the last played first; it is there when you have one. A piece is once in each list. A click on a piece opens it, downloaded first if it is not here. Beside it is what you did of it:
+level, the last played first; it is there when you have one. A piece is once in each list. A click on a piece opens its page, downloaded first if it is not here. Beside it is what you did of it:
 its stars and what earned them, or how many of its parts you have learned.
 
 **Add my own music** adds a file, chosen or dropped on the window: MusicXML (`.mxl`,
@@ -129,12 +149,13 @@ Keys: `Space` plays and pauses, `v` changes the view, `←` and `→` move by me
 
 ## The practice ladder
 
-A piece of the library opens on its **ladder**, in a column beside it, which says where you stand
+A piece you are guided through opens on its **ladder**, in a column beside it, which says where you stand
 (“Measures 9–12, both hands, 75 %”). The piece is cut into passages of about 4 measures, and
 each climbs the same eight steps: right hand, left hand, then both hands at half speed, the piece
 waiting for you; both hands without the wait; then 60, 75, 90 and 100 %.
 
-- **Start here** (or `Space`) loops the passage with the step's hands, speed and wait. Until you
+- **Start here** (or `Space`) loops the passage with the step's hands, speed and wait; a step that
+  waits for you has started already when you come from the piece's page. Until you
   leave the ladder it leads them: the controls below are away, and `h`, `w`, `a`, `b` and `l` do
   nothing.
 - **Three clean runs in a row** pass the step: no note missed, no wrong key and, once the piece no
@@ -432,15 +453,11 @@ dark until chosen) or Omarchy (the desktop's theme, followed as it changes). Off
 window shows Nocturne whatever is chosen, and the control says why Omarchy is not available. The
 choice applies at once and is kept in `$XDG_STATE_HOME/gamme/appearance.json`.
 
-**Pixel art is for the game**: the falling notes, the keyboard, the judgements' flashes and words,
-the figures of the score, the combo and the accuracy, and the stars of the end of a run
-(`src/pixel.rs`, `src/falling.rs`), on a grid of 4-pixel cells. The score stays engraved, and what is
-read or set (titles, texts, buttons, the home and settings screens) is the design system's, as in the
-other applications on it. The keyboard's black keys are the night's colour on a light ground and a
+**The game is drawn as the rest**: the falling notes, the keyboard, the judgements' flashes and
+words, the figures of the score, the combo and the accuracy, and the stars (`src/falling.rs`,
+`src/figures.rs`) are plain rounded shapes in Nocturne's colours, with the design system's typeface and
+icons. The score stays engraved. The keyboard's black keys are the night's colour on a light ground and a
 slate on a dark one: at least 3:1 with the ground above them and with the white keys.
-
-The figures and the judgements' words are in **Jersey 10** (Sarah Cadigan-Fried), bundled as
-published, at its own pixel size (18.67 pixels to the em) and in greyscale, where it is sharp.
 
 ## Building
 
@@ -455,8 +472,8 @@ whose sources are that submodule and whose C++ is long to compile the first time
 ## Licence
 
 AGPL-3.0-only (see `LICENSE`). The bundled Geist and Geist Mono fonts, from the design system,
-are under the SIL Open Font License (`assets/fonts/OFL.txt`), and so are Jersey 10
-(`assets/fonts/Jersey10-OFL.txt`) and Bravura, the score's music font
+are under the SIL Open Font License (`assets/fonts/OFL.txt`), and so is Bravura,
+the score's music font
 (`assets/fonts/Bravura-OFL.txt`). Verovio is LGPL-3.0-or-later
 (`crates/verovio-sys/LICENSE`; what it holds is in `NOTICES.txt` beside it). The
 SoundFonts are downloaded, not distributed with Gamme: the small upright is the FreePats project's

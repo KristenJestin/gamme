@@ -9,24 +9,25 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{
-    Button, Confirm, EmptyLine, RadioChoices, Type as _, follow_theme, palette, space,
+    Button, Confirm, EmptyLine, Icon, RadioChoices, Type as _, follow_theme, palette, space,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::back_bar::BackBar;
 use crate::choice_bar::ChoiceBar;
 use crate::display::{self, Air, Display as _, Heading, surface};
 use crate::icons;
 use crate::meter;
 use crate::notice::Notice;
+use crate::piano_here;
 use crate::piece_list::{Item, Pieces, is_tight};
 use crate::pieces_page::{in_words, level_name};
 use crate::repositories::{Found, Leaving, ListError, Repository};
 use crate::repository::{AddressError, Entry, LEVELS};
 use crate::shelf::{Row, Shelf, pieces};
-use crate::shelf_view::{LEVEL_NAMES, ago, credit_line, facts, job_card, megabytes};
+use crate::shelf_view::{LEVEL_NAMES, ago, credit_line, facts, is_narrow, job_card, megabytes};
+use crate::top_bar::TopBar;
 use crate::web::{self, Cancel};
 
 /// The pages ask to go back to the pieces.
@@ -76,6 +77,8 @@ pub struct RepositoriesPage {
     address: Entity<InputState>,
     adding: Adding,
     removing: Option<Removing>,
+    /// Where the page shown is scrolled to: it is found there again after a piece's page.
+    scroll: ScrollHandle,
     focus: FocusHandle,
     _watch: [Subscription; 3],
 }
@@ -190,14 +193,23 @@ impl RepositoriesPage {
             address,
             adding: Adding::default(),
             removing: None,
+            scroll: ScrollHandle::new(),
             focus,
             _watch: [typed, watch, learned],
         }
     }
 
+    /// The page is shown again as it was left, with the keyboard.
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pieces.update(cx, |pieces, cx| pieces.read(cx));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn show(&mut self, id: &str, cx: &mut Context<Self>) {
         self.at = At::One(id.to_owned());
         self.tab = 0;
+        self.scroll.set_offset(Point::default());
         cx.notify();
     }
 
@@ -210,6 +222,7 @@ impl RepositoriesPage {
             }
             At::One(_) => {
                 self.at = At::List;
+                self.scroll.set_offset(Point::default());
                 cx.notify();
             }
         }
@@ -802,19 +815,20 @@ impl Render for RepositoriesPage {
                 self.list(now, cx),
             ),
         };
-        let (this, piano) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let bar = BackBar::new(back, to)
-            .on_back(move |_, cx| {
-                this.update(cx, |this, cx| this.back(cx)).ok();
+        let back = Button::quiet(back, to)
+            .leading(Icon::Previous)
+            .tooltip("Go back (Escape)")
+            .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
+        let this = cx.entity().downgrade();
+        let settings = move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.pieces.update(cx, |pieces, cx| pieces.rest(cx));
+                cx.emit(OpenSettings);
             })
-            .on_piano(move |_, cx| {
-                piano
-                    .update(cx, |this, cx| {
-                        this.pieces.update(cx, |pieces, cx| pieces.rest(cx));
-                        cx.emit(OpenSettings);
-                    })
-                    .ok();
-            });
+            .ok();
+        };
+        let chip = piano_here::chip(is_narrow(window), settings, cx);
+        let bar = TopBar::default().back(back).children(chip);
         let removal = self.removal(cx);
         let dialogs = self.pieces.read(cx).dialogs.clone();
         // The pieces of a list have the room they have on their own page.
@@ -830,6 +844,7 @@ impl Render for RepositoriesPage {
             .size_full()
             .bg(palette(cx).bg)
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .child(
                 // As high as what it holds: held to the window, it would leave nothing to scroll.
                 div()

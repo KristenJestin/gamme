@@ -16,7 +16,7 @@ Flottille's.
 for versions, CI, releases, install and update. This file is how to work.
 
 Today it is one window, the design system's identity and theme (Omarchy's, followed), the home
-screen and its library, the play screen (the score, the falling notes and the built-in piano), MIDI
+screen and its library, the page of a piece, the play screen (the score, the falling notes and the built-in piano), MIDI
 out and in, practice (hands, wait, A–B loop), the judge of every note with its latency calibration,
 its judgements shown live with a combo and a score, the end of a run (its stars, the measures most
 missed and Rework), the stars and best scores kept per piece, and the machinery above. The rest of the game layer, the method and the pieces come
@@ -75,13 +75,15 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `home.rs` | The home screen (design §8.1): one piece and one button, by what the library holds and whether a piano is there; the notice without one, the daily goal, the pieces played last, the levels; the update's button (Help goes in a "⋯" menu while one is offered) |
 | `pieces_page.rs` | "Choose a piece": the pieces by level, then the player's own, the last played first; adding a file (its dialog, the picker, a drop), keeping a level or all of Gamme's pieces here; a restart waits for its imports and the downloads |
 | `piece_list.rs` | The pieces as the pages list them, each once in a list, with what was done of it in words; what a click on one does; the card in two columns that makes and draws only those in view, waiting to be in the kit |
-| `back_bar.rs`, `choice_bar.rs`, `notice.rs` | The top of a page opened from another (the way back, the piano's chip), a bar of a few choices, a plain notice with one button: waiting to be in the kit |
+| `choice_bar.rs`, `notice.rs` | A bar of a few choices, a plain notice with one button: waiting to be in the kit |
+| `piece_page.rs` | The page of a piece, before it is played: be guided, choose the hands or listen, with what was learned of it, its best scores and its stars |
+| `way.rs` | The ways into a piece, pure: what each has the play screen do as it opens (the ladder, the hands, the speed, the bars looped, whether it plays) |
 | `learning.rs` | Where the player stands in the pieces a page shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
-| `excerpt.rs` | A few bars cut out of a score's page, after the clefs of their line, drawn off the main thread at the size of their room |
+| `excerpt.rs` | A few bars of a score, engraved apart on one line, or cut out of its page after the clefs of their line, drawn off the main thread at the size of their room |
 | `display.rs` | The display sizes of the typeface, by the room the window has (`Air`), and the top of a page (`Hello`, centred, or `Heading`, over a list or a text), waiting to be in the kit |
 | `main_button.rs` | The large main button, one a page at most, waiting to be in the kit |
 | `glow.rs` | The light of the accent behind the main card of a page, waiting to be in the kit |
-| `top_bar.rs` | The top of a page: the mark, then what the page gives |
+| `top_bar.rs` | The top of a page: the mark, or the way back, then what the page gives |
 | `piano_here.rs` | Whether a piano is connected, one answer for the window; the chip and the notice that say it, waiting to be in the kit |
 | `week.rs`, `ring.rs` | The seven days of a week with their names, and a ring that fills, waiting to be in the kit |
 | `shelf.rs` | The library and the repositories as the window knows them, one state for the home screen, the page of the pieces and the repositories' pages: what is here, what downloads, their work off the main thread |
@@ -134,8 +136,8 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `effects.rs` | The hit effects of the judgements (#48), a prototype off by default: each a pure function of a flash's or a key's age, drawn over the falling notes in at most `MOST` quads, nothing kept or allocated from one frame to the next; the choice, kept in the settings and held as a GPUI global |
 | `effects_preview.rs` | The hit effects on fake judgements, without a keyboard: on the settings page, and alone with `gamme effects`, which can hold one moment still for a capture |
 | `meter.rs` | What painting the falling notes costs, said every 300 frames with `GAMME_TIMING`, and what drawing a page of pieces does, said each time |
-| `pixel.rs` | The game's pixel art: its grid of 4-pixel `CELL`s, its bundled face (Jersey 10, painted in greyscale), the run's figures, the fingers' and the stars of its end; what is read or set stays the kit's |
-| `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in pixel art on the grid of `CELL`s, the fingers written on the notes, the judgements flashing on the notes and keys, their words over them |
+| `figures.rs` | What the game counts and wins, as it is drawn, in the kit's typeface and icons: the run's figures, its stars, the boxes of the clean runs, the dots of the warm-up |
+| `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in plain rounded shapes, the fingers written on the notes, the judgements flashing on the notes and keys, their words over them |
 | `keyboard.rs` | The on-screen keyboard's keys and places, and the keys lit from outside (MIDI in) |
 | `wall_clock.rs` | The clock moved by the wall clock while no sound moves it (the piano not ready, no output) |
 | `clock.rs` | The play position shared with the audio thread (atomics): play, pause, seek, speed; the chords it waits at and the loop it goes round (spans of measures, apart or not), obeyed by whoever steps it (`step`, `commit`); where the piece stood at a key's instant (`position_at`) |
