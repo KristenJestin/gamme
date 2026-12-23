@@ -755,7 +755,10 @@ impl Repositories {
             .filter_map(|(entry, standing)| {
                 let (_, seen) = wanted.iter().find(|(key, _)| *key == entry.key)?;
                 match standing {
-                    Standing::Here(_) => None,
+                    Standing::Here(_) => {
+                        said(Step::Unwanted(entry.key.clone()));
+                        None
+                    }
                     Standing::Changed(piece) => Some((entry, Some(piece.id.as_str()))),
                     Standing::Missing => Some((entry, seen.as_deref())),
                 }
