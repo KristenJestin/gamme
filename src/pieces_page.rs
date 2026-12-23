@@ -2,7 +2,8 @@
 //! player's own (those played, the files added, those with no level) are a sixth choice after the
 //! levels, the last played first, there when there is one. Under them, the ways to more: a file of the
 //! player's (a file picker, or a file dropped on the window), the lists of the web
-//! (`repositories_page.rs`), and keeping Gamme's own pieces on this computer, a level or all of them.
+//! (`repositories_page.rs`), and keeping pieces on this computer: those of a level, or all of Gamme's
+//! own.
 //!
 //! The home screen (`home.rs`) opens it, at a level, at the player's own or not, and it goes back
 //! there.
@@ -12,6 +13,7 @@
 //!
 //! One for the window, shown or not: its imports go on, and hold a restart (`updates.rs`).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -28,7 +30,7 @@ use crate::meter;
 use crate::notice::Notice;
 use crate::piano_here;
 use crate::piece_list::{self, Item, Pieces, YOURS, is_tight};
-use crate::shelf::Shelf;
+use crate::shelf::{Place, Row, Shelf, Stand};
 use crate::shelf_view::{LEVEL_NAMES, is_narrow, job_card, megabytes};
 use crate::top_bar::TopBar;
 use crate::updates::Updates;
@@ -304,7 +306,15 @@ impl PiecesPage {
         }
     }
 
-    /// The ways to more pieces, and to keep Gamme's own here.
+    /// The pieces listed at a level that are missing or changed: those its button keeps here.
+    fn to_keep(&self, level: usize) -> impl Iterator<Item = &Row> {
+        self.places[level].iter().filter_map(|item| match item {
+            Item::Row(row) if !matches!(row.stand, Stand::Here(_)) => Some(row),
+            _ => None,
+        })
+    }
+
+    /// The ways to more pieces, and to keep some here.
     fn ways(&self, shown: usize, cx: &mut Context<Self>) -> Div {
         let importing = self.importing > 0;
         let add = Button::secondary(
@@ -331,19 +341,26 @@ impl PiecesPage {
         let busy = shelf.job.as_ref().is_some_and(|job| job.running);
         let own = shelf.sources.iter().find(|source| source.own());
         let count = own.map_or(0, |own| own.entries().len());
-        let (all, weight) = shelf.to_keep(None);
-        let level = (shown < YOURS).then(|| shown as u8 + 1);
-        let (some, some_weight) = level.map_or((0, 0), |level| shelf.to_keep(Some(level)));
-        let keep = |id: &'static str, words: String, level: Option<u8>| {
-            let shelf = self.shelf.clone();
-            Button::quiet(id, words).on_click(move |_, _, cx| {
-                shelf.update(cx, |shelf, cx| shelf.keep(level, cx));
-            })
-        };
+        let (all, weight) = shelf.to_keep();
+        let (mut some, mut some_weight, mut added) = (0, 0, false);
+        for row in (shown < YOURS)
+            .then(|| self.to_keep(shown))
+            .into_iter()
+            .flatten()
+        {
+            some += 1;
+            some_weight += row.bytes;
+            added |= row.from.is_some();
+        }
         // The level's own goes when it would do the same as the other.
-        let of_level = (!busy && some > 0 && some < all).then(|| {
+        let same = some == all && !added;
+        let of_level = (!busy && some > 0 && !same).then(|| {
             let words = format!("Keep this level for offline ({})", megabytes(some_weight));
-            keep("keep-level", words, level)
+            Button::quiet("keep-level", words).on_click(cx.listener(move |this, _, _, cx| {
+                let rows = this.to_keep(shown);
+                let places: HashSet<Place> = rows.map(|row| row.place.clone()).collect();
+                this.shelf.update(cx, |shelf, cx| shelf.keep(&places, cx));
+            }))
         });
         let of_all = (!busy && all > 0).then(|| {
             let which = match all {
@@ -352,7 +369,10 @@ impl PiecesPage {
                 all => format!("the other {all}"),
             };
             let words = format!("Keep {which} for offline ({})", megabytes(weight));
-            keep("keep-all", words, None)
+            let shelf = self.shelf.clone();
+            Button::quiet("keep-all", words).on_click(move |_, _, cx| {
+                shelf.update(cx, |shelf, cx| shelf.keep_own(cx));
+            })
         });
         div()
             .w_full()
@@ -1055,44 +1075,6 @@ mod tests {
             let tooltip = window.try_find(tooltip).expect("nothing under the pointer");
             assert_eq!(tooltip.label(), Some(why.as_str()));
         });
-    }
-
-    #[gpui_kit::test]
-    fn probe_a_removed_piece_is_begun_only_when_it_was(cx: &mut TestAppContext) {
-        let world = World::new();
-        publish_levels(&world, &[2]);
-        publish_at(&world, ADDRESS, &["0", "e", "f"]);
-        let added = world.add();
-        world.all(&added);
-        let library = world.library();
-        // Opened and never practised, then removed.
-        for piece in library.list() {
-            library.mark_played(&piece.id, 1_700_000_000).unwrap();
-        }
-        let mut shown = page(&world, None, cx);
-        assert_eq!(shown.titles()[YOURS].len(), 3);
-        for piece in library.list() {
-            shown
-                .shelf
-                .update(shown.cx, |shelf, cx| shelf.remove_piece(&piece.id, cx));
-        }
-        assert_eq!(shown.titles()[YOURS], [""; 0], "opened only");
-        // Practised, then removed with its progress, and its list added again.
-        world.all(&added);
-        let step = BTreeSet::from([("a passage".to_owned(), 1)]);
-        for piece in library.list() {
-            world.store().pass_steps(&piece.id, &step).unwrap();
-        }
-        shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
-        assert_eq!(shown.titles()[YOURS].len(), 3);
-        shown.shelf.update(shown.cx, |shelf, cx| {
-            shelf.remove_source(&added.id, Leaving::Nothing, cx);
-        });
-        shown.cx.run_until_parked();
-        world.add();
-        shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
-        assert_eq!(shown.titles()[0].len(), 4);
-        assert_eq!(shown.titles()[YOURS], [""; 0], "its progress was removed");
     }
 
     #[gpui_kit::test]

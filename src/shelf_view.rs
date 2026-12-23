@@ -512,10 +512,9 @@ pub fn job_card(shelf: &Entity<Shelf>, cx: &App) -> Option<Card> {
             .disabled(stopping)
             .on_click(act(Shelf::stop));
         // Gamme's own go without saying.
-        let own = it.source(&job.repository).is_some_and(|it| it.own());
-        let title = match own {
-            true => format!("Downloading {}", pieces(job.total)),
-            false => format!("Downloading {} from {}", pieces(job.total), job.name),
+        let title = match &job.from {
+            None => format!("Downloading {}", pieces(job.total)),
+            Some(from) => format!("Downloading {} from {from}", pieces(job.total)),
         };
         let done = job.arrived + job.failed.len();
         let share = done as f32 / job.total.max(1) as f32;
@@ -530,12 +529,12 @@ pub fn job_card(shelf: &Entity<Shelf>, cx: &App) -> Option<Card> {
                 .child(div().px(space::LG).pb(space::LG).child(bar)),
         );
     }
-    let (here, all) = it.count(&job.repository);
+    let (here, all) = it.count_of(job);
     let mut words = job
         .failed
         .iter()
         .take(3)
-        .cloned()
+        .map(|it| it.title.as_str())
         .collect::<Vec<_>>()
         .join("; ");
     if job.failed.len() > 3 {
