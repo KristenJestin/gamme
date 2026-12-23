@@ -744,7 +744,7 @@ fn mei_makes_sense(document: &Document) -> bool {
 /// ends, and each that holds two of the one before doubles the work.
 fn links_end(document: &Document) -> bool {
     /// The most elements read in the place of others, all together.
-    const MAX_READ: usize = 1_000_000;
+    const MAX_READ: usize = 200_000;
     /// The most that are read one inside another: each goes deeper in the stack.
     const MAX_INSIDE: usize = 100;
 

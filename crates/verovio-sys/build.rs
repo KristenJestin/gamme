@@ -266,7 +266,7 @@ const CORRECTIONS: [(&str, &str); 44] = [
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 8] = [
+const TIMING_CORRECTIONS: [(&str, &str); 14] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
@@ -275,6 +275,12 @@ const TIMING_CORRECTIONS: [(&str, &str); 8] = [
     TREMOLO_COUNTED,
     LINE_OF_NO_LAYER,
     OSSIA_OF_NO_DEFINITION,
+    HEARD_ALREADY,
+    HEARD_FROM,
+    HEARD_ONCE,
+    TIMED_FROM_NONE,
+    TIMED_FROM,
+    TIMED_ONCE,
 ];
 
 /// Verovio reads a hidden rest without a written value (`<type>`), as a silent voice is often
@@ -845,7 +851,7 @@ const BEAT_LOOKED_AT: (&str, &str) = (
 /// together they are five times the notes a score may have.
 const TREMOLO_FROM_NONE: (&str, &str) = (
     "InitMIDIFunctor::InitMIDIFunctor() : ConstFunctor()\n{\n",
-    "static thread_local long long t_trembled = 0;\n\nInitMIDIFunctor::InitMIDIFunctor() : ConstFunctor()\n{\n    t_trembled = 0;\n",
+    "static thread_local long long t_trembled = 0;\n\nInitMIDIFunctor::InitMIDIFunctor() : ConstFunctor()\n{\n    t_trembled = 0;\n    t_heard.clear();\n",
 );
 
 const TREMOLO_COUNTED: (&str, &str) = (
@@ -1065,6 +1071,70 @@ const LINE_OF_NO_LAYER: (&str, &str) = (
 const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
     "    assert(drawingStaffDef);\n\n    m_notationType = (drawingStaffDef->HasNotationtype())",
     "    m_notationType = (drawingStaffDef && drawingStaffDef->HasNotationtype())",
+);
+
+/// What stands for a beam or a tuplet played it again, at its own time in the measure: a beam two
+/// voices share sounded twice at once, each key struck twice (#153). It is heard once in a measure,
+/// where it is written or, in another measure, where it is stood for.
+const HEARD_ALREADY: (&str, &str) = (
+    "namespace vrv {\n",
+    r"namespace vrv {
+
+using HeardIn = std::set<std::pair<const Object *, const Object *>>;
+static thread_local HeardIn t_heard, t_timed;
+static thread_local const Measure *t_heardIn = NULL, *t_timedIn = NULL;
+
+static bool IsHeard(HeardIn &heard, const Measure *measure, const Object *what)
+{
+    if (measure && (what->GetFirstAncestor(MEASURE) == measure)) return true;
+    return !heard.insert({ measure, what }).second;
+}
+",
+);
+
+const HEARD_FROM: (&str, &str) = (
+    "    // Here we need to update the m_totalTime from the starting time of the measure.\n",
+    "    t_heardIn = measure;\n    // Here we need to update the m_totalTime from the starting time of the measure.\n",
+);
+
+const HEARD_ONCE: (&str, &str) = (
+    r"    this->HandleOctave(layerElement);
+
+    // Only resolve simple sameas links to avoid infinite recursion
+    const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
+    if (sameas && !sameas->HasSameasLink()) {
+",
+    r"    this->HandleOctave(layerElement);
+
+    // Only resolve simple sameas links to avoid infinite recursion
+    const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
+    if (sameas && !sameas->HasSameasLink() && !IsHeard(t_heard, t_heardIn, sameas)) {
+",
+);
+
+const TIMED_FROM_NONE: (&str, &str) = (
+    "    m_timemap = timemap;\n",
+    "    m_timemap = timemap;\n    t_timed.clear();\n",
+);
+
+const TIMED_FROM: (&str, &str) = (
+    "    m_currentScoreTime = measure->GetScoreTimeOnset();\n",
+    "    t_timedIn = measure;\n    m_currentScoreTime = measure->GetScoreTimeOnset();\n",
+);
+
+const TIMED_ONCE: (&str, &str) = (
+    r"    if (layerElement->IsScoreDefElement()) return FUNCTOR_SIBLINGS;
+
+    // Only resolve simple sameas links to avoid infinite recursion
+    const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
+    if (sameas && !sameas->HasSameasLink()) {
+",
+    r"    if (layerElement->IsScoreDefElement()) return FUNCTOR_SIBLINGS;
+
+    // Only resolve simple sameas links to avoid infinite recursion
+    const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
+    if (sameas && !sameas->HasSameasLink() && !IsHeard(t_timed, t_timedIn, sameas)) {
+",
 );
 
 /// A meter of a group that shows its sign only (`@sym`) was left out of the drawing.

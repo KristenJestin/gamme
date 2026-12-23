@@ -1528,7 +1528,7 @@ mod tests {
                 // A glyph's own name comes before the one made for the page.
                 let kept = text.split('-').next().filter(|_| glyph);
                 shape.push(kept.unwrap_or_default().to_owned());
-            } else if !text.contains("<style") {
+            } else if !text.contains("</style>") {
                 shape.push(text.to_owned());
             }
         }
@@ -1593,7 +1593,25 @@ mod tests {
                 1,
             );
             let (_, wanted) = opened("a.musicxml", &at_once).expect(name);
-            assert!(drawn(&pages) == drawn(&wanted), "{name}: drawn otherwise");
+            let (drawn, wanted) = (drawn(&pages), drawn(&wanted));
+            let same = drawn
+                .iter()
+                .zip(&wanted)
+                .take_while(|(one, other)| one == other);
+            let same = same.count();
+            let near = |shape: &[String]| {
+                shape[same.min(shape.len())..]
+                    .iter()
+                    .take(8)
+                    .cloned()
+                    .collect::<String>()
+            };
+            assert!(
+                drawn == wanted,
+                "{name}: {} in the place of {}",
+                near(&drawn),
+                near(&wanted)
+            );
         }
     }
 
@@ -1605,8 +1623,8 @@ mod tests {
                 "<attributes><staves>{staves}</staves></attributes>"
             ))
             .replace(
-                "</type></note></measure></part>",
-                &format!("</type><staff>{staff}</staff></note></measure></part>"),
+                WHOLE,
+                &WHOLE.replace("</type>", &format!("</type><staff>{staff}</staff>")),
             )
         };
         for (staves, staff) in [("32767", "2"), ("2", "3"), ("0x2", "2"), ("0", "1")] {
@@ -1632,7 +1650,8 @@ mod tests {
 
     #[test]
     fn what_stands_for_what_stands_for_another_is_read() {
-        use Hand::{Left, Right};
+        // The only staff is the right hand's.
+        use Hand::Right;
         let note = |pname: &str, oct: u8, dur: u8, more: &str| {
             format!("<note pname=\"{pname}\" oct=\"{oct}\" dur=\"{dur}\" {more}/>")
         };
@@ -1665,8 +1684,8 @@ mod tests {
         let wanted = [
             (0, 60, Right),
             (250, 64, Right),
-            (500, 52, Left),
-            (500, 55, Left),
+            (500, 52, Right),
+            (500, 55, Right),
             (500, 67, Right),
             (1000, 72, Right),
         ];
@@ -1681,8 +1700,27 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
 
+        // In the next measure, for two voices: heard there again, once.
+        let voice = |n: u8, of: &str, last: String| {
+            format!("<layer n=\"{n}\"><beam sameas=\"#{of}\"/>{last}</layer>")
+        };
+        let next = format!(
+            "</measure><measure n=\"2\"><staff n=\"1\">{}{}</staff></measure>",
+            voice(1, "x", note("g", 4, 4, "")),
+            voice(2, "y", note("e", 3, 4, ""))
+        );
+        let more = [
+            (2000, 60, Right),
+            (2250, 64, Right),
+            (2500, 52, Right),
+            (2500, 67, Right),
+        ];
+        let two = score("y", "q", false).replacen("</measure>", &next, 1);
+        let notes = opened("a.mei", &two).map(|(notes, _)| notes);
+        assert_eq!(notes, Ok([&wanted[..], &more[..]].concat()));
+
         // A long one, on its own.
-        let links = (1..1_000).map(|n| format!("<beam xml:id=\"b{n}\" sameas=\"#b{}\"/>", n - 1));
+        let links = (1..500).map(|n| format!("<beam xml:id=\"b{n}\" sameas=\"#b{}\"/>", n - 1));
         let first = format!(
             "<beam xml:id=\"b0\">{}{}</beam>",
             note("c", 4, 8, ""),
@@ -1725,6 +1763,10 @@ mod tests {
                 beam(0, eighths.repeat(1_000)) + &of(0).repeat(2_000),
             ),
         ];
+        // Almost as much as is let through ends.
+        let most = beam(0, eighths.repeat(1_000)) + &of(0).repeat(95);
+        let engraved = engraved_apart("a.mei", &dance(first, &(most + first)));
+        assert!(matches!(&engraved, Ok(Ok(_))), "{engraved:?}");
         let mut wrong = Vec::new();
         for (name, what) in scores {
             let engraved = engraved_apart("a.mei", &dance(first, &(what + first)));
