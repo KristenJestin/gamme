@@ -7,8 +7,8 @@
 //! the next, each as its median, its 95th percentile and its worst. The GPU's own work is in the
 //! last one only, and only when it is what holds the frames back.
 //!
-//! And each time a page of pieces is drawn, what it cost ([`page`]). Its long lists draw their rows
-//! in view alone (`long_card.rs`).
+//! And each time a page of pieces is drawn, what it cost ([`page`]). Its lists draw their pieces in
+//! view alone (`piece_list.rs`).
 
 use std::cell::RefCell;
 use std::sync::LazyLock;

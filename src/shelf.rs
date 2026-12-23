@@ -1,5 +1,5 @@
 //! The shelf: the library and the repositories (`library.rs`, `repositories.rs`) as the window knows
-//! them, and what is being downloaded, one state for the home screen and the repositories' pages.
+//! them, and what is being downloaded, one state for the home screen and the pages of the pieces.
 //! Their work is blocking and runs off the main thread; this only puts its results in place, and
 //! says them in toasts.
 //!
@@ -627,6 +627,30 @@ impl Shelf {
         self.settle();
     }
 
+    /// How many of Gamme's own pieces are missing or changed, of a `level` or of all, and their weight.
+    pub fn to_keep(&self, level: Option<u8>) -> (usize, u64) {
+        let Some(own) = self.own() else {
+            return (0, 0);
+        };
+        let wanted: HashSet<&str> = self
+            .rows
+            .iter()
+            .filter(|row| row.place.0 == own.id && !matches!(row.stand, Stand::Here(_)))
+            .filter(|row| level.is_none() || row.level == level)
+            .map(|row| row.place.1.as_str())
+            .collect();
+        let entries = own.entries().iter();
+        let bytes = entries.filter(|entry| wanted.contains(entry.key.as_str()));
+        (wanted.len(), bytes.map(|entry| entry.bytes).sum())
+    }
+
+    /// Downloads them.
+    pub fn keep(&mut self, level: Option<u8>, cx: &mut Context<Self>) {
+        if let Some(id) = self.own().map(|own| own.id.clone()) {
+            self.download_those(&id, |row| level.is_none() || row.level == level, cx);
+        }
+    }
+
     /// Downloads what is missing or changed of a repository.
     pub fn download_all(&mut self, id: &str, cx: &mut Context<Self>) {
         self.download_those(id, |_| true, cx);
@@ -962,10 +986,7 @@ impl Shelf {
                             }
                             _ => error.to_string(),
                         };
-                        toast(
-                            Toast::failure("The repository was not removed").detail(why),
-                            cx,
-                        )
+                        toast(Toast::failure("The list was not removed").detail(why), cx)
                     }
                 }
                 this.refresh(cx);
@@ -1933,7 +1954,7 @@ mod tests {
                 });
                 lines.collect()
             });
-            let why = "The repository was not removed: Nothing was removed. Close the other Gamme \
+            let why = "The list was not removed: Nothing was removed. Close the other Gamme \
                        window, then try again.";
             assert_eq!(said, [why], "{held}");
             shelf.read_with(cx, |shelf, _| {

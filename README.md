@@ -30,22 +30,25 @@ the page of the pieces.
 
 ## The library
 
-The page of the pieces, "Choose a piece", has all of them. Import a piece with its **Import** button, or drop the file on the window: MusicXML (`.mxl`,
+The page of the pieces, "Choose a piece", has all of them, each once: at one of five levels, from first
+pieces to advanced, or, for those with no level, under **My own music**, which is there when you have
+one. A click on a piece opens it, downloaded first if it is not here. Beside it is what you did of it:
+its stars and what earned them, or how many of its parts you have learned.
+
+**Add my own music** adds a file, chosen or dropped on the window: MusicXML (`.mxl`,
 `.musicxml`) and MEI are engraved, MIDI (`.mid`, `.midi`) has falling notes only. The file is
 copied, with its title and composer, into `$XDG_DATA_HOME/gamme/library` (`~/.local/share/gamme/library`
-by default). The page lists the pieces, the last played first; a click on one opens it to
-play, and a piece is removed from the "⋯" menu of its row, which leaves the original file alone.
+by default). A piece is removed from its "⋯" menu, which shows under the pointer (a right click opens
+it too) and leaves the original file alone.
 A file that is not a score is refused with a sentence that says why. A piece whose own file in the
 library is damaged is not listed: added (or downloaded) again, it takes back the hands and the practice chosen for
 it when they can still be read, and the damaged file is kept beside. If the repository it was downloaded
 from was removed since, add that one back first; if it is still there but no longer lists the piece,
-the piece's file, if you have it, makes a new piece. A piece that was played
-shows its stars and its best score (at the fastest speed that has one) on its row.
+the piece's file, if you have it, makes a new piece.
 
-**By level**, under your pieces, are those of your **repositories**, from level 1 (first pieces) to 5
-(advanced). A click on one downloads it and opens it; its button, or "Download all", only downloads.
-Once here, a piece needs no network. "About this piece…", in its menu, says its source, its
-licence and whom it is owed to.
+Once here, a piece needs no network. **Keep for offline**, in its menu, downloads it without opening
+it; under the list, one button does so for the level and another for all of Gamme's pieces. "About
+this piece…", in its menu, says its source, its licence and whom it is owed to.
 
 Gamme's own pieces are sixty, twelve for each level, all in the public domain and offered one by one
 or all at once; [`docs/pdmx.md`](docs/pdmx.md) says how each was chosen and checked. Their credit:
@@ -57,11 +60,12 @@ or all at once; [`docs/pdmx.md`](docs/pdmx.md) says how each was chosen and chec
 > P. Long, Z. Novack, T. Berg-Kirkpatrick, J. McAuley, *PDMX: A Large-Scale Public Domain MusicXML
 > Dataset for Symbolic Music Processing*, https://arxiv.org/abs/2409.10831.
 
-**Repositories** lists where pieces come from: Gamme's own, there from the start, and those you add
-by their `https` address, which Gamme reads and shows you before you say yes. Removing one keeps
+**More pieces from the web** has the lists the pieces come from: Gamme's own, always there, and those
+you add. Paste the `https` address of one and look at it: Gamme says what it holds, and adds it once you
+say yes. Its pieces then join yours, at their levels. Removing a list keeps
 its downloaded pieces and their progress, unless you choose otherwise. A piece whose file changes
-in its repository keeps its stars, its scores and its ladder. Gamme has not checked the pieces
-of the repositories you add: it takes score files only, each held to the sum its list gives.
+in its list keeps its stars, its scores and its ladder. Gamme has not checked the pieces
+of the lists you add: it takes score files only, each held to the sum its list gives.
 [`docs/repositories.md`](docs/repositories.md) says how to publish one.
 
 What a piece's runs earned is kept in `$XDG_STATE_HOME/gamme/progress` (`~/.local/state/gamme/progress`
