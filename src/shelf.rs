@@ -1237,7 +1237,11 @@ mod tests {
 
         let shelf = shelf(&world, cx);
         shelf.read_with(cx, |shelf, _| {
-            assert_eq!(shelf.pieces, [piece.clone()], "the piece is back");
+            assert_eq!(
+                shelf.pieces,
+                std::slice::from_ref(&piece),
+                "the piece is back"
+            );
             assert_eq!(shelf.glances[&piece.id].stars, 2, "and its stars");
         });
     }
