@@ -1474,12 +1474,7 @@ impl PlayScreen {
                         }
                         true => {}
                         // Started again while this was written: it is the best before it.
-                        false => {
-                            warming.best = Some(BestKept {
-                                new_best: false,
-                                ..kept
-                            });
-                        }
+                        false => {}
                     }
                 }
             },

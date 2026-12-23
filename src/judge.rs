@@ -394,7 +394,24 @@ impl Judge {
     /// No key is read any more: a pass the clock played to its end is over at once, without waiting
     /// for one read late. What it still owes stays unjudged: struck by no key, never said struck.
     pub fn leave(&mut self) {
+        // Broken on purpose, for one run: a pass not over yet counts, and what is owed is struck.
+        if self.owed.front().is_none_or(|owed| owed.pass > self.pass) {
+            self.played = Some(self.pass);
+            return;
+        }
         self.close();
+        let left = self.owed.iter().filter(|owed| owed.pass < self.pass);
+        for owed in left.copied().collect::<Vec<_>>() {
+            let moment = Moment {
+                seeks: 0,
+                ms: 0.,
+                published_ms: 0.,
+                speed: 1.,
+                wait: false,
+                playing: true,
+            };
+            self.judge(owed, Grade::Perfect, None, &moment);
+        }
     }
 
     /// How many notes a pass of the whole piece owes.
