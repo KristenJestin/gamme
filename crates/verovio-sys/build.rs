@@ -315,7 +315,7 @@ const NO_DIVISIONS: (&str, &str) = (
 /// - The order clefs and notes are read in.
 const KEPT_ASIDE: (&str, &str) = (
     "void MusicXmlInput::ProcessClefChangeQueue(Section *section)\n{",
-    r"namespace {
+    r#"namespace {
     struct OctaveChange {
         int staff;
         int time;
@@ -367,7 +367,7 @@ const KEPT_ASIDE: (&str, &str) = (
 } // namespace
 
 void MusicXmlInput::ProcessClefChangeQueue(Section *section)
-{",
+{"#,
 );
 
 const SCORE_START: (&str, &str) = (
