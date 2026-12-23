@@ -7,9 +7,15 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read as _};
 
+use icu_properties::props::{
+    DefaultIgnorableCodePoint, GeneralCategory, Ideographic, IndicSyllabicCategory, JoinControl,
+    JoiningType, PrependedConcatenationMark, VariationSelector,
+};
+use icu_properties::{CodePointMapData, CodePointSetData};
 use midly::{MetaMessage, MidiMessage, Smf, TrackEventKind};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde::{Deserialize, Serialize};
+use unicode_normalization::char::is_combining_mark;
 
 /// What a piece is made of, which says what Gamme can show of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1155,16 +1161,79 @@ fn text(node: &Node) -> Option<String> {
     clean(&all)
 }
 
-/// A name a file gave itself, on one line, without control characters and cut at [`MAX_NAME`];
-/// `None` when nothing of it is left.
+/// A name a file gave itself, as it can be shown ([`shown`]) and cut at [`MAX_NAME`]; `None` when
+/// nothing of it is left.
 fn clean(name: &str) -> Option<String> {
-    let name: String = name
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name: String = name.chars().take(MAX_NAME).collect();
+    let name: String = shown(name).chars().take(MAX_NAME).collect();
     (!name.is_empty()).then_some(name)
+}
+
+/// A text from outside as the window can show it: on one line, its spaces gathered, without what
+/// hides in it or reorders it ([`is_unseen`]). What a script needs of that stays: one joiner or
+/// variation selector, after a letter it acts on.
+pub fn shown(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    // The letter the next of them would act on.
+    let mut letter = None;
+    for c in text.chars() {
+        if c.is_control() || c.is_whitespace() || is_blank(c) {
+            letter = None;
+            if !shown.is_empty() && !shown.ends_with(' ') {
+                shown.push(' ');
+            }
+        } else if is_unseen(c) {
+            if shapes_letters(c) && letter.take().is_some_and(is_shaped) {
+                shown.push(c);
+            }
+        } else {
+            // A mark goes on the letter before it, which stays the last.
+            if !is_combining_mark(c) {
+                letter = Some(c);
+            }
+            shown.push(c);
+        }
+    }
+    if shown.ends_with(' ') {
+        shown.pop();
+    }
+    shown
+}
+
+/// Whether `c` does not show: what Unicode says is ignored when it is not known, and its characters
+/// of format (the marks of direction among them), but for those that are drawn around a number.
+pub fn is_unseen(c: char) -> bool {
+    CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+        || (CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::Format
+            && !CodePointSetData::new::<PrependedConcatenationMark>().contains(c))
+}
+
+/// The symbols drawn as nothing, which no property tells from the others: the empty Braille pattern
+/// and the note head that is none.
+fn is_blank(c: char) -> bool {
+    matches!(c, '\u{2800}' | '\u{1d159}')
+}
+
+/// Whether `c`, which does not show, changes the shape of the letter before it: the joiners, the
+/// variation selectors, and what sets the last vowel of a Mongolian word apart.
+fn shapes_letters(c: char) -> bool {
+    CodePointSetData::new::<JoinControl>().contains(c)
+        || CodePointSetData::new::<VariationSelector>().contains(c)
+        || c == '\u{180e}'
+}
+
+/// Whether the letter `c` is of a script written with those: letters that join (Arabic,
+/// Mongolian...), the scripts of India and what comes from them, and ideographs.
+fn is_shaped(c: char) -> bool {
+    let joins = CodePointMapData::<JoiningType>::new().get(c);
+    let syllable = CodePointMapData::<IndicSyllabicCategory>::new().get(c);
+    [
+        JoiningType::DualJoining,
+        JoiningType::RightJoining,
+        JoiningType::LeftJoining,
+    ]
+    .contains(&joins)
+        || (c.is_alphabetic() && syllable != IndicSyllabicCategory::Other)
+        || CodePointSetData::new::<Ideographic>().contains(c)
 }
 
 #[cfg(test)]

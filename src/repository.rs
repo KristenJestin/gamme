@@ -6,9 +6,12 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 
 use serde::Deserialize;
+use unicode_normalization::UnicodeNormalization as _;
+use unicode_normalization::char::is_combining_mark;
+use unicode_security::skeleton;
 use url::{Host, Url};
 
-use crate::web;
+use crate::{piece_file, web};
 
 /// The list's file, under the repository's address. A format this version cannot read goes under
 /// another name, so that this one stays as it is for the versions that read it.
@@ -168,17 +171,10 @@ struct RawEntry {
     sha256: String,
 }
 
-/// A text from outside, on one line, without the characters that would hide or reorder what the
-/// window shows; the error is what is wrong with it.
+/// A text from outside as the window can show it ([`piece_file::shown`]); the error is what is
+/// wrong with it.
 fn words(text: &str, most: usize) -> Result<String, &'static str> {
-    let shown: String = text
-        .chars()
-        .filter(|c| {
-            !matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180e}' | '\u{3164}' | '\u{ffa0}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e0fff}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
-        })
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown = piece_file::shown(text);
     match shown.chars().count() {
         0 => Err("is empty"),
         count if count > most => Err("is too long"),
@@ -221,12 +217,13 @@ const SAYS_NOTHING: [&str; 27] = [
 /// How the words start that say a thing is Gamme's own, in a few languages.
 const CLAIMS: [&str; 6] = ["offici", "ofici", "offizi", "uffici", "verifi", "certifie"];
 
-/// Whether `text` is made of [`SAYS_NOTHING`]'s words only, one after the other.
+/// Whether `text`, read by [`as_read`], is made of [`SAYS_NOTHING`]'s words only, one after the other.
 fn says_nothing(text: &str) -> bool {
     text.is_empty()
-        || SAYS_NOTHING
-            .iter()
-            .any(|word| text.strip_prefix(word).is_some_and(says_nothing))
+        || SAYS_NOTHING.iter().any(|word| {
+            text.strip_prefix(alike(word).as_str())
+                .is_some_and(says_nothing)
+        })
 }
 
 /// Whether `name` passes for one of Gamme's own names, which no other repository may take. With
@@ -239,8 +236,8 @@ fn says_nothing(text: &str) -> bool {
 /// (its plural) are honest.
 ///
 /// It is read whatever its case, its spaces, its punctuation and what does not show in it, and with
-/// the letters of other alphabets that look like those. The best known of them: no list of these is
-/// whole.
+/// the characters that look like those letters: those of Unicode's own table (UTS #39), and a few
+/// it leaves out ([`small_letter`]). No table of these is whole.
 pub fn is_gammes(name: &str) -> bool {
     let read = as_read(name);
     let words: Vec<_> = read
@@ -252,7 +249,11 @@ pub fn is_gammes(name: &str) -> bool {
     if matches!(whole.replace('\'', "").as_str(), "gamme" | "gammespieces") {
         return true;
     }
-    let claims = |word: &str| CLAIMS.iter().any(|claim| word.starts_with(claim));
+    let claims = |word: &str| {
+        CLAIMS
+            .iter()
+            .any(|claim| word.starts_with(alike(claim).as_str()))
+    };
     let named = words.contains(&"gamme");
     // “GammeOfficial”, “OfficialGamme”, whatever comes beside.
     let glued = |word: &&str| {
@@ -264,67 +265,83 @@ pub fn is_gammes(name: &str) -> bool {
         || (whole.contains("gamme") && says_nothing(&whole))
 }
 
-/// A name in small plain letters, as the eye reads it: its words apart, its apostrophes kept.
+/// A name as the eye reads it ([`alike`]): its words apart, its apostrophes kept.
 fn as_read(name: &str) -> String {
-    name.chars()
-        .filter(|c| !matches!(c, '\u{300}'..='\u{36f}'))
-        .map(|c| match c {
-            '\''
-            | '\u{2019}'
-            | '\u{2018}'
-            | '\u{2b9}'..='\u{2bd}'
-            | '\u{2c8}'
-            | '\u{a78c}'
-            | '\u{2032}'
-            | '\u{ff07}'
-            | '`'
-            | '\u{b4}' => '\'',
-            c if c.is_alphanumeric() => c,
-            _ => ' ',
+    let letters: String = piece_file::shown(name)
+        .chars()
+        .filter(|c| !piece_file::is_unseen(*c) && !is_combining_mark(*c))
+        .map(letters)
+        .collect();
+    alike(&letters)
+}
+
+/// Small plain letters with those that look the same made one: 0 and o, 1, l and i (a capital i),
+/// rn and m.
+fn alike(text: &str) -> String {
+    text.replace("rn", "m")
+        .replace("''", "'")
+        .replace('0', "o")
+        .replace(['1', 'l'], "i")
+}
+
+/// The small plain letters `c` looks like, or stands for (a ligature, a letter in a circle...). A
+/// letter that looks like none is itself, in small, and what is no letter is a space.
+fn letters(c: char) -> String {
+    let small: String = c.to_lowercase().collect();
+    if c.is_ascii() {
+        return match c {
+            '\'' | '`' => "'".to_owned(),
+            _ if c.is_ascii_alphanumeric() => small,
+            _ => " ".to_owned(),
+        };
+    }
+    let itself = c.to_string();
+    let capital: String = c.to_uppercase().collect();
+    // A small letter may look like none when its capital does.
+    let looks = [&small, &itself, &capital].map(|c| skeleton(c).collect::<String>());
+    let stands_for: String = itself.nfkd().collect();
+    looks
+        .iter()
+        .chain([&stands_for])
+        .find_map(|form| plain(form))
+        .unwrap_or_else(|| match c.is_alphanumeric() {
+            true => small,
+            false => " ".to_owned(),
         })
-        .flat_map(char::to_lowercase)
-        .map(|c| match c {
-            // Full width.
-            '\u{ff41}'..='\u{ff5a}' => char::from(b'a' + (c as u32 - 0xff41) as u8),
-            // The letters of formulas: bold, italic, script..., 26 capitals then 26 small each.
-            '\u{1d400}'..='\u{1d6a3}' => char::from(b'a' + ((c as u32 - 0x1d400) % 26) as u8),
-            // With an accent, the vowels and what else “Gamme” has.
-            '\u{e0}'..='\u{e5}'
-            | '\u{101}'
-            | '\u{103}'
-            | '\u{105}'
-            | '\u{1ce}'
-            | '\u{1ea1}'
-            | '\u{1ea3}' => 'a',
-            '\u{e8}'..='\u{eb}'
-            | '\u{113}'
-            | '\u{115}'
-            | '\u{117}'
-            | '\u{119}'
-            | '\u{11b}'
-            | '\u{1eb9}'
-            | '\u{1ebb}'
-            | '\u{1ebd}' => 'e',
-            '\u{11d}' | '\u{11f}' | '\u{121}' | '\u{123}' | '\u{1e7}' | '\u{1f5}' | '\u{1e21}' => {
-                'g'
-            }
-            '\u{ec}'..='\u{ef}' | '\u{129}' | '\u{12b}' | '\u{12d}' | '\u{12f}' => 'i',
-            '\u{1e3f}' | '\u{1e41}' | '\u{1e43}' => 'm',
-            '\u{f2}'..='\u{f6}' | '\u{14d}' | '\u{14f}' | '\u{151}' => 'o',
-            // Cyrillic, Greek and phonetic letters, in small as their capitals come here too, and
-            // small capitals.
-            '\u{430}' | '\u{3b1}' | '\u{251}' | '\u{1d00}' => 'a',
-            '\u{441}' | '\u{3f2}' | '\u{1d04}' => 'c',
-            '\u{435}' | '\u{3b5}' | '\u{1d07}' => 'e',
-            '\u{50d}' | '\u{261}' | '\u{262}' => 'g',
-            '\u{456}' | '\u{3b9}' | '\u{26a}' => 'i',
-            '\u{43c}' | '\u{3bc}' | '\u{b5}' | '\u{1d0d}' => 'm',
-            '\u{43e}' | '\u{3bf}' | '\u{1d0f}' => 'o',
-            '\u{440}' | '\u{3c1}' | '\u{1d18}' => 'p',
-            '\u{455}' | '\u{a731}' => 's',
-            c => c,
-        })
-        .collect()
+}
+
+/// `form` in small plain letters without its accents, or `None` when it has others.
+fn plain(form: &str) -> Option<String> {
+    let plain: String = form
+        .chars()
+        .filter(|c| !is_combining_mark(*c))
+        .map(small_letter)
+        .collect();
+    let all = plain
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'\'');
+    (all && !plain.is_empty()).then(|| plain.to_ascii_lowercase())
+}
+
+/// The letter `c` is, for what Unicode's table takes for letters of their own: small capitals, two
+/// that it has other alphabets' m and e look like, and the letters in dark circles, in squares and
+/// of flags.
+fn small_letter(c: char) -> char {
+    const CAPITALS: &str = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ";
+    const LETTERS: &str = "abcdefghijklmnoprstuvwyz";
+    let nth = |first: char| char::from(b'a' + (c as u32 - first as u32) as u8);
+    match c {
+        '\u{28d}' => 'm',
+        '\u{a793}' => 'e',
+        '\u{1f150}'..='\u{1f169}' => nth('\u{1f150}'),
+        '\u{1f170}'..='\u{1f189}' => nth('\u{1f170}'),
+        '\u{1f1e6}'..='\u{1f1ff}' => nth('\u{1f1e6}'),
+        c => CAPITALS
+            .chars()
+            .zip(LETTERS.chars())
+            .find_map(|(capital, letter)| (capital == c).then_some(letter))
+            .unwrap_or(c),
+    }
 }
 
 /// The start of a message that may quote what is outside, as it can be shown.

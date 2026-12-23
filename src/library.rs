@@ -1098,10 +1098,9 @@ fn sync(folder: &Path) {
 /// The file's name without its extension: the title of a score that names none.
 fn stem(name: &str) -> String {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    let stem = stem.replace(['_', '-'], " ");
-    let stem = stem.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stem = piece_file::shown(&stem.replace(['_', '-'], " "));
     if stem.is_empty() {
-        name.to_owned()
+        piece_file::shown(name)
     } else {
         stem
     }
