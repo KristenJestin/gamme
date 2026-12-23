@@ -884,7 +884,7 @@ mod tests {
         })
     }
 
-    #[gpui_kit::test]
+    #[gpui_kit::test(iterations = 60)]
     fn a_warm_up_left_midway_keeps_no_image_whatever_is_shown_next(cx: &mut TestAppContext) {
         let (host, cx) = hosted(cx);
         let mut made = Vec::new();
@@ -912,7 +912,7 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
+    #[gpui_kit::test(iterations = 150)]
     fn a_piece_closed_in_its_warm_up_keeps_no_image(cx: &mut TestAppContext) {
         let (host, cx) = hosted(cx);
         let lit = [light(&host, LitInk::Right, cx)];
