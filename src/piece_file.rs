@@ -806,8 +806,7 @@ fn links_end(document: &Document) -> bool {
         }
         if let Some(to) = target(&node).and_then(|name| places.get(name)) {
             for above in node.ancestors() {
-                if let Some(at) = placed[above.id().get_usize()] {
-                    let at = at as usize;
+                if let Some(at) = place(&above) {
                     linked += 1;
                     targets[at].left += 1;
                     targets[*to].by.push((at, above != node));
