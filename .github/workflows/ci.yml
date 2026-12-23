@@ -108,8 +108,13 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       # What build.rs takes from VEROVIO_LIBS, then what Verovio does of numbers out of range.
-      - run: cargo test -p verovio-sys --test kept --test numbers --locked
-      - run: cargo test --locked
+      - run: cargo test -p verovio-sys --test kept --test numbers --no-fail-fast --locked
+      - if: always()
+        run: cargo test --locked
+      # Temporary (#181).
+      - name: The pieces as they are played
+        if: always()
+        run: cargo test --locked the_pieces_as_they_are_played -- --ignored --nocapture
       # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
       # dependencies already compiled for the tests above. Stripped: the test copies and compares it
       # again and again, and its symbols are most of its size.
@@ -136,6 +141,30 @@ jobs:
         run: df -h /
         # A failure to print it must not hide the verdict above.
         continue-on-error: true
+
+  # Temporary (#181): Verovio compiled with an address sanitizer.
+  sanitize:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          git submodule update --init --depth 1
+      - name: Numbers out of range
+        env:
+          CXXFLAGS_x86_64_unknown_linux_gnu: -fsanitize=address -fno-omit-frame-pointer -g1 -D_GLIBCXX_SANITIZE_VECTOR
+          # Rust links without the compiler's own libraries: it is named, and loaded first.
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-lasan
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          asan=$(readlink -f "$(gcc -print-file-name=libasan.so)")
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env LD_PRELOAD=$asan"
+          cargo test -p verovio-sys --test numbers --locked --target x86_64-unknown-linux-gnu -- --test-threads=1
 
   # The packages (docs/releases.md): main is stable, dev beta, a feature branch with a pull request
   # its own alpha. `build` runs the branch's code with a token that can only read; `publish`, once
