@@ -616,7 +616,7 @@ const SPACE_COUNTED: (&str, &str) = (
 /// before it is looked through for each.
 const SLASH_COUNTED: (&str, &str) = (
     "                    BeatRpt *slash = new BeatRpt;\n",
-    "                    CountWritten(20);\n                    BeatRpt *slash = new BeatRpt;\n",
+    "                    CountWritten(40);\n                    BeatRpt *slash = new BeatRpt;\n",
 );
 
 /// A repeat that starts nowhere goes back to the start: many of them, each played many times, never
@@ -640,18 +640,12 @@ const REST_OF_NO_MEASURE: (&str, &str) = (
 /// place, when it is free.
 const MEASURE_BY_PLACE: (&str, &str) = (
     "        if (existingMeasure) {\n",
-    r"        const Staff *itsStaff = vrv_cast<const Staff *>(measure->GetFirst(STAFF));
-        const auto isFree = [itsStaff](Measure *one) {
-            AttNIntegerComparison same(STAFF, itsStaff ? itsStaff->GetN() : -1);
-            return !one->FindDescendantByComparison(&same, 1);
-        };
-        if (!existingMeasure || !isFree(existingMeasure)) {
-            existingMeasure = NULL;
+    r"        if (!existingMeasure || (m_measureCounts.at(existingMeasure) != i)) {
             for (Object *object : section->GetChildren()) {
                 if (!object->Is(MEASURE)) continue;
                 Measure *one = vrv_cast<Measure *>(object);
                 if (m_measureCounts.at(one) == i) {
-                    if (isFree(one)) existingMeasure = one;
+                    existingMeasure = one;
                     break;
                 }
             }
