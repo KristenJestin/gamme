@@ -382,7 +382,8 @@ mod tests {
         ];
         let standing = Tally::of(&made).standing();
         assert_eq!(standing.combo, 1, "the miss of pass 0 comes before pass 1");
-        assert_eq!(standing.score, 100 + 100);
+        // Held where it was before the miss was said: the strict count is 200.
+        assert_eq!(standing.score, 100 + 200);
     }
 
     #[test]

@@ -1060,7 +1060,7 @@ mod tests {
     #[test]
     fn the_wait_used_in_a_part_of_the_run_leaves_its_points_and_no_best_score() {
         let mut progress = Progress::default();
-        // Off, on, off: 100, 50 twice, 100 four times.
+        // Off, on, off: 100, 50 twice, 100 three times.
         let run = played(
             &[
                 (Grade::Perfect, true),
