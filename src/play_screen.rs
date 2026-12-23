@@ -2027,6 +2027,12 @@ impl PlayScreen {
         let minutes = daily::current(cx).and_then(|daily| daily.read(cx).unsaved().cloned());
         let said = self.unsaved.last().map(|(_, said)| said.clone());
         let said = said.or(minutes);
+        // An address in it, one long word, is said whole however many lines that takes: the piece
+        // gives way.
+        let whole = said.as_ref().is_some_and(|said| {
+            said.split(' ')
+                .any(|word| word.chars().count() > Anew::NAME)
+        });
         let unsaved = |lines: usize, line: DefiniteLength, over: Pixels| {
             said.as_ref().map(|said| {
                 div()
@@ -2035,8 +2041,7 @@ impl PlayScreen {
                     .ui_text()
                     .pt(over)
                     .line_height(line)
-                    .line_clamp(lines)
-                    .text_ellipsis()
+                    .when(!whole, |line| line.line_clamp(lines).text_ellipsis())
                     .text_color(p.text)
                     .child(said.clone())
                     .test_support()
@@ -2046,7 +2051,7 @@ impl PlayScreen {
         // Not beside the views: the switch that comes there leaves it no room to be read. Two lines of
         // it are no higher than the button, but the accent of a capital is over such a line, where it
         // would be cut: its room is taken from what is over the row.
-        let accent = px(0.);
+        let accent = px(3.);
         let above = scored.then(|| unsaved(2, px(15.).into(), accent)).flatten();
         // In a row of its own, the button keeps its size rather than the header's width.
         let crumb = div()
