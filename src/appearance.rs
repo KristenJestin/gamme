@@ -3,7 +3,7 @@
 //! are the desktop's Omarchy theme, or Gamme's own, Nocturne, light or dark. Gamme keeps the choice
 //! in its state folder, and uses it again at the next start.
 //!
-//! The control is on the settings page (`settings.rs`). The choice stays here, in the state
+//! The control is on the settings page (`settings.rs`), where Omarchy's theme is the desktop's. The choice stays here, in the state
 //! folder, not with the settings in the config folder: it is the kit's appearance state, kept
 //! where the other applications on the kit keep theirs.
 
@@ -11,9 +11,8 @@ use std::path::{Path, PathBuf};
 
 use gpui_design_system::appearance::{self, Appearance, Source};
 use gpui_design_system::theme::Shade as KitShade;
-use gpui_design_system::{Segmented, Type as _, palette, presence, space};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, IntoElement, ParentElement, Styled, div, px};
+use gpui_design_system::{Select, SelectOption};
+use gpui_kit::{App, px};
 use serde::{Deserialize, Serialize};
 
 use crate::{config, paths, theme};
@@ -116,10 +115,10 @@ pub fn restore(cx: &mut App) {
     }
 }
 
-/// Uses `kept` at once, and keeps it off the main thread.
-fn choose(kept: Kept, cx: &mut App) {
+/// Uses `kept` at once, and keeps it in the folder `state` off the main thread.
+fn choose(kept: Kept, state: Option<PathBuf>, cx: &mut App) {
     appearance::appear(kept.appearance(), cx);
-    let Some(state) = paths::state() else {
+    let Some(state) = state else {
         return;
     };
     cx.background_executor()
@@ -131,77 +130,39 @@ fn choose(kept: Kept, cx: &mut App) {
         .detach();
 }
 
-/// The control: Omarchy or Gamme, and for Gamme, light or dark. It reads what the kit shows on
-/// every frame, so a choice made elsewhere shows here too.
-pub fn control(cx: &App) -> impl IntoElement {
-    let p = palette(cx);
+/// The control, and what it does in a line: Gamme's colours, dark or light, or the desktop's, offered
+/// only where they can be used. It reads what the kit shows on every frame, so a choice made elsewhere
+/// shows here too. The choice is kept in the folder `state`.
+pub fn control(state: Option<PathBuf>, cx: &App) -> (Select, String) {
     let shown = Kept::of(&appearance::shown(cx));
     let refused = appearance::refused(OMARCHY, cx);
-    let row = |label: &'static str, control: Segmented| {
-        div()
-            .flex()
-            .items_center()
-            .gap(space::MD)
-            .child(div().ui_text().child(label))
-            .child(control)
+    let gamme = |shade| Kept {
+        colours: Colours::Gamme,
+        shade,
     };
-    let colours = Segmented::new(
-        "appearance-colours",
-        "Colours",
-        [("omarchy", "Omarchy"), ("gamme", "Gamme")],
-        match shown.colours {
-            Colours::Omarchy => 0,
-            Colours::Gamme => 1,
-        },
-    )
-    .when(refused.is_some(), |colours| colours.unavailable(0))
-    .on_choose(move |index, _, cx| {
-        let colours = if index == 0 {
-            Colours::Omarchy
-        } else {
-            Colours::Gamme
-        };
-        choose(Kept { colours, ..shown }, cx);
-    });
-    let shade = Segmented::new(
-        "appearance-shade",
-        "Shade",
-        [("light", "Light"), ("dark", "Dark")],
-        match shown.shade {
-            Shade::Light => 0,
-            Shade::Dark => 1,
-        },
-    )
-    .on_choose(move |index, _, cx| {
-        let shade = if index == 0 {
-            Shade::Light
-        } else {
-            Shade::Dark
-        };
-        choose(
-            Kept {
-                colours: Colours::Gamme,
-                shade,
-            },
-            cx,
-        );
-    });
-    let hint =
-        refused.unwrap_or_else(|| "Omarchy follows your desktop's theme as it changes.".into());
-    div()
-        .flex()
-        .flex_col()
-        .gap(space::SM)
-        .child(row("Colours", colours))
-        .child(div().text_size(px(12.5)).text_color(p.faint).child(hint))
-        .child(
-            presence(
-                "appearance-shade-block",
-                shown.colours == Colours::Gamme,
-                row("Shade", shade),
-            )
-            .gap(space::SM),
-        )
+    let desktop = Kept {
+        colours: Colours::Omarchy,
+        ..shown
+    };
+    let mut choices = vec![
+        (gamme(Shade::Dark), SelectOption::new("dark", "Dark")),
+        (gamme(Shade::Light), SelectOption::new("light", "Light")),
+    ];
+    if refused.is_none() || shown == desktop {
+        let option = SelectOption::new("desktop", "As my desktop");
+        choices.push((desktop, option.line("Follows its theme as it changes")));
+    }
+    let line = match refused {
+        Some(why) if shown == desktop => why,
+        Some(_) => "Gamme’s own, dark or light.".to_owned(),
+        None => "Gamme’s own, dark or light, or those of your desktop.".to_owned(),
+    };
+    let chosen = choices.iter().position(|(kept, _)| *kept == shown);
+    let (kept, options): (Vec<_>, Vec<_>) = choices.into_iter().unzip();
+    let select = Select::new("appearance-colours", options, chosen.unwrap_or(0))
+        .width(px(160.))
+        .on_choose(move |index, _, cx| choose(kept[index], state.clone(), cx));
+    (select, line)
 }
 
 #[cfg(test)]

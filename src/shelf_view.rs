@@ -1,28 +1,22 @@
-//! What the pieces of the shelf (`shelf.rs`) look like, on the home screen and on a repository's
-//! page: their rows, here or not, with what is under way for each; their "⋯" menus; the two
-//! dialogs these open, about a piece and to remove one; and the card of a whole repository's
-//! download.
+//! What the pages say of the pieces of the shelf (`shelf.rs`), beside their lists (`piece_list.rs`):
+//! their "⋯" menus; the two dialogs these open, about a piece and to remove one; and the card of the
+//! download of several.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 use gpui_design_system::{
-    Button, Card, Confirm, Icon, ListRow, Menu, Modal, Type as _, icon, palette, space,
+    Button, Card, Confirm, Icon, Menu, Modal, Type as _, icon, palette, space,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::icons;
 use crate::library::Piece;
-use crate::long_card::Room;
-use crate::progress::Glance;
 use crate::progress_bar::ProgressBar;
 use crate::repository::is_gammes;
-use crate::run_end::star_icons;
-use crate::shelf::{Fetch, Place, Row, Shelf, Stand, pieces};
-use crate::tally::grouped;
+use crate::shelf::{Place, Row, Shelf, Stand, pieces};
 
-/// Under this width a row has no room beside its title: what stood there goes under it.
+/// Under this width a page has no room for words beside others.
 const NARROW: Pixels = px(640.);
 
 pub fn is_narrow(window: &Window) -> bool {
@@ -56,30 +50,6 @@ pub fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", (bytes as f64 / 1e6).max(0.1))
 }
 
-/// How many of `rows` are here, and the stars they have, when there is one and the window is not
-/// `narrow`.
-pub fn summary<'a>(rows: impl Iterator<Item = &'a Row>, shelf: &Shelf, narrow: bool) -> String {
-    let (mut here, mut all, mut stars) = (0, 0, 0);
-    for row in rows {
-        all += 1;
-        if let Some(id) = row.stand.piece() {
-            here += 1;
-            stars += shelf
-                .glances
-                .get(id)
-                .map_or(0, |glance| glance.stars.into());
-        }
-    }
-    if narrow {
-        return format!("{here} of {all}");
-    }
-    let downloaded = format!("{here} of {all} downloaded");
-    match stars {
-        0 => downloaded,
-        stars => format!("{downloaded} \u{b7} {stars} of {} stars", all * 3),
-    }
-}
-
 fn named(text: String) -> ElementId {
     ElementId::Name(text.into())
 }
@@ -90,9 +60,10 @@ pub fn id_of((repository, key): &Place) -> String {
 }
 
 /// The name of a row's menu, and what tells it from the row's others: its entries are given once, so
-/// another standing, or another piece, is another menu.
-fn menu_key(name: &str, stand: Option<&Stand>, piece: Option<&str>) -> String {
+/// another standing, or another piece, is another menu; so is one whose download can be stopped.
+fn menu_key(name: &str, stand: Option<&Stand>, piece: Option<&str>, stops: bool) -> String {
     let stand = match stand {
+        _ if stops => "coming",
         Some(Stand::Missing) => "missing",
         Some(Stand::Changed(_)) => "changed",
         _ => "here",
@@ -100,7 +71,8 @@ fn menu_key(name: &str, stand: Option<&Stand>, piece: Option<&str>) -> String {
     format!("{name}-{stand}-{}", piece.unwrap_or_default())
 }
 
-fn row_name(row: &Row) -> String {
+/// What the elements of a row are named by.
+pub fn row_name(row: &Row) -> String {
     format!("row-{}", id_of(&row.place))
 }
 
@@ -150,7 +122,7 @@ impl PieceDialogs {
         Self::menu(this, piece_name(piece), None, Some(piece.id.clone()), cx)
     }
 
-    /// The menu of a row of a level; it changes with where the piece stands.
+    /// The menu of a repository's piece; it changes with where the piece stands.
     pub fn row_menu(this: &Entity<Self>, row: &Row, cx: &mut App) -> Entity<Menu> {
         let here = row.stand.piece().map(str::to_owned);
         let place = Some((row.place.clone(), row.stand.clone()));
@@ -177,20 +149,34 @@ impl PieceDialogs {
         cx: &mut App,
     ) -> Entity<Menu> {
         let stand = row.as_ref().map(|(_, stand)| stand);
-        let key = menu_key(&name, stand, piece.as_deref());
+        let shelf = this.read(cx).shelf.read(cx);
+        let stops = row
+            .as_ref()
+            .is_some_and(|(place, _)| shelf.stoppable(place));
+        let key = menu_key(&name, stand, piece.as_deref(), stops);
         if let Some(menu) = this.read(cx).menus.borrow().get(&key) {
             return menu.clone();
         }
         let (dialogs, this) = (this, this.downgrade());
         let menu = cx.new(|cx| {
             let mut menu = Menu::new(named(format!("{name}-more")), "Actions of this piece", cx);
-            if let Some((place, stand)) = row.clone()
+            if let Some((place, _)) = row.clone().filter(|_| stops) {
+                let this = this.clone();
+                let id = named(format!("{name}-stop"));
+                menu = menu.entry(id, "Stop this download", Some(Icon::Close), move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        this.shelf
+                            .update(cx, |shelf, cx| shelf.stop_one(&place, cx));
+                    })
+                    .ok();
+                });
+            } else if let Some((place, stand)) = row.clone()
                 && !matches!(stand, Stand::Here(_))
             {
                 let this = this.clone();
                 let label = match stand {
-                    Stand::Changed(_) => "Get the new file",
-                    _ => "Download",
+                    Stand::Changed(_) => "Get the new version",
+                    _ => "Keep for offline",
                 };
                 let id = named(format!("{name}-download"));
                 menu = menu.entry(id, label, Some(icons::DOWNLOAD), move |_, cx| {
@@ -261,7 +247,7 @@ impl PieceDialogs {
                     lines: vec![
                         ("Level", level(source.level)),
                         (
-                            "Repository",
+                            "From",
                             if gone {
                                 format!("{name}, removed since")
                             } else {
@@ -278,8 +264,8 @@ impl PieceDialogs {
                 title: piece.title.clone(),
                 composer: piece.composer.clone(),
                 lines: vec![
-                    ("Source", "Imported from a file of yours".to_owned()),
-                    ("Level", "None: only a repository gives one".to_owned()),
+                    ("Source", "A file of yours".to_owned()),
+                    ("Level", "None: only a list of pieces gives one".to_owned()),
                 ],
                 credit: None,
             },
@@ -295,7 +281,7 @@ impl PieceDialogs {
                     composer: entry.composer.clone(),
                     lines: vec![
                         ("Level", level(entry.level)),
-                        ("Repository", source.name().to_owned()),
+                        ("From", source.name().to_owned()),
                         ("Source", entry.source.clone()),
                         ("Licence", entry.licence.clone()),
                     ],
@@ -373,13 +359,13 @@ impl Render for PieceDialogs {
                          can be downloaded again."
                     }
                     (true, false) => {
-                        "Its file leaves this computer, and it cannot be downloaded again: its \
-                         repository was removed, or no longer has it. Its stars and progress are \
+                        "Its file leaves this computer, and it cannot be downloaded again: the \
+                         list it came from was removed, or no longer has it. Its stars and progress are \
                          kept."
                     }
                     (false, _) => {
-                        "The piece leaves your library, with its copy of the file. The file you \
-                         imported it from is not touched."
+                        "The piece leaves Gamme, with its copy of the file. The file you added it \
+                         from is not touched."
                     }
                 },
             ),
@@ -407,6 +393,8 @@ pub fn facts(id: &'static str, lines: &[(&'static str, String)], cx: &App) -> im
         .gap(space::SM)
         .ui_text()
         .text_size(px(13.))
+        // A page gives its text no colour, as a dialog does.
+        .text_color(p.text)
         .children(lines.iter().map(|(what, value)| {
             div()
                 .id(named(format!("{id}-{}", what.to_lowercase())))
@@ -477,7 +465,7 @@ pub fn credit_line(id: &'static str, credit: &str, cx: &App) -> impl IntoElement
 
 /// The inside of a card that says something and offers what to do about it; the buttons go under
 /// the words when there is no room beside them.
-pub fn notice(
+fn notice(
     id: &'static str,
     glyph: Option<Icon>,
     title: impl Into<SharedString>,
@@ -510,7 +498,7 @@ pub fn notice(
         .test_support()
 }
 
-/// How far the download of a whole repository is, or what it did not bring; none without one.
+/// How far the download of several pieces is, or what it did not bring; none without one.
 pub fn job_card(shelf: &Entity<Shelf>, cx: &App) -> Option<Card> {
     let it = shelf.read(cx);
     let job = it.job.as_ref()?;
@@ -569,197 +557,20 @@ pub fn job_card(shelf: &Entity<Shelf>, cx: &App) -> Option<Card> {
     )))
 }
 
-/// The end of a row that was played: its stars.
-fn stars(id: &str, glance: Glance, cx: &App) -> Option<AnyElement> {
-    glance.played.then(|| {
-        div()
-            .id(named(format!("{id}-stars")))
-            .aria_label(format!("{} of 3 stars", glance.stars))
-            .flex()
-            .gap(space::XS)
-            .children(star_icons(glance.stars, cx))
-            .into_any_element()
-    })
-}
-
-/// What a piece here says of its runs: its best score, and when it was played (`whole`), or the
-/// first of the two alone.
-fn played(piece: &Piece, glance: Glance, now: u64, whole: bool) -> String {
-    let when = match piece.last_played {
-        Some(at) => format!("played {}", ago(now, at)),
-        None => "not played yet".to_owned(),
-    };
-    match glance.top {
-        Some((speed, score)) if whole => {
-            format!("best {} at {speed} % \u{b7} {when}", grouped(score))
-        }
-        Some((speed, score)) => format!("best {} at {speed} %", grouped(score)),
-        None => when,
-    }
-}
-
-/// The words under a title: whose it is, then `more` when the row is narrow.
-fn under(who: Option<String>, more: Option<String>) -> Option<String> {
-    match (who, more) {
-        (Some(who), Some(more)) => Some(format!("{who} \u{b7} {more}")),
-        (who, more) => who.or(more),
-    }
-}
-
 /// Whether `held` ([`PieceDialogs::held`]) is the menu of this piece of the library.
 pub fn has_piece_menu(piece: &Piece, held: &str) -> bool {
-    menu_key(&piece_name(piece), None, Some(&piece.id)) == held
+    menu_key(&piece_name(piece), None, Some(&piece.id), false) == held
 }
 
-fn piece_name(piece: &Piece) -> String {
+/// Whether `held` is the menu of this row.
+pub fn has_menu(row: &Row, shelf: &Shelf, held: &str) -> bool {
+    let stops = shelf.stoppable(&row.place);
+    menu_key(&row_name(row), Some(&row.stand), row.stand.piece(), stops) == held
+}
+
+/// What the elements of a piece of the library are named by.
+pub fn piece_name(piece: &Piece) -> String {
     format!("piece-{}", piece.id)
-}
-
-/// Whose a piece of the library is. One with no composer says what its kind gives, which MIDI has
-/// less of.
-fn whose(piece: &Piece) -> Option<&str> {
-    match (&piece.composer, piece.kind.engraved()) {
-        (Some(composer), _) => Some(composer),
-        (None, false) => Some("Falling notes only, no score"),
-        (None, true) => None,
-    }
-}
-
-/// What makes a [`piece_row`] higher than another, for a [`LongCard`](crate::long_card::LongCard):
-/// the line under its title.
-pub fn piece_row_kind(piece: &Piece, narrow: bool) -> u8 {
-    u8::from(narrow || whose(piece).is_some())
-}
-
-/// A piece of the library, on the home screen's first list. `shelf` and `room` are as
-/// [`level_row`]'s; its height follows [`piece_row_kind`] alone.
-pub fn piece_row(
-    piece: &Piece,
-    shelf: &Entity<Shelf>,
-    room: Room,
-    now: u64,
-    narrow: bool,
-    cx: &App,
-) -> ListRow {
-    let glances = &shelf.read(cx).glances;
-    let glance = glances.get(&piece.id).copied().unwrap_or_default();
-    let who = whose(piece).map(str::to_owned);
-    let (shelf, played_id) = (shelf.clone(), piece.id.clone());
-    let id = piece_name(piece);
-    let said = played(piece, glance, now, !narrow);
-    ListRow::new(named(id.clone()), piece.title.clone())
-        .leading(icon(icons::MUSIC).text_color(palette(cx).faint))
-        .when(!narrow, |row| {
-            row.tag(piece.kind.label()).meta(said.clone())
-        })
-        .when_some(under(who, narrow.then_some(said)), |row, line| {
-            row.line(line)
-        })
-        .when_some(stars(&id, glance, cx), |row, stars| row.trailing(stars))
-        .decorate(move |row| room.keep(row))
-        .on_click(move |_, _, cx| {
-            shelf.update(cx, |shelf, cx| shelf.play(&played_id, cx));
-        })
-}
-
-/// Whether `held` ([`PieceDialogs::held`]) is the menu of this row.
-pub fn has_menu(row: &Row, held: &str) -> bool {
-    menu_key(&row_name(row), Some(&row.stand), row.stand.piece()) == held
-}
-
-/// What makes a [`level_row`] higher than another, for a [`LongCard`](crate::long_card::LongCard):
-/// the line under its title, and the tag beside it.
-pub fn level_row_kind(row: &Row, shelf: &Shelf, narrow: bool) -> u8 {
-    let here = row.stand.piece().is_some();
-    let said = here || shelf.fetch(&row.place).is_some();
-    let line = row.composer.is_some() || row.from.is_some() || (narrow && said);
-    u8::from(line) + 2 * u8::from(here && !narrow)
-}
-
-/// A piece of a repository, here or not. `shelf` is the entity its button acts on, `room` the one it
-/// keeps in a long card. Its height follows [`level_row_kind`] alone.
-pub fn level_row(
-    row: &Row,
-    shelf: &Entity<Shelf>,
-    room: Room,
-    now: u64,
-    narrow: bool,
-    cx: &App,
-) -> ListRow {
-    let p = palette(cx);
-    let it = shelf.read(cx);
-    let id = row_name(row);
-    let piece = row
-        .stand
-        .piece()
-        .and_then(|id| it.pieces.iter().find(|piece| piece.id == id));
-    let who = match (&row.composer, &row.from) {
-        (Some(composer), Some(from)) => Some(format!("{composer} \u{b7} {from}")),
-        (composer, from) => composer.clone().or(from.clone()),
-    };
-    let fetch = it.fetch(&row.place);
-    let glance = piece
-        .and_then(|piece| it.glances.get(&piece.id).copied())
-        .unwrap_or_default();
-    let said = match (fetch, piece) {
-        (Some(Fetch::Waiting), _) => Some("waiting".to_owned()),
-        (Some(Fetch::Getting), _) => Some("downloading…".to_owned()),
-        (Some(Fetch::Failed(_)), _) => Some("did not arrive".to_owned()),
-        (None, Some(_)) if matches!(row.stand, Stand::Changed(_)) => Some("new file".to_owned()),
-        (None, Some(piece)) => Some(played(piece, glance, now, !narrow)),
-        (None, None) => None,
-    };
-    // What the row does besides opening its piece.
-    let button = match fetch {
-        Some(Fetch::Getting) if it.stoppable(&row.place) => {
-            Some((Icon::Close, "Stop this download".to_owned(), true))
-        }
-        Some(Fetch::Getting | Fetch::Waiting) => None,
-        Some(Fetch::Failed(why)) => Some((Icon::Restart, format!("Try again: {why}"), false)),
-        None => match row.stand {
-            Stand::Missing => Some((icons::DOWNLOAD, "Download".to_owned(), false)),
-            Stand::Changed(_) => Some((icons::DOWNLOAD, "Get the new file".to_owned(), false)),
-            Stand::Here(_) => None,
-        },
-    };
-    let trailing = match button {
-        Some((glyph, tip, stop)) => {
-            let (shelf, place) = (shelf.clone(), row.place.clone());
-            let button =
-                Button::icon(named(format!("{id}-get")), glyph, tip).on_click(move |_, _, cx| {
-                    shelf.update(cx, |shelf, cx| match stop {
-                        true => shelf.stop_one(&place, cx),
-                        false => shelf.download(&place, false, cx),
-                    });
-                });
-            Some(
-                div()
-                    .id(named(format!("{id}-button")))
-                    // The button's clicks are its own, not the row's, which plays.
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(button)
-                    .into_any_element(),
-            )
-        }
-        None => stars(&id, glance, cx),
-    };
-    let (open, place) = (shelf.clone(), row.place.clone());
-    let missing = row.stand == Stand::Missing;
-    ListRow::new(named(id), row.title.clone())
-        .leading(icon(icons::MUSIC).text_color(p.faint))
-        .when_some(piece.filter(|_| !narrow), |row, piece| {
-            row.tag(piece.kind.label())
-        })
-        .when_some(said.clone().filter(|_| !narrow), |row, said| row.meta(said))
-        .when_some(under(who, said.filter(|_| narrow)), |row, line| {
-            row.line(line)
-        })
-        .when_some(trailing, |row, trailing| row.trailing(trailing))
-        // Not here: its title is fainter than those that are.
-        .decorate(move |row| room.keep(row).when(missing, |row| row.text_color(p.mute)))
-        .on_click(move |_, _, cx| {
-            open.update(cx, |shelf, cx| shelf.open(&place, cx));
-        })
 }
 
 #[cfg(test)]

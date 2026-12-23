@@ -57,7 +57,8 @@ every screen redrawn since §8.1:
 | Clean run | time without a mistake: "3 times without a mistake" |
 | Run | time |
 | Score, engraved | music, or sheet music |
-| Repository | more pieces from the web |
+| Repository | a list; more pieces from the web |
+| Downloaded | kept for offline |
 | MIDI keyboard, input, port | your piano |
 | Slow, 50 % | slowly, half speed |
 | Wait on | the music waits for you |
@@ -306,18 +307,22 @@ kit, not drawn in Gamme. Everything that moves is animated. The theme follows th
 (Omarchy) unless the player chooses one.
 
 Screens: home, choose a piece (the library, the levels, the repositories), the piece (§8.2), play, with the end of a
-run as a dialog over it, settings (MIDI in and out, sound and touch, latency, theme), help (§4.4).
+run as a dialog over it, settings (the piano, the sound, the colours, the goal, the versions), the connection of a piano, About,
+help (§4.4).
 
 ### 8.1 One step at a time
 
 The rules of every screen, chosen from a mockup by the maintainer (#229, #230) and applied one
-screen at a time. The home screen and the page of a piece follow them; the others do as their issues are done, and until
+screen at a time. The home screen, the choice of a piece, its page and the lists of the web follow
+them; the others do as their issues are done, and until
 then the ladder is a column beside the piece (§4.1).
 
 **Hierarchy**
 
 - A screen answers **one question**, in one large sentence at its top, centred, with a line under it
   that says how. The home screen's is "what do I do now?".
+- **A page that is a list** (the pieces, the lists of the web) has its title on the left, 36 px, the
+  way back above it, and no large button. Each thing is in it once.
 - **One large main button** a screen at most (`main_button.rs`). It says what it does in two or three
   words, and those change with what is there: "Start here", "Carry on", "Listen to it".
 - What the sentence is about is in one card, lit from above by the accent (`glow.rs`). The rest is
@@ -360,6 +365,14 @@ their line, it says "bars 9 to 11".
 
 **On the play screen** there is no column at the side: the step is one line near the music, and all
 the steps open on demand.
+
+**A page that is read or set** (`doc_page.rs`: the settings, the connection of a piano, About, the help) has
+its title at the left, 36 px, and a line under it, 17 px, in a column of 860 px, 980 px in a large
+window; then groups of rows, each a few plain words, a line that says what they do, and one control at
+the right. Its way back says where it leads, which is where it was opened from.
+
+**Words**: no technical one where the player reads (MIDI, port, latency, channel). What is chosen is
+named by what it changes: "Where the sound comes from", "Do your notes count as late?".
 
 **The game** (§5) is no mode apart: it is in the guided steps, in what the player chooses alone and in
 the whole piece. Its points and its best score are §5's; how it looks comes with the play screen's own

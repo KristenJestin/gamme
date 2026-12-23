@@ -5,6 +5,8 @@
 //! MIDI in says it when it is asked, never by itself (`midi_in.rs`): it is asked every [`EVERY`]. As the
 //! window opens it has not looked at the ports yet, and none is not said before [`KNOWN`].
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 use gpui_design_system::{Button, Type as _, hoverable, icon, palette};
@@ -12,6 +14,8 @@ use gpui_kit::*;
 
 use crate::display::{self, Display as _, surface};
 use crate::icons;
+use crate::midi_in::{Attached, Keys, MidiIn, Pedal, Played};
+use crate::midi_out::PortInfo;
 
 /// How often MIDI in is asked.
 const EVERY: Duration = Duration::from_millis(250);
@@ -69,6 +73,42 @@ impl PianoHere {
             here: None,
             _look: look,
         }
+    }
+}
+
+/// Whether a key was struck since it was last asked: written on MIDI's threads, read on the window's.
+#[derive(Default)]
+struct Struck(AtomicBool);
+
+impl Keys for Struck {
+    fn played(&self, played: Played, _: &PortInfo) {
+        if played.velocity > 0 {
+            self.0.store(true, Relaxed);
+        }
+    }
+
+    fn pedal(&self, _: Pedal, _: &PortInfo) {}
+}
+
+/// Hears the piano's keys for a page that only says so, for as long as it is kept, and until another
+/// takes them (`MidiIn::attach`).
+pub struct Ear {
+    struck: Arc<Struck>,
+    _attached: Attached,
+}
+
+impl Ear {
+    pub fn new(midi_in: &MidiIn) -> Self {
+        let struck = Arc::new(Struck::default());
+        Self {
+            _attached: midi_in.attach(struck.clone()),
+            struck,
+        }
+    }
+
+    /// Whether a key was struck since this was last asked.
+    pub fn heard(&self) -> bool {
+        self.struck.0.swap(false, Relaxed)
     }
 }
 

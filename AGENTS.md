@@ -71,22 +71,27 @@ tools/commit-message.sh --range origin/dev..HEAD
 | File | What it is |
 |---|---|
 | `main.rs` | The entry: arguments (`--help`, `--version`, `update`, `play`, a piece), the window and its theme |
-| `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help and the settings; the window's toasts |
+| `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help, the settings, the connection of a piano and About; the window's toasts |
 | `home.rs` | The home screen (design §8.1): one piece and one button, by what the library holds and whether a piano is there; the notice without one, the daily goal, the pieces played last, the levels; the update's button (Help goes in a "⋯" menu while one is offered) |
-| `pieces_page.rs` | The page of the pieces, today's lists until it is redrawn: the library's, those of the repositories by level, import (picker, drop); a restart waits for its imports and the downloads |
+| `pieces_page.rs` | "Choose a piece": the pieces by level, then the player's own, the last played first; adding a file (its dialog, the picker, a drop), keeping a level or all of Gamme's pieces here; a restart waits for its imports and the downloads |
+| `piece_list.rs` | The pieces as the pages list them, each once in a list, with what was done of it in words; what a click on one does; the card in two columns that makes and draws only those in view, waiting to be in the kit |
+| `choice_bar.rs`, `notice.rs` | A bar of a few choices, a plain notice with one button: waiting to be in the kit |
 | `piece_page.rs` | The page of a piece, before it is played: be guided, choose the hands or listen, with what was learned of it, its best scores and its stars |
 | `way.rs` | The ways into a piece, pure: what each has the play screen do as it opens (the ladder, the hands, the speed, the bars looped, whether it plays) |
-| `learning.rs` | Where the player stands in the pieces the home screen shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
+| `learning.rs` | Where the player stands in the pieces a page shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
 | `excerpt.rs` | A few bars of a score, engraved apart on one line, or cut out of its page after the clefs of their line, drawn off the main thread at the size of their room |
-| `display.rs` | The display sizes of the typeface, by the room the window has (`Air`), and the top of a page (`Hello`), waiting to be in the kit |
+| `display.rs` | The display sizes of the typeface, by the room the window has (`Air`), and the top of a page (`Hello`, centred, or `Heading`, over a list or a text), waiting to be in the kit |
+| `doc_page.rs` | A page that is read or set (`Doc`), its groups (`Group`) and their rows (`Row`), waiting to be in the kit: the settings, the connection of a piano, About and the help are made of it |
+| `connect.rs` | The page that helps to connect a piano: what to do, and what is found meanwhile (none, one, a key of it heard, unplugged) |
+| `about.rs` | About: what Gamme is made with, by whom, under which licences; the only place that credits the piano's sound |
 | `main_button.rs` | The large main button, one a page at most, waiting to be in the kit |
 | `glow.rs` | The light of the accent behind the main card of a page, waiting to be in the kit |
-| `top_bar.rs` | The top of a page: the mark, then what the page gives |
-| `piano_here.rs` | Whether a piano is connected, one answer for the window; the chip and the notice that say it, waiting to be in the kit |
+| `top_bar.rs` | The top of a page: the mark, or the way back, then what the page gives |
+| `piano_here.rs` | Whether a piano is connected, one answer for the window; the chip and the notice that say it, waiting to be in the kit; what hears a key for a page that only says so (`Ear`) |
 | `week.rs`, `ring.rs` | The seven days of a week with their names, and a ring that fills, waiting to be in the kit |
 | `shelf.rs` | The library and the repositories as the window knows them, one state for the home screen, the page of the pieces and the repositories' pages: what is here, what downloads, their work off the main thread |
-| `shelf_view.rs` | What the shelf's pieces look like: their rows, menus and dialogs (about, remove), the card of a whole repository's download |
-| `repositories_page.rs` | The repositories' pages: their list, adding one (checked, then confirmed), removing one, the page of each |
+| `shelf_view.rs` | What the pages say of the shelf's pieces beside their lists: their menus and dialogs (about, remove), the card of the download of several |
+| `repositories_page.rs` | "More pieces from the web": the repositories, which the player reads as lists, adding one on the page (looked at, then a yes), removing one, the page of each |
 | `repositories.rs` | The repositories in `$XDG_DATA_HOME/gamme/repositories`: Gamme's own (`OWN`) and those added, their lists kept, their pieces downloaded into the library, removal (`docs/repositories.md`) |
 | `repository.rs` | A repository's address and list, checked, pure |
 | `web.rs` | A file fetched from an address from outside: public `https` addresses only, redirects included, bounded |
@@ -96,13 +101,12 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `icons.rs` | The icons Gamme adds to the kit's (Lucide) |
 | `update.rs` | `gamme update`: the channel's latest build, its sum checked, the binary replaced; the same check, notes, download and replacement for the window (`Here`), and the fake releases of the tests |
 | `updates.rs` | Updating from the window: when it looks for a newer build, the download asked for, the channel chosen, the restart, nothing while a piece is open |
-| `update_view.rs` | What it looks like: the dialog of the main screen's button and the settings' Version section |
+| `update_view.rs` | What it looks like: the dialog of the main screen's button and the settings' rows about versions |
 | `progress_bar.rs` | A thin bar that fills, waiting to be in the kit |
-| `long_card.rs` | A card of many rows, the kit's `ListCard` to the pixel, that makes and draws only those in view (the levels and the long first list of the page of the pieces, a repository's page), waiting to be in the kit |
 | `desktop.rs` | The launcher entry and the icon, written by `update` as `install.sh` writes them |
 | `paths.rs` | `$XDG_STATE_HOME/gamme`, `$XDG_CONFIG_HOME/gamme`, `$XDG_CACHE_HOME/gamme`, `$XDG_DATA_HOME`, `$XDG_DATA_HOME/gamme` and the library's folder |
 | `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the notes' names, the check for new versions), written atomically, and the output they choose (`Settings::audio`) |
-| `settings.rs` | The settings page, from the kit's components; the latency's calibration, played along with clicks |
+| `settings.rs` | The settings page, in plain words, a row for each; the latency's calibration, played along with clicks |
 | `touch.rs` | The touch of the player's keys on the built-in piano: the pure velocity curve (light, normal, heavy, fixed), applied before the keys enter `piano.rs`'s ring |
 | `theme.rs` | Gamme's palette, "Nocturne", light and dark, on the kit's tokens |
 | `appearance.rs` | Omarchy's colours or Gamme's: the choice, kept in the state folder, and its control |
@@ -118,7 +122,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `warm_up.rs` | The warm-up on a passage's notes (design §4.5), pure: which notes are asked and in what order, the keys struck for them, those that come back, what was missed or slow |
 | `warm_up_view.rs` | What it looks like on the play screen: its column in the rail's place, what is said of each note, the keyboard, what the score lights |
 | `spelling.rs` | A written note in words, pure: its name (C D E, or do ré mi), its place on the staff, how far a wrong key was |
-| `help.rs` | The help page: how the ladder works, why the notes fade, what needs a teacher; its pictures are the app's own parts, still, and must change with them |
+| `help.rs` | The help page: the words of the play screen in six pictures (the steps, the times without a mistake, the points, the notes that fade, the fingers, the stars), what a teacher adds; the pictures are what the screens show, still, and must change with them |
 | `ladder.rs` | The practice ladder (design §4.1), pure: the steps, the 3 clean runs in a row that pass one, the order the passages are climbed in, going back to an earlier step, the sentence that says where the player stands |
 | `aid.rs` | The aid that fades (design §4.2), pure: how strong the falling notes are at the ladder's step played, how faint and how late a note is at a strength |
 | `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of the piece's parts (staves, or a MIDI file's tracks), the keys played (lit, sounded, kept, handed to the wait), and the ladder's rail beside a piece of the library: what it asks is played, paused or kept from here; the warm-up in their place |
@@ -159,8 +163,7 @@ Besides `src/`:
 - `pieces/`: Gamme's own repository of pieces, read by the app from the `dev` branch
   (`docs/repositories.md`): what is merged there reaches every player.
 - `build.rs`: the version `gamme --version` prints (`docs/releases.md`, "The version").
-- `assets/help/`: the four notes engraved in the help's pictures, at two widths, their glyphs the
-  outlines of Bravura's.
+- `assets/help/`: the hand of the help's picture of the fingers.
 - `assets/brand/`: the mark (the pixel note), alone, in one colour and in the accent.
 - `packaging/linux/`: the desktop entry and the icon (the pixel note on a violet tile, an SVG and
   a PNG at each size), installed by `install.sh` and packaged by `tools/package.sh`. **The mark,

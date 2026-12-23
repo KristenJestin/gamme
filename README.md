@@ -50,22 +50,25 @@ changes as soon as a piano is found.
 
 ## The library
 
-The page of the pieces, "Choose a piece", has all of them. Import a piece with its **Import** button, or drop the file on the window: MusicXML (`.mxl`,
+The page of the pieces, "Choose a piece", has all of them, at five levels, from first pieces to
+advanced. After the levels, **Your pieces** has those you played, the files you added and those with no
+level, the last played first; it is there when you have one. A piece is once in each list. A click on a piece opens its page, downloaded first if it is not here. Beside it is what you did of it:
+its stars and what earned them, or how many of its parts you have learned.
+
+**Add my own music** adds a file, chosen or dropped on the window: MusicXML (`.mxl`,
 `.musicxml`) and MEI are engraved, MIDI (`.mid`, `.midi`) has falling notes only. The file is
 copied, with its title and composer, into `$XDG_DATA_HOME/gamme/library` (`~/.local/share/gamme/library`
-by default). The page lists the pieces, the last played first; a click on one opens its
-page, and a piece is removed from the "⋯" menu of its row, which leaves the original file alone.
+by default). A piece is removed from its "⋯" menu, which shows under the pointer (a right click opens
+it too) and leaves the original file alone.
 A file that is not a score is refused with a sentence that says why. A piece whose own file in the
 library is damaged is not listed: added (or downloaded) again, it takes back the hands and the practice chosen for
 it when they can still be read, and the damaged file is kept beside. If the repository it was downloaded
 from was removed since, add that one back first; if it is still there but no longer lists the piece,
-the piece's file, if you have it, makes a new piece. A piece that was played
-shows its stars and its best score (at the fastest speed that has one) on its row.
+the piece's file, if you have it, makes a new piece.
 
-**By level**, under your pieces, are those of your **repositories**, from level 1 (first pieces) to 5
-(advanced). A click on one downloads it and opens it; its button, or "Download all", only downloads.
-Once here, a piece needs no network. "About this piece…", in its menu, says its source, its
-licence and whom it is owed to.
+Once here, a piece needs no network. **Keep for offline**, in its menu, downloads it without opening
+it; under the list, one button does so for the level and another for all of Gamme's pieces. "About
+this piece…", in its menu, says its source, its licence and whom it is owed to.
 
 Gamme's own pieces are sixty, twelve for each level, all in the public domain and offered one by one
 or all at once; [`docs/pdmx.md`](docs/pdmx.md) says how each was chosen and checked. Their credit:
@@ -77,11 +80,12 @@ or all at once; [`docs/pdmx.md`](docs/pdmx.md) says how each was chosen and chec
 > P. Long, Z. Novack, T. Berg-Kirkpatrick, J. McAuley, *PDMX: A Large-Scale Public Domain MusicXML
 > Dataset for Symbolic Music Processing*, https://arxiv.org/abs/2409.10831.
 
-**Repositories** lists where pieces come from: Gamme's own, there from the start, and those you add
-by their `https` address, which Gamme reads and shows you before you say yes. Removing one keeps
+**More pieces from the web** has the lists the pieces come from: Gamme's own, always there, and those
+you add. Paste the `https` address of one and look at it: Gamme says what it holds, and adds it once you
+say yes. Its pieces then join yours, at their levels. Removing a list keeps
 its downloaded pieces and their progress, unless you choose otherwise. A piece whose file changes
-in its repository keeps its stars, its scores and its ladder. Gamme has not checked the pieces
-of the repositories you add: it takes score files only, each held to the sum its list gives.
+in its list keeps its stars, its scores and its ladder. Gamme has not checked the pieces
+of the lists you add: it takes score files only, each held to the sum its list gives.
 [`docs/repositories.md`](docs/repositories.md) says how to publish one.
 
 What a piece's runs earned is kept in `$XDG_STATE_HOME/gamme/progress` (`~/.local/state/gamme/progress`
@@ -187,10 +191,11 @@ without importing it has no ladder, as nothing is kept of it.
 
 ## The help
 
-**Help**, on the home screen, is one page read in about two minutes: how the ladder works, why the
-falling notes fade and how to bring them back, and what Gamme does not teach (posture, technique,
-pedalling, expression), which needs a teacher or a good video course. **Pieces**, the button at its
-end and `Escape` go back.
+**Help**, on the home screen, is one page read in about two minutes, in six pictures: the eight steps,
+the three times without a mistake, the points and the keys in a row, the falling notes that fade, the
+numbers of the fingers, the three stars. Then it says what Gamme cannot see (how you sit, how your
+hands move) and what needs a teacher. The button at its top says where it goes back to, and `Escape`
+goes there too.
 
 ## Practice
 
@@ -321,8 +326,9 @@ The window does it too: when a newer version is out, an **Update** button comes 
 left of **Settings**, in the place of **Help**, which goes in the "⋯" menu beside them meanwhile. It
 says what is new; nothing is downloaded before you click **Download**, and the new version is used
 the next time Gamme starts, or at once with **Restart now**. Nothing about it shows while a piece is
-open. **Settings**, **Version**, shows the build you run, lets you choose
-Stable or Beta, and turns the check off (it is made when Gamme starts, then every 6 hours).
+open. **Settings**, **Gamme**, shows the version you run; **Try new things early** follows the beta
+channel instead of the stable one, and **Look for new versions** turns the check off (it is made when
+Gamme starts, then every 6 hours).
 
 The beta channel gives the last beta, or the latest stable release when that one is newer; you stay
 on beta either way. Releases, channels, `install.sh` and `gamme update` are described in
@@ -388,10 +394,11 @@ stay silent, until the piece is opened again.
 
 The **settings page** (the Settings button of the home screen) chooses:
 
-- **MIDI**: the output the piece sounds on (the built-in piano until a port is chosen) and the
-  input the keys are read from (every port, or one; the change applies at once), as ALSA lists
-  them, with **Look again** to list a piano plugged in meanwhile, and to connect again to the input
-  chosen, or to every one. A port is kept by its name, not
+- **Your piano**: the input the keys are read from (*Any piano*, every port, or one; the change
+  applies at once, and the line lights up when a key is heard) and **Where the sound comes from**, the
+  output the piece sounds on (*This computer*, the built-in piano, until a port is chosen), as ALSA
+  lists them. The lists follow a piano that comes or goes; **Look again** makes them anew, and
+  connects again to the input chosen, or to every one. A port is kept by its name, not
   by the numbers ALSA changes at each start. Two identical devices (the same name once the numbers
   are gone) are both listed: the first by ALSA's numbers keeps the name, the next ones are
   *Name (2)*, *Name (3)*, and each can be chosen, for the output and the input alike. A name kept
@@ -399,22 +406,30 @@ The **settings page** (the Settings button of the home screen) chooses:
   long as the devices come in the same order, whatever numbers ALSA gives them; ALSA gives a device
   nothing of its own to tell it by, so when the first of two is unplugged the one left is listed
   under the first's name, and *Name (2)* shows as not connected until both are there;
-- **Sound**: which piano the built-in one plays (the table above), and the **touch** of your keys
-  on it: *Light* (the default: soft keys sound louder), *Normal* (the velocity as you play it),
-  *Heavy* (a firmer touch is needed) or *Fixed* (every key at one volume). It shapes the keys you
-  strike on the built-in piano, not the piece and not a MIDI output, whose own touch setting
-  applies; a value this version does not know reads as *Light*;
-- **Latency**: **Calibrate** plays 16 clicks on the output the piece plays on (the built-in piano
+- **Do your notes count as late?**, the latency, shown while a piano is connected: **Measure** plays 16
+  clicks on the output the piece plays on (the built-in piano
   made ready first if it must be); you listen to the first 4, then strike any key with each click.
   The mean of how far your keys land from the clicks, early or late, is your own offset (the sound
   reaching you, your hand, the key coming back): it is kept and taken away when your keys are
   judged. Slips (more than 100 ms from the others) do not count, fewer than 6 keys measure nothing,
-  and what is kept stays within ±250 ms. It needs a MIDI keyboard plugged in, and says which output
-  it measured (the built-in piano when a MIDI output could not be used). A value missing, or one
+  and what is kept stays within ±250 ms. It says which output
+  it measured (this computer when a MIDI output could not be used). A value missing, or one
   this version cannot take, reads as 0;
+- **Sound**: which piano the built-in one plays (the table above), and **How hard you press**, the
+  touch of your keys on it: *Light* (the default: soft keys sound louder), *Normal* (the velocity as you play it),
+  *Heavy* (a firmer touch is needed) or *Fixed* (every key at one volume). It shapes the keys you
+  strike on the built-in piano, not the piece and not a MIDI output, whose own touch setting
+  applies; a value this version does not know reads as *Light*;
+- **On screen**: the **colours**, Gamme's Nocturne, dark or light, or your desktop's (Omarchy's theme,
+  see Brand), and the **note names**, C D E or do ré mi;
 - **Hit effects** (a prototype): their strength (*Off*, the default, *Light*, *Medium* or *Strong*),
   each effect on its own, and a preview whose buttons show each kind on fake judgements;
-- **Colours**: Gamme's Nocturne or Omarchy's theme (see Brand).
+- **Daily goal**: how many minutes a day, or none;
+- **Gamme**: its version and how it is updated (above), and **About**, which says who made the piano's
+  sound, the scores and the typefaces, and under which licences.
+
+Without a piano, **How to connect** opens a page of its own: what to do, and what Gamme finds
+meanwhile, said as it happens: no piano yet, one found, a key of it heard, or unplugged.
 
 The choices apply at once and are kept in `$XDG_CONFIG_HOME/gamme/settings.json` (`~/.config/gamme`,
 the folder `0700`, the file `0600`, written atomically), except the colours, which stay in the state
@@ -443,11 +458,10 @@ The colours are **Nocturne**, as a theme of the design system (`src/theme.rs`), 
 | Paper, the light page | `#F6F5FB` |
 | Night, the dark page | `#13132A` |
 
-On the settings page, **Colours** chooses where the window's colours come from, as it does in the
-other applications on the design system: Gamme (Nocturne, the default, with a **Shade** of its own, light or dark;
-dark until chosen) or Omarchy (the desktop's theme, followed as it changes). Off Omarchy the
-window shows Nocturne whatever is chosen, and the control says why Omarchy is not available. The
-choice applies at once and is kept in `$XDG_STATE_HOME/gamme/appearance.json`.
+On the settings page, **Colours** chooses where the window's colours come from: *Dark* or *Light*, which
+are Nocturne's (dark until chosen), or *As my desktop* (Omarchy's theme, followed as it changes). Off
+Omarchy that last one is not offered; chosen before, the window shows Nocturne and the line says why.
+The choice applies at once and is kept in `$XDG_STATE_HOME/gamme/appearance.json`.
 
 **The game is drawn as the rest**: the falling notes, the keyboard, the judgements' flashes and
 words, the figures of the score, the combo and the accuracy, and the stars (`src/falling.rs`,

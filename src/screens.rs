@@ -1,9 +1,11 @@
 //! The window's screens and the way between them: the home screen, the page of the pieces, the page of
-//! one, a piece played, the repositories' pages, the help and the settings. A piece clicked, wherever it
+//! one, a piece played, the repositories' pages, the help, the settings, the connection of a piano and
+//! About. A piece clicked, wherever it
 //! is listed, opens its page (`piece_page.rs`), where the way to play it is chosen; the home screen's
 //! button goes on with the piece played last without it. The way back of each (or Escape) comes home,
 //! whose library is read again (the piece played is now first); that of the repositories, to the page of
-//! the pieces; that of a piece's page, to where it was opened from.
+//! the pieces; that of a piece's page, of the help, of the settings, of the connection and of About, to
+//! where each was opened from.
 //!
 //! The library and the repositories (`shelf.rs`) are one for the window: a download goes on
 //! whichever screen shows. A piece downloaded to be played opens only from the screens that list
@@ -17,7 +19,10 @@ use std::sync::Arc;
 use gpui_design_system::{Toast, ToastStack, toast};
 use gpui_kit::*;
 
+use crate::about::{self, AboutPage};
+use crate::connect::{self, ConnectPage};
 use crate::daily::{self, Clock, Daily};
+use crate::doc_page::OpenPiano;
 use crate::help::{self, HelpPage};
 use crate::home::{self, Home};
 use crate::library::Piece;
@@ -29,8 +34,9 @@ use crate::pieces_page::{self, PiecesPage};
 use crate::play_screen::{self, Opening, PlayScreen};
 use crate::progress::Store;
 use crate::repositories_page::{self, RepositoriesPage};
-use crate::settings::{self, SettingsPage};
+use crate::settings::{self, Folders, SettingsPage};
 use crate::shelf::{Listen, Play, Shelf};
+use crate::soundfont::Font;
 use crate::update::Here;
 use crate::updates::Updates;
 use crate::way::Way;
@@ -52,18 +58,66 @@ enum Screen {
     },
     Repositories {
         screen: Entity<RepositoriesPage>,
-        _back: Subscription,
+        _asked: [Subscription; 2],
     },
     Help {
         screen: Entity<HelpPage>,
-        _back: Subscription,
+        /// Where it was opened from, as for the three below.
+        from: Box<Screen>,
+        _asked: [Subscription; 2],
     },
     Settings {
         screen: Entity<SettingsPage>,
-        /// Where they were opened from: a piece's page, or the home screen.
         from: Box<Screen>,
-        _back: Subscription,
+        _asked: [Subscription; 4],
     },
+    Connect {
+        screen: Entity<ConnectPage>,
+        from: Box<Screen>,
+        _asked: [Subscription; 3],
+    },
+    About {
+        screen: Entity<AboutPage>,
+        from: Box<Screen>,
+        _asked: [Subscription; 2],
+    },
+}
+
+impl Screen {
+    /// As a way back to it says it.
+    fn name(&self) -> &'static str {
+        match self {
+            Screen::Pieces => "Pieces",
+            Screen::Piece { .. } => "Piece",
+            Screen::Repositories { .. } => "More pieces",
+            Screen::Settings { .. } => "Settings",
+            Screen::Connect { .. } => "Connect your piano",
+            Screen::About { .. } => "About",
+            Screen::Help { .. } => "Help",
+            Screen::Home | Screen::Play { .. } => "Home",
+        }
+    }
+
+    /// What a page that is read or set was opened from.
+    fn from(&self) -> Option<&Screen> {
+        match self {
+            Screen::Help { from, .. }
+            | Screen::Settings { from, .. }
+            | Screen::Connect { from, .. }
+            | Screen::About { from, .. } => Some(from),
+            _ => None,
+        }
+    }
+
+    fn into_from(self) -> Screen {
+        match self {
+            Screen::Help { from, .. }
+            | Screen::Settings { from, .. }
+            | Screen::Connect { from, .. }
+            | Screen::About { from, .. } => *from,
+            _ => Screen::Home,
+        }
+    }
 }
 
 pub struct Screens {
@@ -78,7 +132,9 @@ pub struct Screens {
     toasts: Entity<ToastStack>,
     /// A newer build looked for, said and installed; told when a piece is open.
     updates: Entity<Updates>,
-    _asked: [Subscription; 9],
+    /// Where the settings are kept.
+    folders: Folders,
+    _asked: [Subscription; 12],
 }
 
 impl Screens {
@@ -139,6 +195,13 @@ impl Screens {
             window,
             |this, _, home::OpenPieces(level), window, cx| this.pieces(*level, window, cx),
         );
+        let open_yours = cx.subscribe_in(&home, window, |this, _, home::OpenYours, window, cx| {
+            this.home.update(cx, |home, cx| home.leave(cx));
+            this.pieces
+                .update(cx, |page, cx| page.enter_yours(window, cx));
+            this.screen = Screen::Pieces;
+            cx.notify();
+        });
         let import = cx.subscribe_in(&home, window, |this, _, home::Import(paths), window, cx| {
             this.pieces(None, window, cx);
             let paths = paths.clone();
@@ -150,6 +213,10 @@ impl Screens {
             window,
             |this, _, pieces_page::OpenRepositories, window, cx| this.repositories(window, cx),
         );
+        let pieces_piano =
+            cx.subscribe_in(&pieces, window, |this, _, _: &OpenPiano, window, cx| {
+                this.piano(window, cx)
+            });
         let open_help = cx.subscribe_in(&home, window, |this, _, home::OpenHelp, window, cx| {
             this.help(window, cx)
         });
@@ -157,6 +224,9 @@ impl Screens {
             cx.subscribe_in(&home, window, |this, _, home::OpenSettings, window, cx| {
                 this.settings(window, cx)
             });
+        let open_piano = cx.subscribe_in(&home, window, |this, _, _: &OpenPiano, window, cx| {
+            this.piano(window, cx)
+        });
         Self {
             home,
             pieces,
@@ -166,16 +236,20 @@ impl Screens {
             midi_in,
             toasts,
             updates,
+            folders: Folders::own(),
             _asked: [
                 play,
                 listen,
                 carry_on,
                 open_pieces,
+                open_yours,
                 import,
                 leave_pieces,
                 open_repositories,
+                pieces_piano,
                 open_help,
                 open_settings,
+                open_piano,
             ],
         }
     }
@@ -185,7 +259,7 @@ impl Screens {
         let from = match self.screen {
             Screen::Home => "Home",
             Screen::Pieces => "Pieces",
-            Screen::Repositories { .. } => "Repositories",
+            Screen::Repositories { .. } => "More pieces",
             _ => {
                 toast(Toast::success("Downloaded ").quoted_title(&piece.title), cx);
                 return;
@@ -198,11 +272,9 @@ impl Screens {
         let back = cx.subscribe_in(&screen, window, |this, _, piece_page::Back, window, cx| {
             this.leave_piece(window, cx)
         });
-        let settings = cx.subscribe_in(
-            &screen,
-            window,
-            |this, _, piece_page::OpenSettings, window, cx| this.settings(window, cx),
-        );
+        let piano = cx.subscribe_in(&screen, window, |this, _, _: &OpenPiano, window, cx| {
+            this.piano(window, cx)
+        });
         let open = cx.subscribe_in(
             &screen,
             window,
@@ -215,7 +287,7 @@ impl Screens {
             screen,
             from: Box::new(std::mem::replace(&mut self.screen, Screen::Home)),
             focus,
-            _asked: [back, settings, open],
+            _asked: [back, piano, open],
         };
         cx.notify();
     }
@@ -224,14 +296,33 @@ impl Screens {
     fn leave_piece(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match std::mem::replace(&mut self.screen, Screen::Home) {
             Screen::Piece { from, focus, .. } if !matches!(*from, Screen::Home) => {
-                self.screen = *from;
+                self.return_to(*from, window, cx);
                 if let Some(focus) = focus {
                     window.focus(&focus, cx);
                 }
-                cx.notify();
             }
             _ => self.home(cx),
         }
+    }
+
+    /// Shows again, as it was left, the page another was opened from.
+    fn return_to(&mut self, from: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        match &from {
+            Screen::Pieces => self
+                .pieces
+                .update(cx, |page, cx| page.enter(None, window, cx)),
+            Screen::Piece { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
+            Screen::Repositories { screen, .. } => {
+                screen.update(cx, |page, cx| page.enter(window, cx));
+            }
+            Screen::Help { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
+            Screen::Settings { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
+            Screen::Connect { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
+            Screen::About { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
+            _ => return self.home(cx),
+        }
+        self.screen = from;
+        cx.notify();
     }
 
     /// A piece to be listened to, from `at`: one never played has its page first, as it says how.
@@ -280,9 +371,12 @@ impl Screens {
             window,
             |this, _, repositories_page::Back, window, cx| this.pieces(None, window, cx),
         );
+        let piano = cx.subscribe_in(&screen, window, |this, _, _: &OpenPiano, window, cx| {
+            this.piano(window, cx)
+        });
         self.screen = Screen::Repositories {
             screen,
-            _back: back,
+            _asked: [back, piano],
         };
         cx.notify();
     }
@@ -310,44 +404,152 @@ impl Screens {
     }
 
     fn help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.home.update(cx, |home, cx| home.leave(cx));
-        let screen = cx.new(|cx| HelpPage::new(window, cx));
-        let back = cx.subscribe(&screen, |this, _, help::Back, cx| this.home(cx));
+        let from = self.cover(cx);
+        let screen = cx.new(|cx| HelpPage::new(from, window, cx));
+        let asked = [
+            cx.subscribe_in(&screen, window, |this, _, help::Back, window, cx| {
+                this.leave(window, cx)
+            }),
+            cx.subscribe_in(&screen, window, |this, _, _: &OpenPiano, window, cx| {
+                this.piano(window, cx)
+            }),
+        ];
         self.screen = Screen::Help {
             screen,
-            _back: back,
+            from: Box::new(std::mem::replace(&mut self.screen, Screen::Home)),
+            _asked: asked,
         };
         cx.notify();
+    }
+
+    /// What is said of the piano was clicked: how to connect one when there is none, or the settings.
+    fn piano(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match piano_here::is_here(cx) {
+            Some(false) => self.connect(window, cx),
+            _ => self.settings(window, cx),
+        }
     }
 
     fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.home.update(cx, |home, cx| home.leave(cx));
+        if self.back_to(|it| matches!(it, Screen::Settings { .. }), window, cx) {
+            return;
+        }
+        let from = self.cover(cx);
         let (ports, midi_in) = (self.ports.clone(), self.midi_in.clone());
-        let updates = self.updates.clone();
-        let screen = cx.new(|cx| SettingsPage::new(ports, midi_in, updates, window, cx));
-        let back = cx.subscribe_in(&screen, window, |this, _, settings::Back, window, cx| {
-            this.leave_settings(window, cx)
-        });
+        let (updates, folders) = (self.updates.clone(), self.folders.clone());
+        let screen =
+            cx.new(|cx| SettingsPage::new(from, folders, ports, midi_in, updates, window, cx));
+        let asked = [
+            cx.subscribe_in(&screen, window, |this, _, settings::Back, window, cx| {
+                this.leave(window, cx)
+            }),
+            cx.subscribe_in(
+                &screen,
+                window,
+                |this, _, settings::OpenConnect, window, cx| this.connect(window, cx),
+            ),
+            cx.subscribe_in(
+                &screen,
+                window,
+                |this, _, settings::OpenAbout(font), window, cx| this.about(*font, window, cx),
+            ),
+            cx.subscribe_in(&screen, window, |this, _, _: &OpenPiano, window, cx| {
+                this.piano(window, cx)
+            }),
+        ];
         self.screen = Screen::Settings {
             screen,
             from: Box::new(std::mem::replace(&mut self.screen, Screen::Home)),
-            _back: back,
+            _asked: asked,
         };
         cx.notify();
     }
 
-    /// Back from the settings, to the page of a piece when they were opened from one.
-    fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match std::mem::replace(&mut self.screen, Screen::Home) {
-            Screen::Settings { from, .. } if matches!(*from, Screen::Piece { .. }) => {
-                self.screen = *from;
-                if let Screen::Piece { screen, .. } = &self.screen {
-                    screen.update(cx, |page, cx| page.enter(window, cx));
-                }
-                cx.notify();
-            }
-            _ => self.home(cx),
+    /// The page that helps to connect a piano.
+    fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.back_to(|it| matches!(it, Screen::Connect { .. }), window, cx) {
+            return;
         }
+        let from = self.cover(cx);
+        let (config, midi_in) = (self.folders.config.clone(), self.midi_in.clone());
+        let screen = cx.new(|cx| ConnectPage::new(config, from, midi_in, window, cx));
+        let asked = [
+            cx.subscribe_in(&screen, window, |this, _, connect::Back, window, cx| {
+                this.leave(window, cx)
+            }),
+            cx.subscribe_in(
+                &screen,
+                window,
+                |this, _, connect::OpenSettings, window, cx| this.settings(window, cx),
+            ),
+            cx.subscribe_in(&screen, window, |this, _, _: &OpenPiano, window, cx| {
+                this.piano(window, cx)
+            }),
+        ];
+        self.screen = Screen::Connect {
+            screen,
+            from: Box::new(std::mem::replace(&mut self.screen, Screen::Home)),
+            _asked: asked,
+        };
+        cx.notify();
+    }
+
+    /// About, which credits `font`, the piano chosen.
+    fn about(&mut self, font: Font, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.cover(cx);
+        let screen = cx.new(|cx| AboutPage::new(from, font, window, cx));
+        let asked = [
+            cx.subscribe_in(&screen, window, |this, _, about::Back, window, cx| {
+                this.leave(window, cx)
+            }),
+            cx.subscribe_in(&screen, window, |this, _, _: &OpenPiano, window, cx| {
+                this.piano(window, cx)
+            }),
+        ];
+        self.screen = Screen::About {
+            screen,
+            from: Box::new(std::mem::replace(&mut self.screen, Screen::Home)),
+            _asked: asked,
+        };
+        cx.notify();
+    }
+
+    /// Another page is about to cover the one shown, whose name is given for the way back.
+    fn cover(&self, cx: &mut Context<Self>) -> &'static str {
+        self.home.update(cx, |home, cx| home.leave(cx));
+        if let Screen::Settings { screen, .. } = &self.screen {
+            screen.update(cx, |page, cx| page.leave(cx));
+        }
+        self.screen.name()
+    }
+
+    /// Back from a page that is read or set, to where it was opened from.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let from = std::mem::replace(&mut self.screen, Screen::Home).into_from();
+        self.return_to(from, window, cx);
+    }
+
+    /// Shows the page that `is` the one asked, if it is this one or under it: pages that lead to each
+    /// other do not pile up.
+    fn back_to(
+        &mut self,
+        is: fn(&Screen) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if is(&self.screen) {
+            return true;
+        }
+        let mut pages = std::iter::successors(self.screen.from(), |page| page.from());
+        if !pages.any(is) {
+            return false;
+        }
+        while !is(&self.screen) {
+            self.screen = std::mem::replace(&mut self.screen, Screen::Home).into_from();
+        }
+        let page = std::mem::replace(&mut self.screen, Screen::Home);
+        self.return_to(page, window, cx);
+        true
     }
 
     fn home(&mut self, cx: &mut Context<Self>) {
@@ -379,6 +581,8 @@ impl Render for Screens {
             Screen::Repositories { screen, .. } => screen.clone().into_any_element(),
             Screen::Help { screen, .. } => screen.clone().into_any_element(),
             Screen::Settings { screen, .. } => screen.clone().into_any_element(),
+            Screen::Connect { screen, .. } => screen.clone().into_any_element(),
+            Screen::About { screen, .. } => screen.clone().into_any_element(),
         };
         div().size_full().child(screen).child(self.toasts.clone())
     }
@@ -388,16 +592,21 @@ impl Render for Screens {
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use gpui_design_system::{Identity, Theme};
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{
+        AppContext as _, Modifiers, ScrollDelta, ScrollWheelEvent, SharedString, TestAppContext,
+        VisualTestContext, point, px, size,
+    };
 
     use super::Screens;
     use crate::midi_in::MidiIn;
     use crate::midi_out::testing::FakePorts;
-    use crate::repositories::testing::World;
+    use crate::repositories::OWN;
+    use crate::repositories::testing::{World, score};
+    use crate::settings::Folders;
     use crate::shelf::Shelf;
     use crate::theme;
     use crate::updates::Updates;
@@ -405,6 +614,15 @@ mod tests {
     /// The window on its home screen, on a library with nothing in it, as high as its pages: their
     /// ends are reached without scrolling.
     fn window<'a>(world: &World, cx: &'a mut TestAppContext) -> &'a mut VisualTestContext {
+        window_with(world, &[], cx)
+    }
+
+    /// The same, with these pianos plugged in.
+    fn window_with<'a>(
+        world: &World,
+        pianos: &[&str],
+        cx: &'a mut TestAppContext,
+    ) -> &'a mut VisualTestContext {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
@@ -413,13 +631,188 @@ mod tests {
         let repositories = world.repositories.clone();
         let shelf = cx.new(|cx| Shelf::with(Some(library), Some(repositories), Some(store), cx));
         let updates = cx.new(|cx| Updates::new(None, None, false, cx));
-        let ports = Arc::new(FakePorts::new(&[], &[]));
+        let ports = Arc::new(FakePorts::new(&[], pianos));
         let midi_in = MidiIn::start(ports.clone(), || None);
         let (_, cx) = cx.add_window_view(|window, cx| {
-            Screens::with(shelf, updates, ports, midi_in, window, cx)
+            let mut screens = Screens::with(shelf, updates, ports, midi_in, window, cx);
+            // Nothing of the player's is read or written.
+            screens.folders = Folders::default();
+            screens
         });
         cx.simulate_resize(size(px(1_100.), px(4_000.)));
         cx
+    }
+
+    /// A library with one piece, never played, and the piece's id.
+    fn world_with_a_piece() -> (World, String) {
+        let world = World::new();
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/notes-to-read.musicxml");
+        let piece = world.library().import(&file).unwrap();
+        (world, piece.id)
+    }
+
+    /// Which page shows, by what only it has.
+    fn page_shown(cx: &mut VisualTestContext) -> &'static str {
+        cx.run_until_parked();
+        let pages = [
+            "home-settings",
+            "piece-back",
+            "pieces-back",
+            "repositories-back",
+            "help-back",
+            "settings-back",
+            "connect-back",
+            "about-back",
+        ];
+        let there = |id: &&'static str| cx.update(|window, _| window.try_find(*id).is_some());
+        pages.into_iter().find(there).expect("one of them shows")
+    }
+
+    /// Clicks once what unfolds has, and once it is known whether a piano is there.
+    fn click_settled(cx: &mut VisualTestContext, id: &str) {
+        for _ in 0..4 {
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let id = SharedString::from(id.to_owned());
+        cx.update(|window, cx| window.click(id, cx));
+    }
+
+    /// Each click opens the page beside it, then the ways back show them again, last first: their
+    /// buttons, then Escape.
+    #[track_caller]
+    fn there_and_back(cx: &mut VisualTestContext, way: &[(&str, &'static str)]) {
+        for escape in [false, true] {
+            let mut pages = vec![page_shown(cx)];
+            for (button, page) in way {
+                click_settled(cx, button);
+                assert_eq!(page_shown(cx), *page, "{button} in {way:?}");
+                pages.push(*page);
+            }
+            while let Some(page) = pages.pop() {
+                assert_eq!(page_shown(cx), page, "back in {way:?}");
+                match (pages.is_empty(), escape) {
+                    (true, _) => {}
+                    (false, true) => cx.simulate_keystrokes("escape"),
+                    (false, false) => click_settled(cx, page),
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn how_to_connect_opens_from_each_page_and_goes_back_to_it(cx: &mut TestAppContext) {
+        let (world, piece) = world_with_a_piece();
+        let cx = window(&world, cx);
+        let piece = format!("home-piece-{piece}");
+        let (settings, about) = (
+            ("home-settings", "settings-back"),
+            ("settings-about", "about-back"),
+        );
+        for button in ["no-piano-connect", "piano-chip"] {
+            let connect = (button, "connect-back");
+            there_and_back(cx, &[connect]);
+            there_and_back(cx, &[(piece.as_str(), "piece-back"), connect]);
+        }
+        for button in ["settings-connect", "piano-chip"] {
+            there_and_back(cx, &[settings, (button, "connect-back")]);
+        }
+        let connect = ("piano-chip", "connect-back");
+        there_and_back(cx, &[settings, about, connect]);
+        there_and_back(cx, &[("home-help", "help-back"), connect]);
+        let (pieces, lists) = (
+            ("home-choose", "pieces-back"),
+            ("repositories", "repositories-back"),
+        );
+        there_and_back(cx, &[pieces, connect]);
+        there_and_back(cx, &[pieces, lists, connect]);
+    }
+
+    #[gpui_kit::test]
+    fn about_opens_from_the_settings_and_goes_back_to_them(cx: &mut TestAppContext) {
+        let world = World::new();
+        let cx = window(&world, cx);
+        there_and_back(
+            cx,
+            &[
+                ("home-settings", "settings-back"),
+                ("settings-about", "about-back"),
+            ],
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_settings_and_the_connection_lead_to_each_other_without_piling_up(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        let cx = window(&world, cx);
+        // Opened from the connection, the settings go back to it.
+        there_and_back(
+            cx,
+            &[
+                ("piano-chip", "connect-back"),
+                ("connect-settings", "settings-back"),
+            ],
+        );
+        // Each asked again from the other is the one already open: one way back leaves it.
+        for (first, page, there, other, again) in [
+            (
+                "home-settings",
+                "settings-back",
+                "settings-connect",
+                "connect-back",
+                "connect-settings",
+            ),
+            (
+                "piano-chip",
+                "connect-back",
+                "connect-settings",
+                "settings-back",
+                "settings-connect",
+            ),
+        ] {
+            click_settled(cx, first);
+            click_settled(cx, there);
+            assert_eq!(page_shown(cx), other);
+            click_settled(cx, again);
+            assert_eq!(page_shown(cx), page);
+            cx.simulate_keystrokes("escape");
+            assert_eq!(page_shown(cx), "home-settings");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn with_a_piano_what_is_said_of_it_opens_the_settings(cx: &mut TestAppContext) {
+        let (world, piece) = world_with_a_piece();
+        let cx = window_with(&world, &["Stage Keys MIDI 1 40:0"], cx);
+        // MIDI in looks on a thread of its own.
+        let started = Instant::now();
+        while !cx.update(|window, _| window.try_find_by_label("Piano connected").is_some()) {
+            assert!(started.elapsed() < Duration::from_secs(10), "no piano");
+            std::thread::sleep(Duration::from_millis(2));
+            cx.executor().advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+        }
+        let settings = ("piano-chip", "settings-back");
+        there_and_back(cx, &[settings]);
+        let piece = format!("home-piece-{piece}");
+        there_and_back(cx, &[(piece.as_str(), "piece-back"), settings]);
+        let (pieces, lists) = (
+            ("home-choose", "pieces-back"),
+            ("repositories", "repositories-back"),
+        );
+        there_and_back(cx, &[pieces, settings]);
+        there_and_back(cx, &[pieces, lists, settings]);
+        // From About, the settings are those it was opened from.
+        click_settled(cx, "home-settings");
+        click_settled(cx, "settings-about");
+        click_settled(cx, "piano-chip");
+        assert_eq!(page_shown(cx), "settings-back");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(page_shown(cx), "home-settings");
     }
 
     #[gpui_kit::test]
@@ -449,6 +842,37 @@ mod tests {
             back(cx, "pieces-back");
             assert_eq!(shows(cx), "home-choose");
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_row_of_the_players_pieces_opens_them_the_last_played_first(cx: &mut TestAppContext) {
+        let world = World::new();
+        let library = world.library();
+        let mut ids = Vec::new();
+        for (name, played) in [("never", None), ("before", Some(10)), ("last", Some(20))] {
+            let file = world.home.path().join(format!("{name}.musicxml"));
+            std::fs::write(&file, score(name)).unwrap();
+            let piece = library.import(&file).unwrap();
+            if let Some(at) = played {
+                library.mark_played(&piece.id, at).unwrap();
+            }
+            ids.insert(
+                0,
+                gpui_kit::SharedString::from(format!("piece-{}", piece.id)),
+            );
+        }
+        let cx = window(&world, cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.click("home-all", cx));
+        cx.run_until_parked();
+        let places = cx.update(|window, _| {
+            let place = |id: gpui_kit::SharedString| {
+                let bounds = window.find(id).bounds();
+                (bounds.top(), bounds.left())
+            };
+            ids.into_iter().map(place).collect::<Vec<_>>()
+        });
+        assert!(places.is_sorted(), "{places:?}");
     }
 
     #[gpui_kit::test]
@@ -497,25 +921,60 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn back_from_a_piece_returns_to_the_same_list_at_the_same_place(cx: &mut TestAppContext) {
+        let world = World::new();
+        let keys: Vec<_> = (0..40).map(|key| key.to_string()).collect();
+        let scores: Vec<_> = keys.iter().map(|key| score(key)).collect();
+        let pieces: Vec<_> = keys
+            .iter()
+            .zip(&scores)
+            .map(|(key, bytes)| (key.as_str(), bytes.as_slice()))
+            .collect();
+        world.publish(OWN, &pieces);
+        // Those added are in two lists, their level's having more: the one opened from comes back.
+        for (key, score) in keys.iter().zip(&scores).take(30) {
+            let file = world.home.path().join(format!("{key}.musicxml"));
+            std::fs::write(&file, score).unwrap();
+            world.library().import(&file).unwrap();
+        }
+        let cx = window(&world, cx);
+        cx.simulate_resize(size(px(1_100.), px(700.)));
+        cx.run_until_parked();
+        let end = |cx: &mut VisualTestContext| {
+            cx.simulate_event(ScrollWheelEvent {
+                position: point(px(200.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        end(cx);
+        cx.update(|window, cx| window.click("home-all", cx));
+        cx.run_until_parked();
+        end(cx);
+        let add =
+            |cx: &mut VisualTestContext| cx.update(|window, _| window.find("import").bounds());
+        let before = add(cx);
+        // The last row in view, above the buttons.
+        cx.simulate_click(
+            point(px(200.), before.top() - px(50.)),
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.try_find("piece-back").is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(add(cx), before, "scrolled to where it was");
+        let yours = cx.update(|window, _| window.try_find("keep-level").is_none());
+        assert!(yours, "a level has a button of its own");
+    }
+
+    #[gpui_kit::test]
     fn the_help_opens_from_the_home_screen_and_each_way_back_returns_there(
         cx: &mut TestAppContext,
     ) {
         let world = World::new();
         let cx = window(&world, cx);
-        // Whether the home screen shows, and whether the help does.
-        let shows = |cx: &mut VisualTestContext| {
-            cx.run_until_parked();
-            cx.update(|window, _| ["home-help", "help-end"].map(|id| window.try_find(id).is_some()))
-        };
-        assert_eq!(shows(cx), [true, false]);
-        for back in ["help-back", "help-end", "escape"] {
-            cx.update(|window, cx| window.click("home-help", cx));
-            assert_eq!(shows(cx), [false, true], "before {back}");
-            match back {
-                "escape" => cx.simulate_keystrokes(back),
-                button => cx.update(|window, cx| window.click(button, cx)),
-            }
-            assert_eq!(shows(cx), [true, false], "after {back}");
-        }
+        there_and_back(cx, &[("home-help", "help-back")]);
     }
 }

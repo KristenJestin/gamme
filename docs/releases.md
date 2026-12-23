@@ -357,13 +357,13 @@ sum checked before anything is replaced, no downgrade. `src/updates.rs` says whe
 `src/update_view.rs` what it looks like.
 
 - **It looks** for what a plain `gamme update` would take when it starts, then every 6 hours, and on
-  **Check now** (Settings, Version). **Check for new versions**, there, turns it off (`check_updates`
+  **Check now** (Settings, Gamme). **Look for new versions**, there, turns it off (`check_updates`
   in `settings.json`): no request is made then but by **Check now**. A value it cannot read, or
   settings it cannot read, mean off.
 - **An `Update` button** comes in the main screen's header when there is a newer build, and nothing
   otherwise. It opens a dialog, which never opens by itself: the notes of what this build lacks
   ("What's new" of the stable releases passed on the way and of the build found, less those of the
-  installed build's release), and **Download**. Settings, Version, offers the same.
+  installed build's release), and **Download**. Settings, Gamme, offers the same.
 - **Nothing is downloaded without a click.** The archive is read in memory, no larger than its
   release says, with its progress; **Cancel** stops it, while it waits for another update to end
   too, and nothing was written. Its sum checked, it
@@ -390,9 +390,10 @@ sum checked before anything is replaced, no downgrade. `src/updates.rs` says whe
   the update or since, takes the note's place, so that no loss is said. When the note cannot be
   written either, the next start says nothing. A window of a Gamme from before the note knows nothing
   of it: stable chosen there after the update, and not kept, is the one choice that is not seen.
-- **The channel** is chosen in Settings, Stable or Beta, and remembered as `--channel` does. A build
+- **The channel** is chosen in Settings, beta with **Try new things early** on and stable with it off,
+  and remembered as `--channel` does. A build
   newer than the channel's latest stays until a newer one is out. An alpha follows its branch, and
-  **Use Stable** or **Use Beta** leaves it; another alpha is chosen from the command line.
+  **Tested** (stable) or **Early** (beta) leaves it; another alpha is chosen from the command line.
 - **A local build** is neither checked nor replaced from its window: `gamme update` does it.
 - When `gamme update` replaced the binary while a window was open, the window's next check says that
   build is ready, and downloads nothing over it.
