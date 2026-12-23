@@ -20,6 +20,7 @@ pub const REPEAT: Icon = Icon::Lucide("repeat");
 pub const LADDER: Icon = Icon::Lucide("list-ordered");
 pub const UPDATE: Icon = Icon::Lucide("circle-arrow-down");
 pub const HELP: Icon = Icon::Lucide("circle-question-mark");
+pub const KEYBOARD: Icon = Icon::Lucide("keyboard-music");
 
 gpui_kit::assets::icon_assets!(
     Lucide,
@@ -37,7 +38,8 @@ gpui_kit::assets::icon_assets!(
         Repeat,
         ListOrdered,
         CircleArrowDown,
-        CircleQuestionMark
+        CircleQuestionMark,
+        KeyboardMusic
     ]
 );
 

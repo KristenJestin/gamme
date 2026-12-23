@@ -88,29 +88,32 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `long_card.rs` | A card of many rows, the kit's `ListCard` to the pixel, that makes and draws only those in view (the levels and the long first list of the home screen, a repository's page), waiting to be in the kit |
 | `desktop.rs` | The launcher entry and the icon, written by `update` as `install.sh` writes them |
 | `paths.rs` | `$XDG_STATE_HOME/gamme`, `$XDG_CONFIG_HOME/gamme`, `$XDG_CACHE_HOME/gamme`, `$XDG_DATA_HOME`, `$XDG_DATA_HOME/gamme` and the library's folder |
-| `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the check for new versions), written atomically, and the output they choose (`Settings::audio`) |
+| `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the notes' names, the check for new versions), written atomically, and the output they choose (`Settings::audio`) |
 | `settings.rs` | The settings page, from the kit's components; the latency's calibration, played along with clicks |
 | `touch.rs` | The touch of the player's keys on the built-in piano: the pure velocity curve (light, normal, heavy, fixed), applied before the keys enter `piano.rs`'s ring |
 | `theme.rs` | Gamme's palette, "Nocturne", light and dark, on the kit's tokens |
 | `appearance.rs` | Omarchy's colours or Gamme's: the choice, kept in the state folder, and its control |
 | `engraver.rs` | The one Verovio toolkit of the process, on its own thread; its resources unpacked once into the cache; a piece's pages, timemap, MIDI, written notes, fingerings and slurs |
-| `score.rs` | A piece engraved: its pages, where its measures and notes sit, the cursor at each moment |
+| `score.rs` | A piece engraved: its pages, where its measures and notes sit, how each note is read, the cursor at each moment |
 | `raster.rs` | The pages rasterized (resvg), off the main thread |
-| `score_view.rs` | The score as the play screen holds it, the cursor, the sounding notes and the judgements on their notes drawn over it every frame; the `Playhead` the clock feeds |
+| `score_view.rs` | The score as the play screen holds it, the cursor, the sounding notes and the judgements on their notes drawn over it every frame, or what the warm-up lights; the `Playhead` the clock feeds |
 | `timeline.rs` | The notes of a piece in time, each with its hand, its measure, its engraved note and the finger written on it (from Verovio's MIDI, or a MIDI file's tracks), and where its measures start |
 | `passages.rs` | A piece cut into passages of about 4 measures, along its phrases, then joined two by two (design §4.1), pure: for the practice ladder (`ladder.rs`) |
 | `coach.rs` | What leads the player up the ladder while a piece is played, pure: what the judge says handed to `ladder.rs` (its new runs, its passes over), and what to play, keep or pause of it |
 | `rail.rs` | The rail beside the piece: the ladder's steps, the three boxes of the clean runs, the map of the passages, the way out; what it asks of the play screen is an event |
+| `warm_up.rs` | The warm-up on a passage's notes (design §4.5), pure: which notes are asked and in what order, the keys struck for them, those that come back, what was missed or slow |
+| `warm_up_view.rs` | What it looks like on the play screen: its column in the rail's place, what is said of each note, the keyboard, what the score lights |
+| `spelling.rs` | A written note in words, pure: its name (C D E, or do ré mi), its place on the staff, how far a wrong key was |
 | `help.rs` | The help page: how the ladder works, why the notes fade, what needs a teacher; its pictures are the app's own parts, still, and must change with them |
 | `ladder.rs` | The practice ladder (design §4.1), pure: the steps, the 3 clean runs in a row that pass one, the order the passages are climbed in, going back to an earlier step, the sentence that says where the player stands |
 | `aid.rs` | The aid that fades (design §4.2), pure: how strong the falling notes are at the ladder's step played, how faint and how late a note is at a strength |
-| `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of the piece's parts (staves, or a MIDI file's tracks), the keys played (lit, sounded, kept, handed to the wait), and the ladder's rail beside a piece of the library: what it asks is played, paused or kept from here |
+| `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of the piece's parts (staves, or a MIDI file's tracks), the keys played (lit, sounded, kept, handed to the wait), and the ladder's rail beside a piece of the library: what it asks is played, paused or kept from here; the warm-up in their place |
 | `practice.rs` | Practice: the hands the player plays (the computer plays the others), the player's chords, the judge of the wait (`Waiter`), the A–B loop chosen, or Rework in its place; the ladder's step in the place of all of them while it leads |
 | `judge.rs` | The judge of every note (perfect, good, late, missed, wrong), pure, on the piece's time laid end to end across the loop's passes; `Live` feeds it from the clock, the run's judgements kept in order |
 | `latency.rs` | The latency calibration's clicks and its pure measure, the offset the judge takes away |
 | `tally.rs` | The run's score, combo and accuracy (design §5.2), pure, counted in the piece's order (a miss is said late); what the transport says of them |
 | `stars.rs` | The stars a run earns (design §5.3), pure, from its `Feat` (slowest speed, accuracy, wait, whole piece, aid): for the end of a run and the progress (`progress.rs`) |
-| `progress.rs` | What a piece's runs earned (design §5.4): stars (never lowered), best score per speed, the last 200 runs, the ladder's steps passed per passage, one file per piece in `$XDG_STATE_HOME/gamme/progress`, read leniently and written atomically; the home screen's stars, the end's "New best" |
+| `progress.rs` | What a piece's runs earned (design §5.4): stars (never lowered), best score per speed, the last 200 runs, the ladder's steps passed and the best warm-ups per passage, one file per piece in `$XDG_STATE_HOME/gamme/progress`, read leniently and written atomically; the home screen's stars, the end's "New best" |
 | `run_end.rs` | The end of a run: the measures most missed and Rework's plan (pure), and the dialog that shows them with the stars |
 | `flash.rs` | The judgements on screen, fading (pure), and every colour and size they are drawn with, from the palette |
 | `effects.rs` | The hit effects of the judgements (#48), a prototype off by default: each a pure function of a flash's or a key's age, drawn over the falling notes in at most `MOST` quads, nothing kept or allocated from one frame to the next; the choice, kept in the settings and held as a GPUI global |

@@ -28,6 +28,10 @@ the notes they are for, written for the clefs' tests (`src/score.rs`). CC0.
 `octave-line-voices.musicxml`: two measures of two voices on one staff, under one 8va, written for
 the octave lines' tests (`src/score.rs`). CC0.
 
+`notes-to-read.musicxml`: eight measures in G major for two hands, the first four after a minuet in
+the public domain, then dense chords with accidentals over a left hand that rests, for the warm-up
+on a passage's notes (`src/play_screen.rs`, `src/score.rs`). CC0.
+
 `three-staves.musicxml`: eight measures on three staves, a melody, a middle voice for the left hand
 and a bass that rests in the first four, written by hand for the hands of an engraved piece
 (`src/play_screen.rs`). CC0.

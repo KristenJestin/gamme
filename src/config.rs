@@ -1,19 +1,19 @@
 //! What the player chose in the settings page, kept in `$XDG_CONFIG_HOME/gamme/settings.json`:
 //! which piano the built-in synthesizer plays (its SoundFont), whether the piece goes to a MIDI
 //! output instead, which MIDI input the keys come from, the touch of the player's keys on the
-//! built-in piano, the latency of his keys (`latency.rs`), the hit effects (`effects.rs`), and
-//! whether Gamme looks for a new version (`updates.rs`).
+//! built-in piano, the latency of his keys (`latency.rs`), the hit effects (`effects.rs`), how the
+//! notes are named (`spelling.rs`), and whether Gamme looks for a new version (`updates.rs`).
 //!
 //! The colours are the kit's appearance state and stay in the state folder (`appearance.rs`).
 //!
 //! The file is written beside and renamed over the old one, the folder `0700` and the file `0600`.
 //! Absent, or a key missing: the defaults (the small piano, no MIDI out, every input port, a light
-//! touch, no latency, no effects, new versions looked for).
+//! touch, no latency, no effects, notes named C D E, new versions looked for).
 //!
 //! What this version does not understand is not lost by saving:
 //! - a key it does not know (written by a newer Gamme, or by hand) is kept as it is, in
 //!   [`Settings::extra`];
-//! - a `touch`, a `latency_ms` or `effects` it cannot read is the default for what Gamme does (a
+//! - a `touch`, a `latency_ms`, `effects` or `note_names` it cannot read is the default for what Gamme does (a
 //!   `check_updates` it cannot read is no), but its value in the file is written back as it was
 //!   until the player changes that setting;
 //! - a file it cannot read at all (not JSON, or a `piano`, `midi_out` or `midi_in` of the wrong
@@ -34,6 +34,7 @@ use crate::midi_out::{MidiOut, Ports};
 use crate::paths;
 use crate::player::{Audio, Builtin};
 use crate::soundfont::{self, Font};
+use crate::spelling::NoteNames;
 use crate::touch::Touch;
 
 /// The settings, as they are kept.
@@ -60,6 +61,8 @@ pub struct Settings {
     pub latency_ms: i32,
     /// The hit effects of the judgements, a prototype (#48): off until they are chosen.
     pub effects: Effects,
+    /// How the notes are named: C D E until do ré mi is chosen.
+    pub note_names: NoteNames,
     /// Whether Gamme looks for a new version by itself (`updates.rs`). Missing, it does; a value
     /// that is not yes or no is no: nothing is asked of the network on a doubt.
     #[serde(default = "yes", deserialize_with = "yes_or_no")]
@@ -82,6 +85,7 @@ impl Default for Settings {
             touch: Touch::default(),
             latency_ms: 0,
             effects: Effects::default(),
+            note_names: NoteNames::default(),
             check_updates: true,
             extra: Map::new(),
             unread: Vec::new(),
@@ -90,7 +94,13 @@ impl Default for Settings {
 }
 
 /// The keys read as a default when their value cannot be read.
-const TOLERANT: [&str; 4] = ["touch", "latency_ms", "effects", "check_updates"];
+const TOLERANT: [&str; 5] = [
+    "touch",
+    "latency_ms",
+    "effects",
+    "note_names",
+    "check_updates",
+];
 
 /// A value in the file that was read as something else: `raw` as the file had it, `read_as` what
 /// it came to. The file keeps `raw` for as long as the setting is still `read_as`: the player
@@ -127,6 +137,7 @@ impl Settings {
             "touch" => Some(Value::from(self.touch.id())),
             "latency_ms" => Some(Value::from(self.latency_ms)),
             "effects" => serde_json::to_value(self.effects).ok(),
+            "note_names" => Some(Value::from(self.note_names.id())),
             "check_updates" => Some(Value::from(self.check_updates)),
             _ => None,
         }
@@ -433,6 +444,25 @@ mod tests {
             assert_eq!(settings.piano, "grand", "{text}");
             assert_eq!(settings.midi_in.as_deref(), Some("Keystation 49"), "{text}");
         }
+    }
+
+    #[test]
+    fn the_names_of_the_notes_are_letters_until_chosen_and_one_not_known_is_written_back() {
+        let config = Temp::new("note-names");
+        assert_eq!(read(&config.0).unwrap().note_names, NoteNames::Letters);
+        let kept = Settings {
+            note_names: NoteNames::Syllables,
+            ..Settings::default()
+        };
+        save(&config.0, &kept).unwrap();
+        assert_eq!(read(&config.0).unwrap(), kept);
+
+        std::fs::write(file(&config.0), r#"{"note_names":"numbers"}"#).unwrap();
+        let settings = read(&config.0).unwrap();
+        assert_eq!(settings.note_names, NoteNames::Letters);
+        save(&config.0, &settings).unwrap();
+        let text = std::fs::read_to_string(file(&config.0)).unwrap();
+        assert!(text.contains("\"note_names\": \"numbers\""), "{text}");
     }
 
     #[test]

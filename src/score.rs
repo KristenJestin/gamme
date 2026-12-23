@@ -11,7 +11,8 @@ use std::sync::{Arc, OnceLock};
 
 use resvg::usvg::{self, fontdb, roxmltree};
 
-use crate::engraver::{Engraved, Event, Result};
+use crate::engraver::{Engraved, Event, Result, Spelled};
+use crate::spelling::Accidental;
 
 /// A box on a page, in the page's own units (those of [`Score::page_size`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,8 +107,34 @@ struct Mark {
     measure: usize,
 }
 
+/// How an engraved note is read: its name, and its place on its staff.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    /// 0 (C) to 6 (B).
+    pub letter: u8,
+    /// How many keys its accidental moves it, -2 to 2.
+    pub alter: i8,
+    pub accidental: Accidental,
+    /// How many steps it is above the bottom line of its staff; none when that has not five lines,
+    /// or the note is drawn on another.
+    pub place: Option<i16>,
+    /// How far a step is, up or down the page.
+    pub step: f32,
+    /// The key signature's sign it takes its accidental from.
+    pub sign: Option<Placed>,
+}
+
+/// A sign of a key signature, on its staff.
+struct Sign {
+    system: String,
+    staff: usize,
+    at: Placed,
+}
+
 pub struct Score {
     pages: Vec<usvg::Tree>,
+    /// How each note of `heads` is read, by its engraved id.
+    readings: HashMap<String, Reading>,
     /// Each note the timemap plays, by its engraved id: its head.
     heads: HashMap<String, Placed>,
     measures: Vec<Measure>,
@@ -155,6 +182,7 @@ impl Score {
         }
         let mut score = Self::timeline(&engraved, &parts, &placed);
         score.pages = pages;
+        score.readings = parts.readings(&engraved.spelled, &score.heads, &placed);
         Ok(score)
     }
 
@@ -223,6 +251,7 @@ impl Score {
         let duration = events.last().map_or(0., |event| event.tstamp);
         Self {
             pages: Vec::new(),
+            readings: HashMap::new(),
             heads,
             measures,
             steps,
@@ -246,6 +275,55 @@ impl Score {
     /// [`Timeline::element`]: crate::timeline::Timeline::element
     pub fn head(&self, id: &str) -> Option<Placed> {
         self.heads.get(id).copied()
+    }
+
+    /// How the engraved note `id` is read; none when its score does not name it.
+    pub fn reading(&self, id: &str) -> Option<Reading> {
+        self.readings.get(id).copied()
+    }
+
+    /// The measure `head` is in, across its system.
+    pub fn measure_of(&self, head: Placed) -> Option<&Measure> {
+        let (x, y) = middle(head.area);
+        self.measures.iter().find(|measure| {
+            let area = measure.area;
+            measure.page == head.page
+                && (area.left..=area.right).contains(&x)
+                && (area.top..=area.bottom).contains(&y)
+        })
+    }
+
+    /// What the system of `measure` starts with, before its first note: its clefs and its key
+    /// signature. None when a note is there at once.
+    pub fn start_of_system(&self, measure: &Measure) -> Option<Placed> {
+        let (page, area) = (measure.page, measure.area);
+        let of_system = |other: &&Measure| {
+            other.page == page && other.area.top == area.top && other.area.bottom == area.bottom
+        };
+        let measures = self.measures.iter().filter(of_system);
+        let first = measures.min_by(|a, b| a.area.left.total_cmp(&b.area.left))?;
+        let head = self
+            .heads
+            .values()
+            .filter(|head| {
+                let (x, y) = middle(head.area);
+                head.page == page
+                    && (first.area.left..=first.area.right).contains(&x)
+                    && (area.top..=area.bottom).contains(&y)
+            })
+            .min_by(|a, b| a.area.left.total_cmp(&b.area.left));
+        // Room for the accidental of that note, which is not the signature's.
+        let right = head.map_or(first.area.right, |head| {
+            head.area.left - 1.2 * head.area.width()
+        });
+        (right > first.area.left).then_some(Placed {
+            page,
+            area: Area {
+                left: 0.,
+                right,
+                ..area
+            },
+        })
     }
 
     /// The length of the piece, in ms.
@@ -307,6 +385,11 @@ impl Score {
     }
 }
 
+/// The middle of a box.
+fn middle(area: Area) -> (f32, f32) {
+    ((area.left + area.right) / 2., (area.top + area.bottom) / 2.)
+}
+
 /// The measure `id` starting at `at`: its own width, its system's height.
 fn measure(
     id: &str,
@@ -346,6 +429,19 @@ struct Parts {
     systems: HashMap<String, String>,
     /// Note id to notehead id.
     heads: HashMap<String, String>,
+    /// Note id to the staff of its measure it is in.
+    staves: HashMap<String, Staff>,
+    /// The signs of the key signatures: their ids, each with its staff.
+    signs: Vec<(String, Staff)>,
+}
+
+/// The staff of one measure.
+#[derive(Clone)]
+struct Staff {
+    id: String,
+    /// Its place in the measure, from the top.
+    at: usize,
+    system: String,
 }
 
 impl Parts {
@@ -390,7 +486,45 @@ impl Parts {
             let Some(id) = node.attribute("id") else {
                 continue;
             };
-            if is(node, "measure") {
+            if is(node, "staff") {
+                // Its lines are its own paths, the top one first: the first and the last of five are
+                // given an id, to be placed.
+                let lines: Vec<_> = node
+                    .children()
+                    .filter(|line| line.tag_name().name() == "path")
+                    .collect();
+                if let [top, _, _, _, bottom] = lines[..] {
+                    for (line, name) in [(top, TOP), (bottom, BOTTOM)] {
+                        if line.attribute("id").is_none() {
+                            let at = line.range().start + "<path".len();
+                            edits.push((at..at, format!(" id=\"{id}{name}\"")));
+                        }
+                    }
+                }
+                let above = |class| node.ancestors().find(|above| is(*above, class));
+                let system = above("system").and_then(|system| system.attribute("id"));
+                if let (Some(measure), Some(system)) = (above("measure"), system) {
+                    let staff = Staff {
+                        id: id.to_owned(),
+                        at: measure
+                            .children()
+                            .filter(|staff| is(*staff, "staff"))
+                            .position(|staff| staff == node)
+                            .unwrap_or(0),
+                        system: system.to_owned(),
+                    };
+                    for below in node.descendants() {
+                        let Some(id) = below.attribute("id") else {
+                            continue;
+                        };
+                        if is(below, "note") {
+                            self.staves.insert(id.to_owned(), staff.clone());
+                        } else if is(below, "keyAccid") {
+                            self.signs.push((id.to_owned(), staff.clone()));
+                        }
+                    }
+                }
+            } else if is(node, "measure") {
                 let system = node
                     .ancestors()
                     .find(|above| is(*above, "system"))
@@ -415,6 +549,8 @@ impl Parts {
                 self.heads.insert(id.to_owned(), head_id);
             }
         }
+        // A staff's ids are found before those of what it holds.
+        edits.sort_by_key(|(range, _)| range.start);
         let mut page = String::with_capacity(svg.len() + edits.len() * 24);
         let mut from = 0;
         for (range, text) in edits {
@@ -434,11 +570,90 @@ impl Parts {
                 wanted.extend(self.systems.get(id).cloned());
                 wanted.extend(self.heads.get(id).cloned());
                 wanted.insert(id.clone());
+                if let Some(staff) = self.staves.get(id) {
+                    wanted.extend([TOP, BOTTOM].map(|line| format!("{}{line}", staff.id)));
+                }
             }
         }
+        wanted.extend(self.signs.iter().map(|(id, _)| id.clone()));
         wanted
     }
+
+    /// How each note of `heads` that `spelled` names is read.
+    fn readings(
+        &self,
+        spelled: &HashMap<String, Spelled>,
+        heads: &HashMap<String, Placed>,
+        placed: &HashMap<String, Placed>,
+    ) -> HashMap<String, Reading> {
+        let signs: Vec<Sign> = self
+            .signs
+            .iter()
+            .filter_map(|(id, staff)| {
+                Some(Sign {
+                    system: staff.system.clone(),
+                    staff: staff.at,
+                    at: *placed.get(id)?,
+                })
+            })
+            .collect();
+        let read = |(id, head): (&String, &Placed)| {
+            let spelled = spelled.get(id)?;
+            let staff = self.staves.get(id);
+            let line = |name: &str| {
+                let line = placed.get(&format!("{}{name}", staff?.id))?;
+                Some(middle(line.area).1)
+            };
+            let lines = line(TOP).zip(line(BOTTOM)).filter(|_| !spelled.crossed);
+            // Five lines are eight steps apart, a head two high.
+            let step = lines.map_or(head.area.height() / 2., |(top, bottom)| (bottom - top) / 8.);
+            let (x, y) = middle(head.area);
+            let place = lines
+                .filter(|_| step > 0.)
+                .map(|(_, bottom)| ((bottom - y) / step).round() as i16);
+            // The one written last before the note, on its letter in any octave. A sharp and a flat
+            // are not centred on their line: a flat's body is, under its stem.
+            let sign = staff.filter(|_| place.is_some() && spelled.alter != 0);
+            let sign = sign.and_then(|staff| {
+                let of_letter = |sign: &&Sign| {
+                    let area = sign.at.area;
+                    let line = match spelled.alter < 0 {
+                        true => area.bottom - 1.4 * step,
+                        false => middle(area).1,
+                    };
+                    let steps = ((line - y) / step).round() as i32;
+                    sign.system == staff.system
+                        && sign.staff == staff.at
+                        && sign.at.page == head.page
+                        && area.right <= x
+                        && steps % 7 == 0
+                };
+                let before = signs.iter().filter(of_letter);
+                let last = before.max_by(|a, b| a.at.area.left.total_cmp(&b.at.area.left))?;
+                Some(last.at)
+            });
+            let accidental = match (spelled.written, sign) {
+                (true, _) => Accidental::Written,
+                (false, Some(_)) => Accidental::Signature,
+                (false, None) => Accidental::Carried,
+            };
+            let reading = Reading {
+                letter: spelled.letter,
+                alter: spelled.alter,
+                accidental,
+                place,
+                step,
+                sign: sign.filter(|_| accidental == Accidental::Signature),
+            };
+            Some((id.clone(), reading))
+        };
+        heads.iter().filter_map(read).collect()
+    }
 }
+
+/// What follows a staff's id in those of its top and bottom lines.
+const TOP: &str = "-top-line";
+const BOTTOM: &str = "-bottom-line";
 
 /// Bravura, the font Verovio engraves in, as it ships it. It draws the score's symbols as shapes,
 /// but writes those within a text (a tempo mark's note) as characters of this font, which the page
@@ -634,6 +849,7 @@ mod tests {
             midi: Vec::new(),
             written: HashMap::new(),
             fingers: HashMap::new(),
+            spelled: HashMap::new(),
             slurs: Vec::new(),
         })
         .unwrap()
@@ -663,6 +879,56 @@ mod tests {
                 && close(area.bottom, expected.bottom),
             "{area:?} is not {expected:?}"
         );
+    }
+
+    #[test]
+    fn a_note_says_its_name_its_place_and_where_its_accidental_comes_from() {
+        use Accidental::{Carried, Signature, Written};
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = engraver::Engraver::start(Some(cache.path().join("gamme")));
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let engraved = engraver
+            .engrave(&fixtures.join("notes-to-read.musicxml"))
+            .unwrap();
+        let events = engraved.events.clone();
+        let score = Score::place(engraved).unwrap();
+        // The notes of a moment, from the top of the page down.
+        let read = |event: &Event| {
+            let mut notes: Vec<_> = event
+                .on
+                .iter()
+                .map(|id| {
+                    let (head, read) = (score.head(id).unwrap(), score.reading(id).unwrap());
+                    let said = (read.letter, read.alter, read.place.unwrap());
+                    (head.area.top, said, read.accidental, read.sign)
+                })
+                .collect();
+            notes.sort_by(|a, b| a.0.total_cmp(&b.0));
+            notes
+        };
+        let said = |event: &Event| -> Vec<_> { read(event).iter().map(|note| note.1).collect() };
+        let starts: Vec<&Event> = events.iter().filter(|e| e.measure_on.is_some()).collect();
+        // D over a chord of the left hand: D, B and G.
+        assert_eq!(
+            said(starts[0]),
+            [(1, 0, 6), (1, 0, 11), (6, 0, 9), (4, 0, 7)]
+        );
+        assert_eq!(
+            said(starts[4]),
+            [(3, 1, 8), (1, 0, 6), (6, 0, 4), (5, 0, 3), (4, 0, 2)]
+        );
+        // The F of the chord is the signature's, and says which sign.
+        let (top, _, accidental, sign) = read(starts[4])[0];
+        assert_eq!(accidental, Signature);
+        let sign = sign.unwrap();
+        assert!(sign.area.left < score.head(&starts[4].on[0]).unwrap().area.left);
+        assert!(sign.area.top < top && top < sign.area.bottom, "on its line");
+        // A flat and a natural written on their notes.
+        let written = read(starts[5]);
+        assert_eq!(written[0].1, (2, -1, 7));
+        assert_eq!((written[0].2, written[0].3), (Written, None));
+        assert_eq!(written[3].1, (3, 0, 1));
+        assert_eq!(written[1].2, Carried, "none at all");
     }
 
     #[test]

@@ -409,6 +409,7 @@ mod tests {
                 midi: Vec::new(),
                 written,
                 fingers: HashMap::new(),
+                spelled: HashMap::new(),
                 slurs: self.slurs.clone(),
             })
         }
