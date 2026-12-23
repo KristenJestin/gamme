@@ -1251,6 +1251,191 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// The dance of the fixtures with `new` in the place of `old`.
+    fn dance(old: &str, new: &str) -> String {
+        let dance = std::fs::read_to_string(fixture("short-dance.mei")).unwrap();
+        assert!(dance.contains(old), "{old}");
+        dance.replacen(old, new, 1)
+    }
+
+    /// An MEI score of numbers no score has: refused before Verovio.
+    #[test]
+    fn an_mei_of_numbers_no_score_has_is_refused_before_verovio() {
+        let defined = r#"<staffDef n="1" lines="5" clef.shape="G" clef.line="2"/>"#;
+        let staff = |more: &str| dance("<staffDef n=\"1\"", &format!("<staffDef n=\"1\" {more}"));
+        let track = |number: &str| {
+            let inside = format!("<instrDef midi.track=\"{number}\"/></staffDef>");
+            dance(defined, &defined.replace("/>", &format!(">{inside}")))
+        };
+        let numbered = |number: &str| {
+            dance("<staffDef n=\"1\"", &format!("<staffDef n=\"{number}\""))
+                .replace("<staff n=\"1\"", &format!("<staff n=\"{number}\""))
+        };
+        let first = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let meters = |meters: &str| metered(&dance("", ""), meters);
+        let tremolo = |beams: &str| {
+            let second = r#"<note pname="e" oct="4" dur="4"/>"#;
+            dance(first, &format!("<fTrem {beams}>{first}{second}</fTrem>"))
+        };
+        let sized = |scale: &str| {
+            let beam = r#"<beam><note pname="c" oct="4" dur="8"><artic artic="stacc"/></note><note pname="a" oct="6" dur="16"/><note pname="d" oct="4" dur="16"/></beam><rest dur="4"/>"#;
+            staff(&format!("scale=\"{scale}\""))
+                .replacen(first, beam, 1)
+                .replace("<measure n=\"1\"", "<measure n=\"1\" right=\"rptend\"")
+        };
+        let scores = [
+            ("a track before the first", track("-3")),
+            ("a track far away", track("2000000000")),
+            ("a staff before the first", numbered("-3")),
+            ("a staff far away", numbered("2000000000")),
+            (
+                "a meter in another element",
+                meters(
+                    r#"<meterSigGrp func="alternating"><app><rdg><meterSig count="4" unit="4"/></rdg></app></meterSigGrp>"#,
+                ),
+            ),
+            (
+                "a meter in hexadecimal",
+                meters(
+                    r#"<meterSigGrp func="mixed"><meterSig count="4" unit="0x4"/><meterSig count="4" unit="4"/></meterSigGrp>"#,
+                ),
+            ),
+            ("a staff of no size", sized("0%")),
+            ("a staff too small", sized("1%")),
+            // Verovio reads what is not in hundredths as nothing.
+            ("a size with no sign", sized("75")),
+            ("a size left empty", sized("")),
+            ("a size after a tab", sized("&#9;75%")),
+            ("a size of two points", sized("75.5.5%")),
+            (
+                "a barline without end",
+                dance(
+                    "<measure n=\"1\"",
+                    "<measure n=\"1\" right=\"dotted\" bar.len=\"20000000\"",
+                ),
+            ),
+            (
+                "a meter below zero",
+                dance("meter.unit=\"4\"", "meter.unit=\"-4\""),
+            ),
+            (
+                "a staff of too many lines",
+                dance("lines=\"5\"", "lines=\"2000000000\""),
+            ),
+            ("beams without end", tremolo("beams=\"2000000000\"")),
+            (
+                "floating beams without end",
+                tremolo("beams=\"3\" beams.float=\"2000000000\""),
+            ),
+            (
+                "a note far above",
+                dance(first, r#"<note loc="2000000000" dur="4"/>"#),
+            ),
+            (
+                "a string far away",
+                staff("notationtype=\"tab.guitar\"").replacen(
+                    first,
+                    r#"<tabGrp dur="4"><note tab.course="2000000000" tab.fret="1"/></tabGrp>"#,
+                    1,
+                ),
+            ),
+            (
+                "an image as the score",
+                dance(
+                    "<body>",
+                    "<facsimile type=\"transcription\"><surface/></facsimile><body>",
+                ),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, score) in scores {
+            let engraved = engraved_apart("a.mei", &score);
+            if !matches!(&engraved, Ok(Err(why)) if why.contains("no score has")) {
+                wrong.push((name, engraved));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The meter changes inside a measure: its beats are others than its staff's.
+    #[test]
+    fn an_mei_whose_beats_change_is_repeated_without_doubling() {
+        let first = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let beats = format!(
+            "{first}<meterSig count=\"4\" unit=\"64\"/>{}",
+            "<beatRpt/>".repeat(200)
+        );
+        let engraved = engraved_apart("a.mei", &dance(first, &beats));
+        assert!(matches!(&engraved, Ok(Ok(_))), "{engraved:?}");
+    }
+
+    /// Mensural notation and neumes are said so, whatever says them.
+    #[test]
+    fn an_mei_in_an_old_notation_is_refused() {
+        let first = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let staff = |more: &str| dance("<staffDef n=\"1\"", &format!("<staffDef n=\"1\" {more}"));
+        let whole = dance("", "");
+        let scores = [
+            ("mensural", staff("notationtype=\"mensural\"")),
+            ("white mensural", staff("notationtype=\"mensural.white\"")),
+            ("neumes", staff("notationtype=\"neume\"")),
+            ("a tempus", staff("tempus=\"3\" prolatio=\"2\"")),
+            (
+                "a mensuration",
+                dance(first, &format!("<mensur sign=\"O\"/>{first}")),
+            ),
+            (
+                "a mensuration of the score",
+                dance("<scoreDef ", "<scoreDef mensur.sign=\"C\" "),
+            ),
+            (
+                "a ligature",
+                dance(first, &format!("<ligature>{first}</ligature>")),
+            ),
+            (
+                "a syllable",
+                dance(
+                    first,
+                    &format!(
+                        "<syllable><neume><nc pname=\"c\" oct=\"4\"/></neume></syllable>{first}"
+                    ),
+                ),
+            ),
+            (
+                "a neume alone",
+                dance(first, &format!("<nc pname=\"c\" oct=\"4\"/>{first}")),
+            ),
+            ("a duration", dance("dur=\"4\"", "dur=\"semibrevis\"")),
+            (
+                "no measures",
+                whole
+                    .replace("<measure n=\"1\">", "")
+                    .replace("</measure>", ""),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (name, score) in scores {
+            let engraved = engraved_apart("a.mei", &score);
+            if !matches!(&engraved, Ok(Err(why)) if why.contains("mensural notation or neumes")) {
+                wrong.push((name, engraved));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// What a score has of all that is bounded: read, and as it was.
+    const RICH: &str = r##"<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0"><meiHead><fileDesc><titleStmt><title>All of It</title></titleStmt><pubStmt/></fileDesc></meiHead><music><facsimile><surface><zone xml:id="z" ulx="0" uly="0" lrx="100" lry="100"/></surface></facsimile><body><mdiv><score><scoreDef keysig="2s"><meterSigGrp func="mixed"><meterSig count="2" unit="4"/><meterSig count="4" unit="8"/></meterSigGrp><staffGrp><staffDef n="1" lines="5" clef.shape="G" clef.line="2" scale="75%"><instrDef midi.channel="1" midi.track="1" midi.instrnum="0"/></staffDef><staffDef n="2" lines="5" clef.shape="F" clef.line="4" notationtype="cmn"/></staffGrp></scoreDef><section><measure n="1" facs="#z"><staff n="1"><layer n="1"><beam><note xml:id="a" pname="c" oct="5" dur="8" accid.ges="s"><artic artic="stacc"/><verse n="1"><syl con="d" wordpos="i">la</syl></verse></note><note xml:id="b" pname="d" oct="5" dur="8"><verse n="1"><syl wordpos="t">la</syl></verse></note></beam><tuplet num="3" numbase="2"><note pname="e" oct="5" dur="8"/><note pname="g" oct="5" dur="8"/><note pname="a" oct="5" dur="8"/></tuplet><graceGrp><note grace="acc" pname="b" oct="5" dur="16"/></graceGrp><chord xml:id="c" dur="4"><artic artic="acc"/><note pname="a" oct="4"/><note pname="d" oct="5"/></chord><rest xml:id="r" dur="4"/></layer></staff><staff n="2"><layer n="1"><fTrem beams="3"><note pname="d" oct="3" dur="2"/><note pname="a" oct="3" dur="2"/></fTrem></layer></staff><hairpin form="cres" niente="true" staff="1" startid="#a" endid="#c"/><slur startid="#a" endid="#b"/><dir tstamp="1" staff="1" extender="true" next="#d" xml:id="e">poco</dir><dir xml:id="d" tstamp="3" staff="1">a poco</dir><pedal dir="down" staff="2" tstamp="1"/><octave staff="2" tstamp="1" tstamp2="0m+2" dis="8" dis.place="below"/></measure><measure n="2" right="rptend"><staff n="1"><layer n="1"><note xml:id="f" pname="d" oct="5" dur="2"/><note sameas="#f"/></layer></staff><staff n="2"><layer n="1"><bTrem><note pname="d" oct="3" dur="2" stem.mod="2slash"/></bTrem><clef shape="G" line="2"/><note pname="d" oct="4" dur="2"/></layer></staff></measure></section></score></mdiv></body></music></mei>"##;
+
+    #[test]
+    fn an_mei_of_all_that_is_bounded_is_read() {
+        let keys = "[50, 50, 57, 62, 69, 73, 74, 74, 74, 76, 79, 81, 83]";
+        assert_eq!(engraved_apart("a.mei", RICH), Ok(Ok(keys.into())));
+        // Verovio takes the blanks around a value away.
+        let blank = RICH.replace("scale=\"75%\"", "scale=\" 75% \"");
+        assert_ne!(blank, RICH);
+        assert_eq!(engraved_apart("a.mei", &blank), Ok(Ok(keys.into())));
+    }
+
     /// A voice of its own for each of `count` notes, all after a long silence.
     fn voices(count: usize) -> String {
         let voice = |n| {
