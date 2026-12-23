@@ -321,18 +321,6 @@ jobs:
           GAMME_BIN: ${{ github.workspace }}/target/release/gamme
           GAMME_BUILD_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: tools/test-install.sh
-      # Temporary, for the captures: the sentence is a stable build's, and the alpha is none.
-      - name: The same commit as a stable build, never published
-        env:
-          GAMME_BUILD_VERSION: 0.4.0
-          GAMME_BUILD_CHANNEL: stable
-          GAMME_BUILD_BRANCH: main
-        run: cargo build --release --locked
-      - uses: actions/upload-artifact@v4
-        with:
-          name: capture
-          path: target/release/gamme
-          retention-days: 1
       - if: steps.version.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
