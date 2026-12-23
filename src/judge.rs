@@ -548,6 +548,10 @@ impl Judge {
                 break;
             }
             self.owed.pop_front();
+            // The loop's next pass, owed ahead: cleared since, it is never played.
+            if ended && first.pass > self.pass {
+                continue;
+            }
             self.judge(first, Grade::Missed, None, moment);
         }
         while self
