@@ -53,14 +53,14 @@ const EXPLAINED: [(&str, &str); 6] = [
     (
         "Points, and keys in a row",
         "A right key earns points. Several in a row earn more, up to ten times as much. A wrong key \
-         only starts a new row: the points you have never go down. The whole piece keeps your best \
-         score at each speed.",
+         only starts a new row: the points you have never go down. The whole piece, played with both \
+         hands and without waiting, keeps your best score at each speed.",
     ),
     (
         "The falling notes fade",
         "They show which key comes next, in violet for the right hand and turquoise for the left. As \
-         you learn, they grow fainter, so that you read the notes above them. You can bring them back \
-         at any time.",
+         you learn, they grow fainter, so that you read the notes above them. “More”, at the top, \
+         brings them back at any time.",
     ),
     (
         "Numbers are fingers",
@@ -70,7 +70,7 @@ const EXPLAINED: [(&str, &str); 6] = [
     (
         "Three stars for a piece",
         "One for the whole piece at half speed, two at 75 % speed, three at full speed without the \
-         falling notes. Nine notes out of ten must be right.",
+         falling notes. Nine notes out of ten must be right, and the music does not wait.",
     ),
 ];
 
