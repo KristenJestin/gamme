@@ -2382,8 +2382,6 @@ impl PlayScreen {
         let at = ready.clock.position_ms();
         // What ended is kept first, as when he leaves.
         self.look_at_the_end(cx);
-        // Wrong on purpose, to see a test fail.
-        self.with_transport(|transport, _| transport.forget_recording(), cx);
         self.opening.play = false;
         self.opening.at = if guided { 0. } else { at };
         self.opening.view = self.view;

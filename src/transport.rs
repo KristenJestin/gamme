@@ -279,11 +279,6 @@ impl Transport {
         }
     }
 
-    /// Wrong on purpose, to see a test fail: what was played last is never written.
-    pub fn forget_recording(&mut self) {
-        std::mem::forget(self.recorder.take());
-    }
-
     /// Ends the recording, all of it written.
     #[cfg(test)]
     pub fn stop_recording(&mut self) {
