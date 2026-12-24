@@ -50,13 +50,13 @@ pub struct Press {
     pub finger: Option<u8>,
 }
 
-/// Where a hand is to be put before it plays: its lowest key and its highest, by name, with their fingers.
+/// Where a hand is to be put before it plays: its lowest key with its finger, and its highest by name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Put {
     pub hand: Hand,
     /// The finger, the key's name and the key.
     pub low: (u8, String, u8),
-    pub high: (u8, String),
+    pub high: String,
     /// Whether each finger has the white key next to the last one's.
     pub neighbours: bool,
 }
@@ -186,12 +186,10 @@ fn hand_name(hand: Hand) -> &'static str {
 
 /// Where to put his hands, and the line under it; none when it is not known.
 fn put(now: &Now, first: bool) -> Option<(Vec<(String, Ink)>, String)> {
-    let rest = |put: &Put| {
-        let last = format!("your {} on {}", finger_alone(put.high.0), put.high.1);
-        match put.neighbours {
-            true => format!("Then one finger on each white key, up to {last}."),
-            false => format!("Then the others as the hand shows, up to {last}."),
-        }
+    // Short: a second row over the music in a low window leaves too little height to the hand.
+    let rest = |put: &Put| match put.neighbours {
+        true => format!("Then one finger on each white key up to {}.", put.high),
+        false => "Then the others as the hand shows.".to_owned(),
     };
     match now.put.as_slice() {
         [] => None,
@@ -238,7 +236,7 @@ fn put_in_a_line(now: &Now) -> Option<String> {
         [one] if one.neighbours => format!(
             "Put your {}, then one finger on each white key up to {}.",
             on(one),
-            one.high.1
+            one.high
         ),
         [one] => format!("Put your {}, the others as the hand shows.", on(one)),
         both => {
@@ -626,11 +624,11 @@ mod tests {
     }
 
     /// The right hand on C to G, or another one.
-    fn put_on(hand: Hand, low: (u8, &str, u8), high: (u8, &str), neighbours: bool) -> Put {
+    fn put_on(hand: Hand, low: (u8, &str, u8), high: &str, neighbours: bool) -> Put {
         Put {
             hand,
             low: (low.0, low.1.to_owned(), low.2),
-            high: (high.0, high.1.to_owned()),
+            high: high.to_owned(),
             neighbours,
         }
     }
@@ -639,13 +637,13 @@ mod tests {
     fn before_playing_it_says_where_each_hand_goes() {
         let mut now = first();
         now.plays = false;
-        now.put = vec![put_on(Hand::Right, (1, "C", 72), (5, "G"), true)];
+        now.put = vec![put_on(Hand::Right, (1, "C", 72), "G", true)];
         let said = say(&now);
         assert_eq!(said.sentence(), "Put your right thumb on C");
         assert_eq!(
             said.line,
             "First C right of the middle, left of two black keys. \
-             Then one finger on each white key, up to your little finger on G."
+             Then one finger on each white key up to G."
         );
         // Another start, another finger, farther keys: the key that starts it is said.
         now.guided.as_mut().unwrap().first = false;
@@ -653,11 +651,11 @@ mod tests {
         now.put[0].neighbours = false;
         assert_eq!(
             say(&now).line,
-            "Then the others as the hand shows, up to your little finger on G. \
+            "Then the others as the hand shows. \
              The first note is E, with your middle finger."
         );
         now.put
-            .insert(0, put_on(Hand::Left, (5, "C", 48), (1, "G"), true));
+            .insert(0, put_on(Hand::Left, (5, "C", 48), "G", true));
         let said = say(&now);
         assert_eq!(said.sentence(), "Put both hands on their keys");
         assert!(
