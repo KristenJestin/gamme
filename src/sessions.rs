@@ -325,6 +325,11 @@ impl Recorder {
     ) -> io::Result<Self> {
         let mut writer = Writer::new(store, about, setting.clone())?;
         let (said, heard) = mpsc::channel();
+        #[cfg(test)]
+        if fault("leak") {
+            // The recorder goes, and its thread is never told.
+            std::mem::forget(said.clone());
+        }
         let (writing, over) = async_channel::bounded(1);
         std::thread::Builder::new()
             .name("sessions".into())
@@ -447,6 +452,12 @@ impl Recorder {
     pub fn close(self) -> async_channel::Receiver<()> {
         self.over
     }
+}
+
+/// What goes wrong on purpose in this run of the tests.
+#[cfg(test)]
+fn fault(name: &str) -> bool {
+    std::env::var("PROOF_FAULT").is_ok_and(|fault| fault == name)
 }
 
 /// The file being written.
@@ -620,6 +631,17 @@ impl Writer {
                 self.open = Some(open);
                 drop(turn);
                 self.store.make_room();
+                #[cfg(test)]
+                if fault("hold") {
+                    // The file is there, its first note comes late.
+                    std::thread::sleep(Duration::from_millis(600));
+                }
+                #[cfg(test)]
+                if fault("lose") {
+                    // The file is there, its notes never come.
+                    self.said.clear();
+                    return Ok(());
+                }
             }
             let Some(open) = &mut self.open else {
                 return Ok(());

@@ -151,6 +151,13 @@ struct Unwritten(Vec<async_channel::Receiver<()>>);
 
 impl Global for Unwritten {}
 
+/// What is closed once each session recorded until now is over and all of it is written.
+#[cfg(test)]
+pub fn unwritten(cx: &App) -> Vec<async_channel::Receiver<()>> {
+    let left = cx.try_global::<Unwritten>();
+    left.map(|left| left.0.clone()).unwrap_or_default()
+}
+
 /// A run ended and its end was made: said once, for the play screen to keep it with the piece
 /// (`progress.rs`).
 pub struct Ended(pub Summary);

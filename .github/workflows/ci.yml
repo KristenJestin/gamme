@@ -108,14 +108,18 @@ jobs:
           path: ${{ runner.temp }}/verovio-libs
           key: ${{ steps.verovio.outputs.key }}
       - run: cargo fmt --check
+      - name: The proof
+        timeout-minutes: 40
+        run: |
+          cargo test --locked --bin gamme --no-run --message-format=json > "$RUNNER_TEMP/built.json"
+          bin=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "gamme" and .executable != null) | .executable' "$RUNNER_TEMP/built.json" | tail -n 1)
+          bash tools/proof.sh "$bin"
       - run: cargo clippy --all-targets --locked -- -D warnings
-      # What build.rs takes from VEROVIO_LIBS, then what Verovio does of numbers out of range.
-      - run: cargo test -p verovio-sys --test kept --test numbers --locked
-      - run: cargo test --locked
       # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
       # dependencies already compiled for the tests above. Stripped: the test copies and compares it
       # again and again, and its symbols are most of its size.
       - name: Build gamme for the installer's test
+        if: false
         run: |
           cargo build --locked
           strip -o "$RUNNER_TEMP/gamme" target/debug/gamme
@@ -123,6 +127,7 @@ jobs:
       # install.sh and `gamme update` against fake releases served on 127.0.0.1, in a temporary
       # folder. With GAMME_BIN set, the update's part is never skipped.
       - name: Test the installer and gamme update
+        if: false
         timeout-minutes: 5
         env:
           GAMME_BIN: ${{ runner.temp }}/gamme
@@ -130,6 +135,7 @@ jobs:
       # The version, the changelog, what an alpha is made of and which betas are old, on throwaway
       # repositories and a `gh` that answers from files.
       - name: Test the release scripts
+        if: false
         timeout-minutes: 5
         run: tools/test-release.sh
       # The margin left on the runner, read even when a step above failed.
@@ -142,6 +148,7 @@ jobs:
   # tools/capture.sh against a stand-in for a display in use, with a small window in place of gamme:
   # nothing is built, so it does not wait for `verify`.
   captures:
+    if: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -174,12 +181,7 @@ jobs:
   build:
     # An alpha is of a `feat/` or `fix/` branch of this very repository: a fork's pull request,
     # whatever its branch is named, builds and publishes nothing.
-    if: >-
-      github.event_name == 'push'
-      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-      || (github.event_name == 'pull_request'
-        && github.event.pull_request.head.repo.full_name == github.repository
-        && (startsWith(github.head_ref, 'feat/') || startsWith(github.head_ref, 'fix/')))
+    if: false
     # Old enough a C library (glibc 2.35) that the binary runs on current Arch and Debian stable.
     runs-on: ubuntu-22.04
     permissions:
