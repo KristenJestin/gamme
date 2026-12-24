@@ -1842,21 +1842,50 @@ mod tests {
         ]);
     }
 
+    /// Hairpins from or to nothing, of every short length: one of them starts and ends at the same place
+    /// on the page.
+    fn short_hairpins(form: &str) -> String {
+        let lines: String = (1..1_000)
+            .map(|n| {
+                let end = 1.0 + 0.001 * f64::from(n);
+                format!(
+                    r#"<hairpin staff="1" form="{form}" niente="true" tstamp="1" tstamp2="0m+{end:.3}"/>"#
+                )
+            })
+            .collect();
+        danced(&r#"<note pname="c" oct="4" dur="4"/>"#.repeat(4), &lines)
+    }
+
     #[test]
     fn hairpins_of_an_mei_as_short_as_can_be_are_drawn() {
-        // One of them starts and ends at the same place on the page.
-        let short = |form: &str| {
-            let lines: String = (1..1_000)
-                .map(|n| {
-                    let end = 1.0 + 0.001 * f64::from(n);
-                    format!(
-                        r#"<hairpin staff="1" form="{form}" niente="true" tstamp="1" tstamp2="0m+{end:.3}"/>"#
-                    )
-                })
-                .collect();
-            danced(&r#"<note pname="c" oct="4" dur="4"/>"#.repeat(4), &lines)
-        };
-        assert_drawn(&[("opening", short("cres")), ("closing", short("dim"))]);
+        assert_drawn(&[
+            ("opening", short_hairpins("cres")),
+            ("closing", short_hairpins("dim")),
+        ]);
+    }
+
+    /// No higher than the staff they are under, which is 720 of the page's units.
+    #[test]
+    fn hairpins_of_an_mei_as_short_as_can_be_are_no_higher_than_others() {
+        for form in ["cres", "dim"] {
+            let (engraved, _) = played_mei(short_hairpins(form));
+            let mut heights = Vec::new();
+            for page in &engraved.pages {
+                for hairpin in page.split("class=\"hairpin").skip(1) {
+                    let drawn = hairpin.split("</g>").next().unwrap();
+                    let points = drawn.split("points=\"").skip(1);
+                    let across: Vec<f64> = points
+                        .flat_map(|points| points.split('"').next().unwrap().split_whitespace())
+                        .map(|point| point.split_once(',').unwrap().1.parse().unwrap())
+                        .collect();
+                    let highest = across.iter().copied().fold(f64::MIN, f64::max);
+                    let lowest = across.iter().copied().fold(f64::MAX, f64::min);
+                    heights.push((highest - lowest) as i64);
+                }
+            }
+            let most = heights.iter().copied().max().unwrap();
+            assert!((1..=720).contains(&most), "{form}: {most}");
+        }
     }
 
     #[test]
@@ -1912,12 +1941,35 @@ mod tests {
             ),
             ("after two", danced(&format!("{meter}{notes}{repeats}"), "")),
         ]);
+    }
+
+    #[test]
+    fn more_repeated_beats_than_an_mei_has_are_refused() {
+        let notes = r#"<note pname="c" oct="4" dur="8"/><note pname="e" oct="4" dur="8"/>"#;
         let engraved = engraved_apart(
             "a.mei",
             &danced(&format!("{notes}{}", "<beatRpt/>".repeat(60_000)), ""),
         );
         assert!(
             matches!(&engraved, Ok(Err(why)) if why.contains("no score has")),
+            "{engraved:?}"
+        );
+    }
+
+    /// Each repeats all that is before it, as long as its `@beatdef` says.
+    #[test]
+    fn repeats_of_an_mei_that_each_take_all_before_are_refused() {
+        let chord = r#"<chord dur="4"><note pname="c" oct="4"/><note pname="e" oct="4"/><note pname="g" oct="4"/><note pname="b" oct="4"/></chord>"#;
+        let repeats = |count: u32| -> String {
+            (0..count)
+                .map(|n| format!("<beatRpt beatdef=\"{}\"/>", 1 << n))
+                .collect()
+        };
+        let score = |count| danced(&format!("{chord}{}", repeats(count)), "");
+        assert_drawn(&[("a few", score(4))]);
+        let engraved = engraved_apart("a.mei", &score(20));
+        assert!(
+            matches!(&engraved, Ok(Err(why)) if why.contains("its repeated beats never end")),
             "{engraved:?}"
         );
     }

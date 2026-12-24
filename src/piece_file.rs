@@ -656,7 +656,7 @@ fn mei_makes_sense(document: &Document) -> bool {
     const LAST: i64 = 1_000;
     /// The most slashes that repeat a beat: all that is played before one is looked through for it. As
     /// many as are written for a MusicXML score (`build.rs` of verovio-sys).
-    const MAX_REPEATED: usize = 10_000;
+    const MAX_REPEATED: usize = 10_000_000;
 
     /// Whether Verovio can count with what an attribute says.
     fn holds(element: &str, attribute: &str, value: &str) -> bool {
