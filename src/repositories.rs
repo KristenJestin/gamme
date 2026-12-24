@@ -23,7 +23,7 @@ use crate::library::{self, Library, Piece, Source, Spot};
 use crate::progress::Store;
 use crate::repository::{Address, AddressError, Entry, LIST, List, MAX_LIST, is_gammes, message};
 use crate::web::{self, Cancel, Web};
-use crate::{config, paths, piece_file};
+use crate::{config, paths, piece_file, sessions};
 
 /// Where Gamme's own pieces are: the `pieces/` folder of its Git repository, as `dev` has it, so
 /// that they can change without a new version of the app.
@@ -371,6 +371,8 @@ pub struct Repositories {
     root: PathBuf,
     library: Library,
     store: Option<Store>,
+    /// The sessions recorded of the pieces: they go with the pieces' progress.
+    sessions: Option<sessions::Store>,
     web: Arc<dyn Web>,
 }
 
@@ -384,12 +386,11 @@ impl Repositories {
     /// The repositories of the data folder, `None` when there is no home to keep them in.
     pub fn open(library: Library) -> Option<Self> {
         let web = Arc::new(web::Curl::default());
-        Some(Self::at(
-            paths::repositories()?,
-            library,
-            Store::open(),
-            web,
-        ))
+        let at = Self::at(paths::repositories()?, library, Store::open(), web);
+        Some(Self {
+            sessions: sessions::Store::open(),
+            ..at
+        })
     }
 
     pub fn at(root: PathBuf, library: Library, store: Option<Store>, web: Arc<dyn Web>) -> Self {
@@ -397,6 +398,7 @@ impl Repositories {
             root,
             library,
             store,
+            sessions: None,
             web,
         }
     }
@@ -632,13 +634,16 @@ impl Repositories {
         let _turn = turn();
         // Dropped before they are done, they put back all they took.
         let (mut pieces, mut progress) = (None, None);
+        let (mut sessions, mut ids) = (None, Vec::new());
         if leaving != Leaving::All {
-            // Both turns before anything is touched.
+            // Every turn before anything is touched.
             let removal = pieces.insert(self.library.removal()?);
             if let (Leaving::Nothing, Some(store)) = (leaving, &self.store) {
                 progress = Some(store.forgetting()?);
             }
-            let mut ids = Vec::new();
+            if let (Leaving::Nothing, Some(store)) = (leaving, &self.sessions) {
+                sessions = Some(store.erasing()?);
+            }
             for piece in self.library.list() {
                 if piece
                     .source
@@ -673,6 +678,14 @@ impl Repositories {
         }
         if let Some(progress) = progress {
             progress.done();
+        }
+        // Last: erased, they do not come back.
+        if let Some(sessions) = sessions {
+            for id in &ids {
+                if let Err(error) = sessions.erase(id) {
+                    eprintln!("gamme: the sessions of a piece removed are not erased: {error}");
+                }
+            }
         }
         Ok(())
     }
@@ -1052,12 +1065,14 @@ pub(crate) mod testing {
         pub fn new() -> Self {
             let home = tempfile::tempdir().unwrap();
             let web = Arc::new(Fake::default());
-            let repositories = Repositories::at(
+            let mut repositories = Repositories::at(
                 home.path().join("data/gamme/repositories"),
                 Library::at(home.path().join("data/gamme/library")),
                 Some(Store::at(&home.path().join("state/gamme"))),
                 web.clone(),
             );
+            let sessions = home.path().join("data/gamme/sessions");
+            repositories.sessions = Some(sessions::Store::at(sessions));
             Self {
                 home,
                 web,
@@ -1834,6 +1849,49 @@ mod tests {
         }
     }
 
+    /// A session of this piece, a bar long.
+    fn play(world: &World, id: &str) {
+        let store = world.repositories.sessions.clone().unwrap();
+        let about = sessions::About {
+            piece: id.into(),
+            ..Default::default()
+        };
+        let mut recorder = sessions::Recorder::start(store, about, Default::default()).unwrap();
+        recorder.bar(0);
+        recorder.close().recv_blocking().unwrap_err();
+    }
+
+    fn sessions_of(world: &World, id: &str) -> usize {
+        let store = world.repositories.sessions.as_ref().unwrap();
+        store.past(id, None, |ms| ms).unwrap().sessions.len()
+    }
+
+    #[test]
+    fn the_sessions_of_a_repository_s_pieces_go_with_their_progress_alone() {
+        for leaving in [Leaving::All, Leaving::Progress, Leaving::Nothing] {
+            let world = World::new();
+            world.publish(ADDRESS, &[("1", &score("1"))]);
+            let repository = world.add();
+            world.all(&repository);
+            let piece = world.library().list().remove(0);
+            let own = world.home.path().join("mine.musicxml");
+            fs::write(&own, score("mine")).unwrap();
+            let own = world.library().import(&own).unwrap();
+            play(&world, &piece.id);
+            play(&world, &own.id);
+
+            world.repositories.remove(&repository, leaving).unwrap();
+            let left = usize::from(leaving != Leaving::Nothing);
+            assert_eq!(sessions_of(&world, &piece.id), left, "{leaving:?}");
+            assert_eq!(sessions_of(&world, &own.id), 1);
+        }
+    }
+
+    #[test]
+    fn no_piece_is_lost_when_another_gamme_holds_the_sessions() {
+        stopped(Leaving::Nothing, Stop::Held(SESSIONS));
+    }
+
     /// What keeps a removal from being whole.
     #[derive(Clone, Copy, Debug)]
     enum Stop {
@@ -1847,6 +1905,7 @@ mod tests {
 
     const LIBRARY: &str = "data/gamme/library";
     const PROGRESS: &str = "state/gamme/progress";
+    const SESSIONS: &str = "data/gamme/sessions";
 
     /// A removal that `stop` stops leaves every file as it was, and is made whole once asked again.
     fn stopped(leaving: Leaving, stop: Stop) {
@@ -1855,6 +1914,8 @@ mod tests {
         let repositories = &mut world.repositories;
         repositories.library = repositories.library.clone().waiting(soon);
         repositories.store = repositories.store.clone().map(|store| store.waiting(soon));
+        let sessions = repositories.sessions.clone();
+        repositories.sessions = sessions.map(|store| store.waiting(soon));
         world.publish(ADDRESS, &[("1", &score("1")), ("2", &score("2"))]);
         let repository = world.add();
         world.all(&repository);
@@ -1862,6 +1923,7 @@ mod tests {
         assert_eq!(pieces.len(), 2);
         for piece in &pieces {
             world.store().record(&piece.id, run(4_200)).unwrap();
+            play(&world, &piece.id);
         }
         let before = world.files();
 

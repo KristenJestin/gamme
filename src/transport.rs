@@ -25,6 +25,9 @@
 //! followed here too, the play screen saying what it shows.
 //!
 //! A run the practice ladder leads (`rail.rs`) has no end and earns no star.
+//!
+//! All of what is played of a piece of the library, and what the judge says of it, is told to its
+//! recorder ([`Transport::record`], `sessions.rs`), which never makes the window wait.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -36,11 +39,12 @@ use crate::clock::{Wait, one_wrap};
 use crate::coach::Drive;
 use crate::daily;
 use crate::flash::{self, Flashes};
-use crate::judge::{Judgement, Live, PlayedBy};
+use crate::judge::{Grade, Judgement, Live, PlayedBy};
 use crate::midi_in::{MidiIn, Played};
 use crate::player::{Player, Sound};
 use crate::practice::{self, Choice, Playing, Practice};
 use crate::run_end::{self, Summary};
+use crate::sessions::{self, Recorder};
 use crate::soundfont::Stage;
 use crate::tally::Tally;
 use crate::timeline::PartHand;
@@ -68,6 +72,9 @@ struct End {
 }
 
 pub struct Transport {
+    /// Keeps what is played, note by note; none for a file that is no piece of the library. Before the
+    /// player, which takes its time to close: what is left to write is written meanwhile.
+    recorder: Option<Recorder>,
     player: Player,
     /// Each measure's name as the score prints it, in the order of play; empty for a piece with
     /// no score, whose measures are counted.
@@ -110,8 +117,19 @@ pub struct Transport {
     end: Option<End>,
     /// The hands the piece was heard with, to its end, with no keyboard: said until it plays again.
     heard: Option<Playing>,
+    /// The step the ladder plays, or played last, as it is recorded.
+    step: Option<sessions::Step>,
+    /// Where the clock stood at the last look, if it played.
+    stood_ms: Option<f64>,
     _refresh: Task<()>,
 }
+
+/// The sessions not all written yet, each closed once it is: they outlive the piece, and the app
+/// quitting waits for them.
+#[derive(Default)]
+struct Unwritten(Vec<async_channel::Receiver<()>>);
+
+impl Global for Unwritten {}
 
 /// A run ended and its end was made: said once, for the play screen to keep it with the piece
 /// (`progress.rs`).
@@ -172,6 +190,8 @@ impl Transport {
         // The app quitting does not drop the entities: a MIDI output is closed here, its keys
         // let go, or a note would go on sounding on the piano after the window is gone.
         cx.on_app_quit(|this, _| {
+            // First, to be written meanwhile ([`Transport::record`] waits for it).
+            this.recorder = None;
             this.player.shutdown(QUIT_WAIT);
             async {}
         })
@@ -187,6 +207,7 @@ impl Transport {
             &player.clock,
         );
         Self {
+            recorder: None,
             player,
             names,
             practice,
@@ -211,7 +232,125 @@ impl Transport {
             aided_run: 0,
             end: None,
             heard: None,
+            step: None,
+            stood_ms: None,
             _refresh: refresh,
+        }
+    }
+
+    /// Records what is played from now on. The bars' names are given to `about` here. The app quitting
+    /// waits for what is left to write, for as long as GPUI lets it, though the piece may be gone: a
+    /// window closed takes it along before the app quits.
+    pub fn record(
+        &mut self,
+        store: sessions::Store,
+        about: sessions::About,
+        cx: &mut Context<Self>,
+    ) {
+        let bars = self.names().iter().map(ToString::to_string).collect();
+        // Nothing to say where each bar is played once, nor when they are not the ones played.
+        let repeats = about.written.len() == self.player.timeline.measure_count()
+            && about.written.iter().zip(0..).any(|(bar, at)| *bar != at);
+        let written = if repeats { about.written } else { Vec::new() };
+        let about = sessions::About {
+            bars,
+            written,
+            ..about
+        };
+        match Recorder::start(store, about, self.setting()) {
+            Ok(recorder) => {
+                if !cx.has_global::<Unwritten>() {
+                    App::on_app_quit(cx, |cx| {
+                        let left = std::mem::take(&mut cx.default_global::<Unwritten>().0);
+                        async move {
+                            for over in left {
+                                over.recv().await.ok();
+                            }
+                        }
+                    })
+                    .detach();
+                }
+                let left = &mut cx.default_global::<Unwritten>().0;
+                left.retain(|over| !over.is_closed());
+                left.push(recorder.over());
+                self.recorder = Some(recorder);
+            }
+            Err(error) => eprintln!("gamme: what is played is not recorded: {error}"),
+        }
+    }
+
+    /// Ends the recording, all of it written.
+    #[cfg(test)]
+    pub fn stop_recording(&mut self) {
+        if let Some(recorder) = self.recorder.take() {
+            recorder.close().recv_blocking().ok();
+        }
+    }
+
+    /// The step the ladder is about to play.
+    pub fn set_step(&mut self, step: Option<sessions::Step>) {
+        self.step = step;
+    }
+
+    /// How the piece is played now, as it is recorded.
+    fn setting(&self) -> sessions::Setting {
+        let (practice, clock) = (&self.practice, &self.player.clock);
+        let piano = practice.keyboard();
+        let measure = |index: usize| u32::try_from(index).unwrap_or(u32::MAX);
+        let spans = practice.spans();
+        let spans = spans.as_slice().iter();
+        sessions::Setting {
+            // Without a piano, those he would play.
+            hands: match piano {
+                true => practice.judged(),
+                false => practice.playing(),
+            },
+            speed: clock.speed().percent(),
+            wait: clock.wait() != Wait::Off,
+            piano,
+            looped: spans
+                .map(|&(first, last)| (measure(first), measure(last)))
+                .collect(),
+            step: self.step.clone().filter(|_| practice.led().is_some()),
+        }
+    }
+
+    fn tell_setting(&mut self) {
+        if self.recorder.is_some() {
+            let setting = self.setting();
+            if let Some(recorder) = &mut self.recorder {
+                recorder.set(setting);
+            }
+        }
+    }
+
+    /// Tells the measure the piece is in, once it moves on: a step that waits plays from the moment it
+    /// is shown, and stands there.
+    fn tell_bar(&mut self) {
+        let clock = &self.player.clock;
+        let stands = clock.playing().then(|| clock.position_ms());
+        let before = std::mem::replace(&mut self.stood_ms, stands);
+        let moved = stands
+            .zip(before)
+            .is_some_and(|(now, before)| now != before);
+        if let Some(recorder) = self.recorder.as_mut().filter(|_| moved) {
+            let measure = clock.measure(&self.player.timeline);
+            recorder.bar(u32::try_from(measure).unwrap_or(u32::MAX));
+        }
+    }
+
+    /// A key that is not for the judge nor the wait: it only started the step.
+    pub fn pass_over(&mut self, played: Played) {
+        self.tell_unjudged(played);
+    }
+
+    /// A key the judge said nothing of.
+    fn tell_unjudged(&mut self, played: Played) {
+        if let Some(recorder) = &mut self.recorder {
+            let ms = self.player.clock.placed_at(played.at).ms;
+            let measure = self.player.timeline.measure_at(ms);
+            let measure = u32::try_from(measure).unwrap_or(u32::MAX);
+            recorder.unjudged(played.key, played.velocity, played.at, measure, ms);
         }
     }
 
@@ -230,7 +369,9 @@ impl Transport {
         if let Some(judge) = &mut self.judge {
             judge.tick(&self.player.clock);
         }
-        let judged = self.catch_up();
+        let judged = self.catch_up(None);
+        self.tell_setting();
+        self.tell_bar();
         self.follow_aid();
         self.look_for_the_end(cx) || judged || ended || heard
     }
@@ -346,7 +487,7 @@ impl Transport {
         if !judge.ended() {
             return false;
         }
-        let judged = self.catch_up();
+        let judged = self.catch_up(None);
         self.follow_aid();
         self.look_for_the_end(cx) || judged
     }
@@ -374,6 +515,7 @@ impl Transport {
         let before = PlayedBy::now(&self.player.clock);
         let changed = change(&mut self.practice, &mut self.player);
         self.look_at_the_end(before, cx);
+        self.tell_setting();
         changed
     }
 
@@ -535,8 +677,9 @@ impl Transport {
         &self.flashes
     }
 
-    /// Counts and flashes what the judge said since the last time; whether it said anything.
-    fn catch_up(&mut self) -> bool {
+    /// Counts, records and flashes what the judge said since the last time, the key just `struck` if
+    /// one was; whether it said anything.
+    fn catch_up(&mut self, struck: Option<Played>) -> bool {
         let run = self.judge.as_ref().map_or(self.tally_run, Live::runs);
         if run != self.tally_run {
             self.bank();
@@ -545,7 +688,19 @@ impl Transport {
         let Some(judge) = &self.judge else {
             return false;
         };
-        let new = self.tally.follow(judge.runs(), judge.run().judgements());
+        let said = judge.run().judgements();
+        let new = self.tally.follow(judge.runs(), said);
+        if let Some(recorder) = &mut self.recorder {
+            let notes = self.player.timeline.notes();
+            for (at, judgement) in (said.len() - new.len()..).zip(new) {
+                let early = judge.run().early(at);
+                let note = judgement.note.or(early.map(|early| early.note));
+                let hand = note.and_then(|note| notes.get(note)).map(|note| note.hand);
+                let struck = struck.filter(|_| judgement.grade != Grade::Missed);
+                let struck = struck.map(|played| (played.velocity, played.at));
+                recorder.judged(judgement, early, judge.runs(), hand, struck);
+            }
+        }
         let now = Instant::now();
         let mut flashes = self.flashes.borrow_mut();
         for judgement in new {
@@ -565,10 +720,12 @@ impl Transport {
     /// A key from MIDI in, for the judge and the wait. The judge reads the clock first: the
     /// wait's release moves it on.
     pub fn key(&mut self, played: Played, cx: &mut Context<Self>) {
-        if let Some(judge) = &mut self.judge {
-            judge.key(played, &self.player.clock);
+        let judge = self.judge.as_mut();
+        let said = judge.and_then(|judge| judge.key(played, &self.player.clock));
+        let judged = self.catch_up(Some(played));
+        if said.is_none() {
+            self.tell_unjudged(played);
         }
-        let judged = self.catch_up();
         let released =
             self.practice
                 .key(played.key, played.velocity, played.at, &self.player.clock);
@@ -728,6 +885,10 @@ impl Transport {
             end.run = u64::MAX;
             end.shown = false;
         }
+        if let Some(recorder) = &mut self.recorder {
+            recorder.judge_anew();
+        }
+        self.tell_setting();
     }
 
     /// A wait that cannot be had (listening, no keyboard) is not turned on.

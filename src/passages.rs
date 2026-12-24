@@ -98,6 +98,13 @@ pub fn of_engraved(engraved: &Engraved) -> Vec<Vec<Passage>> {
     levels(cuts, &played.written)
 }
 
+/// The written measure each measure is, in the order of play, from 0: the same one each time it is
+/// repeated.
+pub fn written(engraved: &Engraved) -> Vec<u32> {
+    let written = Played::of(engraved).written.into_iter();
+    written.map(|measure| measure as u32).collect()
+}
+
 /// [`of_engraved`], for a MIDI piece: its measures are counted, nothing marks them.
 pub fn of_midi(timeline: &Timeline) -> Vec<Vec<Passage>> {
     if timeline.notes().is_empty() {

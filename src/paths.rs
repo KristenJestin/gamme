@@ -30,6 +30,11 @@ pub fn repositories() -> Option<PathBuf> {
     Some(data()?.join("repositories"))
 }
 
+/// `$XDG_DATA_HOME/gamme/sessions`: what was played of each piece, note by note.
+pub fn sessions() -> Option<PathBuf> {
+    Some(data()?.join("sessions"))
+}
+
 /// `$XDG_CACHE_HOME/gamme`: what Gamme can make again (Verovio's resources).
 pub fn cache() -> Option<PathBuf> {
     Some(folder("XDG_CACHE_HOME", ".cache")?.join("gamme"))
