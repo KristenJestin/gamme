@@ -541,9 +541,7 @@ impl Judge {
                 let early = self.early_for(key, line, &moment);
                 let wrong = self.wrong(key, line, &moment);
                 let at = self.run.judgements.len() - 1;
-                self.run
-                    .early
-                    .extend(early.filter(|_| cfg!(any())).map(|early| (at, early)));
+                self.run.early.extend(early.map(|early| (at, early)));
                 wrong
             });
         };

@@ -65,7 +65,7 @@ const MISS_SAID: Duration = Duration::from_millis(400);
 /// How long after a piano went Gamme may still think it there: how often its ports are looked at
 /// (`midi_out::WATCH_EVERY`), and the window's own ticks. What was said missed meanwhile could not be
 /// struck.
-const UNPLUG_SEEN: Duration = Duration::ZERO;
+const UNPLUG_SEEN: Duration = Duration::from_millis(250);
 
 /// How long what is not written yet is tried again once the piece is left, and how often.
 const LAST_TRY: Duration = Duration::from_secs(5);

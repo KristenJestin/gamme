@@ -247,7 +247,7 @@ impl Transport {
             ..about
         };
         match Recorder::start(store, about, self.setting()) {
-            Ok(recorder) => self.recorder = Some(recorder).filter(|_| cfg!(any())),
+            Ok(recorder) => self.recorder = Some(recorder),
             Err(error) => eprintln!("gamme: what is played is not recorded: {error}"),
         }
     }

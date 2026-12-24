@@ -641,9 +641,7 @@ impl Repositories {
             if let (Leaving::Nothing, Some(store)) = (leaving, &self.store) {
                 progress = Some(store.forgetting()?);
             }
-            if let (Leaving::Nothing, Some(store)) =
-                (leaving, self.sessions.as_ref().filter(|_| cfg!(any())))
-            {
+            if let (Leaving::Nothing, Some(store)) = (leaving, &self.sessions) {
                 sessions = Some(store.erasing()?);
             }
             for piece in self.library.list() {
