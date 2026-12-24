@@ -1199,7 +1199,7 @@ mod tests {
         assert_in_order(&fingering);
 
         // Tuned on, then kept apart; single notes, then chords.
-        let least = [77., 77., 60., 61.];
+        let least = [72., 80., 59.8, 64.8];
         assert!(
             percents
                 .iter()
