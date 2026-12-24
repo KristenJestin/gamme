@@ -174,7 +174,9 @@ impl Tally {
             grade: judgement.grade,
             timed: judgement.timed,
             // The judge says a note's passes in their order.
-            first: judgement.note.is_some_and(|note| self.notes.insert(note)),
+            first: judgement
+                .note
+                .is_some_and(|note| judgement.timed && self.notes.insert(note)),
             after: Standing::default(),
         };
         // From the end: what comes late is never far behind.
@@ -399,6 +401,29 @@ mod tests {
         assert_eq!(standing.accuracy(), Some(50));
         // Each time earns its points: 100 and 200, the miss, then 100 and 200.
         assert_eq!((standing.score, standing.combo), (600, 2));
+    }
+
+    /// A loop shorter than a note's window: struck for the next pass before it is said missed.
+    #[test]
+    fn a_miss_said_after_the_next_pass_is_still_the_first_time() {
+        let made = [judged(Good, 1, 0.), judged(Missed, 0, 0.)];
+        let mut tally = Tally::of(&made[..1]);
+        assert_eq!(tally.standing().accuracy(), Some(100));
+        tally.follow(0, &made);
+        assert_eq!(tally.standing().accuracy(), Some(0));
+        assert_eq!(tally.standing().notes, 1);
+    }
+
+    #[test]
+    fn a_note_waited_for_the_first_time_stays_out_of_the_accuracy() {
+        let made = [
+            untimed(Perfect, 0.),
+            judged(Missed, 0, 500.),
+            judged(Perfect, 1, 0.),
+        ];
+        let standing = Tally::of(&made).standing();
+        assert_eq!((standing.notes, standing.waited), (1, 1));
+        assert_eq!(standing.accuracy(), Some(0));
     }
 
     #[test]

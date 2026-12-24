@@ -750,9 +750,6 @@ impl Transport {
         let before = PlayedBy::now(&self.player.clock);
         self.player.pause();
         self.look_at_the_end(before, cx);
-        if let Some(judge) = &mut self.judge {
-            judge.tick(&self.player.clock);
-        }
         self.catch_up(None);
     }
 
@@ -2053,6 +2050,50 @@ mod tests {
         });
     }
 
+    /// Slower, the window of the note at the pause is shorter in the piece.
+    #[gpui_kit::test]
+    fn the_wait_and_a_speed_seen_on_a_pause_alone_cost_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            clock.play();
+            play_notes(t, 0..5, cx);
+            go_to(&clock, 2_700);
+            clock.pause();
+            t.set_wait(true, cx);
+            t.set_speed(50, cx);
+            t.look(cx);
+            t.set_speed(100, cx);
+            t.set_wait(false, cx);
+            clock.play();
+            t.key(struck(&clock, 65), cx);
+            play_out(t, 6, cx);
+            assert_a_best(t);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn no_best_shows_once_notes_are_passed_over_until_the_piece_is_played_again(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            clock.play();
+            play_notes(t, 0..3, cx);
+            assert_eq!(t.best_speed(), Some(100));
+            clock.seek_ms(2_500.);
+            t.look(cx);
+            assert_eq!(t.best_speed(), None, "two notes were passed over");
+            play_out(t, 5, cx);
+            assert_eq!(t.best_speed(), None);
+            clock.seek_ms(0.);
+            clock.play();
+            t.look(cx);
+            assert_eq!(t.best_speed(), Some(100), "another run");
+        });
+    }
+
     #[gpui_kit::test]
     fn the_wait_on_for_less_than_a_tick_leaves_no_best_score(cx: &mut TestAppContext) {
         let (view, cx) = transport(cx);
@@ -2161,10 +2202,18 @@ mod tests {
     /// The id of a piece of the library.
     const PIECE: &str = "0123456789abcdef01234567";
 
-    /// A step of the guide, its second note of three left out; the falling notes are hidden once its
-    /// time has run out, before a tick sees it, and another step starts. What was counted, and the
-    /// keys recorded as missed.
-    fn missed_as_a_step_starts(cx: &mut TestAppContext) -> (Counted, Vec<u8>) {
+    /// The falling notes are hidden, and another step starts.
+    fn another_step(t: &mut Transport, drive: &Drive, cx: &mut Context<Transport>) {
+        t.set_aid(false);
+        t.drive(drive, cx);
+    }
+
+    /// A step of the guide, its second note of three left out; `then` is done once its time has run
+    /// out, before a tick sees it. What was counted, and the keys recorded as missed.
+    fn missed_right_before(
+        cx: &mut TestAppContext,
+        then: fn(&mut Transport, &Drive, &mut Context<Transport>),
+    ) -> (Counted, Vec<u8>) {
         cx.executor().allow_parking();
         let home = tempfile::tempdir().unwrap();
         let store = sessions::Store::at(home.path().join("sessions"));
@@ -2204,8 +2253,7 @@ mod tests {
             t.look(cx);
             assert_eq!(t.earned().longest, 2, "the note between is not missed yet");
             go_to(&clock, 1_360);
-            t.set_aid(false);
-            t.drive(&drive, cx);
+            then(t, &drive, cx);
             t.stop_recording();
             t.earned()
         });
@@ -2222,15 +2270,21 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_note_missed_right_before_a_step_starts_ends_the_row(cx: &mut TestAppContext) {
-        let (counted, _) = missed_as_a_step_starts(cx);
+        let (counted, _) = missed_right_before(cx, another_step);
         assert_eq!(counted.longest, 1, "the miss is not counted");
         assert_eq!(counted.points, 300, "no point is taken away");
     }
 
     #[gpui_kit::test]
     fn a_note_missed_right_before_a_step_starts_is_recorded(cx: &mut TestAppContext) {
-        let (_, missed) = missed_as_a_step_starts(cx);
+        let (_, missed) = missed_right_before(cx, another_step);
         assert_eq!(missed, [61], "the miss is not recorded");
+    }
+
+    #[gpui_kit::test]
+    fn a_note_missed_right_before_the_guide_is_left_is_recorded(cx: &mut TestAppContext) {
+        let (_, missed) = missed_right_before(cx, |t, _, cx| t.leave_ladder(cx));
+        assert_eq!(missed, [61], "no tick saw it");
     }
 
     /// The first measure played twice, looped, then the piece to its end.

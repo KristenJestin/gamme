@@ -450,7 +450,8 @@ impl Judge {
     /// it: going on from here, the run is not the whole piece.
     pub fn skipped(&self) -> bool {
         let owes = |index| self.owed.iter().any(|owed| owed.index == index);
-        (0..self.next.index).any(|index| !self.said[index] && !owes(index))
+        let before = self.run.is_empty();
+        before && (0..self.next.index).any(|index| !self.said[index] && !owes(index))
     }
 
     /// The loop's start and end, in ms of the piece, for measures `first` to `last` (both
