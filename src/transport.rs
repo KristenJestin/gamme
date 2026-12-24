@@ -679,6 +679,8 @@ impl Transport {
     pub fn play_again(&mut self, cx: &mut Context<Self>) {
         self.look_if_stopped(cx);
         if self.end_exercise(cx) {
+            // The whole piece, though he had repeated bars before the exercise.
+            self.practice.clear_loop(&self.player);
             // A run of its own: nothing of the exercise is in it.
             self.player.clock.seek_ms(0.);
             self.judge_anew(self.new_judge());

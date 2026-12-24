@@ -2503,7 +2503,7 @@ impl PlayScreen {
                     choice: before.choice,
                     heard: before.heard,
                     speed: before.speed,
-                    looped: None,
+                    looped: before.looped(),
                     plays: false,
                 };
                 (free, 0.)
@@ -3348,7 +3348,8 @@ impl PlayScreen {
                 .then_some(self.brought_back),
             show: ready.score.as_ref().map(|_| self.view.index()),
             // A score without a note has no part to give.
-            mixed_up: !ready.timeline.parts().is_empty(),
+            // Other hands are another piece to play: the run the exercise is of would be gone.
+            mixed_up: !exercise && !ready.timeline.parts().is_empty(),
             // They are of the keys he presses.
             effects: (practice.keyboard() && practice.playing() != Playing::Listen)
                 .then(|| effects::current(cx).on()),
@@ -10764,6 +10765,53 @@ mod tests {
         assert_eq!(backs.get(), 0);
         table.press("escape");
         assert_eq!((backs.get(), runs_kept(&table)), (1, 1));
+    }
+
+    /// Bars he had repeated before the run ended, 2 and 3.
+    fn an_exercise_after_a_repeat(cx: &mut TestAppContext) -> Table<'_> {
+        let mut table = at_an_end_with_hard_bars(cx, false);
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| {
+            t.repeat((1, 2), cx);
+            t.rework(cx);
+        });
+        table.tick();
+        assert!(table.playing() && exercising(&mut table));
+        assert_eq!(
+            table.clock().looped().as_slice(),
+            HARD.map(|bar| (bar, bar))
+        );
+        table
+    }
+
+    #[gpui_kit::test]
+    fn the_whole_piece_after_an_exercise_goes_round_no_bars_he_had_repeated(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = an_exercise_after_a_repeat(cx);
+        for _ in 0..3 {
+            round(&mut table, false);
+        }
+        assert!(table.has("play-passed"));
+        table.press("space");
+        table.tick();
+        assert!(table.playing() && !exercising(&mut table));
+        assert!(table.clock().looped().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn the_bars_he_had_repeated_are_back_after_an_exercise_stopped_or_the_settings(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = an_exercise_after_a_repeat(cx);
+        let settings = late(&mut table);
+        table
+            .screen
+            .update(table.cx, |screen, cx| screen.take_settings(settings, cx));
+        let again = table.screen.read_with(table.cx, |s, _| s.opening().again);
+        assert_eq!(again.and_then(|free| free.looped), Some((1, 2)));
+        table.click("play-stop-repeating");
+        assert_eq!(heard(&mut table).1, Some((1, 2)));
     }
 
     #[gpui_kit::test]

@@ -278,6 +278,19 @@ pub struct Before {
     b: Option<usize>,
 }
 
+impl Before {
+    /// The bars he had chosen to repeat, the first and the last.
+    pub fn looped(&self) -> Option<(usize, usize)> {
+        in_order(self.a, self.b)
+    }
+}
+
+/// The first and last measures of a loop of these ends, once both are chosen.
+fn in_order(a: Option<usize>, b: Option<usize>) -> Option<(usize, usize)> {
+    let (a, b) = a.zip(b)?;
+    Some((a.min(b), a.max(b)))
+}
+
 /// Rework, as it is played.
 struct Rework {
     plan: Plan,
@@ -477,8 +490,7 @@ impl Practice {
 
     /// The loop's first and last measures, once both are chosen.
     pub fn looped(&self) -> Option<(usize, usize)> {
-        let (a, b) = self.a.zip(self.b)?;
-        Some((a.min(b), a.max(b)))
+        in_order(self.a, self.b)
     }
 
     /// Rework under way.
