@@ -1,7 +1,7 @@
 //! The settings page, in plain words, a row for each (`doc_page.rs`): the player's piano (the MIDI input
 //! the keys come from, the output the piece sounds on, the latency), the sound (which piano the built-in
-//! one plays, and the touch of the keys on it), what is on screen (the colours, how the notes are named,
-//! "Light and sparks": `effects.rs`, whose strength is only in the file), the daily
+//! one plays, and the touch of the keys on it), what is on screen (the colours, how the notes are named, the
+//! names on the piano's keys, "Light and sparks": `effects.rs`, whose strength is only in the file), the daily
 //! goal (`daily.rs` keeps it), and Gamme itself (the version and its updates, `update_view.rs`, and the
 //! way to About). It takes the place of the page it was opened from until its way back (`screens.rs`).
 //!
@@ -494,6 +494,14 @@ impl SettingsPage {
         }
     }
 
+    /// Whether the keys of the piano carry their names: the piece open does so on the way back.
+    fn choose_key_names(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.read && self.settings.key_names != shown {
+            self.settings.key_names = shown;
+            self.keep(cx);
+        }
+    }
+
     /// Whether newer versions are looked for: used at once, and kept.
     fn choose_checks(&mut self, checks: bool, cx: &mut Context<Self>) {
         if self.read {
@@ -877,16 +885,28 @@ impl SettingsPage {
                 this.update(cx, |this, cx| this.choose_effects(on, cx)).ok();
             },
         );
+        let this = cx.entity().downgrade();
         let key_names = switch(
             "settings-key-names",
             self.settings.key_names,
             !self.read,
-            |_, _, _| {},
+            move |shown, _, cx| {
+                this.update(cx, |this, cx| this.choose_key_names(shown, cx))
+                    .ok();
+            },
         );
         Group::new("settings-on-screen", "On screen")
             .child(Row::new("settings-colours", "Colours", line).control(colours))
             .child(
                 Row::new("settings-names-row", "Note names", "C D E, or do ré mi.").control(names),
+            )
+            .child(
+                Row::new(
+                    "settings-key-names-row",
+                    "Names on the piano keys",
+                    "Shown around the keys of your piece.",
+                )
+                .control(key_names),
             )
             .child(
                 Row::new(
@@ -896,7 +916,6 @@ impl SettingsPage {
                 )
                 .control(effects),
             )
-            .child(Row::new("settings-key-names-row", "", "").control(key_names))
     }
 
     /// The daily goal, where it is found again once refused or turned off.

@@ -1069,7 +1069,7 @@ pub fn keys(
     let nothing = Timeline::new(Vec::new(), Vec::new(), 0.);
     let flashes = Flashes::default();
     let guide = Guide {
-        names: Some(names).filter(|_| false),
+        names: Some(names),
         ..Guide::default()
     };
     let keys = canvas(

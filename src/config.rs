@@ -2,19 +2,21 @@
 //! which piano the built-in synthesizer plays (its SoundFont), whether the piece goes to a MIDI
 //! output instead, which MIDI input the keys come from, the touch of the player's keys on the
 //! built-in piano, the latency of his keys (`latency.rs`), the hit effects (`effects.rs`), how the
-//! notes are named (`spelling.rs`), and whether Gamme looks for a new version (`updates.rs`).
+//! notes are named (`spelling.rs`), whether the piano's keys carry their names, and whether Gamme
+//! looks for a new version (`updates.rs`).
 //!
 //! The colours are the kit's appearance state and stay in the state folder (`appearance.rs`).
 //!
 //! The file is written beside and renamed over the old one, the folder `0700` and the file `0600`.
 //! Absent, or a key missing: the defaults (the small piano, no MIDI out, every input port, a light
-//! touch, no latency, medium effects, notes named C D E, new versions looked for).
+//! touch, no latency, medium effects, notes named C D E, their names on the piano's keys, new versions
+//! looked for).
 //!
 //! What this version does not understand is not lost by saving:
 //! - a key it does not know (written by a newer Gamme, or by hand) is kept as it is, in
 //!   [`Settings::extra`];
-//! - a `touch`, a `latency_ms`, `effects` or `note_names` it cannot read is the default for what Gamme does (a
-//!   `check_updates` it cannot read is no), but its value in the file is written back as it was
+//! - a `touch`, a `latency_ms`, `effects`, `note_names` or `key_names` it cannot read is the default
+//!   for what Gamme does (a `check_updates` it cannot read is no), but its value in the file is written back as it was
 //!   until the player changes that setting;
 //! - a file it cannot read at all (not JSON, or a `piano`, `midi_out` or `midi_in` of the wrong
 //!   type) is put aside as `settings.json.unreadable` before the first save replaces it.
@@ -65,7 +67,7 @@ pub struct Settings {
     pub note_names: NoteNames,
     /// Whether the keys of a piece's piano carry their names: they do until he hides them. A value
     /// that is not yes or no is yes, what who never chose sees.
-    #[serde(skip_serializing, deserialize_with = "shown_or_not")]
+    #[serde(default = "yes", deserialize_with = "shown_or_not")]
     pub key_names: bool,
     /// Whether Gamme looks for a new version by itself (`updates.rs`). Missing, it does; a value
     /// that is not yes or no is no: nothing is asked of the network on a doubt.
@@ -90,7 +92,7 @@ impl Default for Settings {
             latency_ms: 0,
             effects: Effects::default(),
             note_names: NoteNames::default(),
-            key_names: false,
+            key_names: true,
             check_updates: true,
             extra: Map::new(),
             unread: Vec::new(),
@@ -99,11 +101,12 @@ impl Default for Settings {
 }
 
 /// The keys read as a default when their value cannot be read.
-const TOLERANT: [&str; 5] = [
+const TOLERANT: [&str; 6] = [
     "touch",
     "latency_ms",
     "effects",
     "note_names",
+    "key_names",
     "check_updates",
 ];
 
@@ -136,16 +139,13 @@ fn yes_or_no<'de, D: serde::Deserializer<'de>>(read: D) -> Result<bool, D::Error
 }
 
 fn shown_or_not<'de, D: serde::Deserializer<'de>>(read: D) -> Result<bool, D::Error> {
-    match Value::deserialize(read)? {
-        Value::String(_) => Err(serde::de::Error::custom("not yes or no")),
-        value => Ok(value.as_bool().unwrap_or(false)),
-    }
+    Ok(Value::deserialize(read)?.as_bool().unwrap_or(true))
 }
 
 impl Settings {
     /// How the keys of a piece's piano are named; none when their names are hidden.
     pub fn names_on_keys(&self) -> Option<NoteNames> {
-        Some(self.note_names)
+        self.key_names.then_some(self.note_names)
     }
 
     /// What `key` holds now, as it is written in the file.
@@ -155,6 +155,7 @@ impl Settings {
             "latency_ms" => Some(Value::from(self.latency_ms)),
             "effects" => serde_json::to_value(self.effects).ok(),
             "note_names" => Some(Value::from(self.note_names.id())),
+            "key_names" => Some(Value::from(self.key_names)),
             "check_updates" => Some(Value::from(self.check_updates)),
             _ => None,
         }
