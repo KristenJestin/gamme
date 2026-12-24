@@ -1,32 +1,41 @@
-//! The score on screen, as the play screen holds it: its pages as images, and over them, drawn
-//! every frame, the measure being played, the cursor, the notes that sound, and the judgements
-//! on the notes they judged (`flash.rs`), fading.
+//! The score on screen, as the play screen holds it: its pages as images, on the screen's own
+//! ground, and with them, drawn every frame, the cursor (a column under the notes), the notes that
+//! sound in their hand's ink, and the judgements on the notes they judged (`flash.rs`), fading.
 //!
-//! For the warm-up (`warm_up.rs`) it is read, not played: no cursor, the pages dimmed but what their
-//! system starts with, and the notes asked, in colour ([`Reading`]).
+//! It fills its room with the pages, or is a strip ([`ScoreView::set_strip`]): the system played,
+//! whole and in the middle, the view going from one to the next. The notes of the hand the player
+//! leaves are drawn fainter on the pages themselves ([`ScoreView::set_quiet`]). Measures are framed
+//! ([`ScoreView::set_framed`]), or chosen by dragging over them ([`ScoreView::set_choosing`]), which
+//! says [`Bars`].
 //!
-//! The pages are rasterized off the main thread, again when the window's width, what stands beside
-//! the score (the ladder), the zoom or the theme's ink changes; meanwhile the images already there
+//! To learn the notes one by one (`warm_up.rs`) it is read, not played: the note asked in colour, its
+//! column under it ([`Reading`]).
+//!
+//! The pages are rasterized off the main thread, again when the window's width, the zoom, the quiet
+//! hand or the theme's ink changes; meanwhile the images already there
 //! are drawn at the new size, so a resize never waits for them. Those of a long score are not all
 //! kept: the pages in view, those the play goes to, then those around, up to [`MOST`]. The view goes
 //! to a page once it is drawn, so that none is seen blank. The play screen passes on `+` and `-` (zoom out and back) and
 //! `0` (fit the width).
 
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_design_system::color::{hex, readable};
-use gpui_design_system::theme::{radius, target_palette};
+use gpui_design_system::theme::target_palette;
 use gpui_design_system::{Palette, Skeleton, Type as _, awaiting, palette, space, typography};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::clock::Spans;
 use crate::flash::{self, Flash, Inks};
 use crate::raster;
-use crate::score::{Cursor, Moment, Placed, Score};
+use crate::score::{Area, Cursor, Measure, Moment, Placed, Score};
 use crate::theme;
-use crate::timeline::BARLINE_MS;
+use crate::timeline::{BARLINE_MS, Hand, PartHand};
 
 /// Around the pages and between them.
 const PAGE_GAP: Pixels = space::XL;
@@ -34,8 +43,17 @@ const PAGE_GAP: Pixels = space::XL;
 const PAGE_MAX: f32 = 1600.;
 const ZOOM_STEP: f32 = 1.15;
 const ZOOM_MIN: f32 = 0.5;
-/// The least kept over the system followed: the cursor goes a little past it.
-const ABOVE_SYSTEM: f32 = 8.;
+/// The least kept over the system followed, and under it: the cursor and a frame go past it.
+const ABOVE_SYSTEM: f32 = 20.;
+/// The cursor: how wide it is, how round, how strong its ink, and how far past its system it goes.
+const CURSOR_WIDE: f32 = 28.;
+const CURSOR_ROUND: Pixels = px(12.);
+const CURSOR_INK: f32 = 0.2;
+const CURSOR_OVER: f32 = 14.;
+/// The same in a strip: the piece's title, or the next system, may start just past this one's ink.
+const STRIP_OVER: f32 = 4.;
+/// How far past its system the frame of the measures chosen goes, around the cursor.
+const FRAME_OVER: f32 = 18.;
 /// How far the view goes toward the cursor at each frame while it follows it.
 const FOLLOW: f32 = 0.12;
 
@@ -49,9 +67,6 @@ const AHEAD: usize = 3;
 /// How many pages are drawn at once when none is waited for; one while the piece plays: the window
 /// copies each as it is first shown, between two frames.
 const AT_ONCE: usize = 4;
-
-/// The size of a note's name over it, in pixels.
-const NAME_SIZE: f32 = 13.;
 
 /// Where the play is, read by the score at every frame. The clock is one.
 pub trait Playhead: 'static {
@@ -85,9 +100,6 @@ struct Judged {
     heads: Vec<Option<Placed>>,
 }
 
-/// How strong the pages are while a note of theirs is asked.
-const DIM: f32 = 0.45;
-
 /// The least contrast of a lit note with its page.
 const LIT_CONTRAST: f32 = 4.5;
 
@@ -97,7 +109,6 @@ pub enum LitInk {
     Right,
     Left,
     Hit,
-    Fail,
 }
 
 impl LitInk {
@@ -106,9 +117,17 @@ impl LitInk {
             LitInk::Right => hex(theme::ACCENT),
             LitInk::Left => hex(theme::SECOND),
             LitInk::Hit => hex(theme::HIT),
-            LitInk::Fail => p.fail,
         };
-        readable(ink, p.card, LIT_CONTRAST)
+        readable(ink, p.bg, LIT_CONTRAST)
+    }
+}
+
+impl From<Hand> for LitInk {
+    fn from(hand: Hand) -> Self {
+        match hand {
+            Hand::Right => LitInk::Right,
+            Hand::Left => LitInk::Left,
+        }
     }
 }
 
@@ -117,29 +136,23 @@ impl LitInk {
 pub struct Lit {
     /// What is drawn: a note's head, a key signature's sign.
     pub from: Placed,
-    /// How far from there it is drawn, right and down the page: the key struck beside a note.
-    pub moved: (f32, f32),
     pub ink: LitInk,
-    /// Said over it.
-    pub name: Option<SharedString>,
 }
 
 /// The score as it is read, not played.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reading {
     /// Drawn in this order.
     pub lit: Vec<Lit>,
-    /// Whether the pages are dimmed, but this part of them.
-    pub dim: bool,
-    pub clear: Option<Placed>,
-    /// The measure kept in view, across its system.
-    pub at: Option<Placed>,
+    /// Where the note asked is, across its system, and its hand: a column is under it, as the cursor is
+    /// under those played.
+    pub at: Option<(Cursor, Hand)>,
 }
 
 /// What is lit, as images of its own: made again when something of `of` changes.
 struct LitImages {
     /// With what each one's page was drawn for.
-    of: (Reading, Vec<Option<Look>>, [Rgba; 4]),
+    of: (Reading, Vec<Option<Look>>, [Rgba; 3]),
     /// By their place in [`Reading::lit`]: the image, and where it is on its page, in its units.
     images: Vec<Option<(Arc<RenderImage>, [f32; 4])>>,
 }
@@ -159,11 +172,184 @@ fn give_back(images: Vec<Arc<RenderImage>>, cx: &mut App) {
     });
 }
 
-/// What the pages are rasterized for: their width in device pixels and their ink.
-#[derive(Clone, Copy, PartialEq)]
+/// What the pages are rasterized for: their width in device pixels, their ink, and the staves whose
+/// notes are faint (empty for none).
+#[derive(Clone, PartialEq)]
 struct Look {
     width: u32,
     ink: Rgba,
+    quiet: Arc<[bool]>,
+}
+
+/// The staves of `staves` that are the hand `quiet`'s alone; empty when there is none.
+fn quiet_staves(staves: &[PartHand], quiet: Option<Hand>) -> Arc<[bool]> {
+    let quiet = quiet.map(|hand| match hand {
+        Hand::Right => PartHand::Right,
+        Hand::Left => PartHand::Left,
+    });
+    let quiet: Vec<bool> = staves.iter().map(|hand| Some(*hand) == quiet).collect();
+    match quiet.contains(&true) {
+        true => quiet.into(),
+        false => Arc::default(),
+    }
+}
+
+/// A head that sounds, drawn over its page in its hand's ink: made again when one of these changes.
+struct Struck {
+    head: Placed,
+    ink: Rgba,
+    look: Look,
+    image: Arc<RenderImage>,
+    /// Where the image is on its page, in its units.
+    place: [f32; 4],
+}
+
+/// A head as it is looked for among those whose hand is known.
+type HeadKey = (usize, [u32; 4]);
+
+fn head_key(head: Placed) -> HeadKey {
+    let a = head.area;
+    let place = [a.left, a.top, a.right, a.bottom];
+    (head.page, place.map(f32::to_bits))
+}
+
+/// Half the width of a head, in the page's units: the cursor is given by a head's left edge.
+fn half_head(score: &Score) -> f32 {
+    let first = |measure: &Measure| Some(score.at(measure.at).sounding.first()?.area.width());
+    let mut wide: Vec<f32> = score.measures().iter().filter_map(first).collect();
+    wide.sort_by(f32::total_cmp);
+    wide.get(wide.len() / 2).map_or(0., |wide| wide / 2.)
+}
+
+/// The measures the player chose with the mouse, from the first to the last, both in: their places in
+/// [`Score::measures`], the order of play, from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bars(pub usize, pub usize);
+
+impl EventEmitter<Bars> for ScoreView {}
+
+/// Measures being chosen: the one pressed, and those between it and the mouse.
+#[derive(Clone, Copy)]
+struct Drag {
+    from: usize,
+    bars: (usize, usize),
+}
+
+/// How far a point is from `area`, down the page then across it.
+fn away(area: Area, (x, y): (f32, f32)) -> (f32, f32) {
+    let out = |from: f32, to: f32, at: f32| (from - at).max(at - to).max(0.);
+    (out(area.top, area.bottom, y), out(area.left, area.right, x))
+}
+
+/// How long there is between `stands` and the play of the measures `first` to `last`, in ms: none
+/// while they are played, and some as soon as they are over.
+fn time_away(score: &Score, (first, last): (usize, usize), stands: f64) -> f64 {
+    let measures = score.measures();
+    let next = measures.get(last + 1);
+    let end = next.map_or(score.duration(), |next| next.at);
+    match stands >= end {
+        true => stands - end + 1.,
+        false => (measures[first].at - stands).max(0.),
+    }
+}
+
+/// The measure of `page` nearest to `point`, and how far it is; of the times it is played, the one
+/// nearest to `stands`.
+fn nearest_measure(
+    score: &Score,
+    page: usize,
+    point: (f32, f32),
+    stands: f64,
+) -> Option<(usize, (f32, f32))> {
+    let measures = score.measures().iter().enumerate();
+    measures
+        .filter(|(_, measure)| measure.page == page)
+        .map(|(index, measure)| (index, away(measure.area, point)))
+        .min_by(|(a, a_far), (b, b_far)| {
+            let time = |index: usize| time_away(score, (index, index), stands);
+            let down = a_far.0.total_cmp(&b_far.0);
+            down.then(a_far.1.total_cmp(&b_far.1))
+                .then_with(|| time(*a).total_cmp(&time(*b)))
+        })
+}
+
+/// The measure at `point` of `page`, in the page's units, by its place in the order of play: of the
+/// times a repeat plays it, the one nearest to `stands`, in ms. None off the systems.
+pub fn measure_at(score: &Score, page: usize, point: (f32, f32), stands: f64) -> Option<usize> {
+    let (measure, far) = nearest_measure(score, page, point, stands)?;
+    (far == (0., 0.)).then_some(measure)
+}
+
+/// The measures played from one of `a` and `b` to the other, whichever the page has first: a repeat
+/// plays them more than once, and it is the shortest way, then the nearest to `stands`.
+fn measures_between(score: &Score, a: usize, b: usize, stands: f64) -> (usize, usize) {
+    let measures = score.measures();
+    let plays = |of: usize| -> Vec<usize> {
+        let of = &measures[of];
+        let same = |index: &usize| {
+            let it = &measures[*index];
+            it.page == of.page && it.area == of.area
+        };
+        (0..measures.len()).filter(same).collect()
+    };
+    let place = |index: usize| {
+        let measure = &measures[index];
+        Placed {
+            page: measure.page,
+            area: measure.area,
+        }
+    };
+    let (first, last) = match by_place(&place(a), &place(b)) {
+        Ordering::Greater => (b, a),
+        _ => (a, b),
+    };
+    let lasts = plays(last);
+    let ways = plays(first)
+        .into_iter()
+        .flat_map(|from| lasts.iter().map(move |to| (from, *to)))
+        .filter(|(from, to)| from <= to);
+    let nearest = ways.min_by(|x, y| {
+        let time = |way: (usize, usize)| time_away(score, way, stands);
+        let long = (x.1 - x.0).cmp(&(y.1 - y.0));
+        long.then_with(|| time(*x).total_cmp(&time(*y)))
+    });
+    nearest.unwrap_or((a.min(b), a.max(b)))
+}
+
+/// The order of the page: system after system, from left to right.
+fn by_place(a: &Placed, b: &Placed) -> Ordering {
+    let system = a.page.cmp(&b.page).then(a.area.top.total_cmp(&b.area.top));
+    system.then(a.area.left.total_cmp(&b.area.left))
+}
+
+/// What frames the measures `first` to `last` of the order of play: one area a system, more when a
+/// repeat among them leaves out measures between.
+fn frames(score: &Score, (first, last): (usize, usize)) -> Vec<Placed> {
+    let measures = score.measures().iter();
+    let measures = measures.take(last.saturating_add(1)).skip(first);
+    let mut bars: Vec<Placed> = measures
+        .map(|measure| Placed {
+            page: measure.page,
+            area: measure.area,
+        })
+        .collect();
+    bars.sort_by(by_place);
+    let mut frames: Vec<Placed> = Vec::new();
+    for bar in bars {
+        // Two measures side by side share a barline, but for a rounding.
+        let slack = score.page_size(bar.page).0 * 0.01;
+        match frames.last_mut() {
+            Some(frame)
+                if frame.page == bar.page
+                    && frame.area.top == bar.area.top
+                    && bar.area.left <= frame.area.right + slack =>
+            {
+                frame.area.right = frame.area.right.max(bar.area.right);
+            }
+            _ => frames.push(bar),
+        }
+    }
+    frames
 }
 
 /// A page's image, and what it was drawn for.
@@ -172,9 +358,11 @@ struct Drawn {
     look: Look,
 }
 
-/// Where the pages are down the score, from top to bottom, and the height of the view.
+/// Where the pages are down the score, from top to bottom, the room over the first and under the
+/// last, and the height of the view.
 struct Layout {
     pages: Vec<Range<f32>>,
+    edge: f32,
     view: f32,
 }
 
@@ -182,7 +370,7 @@ impl Layout {
     /// How far down the view goes at most.
     fn foot(&self) -> f32 {
         let last = self.pages.last().map_or(0., |last| last.end);
-        (last + f32::from(PAGE_GAP) - self.view).max(0.)
+        (last + self.edge - self.view).max(0.)
     }
 
     /// The pages seen while the view is scrolled from `from` to `to`.
@@ -206,8 +394,6 @@ pub struct ScoreView {
     score: Arc<Score>,
     playhead: Box<dyn Playhead>,
     zoom: f32,
-    /// The width taken beside the score, that its pages leave.
-    beside: Pixels,
     /// By page: none while it is not kept, or not drawn yet.
     images: Vec<Option<Drawn>>,
     /// Whether any page was drawn.
@@ -233,6 +419,25 @@ pub struct ScoreView {
     placed: f32,
     /// In a window lower than this, the pages are drawn smaller if a whole system needs it.
     whole_under: Option<Pixels>,
+    /// Whether the view shows one system, whole and in the middle, whatever the window's height.
+    strip: bool,
+    /// The hand of each staff, from the top.
+    staves: Vec<PartHand>,
+    /// The hand of each note, by its head.
+    hands: HashMap<HeadKey, Hand>,
+    /// The hand the player does not play.
+    quiet: Option<Hand>,
+    /// Whether that hand does not sound either.
+    silent: bool,
+    /// Its staves, as the pages are drawn for them.
+    quiet_staves: Arc<[bool]>,
+    /// Half the width of a head, in the page's units.
+    half_head: f32,
+    /// The measures framed, but while others are being chosen.
+    framed: Option<(usize, usize)>,
+    /// Whether the mouse chooses measures, and those it is choosing.
+    choosing: bool,
+    drag: Option<Drag>,
     /// The height of the view the pages were last fitted to: known once what stands around the
     /// score is laid out, and without a limit until then.
     room: f32,
@@ -241,19 +446,32 @@ pub struct ScoreView {
     /// What is lit while the score is read; none while it is played.
     reading: Option<Reading>,
     lit: Option<LitImages>,
+    /// The heads that sound.
+    struck: Vec<Struck>,
 }
 
 impl ScoreView {
     pub fn new(score: Arc<Score>, playhead: Box<dyn Playhead>) -> Self {
         let images = score.pages().iter().map(|_| None).collect();
+        let half_head = half_head(&score);
         Self {
             score,
             playhead,
             judged: None,
             reading: None,
             lit: None,
+            struck: Vec::new(),
+            strip: false,
+            staves: Vec::new(),
+            hands: HashMap::new(),
+            quiet: None,
+            silent: false,
+            quiet_staves: Arc::default(),
+            half_head,
+            framed: None,
+            choosing: false,
+            drag: None,
             zoom: 1.,
-            beside: px(0.),
             images,
             begun: false,
             wide: 0.,
@@ -277,12 +495,120 @@ impl ScoreView {
         self
     }
 
+    /// Says who plays what: the hand of each staff, from the top (a timeline's hands), and that of
+    /// each note, with its head. Without it every note is the right hand's, and none is ever faint.
+    pub fn set_hands(
+        &mut self,
+        staves: Vec<PartHand>,
+        notes: impl IntoIterator<Item = (Placed, Hand)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.staves = staves;
+        let notes = notes.into_iter();
+        self.hands = notes.map(|(head, hand)| (head_key(head), hand)).collect();
+        self.quiet_staves = quiet_staves(&self.staves, self.quiet);
+        cx.notify();
+    }
+
+    /// Whether nobody plays the quiet hand: its notes are not lit as they pass.
+    pub fn set_silent(&mut self, silent: bool, cx: &mut Context<Self>) {
+        self.silent = silent;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn silent(&self) -> bool {
+        self.silent
+    }
+
+    /// Has the notes of `quiet`, the hand the player does not play, faint; none: all whole. A staff
+    /// both hands share is never faint.
+    pub fn set_quiet(&mut self, quiet: Option<Hand>, cx: &mut Context<Self>) {
+        self.quiet = quiet;
+        self.quiet_staves = quiet_staves(&self.staves, quiet);
+        cx.notify();
+    }
+
+    /// Frames the measures from the first to the last, both in, by their places in
+    /// [`Score::measures`] (the order of play, from 0).
+    pub fn set_framed(&mut self, bars: Option<(usize, usize)>, cx: &mut Context<Self>) {
+        self.framed = bars;
+        cx.notify();
+    }
+
+    /// Has the mouse choose measures: framed while they are, then said once ([`Bars`]), and framed
+    /// no more unless [`ScoreView::set_framed`] says so.
+    pub fn set_choosing(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.choosing = on;
+        self.drag = None;
+        cx.notify();
+    }
+
+    /// The page nearest to `position` in the window, and where that is on it, in its units.
+    fn point(&self, position: Point<Pixels>, window: &Window) -> Option<(usize, (f32, f32))> {
+        if !self.begun {
+            return None;
+        }
+        let bounds = self.scroll.bounds();
+        let left = (f32::from(bounds.size.width) - self.wide) / 2.;
+        let x = f32::from(position.x - bounds.left()) - left;
+        let y = f32::from(position.y - bounds.top()) + self.scrolled();
+        let layout = self.layout(self.wide, window);
+        let far = |page: &Range<f32>| (page.start - y).max(y - page.end).max(0.);
+        let pages = layout.pages.iter().enumerate();
+        let (page, at) = pages.min_by(|a, b| far(a.1).total_cmp(&far(b.1)))?;
+        let k = self.score.page_size(page).0 / self.wide;
+        Some((page, (x * k, (y - at.start) * k)))
+    }
+
+    /// Where the piece stands, as the score counts.
+    fn stands(&self) -> f64 {
+        read_at(&self.score, self.playhead.position())
+    }
+
+    /// Chooses the measure under the mouse, if there is one.
+    fn press(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some((page, point)) = self.point(position, window) else {
+            return;
+        };
+        self.drag = measure_at(&self.score, page, point, self.stands()).map(|from| Drag {
+            from,
+            bars: (from, from),
+        });
+        cx.notify();
+    }
+
+    /// Chooses the measures from the one pressed to the nearest to the mouse.
+    fn stretch(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            // Let go where the window did not hear of it.
+            self.drag = None;
+        } else if let Some((page, point)) = self.point(event.position, window)
+            && let Some((to, _)) = nearest_measure(&self.score, page, point, self.stands())
+        {
+            let bars = measures_between(&self.score, drag.from, to, self.stands());
+            self.drag = Some(Drag { bars, ..drag });
+        }
+        cx.notify();
+    }
+
+    /// Says the measures chosen.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        if let Some(Drag { bars, .. }) = self.drag.take() {
+            cx.emit(Bars(bars.0, bars.1));
+            cx.notify();
+        }
+    }
+
     /// Has the score read rather than played, or played again. What is read is brought into view
     /// when it is on another system than before.
     pub fn set_reading(&mut self, reading: Option<Reading>, cx: &mut Context<Self>) {
         let system = |reading: &Option<Reading>| {
-            let at = reading.as_ref()?.at?;
-            Some((at.page, at.area.top))
+            let (at, _) = reading.as_ref()?.at?;
+            Some((at.page, at.top))
         };
         if reading.is_some() != self.reading.is_some() || system(&reading) != system(&self.reading)
         {
@@ -301,7 +627,55 @@ impl ScoreView {
     fn unlit(&mut self) -> Vec<Arc<RenderImage>> {
         let mut images = std::mem::take(&mut self.retired);
         images.extend(self.lit.take().into_iter().flat_map(LitImages::drawn));
+        images.extend(self.struck.drain(..).map(|struck| struck.image));
         images
+    }
+
+    /// What the page has at `at`, in `ink` and never faint: its image, and where that is on the page,
+    /// in its units. None when the page is not drawn.
+    fn inked(&self, at: Placed, ink: Rgba) -> Option<(Arc<RenderImage>, [f32; 4])> {
+        let page = self.images.get(at.page)?.as_ref()?;
+        let k = page.image.size(0).width.0 as f32 / self.score.page_size(at.page).0;
+        let a = at.area;
+        let area = [a.left, a.top, a.width(), a.height()].map(|at| at * k);
+        let hand = self.hands.get(&head_key(at)).copied();
+        let faint = !page.look.quiet.is_empty() && hand.is_some() && hand == self.quiet;
+        let gain = if faint { 1. / raster::QUIET } else { 1. };
+        let (image, place) = raster::part(&page.image, area, ink, gain)?;
+        Some((Arc::new(image), place.map(|at| at / k)))
+    }
+
+    /// Draws the heads that sound in their hand's ink, but those that are drawn already, and gives
+    /// back the others.
+    fn strike(&mut self, heads: &[Placed], cx: &mut App) {
+        let p = target_palette(cx);
+        let mut before = std::mem::take(&mut self.struck);
+        for &head in heads {
+            let Some(page) = self.images.get(head.page).and_then(Option::as_ref) else {
+                continue;
+            };
+            let look = page.look.clone();
+            let hand = self.hands.get(&head_key(head)).copied();
+            if self.silent && hand.is_some() && hand == self.quiet {
+                continue;
+            }
+            let ink = LitInk::from(hand.unwrap_or(Hand::Right)).of(&p).to_rgb();
+            let same = |it: &Struck| it.head == head && it.ink == ink && it.look == look;
+            let struck = match before.iter().position(same) {
+                Some(at) => Some(before.swap_remove(at)),
+                None => self.inked(head, ink).map(|(image, place)| Struck {
+                    head,
+                    ink,
+                    look,
+                    image,
+                    place,
+                }),
+            };
+            self.struck.extend(struck);
+        }
+        if !before.is_empty() {
+            give_back(before.into_iter().map(|struck| struck.image).collect(), cx);
+        }
     }
 
     #[cfg(test)]
@@ -319,10 +693,10 @@ impl ScoreView {
     /// Draws what is lit, unless it is drawn already, where its page is.
     fn light(&mut self, cx: &App) {
         let p = target_palette(cx);
-        let inks = [LitInk::Right, LitInk::Left, LitInk::Hit, LitInk::Fail];
+        let inks = [LitInk::Right, LitInk::Left, LitInk::Hit];
         let inks = inks.map(|ink| ink.of(&p).to_rgb());
         let wanted = self.reading.clone().map(|reading| {
-            let look = |lit: &Lit| Some(self.images.get(lit.from.page)?.as_ref()?.look);
+            let look = |lit: &Lit| Some(self.images.get(lit.from.page)?.as_ref()?.look.clone());
             let looks = reading.lit.iter().map(look).collect();
             (reading, looks, inks)
         });
@@ -335,75 +709,32 @@ impl ScoreView {
         let Some(of) = wanted else {
             return;
         };
-        let image = |lit: &Lit| {
-            let page = &self.images.get(lit.from.page)?.as_ref()?.image;
-            let k = page.size(0).width.0 as f32 / self.score.page_size(lit.from.page).0;
-            let a = lit.from.area;
-            let area = [a.left, a.top, a.width(), a.height()].map(|at| at * k);
-            let (image, place) = raster::part(page, area, lit.ink.of(&p).to_rgb())?;
-            Some((Arc::new(image), place.map(|at| at / k)))
-        };
+        let image = |lit: &Lit| self.inked(lit.from, lit.ink.of(&p).to_rgb());
         let images = of.0.lit.iter().map(image).collect();
         self.lit = Some(LitImages { of, images });
     }
 
-    /// What is lit on `page`, drawn `k` times the size it has there, with the names over it.
-    fn lit(&self, page: usize, k: f32, window: &Window, p: &Palette) -> Vec<AnyElement> {
+    /// What is lit on `page`, drawn `k` times the size it has there.
+    fn lit(&self, page: usize, k: f32) -> Vec<AnyElement> {
         let (Some(reading), Some(lit)) = (&self.reading, &self.lit) else {
             return Vec::new();
         };
-        let mut drawn = Vec::new();
-        let mut said: Vec<flash::Place> = Vec::new();
-        for (at, (lit, image)) in reading.lit.iter().zip(&lit.images).enumerate() {
-            let Some((image, [left, top, wide, high])) = image else {
-                continue;
-            };
-            if lit.from.page != page {
-                continue;
-            }
-            let (x, y) = ((left + lit.moved.0) * k, (top + lit.moved.1) * k);
-            drawn.push(
-                div()
+        let lit = reading.lit.iter().zip(&lit.images).enumerate();
+        lit.filter(|(_, (lit, _))| lit.from.page == page)
+            .filter_map(|(at, (_, image))| {
+                let (image, [left, top, wide, high]) = image.as_ref()?;
+                let drawn = div()
                     .id(("score-lit", at))
                     .absolute()
-                    .left(px(x))
-                    .top(px(y))
+                    .left(px(left * k))
+                    .top(px(top * k))
                     .w(px(wide * k))
                     .h(px(high * k))
                     .child(img(image.clone()).size_full())
-                    .test_support()
-                    .into_any_element(),
-            );
-            let Some(name) = &lit.name else {
-                continue;
-            };
-            let run = window.text_style().to_run(name.len());
-            let line = window
-                .text_system()
-                .shape_line(name.clone(), px(NAME_SIZE), &[run], None);
-            let tall = (NAME_SIZE * 1.3).round();
-            let wide_name = f32::from(line.width()) + 2. * flash::WORD_PAD;
-            let left = x + (wide * k - wide_name) / 2.;
-            let place = flash::lift(&said, left, wide_name, y - tall - 2., tall);
-            said.push(place);
-            drawn.push(
-                div()
-                    .absolute()
-                    .left(px(place.left))
-                    .top(px(place.top))
-                    .px(px(flash::WORD_PAD))
-                    .rounded(px(3.))
-                    .bg(p.card.opacity(flash::WORD_GROUND))
-                    .whitespace_nowrap()
-                    .text_size(px(NAME_SIZE))
-                    .line_height(px(tall))
-                    .semibold()
-                    .text_color(lit.ink.of(p))
-                    .child(name.clone())
-                    .into_any_element(),
-            );
-        }
-        drawn
+                    .test_support();
+                Some(drawn.into_any_element())
+            })
+            .collect()
     }
 
     /// The score it shows.
@@ -438,21 +769,34 @@ impl ScoreView {
         cx.notify();
     }
 
-    /// Leaves `beside` of the window's width to what stands beside the score. The pages change
-    /// size with it, so the cursor is brought into view again, played or still.
-    pub fn set_beside(&mut self, beside: Pixels, cx: &mut Context<Self>) {
-        if self.beside != beside {
-            self.beside = beside;
-            self.reveal(cx);
-        }
-    }
-
     /// Has every system seen whole in a window lower than `under`, the pages drawn smaller if they
     /// must; none: at their own size, whatever the window's height.
     pub fn set_whole_under(&mut self, under: Option<Pixels>, cx: &mut Context<Self>) {
         self.whole_under = under;
         self.room = f32::INFINITY;
         self.reveal(cx);
+    }
+
+    /// Whether the window is lower than the height under which a whole system is shown.
+    fn low(&self, window: &Window) -> bool {
+        let low = |under: Pixels| window.viewport_size().height < under;
+        self.whole_under.is_some_and(low)
+    }
+
+    /// Has the view be a strip: it shows the system played, whole and in the middle, the pages drawn
+    /// smaller if they must, and goes from one to the next. Off, the pages fill the view.
+    pub fn set_strip(&mut self, strip: bool, cx: &mut Context<Self>) {
+        if self.strip != strip {
+            self.strip = strip;
+            self.room = f32::INFINITY;
+            self.reveal(cx);
+        }
+    }
+
+    /// The height the tallest system wants with the pages as wide as the window lets them, what the
+    /// cursor and a frame take around it included.
+    pub fn strip_height(&self, window: &Window) -> Pixels {
+        px((self.tallest() * self.full_width(window) + 2. * ABOVE_SYSTEM).ceil())
     }
 
     pub fn zoom(&self) -> f32 {
@@ -478,13 +822,17 @@ impl ScoreView {
         true
     }
 
+    /// The widest a page is drawn, in logical pixels.
+    fn full_width(&self, window: &Window) -> f32 {
+        let width = window.viewport_size().width;
+        let room = f32::from(width) - 2. * f32::from(PAGE_GAP);
+        room.clamp(1., PAGE_MAX)
+    }
+
     /// The width a page is drawn at, in logical pixels.
     fn page_width(&self, window: &Window) -> f32 {
-        let width = window.viewport_size().width - self.beside;
-        let room = f32::from(width) - 2. * f32::from(PAGE_GAP);
-        let width = room.clamp(1., PAGE_MAX);
-        let low = |under: Pixels| window.viewport_size().height < under;
-        let whole = match self.whole_under.is_some_and(low) {
+        let width = self.full_width(window);
+        let whole = match self.strip || self.low(window) {
             // Never smaller than the zoom goes: a system is to be read, not only seen.
             true => self.whole_width().max(width * ZOOM_MIN),
             false => f32::INFINITY,
@@ -493,15 +841,18 @@ impl ScoreView {
         (width.min(whole) * self.zoom).max(width * ZOOM_MIN)
     }
 
-    /// The width of a page at which the tallest system fits in the view, the cursor with it.
-    fn whole_width(&self) -> f32 {
-        let tallest = self
-            .score
+    /// The height of the tallest system, for a page one wide.
+    fn tallest(&self) -> f32 {
+        self.score
             .measures()
             .iter()
             .map(|measure| measure.area.height() / self.score.page_size(measure.page).0)
-            .fold(0., f32::max);
-        (self.room - 2. * ABOVE_SYSTEM) / tallest
+            .fold(0., f32::max)
+    }
+
+    /// The width of a page at which the tallest system fits in the view, the cursor with it.
+    fn whole_width(&self) -> f32 {
+        (self.room - 2. * ABOVE_SYSTEM) / self.tallest()
     }
 
     /// Rasterizes the pages `wanted` that are not drawn for `look`, some at a time, the last look
@@ -511,10 +862,10 @@ impl ScoreView {
             return;
         }
         let missing = |pages: &[usize], most: usize| -> Vec<usize> {
-            let drawn = |page: usize| self.images[page].as_ref().map(|drawn| drawn.look);
+            let drawn = |page: usize| self.images[page].as_ref().map(|drawn| &drawn.look);
             let pages = pages.iter().copied();
             pages
-                .filter(|&page| drawn(page) != Some(look))
+                .filter(|&page| drawn(page) != Some(&look))
                 .take(most)
                 .collect()
         };
@@ -529,14 +880,15 @@ impl ScoreView {
         if pages.is_empty() {
             return;
         }
-        self.drawing = Some(look);
+        self.drawing = Some(look.clone());
         let score = self.score.clone();
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
+            let of = look.clone();
             let images = cx
                 .background_executor()
                 .spawn(async move {
-                    let images = raster::pages(&score, &pages, look.width, look.ink);
+                    let images = raster::pages(&score, &pages, of.width, of.ink, &of.quiet);
                     pages.into_iter().zip(images).collect::<Vec<_>>()
                 })
                 .await;
@@ -559,6 +911,7 @@ impl ScoreView {
                 }
                 let mut old = Vec::new();
                 for (page, image) in images {
+                    let look = look.clone();
                     let drawn = Drawn { image, look };
                     old.extend(this.images[page].replace(drawn).map(|drawn| drawn.image));
                 }
@@ -572,9 +925,28 @@ impl ScoreView {
         .detach();
     }
 
+    /// The height of the view: not laid out yet, it is the window's at most.
+    fn view_height(&self, window: &Window) -> f32 {
+        match f32::from(self.scroll.bounds().size.height) {
+            view if view > 0. => view,
+            _ => f32::from(window.viewport_size().height),
+        }
+    }
+
+    /// The room over the first page and under the last: in a strip, enough for their first and last
+    /// systems to come to its middle.
+    fn edge(&self, window: &Window) -> f32 {
+        let (gap, scale) = (f32::from(PAGE_GAP), window.scale_factor());
+        match self.strip {
+            true => gap.max((self.view_height(window) / 2. * scale).ceil() / scale),
+            false => gap,
+        }
+    }
+
     fn layout(&self, page_width: f32, window: &Window) -> Layout {
         let (gap, scale) = (f32::from(PAGE_GAP), window.scale_factor());
-        let mut top = gap;
+        let edge = self.edge(window);
+        let mut top = edge;
         let page = |page: usize| {
             let (width, height) = self.score.page_size(page);
             // As it is laid out, on whole device pixels: over many pages, a foot of the score counted
@@ -585,12 +957,8 @@ impl ScoreView {
             place
         };
         let pages = (0..self.images.len()).map(page).collect();
-        // Not laid out yet, it is the window's at most.
-        let view = match f32::from(self.scroll.bounds().size.height) {
-            view if view > 0. => view,
-            _ => f32::from(window.viewport_size().height),
-        };
-        Layout { pages, view }
+        let view = self.view_height(window);
+        Layout { pages, edge, view }
     }
 
     /// How far down the view is.
@@ -609,23 +977,26 @@ impl ScoreView {
     }
 
     /// Where the view goes for what is on `page` from `top` to `bottom`: a third of the way down it,
-    /// or higher for the whole of it to be seen in a low one.
+    /// or higher for the whole of it to be seen in a low one; in the middle of a strip.
     fn target(&self, layout: &Layout, page: usize, (top, bottom): (f32, f32)) -> f32 {
         let at = &layout.pages[page];
         let k = (at.end - at.start) / self.score.page_size(page).1;
         let view = layout.view;
-        let above = ((view - (bottom - top) * k) / 2.)
-            .min(view / 3.)
-            .max(ABOVE_SYSTEM);
+        let middle = (view - (bottom - top) * k) / 2.;
+        let above = match self.strip {
+            true => middle,
+            false => middle.min(view / 3.),
+        };
+        let above = above.max(ABOVE_SYSTEM);
         (at.start + top * k - above).min(layout.foot()).max(0.)
     }
 
-    /// The pages whose images are kept for `look`: those in view, those around `cursor`, the next one
-    /// the play comes to after `measure`, those it comes back to, those after, then the nearest ones.
+    /// The pages whose images are kept, `width` device pixels wide: those in view, those around
+    /// `cursor`, the next one the play comes to after `measure`, those it comes back to, those after, then the nearest ones.
     fn wanted(
         &self,
         layout: &Layout,
-        look: Look,
+        width: u32,
         cursor: Option<Cursor>,
         measure: Option<usize>,
     ) -> Wanted {
@@ -693,7 +1064,7 @@ impl ScoreView {
             if std::mem::replace(&mut taken[page], true) {
                 continue;
             }
-            let weight = raster::weight(self.score.page_size(page), look.width);
+            let weight = raster::weight(self.score.page_size(page), width);
             if place < waited {
                 wanted.now += 1;
             } else if weight > left {
@@ -780,7 +1151,10 @@ impl ScoreView {
         let marks = self.marks(now);
         let score = self.score.clone();
         let moment = match &self.reading {
-            Some(_) => Moment::default(),
+            Some(reading) => Moment {
+                cursor: reading.at.map(|(at, _)| at),
+                ..Moment::default()
+            },
             None => score.at(read_at(&score, self.playhead.position())),
         };
         let measure = moment.measure.map(|m| m.number);
@@ -788,16 +1162,7 @@ impl ScoreView {
             self.followed = measure;
             self.shown &= self.playhead.moving();
         }
-        let read = self.reading.as_ref().and_then(|reading| reading.at);
-        let read = read.map(|at| Cursor {
-            page: at.page,
-            x: at.area.left,
-            top: at.area.top,
-            bottom: at.area.bottom,
-        });
-        let dim = self.reading.as_ref().is_some_and(|reading| reading.dim);
-        let clear = self.reading.as_ref().and_then(|reading| reading.clear);
-        let cursor = moment.cursor.or(read);
+        let cursor = moment.cursor;
         let layout = self.layout(page_width, window);
         self.stay(&layout, page_width, window);
         if let Some(cursor) = cursor
@@ -815,14 +1180,28 @@ impl ScoreView {
                 window.request_animation_frame();
             }
         }
-        let wanted = self.wanted(&layout, look, cursor, measure);
+        let wanted = self.wanted(&layout, look.width, cursor, measure);
         self.keep(&wanted, cx);
         self.redraw(look, &wanted, cx);
         self.light(cx);
+        self.strike(moment.sounding, cx);
         if !self.begun {
             return Vec::new();
         }
         let seen = self.seen(&layout);
+        let framed = self.drag.map(|drag| drag.bars).or(self.framed);
+        let framed = framed.map(|bars| frames(&score, bars));
+        let framed = framed.unwrap_or_default();
+        // A strip is the system played alone, unless the player looks elsewhere in the pages.
+        let there = (self.scrolled() - self.placed).abs() < 1. && self.drag.is_none();
+        let alone = moment.cursor.filter(|_| self.strip && there);
+        let past = if self.strip { STRIP_OVER } else { CURSOR_OVER };
+        // The hand of the note asked, or the one played; the right one's for both.
+        let asked = self.reading.as_ref().and_then(|reading| reading.at);
+        let hand = match (asked, self.quiet) {
+            (Some((_, Hand::Left)), _) | (None, Some(Hand::Right)) => theme::SECOND,
+            _ => theme::ACCENT,
+        };
         self.images
             .iter()
             .enumerate()
@@ -842,30 +1221,29 @@ impl ScoreView {
                         .w(px(w * k))
                         .h(px(h * k))
                 };
-                let band = moment.measure.filter(|m| m.page == page).map(|m| {
-                    place(m.area.left, m.area.top, m.area.width(), m.area.height())
-                        .id("score-measure")
-                        .rounded(px(4.))
-                        .bg(p.run.opacity(0.12))
+                let frames = framed.iter().enumerate();
+                let frames = frames.filter(|(_, at)| at.page == page).map(|(at, frame)| {
+                    let a = frame.area;
+                    div()
+                        .id(("score-frame", at))
+                        .absolute()
+                        .left(px(a.left * k))
+                        .top(px(a.top * k - FRAME_OVER))
+                        .w(px(a.width() * k))
+                        .h(px(a.height() * k + 2. * FRAME_OVER))
+                        .rounded(CURSOR_ROUND)
+                        .border_2()
+                        .border_color(p.acc)
                         .test_support()
                 });
-                let heads = moment
-                    .sounding
-                    .iter()
-                    .filter(|head| head.page == page)
-                    .map(|head| {
-                        let a = head.area;
-                        div()
-                            .absolute()
-                            .left(px(a.left * k - 2.))
-                            .top(px(a.top * k - 2.))
-                            .w(px(a.width() * k + 4.))
-                            .h(px(a.height() * k + 4.))
-                            .rounded(px(3.))
-                            .bg(p.run.opacity(0.45))
-                    });
-                // A halo around each note judged, and its word over it, rising; the newest
-                // word by its note, an older one in its way lifted over it.
+                let struck = self.struck.iter().filter(|it| it.head.page == page);
+                let heads = struck.map(|it| {
+                    let [left, top, wide, high] = it.place;
+                    place(left, top, wide, high).child(img(it.image.clone()).size_full())
+                });
+                // A halo around each note judged. Where no keyboard is under the pages to say its
+                // word, that word is over it, rising; the newest by its note, an older one in its way
+                // lifted over it.
                 let mut judged = Vec::new();
                 let mut words = Vec::new();
                 let mut said: Vec<flash::Place> = Vec::new();
@@ -886,8 +1264,12 @@ impl ScoreView {
                             .border_color(ink.opacity(strength))
                             .bg(ink.opacity(0.25 * strength)),
                     );
+                    if self.strip && !self.low(window) {
+                        continue;
+                    }
+                    let word = ("score-word", said.len());
                     let size = flash::SCORE_WORD_SIZE;
-                    let text = SharedString::from(flash.grade.word());
+                    let text = SharedString::from(flash.says());
                     let tall = (size * 1.3).round();
                     let run = TextRun {
                         font: Font {
@@ -910,12 +1292,13 @@ impl ScoreView {
                     said.push(place);
                     words.push(
                         div()
+                            .id(word)
                             .absolute()
                             .left(px(place.left))
                             .top(px(place.top))
                             .w(px(place.wide))
                             .px(px(flash::WORD_PAD))
-                            .bg(p.card.opacity(flash::WORD_GROUND * strength))
+                            .bg(p.bg.opacity(flash::WORD_GROUND * strength))
                             .rounded(px(3.))
                             .whitespace_nowrap()
                             .font_family(typography::UI)
@@ -923,39 +1306,41 @@ impl ScoreView {
                             .text_size(px(size))
                             .line_height(px(tall))
                             .text_color(ink.opacity(strength))
-                            .child(text),
+                            .child(text)
+                            .test_support(),
                     );
                 }
                 let line = moment.cursor.filter(|c| c.page == page).map(|c| {
                     div()
                         .id("score-cursor")
                         .absolute()
-                        .left(px(c.x * k - 1.))
-                        .top(px(c.top * k - 6.))
-                        .w(px(2.))
-                        .h(px((c.bottom - c.top) * k + 12.))
-                        .rounded(px(1.))
-                        .bg(p.run)
+                        .left(px((c.x + self.half_head) * k - CURSOR_WIDE / 2.))
+                        .top(px(c.top * k - past))
+                        .w(px(CURSOR_WIDE))
+                        .h(px((c.bottom - c.top) * k + 2. * past))
+                        .rounded(CURSOR_ROUND)
+                        .bg(hex(hand).opacity(CURSOR_INK))
                         .test_support()
                 });
-                // The clefs and the key signature of the system read stay as they are printed.
-                let clear = clear.filter(|at| dim && at.page == page).map(|at| {
-                    let a = at.area;
-                    place(a.left, a.top, a.width(), a.height())
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .absolute()
-                                .left(px(-a.left * k))
-                                .top(px(-a.top * k))
-                                .w(px(page_width))
-                                .h(px(height * k))
-                                .children(image.map(|it| img(it.clone()).size_full())),
-                        )
+                // The title, and the systems before and after.
+                let hidden = alone.map(|c| match c.page == page {
+                    true => [(0., c.top * k - past), (c.bottom * k + past, height * k)],
+                    false => [(0., height * k), (0., 0.)],
+                });
+                let hidden = hidden.into_iter().flatten().enumerate();
+                let hidden = hidden.map(|(part, (from, to))| {
+                    div()
+                        .id(("score-hidden", 2 * page + part))
+                        .absolute()
+                        .left_0()
+                        .top(px(from))
+                        .w_full()
+                        .h(px((to - from).max(0.)))
+                        .bg(p.bg)
+                        .test_support()
                 });
                 let printed = div()
                     .size_full()
-                    .opacity(if dim { DIM } else { 1. })
                     .children(image.map(|it| img(it.clone()).size_full()))
                     .children(waiting);
                 div()
@@ -964,17 +1349,16 @@ impl ScoreView {
                     .flex_none()
                     .w(px(page_width))
                     .h(px(height * k))
-                    .rounded(radius::CARD)
-                    .bg(p.card)
-                    .overflow_hidden()
+                    // Under the notes, to hide none.
+                    .children(line)
                     .child(printed)
-                    .children(clear)
-                    .children(self.lit(page, k, window, &p))
-                    .children(band)
+                    .children(hidden)
+                    // Over what is hidden, which starts within them.
+                    .children(frames)
+                    .children(self.lit(page, k))
                     .children(heads)
                     .children(judged)
                     .children(words)
-                    .children(line)
                     .test_support()
                     .into_any_element()
             })
@@ -988,11 +1372,13 @@ impl Render for ScoreView {
             cx.drop_image(old, Some(window));
         }
         let size = window.viewport_size();
+        // Unless the player scrolled away from the cursor.
+        let follows = (self.scrolled() - self.placed).abs() < 1.;
         if self.window != size {
             self.window = size;
             // The room left is known once this frame is laid out: the next one fits the pages to it.
             window.request_animation_frame();
-            if (f32::from(self.scroll.offset().y) + self.placed).abs() < 1. {
+            if follows {
                 self.shown = false;
                 self.settling = true;
             }
@@ -1000,6 +1386,10 @@ impl Render for ScoreView {
         // While it settles, the view still has the height it had before.
         let laid_out = f32::from(self.scroll.bounds().size.height);
         if !self.settling && laid_out > 0. {
+            if self.strip && follows && self.room != laid_out {
+                // A strip of another height has another middle.
+                self.shown = false;
+            }
             self.room = laid_out;
         }
         let page_width = self.page_width(window);
@@ -1007,6 +1397,7 @@ impl Render for ScoreView {
             width: (page_width * window.scale_factor()).round() as u32,
             // The ink the theme heads to: a theme's fade is not rasterized frame by frame.
             ink: target_palette(cx).text.to_rgb(),
+            quiet: self.quiet_staves.clone(),
         };
         let pages = self.pages(page_width, look, window, cx);
         let fading = self
@@ -1027,13 +1418,34 @@ impl Render for ScoreView {
             .flex_col()
             .items_center()
             .gap(PAGE_GAP)
-            .py(PAGE_GAP)
+            .py(px(self.edge(window)))
             .children(pages);
         div()
             .id("score-scroll")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .when(self.choosing, |score| {
+                score
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            this.press(event.position, window, cx);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        this.stretch(event, window, cx);
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| this.let_go(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, _, cx| this.let_go(cx)),
+                    )
+            })
             .child(awaiting("score-pages", pending, skeleton, content))
             .test_support()
     }
@@ -1048,7 +1460,7 @@ pub fn timing(what: std::fmt::Arguments) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::{Arc, OnceLock};
     use std::time::Duration;
@@ -1058,17 +1470,22 @@ mod tests {
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, RenderImage,
-        Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
+        AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement as _,
+        Pixels, Point, Render, RenderImage, Rgba, Styled as _, TestAppContext, VisualTestContext,
+        Window, div, point, px, size,
     };
 
-    use super::{Lit, LitInk, Playhead, Reading, ScoreView, read_at};
+    use super::{
+        Bars, CURSOR_OVER, CURSOR_WIDE, FRAME_OVER, Lit, LitInk, Playhead, Reading, ScoreView,
+        frames, measure_at, measures_between, quiet_staves, read_at,
+    };
     use crate::clock::Spans;
     use crate::engraver::Engraver;
     use crate::piece_file::Kind;
-    use crate::score::Score;
+    use crate::raster;
+    use crate::score::{Cursor, Placed, Score};
     use crate::theme;
-    use crate::timeline::{Timeline, testing};
+    use crate::timeline::{Hand, PartHand, Timeline, testing};
 
     /// A piece that stands at its start.
     struct Still;
@@ -1132,17 +1549,15 @@ mod tests {
         let view = host.read_with(cx, |host, _| host.score.clone().unwrap());
         view.update(cx, |view, cx| {
             let from = view.score.at(0.).sounding[0];
-            let lit = Lit {
-                from,
-                moved: (0., 0.),
-                ink,
-                name: None,
+            let at = Cursor {
+                page: from.page,
+                x: from.area.left,
+                top: from.area.top,
+                bottom: from.area.bottom,
             };
             let reading = Reading {
-                lit: vec![lit],
-                dim: true,
-                clear: None,
-                at: Some(from),
+                lit: vec![Lit { from, ink }],
+                at: Some((at, Hand::Right)),
             };
             view.set_reading(Some(reading), cx);
         });
@@ -1164,7 +1579,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_warm_up_left_midway_keeps_no_image_whatever_is_shown_next(cx: &mut TestAppContext) {
+    fn notes_left_midway_keep_no_image_whatever_is_shown_next(cx: &mut TestAppContext) {
         let (host, cx) = hosted(cx);
         let mut made = Vec::new();
         for round in 0..6 {
@@ -1483,10 +1898,10 @@ mod tests {
         head.at.set(measure.at);
         settle(cx);
         let wanted = view.update_in(cx, |view, window, _| {
-            let look = view.images[5].as_ref().unwrap().look;
+            let width = view.images[5].as_ref().unwrap().look.width;
             let layout = view.layout(view.wide, window);
             let cursor = view.score.at(measure.at).cursor;
-            view.wanted(&layout, look, cursor, Some(measure.number))
+            view.wanted(&layout, width, cursor, Some(measure.number))
         });
         let next = wanted.pages[..wanted.now].iter().max().unwrap() + 1;
         assert_eq!(wanted.pages[wanted.now], next, "{:?}", wanted.pages);
@@ -1538,7 +1953,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_piece_closed_in_its_warm_up_keeps_no_image(cx: &mut TestAppContext) {
+    fn a_piece_closed_as_its_notes_are_read_keeps_no_image(cx: &mut TestAppContext) {
         let (host, cx) = hosted(cx);
         let lit = [light(&host, LitInk::Right, cx)];
         let pages = host.read_with(cx, |host, cx| {
@@ -1553,6 +1968,439 @@ mod tests {
         // The frame without the score lets go of it: GPUI releases it at the app's next update.
         cx.update(|_, _| {});
         assert_eq!((kept(&lit, cx), kept(&pages, cx)), (0, 0));
+    }
+
+    /// A score, and each note's hand.
+    type Handed = (Arc<Score>, Vec<(Placed, Hand)>);
+
+    /// Two staves, 108 measures on three pages, the first eight played twice.
+    fn exercise() -> Handed {
+        static EXERCISE: OnceLock<Handed> = OnceLock::new();
+        let engrave = || {
+            let folder = tempfile::tempdir().unwrap();
+            let engraver = Engraver::start(Some(folder.path().join("gamme")));
+            let piece = include_str!("../tests/fixtures/exercise-in-c.musicxml").to_owned();
+            let engraved = engraver.engrave_score(Kind::MusicXml, piece).unwrap();
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                    .unwrap();
+            assert_eq!(timeline.hands(), HANDS);
+            let score = Score::place(engraved).unwrap();
+            let notes = timeline.notes().iter();
+            let notes = notes
+                .filter_map(|note| Some((score.head(timeline.element(note)?)?, note.hand)))
+                .collect();
+            (Arc::new(score), notes)
+        };
+        EXERCISE.get_or_init(engrave).clone()
+    }
+
+    const HANDS: [PartHand; 2] = [PartHand::Right, PartHand::Left];
+
+    /// The first measure of a system that is not the first, by its place in the order of play.
+    fn next_system(score: &Score) -> usize {
+        let measures = score.measures();
+        let other = |at: &usize| {
+            let (before, it) = (&measures[at - 1], &measures[*at]);
+            it.page == before.page && it.area.top > before.area.top
+        };
+        (1..measures.len()).find(other).unwrap()
+    }
+
+    /// The system played at `at` is whole in the view with its cursor, and in the middle of it.
+    fn is_centred(score: &Score, at: f64, what: &str, cx: &mut VisualTestContext) {
+        let measure = score.at(at).measure.unwrap();
+        let (page, all) = cx.update(|window, _| {
+            let page = window.find(("score-page", measure.page)).bounds();
+            (page, window.find("score-scroll").bounds())
+        });
+        let k = f32::from(page.size.width) / score.page_size(measure.page).0;
+        let down = |y: f32| f32::from(page.top() - all.top()) + y * k;
+        let (top, bottom) = (down(measure.area.top), down(measure.area.bottom));
+        let high = f32::from(all.size.height);
+        let whole = top - CURSOR_OVER >= -1. && bottom + CURSOR_OVER <= high + 1.;
+        assert!(whole, "{what}: {top} to {bottom} in {high}");
+        let off = (top + bottom) / 2. - high / 2.;
+        assert!(off.abs() < 2., "{what}: {off} off the middle");
+    }
+
+    #[gpui_kit::test]
+    fn a_strip_shows_the_system_played_whole_and_in_its_middle(cx: &mut TestAppContext) {
+        let (score, _) = exercise();
+        let head = Sent::default();
+        let (view, _, cx) = shown(score.clone(), &head, cx);
+        view.update(cx, |view, cx| view.set_strip(true, cx));
+        for wide in [900., 1_100., 1_900.] {
+            cx.simulate_resize(size(px(wide), px(700.)));
+            settle(cx);
+            let tall = view.update_in(cx, |view, window, _| view.strip_height(window));
+            for share in [0.75, 1.5] {
+                cx.simulate_resize(size(px(wide), (tall * share).round()));
+                settle(cx);
+                // Its first system, one sent to, and its last.
+                for part in [0., 0.5, 1.] {
+                    let at = (score.duration() - 1.) * part;
+                    head.at.set(at);
+                    settle(cx);
+                    let what = format!("{wide} wide, {share} of its height, at {part}");
+                    is_centred(&score, at, &what, cx);
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_strip_as_high_as_it_asks_has_its_pages_at_their_full_width(cx: &mut TestAppContext) {
+        let (score, _) = exercise();
+        let (view, _, cx) = shown(score, &Sent::default(), cx);
+        cx.simulate_resize(size(px(1_100.), px(700.)));
+        settle(cx);
+        let full = view.read_with(cx, |view, _| view.wide);
+        let tall = view.update_in(cx, |view, window, _| view.strip_height(window));
+        view.update(cx, |view, cx| view.set_strip(true, cx));
+        for (height, is_full) in [(tall, true), (tall * 0.75, false)] {
+            cx.simulate_resize(size(px(1_100.), height));
+            settle(cx);
+            let wide = view.read_with(cx, |view, _| view.wide);
+            assert_eq!((wide - full).abs() < 0.5, is_full, "{wide} of {full}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_strip_goes_to_the_next_system_as_the_play_does(cx: &mut TestAppContext) {
+        let (score, _) = exercise();
+        let next = next_system(&score);
+        let head = Sent::default();
+        let (view, _, cx) = shown(score.clone(), &head, cx);
+        view.update(cx, |view, cx| view.set_strip(true, cx));
+        let tall = view.update_in(cx, |view, window, _| view.strip_height(window));
+        cx.simulate_resize(size(px(1_664.), tall));
+        head.moving.set(true);
+        for index in [next - 1, next] {
+            let at = score.measures()[index].at;
+            head.at.set(at);
+            for _ in 0..4 {
+                settle(cx);
+            }
+            is_centred(&score, at, &format!("measure {index}"), cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_cursor_is_a_column_around_the_note_over_its_system(cx: &mut TestAppContext) {
+        let (score, _) = exercise();
+        let (_, _, cx) = shown(score.clone(), &Sent::default(), cx);
+        let moment = score.at(0.);
+        let (cursor, note) = (moment.cursor.unwrap(), moment.sounding[0].area);
+        let (page, line) = cx.update(|window, _| {
+            let page = window.find(("score-page", cursor.page)).bounds();
+            (page, window.find("score-cursor").bounds())
+        });
+        let k = f32::from(page.size.width) / score.page_size(cursor.page).0;
+        let near = |a: Pixels, b: f32| assert!((f32::from(a) - b).abs() < 1.5, "{a:?}, {b}");
+        near(line.size.width, CURSOR_WIDE);
+        let middle = (note.left + note.right) / 2. * k;
+        near(line.center().x - page.left(), middle);
+        near(line.top() - page.top(), cursor.top * k - CURSOR_OVER);
+        near(line.bottom() - page.top(), cursor.bottom * k + CURSOR_OVER);
+    }
+
+    /// How much ink there is at `head` on the image of its page.
+    fn coverage(image: &RenderImage, score: &Score, head: Placed) -> f32 {
+        let k = image.size(0).width.0 as f32 / score.page_size(head.page).0;
+        let a = head.area;
+        let area = [a.left, a.top, a.width(), a.height()].map(|at| at * k);
+        let (part, _) = raster::part(image, area, Rgba::default(), 1.).unwrap();
+        let alphas = part.as_bytes(0).unwrap().iter().skip(3).step_by(4);
+        alphas.map(|alpha| f32::from(*alpha)).sum()
+    }
+
+    #[gpui_kit::test]
+    fn the_notes_of_the_quiet_hand_alone_are_faint(cx: &mut TestAppContext) {
+        let (score, notes) = exercise();
+        let (view, _, cx) = shown(score.clone(), &Sent::default(), cx);
+        let image = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| view.images[0].as_ref().unwrap().image.clone())
+        };
+        let whole = image(cx);
+        view.update(cx, |view, cx| {
+            view.set_hands(HANDS.to_vec(), notes.clone(), cx);
+        });
+        for quiet in [Hand::Left, Hand::Right] {
+            let before = image(cx);
+            view.update(cx, |view, cx| view.set_quiet(Some(quiet), cx));
+            cx.update(|window, _| window.refresh());
+            assert!(Arc::ptr_eq(&before, &image(cx)), "the old one meanwhile");
+            settle(cx);
+            let now = image(cx);
+            for (head, hand) in notes.iter().filter(|(head, _)| head.page == 0) {
+                let share = coverage(&now, &score, *head) / coverage(&whole, &score, *head);
+                match *hand == quiet {
+                    true => assert!(share < 0.85, "{hand:?} at {share}"),
+                    false => assert!((share - 1.).abs() < 0.03, "{hand:?} at {share}"),
+                }
+            }
+        }
+        view.update(cx, |view, cx| view.set_quiet(None, cx));
+        settle(cx);
+        assert_eq!(image(cx).as_bytes(0), whole.as_bytes(0));
+    }
+
+    #[test]
+    fn a_staff_both_hands_share_is_never_quiet() {
+        let staves = [PartHand::Right, PartHand::Split];
+        assert_eq!(quiet_staves(&staves, Some(Hand::Right))[..], [true, false]);
+        assert!(quiet_staves(&staves, Some(Hand::Left)).is_empty());
+        assert!(quiet_staves(&staves, None).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn the_heads_that_sound_are_in_the_ink_of_their_hand(cx: &mut TestAppContext) {
+        let (score, notes) = exercise();
+        let hand = |head: &Placed| notes.iter().find(|(it, _)| it == head).unwrap().1;
+        let both = |at: &f64| {
+            let hands: Vec<Hand> = score.at(*at).sounding.iter().map(hand).collect();
+            hands.contains(&Hand::Right) && hands.contains(&Hand::Left)
+        };
+        let mut starts = score.measures().iter().map(|measure| measure.at);
+        let at = starts.find(both).unwrap();
+        let head = Sent::default();
+        head.at.set(at);
+        let (view, _, cx) = shown(score.clone(), &head, cx);
+        view.update(cx, |view, cx| {
+            view.set_hands(HANDS.to_vec(), notes.clone(), cx);
+        });
+        settle(cx);
+        view.read_with(cx, |view, cx| {
+            let p = target_palette(cx);
+            assert_eq!(view.struck.len(), score.at(at).sounding.len());
+            for struck in &view.struck {
+                let ink = LitInk::from(hand(&struck.head)).of(&p).to_rgb();
+                assert_eq!(struck.ink, ink);
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_quiet_hand_that_is_silent_lights_no_head(cx: &mut TestAppContext) {
+        let (score, notes) = exercise();
+        let hand = |head: &Placed| notes.iter().find(|(it, _)| it == head).unwrap().1;
+        let both = |at: &f64| {
+            let hands: Vec<Hand> = score.at(*at).sounding.iter().map(hand).collect();
+            hands.contains(&Hand::Right) && hands.contains(&Hand::Left)
+        };
+        let mut starts = score.measures().iter().map(|measure| measure.at);
+        let head = Sent::default();
+        head.at.set(starts.find(both).unwrap());
+        let (view, _, cx) = shown(score.clone(), &head, cx);
+        view.update(cx, |view, cx| {
+            view.set_hands(HANDS.to_vec(), notes.clone(), cx);
+            view.set_quiet(Some(Hand::Left), cx);
+        });
+        for silent in [false, true] {
+            view.update(cx, |view, cx| view.set_silent(silent, cx));
+            settle(cx);
+            let lit = view.read_with(cx, |view, _| {
+                let hands = view.struck.iter().map(|struck| hand(&struck.head));
+                [Hand::Right, Hand::Left].map(|hand| hands.clone().any(|it| it == hand))
+            });
+            assert_eq!(lit, [true, !silent]);
+        }
+    }
+
+    /// The piece's title, and the systems before and after, in the room over and under it.
+    #[gpui_kit::test]
+    fn a_strip_shows_nothing_but_the_system_played(cx: &mut TestAppContext) {
+        let (score, _) = exercise();
+        let head = Sent::default();
+        let (view, _, cx) = shown(score.clone(), &head, cx);
+        let hidden = |page: usize, cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let sheet = window.find(("score-page", page)).bounds();
+                [0, 1].map(|part| {
+                    let band = window.try_find(("score-hidden", 2 * page + part))?;
+                    let band = band.bounds();
+                    let down = |y: gpui_kit::Pixels| f32::from(y - sheet.top());
+                    Some((down(band.top()), down(band.bottom()), sheet.size))
+                })
+            })
+        };
+        settle(cx);
+        assert!(hidden(0, cx).iter().all(Option::is_none), "the pages whole");
+        view.update(cx, |view, cx| view.set_strip(true, cx));
+        cx.simulate_resize(size(px(1_100.), px(400.)));
+        for part in [0., 0.5, 1.] {
+            let at = (score.duration() - 1.) * part;
+            head.at.set(at);
+            settle(cx);
+            let measure = score.at(at).measure.unwrap();
+            let [over, under] = hidden(measure.page, cx);
+            let (over, under) = (over.expect("over it"), under.expect("under it"));
+            let k = f32::from(over.2.width) / score.page_size(measure.page).0;
+            let (top, bottom) = (measure.area.top * k, measure.area.bottom * k);
+            let near = |a: f32, b: f32| assert!((a - b).abs() < 1.5, "{a} for {b}, at {part}");
+            near(over.0, 0.);
+            // Close to its ink: what is drawn just over it may be the title's.
+            near(over.1, (top - 4.).max(0.));
+            near(under.0, bottom + 4.);
+            near(under.1, f32::from(under.2.height).max(under.0));
+            let (line, sheet) = cx.update(|window, _| {
+                let sheet = window.find(("score-page", measure.page)).bounds();
+                (window.find("score-cursor").bounds(), sheet)
+            });
+            near(f32::from(line.top() - sheet.top()), top - 4.);
+            near(f32::from(line.bottom() - sheet.top()), bottom + 4.);
+        }
+    }
+
+    #[test]
+    fn measures_are_framed_once_a_system() {
+        let (score, _) = exercise();
+        let measures = score.measures();
+        let next = next_system(&score);
+        let one = frames(&score, (next, next + 1));
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].area.left, measures[next].area.left);
+        assert_eq!(one[0].area.right, measures[next + 1].area.right);
+        let two = frames(&score, (next - 1, next));
+        let of = |index: usize| Placed {
+            page: measures[index].page,
+            area: measures[index].area,
+        };
+        assert_eq!(two, [of(next - 1), of(next)]);
+        // From the end of the repeat back to its start, what is between is not played.
+        assert_eq!(frames(&score, (7, 8)), [of(8), of(7)]);
+    }
+
+    /// The frames drawn, by their places.
+    fn framed(cx: &mut VisualTestContext) -> usize {
+        cx.update(|window, _| {
+            let is_there = |at: &usize| window.try_find(("score-frame", *at)).is_some();
+            (0..10).filter(is_there).count()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_measures_framed_are_until_they_are_no_more(cx: &mut TestAppContext) {
+        let (score, _) = exercise();
+        let next = next_system(&score);
+        let (view, _, cx) = shown(score.clone(), &Sent::default(), cx);
+        for (bars, count) in [(Some((1, 1)), 1), (Some((next - 1, next)), 2), (None, 0)] {
+            view.update(cx, |view, cx| view.set_framed(bars, cx));
+            settle(cx);
+            assert_eq!(framed(cx), count, "{bars:?}");
+        }
+        view.update(cx, |view, cx| view.set_framed(Some((1, 1)), cx));
+        settle(cx);
+        let (page, frame) = cx.update(|window, _| {
+            let page = window.find(("score-page", 0_usize)).bounds();
+            (page, window.find(("score-frame", 0_usize)).bounds())
+        });
+        let k = f32::from(page.size.width) / score.page_size(0).0;
+        let area = score.measures()[1].area;
+        let near = |a: Pixels, b: f32| assert!((f32::from(a) - b).abs() < 1.5, "{a:?}, {b}");
+        near(frame.left() - page.left(), area.left * k);
+        near(frame.right() - page.left(), area.right * k);
+        near(frame.top() - page.top(), area.top * k - FRAME_OVER);
+        near(frame.bottom() - page.top(), area.bottom * k + FRAME_OVER);
+    }
+
+    #[test]
+    fn a_point_of_the_page_is_in_the_measure_played_nearest() {
+        let (score, _) = exercise();
+        let measures = score.measures();
+        for (index, measure) in measures.iter().enumerate() {
+            let a = measure.area;
+            let middle = ((a.left + a.right) / 2., (a.top + a.bottom) / 2.);
+            let found = measure_at(&score, measure.page, middle, measure.at);
+            assert_eq!(found, Some(index));
+        }
+        assert_eq!(measure_at(&score, 0, (0., 0.), 0.), None);
+    }
+
+    #[test]
+    fn the_measures_between_two_are_those_of_one_time_through_a_repeat() {
+        let (score, _) = exercise();
+        let at = |index: usize| score.measures()[index].at;
+        // Whichever is said first, and whichever time of each: that of where the piece stands.
+        for (a, b) in [(1, 3), (3, 1), (9, 3), (3, 9)] {
+            assert_eq!(measures_between(&score, a, b, at(2)), (1, 3));
+            assert_eq!(measures_between(&score, a, b, at(12)), (9, 11));
+        }
+        // Past the repeat, its second time leads there.
+        assert_eq!(measures_between(&score, 0, 17, at(0)), (8, 17));
+        assert_eq!(measures_between(&score, 2, 2, at(0)), (2, 2));
+    }
+
+    /// The middle of the measure at `index` in the window.
+    fn spot(score: &Score, index: usize, cx: &mut VisualTestContext) -> Point<Pixels> {
+        let measure = &score.measures()[index];
+        let page = cx.update(|window, _| window.find(("score-page", measure.page)).bounds());
+        let k = f32::from(page.size.width) / score.page_size(measure.page).0;
+        let a = measure.area;
+        let (x, y) = ((a.left + a.right) / 2. * k, (a.top + a.bottom) / 2. * k);
+        page.origin + point(px(x), px(y))
+    }
+
+    /// What the view says is chosen from now on.
+    fn heard(view: &Entity<ScoreView>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<Bars>>> {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let said = heard.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(view, move |_, bars: &Bars, _| said.borrow_mut().push(*bars))
+                .detach();
+        });
+        heard
+    }
+
+    #[gpui_kit::test]
+    fn measures_are_chosen_by_a_drag_either_way_or_a_click(cx: &mut TestAppContext) {
+        let (score, _) = exercise();
+        let next = next_system(&score);
+        let (view, _, cx) = shown(score.clone(), &Sent::default(), cx);
+        let heard = heard(&view, cx);
+        view.update(cx, |view, cx| view.set_choosing(true, cx));
+        settle(cx);
+        let none = Modifiers::default();
+        for (from, to) in [(1, 2), (2, 1), (1, next), (next, 1)] {
+            let (start, end) = (spot(&score, from, cx), spot(&score, to, cx));
+            let chosen = measures_between(&score, from, to, 0.);
+            assert!(chosen.0 < chosen.1);
+            cx.simulate_mouse_down(start, MouseButton::Left, none);
+            cx.simulate_mouse_move(end, MouseButton::Left, none);
+            settle(cx);
+            assert_eq!(framed(cx), frames(&score, chosen).len(), "framed meanwhile");
+            assert!(heard.borrow().is_empty(), "not let go yet");
+            cx.simulate_mouse_up(end, MouseButton::Left, none);
+            assert_eq!(heard.take(), [Bars(chosen.0, chosen.1)]);
+        }
+        let place = spot(&score, 2, cx);
+        cx.simulate_click(place, none);
+        assert_eq!(heard.take(), [Bars(2, 2)]);
+        settle(cx);
+        assert_eq!(framed(cx), 0, "it is the listener's to frame");
+    }
+
+    #[gpui_kit::test]
+    fn nothing_is_chosen_while_choosing_is_off(cx: &mut TestAppContext) {
+        let (score, _) = exercise();
+        let (view, _, cx) = shown(score.clone(), &Sent::default(), cx);
+        let heard = heard(&view, cx);
+        let (start, end) = (spot(&score, 1, cx), spot(&score, 2, cx));
+        let none = Modifiers::default();
+        // Off from the start, then put off midway.
+        for on in [false, true] {
+            view.update(cx, |view, cx| view.set_choosing(on, cx));
+            settle(cx);
+            cx.simulate_mouse_down(start, MouseButton::Left, none);
+            cx.simulate_mouse_move(end, MouseButton::Left, none);
+            view.update(cx, |view, cx| view.set_choosing(false, cx));
+            settle(cx);
+            cx.simulate_mouse_up(end, MouseButton::Left, none);
+            settle(cx);
+            assert_eq!(framed(cx), 0);
+            assert!(heard.borrow().is_empty());
+        }
     }
 
     /// The clock is sent to where the notes start each measure, which the timemap rounds apart.

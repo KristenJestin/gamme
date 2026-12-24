@@ -12,8 +12,9 @@
 //!   - `stars` is the best a run ever earned (`stars.rs`) and is never lowered: a worse run does
 //!     not take a star away.
 //!   - `best` is the highest score at each speed (the run's slowest, in percent), of the runs that
-//!     stand for the piece: the whole piece, both hands, with the wait off. A score from a part of
-//!     the piece, from one hand, or helped by the wait, would not compare with another. One kept
+//!     stand for the piece: the whole piece once, both hands, with the wait off. A score from a part of
+//!     the piece, from one hand, helped by the wait, or with notes played again (a loop, a way
+//!     back), would not compare with another. One kept
 //!     before both hands were asked for stays.
 //!   - `history` is every run that ended, oldest first, the last [`HISTORY`] of them: about
 //!     150 bytes a run, so 30 KB at most per piece.
@@ -90,13 +91,14 @@ pub struct Run {
     pub best_combo: u32,
     /// The stars it earned.
     pub stars: u8,
-    /// Whether a note was judged under the wait.
+    /// Whether the wait was on while it played, even for a part of it.
     #[serde(default)]
     pub waited: bool,
     /// Whether the falling notes were shown while it played.
     #[serde(default)]
     pub aided: bool,
-    /// Whether it went over the whole piece.
+    /// Whether it went over the whole piece, once: false too when a passage was played again. A run
+    /// kept before that was asked may have been.
     #[serde(default)]
     pub whole: bool,
     /// Whether every note of the piece was the player's: both hands. None in a run kept before this
@@ -117,7 +119,7 @@ impl Run {
             stars: summary.stars,
             waited: summary.feat.waited,
             aided: summary.feat.aided,
-            whole: summary.feat.whole,
+            whole: summary.feat.whole && !summary.again,
             both: Some(summary.both),
         }
     }
@@ -135,6 +137,12 @@ pub struct Outcome {
     pub new_stars: bool,
     /// Its score beat the best kept at its speed (the first score at a speed beats nothing).
     pub new_best: bool,
+    /// Whether its score stands for the piece: it could be the best of its speed.
+    pub counted: bool,
+    /// The best kept at its speed before it.
+    pub before: Option<u64>,
+    /// The piece's stars, its own among them.
+    pub stars: u8,
 }
 
 /// A warm-up's result: how many notes were right the first time, of how many.
@@ -461,6 +469,9 @@ impl Progress {
         let mut outcome = Outcome {
             new_stars: run.stars > self.stars,
             new_best: false,
+            counted: run.counts_for_best(),
+            before: self.best.get(&run.speed).copied(),
+            stars: self.stars.max(run.stars),
         };
         self.stars = self.stars.max(run.stars);
         if run.counts_for_best() {
@@ -923,7 +934,10 @@ mod tests {
             outcome,
             Outcome {
                 new_stars: true,
-                new_best: false
+                new_best: false,
+                counted: true,
+                before: None,
+                stars: 1,
             }
         );
         // A restart: a store opened again on the same folder.
@@ -969,19 +983,24 @@ mod tests {
         store.record(ID, run(75, 4_000, 2)).unwrap();
         // A worse run: fewer stars, a lower score at the same speed.
         let worse = store.record(ID, run(75, 3_000, 0)).unwrap();
-        assert_eq!(worse, Outcome::default());
+        assert_eq!((worse.new_stars, worse.new_best), (false, false));
+        assert_eq!((worse.before, worse.stars), (Some(4_000), 2));
         // The same stars again are no new best, a higher score is.
         let same = store.record(ID, run(75, 4_500, 2)).unwrap();
         assert_eq!(
             same,
             Outcome {
                 new_stars: false,
-                new_best: true
+                new_best: true,
+                counted: true,
+                before: Some(4_000),
+                stars: 2,
             }
         );
         // Another speed has its own best, and a first score beats nothing.
         let slower = store.record(ID, run(50, 100, 1)).unwrap();
-        assert_eq!(slower, Outcome::default());
+        assert_eq!((slower.new_stars, slower.new_best), (false, false));
+        assert_eq!((slower.before, slower.stars), (None, 2));
         let progress = store.load(ID);
         assert_eq!(progress.stars, 2);
         assert_eq!(progress.best, BTreeMap::from([(50, 100), (75, 4_500)]));

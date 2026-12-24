@@ -1,4 +1,4 @@
-//! The stars a run earns (design §5.3), pure: what the end of a run shows (`run_end.rs`), and what
+//! The stars a run earns (design §5.3), pure: what the end of a run shows (`end_page.rs`), and what
 //! the progress of a piece keeps (`progress.rs`) from the same [`Feat`].
 //!
 //! - **One** star at 50 % speed, **two** at 75 %, **three** at 100 % with the aid gone (the
@@ -6,8 +6,9 @@
 //!   the wait off. Design §11 lists these as defaults to confirm.
 //! - **The speed** a run counts at is the slowest it was played at: a run slowed for its hard
 //!   passage earns the stars of that speed.
-//! - **The wait off**: a run with any note judged under the wait earns none, as its accuracy
-//!   leaves those notes out (`tally.rs`).
+//! - **The wait off**: a run played with the wait on, even for a part of it, earns none: its accuracy
+//!   leaves out the notes judged under the wait (`tally.rs`), and the music may have stood at one
+//!   judged after.
 //! - **The whole piece**: a run earns stars only when each note the player owes was judged, struck
 //!   or missed, once at least: a run started near the end, or a seek over a passage, earns none.
 //!   The design says stars are per piece; this is how a run stands for the piece.
@@ -35,7 +36,8 @@ pub struct Feat {
     /// The share of its timed notes perfect or good, in percent, rounded down; none when nothing
     /// was timed.
     pub accuracy: Option<u32>,
-    /// Whether a note was judged under the wait.
+    /// Whether the wait was on while it played, even for a part of it; from the judgements alone,
+    /// whether a note was judged under it.
     pub waited: bool,
     /// Whether every note owed was judged at least once.
     pub whole: bool,
@@ -79,13 +81,6 @@ pub fn earned(feat: &Feat) -> u8 {
     } else {
         by_speed.min(MOST - 1)
     }
-}
-
-/// What the third star still asks of a run that earned two: none when it earned it, or when it
-/// cannot (fewer than two, a MIDI piece).
-pub fn third_asks(feat: &Feat) -> Option<&'static str> {
-    (earned(feat) == MOST - 1 && feat.engraved && feat.speed >= SPEEDS[2] && feat.aided)
-        .then_some("The third star is played on the score alone, without the falling notes.")
 }
 
 #[cfg(test)]
@@ -173,15 +168,12 @@ mod tests {
             ..best()
         };
         assert_eq!(earned(&aided), 2);
-        assert!(third_asks(&aided).is_some());
         let midi = Feat {
             aided: true,
             engraved: false,
             ..best()
         };
         assert_eq!(earned(&midi), 2, "a MIDI piece stops at two");
-        assert_eq!(third_asks(&midi), None);
-        assert_eq!(third_asks(&best()), None);
         assert_eq!(
             earned(&Feat {
                 engraved: false,

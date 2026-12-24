@@ -1,5 +1,5 @@
 //! How a written note is said, pure: its name ("F♯", or "fa♯"), its place on the staff ("on the top
-//! line"), and how far the key struck for it was from its own. For the warm-up (`warm_up.rs`).
+//! line"), and how far the key struck for it was from its own. For `notes_view.rs`.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -117,6 +117,11 @@ impl Pitch {
         };
         format!("{}{accidental}", names.of(self.letter))
     }
+}
+
+/// The name of a key alone, a black one by its sharp.
+pub fn key_name(key: u8, names: NoteNames) -> String {
+    Pitch::of_key(key, false).name(names)
 }
 
 /// Where the accidental of a note comes from.

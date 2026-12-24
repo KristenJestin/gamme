@@ -1,16 +1,21 @@
 //! The transport of a piece: play and pause, seek by measure, speed, practice (the hands the
 //! player plays, the wait, the A–B loop: `practice.rs`), and what the built-in piano is doing
-//! (its SoundFont's download, with its progress). A bar built from the kit's own components,
-//! under the play screen (`play_screen.rs`).
+//! (its SoundFont's download, with its progress). It draws nothing: the play screen shows what it
+//! says (`play_view.rs`), and asks it what the player asks.
 //!
 //! It holds the [`Player`], and moves its clock by the wall clock while the piano does not
 //! (`wall_clock.rs`): a piece played before its SoundFont is there, or with no audio output,
 //! goes on in silence. A change of the hands or of the wait is said ([`Choice`] as an event),
 //! for the play screen to keep it with the piece.
 //!
+//! With no keyboard, or while the player hears his part first, that part is played for him
+//! (`practice.rs`): there is no judge, so nothing is marked, counted nor kept, and a step of the ladder
+//! stops at the end of its part. A keyboard unplugged pauses what was played on it; one plugged in
+//! while a part is heard changes nothing of it until it stops.
+//!
 //! It holds the judge of the run too (`judge.rs`): each key from MIDI in goes to it with the
 //! instant it arrived, and each tick tells it time moved on. Hands changed, the run starts again.
-//! What the judge says is counted (`tally.rs`: score, combo, accuracy, said in the practice row)
+//! What the judge says is counted (`tally.rs`), the guide's steps one after the other,
 //! and flashed (`flash.rs`: drawn by the play screen on the notes and the keys).
 //!
 //! When a run ends at the end of the piece, its end (`run_end.rs`) is made here, for the play
@@ -19,44 +24,39 @@
 //! were shown during the run, on a pause too (the aid, which the third star asks to be gone), is
 //! followed here too, the play screen saying what it shows.
 //!
-//! While the practice ladder (`rail.rs`) is on screen, what it leads is not offered here: the hands,
-//! the wait, the speed and the loop. A run it leads has no end and earns no star. Play is asked of
-//! the play screen ([`Asked`]): the ladder may have something to start.
+//! A run the practice ladder leads (`rail.rs`) has no end and earns no star.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_design_system::{
-    Button, Icon, Select, SelectOption, Switch, Type as _, icon, palette, space,
-};
 use gpui_kit::*;
 
+use crate::clock::{Wait, one_wrap};
 use crate::coach::Drive;
 use crate::daily;
-use crate::figures;
 use crate::flash::{self, Flashes};
-use crate::icons;
 use crate::judge::{Judgement, Live, PlayedBy};
 use crate::midi_in::{MidiIn, Played};
 use crate::player::{Player, Sound};
 use crate::practice::{self, Choice, Playing, Practice};
 use crate::run_end::{self, Summary};
 use crate::soundfont::Stage;
-use crate::tally::{self, Tally};
+use crate::tally::Tally;
 use crate::timeline::PartHand;
 use crate::wall_clock::WallClock;
 
 /// How often the view looks at the clock while something moves.
 const REFRESH: Duration = Duration::from_millis(33);
 
+/// How long before the end of a part played for the player it is stopped, in real time: a little more
+/// than a tick, so that the loop never comes round to its first note.
+const PART_END_MS: f64 = 40.;
+
 /// How long the app waits for the output to close when it quits.
 const QUIT_WAIT: Duration = Duration::from_millis(500);
 
-/// The speeds offered, in percent: the clock takes any from 25 to 100.
-const SPEEDS: [u32; 4] = [25, 50, 75, 100];
-
-/// The speeds Rework slows to, among [`SPEEDS`]: from full speed it goes to half, not to 75 %.
+/// The speeds Rework slows to, among those offered (`play_view.rs`): from full speed it goes to half, not to 75 %.
 const REWORK_SPEEDS: [u32; 2] = [25, 50];
 
 /// The end of the run that ended last, and whether it is shown.
@@ -80,8 +80,20 @@ pub struct Transport {
     notice: Option<String>,
     /// The judge of the run; none while the player listens.
     judge: Option<Live>,
+    /// Paused for something shown over the piece, or in its place: only the player plays it again.
+    resting: bool,
+    /// How many judges there were: the runs of each count from 0.
+    judges: u64,
+    /// The clock's counter of passes as it was last seen, while a part is played for the player.
+    part_pass: Option<u32>,
     /// What the judge said, counted.
     tally: Tally,
+    /// The judge's run the tally counts, and whether it is one of the guide's.
+    tally_run: u64,
+    tally_guided: bool,
+    /// What the guide's runs before it earned, and what of it was there as the step started.
+    banked: Counted,
+    step_from: u64,
     /// What the judge said, shown.
     flashes: flash::Shared,
     /// What the settings measured, taken away from each key.
@@ -96,29 +108,9 @@ pub struct Transport {
     begun: bool,
     aided_run: u64,
     end: Option<End>,
-    ladder: LadderAt,
+    /// The hands the piece was heard with, to its end, with no keyboard: said until it plays again.
+    heard: Option<Playing>,
     _refresh: Task<()>,
-}
-
-/// Where the piece's practice ladder is.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LadderAt {
-    /// The piece has none.
-    #[default]
-    Absent,
-    /// On screen, beside the piece.
-    Shown,
-    /// Left, to play freely.
-    Left,
-}
-
-/// What the bar's buttons ask of the play screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Asked {
-    /// Play, or pause.
-    Play,
-    /// Back to the ladder.
-    Ladder,
 }
 
 /// A run ended and its end was made: said once, for the play screen to keep it with the piece
@@ -127,7 +119,6 @@ pub struct Ended(pub Summary);
 
 impl EventEmitter<Choice> for Transport {}
 impl EventEmitter<Ended> for Transport {}
-impl EventEmitter<Asked> for Transport {}
 
 impl Transport {
     /// `practice` is put on the player at once; `latency_ms` is the settings'; `engraved` whether
@@ -164,9 +155,7 @@ impl Transport {
                         // A keyboard plugged in or out: the wait can be had, or not.
                         let keyboard = this.midi_in.listening_to_any();
                         if keyboard != this.practice.keyboard() {
-                            this.change(cx, |practice, player| {
-                                practice.set_keyboard(keyboard, player)
-                            });
+                            this.keyboard_changed(keyboard, cx);
                             cx.notify();
                         }
                         // Idle, nothing changes: no frame to draw.
@@ -193,7 +182,7 @@ impl Transport {
         let latency_ms = f64::from(latency_ms);
         let judge = Live::new(
             &player.timeline,
-            practice.choice().playing,
+            practice.judged(),
             latency_ms,
             &player.clock,
         );
@@ -205,7 +194,14 @@ impl Transport {
             wall: WallClock::default(),
             notice: None,
             judge,
+            resting: false,
+            judges: 0,
+            part_pass: None,
             tally: Tally::default(),
+            tally_run: 0,
+            tally_guided: false,
+            banked: Counted::default(),
+            step_from: 0,
             flashes: Rc::new(RefCell::new(Flashes::default())),
             latency_ms,
             engraved,
@@ -214,7 +210,7 @@ impl Transport {
             begun: false,
             aided_run: 0,
             end: None,
-            ladder: LadderAt::Absent,
+            heard: None,
             _refresh: refresh,
         }
     }
@@ -230,12 +226,113 @@ impl Transport {
     /// tick counts. Whether anything changed.
     fn look(&mut self, cx: &mut Context<Self>) -> bool {
         let ended = self.look_at_the_end(PlayedBy::now(&self.player.clock), cx);
+        let heard = self.look_at_what_is_heard();
         if let Some(judge) = &mut self.judge {
             judge.tick(&self.player.clock);
         }
         let judged = self.catch_up();
         self.follow_aid();
-        self.look_for_the_end(cx) || judged || ended
+        self.look_for_the_end(cx) || judged || ended || heard
+    }
+
+    /// A part played for the player stops at its end, or where the piece has ended. Whether it did.
+    fn look_at_what_is_heard(&mut self) -> bool {
+        let clock = &self.player.clock;
+        let now = clock.snapshot();
+        if !self.practice.played_for_him() || !now.playing {
+            let was_heard = self.part_pass.take().is_some();
+            // All of it, to its end, and nobody could play: its end says so.
+            let whole = self.practice.led().is_none() && self.practice.spans().is_empty();
+            if was_heard && whole && clock.ended() && !self.practice.keyboard() {
+                if self.practice.hearing() {
+                    self.stop_hearing();
+                }
+                self.heard = Some(self.practice.followed());
+                return true;
+            }
+            // The piece came to its end by itself.
+            let over = self.practice.hearing() && !now.playing && !self.player.wants_to_play();
+            if over {
+                self.stop_hearing();
+            }
+            return over;
+        }
+        let Some((_, last)) = self.practice.led() else {
+            // Bars that go round have no end: he is heard from the next time they start.
+            let before = self.part_pass.replace(now.seeks);
+            let round = self.practice.hearing()
+                && !self.practice.spans().is_empty()
+                && before.is_some_and(|before| one_wrap(before, now.seeks));
+            if round {
+                self.part_pass = None;
+                self.practice.set_hearing(false, &self.player);
+                self.judge_anew(self.new_judge());
+            }
+            return round;
+        };
+        let timeline = &self.player.timeline;
+        let end = timeline.measure_start_ms(last + 1);
+        let end = end.unwrap_or_else(|| timeline.duration_ms());
+        let near = clock.position_ms() + PART_END_MS * now.speed.factor() >= end;
+        let before = self.part_pass.replace(now.seeks);
+        let round = before.is_some_and(|before| one_wrap(before, now.seeks));
+        if near || round {
+            self.stop_hearing();
+        }
+        near || round
+    }
+
+    /// What is played for the player stops. A step goes back to the start of its part, and waits for
+    /// him there when that is what it does.
+    fn stop_hearing(&mut self) {
+        self.player.pause();
+        self.part_pass = None;
+        self.practice.set_hearing(false, &self.player);
+        if let Some((first, _)) = self.practice.led() {
+            self.player.seek_measure(first);
+        }
+        self.judge_anew(self.new_judge());
+        self.wait_for_him();
+    }
+
+    /// A step that waits is always ready to be played: the clock stands on the first key it owes.
+    fn wait_for_him(&mut self) {
+        let waits = self.player.clock.wait() != Wait::Off;
+        if self.practice.led().is_some() && waits && !self.resting {
+            self.start();
+        }
+    }
+
+    /// A keyboard was plugged in, or out. What was played before it is over first.
+    fn keyboard_changed(&mut self, keyboard: bool, cx: &mut Context<Self>) {
+        // What is heard next would be his to play: the end that offers it goes.
+        self.heard = self.heard.filter(|_| !keyboard);
+        let judged = self.practice.judged();
+        self.change(cx, |practice, player| {
+            let plays = player.wants_to_play() || player.clock.playing();
+            let his = practice.playing() != Playing::Listen;
+            if plays && his {
+                match keyboard {
+                    // Heard so far, it is heard to its end: nothing of it is marked nor kept.
+                    true => practice.set_hearing(true, player),
+                    // Paused before the wait goes, or the music would run on.
+                    false if judged != Playing::Listen => player.pause(),
+                    false => {}
+                }
+            }
+            practice.set_keyboard(keyboard, player)
+        });
+        if self.practice.judged() == judged {
+            return;
+        }
+        let shown = self.end.as_ref().is_some_and(|end| end.shown);
+        self.judge_anew(self.new_judge());
+        // The end of a run on screen stays there: it is another run that takes it away.
+        let run = self.judge.as_ref().map_or(u64::MAX, Live::runs);
+        if let Some(end) = self.end.as_mut().filter(|_| shown) {
+            (end.run, end.shown) = (run, true);
+        }
+        self.wait_for_him();
     }
 
     /// The end of a run the judge has not said yet, though the clock may be elsewhere since: made
@@ -271,11 +368,11 @@ impl Transport {
     fn change<T>(
         &mut self,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut Practice, &Player) -> T,
+        change: impl FnOnce(&mut Practice, &mut Player) -> T,
     ) -> T {
         self.look_if_stopped(cx);
         let before = PlayedBy::now(&self.player.clock);
-        let changed = change(&mut self.practice, &self.player);
+        let changed = change(&mut self.practice, &mut self.player);
         self.look_at_the_end(before, cx);
         changed
     }
@@ -346,7 +443,8 @@ impl Transport {
             self.aided,
             self.engraved,
             &REWORK_SPEEDS,
-        );
+        )
+        .judged_in(judge.run());
         cx.emit(Ended(summary.clone()));
         self.end = Some(End {
             summary,
@@ -356,9 +454,9 @@ impl Transport {
         true
     }
 
-    /// Rework of the run that ended, while its end is closed and no other run started: the
-    /// practice row offers it again.
-    fn rework_at_hand(&self) -> Option<&run_end::Plan> {
+    /// Rework of the run that ended, while its end is closed and no other run started: "More"
+    /// offers it again.
+    pub fn rework_at_hand(&self) -> Option<&run_end::Plan> {
         let judge = self.judge.as_ref()?;
         let end = self.end.as_ref()?;
         let at_hand = judge.ended()
@@ -371,6 +469,11 @@ impl Transport {
     /// The end of the run that ended last, and whether it is shown; none before one ended.
     pub fn end(&self) -> Option<(&Summary, bool)> {
         self.end.as_ref().map(|end| (&end.summary, end.shown))
+    }
+
+    /// The hands a piece was heard with to its end, with no keyboard, until it plays again.
+    pub fn heard(&self) -> Option<Playing> {
+        self.heard
     }
 
     /// The measures as the score prints them, in the order of play, when they fit the piece.
@@ -402,6 +505,19 @@ impl Transport {
         }
     }
 
+    /// The piece again from its start, at `percent` of its speed.
+    pub fn play_again_at(&mut self, percent: u32, cx: &mut Context<Self>) {
+        self.set_speed(percent, cx);
+        self.play_again(cx);
+    }
+
+    /// The piece again from its start, these hands heard. The hands kept with the piece, those he
+    /// chose to play, stay.
+    pub fn play_again_with(&mut self, playing: Playing, cx: &mut Context<Self>) {
+        self.change_playing(playing, cx);
+        self.play_again(cx);
+    }
+
     /// Rework of the run that ended: its measures most missed, looped, slowed, played at once.
     pub fn rework(&mut self, cx: &mut Context<Self>) {
         let Some(plan) = self.end.as_ref().and_then(|end| end.summary.rework.clone()) else {
@@ -421,6 +537,11 @@ impl Transport {
 
     /// Counts and flashes what the judge said since the last time; whether it said anything.
     fn catch_up(&mut self) -> bool {
+        let run = self.judge.as_ref().map_or(self.tally_run, Live::runs);
+        if run != self.tally_run {
+            self.bank();
+            self.tally_run = run;
+        }
         let Some(judge) = &self.judge else {
             return false;
         };
@@ -460,14 +581,8 @@ impl Transport {
     /// last said over. None while the player listens.
     pub fn judged(&self) -> Option<(u64, &[Judgement], Option<u32>)> {
         let judge = self.judge.as_ref()?;
-        Some((judge.runs(), judge.run().judgements(), judge.played()))
-    }
-
-    pub fn set_ladder(&mut self, ladder: LadderAt, cx: &mut Context<Self>) {
-        if self.ladder != ladder {
-            self.ladder = ladder;
-            cx.notify();
-        }
+        let run = (self.judges << 32) | judge.runs();
+        Some((run, judge.run().judgements(), judge.played()))
     }
 
     /// Pauses before another judge is made for the ladder, or out of it. A run played freely may
@@ -494,7 +609,19 @@ impl Transport {
         self.practice.lead(drive, &self.player);
         self.player.seek_measure(drive.measures.start);
         self.judge_anew(self.new_judge());
+        self.step_from = self.banked.points;
         self.toggle(cx);
+    }
+
+    /// Plays what the ladder asks for the player to hear, once, before he plays it.
+    pub fn hear(&mut self, drive: &Drive, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.practice.lead(drive, &self.player);
+        self.practice.set_hearing(true, &self.player);
+        self.player.seek_measure(drive.measures.start);
+        self.judge_anew(self.new_judge());
+        self.start();
+        cx.notify();
     }
 
     /// Out of the ladder: paused where the piece stands, the player's own settings back.
@@ -505,22 +632,38 @@ impl Transport {
         cx.notify();
     }
 
-    /// Out of the ladder: the piece from its start, whole, with the player's own settings.
+    /// Paused at the start of `measure`; a run that just ended is kept.
+    pub fn stand_at(&mut self, measure: usize, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.player.seek_measure(measure);
+        cx.notify();
+    }
+
+    /// Out of the ladder: the piece from its start, whole, both hands, with the player's own speed
+    /// and wait. The hands he chose for himself stay those kept with the piece.
     pub fn play_whole(&mut self, cx: &mut Context<Self>) {
         self.stop(cx);
         self.practice.unlead(&self.player);
         self.practice.clear_loop(&self.player);
+        self.practice.set_playing(Playing::Both, &self.player);
         self.player.clock.seek_ms(0.);
         self.judge_anew(self.new_judge());
         self.toggle(cx);
     }
 
     pub fn pause(&mut self, cx: &mut Context<Self>) {
+        self.resting = true;
         self.player.pause();
         cx.notify();
     }
 
     pub fn set_playing(&mut self, playing: Playing, cx: &mut Context<Self>) {
+        self.change_playing(playing, cx);
+        cx.emit(self.practice.choice());
+    }
+
+    /// The same, without saying it: nothing keeps it.
+    fn change_playing(&mut self, playing: Playing, cx: &mut Context<Self>) {
         self.look_if_stopped(cx);
         let before = PlayedBy::now(&self.player.clock);
         self.practice.set_playing(playing, &self.player);
@@ -532,7 +675,6 @@ impl Transport {
             judge = self.new_judge();
         }
         self.judge_anew(judge);
-        cx.emit(self.practice.choice());
         cx.notify();
     }
 
@@ -556,7 +698,7 @@ impl Transport {
     fn new_judge(&self) -> Option<Live> {
         Live::new(
             &self.player.timeline,
-            self.practice.playing(),
+            self.practice.judged(),
             self.latency_ms,
             &self.player.clock,
         )
@@ -566,7 +708,15 @@ impl Transport {
     fn judge_anew(&mut self, judge: Option<Live>) {
         // An end left before is no end of the new judge's run.
         self.player.clock.take_end_left();
+        self.bank();
+        self.tally_run = judge.as_ref().map_or(0, Live::runs);
+        self.tally_guided = self.practice.led().is_some();
+        if !self.tally_guided {
+            self.banked = Counted::default();
+        }
         self.judge = judge;
+        self.heard = None;
+        self.judges += 1;
         self.tally = Tally::default();
         self.aided_run = 0;
         self.aided = false;
@@ -588,24 +738,37 @@ impl Transport {
         }
     }
 
-    fn set_speed(&mut self, percent: u32, cx: &mut Context<Self>) {
+    pub fn set_speed(&mut self, percent: u32, cx: &mut Context<Self>) {
         self.change(cx, |_, player| player.set_speed(percent));
         cx.notify();
     }
 
     /// `a` and `b`: the loop starts, or ends, with the measure the piece is in.
     pub fn set_a(&mut self, cx: &mut Context<Self>) {
-        self.change(cx, Practice::set_a);
+        self.change(cx, |practice, player| practice.set_a(player));
         cx.notify();
     }
 
     pub fn set_b(&mut self, cx: &mut Context<Self>) {
-        self.change(cx, Practice::set_b);
+        self.change(cx, |practice, player| practice.set_b(player));
+        cx.notify();
+    }
+
+    /// These measures again and again, the first and the last, from the first of them.
+    pub fn repeat(&mut self, (first, last): (usize, usize), cx: &mut Context<Self>) {
+        self.change(cx, |practice, player| {
+            practice.clear_loop(player);
+            player.seek_measure(first);
+            practice.set_a(player);
+            player.seek_measure(last);
+            practice.set_b(player);
+            player.seek_measure(first);
+        });
         cx.notify();
     }
 
     pub fn clear_loop(&mut self, cx: &mut Context<Self>) {
-        self.change(cx, Practice::clear_loop);
+        self.change(cx, |practice, player| practice.clear_loop(player));
         cx.notify();
     }
 
@@ -614,26 +777,34 @@ impl Transport {
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
         // The run that just ended is over before another starts.
         self.look_if_stopped(cx);
-        // Asked before: an output that fails at once takes the wish to play away with it, and the
-        // piece still goes on in silence.
-        let plays = !self.player.wants_to_play();
-        self.player.toggle();
-        if plays && self.player.sound() != Sound::Ready {
-            self.player.clock.play();
+        if !self.player.wants_to_play() {
+            self.start();
+        } else if self.practice.hearing() {
+            self.stop_hearing();
+        } else {
+            self.player.toggle();
         }
         // The run starts with what is shown now.
         self.look(cx);
         cx.notify();
     }
 
-    /// The measure the piece is in, as the score names it, and how many measures it plays.
-    fn measure_text(&self, index: usize) -> String {
-        let count = self.player.timeline.measure_count();
-        match self.names.get(index) {
-            Some(name) if self.names.len() == count => {
-                format!("Measure {name} ({} of {count})", index + 1)
-            }
-            _ => format!("Measure {} of {count}", index + 1),
+    /// Plays, when nothing does.
+    fn start(&mut self) {
+        if self.player.wants_to_play() {
+            return;
+        }
+        self.resting = false;
+        self.heard = None;
+        // Nothing judged will say that another run started.
+        if let Some(end) = self.end.as_mut().filter(|_| self.judge.is_none()) {
+            end.shown = false;
+        }
+        self.player.toggle();
+        // Even when the output fails at once, which takes the wish to play away: the piece still goes
+        // on in silence.
+        if self.player.sound() != Sound::Ready {
+            self.player.clock.play();
         }
     }
 
@@ -662,218 +833,107 @@ impl Transport {
     }
 }
 
-impl Transport {
-    /// Whose chord the clock waits for, while it does.
-    fn waiting(&self, cx: &App) -> Option<Stateful<Div>> {
-        self.player.clock.held().then(|| {
-            div()
-                .id("transport-waiting")
-                .flex_none()
-                .ui_text()
-                .text_color(palette(cx).acc)
-                .whitespace_nowrap()
-                .child(format!("Waiting for {}…", self.practice.playing().words()))
-        })
-    }
-
-    /// Today's minutes of the daily goal, on a pause alone: nothing is said while the piece plays or
-    /// waits.
-    fn today(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        if self.player.wants_to_play() || self.player.clock.playing() {
-            return None;
-        }
-        let (minutes, reached) = daily::current(cx)?.read(cx).today()?;
-        let p = palette(cx);
-        let said = match reached {
-            true => format!("Goal reached: {minutes}"),
-            false => minutes,
-        };
-        let tick = reached.then(|| icon(Icon::Check).text_color(p.ok));
-        Some(
-            div()
-                .id("transport-goal")
-                .aria_label(said.clone())
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .ui_text()
-                .text_color(p.text)
-                .whitespace_nowrap()
-                .children(tick)
-                .child(said)
-                .test_support(),
-        )
-    }
-
-    /// The run as it stands: score, combo, accuracy, once something was judged.
-    fn tally_text(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let p = palette(cx);
-        let said = self
-            .judge
-            .as_ref()
-            .map(|_| tally::readout(&self.tally.standing()))
-            .unwrap_or_default();
-        (!said.is_empty()).then(|| {
-            div()
-                .id("transport-judged")
-                .flex()
-                .items_center()
-                .gap(space::MD)
-                .children(said.into_iter().map(|(what, value)| {
-                    // The game's own figures are larger than what else is said.
-                    let value = match what {
-                        "Score" | "Combo" | "Accuracy" => {
-                            figures::figure(&value, p.text).into_any_element()
-                        }
-                        _ => div()
-                            .text_color(p.text)
-                            .semibold()
-                            .child(value)
-                            .into_any_element(),
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::XS)
-                        .ui_text()
-                        .whitespace_nowrap()
-                        .child(div().text_color(p.mute).child(what))
-                        .child(value)
-                }))
-                .test_support()
-        })
-    }
-
-    /// The hands the player plays, the wait, and the loop, from the kit's components.
-    fn practice_row(&self, cx: &mut Context<Self>) -> Div {
-        let p = palette(cx);
-        let this = cx.entity();
-        let choice = self.practice.choice();
-        // Four choices: the kit's Segmented takes three at most, a Select the rest.
-        let hands = {
-            let this = this.clone();
-            Select::new(
-                "transport-hands",
-                [
-                    SelectOption::new("listen", "Listen").line("The computer plays the piece"),
-                    SelectOption::new("right", "Right hand").line("The computer plays the left"),
-                    SelectOption::new("left", "Left hand").line("The computer plays the right"),
-                    SelectOption::new("both", "Both hands").line("The computer plays nothing"),
-                ],
-                choice.playing.index(),
-            )
-            .width(px(180.))
-            .on_choose(move |index, _, cx| {
-                this.update(cx, |t, cx| t.set_playing(Playing::ALL[index], cx))
-            })
-        };
-        let wait = {
-            let this = this.clone();
-            let switch = Switch::new("transport-wait", choice.wait, "Wait for me (w)")
-                .disabled(!self.practice.can_wait());
-            let switch = if self.practice.keyboard() {
-                switch
-            } else {
-                switch.hint("Plug in a MIDI keyboard: the wait listens to it")
-            };
-            switch.on_click(move |_, _, cx| {
-                this.update(cx, |t, cx| {
-                    let wait = !t.practice.choice().wait;
-                    t.set_wait(wait, cx);
-                })
-            })
-        };
-        let waiting = self.waiting(cx);
-        // Names that do not fit the measures played are not used (as `measure_text`).
-        let names = self.names();
-        let (looped, half) = (self.practice.looped(), self.practice.half_loop());
-        let reworking = self.practice.reworking();
-        let label = match reworking {
-            Some(plan) => run_end::rework_text(plan, names),
-            None => practice::loop_text(looped, half, names),
-        };
-        let looped = looped.is_some() || reworking.is_some();
-        let tally = self.tally_text(cx);
-        let ladder = (self.ladder == LadderAt::Left).then(|| {
-            Button::secondary("transport-ladder", "Back to the ladder")
-                .leading(icons::LADDER)
-                .tooltip("Practise the piece step by step")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(Asked::Ladder)))
-        });
-        let rework = self.rework_at_hand().map(|plan| {
-            let this = this.clone();
-            Button::secondary("transport-rework", format!("Rework at {} %", plan.speed))
-                .leading(icons::REPEAT)
-                .tooltip(format!(
-                    "Loop {}, slowed",
-                    run_end::measures_text(&plan.measures, names)
-                ))
-                .on_click(move |_, _, cx| this.update(cx, |t, cx| t.rework(cx)))
-        });
-        let set_a = {
-            let this = this.clone();
-            Button::secondary("transport-loop-a", "A")
-                .tooltip("Loop from this measure (a)")
-                .on_click(move |_, _, cx| this.update(cx, |t, cx| t.set_a(cx)))
-        };
-        let set_b = {
-            let this = this.clone();
-            Button::secondary("transport-loop-b", "B")
-                .tooltip("Loop to this measure (b)")
-                .on_click(move |_, _, cx| this.update(cx, |t, cx| t.set_b(cx)))
-        };
-        let clear = (looped || half.is_some()).then(|| {
-            let this = this.clone();
-            Button::quiet("transport-loop-clear", "Clear")
-                .tooltip("No loop (l)")
-                .on_click(move |_, _, cx| this.update(cx, |t, cx| t.clear_loop(cx)))
-        });
-        let looping = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::MD)
-            .ml_auto()
-            .children(ladder)
-            .child(
-                div()
-                    .id("transport-loop")
-                    .ui_text()
-                    .text_color(if looped { p.text } else { p.mute })
-                    .whitespace_nowrap()
-                    .child(label),
-            )
-            .children(rework)
-            .child(set_a)
-            .child(set_b)
-            .children(clear);
-        // The loop and its buttons go under the rest where a run's figures leave them no room.
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(space::MD)
-            .gap_y(space::SM)
-            .child(
-                div()
-                    .ui_text()
-                    .text_color(p.mute)
-                    .whitespace_nowrap()
-                    .child("You play (h)"),
-            )
-            .child(hands)
-            .child(wait)
-            .children(waiting)
-            .children(tally)
-            .child(looping)
-    }
+/// What the game counts of what is played, for the screen to show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counted {
+    pub points: u64,
+    /// The right keys in a row now, and the longest row.
+    pub row: u32,
+    pub longest: u32,
 }
 
-/// `m:ss`.
-fn time_text(ms: f64) -> String {
-    let seconds = (ms.max(0.) / 1e3) as u64;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+/// What is said of the sound or of a loop half made, over the bottom row.
+pub struct Status {
+    pub words: String,
+    /// Whether a download is under way, which can be given up.
+    pub cancel: bool,
+}
+
+impl Transport {
+    /// The points, and the keys in a row. While guided they go on from one step to the next: they
+    /// never go down. None where nothing is judged.
+    pub fn counted(&self) -> Option<Counted> {
+        self.judge.as_ref()?;
+        Some(self.earned())
+    }
+
+    /// What was counted, though the keyboard may be gone since.
+    pub fn earned(&self) -> Counted {
+        let standing = self.tally.standing();
+        Counted {
+            points: self.banked.points + standing.score,
+            row: standing.combo,
+            longest: self.banked.longest.max(standing.best_combo),
+        }
+    }
+
+    /// The speed the run's score is kept under, the slowest it was played at; none once it was played
+    /// with the wait on or a note came again, or when he does not play every note: no best score is
+    /// kept of that.
+    pub fn best_speed(&self) -> Option<u32> {
+        let judge = self.judge.as_ref().filter(|judge| judge.both())?;
+        let run = judge.run();
+        let waits = self.player.clock.wait() != Wait::Off;
+        if waits || run.waited() || run.again() {
+            return None;
+        }
+        let now = self.player.clock.speed().percent();
+        let said = run.judgements();
+        let played = said.iter().map(|one| (one.speed * 100.).round() as u32);
+        Some(played.fold(now, u32::min))
+    }
+
+    /// The points of the step played, since it started.
+    pub fn step_points(&self) -> u64 {
+        self.earned().points.saturating_sub(self.step_from)
+    }
+
+    /// The run counted so far is over: guided, it is added to what the steps before earned.
+    fn bank(&mut self) {
+        if !self.tally_guided {
+            self.banked = Counted::default();
+            return;
+        }
+        let standing = self.tally.standing();
+        self.banked.points += standing.score;
+        self.banked.longest = self.banked.longest.max(standing.best_combo);
+    }
+
+    /// What the player should hear of: a loop whose end is to be chosen, the sound being made ready,
+    /// or why there is none. Nothing while all is well.
+    pub fn status(&self) -> Option<Status> {
+        if let Some(half) = self.practice.half_loop() {
+            return Some(Status {
+                words: practice::loop_text(None, Some(half), self.names()),
+                cancel: false,
+            });
+        }
+        let sound = self.player.sound();
+        let progress = self.player.progress();
+        if !matches!(sound, Sound::Preparing | Sound::Failed(_)) {
+            let words = self.notice.clone()?;
+            return Some(Status {
+                words,
+                cancel: false,
+            });
+        }
+        let output = self.player.output_label();
+        Some(Status {
+            words: sound_text(
+                &sound,
+                progress.stage(),
+                progress.bytes(),
+                self.player.font(),
+                output.as_deref(),
+            ),
+            cancel: sound == Sound::Preparing && progress.stage() == Stage::Downloading,
+        })
+    }
+
+    pub fn cancel_download(&mut self, cx: &mut Context<Self>) {
+        self.player.cancel_download();
+        cx.notify();
+    }
 }
 
 /// What the sound says of itself, from the state of its preparation. `output` is the MIDI
@@ -917,195 +977,6 @@ fn sound_text(
     }
 }
 
-impl Render for Transport {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let this = cx.entity();
-        let player = &self.player;
-        let timeline = &player.timeline;
-        let position = player.clock.position_ms();
-        let measure = timeline.measure_at(position);
-        let playing = player.wants_to_play();
-        let speed = player.clock.speed().percent();
-        let chosen = SPEEDS
-            .iter()
-            .position(|&s| s == speed)
-            .unwrap_or(SPEEDS.len() - 1);
-
-        let play = {
-            let this = this.clone();
-            Button::round(
-                "transport-play",
-                if playing { icons::PAUSE } else { Icon::Play },
-                if playing {
-                    "Pause (Space)"
-                } else {
-                    "Play (Space)"
-                },
-            )
-            .on_click(move |_, _, cx| this.update(cx, |_, cx| cx.emit(Asked::Play)))
-        };
-        let previous = {
-            let this = this.clone();
-            Button::icon("transport-previous", icons::SKIP_BACK, "Previous measure").on_click(
-                move |_, _, cx| {
-                    this.update(cx, |t, cx| {
-                        t.previous_measure(cx);
-                        cx.notify();
-                    })
-                },
-            )
-        };
-        let next = {
-            let this = this.clone();
-            Button::icon("transport-next", icons::SKIP_FORWARD, "Next measure").on_click(
-                move |_, _, cx| {
-                    this.update(cx, |t, cx| {
-                        t.next_measure(cx);
-                        cx.notify();
-                    })
-                },
-            )
-        };
-        // Four choices, as the hands: a Select.
-        let speeds = {
-            let this = this.clone();
-            Select::new(
-                "transport-speed",
-                SPEEDS.map(|speed| SelectOption::new(speed.to_string(), format!("{speed} %"))),
-                chosen,
-            )
-            .width(px(104.))
-            .on_choose(move |index, _, cx| this.update(cx, |t, cx| t.set_speed(SPEEDS[index], cx)))
-        };
-
-        let progress = player.progress();
-        let state = player.sound();
-        let output = player.output_label();
-        let sound = sound_text(
-            &state,
-            progress.stage(),
-            progress.bytes(),
-            player.font(),
-            output.as_deref(),
-        );
-        let downloading = progress.stage() == Stage::Downloading && state == Sound::Preparing;
-        let cancel = downloading.then(|| {
-            let this = this.clone();
-            Button::quiet("transport-cancel-download", "Cancel").on_click(move |_, _, cx| {
-                this.update(cx, |t, cx| {
-                    t.player.cancel_download();
-                    cx.notify();
-                })
-            })
-        });
-        let place = format!(
-            "{}  ·  {} / {}",
-            self.measure_text(measure),
-            time_text(position),
-            time_text(timeline.duration_ms()),
-        );
-        // The ladder leads: its rail says the hands, the wait and the speed. The run's figures have a
-        // line of their own, as beside the rail the first has no room for them all; it is there
-        // before them, so that nothing moves as they come and go, and asks for a keyboard meanwhile.
-        // What the piece waits for goes under them, where it moves nothing either.
-        let led = self.ladder == LadderAt::Shown;
-        let practice = (!led).then(|| self.practice_row(cx));
-        let speed = (!led).then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::MD)
-                .child(
-                    div()
-                        .ui_text()
-                        .text_color(p.mute)
-                        .whitespace_nowrap()
-                        .child("Speed"),
-                )
-                .child(speeds)
-        });
-        let waiting = led.then(|| self.waiting(cx)).flatten();
-        let figures = led.then(|| {
-            let tally = self.tally_text(cx);
-            let keyboard = (tally.is_none() && !self.practice.keyboard()).then(|| {
-                div()
-                    .id("transport-keyboard")
-                    .ui_text()
-                    .text_color(p.text)
-                    .child("Plug in a MIDI keyboard: the ladder and the warm-up listen to it.")
-            });
-            div()
-                .flex()
-                .items_center()
-                // As high as a figure.
-                .min_h(px(figures::TALL))
-                .children(tally)
-                .children(keyboard)
-        });
-
-        div()
-            .id("transport")
-            .w_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .px(space::XL)
-            .py(space::MD)
-            .border_t_1()
-            .border_color(p.line)
-            .bg(p.bg)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::MD)
-                    .child(previous)
-                    .child(play)
-                    .child(next)
-                    .child(
-                        div()
-                            .id("transport-position")
-                            .ui_text()
-                            .text_color(p.text)
-                            .whitespace_nowrap()
-                            .child(place),
-                    )
-                    .child(div().flex_1())
-                    .children(self.today(cx))
-                    .children(speed),
-            )
-            .children(practice)
-            .children(figures)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::MD)
-                    .child(
-                        div()
-                            .id("transport-sound")
-                            .flex_1()
-                            // A long error wraps in the bar, which grows, not past the window.
-                            .min_w_0()
-                            .ui_text()
-                            .text_color(p.mute)
-                            .child(sound),
-                    )
-                    .children(waiting)
-                    .children(cancel),
-            )
-            .children(
-                self.notice
-                    .clone()
-                    .map(|notice| div().id("transport-notice").ui_text().child(notice)),
-            )
-            .test_support()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
@@ -1117,17 +988,14 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
-    use gpui_design_system::color::contrast;
-    use gpui_design_system::motion::{ENTER, HOVER};
-    use gpui_design_system::omarchy::palette_from_toml;
-    use gpui_design_system::{Button, Identity, Palette, Theme, palette};
+    use gpui_design_system::Identity;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
-        VisualTestContext, Window, div, px, size,
+        Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext, Window, div, px,
+        size,
     };
 
-    use super::{Ended, REFRESH, REWORK_SPEEDS, Sound, Stage, Transport, sound_text, time_text};
+    use super::{Ended, REFRESH, REWORK_SPEEDS, Sound, Stage, Transport, sound_text};
     use crate::clock::Clock;
     use crate::judge::Grade;
     use crate::midi_in::{MidiIn, Played};
@@ -1135,10 +1003,18 @@ mod tests {
     use crate::piano::Hands;
     use crate::player::{Audio, Player};
     use crate::practice::{Choice, Playing, Practice};
+    use crate::progress::{self, Outcome, Run};
     use crate::run_end::{Faults, Summary, rework};
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::timeline::{Hand, Note, PartHand, Timeline};
     use crate::wall_clock::WallClock;
+
+    /// It draws nothing: these tests only need it in a window.
+    impl Render for Transport {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
 
     thread_local! {
         /// What the clock does right after the transport looked at whether it plays, before the
@@ -1212,6 +1088,18 @@ mod tests {
         }
     }
 
+    /// A piano plugged in, and listened to.
+    fn piano() -> MidiIn {
+        let ports = FakePorts::new(&[], &["Keys:Keys 1 20:0"]);
+        let midi_in = MidiIn::start(Arc::new(ports), || None);
+        let started = Instant::now();
+        while !midi_in.listening_to_any() {
+            assert!(started.elapsed() < Duration::from_secs(10), "no piano");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        midi_in
+    }
+
     /// How many notes the piece of [`transport`] has, one every 500 ms, the first at 0.
     const NOTES: usize = 10;
 
@@ -1220,10 +1108,20 @@ mod tests {
         transport_on(cx, Arc::new(Nothing))
     }
 
-    /// [`transport`], sounded by `audio`. Its piece has two measures, of five notes each.
+    /// [`transport`], sounded by `audio`.
     fn transport_on(
         cx: &mut TestAppContext,
         audio: Arc<dyn Audio>,
+    ) -> (Entity<Transport>, &mut VisualTestContext) {
+        transport_of(cx, audio, |_| Hand::Right)
+    }
+
+    /// [`transport_on`], each note given to a hand by its place. The piece has two measures, of
+    /// five notes each.
+    fn transport_of(
+        cx: &mut TestAppContext,
+        audio: Arc<dyn Audio>,
+        hand: fn(usize) -> Hand,
     ) -> (Entity<Transport>, &mut VisualTestContext) {
         cx.update(|cx| {
             gpui_design_system::init(Identity::new("Gamme"), cx);
@@ -1234,7 +1132,7 @@ mod tests {
                 velocity: 80,
                 on_ms: n as f64 * 500.,
                 off_ms: n as f64 * 500. + 400.,
-                hand: Hand::Right,
+                hand: hand(n),
                 part: 0,
                 measure: (n / 5) as u32,
                 element: None,
@@ -1253,7 +1151,7 @@ mod tests {
             wait: false,
         };
         let practice = Practice::new(choice, player.chords.clone());
-        let midi_in = MidiIn::start(Arc::new(FakePorts::new(&[], &[])), || None);
+        let midi_in = piano();
         let (view, cx) = cx.add_window_view(move |_, cx| {
             Transport::new(player, Vec::new(), practice, midi_in, 0, true, cx)
         });
@@ -1262,24 +1160,9 @@ mod tests {
         (view, cx)
     }
 
-    /// Lets `by` go in the window, frame by frame.
-    fn frames(cx: &mut VisualTestContext, by: Duration) {
-        let step = Duration::from_millis(16);
-        let mut gone = Duration::ZERO;
-        while gone < by {
-            cx.executor().advance_clock(step);
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-            gone += step;
-        }
-    }
-
-    /// Chooses 75 % in the bar, as the player does.
-    fn choose_75(cx: &mut VisualTestContext) {
-        cx.update(|window, cx| window.click("transport-speed", cx));
-        frames(cx, HOVER * 2);
-        cx.update(|window, cx| window.click("transport-speed-75", cx));
-        frames(cx, ENTER * 2);
+    /// Chooses 75 %, as the player does.
+    fn choose_75(view: &Entity<Transport>, cx: &mut VisualTestContext) {
+        view.update(cx, |t, cx| t.set_speed(75, cx));
     }
 
     fn struck(key: u8) -> Played {
@@ -1296,7 +1179,7 @@ mod tests {
     ) {
         let (view, cx) = transport(cx);
         view.read_with(cx, |t, _| assert_eq!(t.player.clock.speed().percent(), 100));
-        choose_75(cx);
+        choose_75(&view, cx);
         view.update(cx, |t, cx| {
             let clock = t.player.clock.clone();
             assert_eq!(clock.speed().percent(), 75);
@@ -1322,7 +1205,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = transport(cx);
-        choose_75(cx);
+        choose_75(&view, cx);
         view.update(cx, |t, cx| {
             // The score alone: two stars are the speed's, not the most a run with the aid earns.
             t.set_aid(false);
@@ -1477,14 +1360,11 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = transport(cx);
-        // The list is open before the piece ends: the choice alone falls within the tick.
-        cx.update(|window, cx| window.click("transport-speed", cx));
-        frames(cx, HOVER * 2);
         view.update(cx, |t, cx| {
             t.set_aid(false);
             play_but_the_last_note(t, 0, cx);
         });
-        cx.update(|window, cx| window.click("transport-speed-75", cx));
+        choose_75(&view, cx);
         view.update(cx, |t, cx| {
             assert_eq!(t.player.clock.speed().percent(), 75);
             t.look(cx);
@@ -1541,50 +1421,36 @@ mod tests {
         });
     }
 
-    /// The wait was chosen with a keyboard, unplugged since: plugged in again, it is had again.
+    /// A run played on a piano, which is unplugged as the piece ends: it was played, and is kept.
     #[gpui_kit::test]
-    fn the_wait_a_keyboard_brings_back_as_the_piece_ends_is_not_its_run_s(cx: &mut TestAppContext) {
-        let ports = FakePorts::new(&[], &["Keys:Keys 1 20:0"]);
-        let midi_in = MidiIn::start(Arc::new(ports), || None);
-        let started = Instant::now();
-        while !midi_in.listening_to_any() {
-            assert!(started.elapsed() < Duration::from_secs(10), "no keyboard");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+    fn a_piano_unplugged_as_the_piece_ends_does_not_lose_its_run(cx: &mut TestAppContext) {
         let (view, cx) = transport(cx);
         view.update(cx, |t, cx| {
             t.set_aid(false);
-            t.practice.set_keyboard(true, &t.player);
-            t.set_wait(true, cx);
-            t.practice.set_keyboard(false, &t.player);
             ends_before_the_change(t, 0, cx);
-            t.listen_to(midi_in);
+            t.listen_to(MidiIn::start(Arc::new(FakePorts::new(&[], &[])), || None));
         });
-        // The tick that sees the keyboard.
+        // The tick that sees it gone.
         cx.executor().advance_clock(REFRESH);
         cx.run_until_parked();
-        view.update(cx, |t, cx| {
+        view.update(cx, |t, _| {
             assert!(ended_meanwhile());
-            assert!(t.practice.keyboard(), "the keyboard is seen");
-            assert!(t.practice.choice().wait, "the wait is had");
-            t.look(cx);
-            let summary = t.end().expect("the run has its end").0;
+            assert!(!t.practice.keyboard(), "the piano is gone");
+            let (summary, shown) = t.end().expect("the run has its end");
             assert_eq!(summary.feat.accuracy, Some(90));
-            assert!(!summary.feat.waited, "judged with the wait had since");
             assert_eq!(summary.stars, 3);
+            assert!(shown, "its end stays on screen");
         });
     }
 
     #[gpui_kit::test]
     fn the_speed_chosen_as_the_piece_ends_is_not_its_run_s(cx: &mut TestAppContext) {
         let (view, cx) = transport(cx);
-        cx.update(|window, cx| window.click("transport-speed", cx));
-        frames(cx, HOVER * 2);
         view.update(cx, |t, cx| {
             t.set_aid(false);
             ends_before_the_change(t, 0, cx);
         });
-        cx.update(|window, cx| window.click("transport-speed-75", cx));
+        choose_75(&view, cx);
         view.update(cx, |t, cx| {
             assert!(ended_meanwhile());
             assert_eq!(t.player.clock.speed().percent(), 75);
@@ -1690,6 +1556,51 @@ mod tests {
         assert_eq!(kept.len(), 1, "the run is lost");
         assert_eq!(kept[0].feat.accuracy, Some(90));
         assert_eq!(kept[0].stars, 3);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_heard_to_its_end_without_a_piano_has_an_end_that_counts_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        let ended = Rc::new(std::cell::Cell::new(0));
+        let count = ended.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, _: &super::Ended, _| {
+                count.set(count.get() + 1)
+            })
+            .detach();
+        });
+        view.update(cx, |t, _| {
+            t.listen_to(MidiIn::start(Arc::new(FakePorts::new(&[], &[])), || None));
+        });
+        cx.executor().advance_clock(REFRESH);
+        cx.run_until_parked();
+        view.update(cx, |t, cx| t.toggle(cx));
+        let to_the_end = |cx: &mut VisualTestContext| {
+            for _ in 0..2 * NOTES {
+                cx.executor().advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+            }
+        };
+        view.read_with(cx, |t, _| assert_eq!(t.heard(), None, "it only starts"));
+        to_the_end(cx);
+        view.read_with(cx, |t, _| {
+            assert!(!t.player.clock.playing(), "the piece is over");
+            assert_eq!(t.heard(), Some(Playing::Right));
+            assert!(t.end().is_none() && t.counted().is_none());
+        });
+        assert_eq!(ended.get(), 0, "nothing is kept of it");
+
+        // Heard again, with other hands and slower, then to its end once more.
+        view.update(cx, |t, cx| {
+            t.play_again_with(Playing::Both, cx);
+            assert_eq!(t.heard(), None);
+            t.play_again_at(50, cx);
+            assert_eq!(t.player.clock.speed().percent(), 50);
+        });
+        to_the_end(cx);
+        view.read_with(cx, |t, _| assert_eq!(t.heard(), Some(Playing::Both)));
     }
 
     /// A piece played to its end while its output is being made ready.
@@ -1809,6 +1720,203 @@ mod tests {
         assert_eq!(stars, 2);
     }
 
+    /// The most one pass of the piece can earn: ten notes perfect, in a row.
+    const ONE_PASS: u64 = 5_500;
+
+    /// Goes to each of `notes` and strikes it.
+    fn play_notes(t: &mut Transport, notes: std::ops::Range<usize>, cx: &mut Context<Transport>) {
+        for n in notes {
+            go_to(&t.player.clock, n * 500);
+            t.key(struck(60 + n as u8), cx);
+        }
+    }
+
+    /// Plays from the note `first` to the end of the piece, and looks at it.
+    fn play_out(t: &mut Transport, first: usize, cx: &mut Context<Transport>) {
+        play_notes(t, first..NOTES, cx);
+        go_to(&t.player.clock, NOTES * 500);
+        assert!(!t.player.clock.playing(), "the piece is over");
+        t.look(cx);
+    }
+
+    /// What the run that just ended does to a piece whose best score at full speed was `before`, and
+    /// the best score kept then.
+    fn kept_over(before: u64, t: &Transport) -> (Outcome, u64) {
+        let (summary, shown) = t.end().expect("the run has its end");
+        assert!(shown);
+        let mut progress = progress::Progress::default();
+        progress.best.insert(100, before);
+        let outcome = progress.add(Run::of(summary, 1_700_000_000));
+        (outcome, progress.best[&100])
+    }
+
+    /// The run that just ended leaves the best score as it was, `before`, and says no new one.
+    fn assert_no_best(before: u64, t: &Transport) {
+        let (outcome, best) = kept_over(before, t);
+        assert_eq!(best, before, "a best score the piece did not earn");
+        assert!(!outcome.new_best && !outcome.counted);
+        assert_eq!(
+            t.best_speed(),
+            None,
+            "a best score is still shown beside it"
+        );
+    }
+
+    fn assert_a_best(t: &Transport) {
+        let (outcome, best) = kept_over(10, t);
+        assert!(
+            outcome.new_best && outcome.counted,
+            "an earned best is lost"
+        );
+        assert_eq!(best, t.end().unwrap().0.standing.score);
+        assert_eq!(t.best_speed(), Some(100));
+    }
+
+    /// The whole piece without a fault, the wait turned on between two notes and off once it has
+    /// stopped the music at the next: each note is struck with the wait off.
+    fn play_past_a_wait_turned_off(t: &mut Transport, cx: &mut Context<Transport>) {
+        t.set_aid(false);
+        let clock = t.player.clock.clone();
+        clock.play();
+        play_notes(t, 0..2, cx);
+        go_to(&clock, 700);
+        t.set_wait(true, cx);
+        go_to(&clock, 1_500);
+        t.look(cx);
+        assert!(clock.held(), "the music waits");
+        assert_eq!(clock.snapshot().position_us, 1_000_000);
+        t.set_wait(false, cx);
+        play_out(t, 2, cx);
+        let judged = t.judge.as_ref().unwrap().run().judgements();
+        assert_eq!(judged.len(), NOTES);
+        assert!(judged.iter().all(|one| one.timed), "none under the wait");
+    }
+
+    #[gpui_kit::test]
+    fn the_wait_turned_off_where_it_stopped_the_music_leaves_no_best_score(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            play_past_a_wait_turned_off(t, cx);
+            assert_no_best(10, t);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_wait_turned_off_where_it_stopped_the_music_leaves_no_star(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            play_past_a_wait_turned_off(t, cx);
+            let summary = t.end().expect("the run has its end").0;
+            assert_eq!(summary.stars, 0);
+            assert!(summary.feat.waited, "the end says why");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_wait_turned_off_before_the_music_starts_costs_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.set_aid(false);
+            t.set_wait(true, cx);
+            t.look(cx);
+            t.set_wait(false, cx);
+            t.player.clock.play();
+            play_out(t, 0, cx);
+            assert_a_best(t);
+            assert_eq!(t.end().unwrap().0.stars, 3);
+        });
+    }
+
+    /// The first measure played twice, looped, then the piece to its end.
+    fn play_past_a_loop(t: &mut Transport, cx: &mut Context<Transport>) {
+        t.set_a(cx);
+        t.set_b(cx);
+        t.look(cx);
+        let clock = t.player.clock.clone();
+        clock.play();
+        play_notes(t, 0..NOTES / 2, cx);
+        go_to(&clock, 2_500);
+        assert_eq!(clock.snapshot().position_us, 0, "round again");
+        t.look(cx);
+        play_notes(t, 0..NOTES / 2, cx);
+        go_to(&clock, 2_200);
+        t.clear_loop(cx);
+        t.look(cx);
+        play_out(t, NOTES / 2, cx);
+        let score = t.end().expect("the run has its end").0.standing.score;
+        assert!(score > ONE_PASS, "{score}: the loop's notes are counted");
+    }
+
+    #[gpui_kit::test]
+    fn a_passage_looped_on_the_way_sets_no_best_score(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            play_past_a_loop(t, cx);
+            assert_no_best(ONE_PASS, t);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_passage_gone_back_to_on_the_way_sets_no_best_score(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            clock.play();
+            play_notes(t, 0..NOTES / 2, cx);
+            clock.seek_ms(0.);
+            t.look(cx);
+            play_out(t, 0, cx);
+            assert_no_best(ONE_PASS, t);
+        });
+    }
+
+    /// What a run did to its best score is no more the next one's.
+    #[gpui_kit::test]
+    fn the_piece_played_again_after_a_loop_and_a_wait_can_set_a_best_score(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            let again = |t: &mut Transport, cx: &mut Context<Transport>| {
+                clock.seek_ms(0.);
+                clock.play();
+                t.look(cx);
+            };
+            play_past_a_loop(t, cx);
+            again(t, cx);
+            play_out(t, 0, cx);
+            assert_a_best(t);
+            again(t, cx);
+            play_past_a_wait_turned_off(t, cx);
+            again(t, cx);
+            play_out(t, 0, cx);
+            assert_a_best(t);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn one_hand_of_two_played_to_the_end_sets_no_best_score(cx: &mut TestAppContext) {
+        let in_turn = |n: usize| match n % 2 {
+            0 => Hand::Right,
+            _ => Hand::Left,
+        };
+        let (view, cx) = transport_of(cx, Arc::new(Nothing), in_turn);
+        view.update(cx, |t, cx| {
+            t.player.clock.play();
+            for n in (0..NOTES).step_by(2) {
+                play_notes(t, n..n + 1, cx);
+            }
+            go_to(&t.player.clock, NOTES * 500);
+            t.look(cx);
+            let summary = t.end().expect("the run has its end").0;
+            assert_eq!(summary.struck, (5, 5), "all of his hand");
+            assert_no_best(10, t);
+        });
+    }
+
     #[test]
     fn rework_goes_to_half_speed_from_full_and_three_quarters_and_to_a_quarter_from_half() {
         let missed = [Faults {
@@ -1820,57 +1928,6 @@ mod tests {
         assert_eq!(slowed(100), 50);
         assert_eq!(slowed(75), 50);
         assert_eq!(slowed(50), 25);
-    }
-
-    /// An invented light theme of the desktop.
-    fn light_desktop() -> Palette {
-        palette_from_toml(
-            "background = \"#f5f5fb\"\nforeground = \"#1a1830\"\naccent = \"#7c5cff\"\n",
-        )
-        .unwrap()
-    }
-
-    /// The loop's buttons on the bar's ground.
-    struct LoopButtons;
-
-    impl Render for LoopButtons {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .flex()
-                .bg(palette(cx).bg)
-                .child(Button::secondary("transport-loop-a", "A"))
-                .child(Button::secondary("transport-loop-b", "B"))
-        }
-    }
-
-    #[gpui_kit::test]
-    fn the_loop_s_buttons_read_with_a_light_theme_of_the_desktop(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let light = Theme::new("light", "Light", |_| light_desktop());
-            gpui_design_system::init(Identity::new("Gamme").themes([light]), cx);
-        });
-        let (_, cx) = cx.add_window_view(|_, _| LoopButtons);
-        cx.run_until_parked();
-        let ink = light_desktop().text;
-        let grounds: Vec<_> = cx
-            .update(|window, _| window.painted_quads())
-            .iter()
-            .filter_map(|quad| quad.background.as_solid())
-            .filter(|ground| ground.a > 0.1)
-            .collect();
-        assert!(!grounds.is_empty());
-        // Whatever is painted under their words, the words read on it.
-        for ground in grounds {
-            assert!(contrast(ink, ground) >= 4.5, "{ground:?}");
-        }
-    }
-
-    #[test]
-    fn time_reads_minutes_and_seconds() {
-        assert_eq!(time_text(0.), "0:00");
-        assert_eq!(time_text(61_999.), "1:01");
-        assert_eq!(time_text(-5.), "0:00");
     }
 
     #[test]

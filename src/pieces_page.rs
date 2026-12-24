@@ -2,7 +2,8 @@
 //! player's own (those played, the files added, those with no level) are a sixth choice after the
 //! levels, the last played first, there when there is one. Under them, the ways to more: a file of the
 //! player's (a file picker, or a file dropped on the window), the lists of the web
-//! (`repositories_page.rs`), and keeping Gamme's own pieces on this computer, a level or all of them.
+//! (`repositories_page.rs`), and keeping pieces on this computer: those of a level, or all of Gamme's
+//! own.
 //!
 //! The home screen (`home.rs`) opens it, at a level, at the player's own or not, and it goes back
 //! there.
@@ -12,6 +13,7 @@
 //!
 //! One for the window, shown or not: its imports go on, and hold a restart (`updates.rs`).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -28,7 +30,7 @@ use crate::meter;
 use crate::notice::Notice;
 use crate::piano_here;
 use crate::piece_list::{self, Item, Pieces, YOURS, is_tight};
-use crate::shelf::Shelf;
+use crate::shelf::{Place, Row, Shelf, Stand};
 use crate::shelf_view::{LEVEL_NAMES, is_narrow, job_card, megabytes};
 use crate::top_bar::TopBar;
 use crate::updates::Updates;
@@ -304,7 +306,15 @@ impl PiecesPage {
         }
     }
 
-    /// The ways to more pieces, and to keep Gamme's own here.
+    /// The pieces listed at a level that are missing or changed: those its button keeps here.
+    fn to_keep(&self, level: usize) -> impl Iterator<Item = &Row> {
+        self.places[level].iter().filter_map(|item| match item {
+            Item::Row(row) if !matches!(row.stand, Stand::Here(_)) => Some(row),
+            _ => None,
+        })
+    }
+
+    /// The ways to more pieces, and to keep some here.
     fn ways(&self, shown: usize, cx: &mut Context<Self>) -> Div {
         let importing = self.importing > 0;
         let add = Button::secondary(
@@ -331,19 +341,26 @@ impl PiecesPage {
         let busy = shelf.job.as_ref().is_some_and(|job| job.running);
         let own = shelf.sources.iter().find(|source| source.own());
         let count = own.map_or(0, |own| own.entries().len());
-        let (all, weight) = shelf.to_keep(None);
-        let level = (shown < YOURS).then(|| shown as u8 + 1);
-        let (some, some_weight) = level.map_or((0, 0), |level| shelf.to_keep(Some(level)));
-        let keep = |id: &'static str, words: String, level: Option<u8>| {
-            let shelf = self.shelf.clone();
-            Button::quiet(id, words).on_click(move |_, _, cx| {
-                shelf.update(cx, |shelf, cx| shelf.keep(level, cx));
-            })
-        };
+        let (all, weight) = shelf.to_keep();
+        let (mut some, mut some_weight, mut added) = (0, 0, false);
+        for row in (shown < YOURS)
+            .then(|| self.to_keep(shown))
+            .into_iter()
+            .flatten()
+        {
+            some += 1;
+            some_weight += row.bytes;
+            added |= row.from.is_some();
+        }
         // The level's own goes when it would do the same as the other.
-        let of_level = (!busy && some > 0 && some < all).then(|| {
+        let same = some == all && !added;
+        let of_level = (!busy && some > 0 && !same).then(|| {
             let words = format!("Keep this level for offline ({})", megabytes(some_weight));
-            keep("keep-level", words, level)
+            Button::quiet("keep-level", words).on_click(cx.listener(move |this, _, _, cx| {
+                let rows = this.to_keep(shown);
+                let places: HashSet<Place> = rows.map(|row| row.place.clone()).collect();
+                this.shelf.update(cx, |shelf, cx| shelf.keep(&places, cx));
+            }))
         });
         let of_all = (!busy && all > 0).then(|| {
             let which = match all {
@@ -352,7 +369,10 @@ impl PiecesPage {
                 all => format!("the other {all}"),
             };
             let words = format!("Keep {which} for offline ({})", megabytes(weight));
-            keep("keep-all", words, None)
+            let shelf = self.shelf.clone();
+            Button::quiet("keep-all", words).on_click(move |_, _, cx| {
+                shelf.update(cx, |shelf, cx| shelf.keep_own(cx));
+            })
         });
         div()
             .w_full()
@@ -589,9 +609,9 @@ mod tests {
     use super::{Back, PiecesPage, in_words};
     use crate::library::Piece;
     use crate::piece_file::Kind;
-    use crate::piece_list::YOURS;
+    use crate::piece_list::{Item, Pieces, YOURS};
     use crate::repositories::testing::{ADDRESS, Apart, Slow, World, score, until};
-    use crate::repositories::{Leaving, OWN};
+    use crate::repositories::{Leaving, OWN, Repository};
     use crate::repository::{LEVELS, LIST};
     use crate::shelf::{Fetch, Play, Row, Shelf, Stand};
     use crate::shelf_view::{PieceDialogs, row_name};
@@ -920,6 +940,221 @@ mod tests {
         assert_eq!(shown.page.read_with(shown.cx, |page, _| page.count), 3);
     }
 
+    /// Gamme's list and an added one, given, have the file of "Study 0".
+    fn publish_twice(world: &World) -> Repository {
+        publish_levels(world, &[2]);
+        publish_at(world, ADDRESS, &["0"]);
+        world.add()
+    }
+
+    /// The only piece of the library is begun: a step is passed, and nothing says when it was played.
+    fn begin(world: &World) -> Piece {
+        let piece = world.library().list().remove(0);
+        let step = BTreeSet::from([("a passage".to_owned(), 1)]);
+        world.store().pass_steps(&piece.id, &step).unwrap();
+        piece
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_not_here_comes_back_from_its_own_list_though_gammes_has_it(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        world.all(&publish_twice(&world));
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        let mut shown = page(&world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(titles[YOURS], ["Study 0"], "the begun piece is missing");
+        assert_eq!(titles[0], ["Study 0", "Study 1"], "and at its level, once");
+        assert_eq!(shown.page.read_with(shown.cx, |page, _| page.count), 2);
+        // At its level too, a click finds what was learned of it.
+        for list in [0, YOURS] {
+            let item = shown
+                .page
+                .read_with(shown.cx, |page, _| page.places[list][0].clone());
+            let shelf = shown.shelf.clone();
+            shown.cx.update(|_, cx| Pieces::open(&shelf, &item, cx));
+            shown.cx.run_until_parked();
+            let back = world.library().list();
+            let ids: Vec<_> = back.iter().map(|piece| &piece.id).collect();
+            assert_eq!(ids, [&piece.id], "it came without what was learned");
+            assert_eq!(shown.titles()[YOURS], ["Study 0"]);
+            world.library().remove(&piece.id).unwrap();
+            shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+            shown.cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_here_is_the_players_though_gammes_list_has_it(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.all(&publish_twice(&world));
+        begin(&world);
+        let mut shown = page(&world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(titles[YOURS], ["Study 0"], "the begun piece is missing");
+        assert_eq!(titles[0], ["Study 0", "Study 1"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_got_again_from_gammes_list_is_still_the_players(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.all(&publish_twice(&world));
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        let mut shown = page(&world, None, cx);
+        let row = shown.first();
+        shown
+            .shelf
+            .update(shown.cx, |shelf, cx| shelf.download(&row.place, false, cx));
+        let titles = shown.titles();
+        assert_eq!(world.library().list().len(), 1);
+        assert_eq!(titles[YOURS], ["Study 0"], "the begun piece is missing");
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_is_the_players_after_its_list_changes_its_file(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_at(&world, ADDRESS, &["e"]);
+        let added = world.add();
+        // Begun as a file of the player's, it keeps that name once its list gives it.
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("e")).unwrap();
+        world.library().import(&file).unwrap();
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        world.all(&added);
+        assert_eq!(world.library().list()[0].id, piece.id);
+        let new = score("e again");
+        world.publish(ADDRESS, &[("e", &new)]);
+        let cancel = web::Cancel::default();
+        world.repositories.refresh(&added, &cancel).unwrap();
+        let mut shown = page(&world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(titles[YOURS], ["Study e"], "the begun piece is missing");
+        assert_eq!(titles[0], ["Study e"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_is_kept_for_offline_from_its_own_list(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.all(&publish_twice(&world));
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        let mut shown = page(&world, None, cx);
+        shown.click("keep-all");
+        let ids: BTreeSet<_> = world.library().list().into_iter().map(|it| it.id).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&piece.id), "it came without what was learned");
+        assert!(!shown.has("keep-all"));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_version_that_gammes_list_has_too_is_not_another_piece(cx: &mut TestAppContext) {
+        let world = World::new();
+        let added = publish_twice(&world);
+        world.all(&added);
+        let new = score("0 again");
+        world.publish(OWN, &[("0", &new), ("1", &score("1"))]);
+        world.publish(ADDRESS, &[("0", &new)]);
+        let cancel = web::Cancel::default();
+        world.repositories.refresh(&added, &cancel).unwrap();
+        let mut shown = page(&world, None, cx);
+        assert_eq!(shown.titles()[0], ["Study 0", "Study 1"], "listed twice");
+        assert_eq!(shown.page.read_with(shown.cx, |page, _| page.count), 2);
+        shown.click("keep-all");
+        assert_eq!(world.library().list().len(), 2, "a second copy came");
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_with_a_new_file_is_the_players_once(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_at(&world, ADDRESS, &["e"]);
+        let added = world.add();
+        // Begun as a file of the player's, it keeps that name once its list gives it.
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("e")).unwrap();
+        world.library().import(&file).unwrap();
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        world.all(&added);
+        world.publish(ADDRESS, &[("e", &score("e again"))]);
+        let cancel = web::Cancel::default();
+        let added = world.repositories.refresh(&added, &cancel).unwrap();
+        world.all(&added);
+        assert_eq!(world.library().list()[0].id, piece.id);
+        // Gamme's list still has the file it was begun with.
+        publish(&world, &["e"]);
+        let mut shown = page(&world, None, cx);
+        assert_eq!(shown.titles()[YOURS], ["Study e"], "listed twice");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_begun_as_a_file_comes_back_though_its_only_list_changed_it(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_at(&world, ADDRESS, &["e"]);
+        let added = world.add();
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("e")).unwrap();
+        world.library().import(&file).unwrap();
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        // It changes twice, and does not answer after each, for a window that knows its first list.
+        let cancel = web::Cancel::default();
+        for new in ["e again", "e once more"] {
+            world.publish(ADDRESS, &[("e", &score(new))]);
+            world.repositories.refresh(&added, &cancel).unwrap();
+            world.lose_network();
+            world.repositories.refresh(&added, &cancel).unwrap_err();
+        }
+        world.publish(ADDRESS, &[("e", &score("e once more"))]);
+        let mut shown = page(&world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(titles[YOURS], ["Study e"], "the begun piece is missing");
+        let item = shown
+            .page
+            .read_with(shown.cx, |page, _| page.places[YOURS][0].clone());
+        let shelf = shown.shelf.clone();
+        shown.cx.update(|_, cx| Pieces::open(&shelf, &item, cx));
+        shown.cx.run_until_parked();
+        let ids: Vec<_> = world.library().list().into_iter().map(|it| it.id).collect();
+        assert_eq!(ids, [piece.id], "it came without what was learned");
+    }
+
+    #[gpui_kit::test]
+    fn a_file_is_at_the_level_of_the_first_list_that_gives_it_one(cx: &mut TestAppContext) {
+        let world = World::new();
+        let other = "https://example.org/others/";
+        for address in [ADDRESS, other] {
+            publish_at(&world, address, &["e"]);
+            let found = world.repositories.check(address, &web::Cancel::default());
+            world.repositories.add(&found.unwrap()).unwrap();
+        }
+        // Added in the same second, either is the first.
+        let lists = world.repositories.list();
+        for (list, level) in lists[1..].iter().zip([None, Some(2)]) {
+            let address = list.address.as_str();
+            relist(&world, address, |pieces| pieces[0]["level"] = level.into());
+            let read = world.repositories.refresh(list, &web::Cancel::default());
+            assert_eq!(read.unwrap().entries()[0].level, level);
+        }
+        // Not here, then here from the list that gives no level.
+        let mut shown = page(&world, None, cx);
+        for here in [false, true] {
+            if here {
+                world.all(&world.repositories.list()[1]);
+                shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+                shown.cx.run_until_parked();
+                assert_eq!(world.library().list().len(), 1);
+            }
+            let titles = shown.titles();
+            assert_eq!(titles[1], ["Study e"], "at no level, here: {here}");
+            assert!(titles[YOURS].is_empty(), "never played, here: {here}");
+            assert_eq!(shown.page.read_with(shown.cx, |page, _| page.count), 1);
+        }
+    }
+
     #[gpui_kit::test]
     fn one_piece_is_kept_for_offline_by_its_menu(cx: &mut TestAppContext) {
         let world = World::new();
@@ -947,6 +1182,114 @@ mod tests {
         shown.click("keep-all");
         assert_eq!(world.titles(), titles(&["0", "1", "2", "3", "4", "5"]));
         assert!(!shown.has("keep-all"));
+    }
+
+    #[gpui_kit::test]
+    fn a_level_is_kept_with_the_pieces_the_added_lists_have_in_it(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[2, 1]);
+        // One file is in both lists, and one is of another level.
+        publish_at(&world, ADDRESS, &["0", "e", "f"]);
+        relist(&world, ADDRESS, |pieces| pieces[2]["level"] = 2.into());
+        world.add();
+        let mut shown = page(&world, None, cx);
+        shown.click("level-1");
+        shown.click("keep-level");
+        let titles = ["Study 0", "Study 1", "Study e"].map(str::to_owned);
+        assert_eq!(world.titles(), BTreeSet::from(titles));
+        assert_eq!(
+            world.library().list().len(),
+            3,
+            "the file of both came once"
+        );
+        assert!(!shown.has("keep-level") && shown.has("keep-all"));
+    }
+
+    #[gpui_kit::test]
+    fn what_failed_is_still_tried_again_once_another_level_is_kept(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[2, 1]);
+        let file = format!("{OWN}scores/0.musicxml");
+        world.give(&file, Err(web::Error::Refused(500)));
+        let mut shown = page(&world, None, cx);
+        shown.click("level-1");
+        shown.click("keep-level");
+        assert!(shown.has("job-failed"));
+        world.give(&file, Ok(score("0")));
+        shown.click("level-2");
+        shown.click("keep-level");
+        assert!(shown.has("job-again"), "the first failure is forgotten");
+        shown.click("job-again");
+        let titles = ["Study 0", "Study 1", "Study 2"].map(str::to_owned);
+        assert_eq!(world.titles(), BTreeSet::from(titles));
+        assert!(!shown.has("job-failed"));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_version_shows_whichever_list_of_the_file_has_it(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_levels(&world, &[2]);
+        publish_at(&world, ADDRESS, &["0"]);
+        let added = world.add();
+        world.all(&added);
+        let new = score("0 again");
+        world.publish(ADDRESS, &[("0", &new)]);
+        relist(&world, ADDRESS, |pieces| pieces[0]["level"] = 3.into());
+        let cancel = web::Cancel::default();
+        world.repositories.refresh(&added, &cancel).unwrap();
+        let mut shown = page(&world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(
+            titles[0],
+            ["Study 0", "Study 1"],
+            "where its first list has it"
+        );
+        assert!(titles[2].is_empty(), "once");
+        let row = shown
+            .page
+            .read_with(shown.cx, |page, _| match &page.places[0][0] {
+                Item::Row(row) => row.clone(),
+                Item::Piece(_) => panic!("a list has it"),
+            });
+        assert!(matches!(row.stand, Stand::Changed(_)), "{:?}", row.stand);
+        shown.pick(&row, "download");
+        let pieces = world.library().list();
+        assert_eq!(pieces.len(), 1);
+        assert!(pieces[0].has_file(&crate::library::sum(&new)));
+    }
+
+    #[gpui_kit::test]
+    fn why_a_piece_did_not_arrive_is_said_under_the_pointer(cx: &mut TestAppContext) {
+        use gpui_design_system::motion::{HOVER, TOOLTIP};
+
+        let world = World::new();
+        publish(&world, &["1", "2"]);
+        let file = format!("{OWN}scores/2.musicxml");
+        world.give(&file, Err(web::Error::Refused(500)));
+        let mut shown = page(&world, None, cx);
+        shown.click("keep-all");
+        let last = shown.last(1);
+        let why = shown.shelf.read_with(shown.cx, |shelf, _| {
+            let Some(Fetch::Failed(why)) = shelf.fetch(&last.place) else {
+                panic!("it did not fail");
+            };
+            why.clone()
+        });
+        assert!(!why.is_empty());
+        let done = format!("{}-done", row_name(&last));
+        let tooltip = named(format!("{done}-tooltip"));
+        assert!(!shown.has(tooltip.clone()));
+        shown.cx.update(|window, cx| window.hover(named(done), cx));
+        let step = std::time::Duration::from_millis(16);
+        for _ in 0..(TOOLTIP + HOVER * 2).as_millis() / step.as_millis() + 1 {
+            shown.cx.executor().advance_clock(step);
+            shown.cx.update(|window, cx| window.simulate_next_frame(cx));
+            shown.cx.run_until_parked();
+        }
+        shown.cx.update(|window, _| {
+            let tooltip = window.try_find(tooltip).expect("nothing under the pointer");
+            assert_eq!(tooltip.label(), Some(why.as_str()));
+        });
     }
 
     #[gpui_kit::test]

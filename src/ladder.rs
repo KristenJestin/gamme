@@ -35,6 +35,7 @@ use std::ops::Range;
 use crate::judge::{Grade, Judgement};
 use crate::passages::Passage;
 use crate::practice::Playing;
+#[cfg(test)]
 use crate::run_end::measure_name;
 use crate::timeline::{Hand, Timeline};
 
@@ -89,6 +90,7 @@ impl Step {
 }
 
 /// `step`, by its place in [`STEPS`], played with `hands`: "both hands, 75 %".
+#[cfg(test)]
 fn step_words(hands: &str, step: usize) -> String {
     let how = match STEPS[step] {
         Step { wait: true, .. } => "wait".to_owned(),
@@ -167,12 +169,14 @@ impl Climb {
     }
 
     /// "both hands, 75 %".
+    #[cfg(test)]
     fn words(&self, step: usize) -> String {
         format!("{}, {} %", self.hands(step), STEPS[step].speed)
     }
 
     /// A step told from the others in a few words: "left hand, wait", "both hands, slow", "both
     /// hands, 75 %".
+    #[cfg(test)]
     pub fn step_words(&self, step: usize) -> String {
         step_words(self.hands(step), step)
     }
@@ -428,16 +432,18 @@ impl Ladder {
         })
     }
 
-    /// Where the player stands, as the opening of a piece says it: "measures 9–12, both hands,
-    /// 75 %". `names` are the measures' as the score prints them, in the order of play.
+    /// Where the player stands, in a line for the tests: "measures 9–12, both hands, 75 %". `names`
+    /// are the measures' as the score prints them, in the order of play.
+    #[cfg(test)]
     pub fn sentence(&self, names: &[impl AsRef<str>]) -> String {
         let (passage, step) = self.standing();
         let words = self.climbs[passage].words(step);
         format!("{}, {words}", self.name(passage, names))
     }
 
-    /// "measures 9–12", "measure 9", "the whole piece".
-    pub fn name(&self, passage: usize, names: &[impl AsRef<str>]) -> String {
+    /// "measures 9–12", "measure 9", "the whole piece", for the tests.
+    #[cfg(test)]
+    fn name(&self, passage: usize, names: &[impl AsRef<str>]) -> String {
         if passage + 1 == self.climbs.len() {
             return "the whole piece".to_owned();
         }

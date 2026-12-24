@@ -99,11 +99,11 @@ impl Grade {
 
     pub fn word(self) -> &'static str {
         match self {
-            Grade::Perfect => "perfect",
-            Grade::Good => "good",
-            Grade::Late => "late",
-            Grade::Missed => "missed",
-            Grade::Wrong => "wrong",
+            Grade::Perfect => "Perfect",
+            Grade::Good => "Good",
+            Grade::Late => "Late",
+            Grade::Missed => "Missed",
+            Grade::Wrong => "Wrong",
         }
     }
 }
@@ -223,6 +223,8 @@ pub struct Judgement {
 pub struct Run {
     judgements: Vec<Judgement>,
     counts: [usize; 5],
+    waited: bool,
+    again: bool,
 }
 
 impl Run {
@@ -239,7 +241,19 @@ impl Run {
         self.judgements.is_empty()
     }
 
+    /// Whether the clock could wait for the player during it, even for a part of it: the music may
+    /// have stood at a chord that was judged once the wait was off.
+    pub fn waited(&self) -> bool {
+        self.waited
+    }
+
+    /// Whether a note was judged more than once: a passage looped, or gone back to.
+    pub fn again(&self) -> bool {
+        self.again
+    }
+
     fn push(&mut self, judgement: Judgement) {
+        self.waited |= !judgement.timed;
         self.counts[judgement.grade.index()] += 1;
         self.judgements.push(judgement);
     }
@@ -301,6 +315,8 @@ pub struct Judge {
     /// The notes struck lately, for a key the wait asks to be struck again.
     struck: VecDeque<Owed>,
     next: Next,
+    /// Whether each of `expected` was judged in this run.
+    said: Vec<bool>,
     run: Run,
     finished: Option<Run>,
     /// How many runs ended: told apart in [`Judge::at`].
@@ -323,6 +339,7 @@ impl Judge {
             measures.insert(0, 0.);
         }
         Self {
+            said: vec![false; expected.len()],
             expected,
             measures,
             end_ms,
@@ -536,6 +553,7 @@ impl Judge {
 
     fn observe(&mut self, moment: &Moment) {
         self.follow(moment);
+        self.run.waited |= moment.wait && moment.playing;
         let line = self.line(moment);
         let grace = if moment.wait {
             0.
@@ -582,7 +600,7 @@ impl Judge {
         };
         if seen == moment.seeks {
             if self.loop_changed {
-                self.restart(moment, 0.);
+                self.go_on(moment);
             }
             return;
         }
@@ -611,11 +629,26 @@ impl Judge {
         self.restart(moment, SEEK_SLACK_MS * moment.speed);
     }
 
+    /// The loop changed and the clock went nowhere: a pass from where it stands. The notes ahead of
+    /// it struck early already are not owed again.
+    fn go_on(&mut self, moment: &Moment) {
+        let line = moment.ms + self.shift - CLOCK_ROUNDING_MS;
+        let mut struck = std::mem::take(&mut self.struck);
+        struck.retain(|owed| owed.pass == self.pass && owed.due >= line);
+        self.restart(moment, 0.);
+        for owed in &mut struck {
+            owed.pass = self.pass;
+            owed.due = self.expected[owed.index].on_ms;
+        }
+        self.struck = struck;
+    }
+
     fn restart(&mut self, moment: &Moment, slack: f64) {
         self.close();
         if self.ended {
             self.played = None;
             self.finished = Some(std::mem::take(&mut self.run));
+            self.said.fill(false);
             self.runs += 1;
             self.ended = false;
             self.started = false;
@@ -669,12 +702,13 @@ impl Judge {
                 if due > until {
                     return;
                 }
-                self.owed.push_back(Owed {
-                    index: self.next.index,
-                    due,
-                    pass: self.next.pass,
-                });
+                let (index, pass) = (self.next.index, self.next.pass);
                 self.next.index += 1;
+                // Only once the loop changed ([`Judge::go_on`]).
+                let struck = |owed: &Owed| owed.index == index && owed.pass == pass;
+                if !self.struck.iter().any(struck) {
+                    self.owed.push_back(Owed { index, due, pass });
+                }
             }
             let Some((span, (start, end), seam)) = self.next.span.and_then(|span| self.after(span))
             else {
@@ -702,6 +736,7 @@ impl Judge {
         moment: &Moment,
     ) -> Judgement {
         let note = self.expected[owed.index];
+        self.run.again |= std::mem::replace(&mut self.said[owed.index], true);
         let judgement = Judgement {
             grade,
             key: note.key,
@@ -1534,6 +1569,24 @@ mod tests {
         assert_eq!(
             grades(judge.run()),
             [(Grade::Perfect, Some(0)), (Grade::Missed, Some(1))]
+        );
+    }
+
+    #[test]
+    fn a_note_struck_early_is_not_owed_again_by_a_loop_made_or_cleared_before_it() {
+        let mut judge = judge_of(&[(60, 2000.), (64, 2000.)], 0.);
+        judge.at(at(1900.));
+        hit(&mut judge, 60, at(1950.));
+        judge.set_loop(judge.loop_ms(0, 1));
+        judge.at(at(1960.));
+        judge.set_loop([]);
+        judge.at(at(1970.));
+        // The other key of the chord is still to be struck.
+        hit(&mut judge, 64, at(2000.));
+        judge.at(at(5000.));
+        assert_eq!(
+            grades(judge.run()),
+            [(Grade::Perfect, Some(0)), (Grade::Perfect, Some(1))]
         );
     }
 

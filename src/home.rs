@@ -1,7 +1,7 @@
 //! The home screen, which answers one question: what do I do now? One piece and one large button: a
 //! first piece for who never played, then the piece played last, at the place where it was left
 //! (`learning.rs`). Under it, what a missing piano changes, the daily goal once a piece was played
-//! (`goal_card.rs`), the pieces played last and the ways to the others.
+//! (`goal_card.rs`, and its page, `goal_page.rs`), the pieces played last and the ways to the others.
 //!
 //! The lists, the imports and the downloads are a page of their own (`pieces_page.rs`); a file dropped
 //! here goes there.
@@ -21,7 +21,8 @@ use crate::display::{self, Air, Display as _, Hello, surface};
 use crate::doc_page::OpenPiano;
 use crate::excerpt::ExcerptView;
 use crate::glow::glow;
-use crate::goal_card::GoalCard;
+use crate::goal_card::goal_card;
+use crate::goal_page::GoalPage;
 use crate::icons;
 use crate::learning::{self, FIRST_ID, Learning, Standing, Wanted};
 use crate::library::Piece;
@@ -62,9 +63,10 @@ pub struct CarryOn(pub Piece);
 pub struct Import(pub Vec<PathBuf>);
 
 /// What there is to do now.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 enum Now {
     /// The library is being read.
+    #[default]
     Unknown,
     /// Gamme's list of pieces is, for the first time.
     Reading,
@@ -76,6 +78,44 @@ enum Now {
     New(Piece),
     /// The piece played last.
     Begun(Piece),
+}
+
+/// What the page takes from the whole of the lists, which may be of thousands of pieces: looked for
+/// when the shelf changes, never as the page is drawn.
+#[derive(Default)]
+struct Seen {
+    /// At which of the shelf's changes; none before the first look.
+    at: Option<usize>,
+    now: Now,
+    /// Whether that is the first piece whose file comes with Gamme (`learning.rs`).
+    own_first: bool,
+    /// How many pieces the list of the player's own has.
+    yours: usize,
+    /// How many pieces the list of each level has.
+    levels: [usize; LEVELS as usize],
+}
+
+impl Seen {
+    fn of(shelf: &Shelf) -> Self {
+        let now = now(shelf);
+        let (lists, _) = piece_list::places(shelf);
+        Self {
+            at: Some(shelf.changes()),
+            own_first: matches!(&now, Now::First(row) if is_own_first(shelf, row)),
+            now,
+            yours: lists[YOURS].len(),
+            levels: std::array::from_fn(|at| lists[at].len()),
+        }
+    }
+}
+
+/// Whether `row` is the piece whose file comes with Gamme.
+fn is_own_first(shelf: &Shelf, row: &Row) -> bool {
+    let (repository, key) = &row.place;
+    shelf.source(repository).is_some_and(|source| {
+        let mut entries = source.entries().iter();
+        entries.any(|entry| entry.key == *key && learning::is_first(&entry.sha256))
+    })
 }
 
 /// What the page says of it.
@@ -92,6 +132,7 @@ struct Said {
 
 pub struct Home {
     shelf: Entity<Shelf>,
+    seen: Seen,
     learning: Entity<Learning>,
     bars: Entity<ExcerptView>,
     /// Whether another page is shown: nothing is read for this one.
@@ -101,7 +142,7 @@ pub struct Home {
     update_open: bool,
     /// The "⋯" at the top, where Help is while an update is offered.
     more: Entity<Menu>,
-    goal: GoalCard,
+    goal: GoalPage,
 }
 
 impl EventEmitter<OpenSettings> for Home {}
@@ -121,8 +162,8 @@ fn now(shelf: &Shelf) -> Now {
     if let Some(last) = last.filter(|piece| piece.last_played.is_some()) {
         return Now::Begun(last.clone());
     }
-    match (shelf.first(), last) {
-        (Some(first), _) => Now::First(first.clone()),
+    match (shelf.first_to_open(), last) {
+        (Some(first), _) => Now::First(first),
         (None, Some(piece)) => Now::New(piece.clone()),
         (None, None) if shelf.no_list() || shelf.library().is_none() => Now::NoList,
         (None, None) => Now::Reading,
@@ -259,13 +300,14 @@ impl Home {
         });
         let mut home = Self {
             shelf,
+            seen: Seen::default(),
             learning,
             bars: cx.new(|_| ExcerptView::default()),
             away: false,
             updates,
             update_open: false,
             more,
-            goal: GoalCard::default(),
+            goal: GoalPage::default(),
         };
         home.look(cx);
         home
@@ -286,24 +328,27 @@ impl Home {
         cx.notify();
     }
 
-    /// Has the pieces shown read: where the player stands in each.
+    /// Looks at the shelf again, and has the pieces shown read: where the player stands in each.
     fn look(&mut self, cx: &mut Context<Self>) {
         if self.away {
             return;
         }
         let shelf = self.shelf.read(cx);
+        if self.seen.at != Some(shelf.changes()) {
+            self.seen = Seen::of(shelf);
+        }
+        let now = &self.seen.now;
         let library = shelf.library();
         let here = |piece: &Piece, bars| Some(Wanted::piece(library?, piece, bars));
-        let now = now(shelf);
-        let main = match &now {
+        let main = match now {
             Now::Begun(piece) | Now::New(piece) => here(piece, true),
-            Now::First(row) if self.is_own_first(row, cx) => Some(Wanted::first()),
+            Now::First(_) if self.seen.own_first => Some(Wanted::first()),
             _ => None,
         };
         // The others say how far they are, unless their stars do.
         let tells = |piece: &&Piece| {
             let starred = shelf.glances.get(&piece.id).is_some_and(|it| it.stars > 0);
-            let asked = matches!(&now, Now::Begun(main) if main.id == piece.id);
+            let asked = matches!(now, Now::Begun(main) if main.id == piece.id);
             piece.last_played.is_some() && !starred && !asked
         };
         let others = shelf.pieces.iter().take(FEW).filter(tells);
@@ -312,16 +357,6 @@ impl Home {
         let store = shelf.store().cloned();
         self.learning
             .update(cx, |learning, cx| learning.show(wanted, store, cx));
-    }
-
-    /// Whether `row` is the piece whose file comes with Gamme (`learning.rs`).
-    fn is_own_first(&self, row: &Row, cx: &App) -> bool {
-        let (repository, key) = &row.place;
-        let source = self.shelf.read(cx).source(repository);
-        source.is_some_and(|source| {
-            let mut entries = source.entries().iter();
-            entries.any(|entry| entry.key == *key && learning::is_first(&entry.sha256))
-        })
     }
 
     /// The ways to the other pages, and whether a piano is connected.
@@ -545,7 +580,7 @@ impl Home {
         let shown = cells.len();
         let columns = if tight || shown == 1 { 1 } else { 2 };
         // Those of the list it opens: none when every piece is only kept for offline.
-        let yours = piece_list::places(shelf).0[YOURS].len();
+        let yours = self.seen.yours;
         if yours > 0 {
             let all = cell(
                 "home-all".to_owned(),
@@ -586,9 +621,8 @@ impl Home {
     /// The levels, each a way to its pieces.
     fn levels(&self, new: bool, tight: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = palette(cx);
-        let shelf = self.shelf.read(cx);
         let counts: Vec<(u8, usize)> = (1..=LEVELS)
-            .map(|level| (level, shelf.level(level).count()))
+            .zip(self.seen.levels)
             .filter(|(_, count)| *count > 0)
             .collect();
         let (_, each) = *counts.first()?;
@@ -759,7 +793,7 @@ impl Home {
             ),
             Now::First(row) => first(
                 row.composer.as_deref(),
-                self.is_own_first(row, cx),
+                self.seen.own_first,
                 row.level,
                 piano,
             ),
@@ -784,7 +818,7 @@ impl Home {
     /// none to show, or none to wait for.
     fn place_bars(&self, now: &Now, window: &Window, cx: &mut Context<Self>) -> Option<(f32, f32)> {
         let id = match now {
-            Now::First(row) if self.is_own_first(row, cx) => FIRST_ID,
+            Now::First(_) if self.seen.own_first => FIRST_ID,
             Now::New(piece) | Now::Begun(piece) if piece.kind.engraved() => piece.id.as_str(),
             _ => return None,
         };
@@ -812,7 +846,7 @@ impl Render for Home {
         let (p, air) = (palette(cx), Air::of(window));
         let narrow = is_narrow(window);
         let tight = window.viewport_size().width < TIGHT;
-        let now = now(self.shelf.read(cx));
+        let now = self.seen.now.clone();
         // Not known yet, one is there: nothing is said of a piano that may be found at once.
         let piano = piano_here::is_here(cx).unwrap_or(true);
         let said = self.said(&now, piano, cx);
@@ -884,7 +918,12 @@ impl Render for Home {
         });
         let mut pieces = self.shelf.read(cx).pieces.iter();
         let played = pieces.any(|piece| piece.last_played.is_some());
-        let goal = self.goal.draw(played, |home: &mut Self| &mut home.goal, cx);
+        let open_goal = cx.listener(|home, _: &ClickEvent, _, cx| {
+            home.goal.open(cx);
+            cx.notify();
+        });
+        let goal = goal_card(played, open_goal, cx);
+        let goal_page = self.goal.draw(|home: &mut Self| &mut home.goal, cx);
         let goal = goal.map(|goal| div().w_full().mt(space::XL).child(goal));
         let pieces = self.pieces(tight, cx);
         let levels = self.levels(new, tight, cx);
@@ -945,6 +984,7 @@ impl Render for Home {
                     ),
             )
             .child(update)
+            .children(goal_page)
             .children(drawn)
     }
 }
@@ -971,9 +1011,10 @@ mod tests {
     use crate::learning::Learning;
     use crate::library::Piece;
     use crate::piano_here::{self, PianoHere};
+    use crate::piece_list::LISTED;
     use crate::progress::Run;
-    use crate::repositories::OWN;
-    use crate::repositories::testing::{World, score};
+    use crate::repositories::testing::{ADDRESS, World, score};
+    use crate::repositories::{Leaving, OWN};
     use crate::repository::{LEVELS, LIST};
     use crate::shelf::{Listen, Play, Shelf};
     use crate::theme;
@@ -1297,6 +1338,158 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_counts_follow_the_shelf(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        world.publish(ADDRESS, &[("e", &score("e"))]);
+        let found = world.repositories.check(ADDRESS, &Cancel::default());
+        let mut shown = home(&world, true, None, cx);
+        let own = shown
+            .shelf
+            .read_with(shown.cx, |shelf, _| shelf.sources[0].id.clone());
+        let mut seen = Vec::new();
+        let mut look = |shown: &mut Shown, after: &'static str| {
+            let yours = (0..9).find(|yours| shown.says(&format!("All your pieces, {yours}")));
+            let levels = shown.home.read_with(shown.cx, |home, _| home.seen.levels);
+            seen.push((after, yours, levels.iter().sum::<usize>()));
+        };
+        let import = |shown: &mut Shown, name: &str| {
+            let file = world.home.path().join(format!("{name}.musicxml"));
+            std::fs::write(&file, score(name)).unwrap();
+            let piece = world.library().import(&file).unwrap();
+            shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+            piece.id
+        };
+        let remove = |shown: &mut Shown, id: &str| {
+            shown
+                .shelf
+                .update(shown.cx, |shelf, cx| shelf.remove_piece(id, cx));
+        };
+        let titled = |title: &str| {
+            let mut pieces = world.library().list().into_iter();
+            pieces.find(|piece| piece.title == title).unwrap().id
+        };
+        look(&mut shown, "at first");
+
+        let mine = import(&mut shown, "mine");
+        look(&mut shown, "a file added");
+        remove(&mut shown, &mine);
+        look(&mut shown, "it is removed");
+
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.download(&(own, "1".to_owned()), false, cx);
+        });
+        look(&mut shown, "one downloaded");
+        let library = world.library();
+        library.mark_played(&titled("Study 1"), TODAY).unwrap();
+        shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+        look(&mut shown, "it is played");
+
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.add(found.unwrap(), |_, _| {}, cx);
+        });
+        look(&mut shown, "a list added");
+        let added = shown.shelf.read_with(shown.cx, |shelf, _| {
+            let added = shelf.sources.iter().find(|source| !source.own());
+            added.unwrap().id.clone()
+        });
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.download(&(added.clone(), "e".to_owned()), false, cx);
+        });
+        shown.cx.run_until_parked();
+        let begun = titled("Study e");
+        world.store().pass_step(&begun, "1-4", 0).unwrap();
+        remove(&mut shown, &begun);
+        look(&mut shown, "its piece begun, then removed");
+        world.publish(ADDRESS, &[("f", &score("f")), ("g", &score("g"))]);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.read_list(&added, false, cx);
+        });
+        look(&mut shown, "the list has others instead");
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.remove_source(&added, Leaving::All, cx);
+        });
+        look(&mut shown, "the list is removed");
+
+        shown.home.update(shown.cx, |home, cx| home.leave(cx));
+        import(&mut shown, "other");
+        shown.cx.run_until_parked();
+        shown.home.update(shown.cx, |home, cx| home.enter(cx));
+        look(&mut shown, "a file added from another page");
+
+        let wanted = [
+            ("at first", Some(1), 60),
+            ("a file added", Some(2), 60),
+            ("it is removed", Some(1), 60),
+            ("one downloaded", Some(1), 60),
+            ("it is played", Some(2), 60),
+            ("a list added", Some(2), 61),
+            ("its piece begun, then removed", Some(3), 61),
+            ("the list has others instead", Some(2), 62),
+            ("the list is removed", Some(2), 60),
+            ("a file added from another page", Some(3), 60),
+        ];
+        assert_eq!(seen, wanted, "a count is out of date");
+    }
+
+    #[gpui_kit::test]
+    fn the_first_piece_begun_from_another_list_comes_back_with_what_was_learned(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        world.publish(OWN, &[("1", &score("1"))]);
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        world.all(&world.add());
+        let begun = world.library().list().remove(0).id;
+        world.store().pass_step(&begun, "1-4", 0).unwrap();
+        world.library().remove(&begun).unwrap();
+        let mut shown = home(&world, true, None, cx);
+        shown.click("home-main");
+        assert_eq!(shown.asked(), ["play Study 1"]);
+        let ids: Vec<_> = world.library().list().into_iter().map(|it| it.id).collect();
+        assert_eq!(ids, [begun], "it came without what was learned");
+    }
+
+    #[gpui_kit::test]
+    fn a_file_in_two_lists_is_counted_once(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.publish(OWN, &[("1", &score("1")), ("2", &score("2"))]);
+        world.publish(ADDRESS, &[("1", &score("1")), ("3", &score("3"))]);
+        world.add();
+        let shown = home(&world, true, None, cx);
+        let levels = shown.home.read_with(shown.cx, |home, _| home.seen.levels);
+        assert_eq!(levels, [3, 0, 0, 0, 0], "counted twice");
+    }
+
+    #[gpui_kit::test]
+    fn the_pieces_are_not_listed_again_at_each_draw(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        let mut shown = home(&world, true, None, cx);
+        assert!(shown.says("All your pieces, 1"));
+        LISTED.set(0);
+        // Each turn draws the page.
+        shown.settle();
+        assert_eq!(LISTED.get(), 0, "listed by a draw");
+    }
+
+    #[gpui_kit::test]
+    fn the_pieces_are_not_listed_again_when_a_download_only_goes_on(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        let mut shown = home(&world, true, None, cx);
+        assert!(LISTED.get() > 0);
+        LISTED.set(0);
+        // As a step of a download does: no piece and no list is another.
+        shown.shelf.update(shown.cx, |_, cx| cx.notify());
+        shown.settle();
+        assert_eq!(LISTED.get(), 0, "listed with nothing changed");
+    }
+
+    #[gpui_kit::test]
     fn one_piece_begun_goes_on_where_it_stopped(cx: &mut TestAppContext) {
         for piano in [true, false] {
             let world = World::new();
@@ -1494,28 +1687,83 @@ mod tests {
         let mut shown = home(&world, true, None, cx);
         let goal = |shown: &mut Shown| daily.read_with(shown.cx, |daily, _| daily.goal());
         assert!(shown.has("goal-offer"));
-        shown.click("goal-set");
-        assert!(shown.has("goal-choice") && !shown.has("goal-off"));
-        shown.click("goal-cancel");
-        assert!(shown.has("goal-offer"));
-        shown.click("goal-set");
-        shown.click("goal-save");
+        // Its page, over this one: each time it fades in, then out.
+        let turn_to = |shown: &mut Shown, id: &'static str| {
+            shown.click(id);
+            shown.settle();
+        };
+        turn_to(&mut shown, "goal-set");
+        assert!(shown.has("goal-page"), "the card opens the goal's page");
+        shown.says_all(&["How long each day?", "Set 10 minutes"]);
+        turn_to(&mut shown, "goal-page-cancel");
+        assert!(shown.has("goal-offer") && !shown.has("goal-page"));
+        turn_to(&mut shown, "goal-set");
+        turn_to(&mut shown, "goal-page-set");
         assert_eq!(goal(&mut shown), 10, "the one suggested");
-        assert!(shown.has("goal-card"));
+        assert!(shown.has("goal-card") && !shown.has("goal-page"));
 
-        shown.click("goal-change");
-        shown.click("goal-length");
-        shown.settle();
-        shown.click("goal-length-20");
-        // The list goes away over the buttons.
-        shown.settle();
+        turn_to(&mut shown, "goal-change");
+        shown.click("goal-page-20");
+        assert!(shown.says("Set 20 minutes"));
         assert_eq!(goal(&mut shown), 10, "not yet");
-        shown.click("goal-save");
+        turn_to(&mut shown, "goal-page-set");
         assert_eq!(goal(&mut shown), 20);
-        shown.click("goal-change");
-        shown.click("goal-off");
+        turn_to(&mut shown, "goal-change");
+        assert!(shown.says("Set 20 minutes"), "the goal there is");
+        // Left without setting another, it stays as it was.
+        shown.click("goal-page-5");
+        turn_to(&mut shown, "goal-page-cancel");
+        assert_eq!(goal(&mut shown), 20);
+        turn_to(&mut shown, "goal-change");
+        assert!(shown.says("Set 20 minutes"), "the one there is, again");
+        shown.click("goal-page-5");
+        shown.cx.simulate_keystrokes("escape");
+        shown.settle();
+        assert!(!shown.has("goal-page"), "Escape closes it");
+        assert_eq!(goal(&mut shown), 20);
+        turn_to(&mut shown, "goal-change");
+        turn_to(&mut shown, "goal-page-none");
         assert_eq!(goal(&mut shown), 0);
         assert!(!shown.has("goal-card") && !shown.has("goal-offer"));
+    }
+
+    #[gpui_kit::test]
+    fn no_goal_on_its_page_refuses_the_offer(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        let (daily, _) = days(&world, 0, cx);
+        let mut shown = home(&world, true, None, cx);
+        shown.click("goal-set");
+        shown.settle();
+        assert!(shown.has("goal-page"), "the card opens the goal's page");
+        shown.click("goal-page-none");
+        shown.settle();
+        assert!(!shown.has("goal-page") && !shown.has("goal-offer"));
+        assert!(!daily.read_with(shown.cx, |daily, _| daily.offers()));
+    }
+
+    #[gpui_kit::test]
+    fn the_goals_page_is_whole_and_its_last_control_clicked_at_every_size(cx: &mut TestAppContext) {
+        for size in SIZES {
+            let world = World::new();
+            publish(&world);
+            begin(&world, TODAY - 60);
+            let (daily, _) = days(&world, 10, cx);
+            let mut shown = home(&world, true, None, cx);
+            shown.click("goal-change");
+            shown.resize(size);
+            assert!(shown.has("goal-page"), "the card opens the goal's page");
+            for id in ["goal-page-5", "goal-page-30", "goal-page-none"] {
+                assert!(shown.sees(id), "{id} at {size:?}");
+            }
+            shown.click("goal-page-30");
+            shown.turn(-100_000.);
+            assert!(shown.sees("goal-page-set"), "{size:?}");
+            shown.click("goal-page-set");
+            let goal = daily.read_with(shown.cx, |daily, _| daily.goal());
+            assert_eq!(goal, 30, "{size:?}");
+        }
     }
 
     #[gpui_kit::test]

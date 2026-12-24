@@ -67,6 +67,7 @@ impl Standing {
     }
 
     /// The combo's multiplier now.
+    #[cfg(test)]
     pub fn multiplier(&self) -> u32 {
         self.combo.clamp(1, COMBO_CAP)
     }
@@ -181,38 +182,6 @@ impl Tally {
         }
         self.held = self.held.max(standing.score);
     }
-}
-
-/// What the transport says of `standing`, in order, each as what and how much: the score once
-/// there are points or a note was timed, the accuracy once one was, the combo (and its multiplier past 1), the notes judged
-/// under the wait, the wrong keys. Nothing before the first judgement.
-pub fn readout(standing: &Standing) -> Vec<(&'static str, String)> {
-    let mut said = Vec::new();
-    if *standing == Standing::default() {
-        return said;
-    }
-    if standing.notes > 0 || standing.score > 0 {
-        said.push(("Score", grouped(standing.score)));
-    }
-    let combo = match standing.multiplier() {
-        1 => standing.combo.to_string(),
-        times => format!("{} \u{d7}{times}", standing.combo),
-    };
-    said.push(("Combo", combo));
-    if let Some(accuracy) = standing.accuracy() {
-        said.push(("Accuracy", format!("{accuracy} %")));
-    }
-    if standing.waited > 0 {
-        let notes = match standing.waited {
-            1 => "1 note".to_owned(),
-            n => format!("{n} notes"),
-        };
-        said.push(("With the wait", notes));
-    }
-    if standing.wrong > 0 {
-        said.push(("Wrong", standing.wrong.to_string()));
-    }
-    said
 }
 
 /// `12 345`: the score, its thousands apart.
@@ -510,44 +479,6 @@ mod tests {
         assert_eq!(tally.standing().combo, 0);
         assert_eq!(tally.standing().notes, 1);
         assert_eq!(Tally::default().standing(), Standing::default());
-    }
-
-    #[test]
-    fn the_readout_says_what_the_run_has() {
-        assert!(readout(&Standing::default()).is_empty());
-        let timed = Tally::of(&[
-            judged(Perfect, 0, 0.),
-            judged(Good, 0, 500.),
-            judged(Wrong, 0, 700.),
-            judged(Perfect, 0, 1000.),
-            judged(Perfect, 0, 1500.),
-        ])
-        .standing();
-        assert_eq!(
-            readout(&timed),
-            [
-                ("Score", "540".to_owned()),
-                ("Combo", "2 \u{d7}2".to_owned()),
-                ("Accuracy", "100 %".to_owned()),
-                ("Wrong", "1".to_owned()),
-            ]
-        );
-        // Under the wait alone: no accuracy.
-        let waited = Tally::of(&[untimed(Perfect, 0.)]).standing();
-        assert_eq!(
-            readout(&waited),
-            [
-                ("Score", "50".to_owned()),
-                ("Combo", "1".to_owned()),
-                ("With the wait", "1 note".to_owned()),
-            ]
-        );
-        // No point yet, and no note timed: no score to say.
-        let wrong = Tally::of(&[untimed(Wrong, 0.)]).standing();
-        assert_eq!(
-            readout(&wrong),
-            [("Combo", "0".to_owned()), ("Wrong", "1".to_owned())]
-        );
     }
 
     #[test]

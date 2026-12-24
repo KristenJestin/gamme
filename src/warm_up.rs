@@ -1,5 +1,6 @@
-//! The warm-up on a passage's notes (#27, design §4.5), pure: the notes of the passage asked one by
-//! one on the staff, out of order, for the player to strike their keys.
+//! The notes of a passage learnt one by one (#27, #241, design §4.5), pure: each asked on the staff, out
+//! of order, for the player to strike its key. The code calls it the warm-up, and the player never sees
+//! that name.
 //!
 //! - **What is asked**: each note of the hand chosen once, as it is written: the same key on two
 //!   staves, or under two names, is two notes to read. [`SESSION`] at most. Where the passage has a
@@ -8,6 +9,10 @@
 //!   end; the time a keyboard is away is not counted ([`WarmUp::hold`]).
 //! - **A wrong key** stays until the note's own is struck. The note comes back [`LATER`] notes later,
 //!   or last, and again as often as it is missed; what is counted is the first time.
+//! - **Its key shown** ([`WarmUp::show`]) is a note missed, that comes back as well. With no keyboard
+//!   every key is shown and the player goes on by himself ([`WarmUp::go_on`]): nothing comes back, and
+//!   nothing is counted ([`WarmUp::counted`]). The note a keyboard comes back on is one whose key was
+//!   shown ([`WarmUp::plug`]).
 //! - It is no run: the judge, the ladder and the stars hear nothing of it.
 
 use std::collections::VecDeque;
@@ -98,6 +103,8 @@ pub enum Mark {
     /// Right, after more than [`SLOW`].
     Slow,
     Missed,
+    /// Its key was shown, no keyboard being there to find it on.
+    Seen,
 }
 
 /// Where the note asked stands.
@@ -106,6 +113,8 @@ pub enum Status {
     Asked,
     /// This key was struck for it last.
     Wrong(u8),
+    /// Its key is shown, as was asked.
+    Shown,
     Right,
 }
 
@@ -124,14 +133,14 @@ pub struct WarmUp {
     asked: Vec<Read>,
     /// How each went; none for those to come.
     marks: Vec<Option<Mark>>,
-    /// The first wrong key struck for each.
-    struck: Vec<Option<u8>>,
     /// The note asked now, by its place in `asked`, and those to come after it.
     now: usize,
     next: VecDeque<usize>,
     status: Status,
     /// Whether a wrong key was struck since it was asked.
     missed: bool,
+    /// Whether a note was gone on from with no keyboard to find it on.
+    passed: bool,
     /// When it was asked; none while no keyboard is there.
     since: Option<Instant>,
     over: bool,
@@ -181,12 +190,12 @@ impl WarmUp {
         }
         Some(Self {
             marks: vec![None; asked.len()],
-            struck: vec![None; asked.len()],
             now: 0,
             next: (1..asked.len()).collect(),
             asked,
             status: Status::Asked,
             missed: false,
+            passed: false,
             since: Some(now),
             over: false,
         })
@@ -214,31 +223,24 @@ impl WarmUp {
         &self.marks
     }
 
-    /// The note asked now, by its place in [`WarmUp::marks`].
-    pub fn at(&self) -> usize {
-        self.now
-    }
-
     /// How many notes were asked so far, the one asked now included.
     pub fn count(&self) -> usize {
         let done = self.marks.iter().flatten().count();
         done + usize::from(self.marks[self.now].is_none())
     }
 
-    /// Those that went `mark`, each with the first wrong key struck for it.
-    pub fn went(&self, mark: Mark) -> impl Iterator<Item = (&Read, Option<u8>)> {
-        self.asked
-            .iter()
-            .zip(&self.marks)
-            .zip(&self.struck)
-            .filter(move |((_, went), _)| **went == Some(mark))
-            .map(|((note, _), struck)| (note, *struck))
+    /// Those that went `mark`, in the order they were asked.
+    pub fn went(&self, mark: Mark) -> impl Iterator<Item = &Read> {
+        let asked = self.asked.iter().zip(&self.marks);
+        asked
+            .filter(move |(_, went)| **went == Some(mark))
+            .map(|(note, _)| note)
     }
 
     pub fn outcome(&self) -> Outcome {
-        let missed = self.went(Mark::Missed).count();
+        let not_found = self.went(Mark::Missed).chain(self.went(Mark::Seen)).count();
         Outcome {
-            right: (self.asked.len() - missed) as u32,
+            right: (self.asked.len() - not_found) as u32,
             of: self.asked.len() as u32,
         }
     }
@@ -250,10 +252,13 @@ impl WarmUp {
         if self.over || self.status == Status::Right || early {
             return None;
         }
+        if self.held() {
+            // A keyboard not known yet to be there: the answer was shown.
+            self.show();
+        }
         if key != self.note().key {
             self.status = Status::Wrong(key);
             self.missed = true;
-            self.struck[self.now].get_or_insert(key);
             self.marks[self.now].get_or_insert(Mark::Missed);
             return Some(Grade::Wrong);
         }
@@ -265,11 +270,45 @@ impl WarmUp {
         Some(Grade::Perfect)
     }
 
+    /// Shows the key of the note asked: it is missed, and waits for its key as after a wrong one.
+    pub fn show(&mut self) {
+        if self.over || self.status != Status::Asked {
+            return;
+        }
+        self.status = Status::Shown;
+        self.missed = true;
+        self.marks[self.now].get_or_insert(Mark::Missed);
+    }
+
+    /// Goes on from a note whose key is shown, without striking it, to the next, asked at `now`.
+    pub fn go_on(&mut self, now: Instant) {
+        let held = self.held();
+        if self.over || self.status == Status::Right || !(held || self.status == Status::Shown) {
+            return;
+        }
+        if held {
+            // It could not be found: it does not come back to be.
+            self.missed = false;
+            self.passed = true;
+            self.marks[self.now].get_or_insert(Mark::Seen);
+        }
+        self.leave(now);
+    }
+
+    /// Whether every note was asked on a keyboard: its outcome counts.
+    pub fn counted(&self) -> bool {
+        !self.passed
+    }
+
     /// The note found gives way to the next, asked at `now`, or the warm-up is over.
     pub fn advance(&mut self, now: Instant) {
         if self.over || self.status != Status::Right {
             return;
         }
+        self.leave(now);
+    }
+
+    fn leave(&mut self, now: Instant) {
         if std::mem::take(&mut self.missed) {
             let later = (LATER - 1).min(self.next.len());
             self.next.insert(later, self.now);
@@ -278,7 +317,8 @@ impl WarmUp {
             Some(next) => {
                 self.now = next;
                 self.status = Status::Asked;
-                self.since = Some(now);
+                // Still held while no keyboard is there.
+                self.since = self.since.map(|_| now);
             }
             None => self.over = true,
         }
@@ -297,6 +337,15 @@ impl WarmUp {
     /// The keyboard went at `now`, or came back when `there`: the note asked counts from then.
     pub fn hold(&mut self, there: bool, now: Instant) {
         self.since = there.then_some(now);
+    }
+
+    /// [`WarmUp::hold`], where the key is shown while no keyboard is there: the note asked as one comes
+    /// back is missed, its answer having been read.
+    pub fn plug(&mut self, there: bool, now: Instant) {
+        if there && self.held() {
+            self.show();
+        }
+        self.hold(there, now);
     }
 }
 
@@ -424,10 +473,10 @@ mod tests {
         assert_eq!(after.len(), 6);
         assert_eq!(after[2], missed);
         assert_eq!(after.iter().filter(|&&key| key == missed).count(), 1);
-        // Counted once, by what was struck first.
+        // Counted once.
         assert_eq!(warm.outcome(), Outcome { right: 5, of: 6 });
-        let went: Vec<_> = warm.went(Mark::Missed).map(|(n, s)| (n.key, s)).collect();
-        assert_eq!(went, [(missed, Some(100))]);
+        let went: Vec<_> = warm.went(Mark::Missed).map(|note| note.key).collect();
+        assert_eq!(went, [missed]);
     }
 
     #[test]
@@ -454,7 +503,7 @@ mod tests {
         find(&mut warm, SLOW + Duration::from_millis(1));
         // However long it takes, nothing else happens.
         find(&mut warm, Duration::ZERO);
-        let went: Vec<_> = warm.went(Mark::Slow).map(|(note, _)| note.key).collect();
+        let went: Vec<_> = warm.went(Mark::Slow).map(|note| note.key).collect();
         assert_eq!(went, [slow]);
         assert_eq!(warm.outcome(), Outcome { right: 3, of: 3 });
     }
@@ -471,6 +520,135 @@ mod tests {
             Some(Grade::Perfect)
         );
         assert_eq!(warm.went(Mark::Slow).count(), 0);
+    }
+
+    #[test]
+    fn a_key_shown_is_a_note_missed_that_comes_back() {
+        let mut warm = warm_up(&keys(&[60, 62, 64, 65]), 4);
+        let (shown, at) = (warm.note().key, warm.since.unwrap());
+        warm.show();
+        assert_eq!(warm.status(), Status::Shown);
+        // Its key goes on, as the button does.
+        assert_eq!(warm.strike(shown, at), Some(Grade::Perfect));
+        warm.advance(at);
+        assert_ne!(warm.note().key, shown);
+        let second = warm.note().key;
+        warm.show();
+        warm.go_on(at);
+        assert_ne!(warm.note().key, second);
+        let after = rest(&mut warm);
+        assert_eq!(after.iter().filter(|&&key| key == shown).count(), 1);
+        assert_eq!(after.iter().filter(|&&key| key == second).count(), 1);
+        assert_eq!(warm.outcome(), Outcome { right: 2, of: 4 });
+        assert!(warm.counted());
+    }
+
+    #[test]
+    fn a_keyboard_that_comes_back_finds_the_note_shown_missed() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let (first, at) = (warm.note().key, warm.since.unwrap());
+        // There already: nothing was shown.
+        warm.plug(true, at);
+        assert_eq!(warm.status(), Status::Asked);
+        warm.plug(false, at);
+        warm.plug(true, at);
+        assert_eq!(warm.status(), Status::Shown);
+        find(&mut warm, Duration::ZERO);
+        assert_eq!(rest(&mut warm).last(), Some(&first), "it comes back");
+        assert_eq!(warm.outcome(), Outcome { right: 1, of: 2 });
+        assert!(warm.counted());
+
+        // One found before the keyboard went stays found.
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let at = warm.since.unwrap();
+        warm.strike(warm.note().key, at);
+        warm.plug(false, at);
+        warm.plug(true, at);
+        assert_eq!(warm.status(), Status::Right);
+        assert_eq!(warm.went(Mark::Missed).count(), 0);
+    }
+
+    /// The first key of a keyboard just plugged in may come before it is known to be there.
+    #[test]
+    fn a_key_struck_while_the_answer_is_shown_does_not_find_the_note() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let (first, at) = (warm.note().key, warm.since.unwrap());
+        warm.plug(false, at);
+        assert_eq!(warm.strike(first, at), Some(Grade::Perfect));
+        warm.plug(true, at);
+        warm.advance(at);
+        assert_eq!(rest(&mut warm).last(), Some(&first), "it comes back");
+        assert_eq!(warm.outcome(), Outcome { right: 1, of: 2 });
+    }
+
+    #[test]
+    fn a_note_asked_on_a_keyboard_is_not_passed_over() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let (first, at) = (warm.note().key, warm.since.unwrap());
+        warm.go_on(at);
+        assert_eq!(warm.note().key, first, "it is asked");
+        warm.strike(100, at);
+        warm.go_on(at);
+        assert_eq!(warm.note().key, first, "it waits for its key");
+        warm.strike(first, at);
+        warm.go_on(at);
+        assert_eq!(warm.note().key, first, "it goes by itself");
+    }
+
+    #[test]
+    fn without_a_keyboard_each_note_is_seen_once_and_none_is_counted() {
+        let mut warm = warm_up(&keys(&[60, 62, 64]), 2);
+        let at = warm.since.unwrap();
+        warm.hold(false, at);
+        let mut seen = Vec::new();
+        while !warm.over() {
+            seen.push(warm.note().key);
+            warm.go_on(at);
+            assert!(warm.held(), "still no keyboard");
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, [60, 62, 64]);
+        assert_eq!(warm.outcome(), Outcome { right: 0, of: 3 });
+        assert!(!warm.counted());
+    }
+
+    #[test]
+    fn a_note_missed_before_the_keyboard_went_stays_missed() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let at = warm.since.unwrap();
+        warm.strike(100, at);
+        warm.hold(false, at);
+        warm.go_on(at);
+        assert_eq!(warm.went(Mark::Missed).count(), 1);
+        // The keyboard is back: the next one is asked on it.
+        warm.hold(true, at);
+        find(&mut warm, Duration::ZERO);
+        assert!(warm.over());
+        assert_eq!(warm.outcome(), Outcome { right: 1, of: 2 });
+        assert!(!warm.counted(), "the first was never found");
+    }
+
+    #[test]
+    fn a_note_gone_on_to_has_all_its_time() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let later = warm.since.unwrap() + SLOW * 3;
+        warm.show();
+        warm.go_on(later);
+        warm.strike(warm.note().key, later + SLOW);
+        assert_eq!(warm.went(Mark::Slow).count(), 0);
+        assert_eq!(warm.went(Mark::Right).count(), 1);
+    }
+
+    #[test]
+    fn a_note_that_follows_one_found_as_the_keyboard_went_is_held_too() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let at = warm.since.unwrap();
+        warm.strike(warm.note().key, at);
+        warm.hold(false, at);
+        warm.advance(at);
+        assert!(warm.held());
+        warm.go_on(at);
+        assert!(warm.over());
     }
 
     #[test]
