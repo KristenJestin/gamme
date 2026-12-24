@@ -65,6 +65,11 @@ mod score;
 mod score_process;
 mod score_view;
 mod screens;
+#[allow(
+    dead_code,
+    reason = "the screen of a piece's past sessions reads them (#226)"
+)]
+mod sessions;
 mod settings;
 mod shelf;
 mod shelf_view;

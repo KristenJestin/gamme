@@ -156,11 +156,17 @@ fn read_file(file: &Path) -> Result<Vec<u8>, String> {
 /// What a file that is opened is, and the score in it, out of its archive when it is in one, within the bounds of
 /// an import and refused in the same words. What is opened after is this, never the file again.
 pub fn open_score(file: &Path) -> Result<(Kind, Vec<u8>), ImportError> {
+    open_summed(file).map(|(opened, _)| opened)
+}
+
+/// [`open_score`], and the [`sum`] of the file.
+pub fn open_summed(file: &Path) -> Result<((Kind, Vec<u8>), String), ImportError> {
     let name = name_of(file);
-    read_file(file)
-        .and_then(|bytes| piece_file::read_imported(&name, &bytes))
-        .map(|(read, score)| (read.kind, score))
-        .map_err(|why| refused(&name, &why))
+    let opened = read_file(file).and_then(|bytes| {
+        let (read, score) = piece_file::read_imported(&name, &bytes)?;
+        Ok(((read.kind, score), sum(&bytes)))
+    });
+    opened.map_err(|why| refused(&name, &why))
 }
 
 /// Where a downloaded file goes.
