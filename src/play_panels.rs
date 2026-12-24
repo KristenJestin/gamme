@@ -34,7 +34,7 @@ pub enum More {
     Repeat(Repeat),
     /// The bars most missed of the run that ended.
     Rework,
-    /// The warm-up on the notes of the part.
+    /// The notes of the part, one by one.
     LearnNotes,
     /// The falling notes whole, or fading.
     BringBack,

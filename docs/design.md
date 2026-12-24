@@ -221,21 +221,26 @@ so that the hand learns them from the start.
 Posture, technique, the weight of the hand, pedalling and expression need a teacher or a good
 video course. Gamme says so in its help, and does not pretend otherwise.
 
-### 4.5 The warm-up on a passage's notes
+### 4.5 The notes of a passage, one by one
 
-To read the notes of the passage practised before playing them: they light one by one on its own
-score, and the player strikes their keys.
+To read the notes of the passage practised before playing them, on a page of its own: one light on the
+score, one question, and the player finds its key.
 
 - **Out of order**, so that the tune does not say them, each once, as it is written: a key on two
-  staves, or under two names, is two notes. Twenty at most, a first guess. Only the hand is chosen, the
-  ladder's step's at first.
+  staves, or under two names, is two notes. Twenty at most, a first guess. The hand is the ladder's
+  step's; the other's when that one has no note.
 - **No clock** is shown. A note found after more than 4 seconds (a first guess too) is right, and
-  named at the end as slow.
-- **A wrong key** is said by how far it was, a sharp or a flat forgotten by where it is written, and
-  the right key shows: the note waits for it, and comes back a little later.
-- **Its best result** is kept for each passage and hand. It gives no star, is no run and passes no
-  step; leaving it gives the ladder back as it was.
-- **Where**: under "More", on the ladder, for a piece with a score and with a keyboard plugged in.
+  named at the end as one that took longer.
+- **A wrong key** is named, and so is the note, whose key lights: the note waits for it, and comes back
+  a little later. A sharp or a flat forgotten is said by where it is written, the same note an octave
+  away by how far it was.
+- **Show me** lights the key: the note comes back, as after a wrong one.
+- **Without a piano**, each key is shown and the player goes on by himself: nothing comes back and nothing
+  is counted. A piano plugged in then finds the note shown missed.
+- **The end** marks the notes missed and the slow ones on their bars, then offers to play them.
+- **Its best result** is kept for each passage and hand, when every note was asked on a piano. It gives
+  no star, is no run and passes no step; leaving it gives the ladder back as it was.
+- **Where**: under "More", while the guide leads, for a piece with a score.
 - **The names** are C D E, or do ré mi, as Settings says.
 
 ## 5. The game
@@ -274,7 +279,7 @@ gone; each needs at least 90 % accuracy with wait off.
 The best score is that of the whole piece, both hands, wait off, one per speed. A piece written for one
 hand can set one with that hand. A run of any other kind sets none, and none is ever lowered.
 
-Per piece: best score per speed, stars, the ladder's state (from v0.3), the best warm-ups (§4.5), the
+Per piece: best score per speed, stars, the ladder's state (from v0.3), the best results on its notes (§4.5), the
 history of runs. Kept
 locally, never sent anywhere.
 

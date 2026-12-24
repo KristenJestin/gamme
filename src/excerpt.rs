@@ -6,14 +6,16 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use gpui_design_system::color::{TEXT_CONTRAST, readable};
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{fade, palette};
 use gpui_kit::*;
 use resvg::usvg;
 
+use crate::display::surface;
 use crate::engraver::Engraved;
 use crate::raster;
-use crate::score::{Measure, Score};
+use crate::score::{Area, Measure, Placed, Score};
 
 /// How far before its first bar a line starts, in the page's units: the brace of its staves.
 const BRACE: f32 = 14.;
@@ -31,8 +33,32 @@ pub struct Excerpt {
     /// The bars drawn, in the order of play: those asked, or the first ones of them.
     pub measures: Range<usize>,
     page: usvg::Tree,
+    /// Which page of the score it is.
+    at: usize,
+    /// The heads of the notes marked, on that page.
+    pub marks: Vec<Area>,
     /// Left, top, width and height of each strip, side by side, all as high.
     strips: Vec<[f32; 4]>,
+}
+
+/// Bars side by side on a line, by their places in the order of play.
+struct Cut {
+    measures: Range<usize>,
+    /// The page they are on, and the strips of it that show them.
+    page: usize,
+    strips: Vec<[f32; 4]>,
+}
+
+impl Cut {
+    /// Whether `head` is on what it shows.
+    fn holds(&self, head: &Placed) -> bool {
+        let area = head.area;
+        let (x, y) = ((area.left + area.right) / 2., (area.top + area.bottom) / 2.);
+        head.page == self.page
+            && self.strips.iter().any(|&[left, top, wide, high]| {
+                (left..=left + wide).contains(&x) && (top..=top + high).contains(&y)
+            })
+    }
 }
 
 /// Whether two measures are on one line of the score.
@@ -45,6 +71,24 @@ impl Excerpt {
     /// many as follow it on its line. What is said of them names those ([`Excerpt::measures`]). None
     /// when there is none.
     pub fn of(piece: &str, score: &Score, measures: Range<usize>) -> Option<Self> {
+        let cut = Self::cut(score, measures)?;
+        Some(Self::drawn(piece, score, cut, &[]))
+    }
+
+    /// What `cut` shows, `marks` marked.
+    fn drawn(piece: &str, score: &Score, cut: Cut, marks: &[Placed]) -> Self {
+        Self {
+            piece: piece.to_owned(),
+            measures: cut.measures,
+            page: score.pages()[cut.page].clone(),
+            at: cut.page,
+            marks: marks.iter().map(|head| head.area).collect(),
+            strips: cut.strips,
+        }
+    }
+
+    /// Where the first of the bars `measures` are, with those that follow it on its line.
+    fn cut(score: &Score, measures: Range<usize>) -> Option<Cut> {
         let all = score.measures();
         let asked = all.get(measures.clone())?;
         let line = asked.first()?;
@@ -78,12 +122,40 @@ impl Excerpt {
             None if left > start => vec![strip(left, right)],
             _ => vec![strip(start_of_line, right)],
         };
-        Some(Self {
-            piece: piece.to_owned(),
+        Some(Cut {
             measures: measures.start..measures.start + count,
-            page: score.pages()[line.page].clone(),
+            page: line.page,
             strips,
         })
+    }
+
+    /// The lines of the bars `measures` of `score` that have one of `heads`, each once, with those
+    /// marked; the first line when there is none.
+    pub fn lines(
+        piece: &str,
+        score: &Score,
+        measures: Range<usize>,
+        heads: &[Placed],
+    ) -> Vec<Self> {
+        let mut lines: Vec<(Cut, Vec<Placed>)> = Vec::new();
+        let mut from = measures.start;
+        while let Some(line) = Self::cut(score, from..measures.end) {
+            from = line.measures.end;
+            let marks = heads.iter().filter(|head| line.holds(head));
+            let marks: Vec<Placed> = marks.copied().collect();
+            // A repeat plays bars again: what is marked on another line is shown there.
+            let within = |some: &[Placed], all: &[Placed]| some.iter().all(|it| all.contains(it));
+            if lines.iter().any(|(_, others)| within(&marks, others)) {
+                continue;
+            }
+            lines.retain(|(_, others)| !within(others, &marks));
+            lines.push((line, marks));
+        }
+        // With nothing marked, the first line is all there is.
+        lines
+            .into_iter()
+            .map(|(line, marks)| Self::drawn(piece, score, line, &marks))
+            .collect()
     }
 
     /// The bars from the one played `from`th on, `engraved` apart
@@ -117,6 +189,8 @@ struct Drawn {
     /// Device pixels for a unit.
     scale: f32,
     ink: Rgba,
+    /// The ink of the notes marked.
+    mark: Rgba,
 }
 
 /// The same bars are cut again each time the progress of their piece is read.
@@ -126,6 +200,7 @@ impl PartialEq for Excerpt {
         self.piece == other.piece
             && self.measures == other.measures
             && self.strips == other.strips
+            && (self.at, &self.marks) == (other.at, &other.marks)
             && self.page.size() == other.page.size()
     }
 }
@@ -133,6 +208,8 @@ impl PartialEq for Excerpt {
 /// The bars shown, drawn off the main thread: those before stay until the next ones are there.
 #[derive(Default)]
 pub struct ExcerptView {
+    /// What it is called, when it is not what comes next.
+    name: Option<&'static str>,
     of: Option<Arc<Excerpt>>,
     room: (f32, f32),
     asked: Option<Drawn>,
@@ -140,6 +217,19 @@ pub struct ExcerptView {
 }
 
 impl ExcerptView {
+    pub fn named(name: &'static str) -> Self {
+        Self {
+            name: Some(name),
+            ..Self::default()
+        }
+    }
+
+    /// The image shown.
+    #[cfg(test)]
+    pub fn image(&self) -> Option<Arc<RenderImage>> {
+        self.image.as_ref().map(|(_, image)| image.clone())
+    }
+
     /// The bars to show, whole in `room` (its width and height, in pixels); none leaves the room
     /// empty.
     pub fn show(&mut self, of: Option<Arc<Excerpt>>, room: (f32, f32)) {
@@ -156,14 +246,31 @@ impl ExcerptView {
             let (drawn, image) = cx
                 .background_executor()
                 .spawn(async move {
-                    let Drawn { of, scale, ink } = &wanted;
-                    let image = raster::strips(&of.page, &of.strips, *scale, *ink);
+                    let Drawn {
+                        of,
+                        scale,
+                        ink,
+                        mark,
+                    } = &wanted;
+                    let area = |a: &Area| [a.left, a.top, a.width(), a.height()];
+                    let marks: Vec<_> = of.marks.iter().map(area).collect();
+                    let marks = (&marks[..], *mark);
+                    let image = raster::strips(&of.page, &of.strips, *scale, *ink, marks);
                     (wanted, image)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 if this.asked.as_ref() != Some(&drawn) {
                     return;
+                }
+                if this.image.is_none() {
+                    // The window keeps the image after this view, unless told.
+                    cx.on_release(|this, cx| {
+                        if let Some((_, image)) = this.image.take() {
+                            cx.defer(move |cx| cx.drop_image(image, None));
+                        }
+                    })
+                    .detach();
                 }
                 let image = image.map(|image| (drawn, Arc::new(image)));
                 if let Some((_, old)) = std::mem::replace(&mut this.image, image) {
@@ -183,14 +290,22 @@ impl Render for ExcerptView {
         let device = window.scale_factor();
         if let Some(of) = self.of.clone() {
             let scale = of.scale(self.room) * device;
-            let ink = palette(cx).text.to_rgb();
-            self.draw(Drawn { of, scale, ink }, cx);
+            let p = palette(cx);
+            let ink = p.text.to_rgb();
+            let mark = readable(p.wait, surface(&p), TEXT_CONTRAST).to_rgb();
+            let wanted = Drawn {
+                of,
+                scale,
+                ink,
+                mark,
+            };
+            self.draw(wanted, cx);
         }
         let image = self.image.as_ref().filter(|_| self.of.is_some());
         let shown = fade("excerpt", image.is_some(), PANEL, window, cx);
         div()
             .id("excerpt")
-            .aria_label("The music of what comes next")
+            .aria_label(self.name.unwrap_or("The music of what comes next"))
             .w_full()
             .h(px(self.room.1))
             .flex()
@@ -218,7 +333,7 @@ mod tests {
 
     use super::Excerpt;
     use crate::engraver::Engraver;
-    use crate::score::Score;
+    use crate::score::{Placed, Score};
 
     #[test]
     fn a_few_bars_are_cut_after_the_clefs_of_their_line() {
@@ -258,5 +373,52 @@ mod tests {
         assert_eq!(cut.scale((wide * 3., high * 2.)), 2.);
         let past = score.measures().len();
         assert!(Excerpt::of("a", &score, past..past + 1).is_none());
+    }
+
+    #[test]
+    fn the_lines_with_a_note_marked_are_shown_each_once() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exercise-in-c.musicxml");
+        let score = Score::place(engraver.engrave(&file).unwrap()).unwrap();
+        let first = &score.measures()[0];
+        let on_line =
+            |it: &&crate::score::Measure| it.page == first.page && it.area.top == first.area.top;
+        let second = score.measures().iter().take_while(on_line).count();
+        let head = |measure: usize| score.at(score.measures()[measure].at).sounding[0];
+        let shown = |heads: &[Placed]| -> Vec<(usize, usize)> {
+            // From its first bar, and again as a repeat would have it.
+            let lines = Excerpt::lines("a", &score, 0..second + 1, heads);
+            let lines = lines.iter();
+            lines
+                .map(|line| (line.measures.start, line.marks.len()))
+                .collect()
+        };
+        assert_eq!(shown(&[]), [(0, 0)], "the first line");
+        assert_eq!(shown(&[head(0), head(1)]), [(0, 2)]);
+        assert_eq!(shown(&[head(second)]), [(second, 1)]);
+        assert_eq!(shown(&[head(second), head(0)]), [(0, 1), (second, 1)]);
+    }
+
+    /// Three bars, the first two played twice: the second time, the third follows them on the line.
+    #[test]
+    fn bars_played_again_are_shown_once_with_all_their_marks() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/five-fingers.musicxml");
+        let score = Score::place(engraver.engrave(&file).unwrap()).unwrap();
+        assert_eq!(score.measures().len(), 5);
+        let head = |measure: usize| score.at(score.measures()[measure].at).sounding[0];
+        let shown = |heads: &[Placed]| -> Vec<_> {
+            let lines = Excerpt::lines("a", &score, 0..5, heads);
+            let lines = lines.iter();
+            lines
+                .map(|line| (line.measures.clone(), line.marks.len()))
+                .collect()
+        };
+        assert_eq!(shown(&[head(0), head(4)]), [(2..5, 2)]);
+        assert_eq!(shown(&[head(0)]), [(0..2, 1)]);
     }
 }

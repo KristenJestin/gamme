@@ -21,9 +21,6 @@ use crate::play_panels::{Part, StepLine, Steps};
 use crate::run_end::{capitalised, measure_name};
 use crate::transport::Transport;
 
-/// The width of the warm-up's column.
-pub const WIDTH: Pixels = px(268.);
-
 /// What each step is called, and what it means.
 const NAMES: [(&str, &str); STEPS.len()] = [
     ("Right hand", "Half speed. The music waits for you."),
@@ -129,13 +126,6 @@ impl Rail {
         let judged = transport.read(cx).judged();
         let heard = judged.map(|(run, said, over)| self.coach.follow(run, said, over));
         self.hear(heard.unwrap_or_default(), cx);
-    }
-
-    /// The passage practised, by its place in the ladder: "Measures 9–12".
-    pub fn practised(&self) -> (usize, String) {
-        let ladder = self.coach.ladder();
-        let passage = ladder.practised().0;
-        (passage, capitalised(&ladder.name(passage, &self.names)))
     }
 
     /// Whether it leads: once the player chose for himself, it does not.
