@@ -418,6 +418,7 @@ mod tests {
                 fingers: HashMap::new(),
                 spelled: HashMap::new(),
                 slurs: self.slurs.clone(),
+                source: None,
             })
         }
 
