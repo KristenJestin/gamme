@@ -19,6 +19,11 @@ mod engraver;
 mod excerpt;
 mod falling;
 mod figures;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the screens that show the fingers read it (#311)")
+)]
+mod fingering;
 mod flash;
 mod glow;
 mod goal_card;
