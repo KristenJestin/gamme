@@ -235,31 +235,43 @@ impl Excerpt {
     }
 
     /// The lines of the bars `measures` of `score` that have one of `heads`, each once, with those
-    /// marked; the first line when there is none.
+    /// marked; when there is none, every line, each of its bars once.
     pub fn lines(
         piece: &str,
         score: &Score,
         measures: Range<usize>,
         heads: &[Placed],
     ) -> Vec<Self> {
+        // What each line is there for: what is marked on it, or its bars.
         let mut lines: Vec<(Cut, Vec<Placed>)> = Vec::new();
+        let printed = |bar: &Measure| Placed {
+            page: bar.page,
+            area: bar.area,
+        };
         let mut from = measures.start;
         while let Some(line) = Self::cut(score, from..measures.end) {
             from = line.measures.end;
-            let marks = heads.iter().filter(|head| line.holds(head));
-            let marks: Vec<Placed> = marks.copied().collect();
-            // A repeat plays bars again: what is marked on another line is shown there.
+            let has: Vec<Placed> = if heads.is_empty() {
+                let bars = &score.measures()[line.measures.clone()];
+                bars.iter().map(printed).collect()
+            } else {
+                let marks = heads.iter().filter(|head| line.holds(head));
+                marks.copied().collect()
+            };
+            // A repeat plays bars again: what another line has is shown there.
             let within = |some: &[Placed], all: &[Placed]| some.iter().all(|it| all.contains(it));
-            if lines.iter().any(|(_, others)| within(&marks, others)) {
+            if lines.iter().any(|(_, others)| within(&has, others)) {
                 continue;
             }
-            lines.retain(|(_, others)| !within(others, &marks));
-            lines.push((line, marks));
+            lines.retain(|(_, others)| !within(others, &has));
+            lines.push((line, has));
         }
-        // With nothing marked, the first line is all there is.
         lines
             .into_iter()
-            .map(|(line, marks)| Self::drawn(piece, score, line, &marks))
+            .map(|(line, has)| {
+                let marks: &[Placed] = if heads.is_empty() { &[] } else { &has };
+                Self::drawn(piece, score, line, marks)
+            })
             .collect()
     }
 
@@ -901,7 +913,7 @@ mod tests {
                 .map(|line| (line.measures.start, line.marks.len()))
                 .collect()
         };
-        assert_eq!(shown(&[]), [(0, 0)], "the first line");
+        assert_eq!(shown(&[]), [(0, 0), (second, 0)], "every bar");
         assert_eq!(shown(&[head(0), head(1)]), [(0, 2)]);
         assert_eq!(shown(&[head(second)]), [(second, 1)]);
         assert_eq!(shown(&[head(second), head(0)]), [(0, 1), (second, 1)]);
@@ -926,5 +938,6 @@ mod tests {
         };
         assert_eq!(shown(&[head(0), head(4)]), [(2..5, 2)]);
         assert_eq!(shown(&[head(0)]), [(0..2, 1)]);
+        assert_eq!(shown(&[]), [(2..5, 0)], "every bar, once");
     }
 }

@@ -217,11 +217,12 @@ sharps and flats included, and you find its key. There is no clock: a note waits
 named with the right one, which lights on the keyboard, and the note comes back a little later; **Show
 me** lights it too, and the note comes back as well. With no piano, each key is shown and **Next note**
 goes on: nothing is counted then. The end names the notes that came back and those that took you more
-than 4 seconds, and marks them on their bars. **Now play them** (or `Space`) goes on with the step,
-**Once more** asks them again. Your best result is kept for each passage and hand; it gives no star and
-passes no step. A long passage asks twenty notes. **Back to playing** (or `Escape`) gives everything
-back as it was. The notes are named C D E, or do ré mi if you choose so in the settings. A MIDI piece has
-no score to read, so no notes to learn.
+than 4 seconds, and marks them on their bars; with none to mark, it shows every bar you read. **Now play
+them** (or `Space`) goes on with the step, **Once more** asks them again. Your best result is kept for
+each passage and hand; it gives no star and passes no step. A long passage asks twenty notes. **Back to
+playing** (or `Escape`) gives everything back as it was. Another sound output chosen meanwhile in the
+settings leaves you on the same note. The notes are named C D E, or do ré mi if you choose so in the
+settings. A MIDI piece has no score to read, so no notes to learn.
 
 The ladder listens to a MIDI keyboard: with none plugged in, no step can be passed. A file opened
 without importing it has no ladder, as nothing is kept of it.
