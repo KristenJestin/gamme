@@ -2900,6 +2900,321 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// The measures of a part, numbered from `first`: a letter is a whole note of that name, `-` a
+    /// measure of silence, and a figure one that says as many are silent from it on.
+    fn silences(first: usize, octave: u8, measures: &str) -> String {
+        let silent = "<note><rest measure=\"yes\"/><duration>4</duration></note>";
+        let measure = |(index, what): (usize, char)| {
+            let start = if index == 0 { COUNTED } else { "" };
+            let held = match what {
+                '-' => silent.to_owned(),
+                '1'..='9' => format!(
+                    "<attributes><measure-style><multiple-rest>{what}</multiple-rest></measure-style></attributes>{silent}"
+                ),
+                step => WHOLE
+                    .replace("<step>C<", &format!("<step>{step}<"))
+                    .replace("<octave>4<", &format!("<octave>{octave}<")),
+            };
+            format!(
+                "<measure number=\"{}\">{start}{held}</measure>",
+                first + index
+            )
+        };
+        measures.chars().enumerate().map(measure).collect()
+    }
+
+    /// How many measures a score plays, and its notes: when, in milliseconds, and the key.
+    fn played_or_why(score: String) -> Result<(usize, Vec<(i64, u8)>)> {
+        let kind = match score.starts_with("<mei") {
+            true => Kind::Mei,
+            false => Kind::MusicXml,
+        };
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().into()));
+        let engraved = engraver.engrave_score(kind, score)?;
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)?;
+        let measures = engraved.events.iter().filter(|it| it.measure_on.is_some());
+        let notes = timeline.notes().iter();
+        let mut notes: Vec<(i64, u8)> = notes.map(|it| (it.on_ms.round() as i64, it.key)).collect();
+        notes.sort_unstable();
+        Ok((measures.count(), notes))
+    }
+
+    /// Parts that say they are silent for other numbers of measures: each note is played in its own.
+    /// A silence of several measures is drawn as one only where every part is silent through it.
+    #[test]
+    fn parts_silent_for_other_numbers_of_measures_keep_their_notes_in_place() {
+        // The number of the first measure of each part, its measures, and how many are drawn.
+        type Part = (usize, &'static str);
+        let cases: [(&str, Part, Part, usize); 10] = [
+            ("as long", (1, "C3--DE"), (1, "C3--DE"), 4),
+            ("the second shorter", (1, "C4---DE"), (1, "C2-DEFG"), 7),
+            ("the second longer", (1, "C2-DEFG"), (1, "C4---DE"), 7),
+            ("only the first silent", (1, "C3--DE"), (1, "CDEFGA"), 6),
+            ("only the second silent", (1, "CDEFGA"), (1, "C3--DE"), 6),
+            ("only the first says so", (1, "C3--DE"), (1, "C---DE"), 4),
+            ("only the second says so", (1, "C---DE"), (1, "C3--DE"), 4),
+            ("cut in two", (1, "C5----D"), (1, "C2-3--D"), 5),
+            ("no upbeat in the second", (0, "CD3--E"), (1, "D3--E"), 4),
+            ("a note before its end", (1, "C3-DEF"), (1, "C3-DEF"), 6),
+        ];
+        let mut wrong = Vec::new();
+        for (name, first, second, drawn) in cases {
+            let of = |(number, measures): Part, octave: u8| {
+                let measures = measures.chars().enumerate();
+                measures.filter_map(move |(index, step)| {
+                    let step = "C.D.EF.G.A.B".find(step).filter(|_| step.is_alphabetic())?;
+                    let at = (number + index - first.0) as i64 * 2_000;
+                    Some((at, 12 * (octave + 1) + step as u8))
+                })
+            };
+            let mut expected: Vec<(i64, u8)> = of(first, 5).chain(of(second, 4)).collect();
+            expected.sort_unstable();
+            let score = parts_of(
+                &silences(first.0, 5, first.1),
+                &silences(second.0, 4, second.1),
+            );
+            let played = played_or_why(score);
+            if played != Ok((drawn, expected.clone())) {
+                wrong.push(format!("{name}: {played:?}, not {drawn} and {expected:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// These measures with `what` written in the one of this number, at its start or at its end.
+    fn with(measures: &str, number: usize, at_start: bool, what: &str) -> String {
+        let open = format!("<measure number=\"{number}\">");
+        let start = measures.find(&open).unwrap() + open.len();
+        let at = match at_start {
+            true => start,
+            false => start + measures[start..].find("</measure>").unwrap(),
+        };
+        format!("{}{what}{}", &measures[..at], &measures[at..])
+    }
+
+    /// What is written inside a silence of several measures is read: they are then drawn one by one.
+    #[test]
+    fn what_is_written_inside_a_silence_of_several_measures_is_kept() {
+        let first = silences(1, 5, "C---D");
+        let second = silences(1, 4, "C3--D");
+        let mut wrong = Vec::new();
+        for (name, what, read) in [
+            (
+                "a dynamic",
+                "<direction><direction-type><dynamics><ff/></dynamics></direction-type></direction>",
+                "<dynam ",
+            ),
+            (
+                "a chord's name",
+                "<harmony><root><root-step>C</root-step></root><kind>major</kind></harmony>",
+                "<harm ",
+            ),
+            (
+                "a clef",
+                "<attributes><clef><sign>F</sign><line>4</line></clef></attributes>",
+                "shape=\"F\"",
+            ),
+            (
+                "a key",
+                "<attributes><key><fifths>2</fifths></key></attributes>",
+                "sig=\"2s\"",
+            ),
+            (
+                "a meter",
+                "<attributes><time><beats>8</beats><beat-type>8</beat-type></time></attributes>",
+                "count=\"8\"",
+            ),
+        ] {
+            let mei = read_as_mei(&parts_of(&with(&first, 3, true, what), &second));
+            if !mei.contains(read) {
+                wrong.push(format!("{name} is lost"));
+            }
+        }
+        let repeat = "<barline location=\"right\"><repeat direction=\"backward\"/></barline>";
+        let repeated = |number: usize, first: &str, second: &str| {
+            parts_of(
+                &with(&silences(1, 5, first), number, false, repeat),
+                &with(&silences(1, 4, second), number, false, repeat),
+            )
+        };
+        let quicker = with(&first, 3, true, "<sound tempo=\"240\"/>");
+        // How many measures are played, and when both parts have a note.
+        for (name, score, measures, notes) in [
+            (
+                "a tempo",
+                parts_of(&quicker, &second),
+                5,
+                vec![(0, 0), (6_000, 2)],
+            ),
+            (
+                "a repeat at its end",
+                repeated(4, "C---D", "C3--D"),
+                9,
+                vec![(0, 0), (8_000, 0), (16_000, 2)],
+            ),
+            (
+                "a repeat inside",
+                repeated(3, "C3--D", "C3--D"),
+                8,
+                vec![(0, 0), (6_000, 0), (14_000, 2)],
+            ),
+            (
+                "a repeat after its first measure",
+                repeated(2, "C3--D", "C3--D"),
+                7,
+                vec![(0, 0), (4_000, 0), (12_000, 2)],
+            ),
+            (
+                "a repeat at the end of the piece",
+                repeated(4, "C3--", "C3--"),
+                8,
+                vec![(0, 0), (8_000, 0)],
+            ),
+        ] {
+            let both = |&(at, step): &(i64, u8)| [(at, 60 + step), (at, 72 + step)];
+            let expected = Ok((measures, notes.iter().flat_map(both).collect()));
+            let played = played_or_why(score);
+            if played != expected {
+                wrong.push(format!("{name}: {played:?}, not {expected:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A part on two staves is silent with the other and does not say so, its first silent measure
+    /// holding a word too: the silence lasts as long as the other says.
+    #[test]
+    fn a_silence_lasts_as_long_whatever_the_measure_of_another_part_holds() {
+        let word = "<direction><direction-type><words>slow</words></direction-type></direction>";
+        let both = |note: &str| {
+            format!(
+                "{}<backup><duration>4</duration></backup>{}",
+                note.replace("</note>", "<staff>1</staff></note>"),
+                note.replace("</note>", "<voice>5</voice><staff>2</staff></note>")
+            )
+        };
+        let silent = both("<note><rest measure=\"yes\"/><duration>4</duration></note>");
+        let note = both(WHOLE);
+        let start = COUNTED.replace("</attributes>", "<staves>2</staves></attributes>");
+        let held = [
+            format!("{start}{note}"),
+            format!("{word}{silent}"),
+            silent.clone(),
+            silent,
+            note,
+        ];
+        let second: String = (1..)
+            .zip(&held)
+            .map(|(number, held)| format!("<measure number=\"{number}\">{held}</measure>"))
+            .collect();
+        let played = played_or_why(parts_of(&silences(1, 5, "C3--C"), &second));
+        let three = |at| [(at, 60), (at, 60), (at, 72)];
+        assert_eq!(played, Ok((3, [three(0), three(8_000)].concat())));
+    }
+
+    /// The second part has no measure for the upbeat of the first: what it writes in its measure 2
+    /// stays there, the clef it changes to at the end of it too.
+    #[test]
+    fn a_part_without_the_upbeat_keeps_its_dynamics_and_its_clefs_in_place() {
+        let loud =
+            "<direction><direction-type><dynamics><ff/></dynamics></direction-type></direction>";
+        let bass = "<attributes><clef><sign>F</sign><line>4</line></clef></attributes>";
+        let first = silences(0, 5, "CDEF");
+        let second = silences(1, 4, "DEF").replace(
+            "<measure number=\"2\">",
+            &format!("<measure number=\"2\">{loud}"),
+        );
+        let second = second.replace(
+            "<measure number=\"3\">",
+            &format!("<measure number=\"3\">{bass}"),
+        );
+        let mei = read_as_mei(&parts_of(&first, &second));
+        let document = document(&mei).unwrap();
+        let measure_of = |found: &dyn Fn(&roxmltree::Node) -> bool| {
+            let one = document.descendants().find(found)?;
+            let measure = one.ancestors().find(|it| it.tag_name().name() == "measure");
+            measure?.attribute("n")
+        };
+        let dynamic = measure_of(&|it| it.tag_name().name() == "dynam");
+        let clef =
+            measure_of(&|it| it.tag_name().name() == "clef" && it.attribute("shape") == Some("F"));
+        assert_eq!((dynamic, clef), (Some("2"), Some("2")), "{mei}");
+    }
+
+    /// A tempo no MIDI file can say was played at another one. It is refused, wherever it is written.
+    #[test]
+    fn a_tempo_that_cannot_be_played_is_refused() {
+        let half = WHOLE
+            .replace("<duration>4<", "<duration>2<")
+            .replace("<type>whole<", "<type>half<");
+        let sound = |tempo: &str| format!("<sound tempo=\"{tempo}\"/>");
+        let score = |start: &str, middle: &str| {
+            // The last tempo of the measure is an ordinary one.
+            let last = match middle {
+                "" => String::new(),
+                _ => sound("60"),
+            };
+            format!(
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list><part id=\"P1\"><measure number=\"1\">{COUNTED}{start}{half}{middle}{half}{last}</measure></part></score-partwise>"
+            )
+        };
+        // An MEI may say it before any measure.
+        let mei = |tempo: &str| {
+            format!(
+                r#"<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0"><meiHead><fileDesc><titleStmt><title>Dance</title></titleStmt><pubStmt/></fileDesc></meiHead><music><body><mdiv><score><scoreDef meter.count="4" meter.unit="4" midi.bpm="{tempo}"><staffGrp><staffDef n="1" lines="5" clef.shape="G" clef.line="2"/></staffGrp></scoreDef><section><measure n="1"><staff n="1"><layer n="1"><note pname="c" oct="4" dur="2"/><note pname="c" oct="4" dur="2"/></layer></staff></measure></section></score></mdiv></body></music></mei>"#
+            )
+        };
+        let mut wrong = Vec::new();
+        for tempo in ["0.01", "3", "1000000000", "100000000000000000000"] {
+            for (place, score) in [
+                ("first", score(&sound(tempo), "")),
+                ("inside", score("", &sound(tempo))),
+                ("before the measures", mei(tempo)),
+            ] {
+                let played = played_or_why(score);
+                if !matches!(&played, Err(why) if why.contains("tempo")) {
+                    wrong.push(format!("{tempo}, {place}: {played:?}"));
+                }
+            }
+        }
+        // As slow and as fast as no one plays, and right.
+        for (tempo, second) in [("3.6", 33_333), ("60", 2_000), ("12000", 10)] {
+            let played = played_or_why(score(&sound(tempo), ""));
+            if played != Ok((1, vec![(0, 60), (second, 60)])) {
+                wrong.push(format!("{tempo}: {played:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A score of silences of two measures is read about as fast as one of as many measures, each
+    /// silent by itself: the start of each silence was looked for among all the measures.
+    #[test]
+    fn many_silences_of_several_measures_are_read_as_fast_as_single_ones() {
+        // It stops at its last measure, which cannot be read: nothing is drawn.
+        let stop = "<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>1e999</per-minute></metronome></direction-type></direction>";
+        let cache = tempfile::tempdir().unwrap();
+        let read = |measures: &str| {
+            let part = silences(1, 4, measures);
+            let score = format!(
+                "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list><part id=\"P1\">{part}<measure number=\"last\">{stop}</measure></part></score-partwise>"
+            );
+            let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
+            assert!(ffi::set_input_from(toolkit.0.pin_mut(), "musicxml"));
+            let started = std::time::Instant::now();
+            assert!(ffi::load_data(toolkit.0.pin_mut(), &score).is_err());
+            started.elapsed()
+        };
+        let single = read(&format!("{}C", "-".repeat(18_000)));
+        let several = read(&format!("{}C", "2-".repeat(9_000)));
+        assert!(
+            several < single * 2,
+            "{several:?}, and {single:?} for single ones"
+        );
+    }
+
     /// The song, then `count` measures of slashes, `beats` in each.
     fn slashes(count: usize, beats: usize) -> String {
         let start = format!(

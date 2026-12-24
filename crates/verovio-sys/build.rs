@@ -226,7 +226,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 55] = [
+const CORRECTIONS: [(&str, &str); 58] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -266,10 +266,13 @@ const CORRECTIONS: [(&str, &str); 55] = [
     PLAYED_COUNTED,
     REST_OF_NO_MEASURE,
     MEASURE_NEXT,
-    MEASURE_BY_NUMBER,
     MEASURE_BY_PLACE,
     MEASURE_PLACED,
-    MEASURES_COUNTED,
+    PARTS_PLACED,
+    SILENCE_READ,
+    SILENCE_OF_ANOTHER,
+    SILENCE_KNOWN,
+    SILENCE_ENDED,
     DIVISIONS_OF_NONE,
     CLEF_COUNTED,
     PASSED_COUNTED,
@@ -285,7 +288,7 @@ const CORRECTIONS: [(&str, &str); 55] = [
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 24] = [
+const TIMING_CORRECTIONS: [(&str, &str); 25] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
@@ -305,6 +308,7 @@ const TIMING_CORRECTIONS: [(&str, &str); 24] = [
     TEMPO_BEFORE,
     TEMPO_SAID,
     TEMPI_OF_MEASURE,
+    TEMPO_OF_MEASURE,
     ARPEGGIO_TEMPO,
     AFTER_NOTE_TEMPO,
     LAST_GRACE_TEMPO,
@@ -415,13 +419,128 @@ const KEPT_ASIDE: (&str, &str) = (
     thread_local std::map<const Object *, int> t_read;
     thread_local int t_readCount = 0;
     thread_local int t_written = 0;
-    // The measures of the score by their place, how many the first part has, and whether the part read
-    // has as many.
+    // The measures of the score by their place.
     thread_local std::vector<Measure *> t_places;
-    thread_local size_t t_measures = 0;
-    thread_local int t_inSection = 0; // how many the section holds
     thread_local std::set<std::string> t_sectioned; // the names of those in `m_sections`
-    thread_local bool t_asMany = true;
+    // The place of each measure of each part.
+    thread_local std::map<pugi::xml_node, std::vector<int>> t_placesOf;
+    // The silences of several measures, by place: how many the one that starts there lasts, or 0; and
+    // where the one that started before and goes on there did, or -1.
+    struct Silence {
+        int lasts = 0;
+        int from = -1;
+    };
+    thread_local std::vector<Silence> t_silences;
+
+    Silence SilenceAt(int place)
+    {
+        return ((place >= 0) && (place < (int)t_silences.size())) ? t_silences[place] : Silence();
+    }
+
+    // Whether a measure holds more than its notes and rests: what is written inside a silence of several
+    // measures is not read.
+    bool SaysMore(pugi::xml_node measure)
+    {
+        static const std::set<std::string> more = { "direction", "sound", "harmony", "figured-bass" };
+        static const std::set<std::string> changes = { "divisions", "key", "time", "clef", "transpose" };
+        for (pugi::xml_node held : measure.children()) {
+            const std::string name = held.name();
+            if (more.contains(name)) return true;
+            if (name != "attributes") continue;
+            for (pugi::xml_node change : held.children()) {
+                if (changes.contains(change.name())) return true;
+            }
+            if (held.select_node("measure-style/slash | measure-style/measure-repeat")) return true;
+        }
+        return false;
+    }
+
+    // Whether the piece goes elsewhere from a measure, or comes back to it: a silence is of a single
+    // section, which may start with it.
+    bool Turns(pugi::xml_node measure, bool isStart)
+    {
+        for (pugi::xml_node barline : measure.children("barline")) {
+            const bool isLeft = std::string(barline.attribute("location").as_string()) == "left";
+            if ((barline.child("repeat") || barline.child("ending")) && !(isStart && isLeft)) return true;
+        }
+        return false;
+    }
+
+    // Finds the place of each measure, then which silences of several measures are ones: those where every
+    // part is silent and says nothing else, that no part cuts otherwise. The others are given a name no one reads, and their measures
+    // read one by one.
+    void PlaceMeasures(pugi::xml_node root)
+    {
+        t_placesOf.clear();
+        t_silences.clear();
+        struct Said {
+            bool sounds = false; // whether a part has a note there
+            bool more = false; // or what keeps it from being inside a silence of several measures
+            bool turns = false; // or from being the first of one
+            int lasts = 0; // how many measures are silent from there on, as the parts say
+            bool agreed = true;
+            std::vector<pugi::xml_node> by;
+        };
+        std::vector<Said> all;
+        std::map<std::string, int> numbers;
+        const bool silences = root.select_node(".//multiple-rest");
+        size_t first = 0;
+        for (const pugi::xpath_node &listed : root.select_nodes("/score-partwise/part-list/score-part")) {
+            const std::string id = listed.node().attribute("id").as_string();
+            const pugi::xml_node part = root.find_child_by_attribute("part", "id", id.c_str());
+            // The reader leaves the others out.
+            if (!part.select_node("measure/attributes") || t_placesOf.contains(part)) continue;
+            const auto measures = part.children("measure");
+            const size_t count = std::distance(measures.begin(), measures.end());
+            const bool isFirst = t_placesOf.empty();
+            if (isFirst) first = count;
+            std::vector<int> &places = t_placesOf[part];
+            for (pugi::xml_node measure : measures) {
+                int place = (int)places.size();
+                const std::string number = measure.attribute("number").as_string();
+                if (count != first) {
+                    const int next = places.empty() ? 0 : places.back() + 1;
+                    const auto same = numbers.find(number);
+                    place = ((same != numbers.end()) && (same->second >= next)) ? same->second : std::max(place, next);
+                }
+                if (isFirst || (count != first)) numbers.emplace(number, place);
+                places.push_back(place);
+                if (!silences) continue;
+                if ((int)all.size() <= place) all.resize(place + 1);
+                Said &said = all[place];
+                for (pugi::xml_node note : measure.children("note")) {
+                    if (!note.child("rest")) said.sounds = true;
+                }
+                said.more = said.more || SaysMore(measure) || Turns(measure, false);
+                said.turns = said.turns || Turns(measure, true);
+                for (const pugi::xpath_node &rest : measure.select_nodes(".//multiple-rest")) {
+                    const int lasts = std::max(rest.node().text().as_int(), 1);
+                    if (said.lasts == 0) said.lasts = lasts;
+                    if (said.lasts != lasts) said.agreed = false;
+                    said.by.push_back(rest.node());
+                }
+            }
+        }
+        // How many places before each one have a note, and how many more, or a silence that starts there.
+        std::vector<int> sound(1, 0), cut(1, 0);
+        for (const Said &said : all) {
+            sound.push_back(sound.back() + (said.sounds ? 1 : 0));
+            cut.push_back(cut.back() + ((said.more || (said.lasts > 0)) ? 1 : 0));
+        }
+        t_silences.resize(all.size());
+        for (size_t place = 0; place < all.size(); ++place) {
+            const Said &said = all[place];
+            if (said.lasts == 0) continue;
+            const size_t end = std::min(all.size(), place + said.lasts);
+            const bool turns = said.turns && (said.lasts > 1);
+            if (said.agreed && !turns && (sound[end] == sound[place]) && (cut[end] == cut[place + 1])) {
+                t_silences[place].lasts = said.lasts;
+                for (size_t next = place + 1; next < end; ++next) t_silences[next].from = (int)place;
+                continue;
+            }
+            for (pugi::xml_node rest : said.by) rest.set_name("cut-rest");
+        }
+    }
 
     // What is written that the score does not hold itself: so much of it is no score's.
     void CountWritten(int count)
@@ -491,7 +610,7 @@ Measure *MusicXmlInput::FindMeasureByCount(int measureCount) const
 
 const SCORE_START: (&str, &str) = (
     "    pugi::xpath_node scoreMidiBpm = root.select_node(",
-    "    t_octaveChanges.clear();\n    t_octavesBefore.clear();\n    t_notes.clear();\n    t_read.clear();\n    t_written = 0;\n    t_places.clear();\n    t_inSection = 0;\n    t_sectioned.clear();\n    pugi::xpath_node scoreMidiBpm = root.select_node(",
+    "    t_octaveChanges.clear();\n    t_octavesBefore.clear();\n    t_notes.clear();\n    t_read.clear();\n    t_written = 0;\n    t_places.clear();\n    t_sectioned.clear();\n    PlaceMeasures(root);\n    pugi::xpath_node scoreMidiBpm = root.select_node(",
 );
 
 /// Figures are placed one after another until a note is read, and those of a measure with none went on
@@ -820,45 +939,54 @@ const REST_OF_NO_MEASURE: (&str, &str) = (
 /// The measures of a part are put with those of the same number. A part that counts otherwise, from its
 /// upbeat or not, was moved by one, and what had no place left was left out. A part of as many measures
 /// as the first is put with it measure by measure, whatever their numbers. They say only which measures
-/// another part lacks, and Gamme refuses one they do not say it of (`piece_file.rs`).
+/// another part lacks, and Gamme refuses one they do not say it of (`piece_file.rs`). The place is found
+/// before the measure is read ([`KEPT_ASIDE`]): what goes by it, a dynamic or a clef, was put by the
+/// place among the part's own measures, one early after an upbeat the part lacks (#234).
 const MEASURE_BY_PLACE: (&str, &str) = (
-    "        if (existingMeasure) {\n",
+    r"        Measure *existingMeasure = NULL;
+        // Search by measure number first
+        ListOfObjects matchingMeasures;
+        AttNNumberLikeComparison comparisonMeasure(MEASURE, measure->GetN());
+        section->FindAllDescendantsByComparison(&matchingMeasures, &comparisonMeasure, 1);
+        // For now take the first match
+        if (!matchingMeasures.empty()) {
+            existingMeasure = vrv_cast<Measure *>(matchingMeasures.front());
+        }
+        // Prefer any measure with matching index (measure numbers might be non-unique)
+        for (Object *object : matchingMeasures) {
+            Measure *matchingMeasure = vrv_cast<Measure *>(object);
+            if (m_measureCounts.at(matchingMeasure) == i) {
+                existingMeasure = matchingMeasure;
+                break;
+            }
+        }
+        if (existingMeasure) {
+",
     r"        const Staff *itsStaff = vrv_cast<const Staff *>(measure->GetFirst(STAFF));
         const auto isFree = [itsStaff](Measure *one) {
             AttNIntegerComparison same(STAFF, itsStaff ? itsStaff->GetN() : -1);
             return one && !one->FindDescendantByComparison(&same, 1);
         };
-        Measure *there = (i < (int)t_places.size()) ? t_places[i] : NULL;
-        if (t_asMany) existingMeasure = there;
-        if (!isFree(existingMeasure)) existingMeasure = NULL;
+        Measure *existingMeasure = isFree(there) ? there : NULL;
         if (existingMeasure) {
 ",
 );
 
-/// Two may have the same place, when the parts are silent for other numbers of measures: it is the first
-/// one's, which what the first part holds goes to.
 const MEASURE_PLACED: (&str, &str) = (
     "        section->AddChild(measure);\n        contentMeasure = measure;\n",
     r"        section->AddChild(measure);
         contentMeasure = measure;
         if ((int)t_places.size() <= i) t_places.resize(i + 1, NULL);
-        if (!t_places[i]) t_places[i] = measure;
-        ++t_inSection;
+        t_places[i] = measure;
 ",
 );
 
 /// Each measure of each part was looked for among all the others, up to four times: a long score of many
-/// parts was slow to put together (#183, as the next three and [`KEPT_ASIDE`]). How many there are is
-/// counted, where each is and which are in a section are kept. Those of a part that lacks some are still
-/// looked for by their number.
+/// parts was slow to put together (#183, as the next two and [`KEPT_ASIDE`]). Where each is and which are
+/// in a section are kept.
 const MEASURE_NEXT: (&str, &str) = (
     "    if (section->GetChildCount(MEASURE) <= i - GetMrestMeasuresCountBeforeIndex(i)) {\n",
-    "    if (t_inSection <= i - GetMrestMeasuresCountBeforeIndex(i)) {\n",
-);
-
-const MEASURE_BY_NUMBER: (&str, &str) = (
-    "        section->FindAllDescendantsByComparison(&matchingMeasures, &comparisonMeasure, 1);\n",
-    "        if (!t_asMany) section->FindAllDescendantsByComparison(&matchingMeasures, &comparisonMeasure, 1);\n",
+    "    Measure *there = (i < (int)t_places.size()) ? t_places[i] : NULL;\n    if (!there) {\n",
 );
 
 const MEASURE_IN_SECTION: (&str, &str) = (
@@ -922,17 +1050,88 @@ const FINGERS_READ_IN_LINES: (&str, &str) = (
     "    // filter for dynam and fing\n    else if (filterParent->IsAnyOf(std::array{ DYNAM, FING })) {\n",
 );
 
-const MEASURES_COUNTED: (&str, &str) = (
-    "    int i = 0;\n    for (pugi::xpath_node_set::const_iterator it = measures.begin(); it != measures.end(); ++it) {\n        pugi::xpath_node xmlMeasure = *it;\n",
-    r"    if (section->GetChildCount(MEASURE) == 0) {
-        t_places.clear();
-        t_measures = measures.size();
-    }
-    t_asMany = (measures.size() == t_measures);
-    int i = 0;
+/// A silence of several measures that a part says was one of all the parts, whatever they hold: the notes
+/// of another there were lost, and the measures after it moved when two parts said other lengths (#234,
+/// as the next three). Which are silences of all is found before any part is read ([`KEPT_ASIDE`]).
+const PARTS_PLACED: (&str, &str) = (
+    r"    int i = 0;
     for (pugi::xpath_node_set::const_iterator it = measures.begin(); it != measures.end(); ++it) {
         pugi::xpath_node xmlMeasure = *it;
+        if (!IsMultirestMeasure(i)) {
 ",
+    r"    int i = 0;
+    size_t read = 0;
+    const std::vector<int> &places = t_placesOf[node];
+    for (pugi::xpath_node_set::const_iterator it = measures.begin(); it != measures.end(); ++it) {
+        pugi::xpath_node xmlMeasure = *it;
+        i = (read < places.size()) ? places[read] : (int)read;
+        ++read;
+        const int from = SilenceAt(i).from;
+        if (from < 0) {
+",
+);
+
+/// A part that is silent with the others without saying so was given as many silences as its measure holds
+/// elements, one after the other. It has one on each staff, and the rest of the measure is read.
+const SILENCE_READ: (&str, &str) = (
+    r#"    const bool isMultiRest = node.select_node(".//multiple-rest");
+
+    const auto mrestPositonIter = m_multiRests.find(index);
+    bool isMRestInOtherSystem = (mrestPositonIter != m_multiRests.end());
+    int multiRestStaffNumber = 1;
+"#,
+    r#"    const int silence = SilenceAt(index).lasts;
+    const bool isMultiRest = (silence > 0);
+    if (isMultiRest && !node.select_node(".//multiple-rest")) {
+        for (int staffNum = 1; staffNum <= nbStaves; ++staffNum) {
+            MultiRest *multiRest = new MultiRest;
+            multiRest->SetNum(silence);
+            this->AddLayerElement(SelectLayer(staffNum, measure), multiRest);
+        }
+    }
+"#,
+);
+
+const SILENCE_OF_ANOTHER: (&str, &str) = (
+    r#"        else if (isMRestInOtherSystem && !isMultiRest) {
+            if ((multiRestStaffNumber > 1) && !IsElement(child, "backup")) continue;
+            MultiRest *multiRest = new MultiRest;
+            multiRest->SetNum(mrestPositonIter->second - mrestPositonIter->first + 1);
+            Layer *layer = SelectLayer(multiRestStaffNumber, measure);
+            this->AddLayerElement(layer, multiRest);
+            if (multiRestStaffNumber < nbStaves) multiRestStaffNumber++;
+            continue;
+        }
+"#,
+    "",
+);
+
+/// Which silences there are is known already.
+const SILENCE_KNOWN: (&str, &str) = (
+    "            m_multiRests[index] = index + multiRestLength - 1;\n",
+    "",
+);
+
+/// The measure such a silence starts in was looked for at its end, among all those of the score: a long
+/// one of many silences was slow to read.
+const SILENCE_ENDED: (&str, &str) = (
+    r#"            auto lastElementIter = std::find_if(m_multiRests.begin(), m_multiRests.end(),
+                [i](const std::pair<int, int> &elem) { return i == elem.second; });
+            if (lastElementIter != m_multiRests.end()) {
+                auto measureIter = std::find_if(m_measureCounts.begin(), m_measureCounts.end(),
+                    [lastElementIter](
+                        const std::pair<Measure *, int> &elem) { return lastElementIter->first == elem.second; });
+                if (measureIter != m_measureCounts.end()) {
+                    for (auto it = xmlMeasure.node().begin(); it != xmlMeasure.node().end(); ++it) {
+                        if (IsElement(*it, "barline")) {
+                            this->ReadMusicXmlBarLine(*it, measureIter->first);
+"#,
+    r#"            if (SilenceAt(i + 1).from != from) {
+                if (Measure *start = this->FindMeasureByCount(from)) {
+                    for (auto it = xmlMeasure.node().begin(); it != xmlMeasure.node().end(); ++it) {
+                        if (IsElement(*it, "barline")) {
+                            this->ReadMusicXmlBarLine(*it, start);
+"#,
 );
 
 /// How a score counts, when it does not say, is found from its first note: 0 for a short one, which
@@ -1262,7 +1461,7 @@ const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
 /// ([`LINK_TO_THE_END`]) is not heard where it is written either.
 const HEARD_ALREADY: (&str, &str) = (
     "namespace vrv {\n",
-    r"namespace vrv {
+    r#"namespace vrv {
 
 using HeardIn = std::set<std::pair<const Object *, const Object *>>;
 static thread_local HeardIn t_heard, t_timed;
@@ -1298,8 +1497,20 @@ static thread_local const Measure *t_adjusted = NULL;
 // Less than half a tick is the rounding of a place.
 static constexpr double PLACE_ROUNDED = 1.0 / 240;
 
+// A tempo is played as the millionths of a second of its quarter note, which a MIDI file writes on 24
+// bits: a slower one was played at another tempo, and the fastest in no time.
+static double Playable(double bpm)
+{
+    const double quarter = 60.0 / bpm * 1000000.0 + 0.5;
+    if (!((quarter >= 1.0) && (quarter < 16777216.0))) {
+        throw std::runtime_error("a tempo of it is too slow or too fast to be played");
+    }
+    return bpm;
+}
+
 static void KeepTempo(const Tempo *tempo, double bpm)
 {
+    Playable(bpm);
     const Object *measure = tempo->GetFirstAncestor(MEASURE);
     if (!measure) return;
     double place = 0.0;
@@ -1323,7 +1534,7 @@ static int TempoAt(const Fraction &time, bool justBefore, double last)
     const auto next = std::upper_bound(said->second.begin(), said->second.end(), std::max(at, PLACE_ROUNDED), after);
     return (int)((next == said->second.begin()) ? next->tempo : std::prev(next)->tempo);
 }
-",
+"#,
 );
 
 const HEARD_FROM: (&str, &str) = (
@@ -1405,7 +1616,8 @@ const TEMPI_FROM_NONE: (&str, &str) = (
 const TEMPO_BEFORE: (&str, &str) = (
     "    measure->ClearScoreTimeOnset();\n",
     r"    if ((m_currentScoreTime > 0) || (m_currentTempo != MIDI_TEMPO)) {
-        t_tempi[measure].push_back({ 0.0, this->GetAdjustedTempo() });
+        // Another may be said at its start: it is not refused, but fits an int.
+        t_tempi[measure].push_back({ 0.0, std::clamp(this->GetAdjustedTempo(), 0.0, 120000000.0) });
     }
     measure->ClearScoreTimeOnset();
 ",
@@ -1432,6 +1644,12 @@ const TEMPO_SAID: (&str, &str) = (
 const TEMPI_OF_MEASURE: (&str, &str) = (
     "    // Update the current tempo\n",
     "    t_adjusted = measure;\n    // Update the current tempo\n",
+);
+
+/// The tempo each measure is played at, wherever it is said (#234).
+const TEMPO_OF_MEASURE: (&str, &str) = (
+    "    const double tempo = this->GetAdjustedTempo();\n    measure->SetCurrentTempo(tempo);\n",
+    "    const double tempo = Playable(this->GetAdjustedTempo());\n    measure->SetCurrentTempo(tempo);\n",
 );
 
 const ARPEGGIO_TEMPO: (&str, &str) = (
