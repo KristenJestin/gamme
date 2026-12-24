@@ -99,6 +99,13 @@ the same piece. Two Gamme windows on the same piece both keep what they add, and
 this version does not know is shown as far as it can be read, never changed: what is then played on
 that piece is not kept.
 
+What you play of a piece of the library is recorded too, note by note, with what the game said of it, so
+that you can see later where it goes wrong: in `$XDG_DATA_HOME/gamme/sessions`
+(`~/.local/share/gamme/sessions` by default), private files that are never sent anywhere. With no piano
+connected, or when you only listen, the record says so and counts no mistake. Past 256 MiB for all the
+pieces, the oldest sessions go. Removing a list with its pieces' progress removes their sessions.
+[`docs/sessions.md`](docs/sessions.md) has the format, for a program that reads it.
+
 ## The daily goal
 
 Off until you set it. Once you have played a first piece, a card under the main button offers a goal of a

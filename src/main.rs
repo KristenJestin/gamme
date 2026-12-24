@@ -67,7 +67,7 @@ mod score_view;
 mod screens;
 #[allow(
     dead_code,
-    reason = "the play screen records with it once it is wired (#39)"
+    reason = "the screen of a piece's past sessions reads them (#226)"
 )]
 mod sessions;
 mod settings;

@@ -36,6 +36,9 @@
 //!   by the window a little after it arrived, and must not find its note missed already. When the
 //!   clock has stopped at the end of the piece, what is still owed is missed: a piece that ends
 //!   right after its last note (a MIDI file's often does) cuts that note's late window short.
+//! - **Early**: a key struck before the windows of the next note of that key, by no more than late is
+//!   after them (250 ms before it at most), is wrong as any other, and its note is still owed; the run
+//!   says which it was struck too early for ([`Run::early`]), for the practice sessions (`sessions.rs`).
 //! - **Runs**: the piece played again after its end starts a new [`Run`]; the one before is kept
 //!   ([`Judge::finished`]).
 //!
@@ -217,11 +220,25 @@ pub struct Judgement {
     pub at_ms: f64,
 }
 
+/// The note a wrong key was struck too early for ([`Run::early`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Early {
+    /// Its place in [`Timeline::notes`], its measure, its pass and its moment, in ms of the piece.
+    pub note: usize,
+    pub measure: u32,
+    pub pass: u32,
+    pub at_ms: f64,
+    /// How far before it the key was struck, as [`Judgement::offset_ms`]: negative.
+    pub offset_ms: f64,
+}
+
 /// The judgements of a run, in the order they were made (see the module), and how many of each
 /// grade.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Run {
     judgements: Vec<Judgement>,
+    /// By the place of their judgement, in order.
+    early: Vec<(usize, Early)>,
     counts: [usize; 5],
     waited: bool,
     again: bool,
@@ -239,6 +256,13 @@ impl Run {
 
     pub fn is_empty(&self) -> bool {
         self.judgements.is_empty()
+    }
+
+    /// The note the wrong key of the judgement `at` was struck too early for, if it was. It changes
+    /// nothing of what is said, counted or kept of the run: the key is wrong, and its note is owed.
+    pub fn early(&self, at: usize) -> Option<&Early> {
+        let found = self.early.binary_search_by_key(&at, |(of, _)| *of).ok()?;
+        Some(&self.early[found].1)
     }
 
     /// Whether the clock could wait for the player during it, even for a part of it: the music may
@@ -513,7 +537,15 @@ impl Judge {
                     .struck
                     .iter()
                     .any(|owed| self.expected[owed.index].key == key && holds(line - owed.due));
-            return (!again).then(|| self.wrong(key, line, &moment));
+            return (!again).then(|| {
+                let early = self.early_for(key, line, &moment);
+                let wrong = self.wrong(key, line, &moment);
+                let at = self.run.judgements.len() - 1;
+                self.run
+                    .early
+                    .extend(early.filter(|_| cfg!(any())).map(|early| (at, early)));
+                wrong
+            });
         };
         let owed = self.owed.remove(at)?;
         let offset_ms = (!moment.wait).then(|| after / speed);
@@ -750,6 +782,23 @@ impl Judge {
         };
         self.run.push(judgement);
         judgement
+    }
+
+    /// The next note of `key`, when it is struck before its windows by no more than late is after
+    /// them; none while the clock waits: there is no timing.
+    fn early_for(&self, key: u8, line: f64, moment: &Moment) -> Option<Early> {
+        let owed = self.owed.iter();
+        let mut owed = owed.filter(|owed| self.expected[owed.index].key == key && owed.due > line);
+        let next = owed.next().filter(|_| !moment.wait)?;
+        let offset_ms = (line - next.due) / moment.speed;
+        let note = self.expected[next.index];
+        (offset_ms >= -self.windows.late_ms).then_some(Early {
+            note: note.note,
+            measure: note.measure,
+            pass: next.pass,
+            at_ms: note.on_ms,
+            offset_ms,
+        })
     }
 
     fn wrong(&mut self, key: u8, line: f64, moment: &Moment) -> Judgement {
@@ -1058,6 +1107,35 @@ mod tests {
             hit(&mut judge, 60, slow(1000. - 120. * 0.3)).grade,
             Grade::Good
         );
+    }
+
+    #[test]
+    fn a_wrong_key_says_the_note_it_was_too_early_for() {
+        let mut judge = judge_of(&[(60, 1000.), (64, 2000.), (62, 3000.)], 0.);
+        let mut early = |key, moment: Moment| {
+            let grade = hit(&mut judge, key, moment).grade;
+            let at = judge.run().judgements().len() - 1;
+            let early = judge.run().early(at).copied();
+            (grade, early.map(|it| (it.note, it.measure, it.offset_ms)))
+        };
+        // Too far from its note, then not; and a key of no note near.
+        assert_eq!(early(60, at(740.)), (Grade::Wrong, None));
+        assert_eq!(early(60, at(800.)), (Grade::Wrong, Some((0, 0, -200.))));
+        assert_eq!(early(61, at(810.)), (Grade::Wrong, None));
+        // The note is still owed, and one struck in its windows is not early.
+        assert_eq!(early(60, at(950.)), (Grade::Perfect, None));
+        // At half the speed, 100 ms of the piece are 200 of the player's.
+        let slow = |ms| Moment {
+            speed: 0.5,
+            ..at(ms)
+        };
+        assert_eq!(early(64, slow(1900.)), (Grade::Wrong, Some((1, 1, -200.))));
+        // No timing while the clock waits.
+        let wait = Moment {
+            wait: true,
+            ..at(2780.)
+        };
+        assert_eq!(early(62, wait), (Grade::Wrong, None));
     }
 
     #[test]

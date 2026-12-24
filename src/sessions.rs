@@ -11,7 +11,8 @@
 //!   (`flock`) for as long as it is written, so that none is taken for an old one.
 //! - **Nothing is judged here.** A note has the judgement the game gave (`judge.rs`), or none when
 //!   it gave none. While no piano is connected, or the player listens, the notes the piece went over
-//!   are nobody's: what is said missed then is not kept ([`Setting::judges`]).
+//!   are nobody's: what is said missed then is not kept ([`Setting::judges`]), nor in the moment a
+//!   piano goes before it is found gone ([`Writer::hear`]).
 //! - **The room taken**: past [`MOST`], the oldest sessions are removed whole, whatever their piece,
 //!   when another begins. Never one being written, nor one of a newer format or that does not open.
 //! - **An erase is final**: it says when in `erased.json`, and a window that begins a file leaves out
@@ -36,7 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::judge::{Grade, Judgement};
+use crate::judge::{Early, Grade, Judgement};
 use crate::practice::Playing;
 use crate::timeline::Hand;
 use crate::{config, library, paths};
@@ -60,6 +61,11 @@ const PAUSE: Duration = Duration::from_secs(30 * 60);
 /// How long after its note the game may say a miss: its late window and what it waits for a key read
 /// late (`judge.rs`), and some more for the window's own ticks.
 const MISS_SAID: Duration = Duration::from_millis(400);
+
+/// How long after a piano went Gamme may still think it there: how often its ports are looked at
+/// (`midi_out::WATCH_EVERY`), and the window's own ticks. What was said missed meanwhile could not be
+/// struck.
+const UNPLUG_SEEN: Duration = Duration::ZERO;
 
 /// How long what is not written yet is tried again once the piece is left, and how often.
 const LAST_TRY: Duration = Duration::from_secs(5);
@@ -142,7 +148,8 @@ pub struct Note {
     pub run: u32,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub pass: u32,
-    /// Where in the piece at its own tempo: the note's moment, or where a key for no note was struck.
+    /// Where in the piece at its own tempo: the note's moment (that of the note it was too early for,
+    /// as its measure and its pass), or where a key for no note was struck.
     pub ms: u64,
     /// The hand of the note, or the only one played; none for a wrong key of both hands, which the
     /// game does not tell.
@@ -151,9 +158,17 @@ pub struct Note {
     /// What the game said; none when it said nothing of that key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<Grade>,
-    /// How far after its note it was struck, before when negative; none when not timed.
+    /// How far after its note it was struck, before when negative; none when not timed. A wrong key
+    /// that has one was too early for that note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<i32>,
+}
+
+impl Note {
+    /// Whether it is a wrong key struck too early for a note.
+    pub fn is_early(&self) -> bool {
+        self.grade == Some(Grade::Wrong) && self.offset.is_some()
+    }
 }
 
 /// A file's first line, after its format.
@@ -253,11 +268,18 @@ impl Said {
         !matches!(self.what, What::Setting(_))
     }
 
+    fn missed(&self) -> bool {
+        matches!(&self.what, What::Note(note) if note.grade == Some(Grade::Missed))
+    }
+
     /// When it was played, in ms since the computer started, or a little before: a miss is said after
     /// its note was due.
     fn played_at(&self) -> u64 {
-        let missed = matches!(&self.what, What::Note(note) if note.grade == Some(Grade::Missed));
-        let late = if missed { MISS_SAID } else { Duration::ZERO };
+        let late = if self.missed() {
+            MISS_SAID
+        } else {
+            Duration::ZERO
+        };
         self.stamp.up.saturating_sub(late.as_millis() as u64)
     }
 
@@ -354,10 +376,12 @@ impl Recorder {
     }
 
     /// What the judge said in its run `run` (`judge::Live::runs`), of a note of `hand`, with the key
-    /// that was struck, if one was: its velocity and when.
+    /// that was struck, if one was: its velocity and when. `early` is the note a wrong key was too
+    /// early for (`judge::Run::early`), and `hand` is that note's.
     pub fn judged(
         &mut self,
         judgement: &Judgement,
+        early: Option<&Early>,
         run: u64,
         hand: Option<Hand>,
         struck: Option<(u8, Instant)>,
@@ -374,17 +398,18 @@ impl Recorder {
             Playing::Left => Some(Hand::Left),
             Playing::Both | Playing::Listen => None,
         };
+        let offset = early.map_or(judgement.offset_ms, |early| Some(early.offset_ms));
         let note = Note {
             at: 0,
             key: judgement.key,
             velocity: struck.map(|(velocity, _)| velocity),
-            measure: judgement.measure,
+            measure: early.map_or(judgement.measure, |early| early.measure),
             run: self.before.saturating_add(self.run),
-            pass: judgement.pass,
-            ms: judgement.at_ms.round() as u64,
+            pass: early.map_or(judgement.pass, |early| early.pass),
+            ms: early.map_or(judgement.at_ms, |early| early.at_ms).round() as u64,
             hand: hand.or(only),
             grade: Some(judgement.grade),
-            offset: judgement.offset_ms.map(|offset| offset.round() as i32),
+            offset: offset.map(|offset| offset.round() as i32),
         };
         let at = struck.map_or_else(Instant::now, |(_, at)| at);
         self.say(at, What::Note(note));
@@ -472,8 +497,11 @@ impl Writer {
     fn run(&mut self, heard: &mpsc::Receiver<Said>, every: Duration) {
         let mut said_why = false;
         // Said once each time it stops working.
-        let mut save = |writer: &mut Self| {
-            let saved = writer.save();
+        let mut save = |writer: &mut Self, settled: bool| {
+            let saved = match settled {
+                true => writer.save_settled(Instant::now()),
+                false => writer.save(),
+            };
             let said = std::mem::replace(&mut said_why, saved.is_err());
             if let (Err(error), false) = (&saved, said) {
                 eprintln!("gamme: what is played is not recorded: {error}");
@@ -488,21 +516,45 @@ impl Writer {
             };
             match next {
                 Ok(said) => {
-                    self.said.push(said);
+                    self.hear(said);
                     due.get_or_insert_with(|| Instant::now() + every);
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    due = (!save(self)).then(|| Instant::now() + every);
+                    save(self, true);
+                    due = (!self.said.is_empty()).then(|| Instant::now() + every);
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     let until = Instant::now() + LAST_TRY;
-                    while !save(self) && Instant::now() < until {
+                    while !save(self, false) && Instant::now() < until {
                         std::thread::sleep(TRY_AGAIN);
                     }
                     return;
                 }
             }
         }
+    }
+
+    /// Takes what is told. The piano found gone, it may have been for [`UNPLUG_SEEN`]: what was said
+    /// missed since is left out.
+    fn hear(&mut self, said: Said) {
+        if matches!(&said.what, What::Setting(setting) if !setting.piano) {
+            let gone = |it: &Said| {
+                said.stamp.at.saturating_duration_since(it.stamp.at) <= UNPLUG_SEEN && it.missed()
+            };
+            self.said.retain(|it| !gone(it));
+        }
+        self.said.push(said);
+    }
+
+    /// [`Writer::save`], but for the last moments before `now`, which [`Writer::hear`] may yet leave
+    /// something out of.
+    fn save_settled(&mut self, now: Instant) -> io::Result<()> {
+        let last = |it: &Said| now.saturating_duration_since(it.stamp.at) <= UNPLUG_SEEN;
+        let from = self.said.iter().position(last);
+        let last = self.said.split_off(from.unwrap_or(self.said.len()));
+        let saved = self.save();
+        self.said.extend(last);
+        saved
     }
 
     /// Leaves out what was played before the sessions were erased, at `erased` (ms since the computer
@@ -635,15 +687,18 @@ pub struct Counts {
     pub right: u32,
     pub late: u32,
     pub missed: u32,
+    /// Those too early for a note left out.
     pub wrong: u32,
-    /// None as long as the game does not tell: a key struck too early is wrong for it, and its note
-    /// missed. Never to be shown as "none early".
-    pub early: Option<u32>,
+    /// The keys struck too early for a note, wrong for the game. The note is counted too, missed
+    /// unless it was struck again in time.
+    pub early: u32,
 }
 
 impl Counts {
-    fn add(&mut self, grade: Grade) {
+    /// Counts `note`, which the game said `grade` of.
+    fn add(&mut self, note: &Note, grade: Grade) {
         let count = match grade {
+            Grade::Wrong if note.is_early() => &mut self.early,
             Grade::Perfect | Grade::Good => &mut self.right,
             Grade::Late => &mut self.late,
             Grade::Missed => &mut self.missed,
@@ -757,8 +812,9 @@ impl Session {
         let bars = bars.into_iter().map(|bar| self.bar(bar)).collect();
         let mut counts = Counts::default();
         let mut judged = false;
-        for grade in self.notes.iter().filter_map(|note| note.grade) {
-            counts.add(grade);
+        for note in &self.notes {
+            let Some(grade) = note.grade else { continue };
+            counts.add(note, grade);
             judged = true;
         }
         Glance {
@@ -793,7 +849,7 @@ impl Session {
                 Some(Hand::Left) => &mut bar.left,
                 None => &mut bar.either,
             };
-            counts.add(grade);
+            counts.add(note, grade);
         }
     }
 }
@@ -907,6 +963,22 @@ fn boot() -> String {
     boot.trim().to_owned()
 }
 
+/// The turn to erase, had before anything is: what it is part of may be given up until then.
+pub struct Erasing {
+    store: Store,
+    _turn: Turn,
+}
+
+impl Erasing {
+    /// [`Store::erase`].
+    pub fn erase(&self, piece: &str) -> io::Result<()> {
+        let folder = self.store.folder(piece)?;
+        // First: a window that finds its file gone looks at it.
+        let marked = self.store.mark_erased(Some(piece));
+        marked.and(Store::erase_folder(&folder))
+    }
+}
+
 /// The turn to begin a file or to erase, over when it goes.
 struct Turn(fs::File);
 
@@ -937,6 +1009,12 @@ impl Store {
             most: MOST,
             wait: WAIT,
         }
+    }
+
+    /// The same, which waits for another window no longer than this.
+    #[cfg(test)]
+    pub fn waiting(self, wait: Duration) -> Self {
+        Self { wait, ..self }
     }
 
     /// Waits until no window begins a file nor erases, for [`WAIT`] at most.
@@ -1189,11 +1267,15 @@ impl Store {
     /// the parts learnt are elsewhere (`progress.rs`). The error is the first one, the rest erased
     /// all the same; but nothing is when another window does not give its turn.
     pub fn erase(&self, piece: &str) -> io::Result<()> {
-        let folder = self.folder(piece)?;
+        self.folder(piece)?;
+        self.erasing()?.erase(piece)
+    }
+
+    /// Waits for the turn to erase, as [`Store::erase`] does.
+    pub fn erasing(&self) -> io::Result<Erasing> {
         let _turn = self.turn()?;
-        // First: a window that finds its file gone looks at it.
-        let marked = self.mark_erased(Some(piece));
-        marked.and(Self::erase_folder(&folder))
+        let store = self.clone();
+        Ok(Erasing { store, _turn })
     }
 
     /// [`Store::erase`], of every piece.
@@ -1314,7 +1396,7 @@ mod tests {
                 epoch: self.epoch + ms,
                 up: self.up + ms,
             };
-            self.writer.said.push(Said { stamp, what });
+            self.writer.hear(Said { stamp, what });
         }
 
         fn note(&mut self, ms: u64, note: Note) {
@@ -1389,28 +1471,34 @@ mod tests {
             (48, 1_090., 70),
             (49, 2_000., 61),
             (73, 2_200., 60),
-            (74, 2_700., 62),
+            (74, 2_800., 62),
             (50, 3_000., 63),
             (100, 3_400., 64),
             (75, 4_000., 65),
         ];
         let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
-        let hand = |judgement: &Judgement| judgement.note.map(|at| timeline.notes()[at].hand);
+        let hand = |judgement: &Judgement, early: Option<Early>| {
+            let note = judgement.note.or(early.map(|early| early.note));
+            note.map(|at| timeline.notes()[at].hand)
+        };
         let mut said = Vec::new();
         judge.at(moment(0.));
         for (key, ms, velocity) in keys {
             for missed in judge.at(moment(ms)).to_vec() {
-                recorder.judged(&missed, 0, hand(&missed), None);
-                said.push((missed, None));
+                recorder.judged(&missed, None, 0, hand(&missed, None), None);
+                said.push((missed, None, None));
             }
             let judgement = judge.strike(key, moment(ms)).unwrap();
+            let run = judge.run();
+            let early = run.early(run.judgements().len() - 1).copied();
             let struck = Some((velocity, Instant::now()));
-            recorder.judged(&judgement, 0, hand(&judgement), struck);
-            said.push((judgement, Some(velocity)));
+            let hand = hand(&judgement, early);
+            recorder.judged(&judgement, early.as_ref(), 0, hand, struck);
+            said.push((judgement, early, Some(velocity)));
         }
         for missed in judge.at(moment(10_000.)).to_vec() {
-            recorder.judged(&missed, 0, hand(&missed), None);
-            said.push((missed, None));
+            recorder.judged(&missed, None, 0, hand(&missed, None), None);
+            said.push((missed, None, None));
         }
         recorder.close().recv_blocking().unwrap_err();
 
@@ -1419,14 +1507,17 @@ mod tests {
         assert_eq!(read.settings, [(0, both())]);
         assert_eq!(read.unread, 0);
         assert_eq!(read.notes.len(), said.len());
-        for (note, (judgement, velocity)) in read.notes.iter().zip(&said) {
+        for (note, (judgement, early, velocity)) in read.notes.iter().zip(&said) {
             assert_eq!(note.key, judgement.key);
             assert_eq!(note.velocity, *velocity);
             assert_eq!(note.grade, Some(judgement.grade));
-            assert_eq!(note.measure, judgement.measure);
             assert_eq!(note.pass, judgement.pass);
+            assert_eq!(note.hand, hand(judgement, *early));
+            if early.is_some() {
+                continue;
+            }
+            assert_eq!(note.measure, judgement.measure);
             assert_eq!(note.ms, judgement.at_ms.round() as u64);
-            assert_eq!(note.hand, hand(judgement));
             let offset = judgement.offset_ms.map(|offset| offset.round() as i32);
             assert_eq!(note.offset, offset);
         }
@@ -1444,9 +1535,43 @@ mod tests {
                 "{grade:?}"
             );
         }
-        // Too early for its note: wrong for the game, and all it takes to tell it later is there.
-        let early = read.notes.iter().find(|note| note.key == 74).unwrap();
-        assert_eq!((early.grade, early.ms), (Some(Grade::Wrong), 2_700));
+        // Too early for its note, which it says: wrong for the game all the same, and the note missed.
+        let of_it = read.notes.iter().filter(|note| note.key == 74);
+        let of_it: Vec<_> = of_it.map(|it| (it.grade, it.ms, it.offset)).collect();
+        assert_eq!(
+            of_it,
+            [
+                (Some(Grade::Wrong), 3_000, Some(-200)),
+                (Some(Grade::Missed), 3_000, None),
+            ]
+        );
+        let counts = past(&store, ID).sessions[0].counts;
+        assert_eq!((counts.early, counts.wrong), (1, 1));
+        let bar = &past(&store, ID).days.into_values().next().unwrap()[1];
+        assert_eq!((bar.right.early, bar.either.early), (1, 0));
+    }
+
+    #[test]
+    fn what_is_said_missed_as_the_piano_goes_is_not() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let missed = || note(60, 0, Some(Hand::Right), Some(Grade::Missed));
+        told.note(0, missed());
+        told.note(1_000, note(62, 0, Some(Hand::Right), Some(Grade::Late)));
+        told.note(1_100, missed());
+        // What is written meanwhile leaves the last moments for later.
+        let now = told.opened + Duration::from_millis(1_150);
+        told.writer.save_settled(now).unwrap();
+        assert_eq!(only(&store, ID).notes.len(), 1);
+        let alone = Setting {
+            piano: false,
+            ..both()
+        };
+        told.say(1_200, What::Setting(alone));
+        told.save();
+        let notes = only(&store, ID).notes;
+        let grades: Vec<_> = notes.iter().map(|it| it.grade).collect();
+        assert_eq!(grades, [Some(Grade::Missed), Some(Grade::Late)]);
     }
 
     #[test]
@@ -1658,14 +1783,14 @@ mod tests {
             grade: Grade::Perfect,
             ..missed()
         };
-        recorder.judged(&right, 0, Some(Hand::Right), struck(Instant::now()));
+        recorder.judged(&right, None, 0, Some(Hand::Right), struck(Instant::now()));
         let before = Instant::now();
         store.erase(ID).unwrap();
         // Struck before, told after.
-        recorder.judged(&right, 0, Some(Hand::Right), struck(before));
+        recorder.judged(&right, None, 0, Some(Hand::Right), struck(before));
         std::thread::sleep(Duration::from_millis(20));
         let after = Judgement { key: 72, ..right };
-        recorder.judged(&after, 0, Some(Hand::Right), struck(Instant::now()));
+        recorder.judged(&after, None, 0, Some(Hand::Right), struck(Instant::now()));
         recorder.close().recv_blocking().unwrap_err();
         let keys: Vec<_> = only(&store, ID).notes.iter().map(|it| it.key).collect();
         assert_eq!(keys, [72]);
@@ -1730,14 +1855,14 @@ mod tests {
         let mut recorder = Recorder::start(store.clone(), about(ID), alone.clone()).unwrap();
         recorder.bar(0);
         recorder.bar(1);
-        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
         // The computer played: nor is it a miss with a piano there.
         let listens = Setting {
             hands: Playing::Listen,
             ..both()
         };
         recorder.set(listens.clone());
-        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
         recorder.close().recv_blocking().unwrap_err();
         let past = past(&store, ID);
         let glance = &past.sessions[0];
@@ -1764,11 +1889,11 @@ mod tests {
             note: None,
             ..missed()
         };
-        recorder.judged(&wrong, 0, None, Some((50, Instant::now())));
+        recorder.judged(&wrong, None, 0, None, Some((50, Instant::now())));
         recorder.set(both());
         // Another judge counts its runs from 0: not the same run.
         recorder.judge_anew();
-        recorder.judged(&wrong, 0, None, Some((50, Instant::now())));
+        recorder.judged(&wrong, None, 0, None, Some((50, Instant::now())));
         recorder.unjudged(61, 40, Instant::now(), 1, 2_100.4);
         recorder.close().recv_blocking().unwrap_err();
         let notes = only(&store, ID).notes;
@@ -1789,7 +1914,7 @@ mod tests {
         let (_home, store) = store();
         let every = Duration::from_millis(20);
         let mut recorder = Recorder::saving_every(every, store.clone(), about(ID), both()).unwrap();
-        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
         // Read as another program would after a power cut: the recorder is never closed.
         let until = Instant::now() + Duration::from_secs(10);
         let missed_yet = || {
@@ -2061,9 +2186,9 @@ mod tests {
         recorder.bar(0);
         recorder.set(both());
         // The game says a miss some 350 ms after its note.
-        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
         std::thread::sleep(Duration::from_millis(500));
-        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
         recorder.close().recv_blocking().unwrap_err();
         assert_eq!(only(&store, ID).notes.len(), 1);
     }
@@ -2104,7 +2229,7 @@ mod tests {
         fs::create_dir_all(store.root.parent().unwrap()).unwrap();
         fs::write(&store.root, b"in the way").unwrap();
         let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
-        recorder.judged(&missed(), 0, Some(Hand::Right), None);
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
         let over = recorder.close();
         std::thread::sleep(Duration::from_millis(300));
         fs::remove_file(&store.root).unwrap();
@@ -2132,7 +2257,7 @@ mod tests {
             pass: 3,
             ..missed()
         };
-        recorder.judged(&fourth, 0, Some(Hand::Right), None);
+        recorder.judged(&fourth, None, 0, Some(Hand::Right), None);
         recorder.unjudged(61, 40, Instant::now(), 1, 2_100.);
         recorder.close().recv_blocking().unwrap_err();
         let passes: Vec<_> = only(&store, ID).notes.iter().map(|it| it.pass).collect();
@@ -2229,7 +2354,7 @@ mod tests {
         let mut recorder = Recorder::start(store.clone(), about(OTHER), both()).unwrap();
         let began = Instant::now();
         for _ in 0..count {
-            recorder.judged(&missed(), 0, Some(Hand::Right), None);
+            recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
         }
         let told = began.elapsed() / count as u32;
         recorder.close().recv_blocking().unwrap_err();

@@ -40,6 +40,8 @@
 //!   nothing stops for it, and it stays until the next one is saved. Once the piece is left, a toast
 //!   says it.
 //! - Each key struck counts for the daily goal (`daily.rs`). Only the end of a run says so.
+//! - What is played of a piece of the library is recorded note by note (`sessions.rs`), told by the
+//!   transport; the notes learned one by one are not.
 //! - The guide (`rail.rs`) leads up the practice ladder (design §4.1) of a piece of the library: the
 //!   piece opens on where the player stands, nothing playing. It is told what the judge says; what it
 //!   asks is done here ([`Ask`]): a step played by the transport, a step passed kept in the piece's
@@ -115,6 +117,7 @@ use crate::repositories::{self, Needs};
 use crate::run_end::{self, Summary};
 use crate::score::Score;
 use crate::score_view::{Bars, Playhead, ScoreView, timing};
+use crate::sessions;
 use crate::settings;
 use crate::soundfont::{self, Font};
 use crate::spelling::{self, Pitch};
@@ -584,6 +587,10 @@ struct Loaded {
     passages: Arc<Vec<Vec<Passage>>>,
     /// Whether hands were kept for the piece that do not fit its parts: they are not used.
     unfit: bool,
+    /// The sum of its file, and the written measure each of its measures is (`passages::written`; none
+    /// without a score): what its sessions are of.
+    file: String,
+    written: Vec<u32>,
 }
 
 impl Loaded {
@@ -593,7 +600,10 @@ impl Loaded {
             Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)?
                 .with_fingers(&engraved.fingers);
         let passages = Arc::new(passages::of_engraved(&engraved));
+        let written = passages::written(&engraved);
         Ok(Self {
+            file: String::new(),
+            written,
             score: Some(Arc::new(Score::place(engraved)?)),
             unfit: unfit(&timeline, hands),
             timeline: given(timeline, hands),
@@ -637,10 +647,12 @@ fn load_by(
     hands: Option<&[PartHand]>,
     engrave: impl FnOnce(Kind, String) -> Result<Engraved, String>,
 ) -> Result<Loaded, String> {
-    let (kind, score) = library::open_score(piece).map_err(|error| error.to_string())?;
+    let opened = library::open_summed(piece).map_err(|error| error.to_string())?;
+    let ((kind, score), file) = opened;
     if engraved {
         let score = String::from_utf8(score).map_err(|error| error.to_string())?;
-        return Loaded::engraved(engrave(kind, score)?, hands);
+        let loaded = Loaded::engraved(engrave(kind, score)?, hands)?;
+        return Ok(Loaded { file, ..loaded });
     }
     let timeline = Timeline::from_smf(&score)?;
     Ok(Loaded {
@@ -648,6 +660,8 @@ fn load_by(
         passages: Arc::new(passages::of_midi(&timeline)),
         unfit: unfit(&timeline, hands),
         timeline: given(timeline, hands),
+        file,
+        written: Vec::new(),
     })
 }
 
@@ -747,6 +761,8 @@ pub struct PlayScreen {
     saving: Vec<async_channel::Receiver<()>>,
     /// Where the piece's progress is kept; none without a home.
     store: Option<Store>,
+    /// Where what is played of it is recorded; none without a home.
+    sessions: Option<sessions::Store>,
     /// What was kept of the piece, read with it and brought up to date by what is done here: where
     /// its ladder stands (empty for a piece that is not of the library).
     progress: Progress,
@@ -872,6 +888,7 @@ impl PlayScreen {
         });
         let mut screen = Self::loading(opening, Store::open(), make_player, midi_in, window, cx);
         screen.config = paths::config();
+        screen.sessions = sessions::Store::open();
         // What the piece's runs kept: what the first run to end is compared with.
         let progress = kept_progress(screen.store.clone(), id, cx);
         // The process that draws the score ends with the screen.
@@ -997,6 +1014,7 @@ impl PlayScreen {
             heard: Rc::default(),
             saving: Vec::new(),
             store,
+            sessions: None,
             progress: Progress::default(),
             runs: 0,
             outcome: None,
@@ -1165,6 +1183,21 @@ impl PlayScreen {
         };
         self.hands_unfit = loaded.unfit;
         self.put(player, loaded.score, loaded.passages, at, play, cx);
+        self.record(loaded.file, loaded.written, cx);
+    }
+
+    /// What is played of a piece of the library is recorded from now on.
+    fn record(&self, file: String, written: Vec<u32>, cx: &mut Context<Self>) {
+        let (Some(store), Some((_, piece))) = (self.sessions.clone(), &self.opening.library) else {
+            return;
+        };
+        let about = sessions::About {
+            piece: piece.id.clone(),
+            file,
+            bars: Vec::new(),
+            written,
+        };
+        self.with_transport(|transport, _| transport.record(store, about), cx);
     }
 
     /// Puts `player` on the screen, with its score and its ladder.
@@ -1859,6 +1892,15 @@ impl PlayScreen {
             return;
         };
         let transport = ready.transport.clone();
+        if let (Ask::Drive(_) | Ask::Hear(_), Some(rail)) = (ask, &ready.rail) {
+            let ladder = rail.read(cx).coach().ladder();
+            let (passage, step) = ladder.practised();
+            let step = sessions::Step {
+                passage: ladder.climbs()[passage].id.clone(),
+                step: step as u32,
+            };
+            transport.update(cx, |transport, _| transport.set_step(Some(step)));
+        }
         match ask {
             Ask::Drive(drive) => transport.update(cx, |transport, cx| transport.drive(drive, cx)),
             Ask::Hear(drive) => transport.update(cx, |transport, cx| transport.hear(drive, cx)),
@@ -3654,7 +3696,7 @@ mod tests {
     use crate::engraver::{Engraved, Engraver};
     use crate::falling::{key_fill, note_fill};
     use crate::judge::Grade;
-    use crate::library::Library;
+    use crate::library::{self, Library};
     use crate::midi_in::{MidiIn, Played};
     use crate::midi_out::testing::FakePorts;
     use crate::piano::{self, Hands, Renderer, Sink};
@@ -3667,6 +3709,7 @@ mod tests {
     use crate::score::Score;
     use crate::score_view::{LitInk, Playhead as _, ScoreView};
     use crate::screens::Screens;
+    use crate::sessions;
     use crate::settings;
     use crate::shelf::Shelf;
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
@@ -3863,6 +3906,11 @@ mod tests {
         midi_in
     }
 
+    thread_local! {
+        /// Where [`Table::recorded`] records, but in the folder of its piece.
+        static SESSIONS: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+    }
+
     /// A piece opened on the play screen, and the one who plays it.
     struct Table<'a> {
         screen: Entity<PlayScreen>,
@@ -3919,6 +3967,8 @@ mod tests {
                 passages: Arc::new(passages::of_midi(&timeline)),
                 timeline,
                 unfit: false,
+                file: String::new(),
+                written: Vec::new(),
             };
             Self::seat(cx, home, opening, id, loaded, Arc::new(Nothing))
         }
@@ -3991,6 +4041,34 @@ mod tests {
                 cx,
                 home,
             }
+        }
+
+        fn sessions(&self) -> sessions::Store {
+            let elsewhere = SESSIONS.with_borrow(Clone::clone);
+            let here = || self.home.path().join("data/sessions");
+            sessions::Store::at(elsewhere.unwrap_or_else(here))
+        }
+
+        /// What is played from now on is recorded, by a thread of its own as in the window.
+        fn recorded(self) -> Self {
+            self.cx.executor().allow_parking();
+            let store = self.sessions();
+            self.screen.update(self.cx, |screen, cx| {
+                screen.sessions = Some(store);
+                screen.record("aa".into(), Vec::new(), cx);
+            });
+            self
+        }
+
+        /// The sessions recorded of the piece, which is no more from now on.
+        fn sessions_played(&mut self) -> Vec<sessions::Session> {
+            let transport = self.transport();
+            transport.update(self.cx, |t, _| t.stop_recording());
+            let store = self.sessions();
+            let past = store.past(&self.id, None, |ms| ms).unwrap();
+            let past = past.sessions.iter();
+            past.map(|it| store.session(&self.id, &it.name).unwrap())
+                .collect()
         }
 
         /// The piece left: what it kept is in the folder.
@@ -5759,6 +5837,258 @@ mod tests {
         let mut over = table.over_home();
         over.left(|over| over.cx.simulate_keystrokes("escape"));
         assert!(over.store.load(&over.id).ladder.is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn what_is_played_is_recorded_as_the_game_judged_it(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx).recorded();
+        table.press("space");
+        table.tick();
+        // Both hands on time, then a wrong key, a note left out, and one far too early.
+        for (ms, keys) in [(500., [73, 49]), (1_000., [74, 100]), (1_300., [75, 21])] {
+            table.go_to(ms);
+            for key in keys {
+                table.strike(key);
+            }
+        }
+        table.go_to(2_400.);
+        table.tick();
+        let transport = table.transport();
+        let (said, timeline) = transport.read_with(table.cx, |t, _| {
+            let said = t.judged().unwrap().1.to_vec();
+            (said, t.player().timeline.clone())
+        });
+        let session = table.sessions_played().pop().unwrap_or_default();
+        let told: Vec<_> = said.iter().map(|it| (it.key, Some(it.grade))).collect();
+        let notes = &session.notes;
+        let kept: Vec<_> = notes.iter().map(|it| (it.key, it.grade)).collect();
+        assert_eq!(kept, told);
+        for (note, judgement) in notes.iter().zip(&said) {
+            let struck = judgement.grade != Grade::Missed;
+            assert_eq!(note.velocity, struck.then_some(90));
+            if let Some(at) = judgement.note {
+                assert_eq!(note.hand, Some(timeline.notes()[at].hand));
+                assert_eq!(note.ms, judgement.at_ms.round() as u64);
+            }
+        }
+        // The key struck too early says its note, and whose it is.
+        let early: Vec<_> = notes.iter().filter(|it| it.is_early()).collect();
+        let early: Vec<_> = early.iter().map(|it| (it.key, it.ms, it.hand)).collect();
+        assert_eq!(early, [(75, 1_500, Some(Hand::Right))]);
+        let setting = &session.settings.last().unwrap().1;
+        assert_eq!((setting.hands, setting.speed), (Playing::Both, 100));
+        assert!(setting.piano && !setting.wait && setting.step.is_none());
+        let measures: Vec<_> = session.measures.iter().map(|it| it.1).collect();
+        assert_eq!(measures, [0, 1]);
+    }
+
+    #[gpui_kit::test]
+    fn what_a_step_plays_is_recorded_with_the_step(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true).recorded();
+        table.press("space");
+        table.tick();
+        table.play_its_notes(false);
+        let (hands, speed, _) = table.played();
+        let wait = table.clock().wait() != Wait::Off;
+        let session = table.sessions_played().pop().unwrap_or_default();
+        let setting = session.settings.last().map(|it| it.1.clone());
+        let setting = setting.unwrap_or_default();
+        let step = setting.step.as_ref().map(|it| (&*it.passage, it.step));
+        assert_eq!(step, Some(("1-4", 0)));
+        assert_eq!(setting.looped, [(0, 3)]);
+        assert_eq!(
+            (setting.hands, setting.speed, setting.wait),
+            (hands, speed, wait)
+        );
+        assert_eq!(session.notes.len(), 12);
+        let right = |grade| matches!(grade, Some(Grade::Perfect | Grade::Good));
+        assert!(session.notes.iter().all(|it| right(it.grade)));
+    }
+
+    /// Struck on two keyboards, a key is let go for each of them.
+    #[gpui_kit::test]
+    fn a_key_struck_once_and_let_go_twice_is_recorded_once(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx).recorded();
+        for velocity in [90, 0, 0] {
+            let (key, at) = (60, Instant::now());
+            table.screen.update(table.cx, |screen, cx| {
+                screen.on_played(Played { key, velocity, at }, cx);
+            });
+        }
+        let sessions = table.sessions_played();
+        let notes = sessions.iter().flat_map(|it| &it.notes);
+        let notes: Vec<_> = notes.map(|it| (it.key, it.velocity, it.grade)).collect();
+        assert_eq!(notes, [(60, Some(90), None)]);
+    }
+
+    #[gpui_kit::test]
+    fn what_is_heard_without_a_piano_is_recorded_as_such(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx).recorded();
+        table.plug(false);
+        table.press("space");
+        table.tick();
+        table.go_to(3_000.);
+        table.tick();
+        let sessions = table.sessions_played();
+        let said = sessions.iter().map(|it| {
+            let piano = it.settings.iter().any(|it| it.1.piano);
+            (piano, it.notes.len(), it.measures.is_empty())
+        });
+        assert_eq!(said.collect::<Vec<_>>(), [(false, 0, false)]);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_opened_and_left_is_not_recorded(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true).recorded();
+        for _ in 0..5 {
+            table.tick();
+        }
+        assert!(table.sessions_played().is_empty());
+    }
+
+    /// The sessions of `id` in `store`, once there is one; none when it does not come soon: what is
+    /// played is written every two seconds, and it must not wait for that.
+    fn soon(store: &sessions::Store, id: &str) -> usize {
+        let since = Instant::now();
+        loop {
+            let sessions = store.past(id, None, |ms| ms).unwrap().sessions.len();
+            if sessions > 0 || since.elapsed() > Duration::from_millis(1_500) {
+                return sessions;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn what_was_just_played_is_written_as_the_piece_is_left(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx).recorded();
+        let store = table.sessions();
+        table.strike(60);
+        let mut over = table.over_home();
+        over.left(|over| over.cx.simulate_keystrokes("escape"));
+        assert_eq!(soon(&store, &over.id), 1);
+    }
+
+    #[gpui_kit::test]
+    fn what_was_just_played_is_written_as_the_app_quits(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx).recorded();
+        table.strike(60);
+        table.cx.simulate_close();
+        table.quit();
+        assert_eq!(soon(&table.sessions(), &table.id), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_session_knows_the_file_and_the_bars_it_was_played_on(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "round-and-back.musicxml", &[]);
+        table.cx.executor().allow_parking();
+        let store = table.sessions();
+        let file = fixture("round-and-back.musicxml");
+        let loaded = super::load_by(&file, true, None, |_, _| Ok(engraved(&file))).unwrap();
+        table.screen.update(table.cx, |screen, cx| {
+            screen.sessions = Some(store);
+            screen.ready(loaded, 0., false, cx);
+        });
+        let (key, velocity, at) = (60, 90, Instant::now());
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.key(Played { key, velocity, at }, cx));
+        let about = table.sessions_played().pop().map(|it| it.about);
+        let expected = sessions::About {
+            piece: table.id.clone(),
+            file: library::sum(&std::fs::read(&file).unwrap()),
+            bars: ["1", "2", "1", "2", "3"].map(String::from).into(),
+            written: vec![0, 1, 0, 1, 2],
+        };
+        assert_eq!(about, Some(expected));
+    }
+
+    /// A minute of sixty-four notes a second, on both hands.
+    fn dense() -> Timeline {
+        let notes = (0..480_u32).flat_map(|at| {
+            let keys = [(Hand::Right, 72), (Hand::Left, 40)];
+            let keys = keys.into_iter().flat_map(move |(hand, key)| {
+                (0..4_u8).map(move |finger| (hand, key + finger * 2 + (at % 2) as u8))
+            });
+            keys.map(move |(hand, key)| Note {
+                key,
+                velocity: 90,
+                on_ms: f64::from(at) * 125.,
+                off_ms: f64::from(at) * 125. + 100.,
+                hand,
+                part: 0,
+                measure: 0,
+                element: None,
+            })
+        });
+        let measures = (0..30).map(|at| f64::from(at) * MEASURE).collect();
+        Timeline::new(notes.collect(), measures, 60_000.)
+    }
+
+    /// How long the window takes for each key of [`dense`], its sessions recorded or not, on average
+    /// and at worst.
+    fn keys_of_a_dense_piece(
+        cx: &mut TestAppContext,
+        recorded: bool,
+    ) -> (Table<'_>, Duration, Duration) {
+        let mut table = Table::open_on(cx, &[], true, dense());
+        table.click("rail-leave");
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
+        table.cx.run_until_parked();
+        if recorded {
+            table = table.recorded();
+        }
+        table.press("space");
+        table.tick();
+        let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
+        let (mut all, mut worst) = (Duration::ZERO, Duration::ZERO);
+        for (at, chord) in timeline.notes().chunks(8).enumerate() {
+            table.go_to(chord[0].on_ms);
+            for note in chord {
+                let began = Instant::now();
+                table.strike(note.key);
+                let took = began.elapsed();
+                all += took;
+                worst = worst.max(took);
+            }
+            if at % 16 == 0 {
+                table.tick();
+            }
+        }
+        let count = timeline.notes().len() as u32;
+        (table, all / count, worst)
+    }
+
+    #[gpui_kit::test]
+    fn a_dense_piece_is_played_as_fast_while_it_is_recorded_on_a_disk_that_hangs(
+        cx: &mut TestAppContext,
+        other: &mut TestAppContext,
+    ) {
+        let (_, plain, plain_worst) = keys_of_a_dense_piece(cx, false);
+        // Another window that never gives its turn: nothing can be written.
+        let hangs = tempfile::tempdir().unwrap();
+        SESSIONS.set(Some(hangs.path().to_owned()));
+        let turn = std::fs::File::open(hangs.path()).unwrap();
+        turn.lock().unwrap();
+        let (mut table, told, told_worst) = keys_of_a_dense_piece(other, true);
+        turn.unlock().unwrap();
+        let transport = table.transport();
+        let said = transport.read_with(table.cx, |t, _| t.judged().unwrap().1.len());
+        let sessions = table.sessions_played();
+        SESSIONS.set(None);
+        let kept: usize = sessions.iter().map(|it| it.notes.len()).sum();
+        // Past the harness, which keeps what a test that passes prints.
+        let mut out = std::io::stderr();
+        let line = format!(
+            "sessions: a key of a dense piece takes {plain:?} (at worst {plain_worst:?}), \
+             recorded {told:?} ({told_worst:?})\n"
+        );
+        std::io::Write::write_all(&mut out, line.as_bytes()).unwrap();
+        assert_eq!(kept, said);
+        assert!(
+            told < plain + Duration::from_millis(1),
+            "{told:?}, {plain:?}"
+        );
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when

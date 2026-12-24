@@ -58,7 +58,8 @@ How the piece is played from there on, until the next one.
 | `step` | The step of the practice ladder, while it leads: its passage, and its place in the ladder from 0. Left out otherwise |
 
 **Nothing is missed while `piano` is false or `hands` is `listen`**: no `missed` is written then,
-whatever the piece went over, nor for the notes due just before a piano is plugged in.
+whatever the piece went over, nor for the notes due just before a piano is plugged in, nor in the
+quarter of a second before a piano unplugged is found gone.
 
 ### `bar`
 
@@ -73,16 +74,17 @@ A key struck, or a note missed. When a key is let go is not kept.
 | `at` | When it was struck. For a note missed, when the game said so, some 350 ms after |
 | `key` | The MIDI key, 60 the middle C |
 | `velocity` | 1 to 127. Left out for a note missed |
-| `measure` | Where in the performance: a place in `bars`, from 0. The bar the player sees is `bars[measure]` |
+| `measure` | Where in the performance: a place in `bars`, from 0. The bar the player sees is `bars[measure]`. For a key struck too early, that of its note, as `pass` and `ms` |
 | `run`, `pass` | Which time over it was: another `run` each time the piece ends or other hands play, another `pass` of it at each turn of the loop and each jump. Left out for 0 |
 | `ms` | Where in the piece, at its own tempo: the moment of the note, or where a key for no note was struck |
 | `hand` | `right` or `left`: the note's, or the only one played. Left out for a wrong key while both play: the game does not say whose it is |
 | `grade` | What the game said: `perfect` and `good` (right), `late`, `missed`, `wrong`. Left out when it said nothing of that key: on a pause, while the computer plays, or struck again for a chord the music waits for |
 | `offset` | How far after its note it was struck, before when negative, in real time, the keyboard's delay taken away. Left out when the timing does not count: the music waits, or the key is for no note |
 
-- **Early**: the game does not say it. A key struck more than 120 ms before its note (200 ms when the
-  music waits) is `wrong`, and its note is `missed` unless it is struck again; both are there, with
-  `key`, `at` and `ms`, and nothing pairs them.
+- **Early** is a `wrong` with an `offset`: a key struck 120 to 250 ms before the next note of that key,
+  whose `hand`, `measure`, `pass` and `ms` it has. For the game it is wrong, and the note is still to be
+  played: `missed` unless it is struck again, on a line of its own. A `wrong` without an `offset` is for
+  no note. While the music waits there is no timing, and nothing is early.
 - **Notes in unison** (one key on two staves) are two lines for one strike.
 - **The order** is the one the game said them in: a note missed comes after keys struck later than it.
 
