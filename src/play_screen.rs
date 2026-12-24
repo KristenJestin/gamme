@@ -1934,7 +1934,7 @@ impl PlayScreen {
         let elsewhere = rail.and_then(|rail| {
             let ladder = rail.read(cx).coach().ladder();
             let at = ladder.climbs().iter().position(|it| it.id == passage)?;
-            (at >= ladder.climbs().len()).then_some((rail, at))
+            (at != ladder.practised().0).then_some((rail, at))
         });
         match elsewhere {
             Some((rail, at)) => rail.update(cx, |rail, cx| {
