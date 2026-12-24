@@ -34,7 +34,9 @@
 //! What leads the player is asked for with a [`Guide`], and drawn only then: the hand the computer
 //! plays kept quiet, the names on the white keys, the bars named at the left of their lines, a beam
 //! over each key the piece plays, and what is said beside a key in a bubble. Its texts are made
-//! ahead, never at a frame: painting one formats nothing.
+//! ahead, never at a frame: painting one formats nothing. A bubble is as large as its words in every
+//! window, over the keys, and goes where it hides no note to be played while it is said
+//! ([`Layout::bubble`]): at the other side of its key, or higher.
 //!
 //! While bars are repeated ([`Guide::spans`]), what comes down is what the clock will play, in its
 //! order: the line of time ahead is made of the stretches it goes through ([`unrolled`], the rule of
@@ -115,6 +117,9 @@ const KEY_ROUND: f32 = 5.;
 /// How much of its colour a note of the hand the player does not play has, over the ground's.
 const QUIET: f32 = 0.26;
 
+/// How much of its hand's colour a key of that hand has as it sounds, over the key's own.
+const QUIET_KEY: f32 = 1.;
+
 /// How strong the light over a key that sounds is where it meets the key.
 const BEAM: f32 = 0.3;
 
@@ -179,25 +184,14 @@ struct BubbleSize {
     line: (f32, f32),
 }
 
+/// In a window of any size: the text of a lit key's name, and that of a key at rest.
 const BUBBLE: BubbleSize = BubbleSize {
-    side: 13.,
-    top: 6.,
-    foot: 7.,
-    title: (17., 21.),
-    line: (13., 17.),
-};
-
-/// The same with the room of a tall window.
-const BUBBLE_LARGE: BubbleSize = BubbleSize {
     side: 16.,
     top: 9.,
     foot: 10.,
     title: (20., 25.),
     line: (14., 19.),
 };
-
-/// How high the falling area is, in pixels, for the larger ones.
-const BUBBLE_ROOM: f32 = 300.;
 
 /// How round a bubble is, how far from its key and how far over the keys (or over another), in
 /// pixels.
@@ -208,13 +202,17 @@ const BUBBLE_UP: f32 = 5.;
 /// The point of a bubble toward its key: how far it goes, which is half its height, and how far its
 /// middle is from the bubble's foot.
 const POINT: f32 = 7.;
-const POINT_UP: f32 = 17.;
+const POINT_UP: f32 = 13.;
+
+/// The room the name of a passage that comes takes at the top of the notes, in their middle, in
+/// pixels: its width and its height (`play_screen.rs` draws it over the canvas).
+pub const PASSAGE_ROOM: (f32, f32) = (240., 48.);
 
 /// What leads the player over the notes and the keys. The default draws nothing more.
 #[derive(Clone, Debug, Default)]
 pub struct Guide {
     /// The hand the player does not play: its notes are quiet, with no finger on them, and no beam
-    /// is over its keys.
+    /// is over its keys, which are quiet too as they sound.
     pub quiet: Option<Hand>,
     /// Whether nobody plays the quiet hand: its keys stay up.
     pub silent: bool,
@@ -226,6 +224,11 @@ pub struct Guide {
     pub bars: Option<Arc<[SharedString]>>,
     /// Said beside keys, just over them; the first are the nearest.
     pub bubbles: Arc<[Bubble]>,
+    /// From when to when in the piece they are said, in ms: they stay where they hide no note that
+    /// comes down in that time. None: only now.
+    pub said_ms: Option<(f64, f64)>,
+    /// Whether the name of a passage is over the notes now ([`PASSAGE_ROOM`]): no bubble is under it.
+    pub passage: bool,
     /// A faint column of light over each key the piece plays, in its hand's colour.
     pub beams: bool,
     /// The bars the clock goes round, as it was given them (`Clock::set_spans`): what comes down is
@@ -701,6 +704,12 @@ impl Look {
         }
     }
 
+    /// A key that the hand the player does not play sounds.
+    fn quiet_key(&self, hand: Hand, black: bool) -> Hsla {
+        let rest = if black { self.black } else { self.white };
+        mix(rest, Self::hand(hand, false), QUIET_KEY)
+    }
+
     /// The ink that reads best on `color`: the paper, or one darker than the night.
     fn ink_on(color: Hsla) -> Hsla {
         let (light, dark) = (
@@ -881,6 +890,14 @@ struct Low {
     right: f32,
     from: f64,
     to: f64,
+}
+
+/// What a note covers of the falling area while something is said.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Swept {
+    rect: Rect,
+    /// Struck in that time, not before it.
+    to_play: bool,
 }
 
 /// Where things go in a canvas of `width` by `height`, in pixels.
@@ -1178,50 +1195,89 @@ impl Layout {
         (plate.y >= 0.).then_some((text, plate))
     }
 
+    /// What `note` covers of the area from when the piece is at `from` until it is at `until`, on
+    /// whole pixels; none when it is out of it all that time.
+    fn swept(&self, note: &Note, (from, until): (f64, f64)) -> Option<Swept> {
+        let high = |ms: f64, at: f64| (ms - at) as f32 * self.per_ms();
+        let low = high(note.on_ms, until).max(0.).floor();
+        let top = high(note.off_ms, from).max(high(note.on_ms, from) + LEAST);
+        let top = top.min(self.area).ceil();
+        let (x, w) = self.column(note.key);
+        (note.off_ms > from && top > low).then(|| Swept {
+            rect: Rect::new(x, self.area - top, w, top - low),
+            to_play: note.on_ms > from + HAIR_MS,
+        })
+    }
+
     /// Where a bubble `wide` by `tall` goes for `key`, and whether it is at its left: on the side
-    /// asked, else on the other, else over it (no side), where the canvas has the room; over those
-    /// already `placed` that it would touch. None where there is no such place.
+    /// asked, else on the other, just over the keys, where it hides none of `notes`. Failing that, as
+    /// low as it can beside the key without hiding one still to be played; and with no such place, on
+    /// a side whatever it hides, or over the key (no side) where the canvas has no room beside it.
+    /// Always whole in the canvas, and over those already `placed` that it would touch. None where
+    /// there is no such place.
     fn bubble(
         &self,
         key: u8,
         before: bool,
         (wide, tall): (f32, f32),
         placed: &[Rect],
+        notes: &[Swept],
     ) -> Option<(Rect, Option<bool>)> {
         let (x, w) = self.key(key);
         let beside = |before: bool| match before {
             true => x - BUBBLE_AWAY - wide,
             false => x + w + BUBBLE_AWAY,
         };
-        let most = (self.wide - wide).max(0.);
-        let over = (x + (w - wide) / 2.).round().clamp(0., most);
-        [
-            (beside(before), Some(before)),
-            (beside(!before), Some(!before)),
-            (over, None),
-        ]
-        .into_iter()
-        .find_map(|(left, side)| {
+        // The lowest place there, over the notes to be played too when they are to be seen.
+        let lowest = |left: f32, seen: bool| {
             if left < 0. || left + wide > self.wide {
                 return None;
             }
-            let mut top = self.area - BUBBLE_UP - tall;
+            let mut rect = Rect::new(left, self.area - BUBBLE_UP - tall, wide, tall);
             // Each turn goes over one of them at least.
-            while let Some(higher) = placed
-                .iter()
-                .filter(|other| {
+            loop {
+                let under = placed.iter().filter(|other| {
                     left < other.x + other.w + BUBBLE_AWAY
                         && other.x < left + wide + BUBBLE_AWAY
-                        && top < other.y + other.h + BUBBLE_UP
-                        && other.y < top + tall + BUBBLE_UP
-                })
-                .map(|other| other.y - BUBBLE_UP - tall)
-                .reduce(f32::min)
-            {
-                top = higher;
+                        && rect.y < other.y + other.h + BUBBLE_UP
+                        && other.y < rect.y + tall + BUBBLE_UP
+                });
+                let hidden = notes
+                    .iter()
+                    .filter(|note| seen && note.to_play && note.rect.touches(&rect));
+                let higher = under
+                    .map(|other| other.y - BUBBLE_UP - tall)
+                    .chain(hidden.map(|note| note.rect.y - tall))
+                    .reduce(f32::min);
+                match higher {
+                    Some(top) => rect.y = top,
+                    None => break,
+                }
             }
-            (top >= 0.).then(|| (Rect::new(left, top, wide, tall), side))
-        })
+            (rect.y >= 0.).then_some(rect)
+        };
+        let sides = [before, !before];
+        let at_the_keys = sides.map(|before| Some((lowest(beside(before), false)?, Some(before))));
+        let hides = |rect: &Rect| notes.iter().any(|note| note.rect.touches(rect));
+        let clear = at_the_keys
+            .into_iter()
+            .flatten()
+            .find(|(rect, _)| !hides(rect));
+        let higher = || {
+            sides
+                .into_iter()
+                .filter_map(|before| Some((lowest(beside(before), true)?, Some(before))))
+                .reduce(|asked, other| if other.0.y > asked.0.y { other } else { asked })
+        };
+        let over = || {
+            let most = (self.wide - wide).max(0.);
+            let left = (x + (w - wide) / 2.).round().clamp(0., most);
+            Some((lowest(left, false)?, None))
+        };
+        clear
+            .or_else(higher)
+            .or_else(|| at_the_keys.into_iter().flatten().next())
+            .or_else(over)
     }
 }
 
@@ -1583,6 +1639,18 @@ fn paint(
         position + ahead_ms + around,
     );
     played.retain(|(_, note)| keyboard.shows(note.key));
+    // What the bubbles are not to hide, where the notes will be once in place: they stay still.
+    let said_ms = guide.said_ms.unwrap_or((position, position));
+    let said_ms = (said_ms.0.min(position), said_ms.1.max(position));
+    let swept: Vec<Swept> = match guide.bubbles.is_empty() || shown.strength <= 0. {
+        true => Vec::new(),
+        false => {
+            let notes = played.iter();
+            notes
+                .filter_map(|(_, note)| layout.swept(note, said_ms))
+                .collect()
+        }
+    };
     // From here on they are where they are drawn; [`Closing::moment`] says when one is due.
     for (_, note) in &mut played {
         note.on_ms = closing.drawn(note.on_ms);
@@ -1593,7 +1661,9 @@ fn paint(
     let mut sounding: [Option<Hand>; 128] = [None; 128];
     for (_, note) in &played {
         let sounds = !(guide.silent && quiet(note));
-        if sounds && note.on_ms <= position && note.off_ms > position {
+        // A key both hands hold is the player's.
+        let free = sounding.len() == 128;
+        if sounds && free && note.on_ms <= position && note.off_ms > position {
             sounding[usize::from(note.key)] = Some(note.hand);
         }
     }
@@ -1827,6 +1897,9 @@ fn paint(
         }
         let (color, down) = match (shown.lights.lit(key), sounding[usize::from(key)]) {
             (true, _) => (hex(theme::HIT), true),
+            (false, Some(hand)) if guide.quiet == Some(hand) => {
+                (look.quiet_key(hand, is_black(key)), true)
+            }
             (false, Some(hand)) => (Look::hand(hand, is_black(key)), true),
             (false, None) => (idle, false),
         };
@@ -1973,14 +2046,20 @@ fn paint(
     }
 
     if !guide.bubbles.is_empty() {
-        bubbles(&guide.bubbles, &layout, &look, &style, origin, window, cx);
+        bubbles(guide, &swept, &layout, &look, &style, origin, window, cx);
     }
     keyboard
 }
 
-/// Paints what is said beside the keys, over everything else, each with its point toward its key.
+/// Paints what is said beside the keys, over everything else, each with its point toward its key, away
+/// from the notes where they are `swept`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a part of one canvas's paint: what it draws, and where"
+)]
 fn bubbles(
-    bubbles: &[Bubble],
+    guide: &Guide,
+    swept: &[Swept],
     layout: &Layout,
     look: &Look,
     style: &TextStyle,
@@ -1988,13 +2067,15 @@ fn bubbles(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let of = match layout.area >= BUBBLE_ROOM {
-        true => &BUBBLE_LARGE,
-        false => &BUBBLE,
-    };
+    let of = &BUBBLE;
     let ((title_size, title_tall), (line_size, line_tall)) = (of.title, of.line);
     let mut placed: Vec<Rect> = Vec::new();
-    for bubble in bubbles {
+    if guide.passage {
+        let (wide, tall) = PASSAGE_ROOM;
+        placed.push(Rect::new((layout.wide - wide) / 2., 0., wide, tall));
+        placed.clear();
+    }
+    for bubble in guide.bubbles.iter() {
         if !layout.keyboard.shows(bubble.key) {
             continue;
         }
@@ -2009,7 +2090,13 @@ fn bubbles(
         let wide = (text + 2. * of.side).ceil();
         let under = if line.is_some() { line_tall } else { 0. };
         let tall = of.top + title_tall + under + of.foot;
-        let found = layout.bubble(bubble.key, bubble.before, (wide, tall), &placed);
+        let found = layout.bubble(
+            bubble.key,
+            bubble.before,
+            (wide, tall),
+            &placed,
+            &swept[..0],
+        );
         let Some((rect, side)) = found else {
             continue;
         };
@@ -2053,16 +2140,16 @@ mod tests {
     use gpui_design_system::{Identity, Theme, palette};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Background, Bounds, Context, IntoElement, ParentElement as _, Render, ScaledPixels,
+        Background, Bounds, Context, Hsla, IntoElement, ParentElement as _, Render, ScaledPixels,
         Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
     };
 
     use super::{
         APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Guide, KEY_CONTRAST, LABEL_LEFT,
-        LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT, NAME_TEXT, PLATES, QUIET, Rect,
-        SHARE_TO_COME, STRETCHES_MOST, Said, Seam, Stretch, WRITTEN, Written, bars_on, beam_fill,
-        faded, falling, judged, key_fill, lit_from_above, note_fill, notes_on, quiet_fill,
-        unrolled, word_place, word_tall, word_under,
+        LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT, NAME_TEXT, PASSAGE_ROOM, PLATES,
+        QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST, Said, Seam, Stretch, WRITTEN, Written, bars_on,
+        beam_fill, faded, falling, judged, key_fill, lit_from_above, note_fill, notes_on,
+        quiet_fill, unrolled, word_place, word_tall, word_under,
     };
     use crate::aid;
     use crate::clock::{Clock, Spans};
@@ -3551,9 +3638,10 @@ mod tests {
                 let keys = || layout.keyboard.keys();
                 for (asked, struck) in keys().flat_map(|a| keys().map(move |b| (a, b))) {
                     let before = struck > asked;
-                    let (first, side) = layout.bubble(asked, before, (180., 51.), &[]).unwrap();
+                    let (first, side) =
+                        layout.bubble(asked, before, (180., 51.), &[], &[]).unwrap();
                     let (second, _) = layout
-                        .bubble(struck, !before, (141., 34.), &[first])
+                        .bubble(struck, !before, (141., 34.), &[first], &[])
                         .unwrap();
                     assert!(side.is_some(), "beside its key");
                     for rect in [first, second] {
@@ -3572,19 +3660,143 @@ mod tests {
     fn a_bubble_goes_to_the_other_side_at_an_edge_and_over_one_in_its_way() {
         let layout = Layout::new(Keyboard::fit(48, 71), 1_100., 300.);
         let low = *layout.keyboard.keys().start();
-        let (rect, side) = layout.bubble(low, true, (180., 51.), &[]).unwrap();
+        let (rect, side) = layout.bubble(low, true, (180., 51.), &[], &[]).unwrap();
         assert_eq!(side, Some(false));
         let (x, w) = layout.key(low);
         assert_eq!(rect.x, x + w + 9.);
         // Two that say something of keys side by side, on the same side.
-        let (near, _) = layout.bubble(60, false, (180., 51.), &[]).unwrap();
+        let (near, _) = layout.bubble(60, false, (180., 51.), &[], &[]).unwrap();
         assert_eq!(near.y + near.h + BUBBLE_UP, layout.area);
-        let (over, side) = layout.bubble(62, false, (141., 34.), &[near]).unwrap();
+        let (over, side) = layout.bubble(62, false, (141., 34.), &[near], &[]).unwrap();
         assert_eq!(side, Some(false));
         assert_eq!(over.y + over.h + BUBBLE_UP, near.y);
         // No room over it: nothing rather than half of it.
         let flat = Layout::new(Keyboard::fit(48, 71), 1_100., 80.);
-        assert_eq!(flat.bubble(60, false, (180., 51.), &[]), None);
+        assert_eq!(flat.bubble(60, false, (180., 51.), &[], &[]), None);
+    }
+
+    /// "D is here" of the right hand beside `key`, said until the piece is at `until`.
+    fn said_of(key: u8, before: bool, until: f64) -> Guide {
+        let of = Said::Hand(Hand::Right);
+        Guide {
+            bubbles: Arc::from([Bubble {
+                key,
+                title: "Right hand, lower".into(),
+                line: None,
+                of,
+                before,
+            }]),
+            said_ms: Some((0., until)),
+            ..Guide::default()
+        }
+    }
+
+    /// The only bubble drawn of the right hand.
+    fn bubble_in(drawn: &Drawn) -> Rect {
+        let look = Look::of(&theme::nocturne(Shade::Dark));
+        let (fill, _) = look.bubble(Said::Hand(Hand::Right));
+        let found = drawn.rects(fill.into());
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0]
+    }
+
+    #[gpui_kit::test]
+    fn a_bubble_is_as_large_as_its_words_in_a_window_of_any_size(cx: &mut TestAppContext) {
+        for size in [(1_100., 250.), (1_100., 500.), (1_920., 900.)] {
+            let piece = (piece([72]), Keyboard::fit(48, 71), -1.);
+            let [drawn] = guided(cx, piece, None, size, [said_of(60, false, 0.)]);
+            let (rect, text) = (bubble_in(&drawn), drawn.texts[0].at);
+            assert!(rect.h <= 28., "{} high in {size:?}", rect.h);
+            assert!(rect.w <= text.w + 21., "{} wide in {size:?}", rect.w);
+            assert!(text.x > rect.x && text.x + text.w < rect.x + rect.w);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_bubble_hides_no_note_to_be_played_and_stays_where_it_is(cx: &mut TestAppContext) {
+        // Asked at 1 s: the notes beside it at the left come before, those at its right just after.
+        let left = || [50, 52, 53, 55, 57].map(|key| note(key, 600., 900.));
+        let right = || [62, 64, 65, 67, 69].map(|key| note(key, 1_100., 1_400.));
+        let asked = note(60, 1_000., 1_500.);
+        let cases = [
+            ("at its left", left().to_vec(), true),
+            ("at its right", right().to_vec(), false),
+            ("on both sides", [left(), right()].concat(), true),
+        ];
+        for (what, notes, before) in cases {
+            let notes = || notes.iter().copied().chain([asked]).collect();
+            let mut places = Vec::new();
+            for position in [0., 400., 700., 1_000.] {
+                let piece = Timeline::new(notes(), vec![0.], 9_000.);
+                let piece = (piece, Keyboard::fit(48, 71), position);
+                let said = said_of(60, before, 1_000.);
+                let [drawn] = guided(cx, piece, None, (1_100., 500.), [said]);
+                let rect = bubble_in(&drawn);
+                let notes = drawn.rects(note_fill(hex(theme::ACCENT)));
+                assert!(!notes.is_empty());
+                for note in notes {
+                    assert!(
+                        !note.touches(&rect),
+                        "{what}, {position}: {note:?}, {rect:?}"
+                    );
+                }
+                places.push(rect);
+            }
+            let still = places.iter().all(|place| *place == places[0]);
+            assert!(still, "{what}: {places:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_bubble_is_whole_at_both_edges_of_the_window(cx: &mut TestAppContext) {
+        for (wide, tall) in [(1_100., 250.), (1_100., 500.), (1_920., 900.)] {
+            let own = Keyboard::fit(48, 71);
+            let shown = Layout::new(own, wide, tall).keyboard.keys();
+            for (key, before) in [(*shown.start(), true), (*shown.end(), false)] {
+                let piece = (piece([60]), own, -1.);
+                let [drawn] = guided(cx, piece, None, (wide, tall), [said_of(key, before, 0.)]);
+                let (rect, text) = (bubble_in(&drawn), drawn.texts[0].at);
+                let whole = rect.x >= 0. && rect.x + rect.w <= wide && rect.y >= 0.;
+                assert!(whole, "{key} in {wide}: {rect:?}");
+                assert!(text.x > rect.x && text.x + text.w < rect.x + rect.w);
+                // Over the keys, not on them.
+                assert!(rect.y + rect.h <= Layout::new(own, wide, tall).area);
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn no_bubble_is_under_the_name_of_a_passage(cx: &mut TestAppContext) {
+        // Low enough for a bubble over another to be at the top, where the name is.
+        let (wide, tall) = (1_100., 120.);
+        let bubble = |key, before| Bubble {
+            key,
+            title: "Right hand, lower".into(),
+            line: Some("right ring finger (4)".into()),
+            of: Said::Hand(Hand::Right),
+            before,
+        };
+        let said = |passage| Guide {
+            bubbles: Arc::from([bubble(60, false), bubble(62, false)]),
+            passage,
+            ..Guide::default()
+        };
+        let own = Keyboard::fit(48, 71);
+        let piece = (piece([48]), own, -1.);
+        let guides = [said(true), said(false)];
+        let [named, plain] = guided(cx, piece, None, (wide, tall), guides);
+        let name = Rect::new(
+            (wide - PASSAGE_ROOM.0) / 2.,
+            0.,
+            PASSAGE_ROOM.0,
+            PASSAGE_ROOM.1,
+        );
+        let look = Look::of(&theme::nocturne(Shade::Dark));
+        let (fill, _) = look.bubble(Said::Hand(Hand::Right));
+        assert!(!plain.rects(fill.into()).is_empty(), "once it is gone");
+        for rect in named.rects(fill.into()) {
+            assert!(!rect.touches(&name), "{rect:?}");
+        }
     }
 
     #[gpui_kit::test]
@@ -3624,6 +3836,74 @@ mod tests {
         }
     }
 
+    /// How far apart two colours are, 0 to about 1.7.
+    fn far(a: Hsla, b: Hsla) -> f32 {
+        let (a, b) = (a.to_rgb(), b.to_rgb());
+        let square = |x: f32| x * x;
+        (square(a.r - b.r) + square(a.g - b.g) + square(a.b - b.b)).sqrt()
+    }
+
+    #[test]
+    fn the_keys_of_the_quiet_hand_are_quieter_than_the_wanted_ones_in_both_shades() {
+        for shade in [Shade::Dark, Shade::Light] {
+            let look = Look::of(&theme::nocturne(shade));
+            for (black, rest) in [(false, look.white), (true, look.black)] {
+                for (wanted, quiet) in [(Hand::Right, Hand::Left), (Hand::Left, Hand::Right)] {
+                    let full = far(Look::hand(wanted, black), rest);
+                    let faint = far(look.quiet_key(quiet, black), rest);
+                    let what = format!("{shade:?}, {quiet:?}, black {black}: {faint} by {full}");
+                    assert!(faint < full * 0.7, "{what}");
+                    assert!(faint > 0.1, "it is not gone: {what}");
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn only_the_hand_he_does_not_play_has_quiet_keys(cx: &mut TestAppContext) {
+        let quiet = |quiet| Guide {
+            quiet,
+            ..Guide::default()
+        };
+        let piece = (two_hands(), Keyboard::fit(48, 71), 500.);
+        let guides = [quiet(Some(Hand::Left)), quiet(None)];
+        let [right, both] = guided(cx, piece, None, (560., 500.), guides);
+        let look = Look::of(&theme::nocturne(Shade::Dark));
+        let keys = |drawn: &Drawn, hand: Hand| {
+            let whole = drawn.filled(key_fill(Look::hand(hand, false)));
+            (whole, drawn.filled(key_fill(look.quiet_key(hand, false))))
+        };
+        assert_eq!(keys(&right, Hand::Left), (0, 1), "quiet, and not gone");
+        assert_eq!(keys(&right, Hand::Right), (1, 0));
+        // He plays both: nothing is quiet, neither key nor note.
+        for hand in [Hand::Right, Hand::Left] {
+            assert_eq!(keys(&both, hand), (1, 0), "{hand:?}");
+            assert_eq!(both.filled(note_fill(Look::hand(hand, false))), 1);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_key_both_hands_hold_is_the_player_s(cx: &mut TestAppContext) {
+        for quiet in [Hand::Right, Hand::Left] {
+            let hands = [Hand::Right, Hand::Left].map(|hand| Note {
+                hand,
+                ..note(60, 0., 900.)
+            });
+            let piece = Timeline::new(hands.to_vec(), vec![0.], 9_000.);
+            let guide = Guide {
+                quiet: Some(quiet),
+                ..Guide::default()
+            };
+            let piece = (piece, Keyboard::fit(48, 71), 500.);
+            let [drawn] = guided(cx, piece, None, (560., 500.), [guide]);
+            let his = match quiet {
+                Hand::Right => Hand::Left,
+                Hand::Left => Hand::Right,
+            };
+            assert_eq!(drawn.filled(key_fill(Look::hand(his, false))), 1);
+        }
+    }
+
     #[gpui_kit::test]
     fn a_silent_hand_lights_none_of_its_keys(cx: &mut TestAppContext) {
         let quiet = |silent| Guide {
@@ -3637,8 +3917,10 @@ mod tests {
         let lit = |drawn: &Drawn| {
             [theme::ACCENT, theme::SECOND].map(|color| drawn.filled(key_fill(hex(color))) > 0)
         };
-        assert_eq!(lit(&heard), [true, true]);
+        let quiet = key_fill(Look::of(&theme::nocturne(Shade::Dark)).quiet_key(Hand::Left, false));
+        assert_eq!((lit(&heard)[0], heard.filled(quiet)), (true, 1));
         assert_eq!(lit(&silent), [true, false]);
+        assert_eq!(silent.filled(quiet), 0);
     }
 
     #[gpui_kit::test]
