@@ -505,7 +505,7 @@ fn what_comes_next_names_only_the_bars_the_window_draws() {
     let said = home.json(&["progress", "show", SONG]);
     let next = &said["progress"]["parts"]["next"];
     assert_eq!(next["hands"], "the right hand");
-    assert_eq!(next["bars"], "bars 1 to 2", "the part has four");
+    assert_eq!(next["bars"], "bar 1", "the part has four");
 }
 
 #[test]
