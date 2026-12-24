@@ -59,7 +59,8 @@ its stars and what earned them, or how many of its parts you have learned.
 `.musicxml`) and MEI are engraved, MIDI (`.mid`, `.midi`) has falling notes only. The file is
 copied, with its title and composer, into `$XDG_DATA_HOME/gamme/library` (`~/.local/share/gamme/library`
 by default). A piece is removed from its "⋯" menu, which shows under the pointer (a right click opens
-it too) and leaves the original file alone.
+it too) and leaves the original file alone. A piece added or removed in another Gamme window shows so
+in the lists within moments.
 A file that is not a score is refused with a sentence that says why. A piece whose own file in the
 library is damaged is not listed: added (or downloaded) again, it takes back the hands and the practice chosen for
 it when they can still be read, and the damaged file is kept beside. If the repository it was downloaded
