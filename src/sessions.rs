@@ -2358,18 +2358,23 @@ mod tests {
 
         // What the window's thread pays for each note.
         let mut recorder = Recorder::start(store.clone(), about(OTHER), both()).unwrap();
-        let began = Instant::now();
+        let mut took = Vec::new();
         for _ in 0..count {
+            let began = Instant::now();
             recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
+            took.push(began.elapsed());
         }
-        let told = began.elapsed() / count as u32;
+        took.sort_unstable();
+        let told = took.iter().sum::<Duration>() / count as u32;
+        let (slow, worst) = (took[took.len() * 99 / 100], took[took.len() - 1]);
         recorder.close().recv_blocking().unwrap_err();
 
         // Past the harness, which keeps what a test that passes prints.
         writeln!(
             io::stderr(),
             "sessions: {} bytes a note; an hour of {count} notes: {size} bytes, written in {wrote:?} \
-             (slowest save {slowest:?}), read in {read:?}; told in {told:?} a note",
+             (slowest save {slowest:?}), read in {read:?}; told in {told:?} a note \
+             (99 % within {slow:?}, at worst {worst:?})",
             size / count,
         )
         .unwrap();

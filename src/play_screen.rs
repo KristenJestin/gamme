@@ -6113,6 +6113,8 @@ mod tests {
         let transport = table.transport();
         transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
         table.cx.run_until_parked();
+        // As the recorded ones: the executor is the same for all.
+        table.cx.executor().allow_parking();
         if recorded {
             table = table.recorded();
         }
@@ -6134,13 +6136,13 @@ mod tests {
         (table, took)
     }
 
-    /// [`keys_of_a_dense_piece`], recorded on a disk that hangs: another window never gives its turn,
-    /// and nothing can be written before the end. All that was judged is recorded by then.
-    fn keys_recorded(cx: &mut TestAppContext) -> Vec<Duration> {
-        let hangs = tempfile::tempdir().unwrap();
-        SESSIONS.set(Some(hangs.path().to_owned()));
-        let turn = std::fs::File::open(hangs.path()).unwrap();
-        turn.lock().unwrap();
+    /// [`keys_of_a_dense_piece`], recorded, on a disk that `hangs` or not: another window never gives
+    /// its turn, and nothing can be written before the end. All that was judged is recorded by then.
+    fn keys_recorded(cx: &mut TestAppContext, hangs: bool) -> Vec<Duration> {
+        let (_folder, turn) = held();
+        if !hangs {
+            turn.unlock().unwrap();
+        }
         let (mut table, took) = keys_of_a_dense_piece(cx, true);
         turn.unlock().unwrap();
         let transport = table.transport();
@@ -6160,24 +6162,26 @@ mod tests {
         fourth: &mut TestAppContext,
     ) {
         // Neither has the best of the order: what the machine does meanwhile is for both.
-        let mut plain = keys_of_a_dense_piece(first, false).1;
-        let mut told = keys_recorded(second);
-        told.extend(keys_recorded(third));
-        plain.extend(keys_of_a_dense_piece(fourth, false).1);
+        let plain = keys_of_a_dense_piece(first, false).1;
+        let hung = keys_recorded(second, true);
+        let told = keys_recorded(third, false);
+        let again = keys_of_a_dense_piece(fourth, false).1;
         // On average, the slowest in a hundred, and at worst.
-        let figures = |took: &mut Vec<Duration>| {
+        let figures = |mut took: Vec<Duration>| {
             took.sort_unstable();
             let mean = took.iter().sum::<Duration>() / took.len() as u32;
             (mean, took[took.len() * 99 / 100], took[took.len() - 1])
         };
-        let (plain, told) = (figures(&mut plain), figures(&mut told));
+        let [plain, hung, told, again] = [plain, hung, told, again].map(figures);
         // Past the harness, which keeps what a test that passes prints.
         let mut out = std::io::stderr();
         let line = format!(
-            "sessions: a key of a dense piece takes (mean, 99 %, worst) {plain:?}, recorded {told:?}\n"
+            "sessions: a key of a dense piece takes (mean, 99 %, worst) {plain:?}, then {again:?}; \
+             recorded {told:?}, on a disk that hangs {hung:?}\n"
         );
         std::io::Write::write_all(&mut out, line.as_bytes()).unwrap();
-        assert!(told.0 < plain.0 + Duration::from_millis(1), "{line}");
+        let (plain, told) = (plain.0 + again.0, told.0 + hung.0);
+        assert!(told < plain + Duration::from_millis(2), "{line}");
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
