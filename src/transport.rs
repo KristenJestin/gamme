@@ -1705,12 +1705,16 @@ mod tests {
             let clock = as_a_passage_starts_again(t, 100., 50, cx);
             t.key(struck(&clock, 90), cx);
             assert_eq!(count(t), 1, "struck before the passage changed");
-            assert!(clock.advance(&clock.snapshot(), 400_000));
+            // The time is held: each is another time the passage comes, seen that much after it did.
+            let on = |ms: u64| assert!(clock.advance(&clock.snapshot(), ms * 1_000));
+            on(2_400);
+            on(500);
             t.key(struck(&clock, 90), cx);
             assert_eq!(count(t), 1, "350 ms after it came");
-            assert!(clock.advance(&clock.snapshot(), 100_000));
+            on(2_000);
+            on(600);
             t.key(struck(&clock, 90), cx);
-            assert_eq!(count(t), 2);
+            assert_eq!(count(t), 2, "450 ms after it came");
         });
     }
 
