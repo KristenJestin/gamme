@@ -7,11 +7,6 @@ progress, the recorded sessions, the daily goal, the settings, the repositories 
 **They change nothing.** No window opens, no file is made nor written, no lock is taken, and nothing is
 asked of the network. They can run while Gamme is open, and it never waits for them.
 
-**They can run confined**: with no D-Bus session, no `XDG_RUNTIME_DIR`, no temporary folder, and Gamme's
-folders read-only. What cannot be known from there is `null`, and the rest is given: the ports without the
-system's MIDI (`/dev/snd`), `recording` without the system's locks (`/proc/locks`, and the processes
-of the computer), `parts` without Gamme's cache folder or `/proc`.
-
 | Command | What it gives | Example |
 |---|---|---|
 | `gamme history` | All that was played, of every piece, in order | `gamme history --since 2026-01-31 --json` |
