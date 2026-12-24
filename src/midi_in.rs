@@ -267,8 +267,10 @@ impl Hub {
         for key in 0..128u8 {
             let at_key = usize::from(key);
             self.count[at_key] = 0;
+            let mut told = false;
             for connection in &mut self.connections {
                 if std::mem::take(&mut connection.held[at_key])
+                    && !std::mem::replace(&mut told, true)
                     && let Some(keys) = &had
                 {
                     let velocity = 0;
@@ -400,11 +402,7 @@ impl MidiIn {
     pub fn attach(&self, keys: Arc<dyn Keys>) -> Attached {
         let id = self.0.attachments.fetch_add(1, Relaxed) + 1;
         let mut hub = lock(&self.0.hub);
-        // The one that has them already goes on with what it holds.
-        let same = |(_, had): &(u64, Arc<dyn Keys>)| Arc::ptr_eq(had, &keys);
-        if !hub.keys.as_ref().is_some_and(same) {
-            hub.hand_over(Instant::now());
-        }
+        hub.hand_over(Instant::now());
         // A pedal held already is told, from the keyboard that holds it.
         if let Some(from) = holding(&hub.connections, hub.holder) {
             let pedal = Pedal {
