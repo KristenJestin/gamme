@@ -358,6 +358,7 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
     let line = div()
         .id("play-line")
         .aria_label(SharedString::from(coach.said.line.clone()))
+        .min_w_0()
         .child(coach.said.line)
         .test_support();
     let connect = coach.said.connect.then(|| {
@@ -405,6 +406,13 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
         (10., 16., 24.),
         (10., 16., 24.),
     ]);
+    // Where there is room for one row, a long line is on two before the step goes under it: over the music,
+    // a row more takes from the keys the height the hands need.
+    let row = div().flex();
+    let row = match narrow(window) {
+        true => row.flex_wrap(),
+        false => row,
+    };
     div()
         .id("play-coach")
         .relative()
@@ -420,11 +428,8 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
         .children(corners.into_iter().flatten())
         .child(sentence)
         .child(
-            div()
-                .mt(px(air.pick([1., 3., 8., 8.])))
+            row.mt(px(air.pick([1., 3., 8., 8.])))
                 .max_w_full()
-                .flex()
-                .flex_wrap()
                 .items_center()
                 .justify_center()
                 .gap_x(px(22.))
