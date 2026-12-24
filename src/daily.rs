@@ -82,7 +82,7 @@ const REMEMBERED: i64 = 24 * 60 * 60 * 1_000;
 /// The format this version writes.
 const FORMAT: u64 = 1;
 
-const FILE: &str = "daily.json";
+pub(crate) const FILE: &str = "daily.json";
 
 /// A day, by its date: the days since 1970-01-01.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -97,6 +97,12 @@ impl Day {
 
     fn before(self, days: i64) -> Self {
         Self(self.0 - days)
+    }
+
+    /// When it is over, in seconds since the epoch, where the computer is now.
+    fn ended(self) -> i64 {
+        let at = (self.0 + 1) * 24 * 60 * 60 + DAY_ENDS;
+        at - ahead(at - ahead(at))
     }
 
     /// The Monday of its week.
@@ -147,6 +153,16 @@ impl Day {
         // The 31st of a month of 30 days is the 1st of the next: not what was written.
         (found.date() == date).then_some(found)
     }
+}
+
+/// The date of the day that comes `days` after 1970-01-01.
+pub(crate) fn date(days: i64) -> String {
+    Day(days).date()
+}
+
+/// The days from 1970-01-01 to a date written as [`date`] writes it.
+pub(crate) fn days_to(date: &str) -> Option<i64> {
+    Day::parse(date).map(|day| day.0)
 }
 
 /// What was played of a day.
@@ -698,7 +714,7 @@ fn up() -> i64 {
 }
 
 /// How far ahead of UTC the clocks are here at `at`, in seconds.
-fn ahead(at: i64) -> i64 {
+pub(crate) fn ahead(at: i64) -> i64 {
     unsafe extern "C" {
         fn tzset();
     }
@@ -727,6 +743,79 @@ pub struct Look {
     pub words: String,
     /// The week of today, from its Monday.
     pub week: [WeekDay; 7],
+}
+
+/// The goal and the days as they are kept, for who only looks at them (`cli.rs`): what a window counts
+/// and has not saved yet is not there.
+pub struct Kept {
+    /// In minutes, 0 for none.
+    pub goal: u32,
+    pub look: Look,
+    /// The date of today, how long was played, in ms, and whether that reaches the goal.
+    pub today: (String, u64, bool),
+    /// How many days the streak has, and the longest one.
+    pub streak: usize,
+    pub best: usize,
+    /// The date of each day of [`Look::week`], and how long was played, in ms.
+    pub week: [(String, u64); 7],
+    /// Every day something was played, the first first.
+    pub days: Vec<KeptDay>,
+    /// Why the file may hold more, as a phrase that goes after its name.
+    pub trouble: Option<&'static str>,
+}
+
+/// A day of [`Kept`].
+pub struct KeptDay {
+    pub date: String,
+    /// When it is over, in seconds since the epoch, where the computer is now.
+    pub ended: i64,
+    /// How long was played, in ms.
+    pub ms: u64,
+    /// The goal it had, in minutes, 0 for none, and whether it was reached.
+    pub goal: u32,
+    pub reached: bool,
+}
+
+impl Kept {
+    /// It only reads, and is blocking.
+    pub fn read(store: &Store, clock: &Clock) -> Self {
+        let record = load(store);
+        let today = clock.today();
+        let ms = |day: Day| record.days.get(&day).map_or(0, |played| played.ms);
+        let now = Played {
+            ms: ms(today),
+            goal: record.goal,
+            extra: Map::new(),
+        };
+        let monday = today.monday();
+        Self {
+            goal: record.goal,
+            look: Look::of(&record, today, true),
+            today: (today.date(), now.ms, now.reached()),
+            streak: record.streak(today),
+            best: record.best(),
+            week: std::array::from_fn(|at| {
+                let day = Day(monday.0 + at as i64);
+                (day.date(), ms(day))
+            }),
+            days: record
+                .days
+                .iter()
+                .map(|(day, played)| KeptDay {
+                    date: day.date(),
+                    ended: day.ended(),
+                    ms: played.ms,
+                    goal: played.goal,
+                    reached: played.reached(),
+                })
+                .collect(),
+            trouble: match record.foreign {
+                Some(io::ErrorKind::Unsupported) => Some("is of a newer Gamme"),
+                Some(_) => Some("is damaged"),
+                None => record.lossy.then_some("is damaged"),
+            },
+        }
+    }
 }
 
 /// "1 day", "2 days".

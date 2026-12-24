@@ -177,6 +177,17 @@ impl Settings {
         }
     }
 
+    /// The settings whose value in the file was read as another one, and that one.
+    pub fn read_otherwise(&self) -> Vec<(&'static str, Value)> {
+        let unread = self.unread.iter();
+        let mut keys: Vec<_> = unread.map(|it| (it.key, it.read_as.clone())).collect();
+        let font = self.font().id;
+        if self.piano != font {
+            keys.push(("piano", Value::from(font)));
+        }
+        keys
+    }
+
     /// The SoundFont chosen; one this version does not know (a file edited by hand, or written by
     /// another version) is the default.
     pub fn font(&self) -> Font {

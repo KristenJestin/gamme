@@ -142,6 +142,34 @@ struct Read {
     repositories: Vec<Repository>,
 }
 
+impl Read {
+    /// What they hold now. It only reads, and is blocking.
+    fn now(library: &Library, repositories: Option<&Repositories>, store: Option<&Store>) -> Self {
+        // Before the pieces: a change made as they are read is seen at the next look.
+        let changed_at = library.changed_at();
+        let mut pieces = library.list();
+        pieces.iter_mut().for_each(clean);
+        let repositories = repositories.map(|all| all.list()).unwrap_or_default();
+        Self {
+            changed_at,
+            begun: store
+                .map(|store| begun(store, &repositories, &pieces))
+                .unwrap_or_default(),
+            kept: store
+                .map(|store| {
+                    let ids = pieces.iter().map(|piece| &piece.id);
+                    ids.filter(|id| store.has(id)).cloned().collect()
+                })
+                .unwrap_or_default(),
+            glances: store
+                .map(|store| store.glances(pieces.iter().map(|piece| piece.id.as_str())))
+                .unwrap_or_default(),
+            repositories,
+            pieces,
+        }
+    }
+}
+
 /// The pieces of the lists that have a progress kept, here or removed since ([`begun_as`]), unless it
 /// is that of another of `pieces`, those of the library: that one is begun, whatever its file is now.
 fn begun(store: &Store, repositories: &[Repository], pieces: &[Piece]) -> HashSet<Place> {
@@ -225,7 +253,46 @@ impl Shelf {
         store: Option<Store>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut shelf = Self {
+        let mut shelf = Self::unread(library, repositories, store);
+        if let Some(library) = shelf.library.clone() {
+            let store = shelf.store.clone();
+            let back = cx.background_executor().spawn(async move {
+                library.sweep();
+                let progress = store.is_some_and(|store| store.put_back());
+                library.put_back() || progress
+            });
+            cx.spawn(async move |this, cx| {
+                if back.await {
+                    this.update(cx, |this, cx| this.refresh(cx)).ok();
+                }
+            })
+            .detach();
+        }
+        shelf.refresh(cx);
+        shelf.look(cx);
+        shelf
+    }
+
+    /// The shelf as it is now, for who only looks at it (`cli.rs`): nothing is put back nor swept, as at
+    /// the window's start, no list is asked for, and it does not change. Blocking.
+    pub fn still(
+        library: Library,
+        repositories: Option<Repositories>,
+        store: Option<Store>,
+    ) -> Self {
+        let read = Read::now(&library, repositories.as_ref(), store.as_ref());
+        let mut shelf = Self::unread(Some(library), repositories, store);
+        shelf.put(read);
+        shelf
+    }
+
+    /// One that was not read yet.
+    fn unread(
+        library: Option<Library>,
+        repositories: Option<Repositories>,
+        store: Option<Store>,
+    ) -> Self {
+        Self {
             // With no library there is nothing to read.
             loaded: library.is_none(),
             library,
@@ -249,24 +316,19 @@ impl Shelf {
             arrivals: 0,
             lists_due: true,
             jobs: 0,
-        };
-        if let Some(library) = shelf.library.clone() {
-            let store = shelf.store.clone();
-            let back = cx.background_executor().spawn(async move {
-                library.sweep();
-                let progress = store.is_some_and(|store| store.put_back());
-                library.put_back() || progress
-            });
-            cx.spawn(async move |this, cx| {
-                if back.await {
-                    this.update(cx, |this, cx| this.refresh(cx)).ok();
-                }
-            })
-            .detach();
         }
-        shelf.refresh(cx);
-        shelf.look(cx);
-        shelf
+    }
+
+    /// Puts what was read in place.
+    fn put(&mut self, read: Read) {
+        self.changed_at = read.changed_at;
+        self.pieces = read.pieces;
+        self.glances = read.glances;
+        self.begun = read.begun;
+        self.kept = read.kept;
+        self.sources = read.repositories;
+        self.loaded = true;
+        self.settle();
     }
 
     /// Reads the library again each time its folder is no longer as it was read: another window put a
@@ -319,34 +381,7 @@ impl Shelf {
         cx.spawn(async move |this, cx| {
             let read = cx
                 .background_executor()
-                .spawn(async move {
-                    // Before the pieces: a change made as they are read is seen at the next look.
-                    let changed_at = library.changed_at();
-                    let mut pieces = library.list();
-                    pieces.iter_mut().for_each(clean);
-                    let repositories = repositories.map(|all| all.list()).unwrap_or_default();
-                    Read {
-                        changed_at,
-                        begun: store
-                            .as_ref()
-                            .map(|store| begun(store, &repositories, &pieces))
-                            .unwrap_or_default(),
-                        kept: store
-                            .as_ref()
-                            .map(|store| {
-                                let ids = pieces.iter().map(|piece| &piece.id);
-                                ids.filter(|id| store.has(id)).cloned().collect()
-                            })
-                            .unwrap_or_default(),
-                        glances: store
-                            .map(|store| {
-                                store.glances(pieces.iter().map(|piece| piece.id.as_str()))
-                            })
-                            .unwrap_or_default(),
-                        repositories,
-                        pieces,
-                    }
-                })
+                .spawn(async move { Read::now(&library, repositories.as_ref(), store.as_ref()) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.asked != asked {
@@ -359,14 +394,7 @@ impl Shelf {
                     return;
                 }
                 this.answered = asked;
-                this.changed_at = read.changed_at;
-                this.pieces = read.pieces;
-                this.glances = read.glances;
-                this.begun = read.begun;
-                this.kept = read.kept;
-                this.sources = read.repositories;
-                this.loaded = true;
-                this.settle();
+                this.put(read);
                 cx.notify();
                 if std::mem::take(&mut this.lists_due) {
                     this.read_due(cx);

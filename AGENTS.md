@@ -70,7 +70,10 @@ tools/commit-message.sh --range origin/dev..HEAD
 
 | File | What it is |
 |---|---|
-| `main.rs` | The entry: arguments (`--help`, `--version`, `update`, `play`, a piece), the window and its theme |
+| `main.rs` | The entry: arguments (`--help`, `--version`, `update`, `play`, the commands that read, a piece), the window and its theme |
+| `cli.rs` | The commands that read what Gamme knows, without a window, as text or as JSON (`docs/cli.md`): they write nothing and take no lock, and their figures are the window's |
+| `history.rs` | What tells those commands what was played since a moment: what was written since, the session of a run, whether one is still recorded, what each run won; nothing guessed |
+| `when.rs` | A moment as those commands take it (a date, a time, ms since the epoch) and say it |
 | `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help, the settings, the connection of a piano and About; the window's toasts |
 | `home.rs` | The home screen (design §8.1): one piece and one button, by what the library holds and whether a piano is there; the notice without one, the daily goal, the pieces played last, the levels; the update's button (Help goes in a "⋯" menu while one is offered) |
 | `pieces_page.rs` | "Choose a piece": the pieces by level, then the player's own, the last played first; adding a file (its dialog, the picker, a drop), keeping a level or all of Gamme's pieces here; a restart waits for its imports and the downloads |
@@ -164,6 +167,8 @@ Besides `src/`:
   changed here) with a few corrections, and the bridge to it; its README says what is whose and how to
   move to another version.
 - `tests/score_process.rs`: the hidden argument of `score_process.rs`, on the program itself.
+- `tests/read_commands.rs`: the commands of `cli.rs`, on the program itself and invented data; each is
+  held to leave every file as it was.
 - `tests/fixtures/`: the small scores the library's tests import (written by hand, free to
   redistribute): one of each kind, and broken ones; and the pieces the score's, the timeline's and the play screen's tests read (a
   piece with repeats, one on three staves, a MIDI file of three tracks), written for them (CC0).

@@ -1085,17 +1085,44 @@ fn follow_tempi(events: &mut [Event], midi: Vec<u8>, tempi: &Tempi) -> Result<Ve
     Ok(timed)
 }
 
-/// The folder of Verovio's resources for `version`, unpacked into `cache` the first time and
-/// found there after. Unpacked beside it first, then renamed: another Gamme starting at the
-/// same time never reads half a folder.
-fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
-    let name: String = version
+/// `version` as a file's name has it.
+fn plain(version: &str) -> String {
+    version
         .chars()
         .map(|c| match c {
             'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' => c,
             _ => '_',
         })
-        .collect();
+        .collect()
+}
+
+/// Whether a score can be engraved with nothing written in `cache` nor removed from it: the resources
+/// are there, and [`unpack`] would find nothing left half made. For who only reads (`learning.rs`).
+pub fn is_unpacked(cache: &Path) -> bool {
+    let toolkit = ffi::new_toolkit(false);
+    if toolkit.is_null() {
+        return false;
+    }
+    let folder = cache.join(format!("verovio-{}", plain(&ffi::get_version(&toolkit))));
+    let Ok(mut entries) = std::fs::read_dir(cache) else {
+        return false;
+    };
+    // One too recent to be removed may not be by the time the score is engraved.
+    let is_clear = entries.all(|entry| entry.is_ok_and(|entry| !is_unfinished(&entry)));
+    is_clear && folder.join(UNPACKED).is_file()
+}
+
+fn is_unfinished(entry: &std::fs::DirEntry) -> bool {
+    let name = entry.file_name();
+    name.to_str()
+        .is_some_and(|name| name.starts_with(".verovio-"))
+}
+
+/// The folder of Verovio's resources for `version`, unpacked into `cache` the first time and
+/// found there after. Unpacked beside it first, then renamed: another Gamme starting at the
+/// same time never reads half a folder.
+fn unpack(cache: &Path, version: &str) -> std::io::Result<PathBuf> {
+    let name = plain(version);
     let folder = cache.join(format!("verovio-{name}"));
     clear_unfinished(cache);
     if folder.join(UNPACKED).is_file() {
@@ -1135,13 +1162,9 @@ fn clear_unfinished(cache: &Path) {
         return;
     };
     for entry in entries.filter_map(std::result::Result::ok) {
-        let name = entry.file_name();
-        let unfinished = name
-            .to_str()
-            .is_some_and(|name| name.starts_with(".verovio-"));
         let made = entry.metadata().and_then(|it| it.modified()).ok();
         let age = made.and_then(|made| made.elapsed().ok());
-        if unfinished && age.is_some_and(|age| age.as_secs() > 300) {
+        if is_unfinished(&entry) && age.is_some_and(|age| age.as_secs() > 300) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
