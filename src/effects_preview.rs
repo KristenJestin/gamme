@@ -46,7 +46,7 @@ impl Show {
         (Show::Judged(Grade::Late), "late", "Late"),
         (Show::Judged(Grade::Missed), "missed", "Missed"),
         (Show::Judged(Grade::Wrong), "wrong", "Wrong"),
-        (Show::Combo, "combo", "Combo"),
+        (Show::Combo, "combo", "10 in a row"),
         (Show::Key, "key", "Key"),
         (Show::Run, "run", "A whole run"),
     ];
@@ -153,7 +153,6 @@ fn cues(show: Show, piece: &Timeline) -> Vec<Cue> {
         grade,
     };
     match show {
-        // A black key, so that its shake is seen beside those of the white ones.
         Show::Judged(Grade::Wrong) => vec![cue(0., 66, Some(Grade::Wrong))],
         Show::Judged(grade) => vec![cue(0., 64, Some(grade))],
         Show::Key => vec![cue(0., 64, None)],
@@ -412,15 +411,15 @@ mod tests {
             (plain.show, plain.effects, plain.at),
             (Show::Run, None, None)
         );
-        let still = parse("--show wrong --strength strong --only shake --at 60").unwrap();
-        assert_eq!(still.show, Show::Judged(Grade::Wrong));
-        let shake = Effects::new(Strength::Strong).only(Effect::Shake);
-        assert_eq!((still.effects, still.at), (Some(shake), Some(60.)));
+        let still = parse("--show combo --strength strong --only wave --at 60").unwrap();
+        assert_eq!(still.show, Show::Combo);
+        let wave = Effects::new(Strength::Strong).only(Effect::Wave);
+        assert_eq!((still.effects, still.at), (Some(wave), Some(60.)));
         for bad in [
             "--show",
             "--show all",
             "--strength huge",
-            "--only shake",
+            "--only wave",
             "--strength light --only confetti",
             "--at soon",
             "--at -1",
@@ -442,7 +441,7 @@ mod tests {
         let combo = shown("--show combo --at 100");
         let now = combo.still.unwrap();
         let step = combo.flashes.step(now).unwrap();
-        assert_eq!(step.text, "combo 10");
+        assert_eq!(step.text, "10 in a row");
         assert_eq!(now - step.at, Duration::from_millis(100));
         // A key judged missed was not struck.
         assert!(!shown("--show missed --at 50").lights.lit(64));
@@ -490,6 +489,6 @@ mod tests {
                 steps.push(step.text);
             }
         }
-        assert_eq!(steps, ["combo 10", "combo 25"]);
+        assert_eq!(steps, ["10 in a row", "25 in a row"]);
     }
 }

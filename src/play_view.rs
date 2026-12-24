@@ -198,6 +198,12 @@ fn best_words(figures: &Figures) -> Option<(String, bool)> {
     }
 }
 
+/// What the keys in a row are worth, under them: in the whole piece, where the points are compared.
+fn times_words(figures: &Figures) -> Option<String> {
+    let times = figures.row;
+    (figures.whole.is_some() && times > 1).then(|| format!("{times} times the points"))
+}
+
 /// The sentence and what goes with it.
 pub struct Coach {
     pub said: Said,
@@ -287,17 +293,22 @@ fn corners(figures: &Figures, window: &Window, cx: &App) -> [Stateful<Div>; 2] {
                 true => ink(crate::timeline::Hand::Right, &p),
                 false => p.text,
             };
-            corner("play-row", format!("{row} in a row")).child(figure(
-                row.to_string(),
-                "in a row",
-                hot,
-                air,
-            ))
+            corner("play-row", format!("{row} in a row"))
+                .text_right()
+                .child(figure(row.to_string(), "in a row", hot, air).justify_end())
+                .children(times_words(figures).map(|words| div().child(words)))
         }
-        (_, 2..) => {
-            let words = format!("Longest: {longest} in a row");
-            corner("play-row", words.clone()).child(words)
-        }
+        // A row that ended is said by the longest one, never by a zero.
+        (_, 2..) => corner("play-row", format!("Longest: {longest} in a row"))
+            .flex()
+            .gap(px(4.))
+            .child("Longest:")
+            .child(
+                div()
+                    .semibold()
+                    .text_color(p.text)
+                    .child(format!("{longest} in a row")),
+            ),
         _ => corner("play-row", String::new()),
     };
     [left, right.right(far)]
@@ -617,7 +628,7 @@ pub fn bar(bar: Bar, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
-    use super::{Best, Figures, best_words, hands_offered, speed_words, tries_words};
+    use super::{Best, Figures, best_words, hands_offered, speed_words, times_words, tries_words};
     use crate::practice::Playing;
 
     #[test]
@@ -649,6 +660,23 @@ mod tests {
             of(501, Some(Best::Of(500))),
             Some(("New best score".to_owned(), true))
         );
+    }
+
+    #[test]
+    fn a_long_row_says_what_it_is_worth_ten_times_at_most() {
+        let of = |row, whole| {
+            times_words(&Figures {
+                row,
+                whole,
+                ..Figures::default()
+            })
+        };
+        let whole = Some(Best::None);
+        assert_eq!(of(4, whole).as_deref(), Some("4 times the points"));
+        assert_eq!(of(50, whole).as_deref(), Some("10 times the points"));
+        assert_eq!(of(1, whole), None);
+        assert_eq!(of(0, whole), None, "a broken row says nothing of it");
+        assert_eq!(of(50, None), None, "a step has its own line");
     }
 
     #[test]

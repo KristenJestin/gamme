@@ -17,7 +17,7 @@
 //! The pure parts are [`most_missed`], [`rework`] and [`Summary::of`]; [`view`] draws them with
 //! the kit's components, the run's figures and its stars as the game's (`figures.rs`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use gpui_design_system::{
     Button, Icon, LabelledLine, Modal, Type as _, lines_block, palette, space,
@@ -57,9 +57,8 @@ impl Faults {
     }
 }
 
-/// The measures most missed in a run's `judgements`, heaviest first (see the module); none
-/// when nothing was missed, wrong or late.
-pub fn most_missed(judgements: &[Judgement]) -> Vec<Faults> {
+/// The measures of a run's `judgements` with a fault, in the order of play.
+fn faults_of(judgements: &[Judgement]) -> Vec<Faults> {
     let mut measures: BTreeMap<u32, Faults> = BTreeMap::new();
     for judgement in judgements {
         let faults = measures.entry(judgement.measure).or_insert_with(|| Faults {
@@ -73,10 +72,16 @@ pub fn most_missed(judgements: &[Judgement]) -> Vec<Faults> {
             Grade::Perfect | Grade::Good => {}
         }
     }
-    let mut faults: Vec<Faults> = measures
+    measures
         .into_values()
         .filter(|faults| faults.weight() > 0)
-        .collect();
+        .collect()
+}
+
+/// The measures most missed in a run's `judgements`, heaviest first (see the module); none
+/// when nothing was missed, wrong or late.
+pub fn most_missed(judgements: &[Judgement]) -> Vec<Faults> {
+    let mut faults = faults_of(judgements);
     // Stable: a tie keeps the order of play.
     faults.sort_by_key(|faults| std::cmp::Reverse(faults.weight()));
     faults.truncate(MOST_MISSED);
@@ -123,6 +128,10 @@ pub struct Summary {
     pub both: bool,
     pub stars: u8,
     pub missed: Vec<Faults>,
+    /// Every measure with a fault, in the order of play.
+    pub faults: Vec<Faults>,
+    /// How many of the piece's notes were struck in time, once at least, of how many it asks.
+    pub struck: (usize, usize),
     pub rework: Option<Plan>,
 }
 
@@ -139,7 +148,14 @@ impl Summary {
     ) -> Self {
         let feat = Feat::of(judgements, owed, aided, engraved);
         let missed = most_missed(judgements);
+        let struck: HashSet<usize> = judgements
+            .iter()
+            .filter(|judgement| judgement.grade != Grade::Missed)
+            .filter_map(|judgement| judgement.note)
+            .collect();
         Self {
+            faults: faults_of(judgements),
+            struck: (struck.len(), owed),
             standing: Tally::of(judgements).standing(),
             stars: stars::earned(&feat),
             rework: rework(&missed, feat.speed, offered),
@@ -554,6 +570,7 @@ mod tests {
                 &Outcome {
                     new_stars,
                     new_best,
+                    ..Outcome::default()
                 },
                 &summary,
             )
@@ -574,7 +591,7 @@ mod tests {
             best_text(
                 &Outcome {
                     new_stars: true,
-                    new_best: false
+                    ..Outcome::default()
                 },
                 &first
             )

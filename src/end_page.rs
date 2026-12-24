@@ -1,0 +1,1042 @@
+//! The end of a piece as a page (design §5.3 and §8.1): the points and what they are beside the best
+//! score, the stars and what earned them, the hardest bars, and one thing to do next. Without a piano
+//! nothing was counted: it says so, and offers what there is to hear.
+//!
+//! What it says is made of a run's [`Summary`] and of what the run did to what is kept ([`Outcome`]),
+//! both pure ([`Played::of`]); [`EndPage`] draws it over the play screen, and says what is asked
+//! ([`Do`]).
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_design_system::{Button, Icon, Type as _, icon, palette};
+use gpui_kit::*;
+
+use crate::display::{Air, BODY, Display as _, Face, SMALL, surface};
+use crate::excerpt::{Excerpt, ExcerptView};
+use crate::figures;
+use crate::icons;
+use crate::main_button::MainButton;
+use crate::piano_here::{self, NoPiano};
+use crate::play_view::speed_words;
+use crate::practice::Playing;
+use crate::progress::Outcome;
+use crate::run_end::{Faults, MOST_MISSED, Summary, measure_name};
+use crate::stars;
+use crate::tally::grouped;
+use crate::top_bar::TopBar;
+
+/// What the page asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Do {
+    /// The hardest bars, again and again, slower.
+    Practise,
+    /// The whole piece again, as it was played or heard.
+    Again,
+    /// The same at another speed, in percent.
+    AtSpeed(u32),
+    /// The piece again, these hands heard.
+    Hear(Playing),
+    /// Leave the piece.
+    Finish,
+    /// The chip of the piano.
+    Piano,
+    Connect,
+}
+
+type On = Rc<dyn Fn(Do, &mut Window, &mut App)>;
+
+/// A result: a figure over its words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Tile {
+    id: &'static str,
+    figure: String,
+    words: String,
+}
+
+/// What the bars most missed are called, and how much of the mistakes is theirs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Hard {
+    title: String,
+    share: String,
+}
+
+/// The end of a piece the player played.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Played {
+    /// The piece's stars, kept ones among them.
+    stars: u8,
+    new_best: bool,
+    title: String,
+    line: String,
+    tiles: Vec<Tile>,
+    /// What the next star asks, when it is not only a speed.
+    note: Option<&'static str>,
+    today: Option<String>,
+    hard: Option<Hard>,
+    main: (Do, String),
+    second: Option<(Do, String)>,
+}
+
+/// "at half speed", "at 75 % speed".
+fn at_speed(percent: u32) -> String {
+    let words = speed_words(percent);
+    let mut letters = words.chars();
+    let first = letters.next().map(|first| first.to_ascii_lowercase());
+    format!(
+        "at {}",
+        first.into_iter().chain(letters).collect::<String>()
+    )
+}
+
+/// "1 star", "2 stars".
+fn stars_words(stars: u8) -> String {
+    match stars {
+        1 => "1 star".to_owned(),
+        stars => format!("{stars} stars"),
+    }
+}
+
+/// "6 and 7", "3, 5 and 7".
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// The names of `bars`, as the score prints them, each once: what a repeat plays again is one bar.
+fn printed(bars: impl Iterator<Item = usize>, names: &[impl AsRef<str>]) -> Vec<String> {
+    let mut printed: Vec<String> = Vec::new();
+    for bar in bars {
+        let name = match names.get(bar) {
+            Some(name) => name.as_ref().to_owned(),
+            None => measure_name(bar, names),
+        };
+        printed.push(name);
+    }
+    printed
+}
+
+/// The hardest bars of the run, `names` those of the piece in the order of play; none when nothing was
+/// missed. The mistakes of a bar are counted each time it is played.
+fn hard(summary: &Summary, names: &[impl AsRef<str>]) -> Option<(Hard, usize)> {
+    let plan = summary.rework.as_ref()?;
+    let bars = printed(plan.measures.iter().copied(), names);
+    let of = |faults: &Faults| faults.missed + faults.wrong + faults.late;
+    let all: u32 = summary.faults.iter().map(of).sum();
+    let theirs: u32 = summary
+        .faults
+        .iter()
+        .filter(|faults| {
+            let one = printed(std::iter::once(faults.measure), names);
+            bars.contains(&one[0])
+        })
+        .map(of)
+        .sum();
+    let missed = summary.faults.iter().all(|it| it.wrong + it.late == 0);
+    let what = match (missed, all) {
+        (true, 1) => "missed note",
+        (true, _) => "missed notes",
+        (false, 1) => "mistake",
+        (false, _) => "mistakes",
+    };
+    let share = match (theirs == all, all) {
+        (true, 1) => format!("the only {what}"),
+        (true, _) => format!("all {all} {what}"),
+        (false, _) => format!("{theirs} of the {all} {what}"),
+    };
+    let title = match bars.len() {
+        1 => format!("Bar {} was the hardest", bars[0]),
+        _ => format!("Bars {} were the hardest", listed(&bars)),
+    };
+    Some((Hard { title, share }, bars.len()))
+}
+
+/// The line under the points: what they are beside the best score, or why they are not.
+fn line(summary: &Summary, kept: Option<&Outcome>) -> String {
+    let (score, speed) = (summary.standing.score, at_speed(summary.feat.speed));
+    let Some(kept) = kept else {
+        return format!("You played it {speed}.");
+    };
+    if !kept.counted {
+        return match () {
+            () if score == 0 => "Play it again whenever you like.",
+            () if summary.feat.waited => "A best score is kept when the music does not wait.",
+            () if !summary.both => "A best score is kept when you play both hands.",
+            () => "A best score is kept for the whole piece, from its first note.",
+        }
+        .to_owned();
+    }
+    match kept.before {
+        None => format!("Your first score {speed}."),
+        Some(best) if score > best => format!(
+            "{} more than your last best, {speed}.",
+            grouped(score - best)
+        ),
+        Some(best) if score == best => format!("The same as your best {speed}."),
+        Some(best) => format!("Your best {speed} is {}.", grouped(best)),
+    }
+}
+
+/// The piece's stars, and what earned them or what the first one asks.
+fn star_tile(summary: &Summary, stars: u8) -> Tile {
+    let feat = &summary.feat;
+    let (figure, words) = match (stars, summary.stars) {
+        (0, _) => (
+            "No star yet".to_owned(),
+            match () {
+                () if feat.waited => "the music does not wait for a star".to_owned(),
+                () if !feat.whole => "a star is for the whole piece".to_owned(),
+                () if feat.speed < stars::SPEEDS[0] => "the first is at half speed".to_owned(),
+                () => "the first is 9 notes in 10 on time".to_owned(),
+            },
+        ),
+        (stars, now) if now == stars => {
+            let speed = speed_words(stars::SPEEDS[usize::from(stars) - 1]);
+            let speed = speed.to_lowercase();
+            (
+                stars_words(stars),
+                format!("{speed}, 9 notes in 10 on time"),
+            )
+        }
+        (stars, _) => (
+            format!("{}, kept", stars_words(stars)),
+            "stars are never lost".to_owned(),
+        ),
+    };
+    Tile {
+        id: "end-stars",
+        figure,
+        words,
+    }
+}
+
+impl Played {
+    /// The end of the run `summary`, `names` the bars as the score prints them, in the order of play;
+    /// `kept` what the run did to what is kept of the piece, none when nothing is; `today` the day's
+    /// minutes and whether its goal is reached, none without a goal.
+    pub fn of(
+        summary: &Summary,
+        names: &[impl AsRef<str>],
+        kept: Option<&Outcome>,
+        today: Option<(String, bool)>,
+    ) -> Self {
+        let (score, feat) = (summary.standing.score, &summary.feat);
+        let stars = summary.stars;
+        let (struck, owed) = summary.struck;
+        let longest = summary.standing.best_combo;
+        let mut tiles = Vec::new();
+        if struck < usize::MAX {
+            tiles.push(Tile {
+                id: "end-notes",
+                figure: format!("{struck} of {owed}"),
+                words: "notes played".to_owned(),
+            });
+        }
+        // Never a zero.
+        if longest > 1 {
+            tiles.push(Tile {
+                id: "end-row",
+                figure: longest.to_string(),
+                words: "right keys in a row".to_owned(),
+            });
+        }
+        tiles.push(star_tile(summary, stars));
+
+        // The star after the one this run earned, at the speed it asks.
+        let beaten = kept.is_none_or(|kept| kept.before.is_none_or(|best| score > best));
+        let most = if feat.engraved {
+            stars::MOST
+        } else {
+            stars::MOST - 1
+        };
+        let next = (summary.stars > 0 && summary.stars == stars && stars < most)
+            .then(|| stars::SPEEDS[usize::from(stars)]);
+        let faster = next
+            .filter(|&speed| beaten && speed > feat.speed)
+            .map(|speed| {
+                let speed_said = match speed {
+                    100 => "full speed".to_owned(),
+                    speed => format!("{speed} % speed"),
+                };
+                (
+                    Do::AtSpeed(speed),
+                    format!("Try {speed_said}, for star {}", stars + 1),
+                )
+            });
+        let again = (Do::Again, "Play it all again".to_owned());
+        let hard = hard(summary, names);
+        let (main, second) = match (&hard, faster) {
+            (Some((_, bars)), faster) => {
+                let bars = match bars {
+                    1 => "this bar",
+                    2 => "these two bars",
+                    _ => "these three bars",
+                };
+                (
+                    (Do::Practise, format!("Practise {bars}")),
+                    Some(faster.unwrap_or(again)),
+                )
+            }
+            (None, Some(faster)) => (faster, Some(again)),
+            (None, None) => (again, None),
+        };
+        Self {
+            stars,
+            new_best: kept.is_some_and(|kept| kept.counted),
+            title: match score {
+                0 => "That was the whole piece".to_owned(),
+                score => format!("{} points", grouped(score)),
+            },
+            line: line(summary, kept),
+            tiles,
+            note: (next == Some(stars::SPEEDS[2]))
+                .then_some("Star 3 is played on the music alone, without the falling notes."),
+            today: today.map(|(minutes, reached)| match reached {
+                true => format!("Daily goal reached: {minutes}"),
+                false => format!("Daily goal: {minutes}"),
+            }),
+            hard: hard.map(|(hard, _)| hard),
+            main,
+            second,
+        }
+    }
+}
+
+/// The end of a piece heard without a piano, `heard` the hands it was heard with.
+fn hear_next(heard: Playing, both: bool) -> Option<(Do, &'static str)> {
+    // A piece written for one hand has no other to hear.
+    both.then_some(match heard {
+        Playing::Both | Playing::Listen => (Do::Hear(Playing::Right), "Hear the right hand alone"),
+        Playing::Right => (Do::Hear(Playing::Left), "Hear the left hand alone"),
+        Playing::Left => (Do::Hear(Playing::Both), "Hear both hands"),
+    })
+}
+
+/// What the page is about.
+pub enum End {
+    Played(Played),
+    /// Heard, with no piano: the hands it was heard with, and whether the piece is written for both.
+    Heard {
+        heard: Playing,
+        both: bool,
+    },
+}
+
+/// The hardest bars, made when they are first shown.
+pub type Bars = Rc<dyn Fn(&App) -> Vec<Excerpt>>;
+
+#[derive(IntoElement)]
+pub struct EndPage {
+    end: End,
+    /// Where the way back goes, as the play screen says it.
+    back: &'static str,
+    bars: Option<Bars>,
+    /// What could not be saved.
+    unsaved: Option<AnyElement>,
+    on: On,
+}
+
+/// The music of the hardest bars, kept from one frame to the next.
+struct Music {
+    bars: Vec<Arc<Excerpt>>,
+    views: [Entity<ExcerptView>; MOST_MISSED],
+}
+
+const TITLE: [Face; 4] = [
+    Face(34., 40.),
+    Face(34., 42.),
+    Face(44., 52.),
+    Face(56., 64.),
+];
+const LINE: [Face; 4] = [
+    Face(16., 24.),
+    Face(16., 24.),
+    Face(18., 27.),
+    Face(20., 30.),
+];
+
+/// The room of the page's column, and that of the music in it: its width and its height.
+const COLUMN: [f32; 4] = [764., 764., 820., 1_016.];
+const MUSIC: [f32; 4] = [104., 104., 130., 168.];
+/// What is left at each side of the music in its card.
+const INSIDE: f32 = 24.;
+
+impl EndPage {
+    pub fn new(
+        end: End,
+        back: &'static str,
+        on: impl Fn(Do, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            end,
+            back,
+            bars: None,
+            unsaved: None,
+            on: Rc::new(on),
+        }
+    }
+
+    /// The music of the hardest bars; none for a piece without a score.
+    pub fn bars(mut self, bars: Option<Bars>) -> Self {
+        self.bars = bars;
+        self
+    }
+
+    pub fn unsaved(mut self, unsaved: Option<AnyElement>) -> Self {
+        self.unsaved = unsaved;
+        self
+    }
+}
+
+/// The large words of the page and the line under them.
+fn words(title: String, line: String, air: Air, cx: &App) -> [Stateful<Div>; 2] {
+    let p = palette(cx);
+    let (title, line) = (SharedString::from(title), SharedString::from(line));
+    [
+        div()
+            .id("end-title")
+            .aria_label(title.clone())
+            .face(air.pick(TITLE))
+            .semibold()
+            .text_color(p.text)
+            .child(title)
+            .test_support(),
+        div()
+            .id("end-line")
+            .aria_label(line.clone())
+            .mt(px(air.pick([2., 4., 6., 8.])))
+            .face(air.pick(LINE))
+            .text_color(p.mute)
+            .child(line)
+            .test_support(),
+    ]
+}
+
+fn tile(tile: Tile, air: Air, cx: &App) -> AnyElement {
+    let p = palette(cx);
+    let said = SharedString::from(format!("{} {}", tile.figure, tile.words));
+    div()
+        .id(tile.id)
+        .aria_label(said)
+        .flex_none()
+        .min_w(px(air.pick([190., 190., 190., 240.])))
+        .px(px(16.))
+        .py(px(air.pick([6., 7., 12., 14.])))
+        .rounded(px(16.))
+        .bg(surface(&p))
+        .border_1()
+        .border_color(p.line)
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(
+            div()
+                .face(air.pick([
+                    Face(20., 27.),
+                    Face(20., 27.),
+                    Face(24., 32.),
+                    Face(30., 38.),
+                ]))
+                .semibold()
+                .text_color(p.text)
+                .child(tile.figure),
+        )
+        .child(div().face(SMALL).text_color(p.mute).child(tile.words))
+        .test_support()
+        .into_any_element()
+}
+
+impl EndPage {
+    fn asks(on: &On, what: Do) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let on = on.clone();
+        move |_, window, cx| on(what, window, cx)
+    }
+
+    /// The row of what can be done now: the main thing, another, and leaving the piece.
+    fn acts(on: &On, main: (Do, String), second: Option<(Do, String)>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .child(MainButton::new("end-main", main.1).on_click(Self::asks(on, main.0)))
+            .children(second.map(|(what, words)| {
+                Button::secondary("end-second", words).on_click(Self::asks(on, what))
+            }))
+            .child(Button::secondary("end-finish", "Finish").on_click(Self::asks(on, Do::Finish)))
+    }
+
+    /// The card of the hardest bars.
+    fn hard(hard: Hard, bars: Option<Bars>, window: &mut Window, cx: &mut App) -> AnyElement {
+        let (p, air) = (palette(cx), Air::of(window));
+        let music = bars.map(|bars| {
+            window.use_keyed_state("end-music", cx, |_, cx| Music {
+                bars: bars(cx).into_iter().map(Arc::new).collect(),
+                views: std::array::from_fn(|_| cx.new(|_| ExcerptView::default())),
+            })
+        });
+        let music = music.map(|music| {
+            let music = music.read(cx);
+            let views: Vec<_> = music
+                .bars
+                .iter()
+                .cloned()
+                .zip(music.views.iter().cloned())
+                .collect();
+            let gap = 16.;
+            let count = views.len().max(1) as f32;
+            let column = air
+                .pick(COLUMN)
+                .min(f32::from(window.viewport_size().width) - 56.);
+            let wide = (column - 2. * INSIDE - gap * (count - 1.)) / count;
+            let room = (wide, air.pick(MUSIC));
+            div()
+                .mt(px(air.pick([4., 8., 14., 18.])))
+                .w_full()
+                .flex()
+                .gap(px(gap))
+                .children(views.into_iter().map(|(bars, view)| {
+                    view.update(cx, |view, _| view.show(Some(bars), room));
+                    div().flex_1().min_w_0().child(view)
+                }))
+        });
+        let title = SharedString::from(hard.title);
+        div()
+            .id("end-hard")
+            .w_full()
+            .px(px(INSIDE))
+            .py(px(air.pick([10., 14., 20., 20.])))
+            .rounded(px(22.))
+            .bg(surface(&p))
+            .border_1()
+            .border_color(p.line)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .id("end-hard-title")
+                            .aria_label(title.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_left()
+                            .face(Face(17., 24.))
+                            .semibold()
+                            .text_color(p.text)
+                            .child(title)
+                            .test_support(),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .face(BODY)
+                            .text_color(p.mute)
+                            .child(hard.share),
+                    ),
+            )
+            .children(music)
+            .test_support()
+            .into_any_element()
+    }
+
+    fn played(
+        played: Played,
+        bars: Option<Bars>,
+        on: &On,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Div {
+        let (p, air) = (palette(cx), Air::of(window));
+        let stars_said = format!("{} of {} stars", played.stars, stars::MOST);
+        let stars = div()
+            .id("end-star-row")
+            .aria_label(SharedString::from(stars_said))
+            .flex()
+            .items_center()
+            .gap(px(air.pick([18., 18., 20., 24.])))
+            .mb(px(air.pick([6., 14., 18., 20.])))
+            .children(figures::stars_of(
+                played.stars,
+                air.pick([42., 44., 48., 54.]),
+                cx,
+            ))
+            .test_support();
+        let new_best = played.new_best.then(|| {
+            div()
+                .id("end-new-best")
+                .aria_label("New best score")
+                .px(px(12.))
+                .py(px(2.))
+                .rounded_full()
+                .bg(p.ok_bg)
+                .face(Face(14., 22.))
+                .semibold()
+                .text_color(p.ok)
+                .child("New best score")
+                .test_support()
+        });
+        let small = |id: &'static str, words: SharedString| {
+            div()
+                .id(id)
+                .aria_label(words.clone())
+                .mt(px(air.pick([6., 8., 10., 10.])))
+                .face(SMALL)
+                .text_color(p.mute)
+                .child(words)
+                .test_support()
+        };
+        let tiles: Vec<AnyElement> = played
+            .tiles
+            .into_iter()
+            .map(|one| tile(one, air, cx))
+            .collect();
+        let note = played.note.map(|note| small("end-note", note.into()));
+        let today = played.today.map(|today| small("end-today", today.into()));
+        let hard = played.hard.map(|hard| Self::hard(hard, bars, window, cx));
+        let gap = px(air.pick([12., 16., 22., 26.]));
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(stars)
+            .children(new_best)
+            .children(words(played.title, played.line, air, cx))
+            .child(
+                div()
+                    .mt(px(air.pick([10., 12., 18., 20.])))
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(14.))
+                    .children(tiles),
+            )
+            .children(note)
+            .child(div().h(gap))
+            .children(hard.map(|hard| div().w_full().mb(gap).child(hard)))
+            .child(Self::acts(on, played.main, played.second))
+            .children(today)
+    }
+
+    fn heard(heard: Playing, both: bool, on: &On, window: &Window, cx: &App) -> Div {
+        let (p, air) = (palette(cx), Air::of(window));
+        let again = (Do::Again, "Listen again".to_owned());
+        let (main, second) = match hear_next(heard, both) {
+            Some((what, words)) => ((what, words.to_owned()), Some(again)),
+            None => (again, None),
+        };
+        let connect = on.clone();
+        let said = "No piano was connected, so there are no points and no stars.";
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(
+                div()
+                    .size(px(54.))
+                    .mb(px(10.))
+                    .rounded_full()
+                    .bg(p.card2)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(icons::LISTEN).size(px(26.)).text_color(p.text)),
+            )
+            .children(words(
+                "That was the whole piece".to_owned(),
+                said.to_owned(),
+                air,
+                cx,
+            ))
+            .child(div().h(px(air.pick([20., 26., 30., 34.]))))
+            .child(Self::acts(on, main, second))
+            .child(
+                div()
+                    .w_full()
+                    .mt(px(air.pick([20., 28., 32., 36.])))
+                    .text_left()
+                    .child(NoPiano::new(
+                        "Ready to try it yourself? Plug your piano in: it is found on its own.",
+                        move |window, cx| connect(Do::Connect, window, cx),
+                    )),
+            )
+    }
+}
+
+impl RenderOnce for EndPage {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (p, air) = (palette(cx), Air::of(window));
+        let Self {
+            end,
+            back,
+            bars,
+            unsaved,
+            on,
+        } = self;
+        let chip = on.clone();
+        let top = TopBar::default()
+            .back(
+                Button::quiet("end-back", back)
+                    .leading(Icon::Previous)
+                    .on_click(Self::asks(&on, Do::Finish)),
+            )
+            .children(piano_here::chip(
+                false,
+                move |window, cx| chip(Do::Piano, window, cx),
+                cx,
+            ));
+        let content = match end {
+            End::Played(played) => Self::played(played, bars, &on, window, cx),
+            End::Heard { heard, both } => Self::heard(heard, both, &on, window, cx),
+        };
+        div()
+            .id("play-end")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(p.bg)
+            .child(
+                div()
+                    .min_h_full()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(top)
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .text_center()
+                            .px(px(28.))
+                            .pb(px(air.pick([14., 24., 40., 64.])))
+                            .child(
+                                content
+                                    .w_full()
+                                    .max_w(px(air.pick(COLUMN)))
+                                    .children(unsaved),
+                            ),
+                    ),
+            )
+            .test_support()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_design_system::{Identity, Theme};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+        VisualTestContext, Window, div,
+    };
+
+    use super::{Do, End, EndPage, Hard, Played, at_speed, hear_next};
+    use crate::doc_page::testing::{SIZES, click_the_last};
+    use crate::judge::{Grade, Judgement};
+    use crate::practice::Playing;
+    use crate::progress::Outcome;
+    use crate::run_end::Summary;
+    use crate::stars;
+    use crate::theme;
+
+    use Grade::{Late, Missed, Perfect, Wrong};
+
+    fn judged(grade: Grade, note: usize, measure: u32, speed: f64) -> Judgement {
+        Judgement {
+            grade,
+            key: 60,
+            note: (grade != Wrong).then_some(note),
+            measure,
+            pass: 0,
+            offset_ms: None,
+            timed: true,
+            speed,
+            at_ms: note as f64 * 500.,
+        }
+    }
+
+    /// Twenty bars of two notes at `speed`, those of `faults` as they are said there.
+    fn run(speed: f64, faults: &[(usize, Grade)]) -> Vec<Judgement> {
+        (0..40)
+            .map(|note| {
+                let fault = faults.iter().find(|(at, _)| *at == note);
+                let grade = fault.map_or(Perfect, |(_, grade)| *grade);
+                judged(grade, note, (note / 2) as u32, speed)
+            })
+            .collect()
+    }
+
+    fn summary(run: &[Judgement]) -> Summary {
+        Summary::of(run, 40, true, true, true, &[25, 50])
+    }
+
+    fn names() -> Vec<String> {
+        (1..=20).map(|n| n.to_string()).collect()
+    }
+
+    /// What the run did to a piece whose best at its speed was `before`, and which had `stars`.
+    fn kept(summary: &Summary, before: Option<u64>, stars: u8) -> Outcome {
+        Outcome {
+            new_stars: summary.stars > stars,
+            new_best: before.is_some_and(|best| summary.standing.score > best),
+            counted: true,
+            before,
+            stars: stars.max(summary.stars),
+        }
+    }
+
+    fn ends(run: &[Judgement], before: Option<u64>, stars: u8) -> Played {
+        let summary = summary(run);
+        let kept = kept(&summary, before, stars);
+        Played::of(&summary, &names(), Some(&kept), None)
+    }
+
+    #[test]
+    fn a_best_score_beaten_is_said_with_what_it_is_beaten_by() {
+        let run = run(0.5, &[(10, Missed), (12, Missed)]);
+        let score = summary(&run).standing.score;
+        let end = ends(&run, Some(score - 1_200), 0);
+        assert!(end.new_best);
+        assert_eq!(
+            end.line,
+            "1\u{202f}200 more than your last best, at half speed."
+        );
+        // A first one beats nothing.
+        let first = ends(&run, None, 0);
+        assert!(!first.new_best);
+        assert_eq!(first.line, "Your first score at half speed.");
+    }
+
+    #[test]
+    fn a_best_score_not_beaten_is_said_with_what_is_left_to_it() {
+        let run = run(0.5, &[(10, Missed), (12, Missed)]);
+        let score = summary(&run).standing.score;
+        let end = ends(&run, Some(score + 1_200), 1);
+        assert!(!end.new_best);
+        assert!(end.line.starts_with("Your best at half speed is still "));
+        assert!(end.line.ends_with(": 1\u{202f}200 to go."), "{}", end.line);
+        assert_eq!(end.second.unwrap().0, Do::Again, "not faster yet");
+        assert_eq!(
+            ends(&run, Some(score), 1).line,
+            "The same as your best at half speed."
+        );
+    }
+
+    #[test]
+    fn a_run_no_best_score_is_kept_of_says_why() {
+        let run = run(0.5, &[]);
+        let whole = summary(&run);
+        let line = |change: &dyn Fn(&mut Summary)| {
+            let mut summary = whole.clone();
+            change(&mut summary);
+            let none = Outcome::default();
+            Played::of(&summary, &names(), Some(&none), None).line
+        };
+        assert!(line(&|it| it.feat.waited = true).contains("does not wait"));
+        assert!(line(&|it| it.both = false).contains("both hands"));
+        assert!(line(&|it| it.feat.whole = false).contains("the whole piece"));
+        // A file opened from elsewhere: nothing is kept of it.
+        let end = Played::of(&whole, &names(), None, None);
+        assert_eq!(end.line, "You played it at half speed.");
+    }
+
+    #[test]
+    fn the_hardest_bars_are_what_to_do_next() {
+        let faults = [(10, Missed), (11, Missed), (12, Missed), (13, Missed)];
+        let end = ends(&run(0.5, &faults), None, 0);
+        let hard = |title: &str, share: &str| {
+            Some(Hard {
+                title: title.to_owned(),
+                share: share.to_owned(),
+            })
+        };
+        assert_eq!(
+            end.hard,
+            hard("Bars 6 and 7 were the hardest", "all 4 missed notes")
+        );
+        assert_eq!(
+            end.main,
+            (Do::Practise, "Practise these two bars".to_owned())
+        );
+        assert_eq!(
+            end.second,
+            Some((Do::AtSpeed(75), "Try 75 % speed, for star 2".to_owned()))
+        );
+        // Among more, of every kind, their share is said.
+        let more = [
+            (2, Late),
+            (10, Missed),
+            (11, Missed),
+            (20, Late),
+            (30, Late),
+        ];
+        let end = ends(&run(0.5, &more), None, 0);
+        assert_eq!(end.hard.unwrap().share, "4 of the 5 mistakes");
+        let one = ends(&run(0.5, &[(10, Missed)]), None, 0);
+        assert_eq!(
+            one.hard,
+            hard("Bar 6 was the hardest", "the only missed note")
+        );
+        assert_eq!(one.main.1, "Practise this bar");
+    }
+
+    #[test]
+    fn a_bar_a_repeat_plays_again_is_named_once_with_all_its_mistakes() {
+        let run = run(0.5, &[(10, Missed), (30, Missed)]);
+        // Bars 1 to 10, twice.
+        let names: Vec<String> = (0..20).map(|n| (n % 10 + 1).to_string()).collect();
+        let end = Played::of(&summary(&run), &names, None, None);
+        let hard = end.hard.unwrap();
+        assert_eq!(hard.title, "Bar 6 was the hardest");
+        assert_eq!(hard.share, "all 2 missed notes");
+        assert_eq!(end.main.1, "Practise this bar");
+    }
+
+    #[test]
+    fn the_stars_are_said_with_what_earned_them_and_never_lost() {
+        assert_eq!(stars::ACCURACY, 90, "9 notes in 10");
+        let star = |end: &Played| {
+            let tile = end.tiles.last().unwrap();
+            (end.stars, tile.figure.clone(), tile.words.clone())
+        };
+        let clean = ends(&run(0.75, &[]), None, 0);
+        let earned = "75 % speed, 9 notes in 10 on time".to_owned();
+        assert_eq!(star(&clean), (2, "2 stars".to_owned(), earned));
+        // Nothing to practise: the next star, and what it asks beside its speed.
+        assert_eq!(
+            clean.main,
+            (Do::AtSpeed(100), "Try full speed, for star 3".to_owned())
+        );
+        assert!(clean.note.is_some());
+        let faults: Vec<_> = (0..20).map(|note| (note, Missed)).collect();
+        let worse = ends(&run(0.75, &faults), None, 2);
+        let lost = "stars are never lost".to_owned();
+        assert_eq!(star(&worse), (2, "2 stars, kept".to_owned(), lost));
+        let none = ends(&run(0.75, &faults), None, 0);
+        assert_eq!(star(&none).1, "No star yet");
+        // The music alone at full speed: there is no other.
+        let all = Summary::of(&run(1., &[]), 40, true, false, true, &[25, 50]);
+        let end = Played::of(&all, &names(), Some(&kept(&all, None, 0)), None);
+        assert_eq!((end.stars, end.main.0, end.second), (3, Do::Again, None));
+        assert_eq!(end.note, None);
+    }
+
+    #[test]
+    fn no_result_is_a_zero() {
+        let faults: Vec<_> = (0..40).map(|note| (note, Missed)).collect();
+        let end = ends(&run(0.5, &faults), None, 0);
+        assert_eq!(end.title, "That was the whole piece");
+        for tile in &end.tiles {
+            assert!(!tile.figure.starts_with('0'), "{tile:?}");
+        }
+        let end = ends(&run(0.5, &[(39, Missed)]), None, 0);
+        assert_eq!(end.tiles[0].figure, "39 of 40");
+        assert_eq!(end.tiles[1].figure, "39");
+        assert_eq!(at_speed(75), "at 75 % speed");
+    }
+
+    #[test]
+    fn without_a_piano_there_is_another_way_to_hear_it() {
+        let next = |heard| hear_next(heard, true).unwrap().0;
+        assert_eq!(next(Playing::Both), Do::Hear(Playing::Right));
+        assert_eq!(next(Playing::Right), Do::Hear(Playing::Left));
+        assert_eq!(next(Playing::Left), Do::Hear(Playing::Both));
+        assert_eq!(hear_next(Playing::Right, false), None);
+    }
+
+    /// The page alone in a window, and what it asked.
+    struct Shown {
+        end: Box<dyn Fn() -> End>,
+        asked: Rc<RefCell<Vec<Do>>>,
+    }
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let asked = self.asked.clone();
+            let on = move |what, _: &mut Window, _: &mut gpui_kit::App| {
+                asked.borrow_mut().push(what);
+            };
+            div()
+                .size_full()
+                .child(EndPage::new((self.end)(), "Home", on))
+        }
+    }
+
+    fn shown(
+        end: impl Fn() -> End + 'static,
+        cx: &mut TestAppContext,
+    ) -> (Rc<RefCell<Vec<Do>>>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let heard = asked.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Shown {
+            end: Box::new(end),
+            asked: heard,
+        });
+        cx.run_until_parked();
+        (asked, cx)
+    }
+
+    fn there(cx: &mut VisualTestContext, id: &'static str) -> bool {
+        cx.update(|window, _| window.try_find(id).is_some())
+    }
+
+    #[gpui_kit::test]
+    fn the_end_of_a_run_is_in_reach_to_its_last_control(cx: &mut TestAppContext) {
+        let faults = [(10, Missed), (12, Missed)];
+        let score = summary(&run(0.5, &faults)).standing.score;
+        let end = move || End::Played(ends(&run(0.5, &faults), Some(score - 100), 0));
+        let (asked, cx) = shown(end, cx);
+        for size in SIZES {
+            click_the_last(cx, size, "end-finish");
+            for (id, what) in [("end-main", Do::Practise), ("end-second", Do::AtSpeed(75))] {
+                cx.update(|window, cx| window.click(id, cx));
+                assert_eq!(asked.borrow().last(), Some(&what), "{size:?}");
+            }
+            assert!(there(cx, "end-new-best") && there(cx, "end-hard"));
+        }
+        assert_eq!(asked.borrow()[0], Do::Finish);
+    }
+
+    #[gpui_kit::test]
+    fn the_end_without_a_piano_counts_nothing_and_leads_to_one(cx: &mut TestAppContext) {
+        let end = || End::Heard {
+            heard: Playing::Both,
+            both: true,
+        };
+        let (asked, cx) = shown(end, cx);
+        for size in SIZES {
+            click_the_last(cx, size, "no-piano-connect");
+            assert_eq!(asked.borrow().last(), Some(&Do::Connect));
+            for (id, what) in [
+                ("end-main", Do::Hear(Playing::Right)),
+                ("end-second", Do::Again),
+                ("end-finish", Do::Finish),
+            ] {
+                cx.update(|window, cx| window.click(id, cx));
+                assert_eq!(asked.borrow().last(), Some(&what), "{size:?}");
+            }
+            for id in ["end-star-row", "end-notes", "end-row", "end-stars"] {
+                assert!(!there(cx, id), "{id}");
+            }
+        }
+    }
+}

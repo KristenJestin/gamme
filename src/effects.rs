@@ -4,18 +4,18 @@
 //!
 //! - **Perfect**: the key whitens under a column of light, sparks burst from it (fewer for good
 //!   and late, in their colour), its word pops up and falls back.
-//! - **Combo**: at each step (10, 25, 50...) the count pops over the keys, and a wave runs along
-//!   them from their middle.
-//! - **Wrong and missed**, kept light: the wrong key shakes once, aside and back, under a low red mist; a missed
-//!   note leaves a little grey dust.
+//! - **Keys in a row**: at each step (10, 25, 50...) the count pops over the keys, and a wave runs along
+//!   them from their middle. From the third on, each lights the edge of the keys, more as the row grows.
+//! - **Wrong and missed**: nothing. The key's colour and its word say it (`falling.rs`), and the row's
+//!   light goes: a row that ends is no punishment.
 //! - **Keys**: a key the player strikes springs back once before it settles, and puffs.
 //!
 //! Every effect is a pure function of what is on screen already and of its age: the flashes
 //! (`flash.rs`), the keys struck (`keyboard.rs`) and the frame's instant. Nothing is simulated,
 //! kept or allocated from one frame to the next, and nothing here reaches the clock, the judge or
 //! the audio. The quads of a frame are at most [`MOST`], the newest judgements served first. Each
-//! effect plays once, within the life of its flash ([`FLASH`]), which already has the play screen
-//! draw every frame; a key struck asks for its own frames ([`moving`]).
+//! effect plays once, within the life of its flash ([`crate::flash::FLASH`]) or of its row ([`ROW`]), which already have
+//! the play screen draw every frame; a key struck asks for its own frames ([`moving`]).
 
 use std::time::Instant;
 
@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use crate::config;
 use crate::falling::{LIP, Layout, Rect, Shape};
-use crate::flash::{FLASH, Flash, Flashes, Inks};
+use crate::flash::{Flash, Flashes, Inks, ROW};
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights};
 use crate::theme;
@@ -88,24 +88,20 @@ pub enum Effect {
     Pop,
     Counter,
     Wave,
-    Shake,
-    Mist,
-    Dust,
+    Edge,
     Bounce,
     Puff,
 }
 
 impl Effect {
-    /// By kind: perfect, combo, wrong and missed, keys.
-    pub const ALL: [Effect; 10] = [
+    /// By kind: perfect, keys in a row, keys.
+    pub const ALL: [Effect; 8] = [
         Effect::Glow,
         Effect::Burst,
         Effect::Pop,
         Effect::Counter,
         Effect::Wave,
-        Effect::Shake,
-        Effect::Mist,
-        Effect::Dust,
+        Effect::Edge,
         Effect::Bounce,
         Effect::Puff,
     ];
@@ -117,9 +113,7 @@ impl Effect {
             Effect::Pop => "pop",
             Effect::Counter => "counter",
             Effect::Wave => "wave",
-            Effect::Shake => "shake",
-            Effect::Mist => "mist",
-            Effect::Dust => "dust",
+            Effect::Edge => "edge",
             Effect::Bounce => "bounce",
             Effect::Puff => "puff",
         }
@@ -135,11 +129,9 @@ impl Effect {
             Effect::Glow => "Perfect: light on the key",
             Effect::Burst => "Perfect, good, late: particles",
             Effect::Pop => "Perfect: the word pops",
-            Effect::Counter => "Combo: the count pops",
-            Effect::Wave => "Combo: a wave on the keys",
-            Effect::Shake => "Wrong: the key shakes",
-            Effect::Mist => "Wrong: a red mist",
-            Effect::Dust => "Missed: grey dust",
+            Effect::Counter => "In a row: the count pops",
+            Effect::Wave => "In a row: a wave on the keys",
+            Effect::Edge => "In a row: the edge of the keys lights up",
             Effect::Bounce => "Keys: a small bounce",
             Effect::Puff => "Keys: a puff",
         }
@@ -211,16 +203,6 @@ impl Effects {
         self.level([0.25, 0.45, 0.65]) * (1. - ms / 90.)
     }
 
-    /// How many pixels aside the key of `flash` is at `now`: a wrong key shakes once, and is still.
-    pub fn shake(self, flash: &Flash, now: Instant) -> f32 {
-        if flash.grade != Grade::Wrong || !self.draws(Effect::Shake) {
-            return 0.;
-        }
-        let swings = self.level([[4., 0.], [4., -4.], [8., -8.]]);
-        let at = (flash.ms(now) / 60.) as usize;
-        swings.get(at).copied().unwrap_or(0.)
-    }
-
     /// How many pixels a key held down stands above its lowest, `ms` after it was struck: it goes
     /// down at once, springs back, and settles.
     pub fn bounce(self, ms: Option<f32>) -> f32 {
@@ -248,7 +230,7 @@ impl Effects {
             text: step.text,
             size: self.level([18., 28., 40.]),
             rise: (self.level([8., 16., 24.]) * pop(ms)).round(),
-            opacity: fade(ms / (FLASH.as_secs_f32() * 1e3)),
+            opacity: fade(ms / ROW_MS),
         })
     }
 }
@@ -359,6 +341,9 @@ fn roll(seed: u32, n: u32) -> f32 {
     (x >> 8) as f32 / (1 << 24) as f32
 }
 
+/// [`ROW`] in ms.
+const ROW_MS: f32 = ROW.as_millis() as f32;
+
 /// How long a key struck moves and puffs, in ms.
 const STRUCK_MS: f32 = 220.;
 
@@ -455,24 +440,14 @@ impl<Q: FnMut(Shape)> Brush<'_, Q> {
         }
     }
 
-    /// Dust raised from the key of a note that was missed.
-    fn dust(&mut self, effects: Effects, flash: &Flash, ms: f32, inks: &Inks) {
-        let count: u32 = effects.level([3, 5, 8]);
-        let life = effects.level([320., 400., 480.]);
-        if ms >= life {
-            return;
-        }
-        let (x, w) = self.layout.key(flash.key);
-        let left = 1. - ms / life;
-        for n in 0..count {
-            let dice = [0, 1].map(|of| roll(flash.seed, n * 2 + of));
-            self.spark(
-                x + w * (0.1 + 0.8 * dice[0]),
-                (8. + 20. * dice[1]) * (1. - left * left),
-                4.,
-                inks.get(flash.grade).opacity(fade(ms / life)),
-            );
-        }
+    /// The edge of the keys, lit by `count` keys in a row, `ms` after the last of them.
+    fn edge(&mut self, effects: Effects, count: u32, ms: f32) {
+        let high = effects.level([2., 3., 4.]);
+        let bright = 0.75 * count.min(1) as f32 * fade((ms / ROW_MS).min(1.));
+        let left = self.layout.left.round().max(0.);
+        let wide = self.layout.across().floor().min(self.layout.wide - left);
+        let rect = Rect::new(left, self.layout.area - high, wide.floor(), high);
+        self.put(Shape::plain(rect, hex(theme::ACCENT).opacity(bright)));
     }
 
     /// Sparks aside from a key just struck.
@@ -502,7 +477,7 @@ impl<Q: FnMut(Shape)> Brush<'_, Q> {
 
     /// A wave of light along the keys, from their middle to both ends, once.
     fn wave(&mut self, effects: Effects, ms: f32) {
-        let life = effects.level([300., 380., 460.]);
+        let life = ROW_MS;
         if ms >= life {
             return;
         }
@@ -552,6 +527,10 @@ pub fn draw(
         left: MOST,
         quad,
     };
+    if let Some((count, at)) = flashes.row(now).filter(|_| effects.draws(Effect::Edge)) {
+        let ms = now.saturating_duration_since(at).as_secs_f32() * 1e3;
+        brush.edge(effects, count, ms);
+    }
     if let Some(step) = flashes.step(now).filter(|_| effects.draws(Effect::Wave)) {
         let ms = now.saturating_duration_since(step.at).as_secs_f32() * 1e3;
         brush.wave(effects, ms);
@@ -572,16 +551,8 @@ pub fn draw(
                     brush.burst(effects, flash, ms, inks);
                 }
             }
-            Grade::Wrong => {
-                if effects.draws(Effect::Mist) {
-                    let mist = effects.level([(8., 0.3, 220.), (16., 0.4, 280.), (24., 0.5, 340.)]);
-                    brush.column(flash.key, ms, mist, inks.get(flash.grade));
-                }
-            }
-            Grade::Missed => {
-                if effects.draws(Effect::Dust) {
-                    brush.dust(effects, flash, ms, inks);
-                }
+            Grade::Wrong | Grade::Missed => {
+                brush.column(flash.key, ms, (16., 0.4, 280.), inks.get(flash.grade));
             }
         }
     }
@@ -603,6 +574,7 @@ mod tests {
 
     use gpui_design_system::theme::Shade;
 
+    use crate::flash::FLASH;
     use crate::judge::{Expected, Judge, Judgement, Moment, Windows};
     use crate::tally::Tally;
 
@@ -615,6 +587,9 @@ mod tests {
         Grade::Missed,
         Grade::Wrong,
     ];
+
+    /// Those of a right key.
+    const RIGHT: [Grade; 3] = [Grade::Perfect, Grade::Good, Grade::Late];
 
     fn judged(grade: Grade, key: u8, at_ms: f64) -> Judgement {
         Judgement {
@@ -661,16 +636,72 @@ mod tests {
             );
         }
         assert!(flashes.step(start).is_some());
-        for ms in (0..700).step_by(10) {
+        for ms in (0..900).step_by(10) {
             let now = start + ms * MS;
             assert!(drawn(off, &flashes, &lights, now).is_empty());
             assert_eq!(off.counter(&flashes, now), None);
             assert_eq!(off.bounce(lights.struck_ms(60, now)), 0.);
             assert!(!moving(off, layout().keyboard, &lights, now));
             for flash in flashes.newest(now) {
-                assert_eq!((off.heat(flash, now), off.shake(flash, now)), (0., 0.));
+                assert_eq!(off.heat(flash, now), 0.);
                 assert_eq!(off.rise(flash, now), flash.rise(now));
             }
+        }
+    }
+
+    #[test]
+    fn a_wrong_key_and_a_missed_note_throw_nothing() {
+        let start = Instant::now();
+        for strength in ON {
+            for grade in [Grade::Wrong, Grade::Missed] {
+                let mut flashes = Flashes::default();
+                // A long row, which it breaks.
+                for n in 0..12u8 {
+                    flashes.add(&judged(Grade::Good, 62, f64::from(n)), start);
+                }
+                let broken = start + 1_000 * MS;
+                flashes.add(&judged(grade, 60, 20.), broken);
+                for ms in (0..900).step_by(20) {
+                    let now = broken + ms * MS;
+                    let shapes = drawn(Effects::new(strength), &flashes, &Lights::default(), now);
+                    assert_eq!(shapes.len(), 0, "{strength:?} {grade:?} at {ms}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_reached_runs_along_the_keys_for_0_9_s_and_no_longer() {
+        let start = Instant::now();
+        let mut flashes = Flashes::default();
+        for n in 0..10u8 {
+            flashes.add(&judged(Grade::Perfect, 60, f64::from(n)), start);
+        }
+        for strength in ON {
+            let wave = Effects::new(strength).only(Effect::Wave);
+            let at = |ms: u32| drawn(wave, &flashes, &Lights::default(), start + ms * MS).len();
+            assert!(at(50) > 0 && at(850) > 0, "{strength:?}");
+            assert_eq!(at(900), 0, "{strength:?}");
+        }
+    }
+
+    #[test]
+    fn the_edge_of_the_keys_is_lit_more_as_the_row_grows() {
+        let start = Instant::now();
+        let edge = Effects::new(Strength::Medium).only(Effect::Edge);
+        let mut flashes = Flashes::default();
+        let mut before = 0.;
+        for n in 1..=12u8 {
+            flashes.add(&judged(Grade::Good, 60, f64::from(n)), start);
+            let shapes = drawn(edge, &flashes, &Lights::default(), start);
+            let lit = shapes.first().and_then(|shape| shape.fill.as_solid());
+            let lit = lit.map_or(0., |ink| ink.a);
+            match n {
+                0..3 => assert!(shapes.is_empty(), "{n} in a row"),
+                3..=10 => assert!(lit > before, "{n} in a row"),
+                _ => assert_eq!(lit, before, "no more than at ten"),
+            }
+            before = lit;
         }
     }
 
@@ -679,7 +710,7 @@ mod tests {
         let start = Instant::now();
         for strength in ON {
             let effects = Effects::new(strength);
-            for grade in GRADES {
+            for grade in RIGHT {
                 let mut flashes = Flashes::default();
                 flashes.add(&judged(grade, 60, 0.), start);
                 let at = |ms: u32| drawn(effects, &flashes, &Lights::default(), start + ms * MS);
@@ -705,16 +736,18 @@ mod tests {
                 || effects.counter(&flashes, now).is_some()
                 || effects.bounce(lights.struck_ms(60, now)) > 0.
                 || flashes.newest(now).any(|flash| {
-                    effects.heat(flash, now) > 0.
-                        || effects.shake(flash, now) != 0.
-                        || effects.rise(flash, now) != flash.rise(now)
+                    effects.heat(flash, now) > 0. || effects.rise(flash, now) != flash.rise(now)
                 })
         };
         for strength in ON {
             for effect in Effect::ALL {
                 let effects = Effects::new(strength).only(effect);
                 assert!(does(effects, start + 50 * MS), "{strength:?} {effect:?}");
-                assert!(!does(effects, start + FLASH), "{strength:?} {effect:?}");
+                let over = match effect {
+                    Effect::Counter | Effect::Wave | Effect::Edge => ROW,
+                    _ => FLASH,
+                };
+                assert!(!does(effects, start + over), "{strength:?} {effect:?}");
                 // Left out, it is the one that is.
                 let without = Effects::new(strength).toggled(effect);
                 assert!(!without.draws(effect));
@@ -737,7 +770,7 @@ mod tests {
             flashes.add(&judged(grade, key, f64::from(n)), start);
         }
         for strength in ON {
-            for ms in 0..700 {
+            for ms in 0..900 {
                 let shapes = drawn(Effects::new(strength), &flashes, &lights, start + ms * MS);
                 assert!(shapes.len() <= MOST, "{} at {ms}", shapes.len());
                 for Shape { rect, .. } in shapes {
@@ -757,7 +790,7 @@ mod tests {
     fn the_effects_start_at_the_edge_of_the_keys() {
         let start = Instant::now();
         let layout = layout();
-        for grade in GRADES {
+        for grade in RIGHT {
             let mut flashes = Flashes::default();
             flashes.add(&judged(grade, 60, 0.), start);
             for strength in ON {
@@ -775,7 +808,7 @@ mod tests {
     #[test]
     fn a_stronger_effect_covers_more() {
         let start = Instant::now();
-        for grade in GRADES {
+        for grade in RIGHT {
             let mut flashes = Flashes::default();
             flashes.add(&judged(grade, 60, 0.), start);
             let covered = |strength| {
@@ -795,23 +828,15 @@ mod tests {
     }
 
     #[test]
-    fn a_key_shakes_and_bounces_by_whole_pixels_then_is_still() {
-        let start = Instant::now();
-        let mut flashes = Flashes::default();
-        flashes.add(&judged(Grade::Wrong, 60, 0.), start);
-        let flash = *flashes.newest(start).next().unwrap();
+    fn a_key_bounces_by_whole_pixels_then_is_still() {
         for strength in ON {
             let effects = Effects::new(strength);
             for ms in 0..700u16 {
-                let now = start + u32::from(ms) * MS;
-                let (shake, bounce) = (
-                    effects.shake(&flash, now),
-                    effects.bounce(Some(f32::from(ms))),
-                );
-                assert_eq!((shake.fract(), bounce.fract()), (0., 0.));
-                assert!(shake.abs() <= 8. && (0. ..=LIP).contains(&bounce));
+                let bounce = effects.bounce(Some(f32::from(ms)));
+                assert_eq!(bounce.fract(), 0.);
+                assert!((0. ..=LIP).contains(&bounce));
                 if ms >= 200 {
-                    assert_eq!((shake, bounce), (0., 0.), "{strength:?} at {ms}");
+                    assert_eq!(bounce, 0., "{strength:?} at {ms}");
                 }
             }
             assert_eq!(effects.bounce(None), 0., "a key never struck");
@@ -906,10 +931,10 @@ mod tests {
     #[test]
     fn the_effects_are_kept_by_their_names_and_what_is_unknown_is_off() {
         let chosen = Effects::new(Strength::Medium)
-            .toggled(Effect::Shake)
+            .toggled(Effect::Wave)
             .toggled(Effect::Puff);
         let json = serde_json::to_string(&chosen).unwrap();
-        assert_eq!(json, r#"{"strength":"medium","without":["shake","puff"]}"#);
+        assert_eq!(json, r#"{"strength":"medium","without":["wave","puff"]}"#);
         assert_eq!(serde_json::from_str::<Effects>(&json).unwrap(), chosen);
         for text in [
             "3",
@@ -922,10 +947,11 @@ mod tests {
             let read = serde_json::from_str::<Effects>(text).unwrap();
             assert_eq!(read, Effects::default(), "{text}");
         }
-        let later = r#"{"strength":"light","without":["confetti",4,"dust"]}"#;
+        // A later version's, and one there is no more.
+        let later = r#"{"strength":"light","without":["confetti",4,"shake","puff"]}"#;
         assert_eq!(
             serde_json::from_str::<Effects>(later).unwrap(),
-            Effects::new(Strength::Light).toggled(Effect::Dust)
+            Effects::new(Strength::Light).toggled(Effect::Puff)
         );
     }
 }

@@ -108,6 +108,8 @@ pub struct Transport {
     begun: bool,
     aided_run: u64,
     end: Option<End>,
+    /// The hands the piece was heard with, to its end, with no keyboard: said until it plays again.
+    heard: Option<Playing>,
     _refresh: Task<()>,
 }
 
@@ -208,6 +210,7 @@ impl Transport {
             begun: false,
             aided_run: 0,
             end: None,
+            heard: None,
             _refresh: refresh,
         }
     }
@@ -237,7 +240,16 @@ impl Transport {
         let clock = &self.player.clock;
         let now = clock.snapshot();
         if !self.practice.played_for_him() || !now.playing {
-            self.part_pass = None;
+            let was_heard = self.part_pass.take().is_some();
+            // All of it, to its end, and nobody could play: its end says so.
+            let whole = self.practice.led().is_none() && self.practice.spans().is_empty();
+            if was_heard && whole && clock.ended() && !self.practice.keyboard() {
+                if self.practice.hearing() {
+                    self.stop_hearing();
+                }
+                self.heard = None;
+                return true;
+            }
             // The piece came to its end by itself.
             let over = self.practice.hearing() && !now.playing && !self.player.wants_to_play();
             if over {
@@ -456,6 +468,12 @@ impl Transport {
         self.end.as_ref().map(|end| (&end.summary, end.shown))
     }
 
+    /// The hands a piece was heard with to its end, with no keyboard, until it plays again.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn heard(&self) -> Option<Playing> {
+        self.heard
+    }
+
     /// The measures as the score prints them, in the order of play, when they fit the piece.
     pub fn names(&self) -> &[SharedString] {
         if self.names.len() == self.player.timeline.measure_count() {
@@ -483,6 +501,20 @@ impl Transport {
         if !self.player.wants_to_play() {
             self.toggle(cx);
         }
+    }
+
+    /// The piece again from its start, at `percent` of its speed.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn play_again_at(&mut self, percent: u32, cx: &mut Context<Self>) {
+        self.set_speed(percent, cx);
+        self.play_again(cx);
+    }
+
+    /// The piece again from its start, with these hands.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn play_again_with(&mut self, playing: Playing, cx: &mut Context<Self>) {
+        self.set_playing(playing, cx);
+        self.play_again(cx);
     }
 
     /// Rework of the run that ended: its measures most missed, looped, slowed, played at once.
@@ -677,6 +709,7 @@ impl Transport {
             self.banked = Counted::default();
         }
         self.judge = judge;
+        self.heard = None;
         self.judges += 1;
         self.tally = Tally::default();
         self.aided_run = 0;
@@ -756,6 +789,7 @@ impl Transport {
             return;
         }
         self.resting = false;
+        self.heard = None;
         // Nothing judged will say that another run started.
         if let Some(end) = self.end.as_mut().filter(|_| self.judge.is_none()) {
             end.shown = false;
@@ -1503,6 +1537,51 @@ mod tests {
         assert_eq!(kept.len(), 1, "the run is lost");
         assert_eq!(kept[0].feat.accuracy, Some(90));
         assert_eq!(kept[0].stars, 3);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_heard_to_its_end_without_a_piano_has_an_end_that_counts_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        let ended = Rc::new(std::cell::Cell::new(0));
+        let count = ended.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, _: &super::Ended, _| {
+                count.set(count.get() + 1)
+            })
+            .detach();
+        });
+        view.update(cx, |t, _| {
+            t.listen_to(MidiIn::start(Arc::new(FakePorts::new(&[], &[])), || None));
+        });
+        cx.executor().advance_clock(REFRESH);
+        cx.run_until_parked();
+        view.update(cx, |t, cx| t.toggle(cx));
+        let mut to_the_end = |cx: &mut VisualTestContext| {
+            for _ in 0..2 * NOTES {
+                cx.executor().advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+            }
+        };
+        view.read_with(cx, |t, _| assert_eq!(t.heard(), None, "it only starts"));
+        to_the_end(cx);
+        view.read_with(cx, |t, _| {
+            assert!(!t.player.clock.playing(), "the piece is over");
+            assert_eq!(t.heard(), Some(Playing::Right));
+            assert!(t.end().is_none() && t.counted().is_none());
+        });
+        assert_eq!(ended.get(), 0, "nothing is kept of it");
+
+        // Heard again, with other hands and slower, then to its end once more.
+        view.update(cx, |t, cx| {
+            t.play_again_with(Playing::Both, cx);
+            assert_eq!(t.heard(), None);
+            t.play_again_at(50, cx);
+            assert_eq!(t.player.clock.speed().percent(), 50);
+        });
+        to_the_end(cx);
+        view.read_with(cx, |t, _| assert_eq!(t.heard(), Some(Playing::Both)));
     }
 
     /// A piece played to its end while its output is being made ready.

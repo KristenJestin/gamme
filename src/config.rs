@@ -744,7 +744,7 @@ mod tests {
         save(&config.0, &settings).unwrap();
         assert_eq!(kept_file(&config.0)["effects"]["strength"], "huge");
         // Chosen here, they are this version's.
-        settings.effects = Effects::new(Strength::Medium).toggled(Effect::Shake);
+        settings.effects = Effects::new(Strength::Medium).toggled(Effect::Wave);
         save(&config.0, &settings).unwrap();
         assert_eq!(read(&config.0).unwrap().effects, settings.effects);
     }

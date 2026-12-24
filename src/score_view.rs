@@ -1326,7 +1326,7 @@ impl ScoreView {
                             .bg(ink.opacity(0.25 * strength)),
                     );
                     let size = flash::SCORE_WORD_SIZE;
-                    let text = SharedString::from(flash.grade.word());
+                    let text = SharedString::from(flash.says());
                     let tall = (size * 1.3).round();
                     let run = TextRun {
                         font: Font {

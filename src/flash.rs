@@ -27,6 +27,11 @@ use crate::theme;
 
 /// How long a judgement shows.
 pub const FLASH: Duration = Duration::from_millis(700);
+/// How long a number of keys in a row shows once it is reached, and how long the last of a row keeps
+/// the edge of the keys lit (`effects.rs`).
+pub const ROW: Duration = Duration::from_millis(700);
+/// The keys in a row from which the edge of the keys lights up.
+pub const ROW_LIT: u32 = 3;
 /// How far a word rises while it fades, in pixels.
 pub const RISE: f32 = 24.;
 /// The size of a word over the keys, in pixels.
@@ -52,16 +57,21 @@ const TOGETHER: Duration = Duration::from_millis(40);
 const KEPT: usize = 64;
 /// The steps of the combo that are celebrated, as they are said.
 const STEPS: [(u32, &str); 10] = [
-    (10, "combo 10"),
-    (25, "combo 25"),
-    (50, "combo 50"),
-    (100, "combo 100"),
-    (200, "combo 200"),
-    (300, "combo 300"),
-    (400, "combo 400"),
-    (500, "combo 500"),
-    (750, "combo 750"),
-    (1000, "combo 1000"),
+    (10, "10 in a row"),
+    (25, "25 in a row"),
+    (50, "50 in a row"),
+    (100, "100 in a row"),
+    (200, "200 in a row"),
+    (300, "300 in a row"),
+    (400, "400 in a row"),
+    (500, "500 in a row"),
+    (750, "750 in a row"),
+    (1000, "1000 in a row"),
+];
+/// What a right key earns while the music waits, by its place in the row, the tenth and those after it
+/// alike (`tally.rs`): there is no timing to say. Made ahead: a frame formats nothing.
+const WON: [&str; 10] = [
+    "+50", "+100", "+150", "+200", "+250", "+300", "+350", "+400", "+450", "+500",
 ];
 /// A judgement comes at most this long after those that follow it in the piece (a miss is said
 /// late), or, when the clock stopped between the two (a pause, the wait), this close before them
@@ -120,9 +130,16 @@ pub struct Flash {
     pub seed: u32,
     /// Whether a perfect lights its key up (`effects.rs`): not when it did a moment before.
     pub light: bool,
+    /// What it earned, when the music waited for it.
+    won: Option<&'static str>,
 }
 
 impl Flash {
+    /// Its word: how well it was timed, or what it earned when the music waited.
+    pub fn says(&self) -> &'static str {
+        self.won.unwrap_or(self.grade.word())
+    }
+
     /// How long it has shown at `now`, in ms.
     pub fn ms(&self, now: Instant) -> f32 {
         now.saturating_duration_since(self.at).as_secs_f32() * 1e3
@@ -236,6 +253,8 @@ pub struct Flashes {
     seeds: u32,
     combo: Combo,
     step: Option<Step>,
+    /// When the last key of the row came; none once it is broken.
+    last: Option<Instant>,
 }
 
 /// The flashes as the transport adds them and the views draw them, on the window's thread.
@@ -256,6 +275,9 @@ impl Flashes {
                 let lately = at.saturating_duration_since(flash.at) < CALM;
                 flash.light && flash.key == judgement.key && lately
             });
+        let before = self.combo.count;
+        let count = self.combo.add(judgement, at);
+        let place = count.filter(|_| !judgement.timed);
         self.shown.push_back(Flash {
             grade: judgement.grade,
             key: judgement.key,
@@ -263,13 +285,16 @@ impl Flashes {
             at,
             seed: self.seeds,
             light,
+            won: place.map(|_| WON[0]),
         });
         self.seeds = self.seeds.wrapping_add(1);
-        let before = self.combo.count;
-        let count = self.combo.add(judgement, at);
         if self.combo.count < before {
-            // Broken: its last step is said no more.
+            // Broken: its last step is said no more, and its light goes.
             self.step = None;
+            self.last = None;
+        }
+        if count.is_some() {
+            self.last = Some(at);
         }
         if let Some(count) = count
             && let Some((_, text)) = STEPS.iter().find(|(step, _)| *step == count)
@@ -278,10 +303,18 @@ impl Flashes {
         }
     }
 
-    /// The step of the combo that shows at `now`: as long as the flash that reached it.
+    /// The step of the combo that shows at `now`, for [`ROW`].
     pub fn step(&self, now: Instant) -> Option<Step> {
         self.step
-            .filter(|step| now.saturating_duration_since(step.at) < FLASH)
+            .filter(|step| now.saturating_duration_since(step.at) < ROW)
+    }
+
+    /// The keys in a row that light the edge of the keys at `now`, from [`ROW_LIT`] on, and when the
+    /// last of them came: each one lights it again, for [`ROW`].
+    pub fn row(&self, now: Instant) -> Option<(u32, Instant)> {
+        let at = self.last?;
+        let lit = self.combo.count >= ROW_LIT && now.saturating_duration_since(at) < ROW;
+        lit.then_some((self.combo.count, at))
     }
 
     /// Those still showing at `now`, newest first.
@@ -297,9 +330,9 @@ impl Flashes {
         self.shown.iter().filter(move |flash| flash.shown(now))
     }
 
-    /// Whether any shows at `now`: frames are wanted until none does.
+    /// Whether any shows at `now`, or a row does: frames are wanted until none does.
     pub fn any(&self, now: Instant) -> bool {
-        self.live(now).next().is_some()
+        self.live(now).next().is_some() || self.step(now).is_some() || self.row(now).is_some()
     }
 
     /// The latest flash on `key` at `now`.
@@ -325,7 +358,7 @@ impl Flashes {
         for flash in self.live(now) {
             match words.last_mut() {
                 Some(word)
-                    if word.grade == flash.grade
+                    if word.flash.says() == flash.says()
                         && flash.at.saturating_duration_since(word.flash.at) <= TOGETHER =>
                 {
                     word.low = word.low.min(flash.key);
@@ -448,6 +481,7 @@ mod tests {
             at: start,
             seed: 0,
             light: false,
+            won: None,
         };
         assert_eq!(flash.strength(start), 1.);
         assert_eq!(flash.rise(start), 0.);
@@ -499,6 +533,63 @@ mod tests {
         assert_eq!(words[0].flash.at, start);
     }
 
+    #[test]
+    fn a_right_key_says_what_it_earned_while_the_music_waits() {
+        let start = Instant::now();
+        let mut flashes = Flashes::default();
+        let mut said = Vec::new();
+        let mut judgements = Vec::new();
+        for n in 0..12u32 {
+            let judgement = Judgement {
+                timed: false,
+                at_ms: f64::from(n) * 500.,
+                ..judged(Grade::Perfect, 60, None)
+            };
+            let at = start + n * 500 * MS;
+            flashes.add(&judgement, at);
+            judgements.push(judgement);
+            said.push(flashes.newest(at).next().unwrap().says());
+        }
+        assert_eq!(said[..3], ["+50", "+100", "+150"]);
+        assert_eq!(said[9..], ["+500"; 3], "ten times at most");
+        // They are the points counted.
+        let points: u64 = said
+            .iter()
+            .map(|won| won[1..].parse::<u64>().unwrap())
+            .sum();
+        let standing = crate::tally::Tally::of(&judgements).standing();
+        assert_eq!(points, standing.score);
+        // A wrong key and one that is timed say how they were.
+        let now = start + 6_000 * MS;
+        flashes.add(&judged(Grade::Good, 62, None), now);
+        assert_eq!(
+            flashes.newest(now).next().unwrap().says(),
+            Grade::Good.word()
+        );
+    }
+
+    #[test]
+    fn a_row_keeps_its_light_as_long_as_keys_come_and_loses_it_with_a_mistake() {
+        let start = Instant::now();
+        let mut flashes = Flashes::default();
+        let at = |grade, n: u32| Judgement {
+            at_ms: f64::from(n) * 500.,
+            ..judged(grade, 60, None)
+        };
+        for n in 0..5 {
+            let now = start + n * 500 * MS;
+            flashes.add(&at(Grade::Good, n), now);
+            let lit = flashes.row(now).map(|(count, _)| count);
+            assert_eq!(lit, (n + 1 >= ROW_LIT).then_some(n + 1));
+        }
+        let last = start + 2_000 * MS;
+        assert!(flashes.row(last + 890 * MS).is_some());
+        assert!(flashes.any(last + 890 * MS), "frames are still wanted");
+        assert!(flashes.row(last + ROW).is_none() && !flashes.any(last + ROW));
+        flashes.add(&at(Grade::Wrong, 5), last + 100 * MS);
+        assert_eq!(flashes.row(last + 100 * MS), None);
+    }
+
     /// The steps said for `run`, each judgement its grade, its pass, its moment in the piece and
     /// when it is said, in ms; and that the count is the tally's at the end.
     fn steps(run: &[(Grade, u32, f64, u32)]) -> Vec<&'static str> {
@@ -531,15 +622,15 @@ mod tests {
     fn a_combo_says_its_steps_once_each_and_starts_again_after_a_miss() {
         let hit = |n: u32| (Grade::Perfect, 0, f64::from(n) * 200., n * 200);
         let mut run: Vec<_> = (0..30).map(hit).collect();
-        assert_eq!(steps(&run), ["combo 10", "combo 25"]);
+        assert_eq!(steps(&run), ["10 in a row", "25 in a row"]);
         // The loop came round: the combo goes on.
         run.extend((0..25).map(|n| (Grade::Late, 1, f64::from(n) * 200., 6_000 + n * 200)));
-        assert_eq!(steps(&run), ["combo 10", "combo 25", "combo 50"]);
+        assert_eq!(steps(&run), ["10 in a row", "25 in a row", "50 in a row"]);
         run.push((Grade::Wrong, 1, 5_100., 11_100));
         run.extend((26..37).map(|n| (Grade::Good, 1, f64::from(n) * 200., 6_000 + n * 200)));
         assert_eq!(
             steps(&run),
-            ["combo 10", "combo 25", "combo 50", "combo 10"]
+            ["10 in a row", "25 in a row", "50 in a row", "10 in a row"]
         );
     }
 
@@ -548,10 +639,10 @@ mod tests {
         let hit = |n: u32| (Grade::Perfect, 0, f64::from(n) * 100., n * 100);
         // The note at 900 is missed, said after those at 1000 to 1200 were struck.
         let mut run: Vec<_> = (0..13).filter(|n| *n != 9).map(hit).collect();
-        assert_eq!(steps(&run), ["combo 10"]);
+        assert_eq!(steps(&run), ["10 in a row"]);
         run.push((Grade::Missed, 0, 900., 1_250));
         run.extend((13..20).map(hit));
-        assert_eq!(steps(&run), ["combo 10", "combo 10"]);
+        assert_eq!(steps(&run), ["10 in a row", "10 in a row"]);
     }
 
     #[test]
@@ -563,7 +654,7 @@ mod tests {
             .collect();
         run.push((Grade::Perfect, 0, 920., 900));
         run.push((Grade::Perfect, 0, 900., 2_900));
-        assert_eq!(steps(&run), ["combo 10"]);
+        assert_eq!(steps(&run), ["10 in a row"]);
     }
 
     #[test]
