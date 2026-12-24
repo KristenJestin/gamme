@@ -3741,6 +3741,49 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_wrong_key_is_said_near_the_keys_whatever_falls_over_them(cx: &mut TestAppContext) {
+        // D4 asked beside a chord, E4 struck, and a melody that comes down over the bubbles.
+        let bar = |from: f64| [55, 59, 60].map(|key| note(key, from, from + 1_900.));
+        let melody = [(62, 3_500.), (67, 4_500.), (71, 5_000.), (72, 5_500.)];
+        let melody = melody.map(|(key, on_ms)| note(key, on_ms, on_ms + 450.));
+        let notes = [&bar(2_000.)[..], &bar(4_000.), &melody].concat();
+        let bubble = |key, title: &'static str, of, before| Bubble {
+            key,
+            title: title.into(),
+            line: None,
+            of,
+            before,
+        };
+        let said = Guide {
+            bubbles: Arc::from([
+                bubble(62, "D is here", Said::Hand(Hand::Right), true),
+                bubble(64, "You pressed E", Said::Wrong, false),
+            ]),
+            said_ms: Some((3_000., 3_500.)),
+            ..Guide::default()
+        };
+        for size in [(1_920., 571.), (1_100., 317.)] {
+            let piece = Timeline::new(notes.clone(), vec![0., 2_000., 4_000.], 9_000.);
+            let own = Keyboard::fit(48, 83);
+            let guides = [said.clone()];
+            let [drawn] = guided(cx, (piece, own, 3_500.), None, size, guides);
+            let look = Look::of(&theme::nocturne(Shade::Dark));
+            let (wrong, _) = look.bubble(Said::Wrong);
+            let (rects, asked) = (drawn.rects(wrong.into()), bubble_in(&drawn));
+            let [rect] = rects[..] else {
+                panic!("{rects:?}");
+            };
+            let up = Layout::new(own, size.0, size.1).area - rect.y - rect.h;
+            assert!(up <= 80., "{up} over the keys in {size:?}");
+            assert!(!rect.touches(&asked));
+            // The chord of the bar that sounds is under neither.
+            for note in drawn.rects(note_fill(hex(theme::ACCENT))) {
+                assert!(!note.touches(&rect), "{note:?}, {rect:?}");
+            }
+        }
+    }
+
+    #[gpui_kit::test]
     fn a_bubble_is_whole_at_both_edges_of_the_window(cx: &mut TestAppContext) {
         for (wide, tall) in [(1_100., 250.), (1_100., 500.), (1_920., 900.)] {
             let own = Keyboard::fit(48, 71);
