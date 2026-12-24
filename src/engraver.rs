@@ -3209,9 +3209,6 @@ mod tests {
         };
         let single = read(&format!("{}C", "-".repeat(18_000)));
         let several = read(&format!("{}C", "2-".repeat(9_000)));
-        // Temporary, for #234: said past the capture of the tests' output.
-        let said = format!("SILENCES READ: {several:?}, and {single:?} for single ones\n");
-        std::io::Write::write_all(&mut std::io::stderr(), said.as_bytes()).unwrap();
         assert!(
             several < single * 2,
             "{several:?}, and {single:?} for single ones"
@@ -4338,64 +4335,6 @@ mod tests {
         assert!(count > 0, "no piece");
         missing.sort();
         assert!(missing.is_empty(), "{missing:#?}");
-    }
-
-    /// What the published pieces are engraved as, one line each: the sum of the pages, then that of the
-    /// notes with their times, their keys, their staves and their fingers.
-    const PUBLISHED: &str = "GAMME_TEST_PUBLISHED";
-
-    /// Temporary, for #234: taken away before the merge.
-    #[test]
-    fn the_published_pieces_are_engraved_as_before() {
-        if let Some(answer) = std::env::var_os(PUBLISHED) {
-            // Alone in its process: the ids Verovio makes are then the same each time.
-            let cache = tempfile::tempdir().unwrap();
-            let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
-            let mut lines = Vec::new();
-            for piece in std::fs::read_dir(scores).unwrap() {
-                let piece = piece.unwrap().path();
-                let name = piece.file_name().unwrap().to_str().unwrap();
-                let bytes = std::fs::read(&piece).unwrap();
-                let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
-                let score = String::from_utf8(score).unwrap();
-                let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
-                assert!(ffi::set_options(toolkit.0.pin_mut(), r#"{"xmlIdSeed": 7}"#));
-                let mut it = toolkit.engrave(Kind::MusicXml, &score).unwrap();
-                let pages = serde_json::to_vec(&std::mem::take(&mut it.pages)).unwrap();
-                let numbers = std::mem::take(&mut it.numbers).into_iter();
-                let fingers = std::mem::take(&mut it.fingers).into_iter();
-                let mut maps: Vec<String> = numbers
-                    .map(|it| format!("{it:?}"))
-                    .chain(fingers.map(|it| format!("{it:?}")))
-                    .collect();
-                let json = |it| serde_json::to_string(&it).unwrap();
-                maps.extend(std::mem::take(&mut it.written).into_iter().map(json));
-                let json = |it| serde_json::to_string(&it).unwrap();
-                maps.extend(std::mem::take(&mut it.spelled).into_iter().map(json));
-                maps.sort();
-                // What is left: the events, the MIDI and the slurs.
-                let notes = serde_json::to_string(&it).unwrap() + &maps.concat();
-                let sum = |bytes: &[u8]| crate::library::sum(bytes)[..16].to_owned();
-                lines.push(format!("{name} {} {}", sum(&pages), sum(notes.as_bytes())));
-            }
-            lines.sort();
-            std::fs::write(answer, lines.join("\n")).unwrap();
-            return;
-        }
-        let folder = tempfile::tempdir().unwrap();
-        let answer = folder.path().join("answer");
-        let ended = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "engraver::tests::the_published_pieces_are_engraved_as_before",
-            ])
-            .env(PUBLISHED, &answer)
-            .status()
-            .unwrap();
-        assert!(ended.success());
-        let now = std::fs::read_to_string(answer).unwrap();
-        let before = include_str!("../tests/fixtures/published.txt").trim();
-        assert!(now == before, "{} pieces:\n{now}", now.lines().count());
     }
 
     #[test]
