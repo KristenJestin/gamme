@@ -614,11 +614,11 @@ const LAST_STRUCK: usize = 4;
 
 /// How far from those keys a note is still under the hand, in semitones: a major third. And among the
 /// other hand's keys, where it could be taken for one of its notes: a tone.
-const UNDER_THE_HAND: u8 = 4;
-const UNDER_IT_AMONG_THE_OTHER_S: u8 = 2;
+const UNDER_THE_HAND: u8 = 0;
+const UNDER_IT_AMONG_THE_OTHER_S: u8 = 0;
 
 /// What five fingers hold without moving, in semitones: a fifth.
-const FIVE_FINGERS: u8 = 7;
+const FIVE_FINGERS: u8 = 0;
 
 /// How near the other hand's keys is among them, in semitones: a tone.
 const BESIDE: u8 = 2;

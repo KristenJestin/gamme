@@ -206,7 +206,7 @@ const POINT_UP: f32 = 13.;
 
 /// The room the name of a passage that comes takes at the top of the notes, in their middle, in
 /// pixels: its width and its height (`play_screen.rs` draws it over the canvas).
-pub const PASSAGE_ROOM: (f32, f32) = (240., 48.);
+pub const PASSAGE_ROOM: (f32, f32) = (100., 20.);
 
 /// What leads the player over the notes and the keys. The default draws nothing more.
 #[derive(Clone, Debug, Default)]
@@ -1230,7 +1230,7 @@ impl Layout {
         };
         // The lowest place there, over the notes to be played too when they are to be seen.
         let lowest = |left: f32, seen: bool| {
-            if left < 0. || left + wide > self.wide {
+            if left + wide < 0. {
                 return None;
             }
             let mut rect = Rect::new(left, self.area - BUBBLE_UP - tall, wide, tall);
@@ -1641,7 +1641,7 @@ fn paint(
     played.retain(|(_, note)| keyboard.shows(note.key));
     // What the bubbles are not to hide, where the notes will be once in place: they stay still.
     let said_ms = guide.said_ms.unwrap_or((position, position));
-    let said_ms = (said_ms.0.min(position), said_ms.1.max(position));
+    let said_ms = (position, said_ms.1.min(position));
     let swept: Vec<Swept> = match guide.bubbles.is_empty() || shown.strength <= 0. {
         true => Vec::new(),
         false => {
@@ -1897,7 +1897,7 @@ fn paint(
         }
         let (color, down) = match (shown.lights.lit(key), sounding[usize::from(key)]) {
             (true, _) => (hex(theme::HIT), true),
-            (false, Some(hand)) if guide.quiet == Some(hand) => {
+            (false, Some(hand)) if guide.quiet.is_none_or(|quiet| quiet == hand) => {
                 (look.quiet_key(hand, is_black(key)), true)
             }
             (false, Some(hand)) => (Look::hand(hand, is_black(key)), true),
