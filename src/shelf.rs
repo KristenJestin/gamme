@@ -1907,6 +1907,40 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_new_file_stopped_then_asked_for_again_does_not_bring_back_a_piece_removed(
+        cx: &mut TestAppContext,
+    ) {
+        let mut world = World::new();
+        own(&world, &["1"]);
+        let before = shelf(&world, cx);
+        let id = own_id(&before, cx);
+        before.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        world.publish(crate::repositories::OWN, &[("1", &score("1 again"))]);
+        before.update(cx, |shelf, cx| shelf.read_list(&id, true, cx));
+        cx.run_until_parked();
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let place = (id, "1".to_owned());
+        shelf.update(cx, |shelf, cx| shelf.download(&place, false, cx));
+        until(cx, |_| slow.waiting.load(Relaxed) == 1);
+        shelf.update(cx, |shelf, cx| {
+            shelf.stop_one(&place, cx);
+            shelf.download(&place, false, cx);
+            let piece = shelf.rows()[0].stand.piece().unwrap().to_owned();
+            shelf.remove_piece(&piece, cx);
+        });
+        cx.run_until_parked();
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        let back = world.library().list();
+        assert!(back.is_empty(), "removed, it came back: {back:?}");
+    }
+
+    #[gpui_kit::test]
     fn a_piece_that_cannot_be_removed_still_gets_its_new_file_alone(cx: &mut TestAppContext) {
         not_removed_on_its_way(true, cx);
     }
