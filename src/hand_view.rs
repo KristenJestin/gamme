@@ -597,7 +597,8 @@ pub struct Hands {
     /// The store of the poses, away while some are worked out.
     store: Option<Poses>,
     away: bool,
-    ready: HashMap<Asked, Option<Arc<Pose>>>,
+    /// The poses ready, by the hand ([`index`]) and what it does.
+    ready: HashMap<(usize, Target), Option<Arc<Pose>>>,
     motions: [Motion; 2],
 }
 
@@ -700,10 +701,15 @@ impl Hands {
         for turn in 0..AHEAD {
             near.extend(later.iter().filter_map(|hand| hand.get(turn)));
         }
-        self.ready.retain(|asked, _| near.contains(asked));
+        let is_near = |kept| {
+            near.iter()
+                .any(|&(hand, target)| (index(hand), target) == kept)
+        };
+        self.ready.retain(|&kept, _| is_near(kept));
         let mut missing: Vec<Asked> = Vec::new();
         for asked in near {
-            if !self.ready.contains_key(&asked) && !missing.contains(&asked) {
+            let ready = self.ready.contains_key(&(index(asked.0), asked.1));
+            if !ready && !missing.contains(&asked) {
                 missing.push(asked);
             }
         }
@@ -722,17 +728,19 @@ impl Hands {
         self.away = false;
         let same = self.plan.as_ref().is_some_and(|now| Arc::ptr_eq(now, plan));
         if same && self.board == Some(board) {
-            self.ready.extend(laid);
+            let laid = laid.into_iter();
+            self.ready
+                .extend(laid.map(|((hand, target), pose)| ((index(hand), target), pose)));
         }
     }
 
-    fn pose(&self, asked: Asked) -> Option<&Arc<Pose>> {
-        self.ready.get(&asked)?.as_ref()
+    fn pose(&self, (hand, target): Asked) -> Option<&Arc<Pose>> {
+        self.ready.get(&(index(hand), target))?.as_ref()
     }
 
     /// Whether the hand of `target` is drawn, or its numbers alone, `next` the moment after it.
     fn draws(&self, steady: &mut Steady, hand: Hand, target: Target, next: Option<usize>) -> bool {
-        let can = |target| self.ready.get(&(hand, target));
+        let can = |target| self.ready.get(&(index(hand), target));
         let holds = |pose: &Option<Arc<Pose>>| pose.as_ref().is_some_and(|pose| pose.holds());
         let own = can(target).is_some_and(holds);
         let Target::Step(step) = target else {
