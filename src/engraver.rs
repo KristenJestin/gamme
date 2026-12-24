@@ -439,14 +439,16 @@ impl Toolkit {
         let mei = document(&mei)?;
         let mut tempi = tempi(&mei);
         for of_measure in tempi.of_measure.values_mut() {
-            of_measure.retain_mut(|(place, _)| {
-                if let Place::On(tempo) = place {
-                    let after = ffi::get_place_of_tempo(tempo);
-                    *place = Place::After(after);
-                    // One of a reading left aside is not played.
-                    return !after.is_nan();
+            of_measure.retain_mut(|said| {
+                let Some(id) = said.id else {
+                    return true;
+                };
+                let after = ffi::get_place_of_tempo(id);
+                if matches!(said.place, Place::On) {
+                    said.place = Place::After(after);
                 }
-                true
+                // One of a reading left aside is not played.
+                !after.is_nan()
             });
         }
         let midi = follow_tempi(&mut events, midi, &tempi)?;
@@ -855,16 +857,24 @@ struct Tempi<'a> {
     /// The one said before any measure.
     first: Option<f64>,
     /// Those of each measure, by its id, in the document's order.
-    of_measure: HashMap<&'a str, Vec<(Place<'a>, f64)>>,
+    of_measure: HashMap<&'a str, Vec<Said<'a>>>,
+}
+
+/// A tempo of a measure.
+struct Said<'a> {
+    place: Place,
+    bpm: f64,
+    /// The id of its element, by which Verovio knows whether it is played, and where.
+    id: Option<&'a str>,
 }
 
 /// Where a tempo of a measure is.
-enum Place<'a> {
+enum Place {
     /// That many quarter notes after the measure's start.
     After(f64),
-    /// Where what the tempo of this id is written on is: a note, a rest, a space. Verovio knows it,
-    /// a grace note being at the beat it leads to (#219).
-    On(&'a str),
+    /// Where what it is written on is: a note, a rest, a space, a beam. Verovio knows it, a grace note
+    /// being at the beat it leads to (#219).
+    On,
 }
 
 fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
@@ -928,21 +938,25 @@ fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
                 measure = node.attribute((XML, "id"));
                 if let Some((measure, bpm)) = measure.zip(between.take()) {
                     let of_measure = tempi.of_measure.entry(measure).or_default();
-                    of_measure.push((Place::After(0.), bpm));
+                    of_measure.push(Said {
+                        place: Place::After(0.),
+                        bpm,
+                        id: None,
+                    });
                 }
             }
             "tempo" => {
                 let (Some(measure), Some(bpm)) = (measure, said(node)) else {
                     continue;
                 };
-                let on = node.attribute("startid").and(node.attribute((XML, "id")));
-                let place = match (on, number(node, "tstamp")) {
-                    (Some(tempo), _) => Place::On(tempo),
+                let id = node.attribute((XML, "id"));
+                let place = match (node.attribute("startid").and(id), number(node, "tstamp")) {
+                    (Some(_), _) => Place::On,
                     (_, Some(beat)) if unit > 0. => Place::After((beat - 1.) * 4. / unit),
                     _ => Place::After(0.),
                 };
                 let of_measure = tempi.of_measure.entry(measure).or_default();
-                of_measure.push((place, bpm));
+                of_measure.push(Said { place, bpm, id });
             }
             _ => {}
         }
@@ -969,14 +983,14 @@ fn follow_tempi(events: &mut [Event], midi: Vec<u8>, tempi: &Tempi) -> Result<Ve
         let length = next.map_or(end, |next| events[next].qstamp) - start;
         let id = of_measure[0].measure_on.as_deref().unwrap_or_default();
         let mut marks: Vec<(f64, f64)> = Vec::new();
-        for (place, bpm) in tempi.of_measure.get(id).into_iter().flatten() {
-            let after = match place {
-                Place::After(quarters) => *quarters,
+        for said in tempi.of_measure.get(id).into_iter().flatten() {
+            let after = match said.place {
+                Place::After(quarters) => quarters,
                 // Not asked of Verovio.
-                Place::On(_) => 0.,
+                Place::On => 0.,
             };
             // One past the end is the next measure's.
-            marks.push((after.min(length).max(0.), *bpm));
+            marks.push((after.min(length).max(0.), said.bpm));
         }
         marks.sort_by(|a, b| a.0.total_cmp(&b.0));
         measures.push((start, marks));
@@ -4071,6 +4085,11 @@ mod tests {
     fn a_beam_stood_for_at_another_beat_is_heard_there_too() {
         let g = r#"<note pname="g" oct="4" dur="4"/>"#;
         let tremolo = r#"<fTrem xml:id="o"><note pname="d" oct="4" dur="4"/><note pname="f" oct="4" dur="4"/></fTrem>"#;
+        let graced = BEAM.replacen(
+            "<note",
+            "<note pname=\"b\" oct=\"4\" dur=\"8\" grace=\"unacc\"/><note",
+            1,
+        );
         let next = format!(
             "</measure><measure n=\"2\"><staff n=\"1\"><layer n=\"1\">{g}{SAME}</layer></staff></measure>"
         );
@@ -4103,6 +4122,25 @@ mod tests {
                 vec![format!("{tremolo}{g}<fTrem sameas=\"#o\"/>")],
                 "",
                 first.clone(),
+            ),
+            // Before the beat, but on the first one of a measure.
+            (
+                "with a grace note",
+                vec![format!("{SAME}{g}{graced}{g}{SAME}")],
+                "",
+                vec![
+                    (0, 71),
+                    (29, 62),
+                    (250, 65),
+                    (500, 67),
+                    (971, 71),
+                    (1000, 62),
+                    (1250, 65),
+                    (1500, 67),
+                    (1971, 71),
+                    (2000, 62),
+                    (2250, 65),
+                ],
             ),
             (
                 "in the next measure",
