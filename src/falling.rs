@@ -228,6 +228,12 @@ pub const PASSAGE_ROOM: (f32, f32) = (240., 48.);
 const HAND_KEYS: f32 = 0.325;
 const STRIP: (f32, f32, f32) = (0.425, 78., 128.);
 
+/// In a low window, how high the keys stay on keys of [`WHITE_MOST`], and the strip: on shorter ones the
+/// thumb has no room beside the others and the hand is askew. The notes keep the rest: no more than these
+/// parts of the canvas are taken.
+const HAND_KEYS_LEAST: (f32, f32) = (99., 0.42);
+const STRIP_LEAST: (f32, f32) = (36., 0.15);
+
 /// How much of its colour a hand has over the keys; under them it is as it looks on a white one, but solid.
 const HAND_OVER: f32 = 0.62;
 
@@ -1029,13 +1035,16 @@ impl Layout {
     /// The same with the hands on the keys: higher keys, and a strip under them.
     fn with_hands(self) -> Self {
         let height = self.area + self.keys;
+        let unit = self.white / WHITE_MOST;
+        let least = (HAND_KEYS_LEAST.0 * unit).min(height * HAND_KEYS_LEAST.1);
         let keys = (self.white * KEY_TALL)
-            .min(height * HAND_KEYS)
+            .min((height * HAND_KEYS).max(least))
             .max(40.)
             .min(height)
             .round();
         let (share, less, most) = STRIP;
-        let strip = (height * share - less).clamp(0., most) * self.white / WHITE_MOST;
+        let least = STRIP_LEAST.0.min(height * STRIP_LEAST.1);
+        let strip = (height * share - less).clamp(least, most) * unit;
         let strip = strip.min(height - keys).round();
         let area = height - keys - strip;
         Self {
@@ -2199,7 +2208,15 @@ fn paint(
     }
     if let Some(hands) = &guide.hands {
         for hand in &hands.drawn {
-            hand_shape(hand, &layout, origin, window);
+            let lit = |key: u8| {
+                let rests = if is_black(key) {
+                    look.black
+                } else {
+                    look.white
+                };
+                pose(key, rests).0 != rests
+            };
+            hand_shape(hand, lit, &layout, origin, window);
         }
         brackets(&hands.drawn, &layout, &look, &style, origin, window, cx);
         for hand in &hands.drawn {
@@ -2509,8 +2526,24 @@ pub fn fingers_written() -> usize {
     WRITTEN.with_borrow(Vec::len)
 }
 
-/// The hand itself, over the keys and fading out under them.
-fn hand_shape(hand: &Drawn, layout: &Layout, origin: Point<Pixels>, window: &mut Window) {
+/// A slice of the hand as it fades: its top and its foot, and how much of the hand is left at each.
+type Fading = [(f32, f32); 2];
+
+/// How much of the hand is left at the ends of the part of `slice` that is between `top` and `foot`: the
+/// window lays a gradient over what is painted, not over the whole outline.
+fn faded_over([(from, more), (to, less)]: Fading, (top, foot): (f32, f32)) -> (f32, f32) {
+    let left = |y: f32| more + (less - more) * ((y - from) / (to - from).max(1.)).clamp(0., 1.);
+    (left(from.max(top)), left(to.min(foot)))
+}
+
+/// The hand itself, over the keys and fading out under them; `lit` says the keys that are.
+fn hand_shape(
+    hand: &Drawn,
+    lit: impl Fn(u8) -> bool,
+    layout: &Layout,
+    origin: Point<Pixels>,
+    window: &mut Window,
+) {
     let frame = &hand.frame;
     if frame.hand <= 0. || frame.line.is_empty() {
         return;
@@ -2532,14 +2565,13 @@ fn hand_shape(hand: &Drawn, layout: &Layout, origin: Point<Pixels>, window: &mut
     let (top, foot) = line.iter().fold((f32::MAX, f32::MIN), |(top, foot), p| {
         (top.min(p[1]), foot.max(p[1]))
     });
-    let part = |y: f32| ((y - top) / (foot - top).max(1.)).clamp(0., 1.);
     let color = Look::hand(hand.hand, false);
     // As it looks on a white key, so that the edge of the keys does not cut it in two.
     let solid = mix(hex(0xFFFFFF), color, HAND_OVER);
-    let fades = |from: (f32, f32), to: (f32, f32)| {
-        let stop =
-            |(y, share): (f32, f32)| linear_color_stop(solid.opacity(share * frame.hand), part(y));
-        down(stop(from), stop(to))
+    let fades = |slice: Fading| {
+        let (more, less) = faded_over(slice, (top, foot));
+        let stop = |share: f32, at| linear_color_stop(solid.opacity(share * frame.hand), at);
+        down(stop(more, 0.), stop(less, 1.))
     };
     let slices: [(f32, f32, Background); 4] = [
         (
@@ -2548,8 +2580,8 @@ fn hand_shape(hand: &Drawn, layout: &Layout, origin: Point<Pixels>, window: &mut
             color.opacity(HAND_OVER * frame.hand).into(),
         ),
         (keys, start, solid.opacity(frame.hand).into()),
-        (start, half, fades((start, 1.), (half, HAND_HALF))),
-        (half, end, fades((half, HAND_HALF), (end, 0.))),
+        (start, half, fades([(start, 1.), (half, HAND_HALF)])),
+        (half, end, fades([(half, HAND_HALF), (end, 0.)])),
     ];
     for (from, to, fill) in slices {
         if to > from {
@@ -2563,7 +2595,7 @@ fn hand_shape(hand: &Drawn, layout: &Layout, origin: Point<Pixels>, window: &mut
     // A finger on its lit key.
     for number in &frame.numbers {
         let finger = usize::from(number.finger) - 1;
-        let Some(key) = hand.keys[finger].filter(|_| hand.plays[finger]) else {
+        let Some(key) = hand.keys[finger].filter(|&key| lit(key)) else {
             continue;
         };
         let (x, w) = layout.key(key);
@@ -3749,15 +3781,30 @@ mod tests {
     fn a_lower_window_has_less_of_the_palm_and_keeps_the_keys() {
         let own = Keyboard::fit(48, 83);
         let layouts = CANVASES.map(|(w, h)| Layout::new(own, w, h).with_hands());
-        assert_eq!(layouts.map(|it| it.keys), [126., 125., 99., 81.]);
-        assert_eq!(layouts.map(|it| it.strip), [128., 86., 52., 28.]);
+        assert_eq!(layouts.map(|it| it.keys), [126., 125., 99., 99.]);
+        assert_eq!(layouts.map(|it| it.strip), [128., 86., 52., 36.]);
         for (layout, (_, tall)) in layouts.iter().zip(CANVASES) {
             assert_eq!(layout.area + layout.keys + layout.strip, tall);
             assert!(layout.area > tall * 0.4);
         }
+        // However low, most is left to the notes.
+        let lowest = Layout::new(own, 900., 120.).with_hands();
+        assert_eq!((lowest.keys, lowest.strip), (50., 18.));
         // Nothing is moved where the hands are hidden.
         let hidden = Layout::new(own, 1_100., 386.);
         assert_eq!((hidden.strip, hidden.hands), (0., false));
+    }
+
+    #[test]
+    fn the_hand_fades_without_a_step_from_a_slice_to_the_next() {
+        let slices: [Fading; 2] = [[(100., 1.), (130., 0.6)], [(130., 0.6), (160., 0.)]];
+        let whole = (0., 400.);
+        assert_eq!(
+            slices.map(|it| faded_over(it, whole)),
+            [(1., 0.6), (0.6, 0.)]
+        );
+        // Only what is painted of a slice has the gradient.
+        assert_eq!(faded_over(slices[1], (0., 145.)), (0.6, 0.3));
     }
 
     #[gpui_kit::test]
