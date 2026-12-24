@@ -122,7 +122,7 @@ pub fn chip(
     cx: &App,
 ) -> Option<AnyElement> {
     let p = palette(cx);
-    let here = is_here(cx)?;
+    let here = is_here(cx)? || crate::invented::on();
     let (words, ink) = match here {
         true => ("Piano connected", p.mute),
         false => ("No piano connected", p.wait),
