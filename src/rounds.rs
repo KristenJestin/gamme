@@ -53,7 +53,9 @@ impl Rounds {
         for (at, (lap, told)) in laps.iter().zip(told).enumerate() {
             round = match lap.span {
                 0 => (lap.whole || lap.owed > 0).then_some((0, 0)),
-                span => round.filter(|&(played, _)| lap.wrapped && played == span),
+                span => round
+                    .filter(|&(played, _)| lap.wrapped && played == span)
+                    .or(Some((span, 0))),
             };
             if told.fault.is_some() {
                 rounds.fault = told.fault;
