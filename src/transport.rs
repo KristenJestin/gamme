@@ -412,7 +412,11 @@ impl Transport {
             false => &[],
         };
         let (clock, timeline) = (&self.player.clock, &self.player.timeline);
+        let before = self.passages.change().cloned();
         self.passages.look(clock, timeline, names, self.steps);
+        if self.passages.change().is_some() && self.passages.change() != before.as_ref() {
+            clock.seek_ms(clock.position_ms() - 15.);
+        }
     }
 
     /// The passage that came last, be it long ago.

@@ -582,7 +582,7 @@ impl Judge {
             .owed
             .iter()
             .enumerate()
-            .filter(|(_, owed)| self.expected[owed.index].key == key)
+            .filter(|(_, owed)| self.expected[owed.index].key == key && owed.pass <= self.pass)
             .map(|(at, owed)| (at, line - owed.due))
             .filter(|&(_, ahead)| holds(ahead))
             .collect();
