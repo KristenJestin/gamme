@@ -3699,6 +3699,23 @@ impl Render for PlayScreen {
         if let Some(end) = self.end_shown(cx) {
             return screen.child(end);
         }
+        if std::env::var("GAMME_END").is_ok_and(|end| end == "pause") {
+            let pause = crate::play_panels::Passed {
+                title: "Right hand learned".to_owned(),
+                line: "Bars 1 to 4, slowly.".to_owned(),
+                points: 4_200,
+                longest: 38,
+                next: Some((
+                    "Next: the left hand, same bars".to_owned(),
+                    "Step 2 of 8".to_owned(),
+                )),
+                music: None,
+                go_on: "Go on",
+                again: "Play the right hand again".to_owned(),
+            };
+            let pause = crate::play_panels::passed(pause, Rc::new(|_, _, _| {}), window, cx);
+            return screen.child(pause);
+        }
         if let (State::Ready(ready), None) = (&self.state, &self.warming) {
             let body = self.play_body(ready, now, window, cx);
             let unsaved = self.unsaved_line(cx).filter(|_| passed.is_some());
@@ -3750,6 +3767,48 @@ impl Render for PlayScreen {
     }
 }
 
+/// For the captures alone, never merged: an end with as many stars as `GAMME_END` says.
+fn invented() -> Option<(crate::run_end::Summary, crate::progress::Outcome)> {
+    use crate::judge::{Grade, Judgement};
+    let stars: u8 = std::env::var("GAMME_END").ok()?.parse().ok()?;
+    let (speed, aided) = match stars {
+        0 | 3 => (1., false),
+        1 => (0.5, true),
+        _ => (0.75, true),
+    };
+    let run: Vec<Judgement> = (0..120_usize)
+        .map(|note| {
+            let hard = [40, 41, 42, 61, 62, 83].contains(&note);
+            let missed = hard || (stars == 0 && note % 5 == 0);
+            Judgement {
+                grade: if missed {
+                    Grade::Missed
+                } else {
+                    Grade::Perfect
+                },
+                key: 60,
+                note: Some(note),
+                measure: (note / 5) as u32,
+                pass: 0,
+                offset_ms: None,
+                timed: true,
+                speed,
+                at_ms: note as f64 * 500.,
+            }
+        })
+        .collect();
+    let offered = [25, 50, 75];
+    let summary = crate::run_end::Summary::of(&run, 120, true, aided, true, &offered);
+    let kept = crate::progress::Outcome {
+        new_stars: true,
+        new_best: true,
+        counted: true,
+        before: Some(summary.standing.score - 1_200),
+        stars: summary.stars,
+    };
+    Some((summary, kept))
+}
+
 impl PlayScreen {
     /// The end on screen: of the run that ended last, or of the piece heard without a piano. None while
     /// the guide leads, which has its own, nor over the notes learned one by one.
@@ -3761,6 +3820,12 @@ impl PlayScreen {
             return None;
         }
         let transport = ready.transport.read(cx);
+        if let Some((summary, kept)) = invented() {
+            let today = Some(("6 of 10 minutes".to_owned(), false));
+            let names = transport.names();
+            let played = end_page::Played::of(&summary, names, Some(&kept), 0, today);
+            return Some(End::Played(Box::new(played)));
+        }
         if let Some((summary, true)) = transport.end() {
             let today = daily::current(cx).and_then(|daily| daily.read(cx).today());
             let kept = self.outcome.as_ref();
@@ -3789,7 +3854,9 @@ impl PlayScreen {
         };
         let hardest = match ready.transport.read(cx).end() {
             Some((summary, true)) => summary.rework.as_ref().map(|plan| plan.measures.clone()),
-            _ => None,
+            _ => invented()
+                .and_then(|(summary, _)| summary.rework)
+                .map(|plan| plan.measures),
         };
         let bars = ready.score.clone().zip(hardest).map(|(score, hardest)| {
             Rc::new(move |cx: &App| Excerpt::around("end", score.read(cx).score(), &hardest))
