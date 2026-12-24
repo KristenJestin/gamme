@@ -1906,6 +1906,18 @@ mod tests {
         }
     }
 
+    /// [`play_notes`], those `missed` left out.
+    fn play_but(
+        t: &mut Transport,
+        notes: std::ops::Range<usize>,
+        missed: &[usize],
+        cx: &mut Context<Transport>,
+    ) {
+        for n in notes.filter(|n| !missed.contains(n)) {
+            play_notes(t, n..n + 1, cx);
+        }
+    }
+
     /// Plays from the note `first` to the end of the piece, and looks at it.
     fn play_out(t: &mut Transport, first: usize, cx: &mut Context<Transport>) {
         play_notes(t, first..NOTES, cx);
@@ -2065,35 +2077,36 @@ mod tests {
         });
     }
 
-    /// The piece from its start, its first measure looped `loops` times without a fault, two notes
-    /// of the second missed: the accuracy and the stars of the run.
+    /// The piece from its start, its first measure played once for each of `passes`, looped when there
+    /// are several, then the second: each a list of the notes missed, the others struck on time. The
+    /// accuracy and the stars of the run.
     fn after_loops(
         t: &mut Transport,
-        loops: usize,
+        passes: &[&[usize]],
+        second: &[usize],
         cx: &mut Context<Transport>,
     ) -> (Option<u32>, u8) {
         let clock = t.player.clock.clone();
+        let (last, looped) = passes.split_last().expect("it is played");
         clock.seek_ms(0.);
         t.look(cx);
-        if loops > 0 {
+        if !looped.is_empty() {
             t.set_a(cx);
             t.set_b(cx);
         }
         clock.play();
         t.look(cx);
-        for _ in 0..loops {
-            play_notes(t, 0..NOTES / 2, cx);
+        for missed in looped {
+            play_but(t, 0..NOTES / 2, missed, cx);
             go_to(&clock, 2_500);
             assert_eq!(clock.snapshot().position_us, 0, "round again");
             t.look(cx);
         }
-        play_notes(t, 0..NOTES / 2, cx);
+        play_but(t, 0..NOTES / 2, last, cx);
         go_to(&clock, 2_200);
         t.clear_loop(cx);
         t.look(cx);
-        for n in [5, 7, 9] {
-            play_notes(t, n..n + 1, cx);
-        }
+        play_but(t, NOTES / 2..NOTES, second, cx);
         go_to(&clock, NOTES * 500);
         t.look(cx);
         let summary = t.end().expect("the run has its end").0;
@@ -2106,9 +2119,34 @@ mod tests {
         let (view, cx) = transport(cx);
         view.update(cx, |t, cx| {
             t.set_aid(false);
-            let plain = after_loops(t, 0, cx);
+            let plain = after_loops(t, &[&[]], &[6, 8], cx);
             assert_eq!(plain, (Some(80), 0));
-            assert_eq!(after_loops(t, 2, cx), plain, "the loop earned it");
+            let looped = after_loops(t, &[&[], &[], &[]], &[6, 8], cx);
+            assert_eq!(looped, plain, "the loop earned it");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_bar_played_badly_then_looped_until_right_raises_neither(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.set_aid(false);
+            let plain = after_loops(t, &[&[1, 3]], &[], cx);
+            assert_eq!(plain, (Some(80), 0));
+            let looped = after_loops(t, &[&[1, 3], &[], &[]], &[], cx);
+            assert_eq!(looped, plain, "the first time counts");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn mistakes_made_only_in_a_later_pass_lower_neither(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.set_aid(false);
+            let plain = after_loops(t, &[&[]], &[], cx);
+            assert_eq!(plain, (Some(100), 3));
+            let looped = after_loops(t, &[&[], &[1, 3], &[1, 3]], &[], cx);
+            assert_eq!(looped, plain, "the first time counts");
         });
     }
 
