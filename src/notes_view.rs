@@ -471,7 +471,7 @@ pub fn end(now: Now, bars: AnyElement, ask: &Ask, window: &Window, cx: &App) -> 
         .justify_center()
         .gap(px(12.))
         .child(MainButton::new("notes-play", play).on_click(wants(Want::Play)))
-        .child(Button::secondary("notes-again", "Once more").on_click(wants(Want::Again)));
+        .child(MainButton::beside("notes-again", "Once more").on_click(wants(Want::Again)));
     div()
         .id("notes-end")
         .size_full()
@@ -570,6 +570,7 @@ mod tests {
     };
 
     use super::{Ask, Now, Want, end, ending, listed, marks, question, say};
+    use crate::main_button::testing::one_height;
     use crate::piano_here::{self, PianoHere};
     use crate::practice::Playing;
     use crate::spelling::{Accidental, NoteNames, Pitch};
@@ -1052,6 +1053,14 @@ mod tests {
         shown.strike(72);
         shown.strike(77);
         shown.reaches("notes-again", Want::Again);
+    }
+
+    #[gpui_kit::test]
+    fn the_buttons_of_the_end_have_one_height(cx: &mut TestAppContext) {
+        let mut shown = page(&two(), true, cx);
+        shown.strike(72);
+        shown.strike(77);
+        one_height(shown.cx, &["notes-play", "notes-again"]);
     }
 
     #[gpui_kit::test]

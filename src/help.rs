@@ -13,6 +13,7 @@ use crate::display::{self, Display as _, Face, surface};
 use crate::doc_page::{Doc, OpenPiano, card};
 use crate::figures;
 use crate::ladder::{CLEAN_RUNS, STEPS};
+use crate::stars;
 use crate::tally::grouped;
 
 /// The hand of the picture, palm away, drawn 132 by 118 with a margin on each side: the thumb leans
@@ -190,7 +191,7 @@ fn stars(cx: &App) -> Div {
     div()
         .flex()
         .gap(px(5.))
-        .children(figures::stars_of(2, 26., cx))
+        .children(figures::reward(2, stars::MOST, 26., cx))
 }
 
 impl HelpPage {
