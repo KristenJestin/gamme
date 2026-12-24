@@ -10,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -205,8 +205,14 @@ impl Home {
         self.write(&format!("state/gamme/progress/{id}.json"), holds);
     }
 
-    /// A session of `piece` that began at `started`, with what was played in it.
+    /// A session of `piece` that began at `started`, with what was played in it, last written as it
+    /// ended.
     fn session(&self, piece: &str, started: u64) -> PathBuf {
+        self.session_by(77, piece, started)
+    }
+
+    /// The same, recorded by the process `by`.
+    fn session_by(&self, by: u32, piece: &str, started: u64) -> PathBuf {
         let lines = [
             json!({"session": {
                 "version": 1, "app": "0.5.0", "piece": piece, "file": sum("a file"),
@@ -243,10 +249,12 @@ impl Home {
             }}),
         ];
         let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
-        self.write(
-            &format!("data/gamme/sessions/{piece}/{started}-77-0.jsonl"),
+        let path = self.write(
+            &format!("data/gamme/sessions/{piece}/{started}-{by}-0.jsonl"),
             lines,
-        )
+        );
+        written(&path, started + 13_000);
+        path
     }
 
     /// Verovio's resources in the cache, as the first piece opened leaves them there.
@@ -271,6 +279,18 @@ impl Home {
     }
 }
 
+/// Says that a file or a folder was last written at `ms` since the epoch.
+fn written(path: &Path, ms: u64) {
+    let at = UNIX_EPOCH + Duration::from_millis(ms);
+    File::open(path).unwrap().set_modified(at).unwrap();
+}
+
+/// Now, in ms since the epoch.
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    since.as_millis() as u64
+}
+
 fn read(out: &str) -> Value {
     let mut said: Value = serde_json::from_str(out).expect("it is JSON");
     let version = said.as_object_mut().unwrap().remove("version");
@@ -283,7 +303,8 @@ fn session_name(piece: &str, started: u64) -> String {
 }
 
 /// Every command that needs no name.
-const LISTS: [&[&str]; 6] = [
+const LISTS: [&[&str]; 7] = [
+    &["history"],
     &["pieces"],
     &["sessions"],
     &["goal"],
@@ -302,7 +323,8 @@ fn an_empty_library_is_said_so_and_nothing_is_made() {
     assert_eq!(home.text(&["pieces"]), "No piece yet.\n");
     assert_eq!(home.json(&["pieces"]), json!({"pieces": []}));
     assert_eq!(home.text(&["sessions"]), "No session.\n");
-    assert_eq!(home.json(&["sessions"]), json!({"sessions": []}));
+    assert_eq!(home.json(&["sessions"])["sessions"], json!([]));
+    assert_eq!(home.json(&["history"])["history"], json!([]));
     assert!(home.seen().is_empty());
 }
 
@@ -486,7 +508,7 @@ fn the_sessions_are_listed_by_piece_and_since_a_moment() {
             "session": third, "piece": SONG, "title": "Little Song",
             "started": NEW_YEAR + 48 * HOUR, "ended": NEW_YEAR + 48 * HOUR + 13_000,
             "played_ms": 13_000, "hands": ["both"], "speeds": [50], "bars": ["1", "2"],
-            "judged": true,
+            "judged": true, "recording": false,
             "counts": {"right": 1, "late": 1, "missed": 2, "wrong": 1, "early": 1},
         })
     );
@@ -625,13 +647,19 @@ fn another_gamme_that_holds_its_folders_is_not_waited_for() {
         folder.try_lock().unwrap();
         folder
     });
-    let since = SystemTime::now();
-    for command in LISTS {
-        home.text(command);
+    let session = session_name(SONG, NEW_YEAR);
+    let shown: [&[&str]; 3] = [
+        &["pieces", "show", SONG],
+        &["progress", "show", SONG],
+        &["sessions", "show", &session],
+    ];
+    for command in LISTS.into_iter().chain(shown) {
+        let since = Instant::now();
+        home.run(command, 0);
+        // A change waits for its turn for 5 s.
+        let took = since.elapsed();
+        assert!(took < Duration::from_secs(4), "gamme {command:?}: {took:?}");
     }
-    home.text(&["pieces", "show", SONG]);
-    home.text(&["sessions", "show", &session_name(SONG, NEW_YEAR)]);
-    assert!(since.elapsed().unwrap() < Duration::from_secs(20));
     drop(held);
 }
 
@@ -688,6 +716,310 @@ fn a_damaged_or_newer_file_is_said_and_the_rest_is_given() {
     let settings = home.run(&["settings", "--json"], 0);
     assert!(settings.err.contains("settings.json"), "{}", settings.err);
     assert_eq!(read(&settings.out)["settings"]["touch"], "light");
+    // One value alone costs only itself.
+    let kept = r#"{"touch": 7, "latency_ms": 25}"#;
+    home.write("config/gamme/settings.json", kept);
+    let settings = home.run(&["settings", "--json"], 0);
+    assert!(settings.err.contains("touch"), "{}", settings.err);
+    assert!(!settings.err.contains("latency"), "{}", settings.err);
+    assert_eq!(read(&settings.out)["settings"]["latency_ms"], 25);
+}
+
+#[test]
+fn a_library_that_cannot_be_read_is_said_where_its_titles_miss() {
+    let home = Home::new();
+    home.session(SONG, NEW_YEAR);
+    home.write("data/gamme/library", "not a folder");
+    let said = home.run(&["sessions", "--json"], 0);
+    assert!(said.err.contains("library"), "{}", said.err);
+    assert_eq!(read(&said.out)["sessions"][0]["title"], Value::Null);
+}
+
+/// What the window puts back and sweeps as it starts (`src/shelf.rs` tests that it does).
+#[test]
+fn what_a_crash_left_to_repair_is_left_as_it_is() {
+    let home = Home::new();
+    home.library();
+    long_song(&home);
+    home.engraved_once();
+    let mut ended = Command::new("true").spawn().unwrap();
+    ended.wait().unwrap();
+    let ended = ended.id();
+    let library = home.0.path().join("data/gamme/library");
+    let progress = home.0.path().join("state/gamme/progress");
+    let day = now() - 24 * HOUR;
+    // A piece whose removal was cut, with its progress.
+    let removing = library.join(format!(".removing-{STUDY}-{ended}-0"));
+    fs::rename(library.join(STUDY), removing).unwrap();
+    let forgotten = format!("{STUDY}.json.forgotten-{ended}-0");
+    fs::write(progress.join(forgotten), begun()).unwrap();
+    // What is left of a removal, of an import, and of Verovio's resources.
+    let cache = home.0.path().join("cache/gamme");
+    for folder in [
+        library.join(format!(".removed-{SONG}-{ended}-0")),
+        library.join(format!(".import-{SONG}-{ended}-1")),
+        cache.join(format!(".verovio-1.0.{ended}")),
+    ] {
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("half"), "x").unwrap();
+        written(&folder, day);
+    }
+    // Each run looks whether anything changed.
+    for command in LISTS {
+        home.text(command);
+    }
+    let away = format!("{}/study-1", repository());
+    home.text(&["pieces", "show", &away]);
+    let said = home.run(&["progress", "show", SONG, "--json"], 0);
+    assert_eq!(read(&said.out)["progress"]["stars"], 1);
+    let pieces = &home.json(&["pieces"])["pieces"];
+    let here = pieces.as_array().unwrap().iter();
+    let here: Vec<_> = here.filter(|piece| piece["downloaded"] == true).collect();
+    assert_eq!(here.len(), 1, "the piece is not put back");
+}
+
+/// What the library says of a file is not what decides whether it is engraved.
+#[test]
+fn a_score_kept_as_another_kind_writes_nothing_in_the_cache() {
+    let home = Home::new();
+    home.piece(SONG, json!({"kind": "midi"}));
+    let said = home.run(&["progress", "show", SONG, "--json"], 0);
+    assert!(said.err.contains("parts"), "{}", said.err);
+    assert_eq!(read(&said.out)["progress"]["parts"], Value::Null);
+}
+
+/// A run that ended at `at`, in ms since the epoch, over the whole piece with both hands.
+fn run_at(at: u64, score: u64) -> Value {
+    json!({
+        "at": at / 1_000, "speed": 50, "score": score, "accuracy": 87, "best_combo": 9,
+        "stars": 1, "waited": false, "aided": true, "whole": true, "both": true,
+    })
+}
+
+/// The progress those runs left, saved at `saved`.
+fn runs_kept(home: &Home, piece: &str, runs: &[Value], saved: u64) {
+    let best = runs.iter().map(|run| run["score"].as_u64().unwrap()).max();
+    let progress = json!({
+        "version": 1, "stars": 1, "best": {"50": best}, "history": runs,
+        "ladder": {"1-4": [0, 1]},
+    });
+    let path = format!("state/gamme/progress/{piece}.json");
+    written(&home.write(&path, progress.to_string()), saved);
+}
+
+/// The days kept, saved at `saved`.
+fn days_kept(home: &Home, days: Value, saved: u64) {
+    let daily = json!({"version": 1, "goal": 10, "refused": false, "recent": [], "days": days});
+    let path = "state/gamme/progress/daily.json";
+    written(&home.write(path, daily.to_string()), saved);
+}
+
+/// What each entry of a history is, in its order.
+fn kinds(said: &Value) -> Vec<&str> {
+    let entries = said["history"].as_array().unwrap().iter();
+    entries.map(|it| it["kind"].as_str().unwrap()).collect()
+}
+
+fn ids(said: &Value) -> Vec<&str> {
+    let entries = said["history"].as_array().unwrap().iter();
+    entries.map(|it| it["id"].as_str().unwrap()).collect()
+}
+
+/// The one entry of this kind.
+fn only<'a>(said: &'a Value, kind: &str) -> &'a Value {
+    let entries = said["history"].as_array().unwrap().iter();
+    let those: Vec<_> = entries.filter(|it| it["kind"] == kind).collect();
+    assert_eq!(those.len(), 1, "{kind}: {said:#}");
+    those[0]
+}
+
+#[test]
+fn all_that_was_played_with_nobody_listening_is_in_the_history() {
+    let home = Home::new();
+    home.library();
+    home.session(SONG, NEW_YEAR);
+    home.session(STUDY, NEW_YEAR + 24 * HOUR);
+    let saved = NEW_YEAR + 15_000;
+    runs_kept(&home, SONG, &[run_at(NEW_YEAR + 14_000, 900)], saved);
+    let days = json!({"2026-01-01": {"ms": 600_000, "goal": 10}});
+    days_kept(&home, days, saved);
+
+    let all = home.json(&["history"]);
+    // The day ends at four in the morning of the next one.
+    assert_eq!(
+        kinds(&all),
+        ["session", "run", "stars", "best", "session", "day"]
+    );
+    let mut each = ids(&all);
+    each.sort_unstable();
+    each.dedup();
+    assert_eq!(each.len(), 6, "{each:?}");
+    let session = session_name(SONG, NEW_YEAR);
+    let first = &all["history"][0];
+    assert_eq!(first["session"], session);
+    assert_eq!(first["at"], NEW_YEAR);
+    assert_eq!(first["ended"], NEW_YEAR + 13_000);
+    assert_eq!(first["recording"], false);
+    let mut run = only(&all, "run").clone();
+    assert!(run.as_object_mut().unwrap().remove("id").is_some());
+    assert_eq!(
+        run,
+        json!({
+            "kind": "run", "at": NEW_YEAR + 14_000, "piece": SONG, "title": "Little Song",
+            "session": session, "hands": "both", "bars": ["1", "2"],
+            "ended": NEW_YEAR + 14_000, "speed": 50, "score": 900, "accuracy": 87,
+            "best_combo": 9, "stars": 1, "waited": false, "falling_notes": true, "whole": true,
+            "both_hands": true,
+        })
+    );
+    let best = only(&all, "best");
+    assert_eq!(
+        (&best["speed"], &best["score"], &best["before"]),
+        (&json!(50), &json!(900), &Value::Null)
+    );
+    assert_eq!(only(&all, "stars")["stars"], 1);
+    let day = only(&all, "day");
+    assert_eq!(day["at"], Value::Null, "no moment is made up");
+    assert_eq!(day["date"], "2026-01-01");
+    assert_eq!(day["played_ms"], 600_000);
+    assert_eq!(day["minutes"], 10);
+    assert_eq!(day["reached"], true);
+    // What has no time is said here too, with the pieces to look at.
+    assert_eq!(
+        all["undated"],
+        json!({
+            "kinds": ["steps", "reading"], "command": "gamme progress show", "pieces": [SONG],
+        })
+    );
+
+    let later = home.json(&["history", "--since", "2026-01-02"]);
+    assert_eq!(kinds(&later), ["session", "day"]);
+    assert_eq!(later["undated"]["pieces"], json!([]));
+    let text = home.text(&["history"]);
+    for word in ["2026-01-01 00:00", "Little Song", "87 %", "900", "10 min"] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+}
+
+#[test]
+fn a_session_a_crash_cut_is_in_the_history_up_to_its_last_line() {
+    let home = Home::new();
+    home.library();
+    let path = home.session(SONG, NEW_YEAR);
+    let mut file = File::options().append(true).open(&path).unwrap();
+    file.write_all(br#"{"note":{"at":15"#).unwrap();
+    drop(file);
+    written(&path, NEW_YEAR + 15_000);
+    // It began before that moment and was cut after it.
+    let since = (NEW_YEAR + 10_000).to_string();
+    let said = home.run(&["history", "--since", &since, "--json"], 0);
+    assert!(said.err.contains("1 line"), "{}", said.err);
+    let said = read(&said.out);
+    let session = only(&said, "session");
+    assert_eq!(session["started"], NEW_YEAR);
+    assert_eq!(session["ended"], NEW_YEAR + 13_000);
+    assert_eq!(session["counts"]["missed"], 2);
+    assert_eq!(session["recording"], false);
+}
+
+#[test]
+fn two_calls_in_a_row_around_a_session_being_recorded_miss_nothing() {
+    let home = Home::new();
+    home.library();
+    // Long ago, so that only when it was written tells that there is more.
+    let started = now() - 2 * HOUR;
+    let me = std::process::id();
+    let path = home.session_by(me, SONG, started);
+    let mut file = File::options().append(true).open(&path).unwrap();
+    file.try_lock().unwrap();
+
+    let before = now();
+    let first = home.json(&["history"]);
+    let session = only(&first, "session").clone();
+    assert_eq!(session["recording"], true);
+    assert_eq!(session["counts"]["missed"], 2);
+    let next = first["next"].as_u64().unwrap();
+    // It is told again until it has ended, whether or not anything more is written.
+    assert!(next <= started + 13_000 && next < before, "{next}");
+    let listed = home.json(&["sessions"]);
+    assert_eq!(listed["sessions"][0]["recording"], true);
+
+    // What was played before that answer is written after it.
+    let more = json!({"note": {
+        "at": 13_500, "key": 52, "measure": 3, "ms": 7_000, "hand": "left", "grade": "missed",
+    }});
+    file.write_all(format!("{more}\n").as_bytes()).unwrap();
+    runs_kept(&home, SONG, &[run_at(started + 14_000, 900)], now());
+    file.unlock().unwrap();
+    drop(file);
+
+    for since in [next, before] {
+        let since = since.to_string();
+        let second = home.json(&["history", "--since", &since]);
+        let again = only(&second, "session");
+        assert_eq!(again["id"], session["id"]);
+        assert_eq!(again["recording"], false);
+        assert_eq!(again["counts"]["missed"], 3);
+        assert_eq!(only(&second, "run")["session"], again["session"]);
+        let listed = home.json(&["sessions", "--since", &since]);
+        assert_eq!(listed["sessions"][0]["counts"]["missed"], 3);
+        assert!(listed["next"].as_u64().unwrap() > next);
+        // The same again, with the same names.
+        let third = home.json(&["history", "--since", &since]);
+        assert_eq!(ids(&third), ids(&second));
+    }
+    let after = (now() + HOUR).to_string();
+    assert_eq!(kinds(&home.json(&["history", "--since", &after])), [""; 0]);
+}
+
+#[test]
+fn a_run_that_two_sessions_may_have_is_given_to_none() {
+    let home = Home::new();
+    home.library();
+    // Two windows on the same piece.
+    home.session_by(77, SONG, NEW_YEAR);
+    home.session_by(78, SONG, NEW_YEAR + 5_000);
+    let run = run_at(NEW_YEAR + 14_000, 900);
+    runs_kept(&home, SONG, &[run], NEW_YEAR + 15_000);
+    let said = home.json(&["history"]);
+    let run = only(&said, "run");
+    for unknown in ["session", "hands", "bars"] {
+        assert_eq!(run[unknown], Value::Null, "{unknown}");
+    }
+    assert_eq!(run["accuracy"], 87);
+    let shown = home.json(&["sessions", "show", &session_name(SONG, NEW_YEAR)]);
+    assert_eq!(shown["session"]["runs"], json!([]));
+}
+
+#[test]
+fn a_best_score_is_dated_only_by_the_runs_that_tell() {
+    let home = Home::new();
+    home.library();
+    let run = |n: u64, score: u64| run_at(NEW_YEAR + n * 60_000, score);
+    let bests = |home: &Home| -> Vec<(Value, Value)> {
+        let said = home.json(&["history"]);
+        let entries = said["history"].as_array().unwrap().iter();
+        let bests = entries.filter(|it| it["kind"] == "best");
+        bests
+            .map(|it| (it["score"].clone(), it["before"].clone()))
+            .collect()
+    };
+    let few = [run(0, 500), run(1, 700), run(2, 600), run(3, 900)];
+    runs_kept(&home, SONG, &few, NEW_YEAR + HOUR);
+    let told = |score: u64, before: Value| (json!(score), before);
+    assert_eq!(
+        bests(&home),
+        [
+            told(500, Value::Null),
+            told(700, json!(500)),
+            told(900, json!(700)),
+        ]
+    );
+    // Of 200, some may be gone: which run beat what is only known of the best there is.
+    let mut most: Vec<Value> = (0..199).map(|n| run(n, 500 + n % 2)).collect();
+    most.push(run(199, 900));
+    runs_kept(&home, SONG, &most, NEW_YEAR + 10 * HOUR);
+    assert_eq!(bests(&home), [told(900, Value::Null)]);
 }
 
 /// `2026-12-31`, `days` after 1970-01-01.
@@ -821,6 +1153,9 @@ fn a_wrong_use_is_2_and_what_is_not_there_is_1() {
         &["sessions", "--since"],
         &["sessions", "show", SONG],
         &["sessions", "--notes"],
+        &["history", "--notes"],
+        &["history", "--since", "today"],
+        &["history", "show"],
         &["goal", "--jsn"],
     ] {
         let said = home.run(wrong, 2);
