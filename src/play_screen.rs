@@ -3768,7 +3768,7 @@ impl Render for PlayScreen {
 }
 
 /// For the captures alone, never merged: an end with as many stars as `GAMME_END` says.
-fn invented() -> Option<(crate::run_end::Summary, crate::progress::Outcome)> {
+fn invented(engraved: bool) -> Option<(crate::run_end::Summary, crate::progress::Outcome)> {
     use crate::judge::{Grade, Judgement};
     let stars: u8 = std::env::var("GAMME_END").ok()?.parse().ok()?;
     let (speed, aided) = match stars {
@@ -3798,7 +3798,7 @@ fn invented() -> Option<(crate::run_end::Summary, crate::progress::Outcome)> {
         })
         .collect();
     let offered = [25, 50, 75];
-    let summary = crate::run_end::Summary::of(&run, 120, true, aided, true, &offered);
+    let summary = crate::run_end::Summary::of(&run, 120, true, aided, engraved, &offered);
     let kept = crate::progress::Outcome {
         new_stars: true,
         new_best: true,
@@ -3820,7 +3820,7 @@ impl PlayScreen {
             return None;
         }
         let transport = ready.transport.read(cx);
-        if let Some((summary, kept)) = invented() {
+        if let Some((summary, kept)) = invented(ready.score.is_some()) {
             let today = Some(("6 of 10 minutes".to_owned(), false));
             let names = transport.names();
             let played = end_page::Played::of(&summary, names, Some(&kept), 0, today);
@@ -3854,7 +3854,7 @@ impl PlayScreen {
         };
         let hardest = match ready.transport.read(cx).end() {
             Some((summary, true)) => summary.rework.as_ref().map(|plan| plan.measures.clone()),
-            _ => invented()
+            _ => invented(ready.score.is_some())
                 .and_then(|(summary, _)| summary.rework)
                 .map(|plan| plan.measures),
         };
