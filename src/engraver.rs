@@ -419,7 +419,7 @@ impl Toolkit {
         }
         let midi = follow_tempi(&mut events, midi, &tempi)?;
         let (written, spelled) = (written(&mei), spelled(&mei));
-        let (fingers, slurs) = (fingers(&mei, &written), slurs(&mei));
+        let (fingers, slurs) = (fingers(&mei, &events, &written), slurs(&mei));
         Ok(Engraved {
             pages,
             events,
@@ -651,7 +651,8 @@ fn accidental<'a>(note: &roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str>
 /// `<fingering>` of a MusicXML file on its own note, a chord's too.
 ///
 /// The only text of a chord, on one of its notes or on it as a whole, is all its notes' when it has
-/// several lines ([`by_line`]).
+/// as many lines ([`by_line`]). Not when another voice of its staff strikes a note without a finger at
+/// the same moment: one of the lines may be that one's.
 ///
 /// Nothing is guessed: any other fingering put on a chord as a whole, or on a beat, is on no note in
 /// particular, and is left out. Of a change of finger on a held note ("3-2", or two fingerings), the
@@ -660,6 +661,7 @@ fn accidental<'a>(note: &roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str>
 /// Verovio gives both alike, without MusicXML's `@substitution`.
 fn fingers(
     document: &roxmltree::Document,
+    events: &[Event],
     written: &HashMap<String, Written>,
 ) -> HashMap<String, u8> {
     let named = |name: &'static str| {
@@ -695,6 +697,7 @@ fn fingers(
             texts.entry(on).or_default().push(text);
         }
     }
+    let mut chords: Vec<Vec<&str>> = Vec::new();
     for chord in named("chord") {
         let notes: Vec<&str> = chord
             .descendants()
@@ -711,6 +714,7 @@ fn fingers(
             && let Some(fingers) = by_line(text, &notes, written)
         {
             found.extend(fingers.map(|(note, finger)| (note, (finger, 1))));
+            chords.push(notes);
             continue;
         }
         let mut fingered = notes.iter().filter(|&&note| found.contains_key(note));
@@ -721,6 +725,25 @@ fn fingers(
             found.remove(only);
         }
     }
+    if !chords.is_empty() {
+        let mut struck: HashMap<&str, &Event> = HashMap::new();
+        for event in events {
+            for note in &event.on {
+                struck.entry(note).or_insert(event);
+            }
+        }
+        let staff = |note: &str| written.get(note).map(|it| it.staff);
+        // All are looked at before any is taken away: two chords may be beside each other.
+        chords.retain(|notes| {
+            let together = notes.iter().filter_map(|note| struck.get(note));
+            together
+                .flat_map(|event| &event.on)
+                .any(|other| !found.contains_key(other.as_str()) && staff(other) == staff(notes[0]))
+        });
+        for note in chords.iter().flatten() {
+            found.remove(note);
+        }
+    }
     found
         .into_iter()
         .map(|(note, (finger, _))| (note.to_owned(), finger))
@@ -728,21 +751,31 @@ fn fingers(
 }
 
 /// The fingers of a chord written as one text of several lines, each with its note: the top line is
-/// the highest note's, and so on down.
+/// the highest note's, and so on down. None when there are not as many fingers as notes, or when they
+/// are in no order a hand has, from its thumb or to it.
 fn by_line<'a>(
     text: &str,
     notes: &[&'a str],
     written: &HashMap<String, Written>,
 ) -> Option<impl Iterator<Item = (&'a str, u8)> + use<'a>> {
     let lines = text.lines().filter(|line| !line.trim().is_empty());
-    let fingers: Vec<u8> = lines.map(finger).collect::<Option<_>>()?;
+    // One finger a line: "3-2" would be two.
+    let alone = |line: &str| {
+        let line = line.trim_matches(|c: char| c.is_whitespace() || "()[]".contains(c));
+        finger(line).filter(|_| line.len() == 1)
+    };
+    let fingers: Vec<u8> = lines.map(alone).collect::<Option<_>>()?;
     let keys = notes
         .iter()
         .map(|&note| Some((written.get(note)?.key?, note)));
     let mut from_the_top: Vec<(u8, &'a str)> = keys.collect::<Option<_>>()?;
     from_the_top.sort_unstable_by(|a, b| b.cmp(a));
-    let several = fingers.len() > 1 && notes.len() > 1;
-    several.then(|| from_the_top.into_iter().map(|(_, note)| note).zip(fingers))
+    let in_order = fingers.is_sorted() || fingers.is_sorted_by(|a, b| a >= b);
+    // Two notes on one key have no order.
+    let apart = from_the_top.is_sorted_by(|a, b| a.0 > b.0);
+    let whole = fingers.len() > 1 && fingers.len() == notes.len();
+    (whole && in_order && apart)
+        .then(|| from_the_top.into_iter().map(|(_, note)| note).zip(fingers))
 }
 
 /// The finger a fingering starts with, 1 to 5, in brackets or not ("(3)"); none for anything else
@@ -2973,7 +3006,7 @@ mod tests {
             <fing startid="#n3"> 3-2 </fing><fing startid="#n4">4</fing><fing startid="#n4">5</fing>
             <fing startid="#c1">2</fing><fing tstamp="1">2</fing><fing startid="#n5">x</fing></measure>
             </section></score></mdiv></body></music></mei>"##;
-        let found = fingers(&document(mei).unwrap(), &HashMap::new());
+        let found = fingers(&document(mei).unwrap(), &[], &HashMap::new());
         let wanted = [("n1", 1), ("n2", 5), ("n3", 3), ("n4", 4)];
         let wanted = HashMap::from(wanted.map(|(id, finger)| (id.to_owned(), finger)));
         assert_eq!(found, wanted);

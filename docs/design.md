@@ -199,7 +199,13 @@ so that the hand learns them from the start.
   finger has none: Gamme computes and guesses nothing. Of a change of finger on a held note ("3-2"),
   the falling note says the first, which strikes it; the score says both. A finger in brackets,
   "(3)", is read as the others.
-- **Several fingerings on one note of a chord** are a change of finger when another note of the chord has
+- **One text of several lines on a chord** ("3" over "1") with as many fingers as the chord has notes is
+  the whole chord's: the top line is the highest note's, and so on down, whichever note it is written
+  on. The falling notes say none of them when the order is in doubt: fingers that go neither up nor
+  down the hand ("3", "5", "1"), two notes on one key, or another voice of the same staff that strikes
+  a note without a finger at the same moment, as one of the lines may be its own.
+- **Several fingerings on one note of a chord**, or one text with more or fewer fingers than the chord
+  has notes, are a change of finger when another note of the chord has
   its own: the first is kept. When the others have none, they may as well be the whole chord's, stacked
   on one note, and nothing in what Verovio gives tells the two apart: the falling notes say none, and
   the score has them all.
