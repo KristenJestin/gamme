@@ -383,6 +383,8 @@ const LINE: [Face; 4] = [
 /// The room of the page's column, and that of the music in it: its width and its height.
 const COLUMN: [f32; 4] = [764., 764., 820., 1_016.];
 const MUSIC: [f32; 4] = [104., 104., 130., 168.];
+/// The widest the music gets, in the middle of its card: in a low window, less than the card.
+const WIDEST: [f32; 4] = [620., 620., f32::INFINITY, f32::INFINITY];
 /// The light of each star won, and how far it goes round it.
 const STAR_LIGHTS: [&str; stars::MOST as usize] = ["end-star-1", "end-star-2", "end-star-3"];
 const STAR_LIGHT: f32 = 26.;
@@ -517,11 +519,14 @@ impl EndPage {
             let column = air
                 .pick(COLUMN)
                 .min(f32::from(window.viewport_size().width) - 56.);
-            let wide = (column - 2. * INSIDE - gap * (count - 1.)) / count;
+            // Between the card's borders.
+            let all = (column - 2. * INSIDE - 2.).min(air.pick(WIDEST));
+            let wide = (all - gap * (count - 1.)) / count;
             let room = (wide, air.pick(MUSIC));
             div()
                 .mt(px(air.pick([4., 8., 14., 18.])))
-                .w_full()
+                .mx_auto()
+                .w(px(all))
                 .flex()
                 .gap(px(gap))
                 .children(views.into_iter().map(|(bars, view)| {

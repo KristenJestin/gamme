@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 use resvg::usvg::{self, fontdb, roxmltree};
 
-use crate::engraver::{Engraved, Event, Result, Spelled};
+use crate::engraver::{Engraved, Event, Result, Source, Spelled};
 use crate::spelling::Accidental;
 
 /// A box on a page, in the page's own units (those of [`Score::page_size`]).
@@ -139,6 +139,7 @@ pub struct Score {
     steps: Vec<Step>,
     marks: Vec<Mark>,
     duration: f64,
+    source: Option<Source>,
 }
 
 /// How many times its width a page may be high: more than the most staves a score may have
@@ -189,6 +190,7 @@ impl Score {
         }
         let mut score = Self::timeline(&engraved, &parts, &placed);
         score.pages = pages;
+        score.source = engraved.source;
         score.readings = parts.readings(&engraved.spelled, &score.heads, &placed);
         Ok(score)
     }
@@ -264,7 +266,13 @@ impl Score {
             steps,
             marks,
             duration,
+            source: None,
         }
+    }
+
+    /// The text it was engraved from; none for a few bars engraved apart.
+    pub fn source(&self) -> Option<&Source> {
+        self.source.as_ref()
     }
 
     pub fn pages(&self) -> &[usvg::Tree] {
@@ -857,6 +865,7 @@ mod tests {
             fingers: HashMap::new(),
             spelled: HashMap::new(),
             slurs: Vec::new(),
+            source: None,
         })
         .unwrap()
     }

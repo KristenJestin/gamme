@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_design_system::color::{TEXT_CONTRAST, readable};
 use gpui_design_system::motion::PANEL;
@@ -13,15 +14,18 @@ use gpui_kit::*;
 use resvg::usvg;
 
 use crate::display::surface;
-use crate::engraver::{Engraved, Source};
+use crate::engraver::{Engraved, Layout, Source};
+use crate::meter;
 use crate::raster;
 use crate::score::{Area, Measure, Placed, Score};
-#[cfg(test)]
 use crate::score_process::Left;
 
 /// How long a room keeps its size before the bars are engraved again for it.
-#[cfg(test)]
-pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
+pub const SETTLE: Duration = Duration::from_millis(250);
+
+/// How much longer than its room a line is engraved: a hair less high than it, it goes from one side to
+/// the other whatever is around its bars.
+const SPARE: f32 = 1.05;
 
 /// How far before its first bar a line starts, in the page's units: the brace of its staves.
 const BRACE: f32 = 14.;
@@ -32,7 +36,13 @@ const MARGIN: f32 = 3.;
 /// How far past the end of a bar its line is drawn, in the same units.
 const BAR_LINE: f32 = 0.5;
 
-/// The tests' engraver, whose resources are in a temporary folder.
+/// The window's engraver.
+#[cfg(not(test))]
+fn engraver() -> &'static crate::engraver::Engraver {
+    crate::engraver::shared()
+}
+
+/// The tests' own, whose resources are in a temporary folder.
 #[cfg(test)]
 fn engraver() -> &'static crate::engraver::Engraver {
     use std::sync::OnceLock;
@@ -63,8 +73,9 @@ pub struct Excerpt {
     strips: Vec<[f32; 4]>,
     /// Where the bars marked are across the strips put side by side: their left and their width.
     marked: Vec<[f32; 2]>,
-    /// The score they are engraved again from.
-    #[allow(dead_code)]
+    /// Those bars, in the order of play.
+    hard: Vec<usize>,
+    /// The score they are engraved again from ([`Excerpt::fitted`]).
     source: Option<Source>,
 }
 
@@ -115,7 +126,8 @@ impl Excerpt {
             marks: marks.iter().map(|head| head.area).collect(),
             strips: cut.strips,
             marked: Vec::new(),
-            source: None,
+            hard: Vec::new(),
+            source: score.source().cloned(),
         }
     }
 
@@ -207,11 +219,9 @@ impl Excerpt {
         }
         for part in &mut drawn {
             let bars = part.measures.clone();
-            part.marked = printed
-                .iter()
-                .filter(|bar| bars.contains(bar))
-                .map(|&bar| part.place(&all[bar]))
-                .collect();
+            let hard = printed.iter().copied().filter(|bar| bars.contains(bar));
+            part.hard = hard.collect();
+            part.marked = part.hard.iter().map(|&bar| part.place(&all[bar])).collect();
         }
         drawn
     }
@@ -277,19 +287,58 @@ impl Excerpt {
     }
 
     /// Whether they go from one side of `room` to the other.
-    #[cfg(test)]
     fn fills(&self, room: (f32, f32)) -> bool {
         self.size().0 * self.scale(room) >= 0.98 * room.0
     }
 
-    #[cfg(test)]
-    fn fitted(&self, _room: (f32, f32), _left: &Left) -> Option<Self> {
-        None
+    /// The same bars engraved again, wide enough to fill `room` at its height; none when these do
+    /// already, or when they cannot be. Blocking.
+    fn fitted(&self, room: (f32, f32), left: &Left) -> Option<Self> {
+        let mut made: Option<Self> = None;
+        // Alone, they may be higher or lower than on the line they were cut from: the second time, it
+        // is known.
+        for _ in 0..2 {
+            let now = made.as_ref().unwrap_or(self);
+            if now.fills(room) {
+                break;
+            }
+            let wide = SPARE * room.0 * now.size().1 / room.1;
+            let Some(again) = self.engraved(wide, left).and_then(|it| self.again(it)) else {
+                break;
+            };
+            made = Some(again);
+        }
+        made
     }
 
-    #[cfg(test)]
-    fn again(&self, _engraved: Engraved) -> Option<Self> {
-        None
+    /// These bars alone, on a line `wide` units long.
+    fn engraved(&self, wide: f32, left: &Left) -> Option<Engraved> {
+        let (kind, score) = &**self.source.as_ref()?;
+        let layout = Layout::Wide {
+            bars: self.measures.clone(),
+            // The page is drawn at half its size, with a margin at each side.
+            width: (2. * wide) as u32 + 100,
+        };
+        let started = meter::start();
+        let engraved = engraver().draw_as(*kind, score, layout, left);
+        meter::work(started, "the hardest bars engraved");
+        engraved.ok()?.ok()
+    }
+
+    /// These bars as they are `engraved` alone, the same ones marked; none when one is left out.
+    fn again(&self, engraved: Engraved) -> Option<Self> {
+        let score = Score::place(engraved).ok()?;
+        let all = score.measures();
+        let mut drawn = Self::of(&self.piece, &score, 0..all.len())?;
+        if drawn.measures.len() != self.measures.len() {
+            return None;
+        }
+        let start = self.measures.start;
+        let hard = self.hard.iter().map(|&bar| &all[bar - start]);
+        drawn.marked = hard.map(|bar| drawn.place(bar)).collect();
+        drawn.hard = self.hard.clone();
+        drawn.measures = self.measures.clone();
+        Some(drawn)
     }
 }
 
@@ -316,6 +365,21 @@ impl PartialEq for Excerpt {
     }
 }
 
+/// Bars engraved again for a room.
+struct Fitting {
+    of: Arc<Excerpt>,
+    room: (f32, f32),
+    /// Those shown: made for this room, or for the one before until then.
+    made: Option<Arc<Excerpt>>,
+    left: Left,
+}
+
+impl Drop for Fitting {
+    fn drop(&mut self) {
+        self.left.leave();
+    }
+}
+
 /// The bars shown, drawn off the main thread: those before stay until the next ones are there.
 #[derive(Default)]
 pub struct ExcerptView {
@@ -323,6 +387,8 @@ pub struct ExcerptView {
     name: Option<&'static str>,
     of: Option<Arc<Excerpt>>,
     room: (f32, f32),
+    /// What is engraved again to fill the room ([`ExcerptView::fill`]).
+    fitting: Option<Fitting>,
     asked: Option<Drawn>,
     image: Option<(Drawn, Arc<RenderImage>)>,
 }
@@ -348,20 +414,68 @@ impl ExcerptView {
         self.room = room;
     }
 
-    /// The bars `of`, as wide as `room`.
-    pub fn fill(&mut self, of: Arc<Excerpt>, room: (f32, f32), _cx: &mut Context<Self>) {
-        self.show(Some(of), room);
+    /// The bars `of`, then the same engraved again to fill `room`, off the main thread: at once the
+    /// first time, then each time the room has kept another size for [`SETTLE`]. Meanwhile, and when
+    /// they cannot be, those before stay, whole in the room.
+    pub fn fill(&mut self, of: Arc<Excerpt>, room: (f32, f32), cx: &mut Context<Self>) {
+        if self.wants(&of, room) {
+            return;
+        }
+        let before = self.fitting.take();
+        let before = before.filter(|before| Arc::ptr_eq(&before.of, &of));
+        let (known, made) = (before.is_some(), before.and_then(|it| it.made.clone()));
+        self.show(Some(made.clone().unwrap_or_else(|| of.clone())), room);
+        let left = Left::default();
+        self.fitting = Some(Fitting {
+            of: of.clone(),
+            room,
+            made,
+            left: left.clone(),
+        });
+        cx.spawn(async move |this, cx| {
+            if known {
+                cx.background_executor().timer(SETTLE).await;
+            }
+            // Another size since: nothing is engraved for this one.
+            if !this
+                .read_with(cx, |this, _| this.wants(&of, room))
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let bars = of.clone();
+            let made = cx
+                .background_executor()
+                .spawn(async move { bars.fitted(room, &left) })
+                .await;
+            this.update(cx, |this, cx| this.put(&of, room, made, cx))
+                .ok();
+        })
+        .detach();
     }
 
-    #[cfg(test)]
+    /// What was `made` of the bars `of` for `room`: dropped when others are wanted since.
     fn put(
         &mut self,
-        _of: &Arc<Excerpt>,
-        _room: (f32, f32),
+        of: &Arc<Excerpt>,
+        room: (f32, f32),
         made: Option<Excerpt>,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        self.of = made.map(Arc::new);
+        if !self.wants(of, room) {
+            return;
+        }
+        if let Some(fitting) = &mut self.fitting {
+            fitting.made = made.map(Arc::new);
+            self.of = Some(fitting.made.clone().unwrap_or_else(|| of.clone()));
+            cx.notify();
+        }
+    }
+
+    /// Whether the bars `of` are still to fill `room`.
+    fn wants(&self, of: &Arc<Excerpt>, room: (f32, f32)) -> bool {
+        let wanted = self.fitting.as_ref();
+        wanted.is_some_and(|it| Arc::ptr_eq(&it.of, of) && it.room == room)
     }
 
     fn draw(&mut self, wanted: Drawn, cx: &mut Context<Self>) {

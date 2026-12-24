@@ -893,6 +893,7 @@ mod tests {
             fingers: [("n".to_owned(), 5)].into(),
             spelled: [("n".to_owned(), spelled)].into(),
             slurs: vec![("n".into(), "n".into())],
+            source: None,
         }
     }
 
