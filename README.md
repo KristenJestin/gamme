@@ -276,14 +276,15 @@ because your chord was not all down at once is not counted against you. The late
 the settings is taken away from each key.
 
 Each judgement shows as it is made, for a moment, in its colour: on the falling note and on its
-key (perfect pink, good green, late amber, missed grey), with its word rising over the key, and
-around the note on the score. A wrong key flashes red on the key. A miss is said once the note's
+key (perfect pink, good green, late amber, missed grey), with its word on the key, and
+in a ring around the note on the score, which has the word too when it is shown alone. While the music waits for you there is no timing to say: a right key
+says the points it earned. A wrong key flashes red on the key. A miss is said once the note's
 time is past, so it shows a little after the note has gone by.
 
-**Hit effects** are a prototype, off until you turn them on in the settings: light, particles and a
-word that pops on a perfect note, the combo's count at 10, 25, 50…, a short shake on a wrong key, a
-little dust on a missed note, a bounce of the keys you strike. They are drawn over the falling notes
-and change nothing of the clock, the judgements or the sound.
+**Light and sparks** show when you press a right key, until you turn them off, under **More** or in the settings: light
+and sparks from the key, a wave along the keys at 10, 25, 50… in a row, and the edge of the keys lit
+while the row goes on. Each lasts 0.9 seconds at most. A wrong key or a missed note throws nothing.
+They change nothing of the clock, the judgements, the points or the sound.
 
 The run's account stands on both sides of the sentence, the points on the left, the notes in a row on
 the right:
@@ -291,10 +292,11 @@ the right:
 - **Points**: a note is worth 100 when perfect, 70 when good, 30 when late, nothing when missed,
   times the combo, up to ×10. It never goes down: when a miss is said after notes struck since, it
   waits there until your next notes catch it up.
-- **In a row**: the notes struck in a row, back to 0 at a note missed or a wrong key; a late note
-  keeps it going. Under two, the longest row is said instead.
+- **In a row**: the notes struck in a row, which a note missed or a wrong key ends; a late note
+  keeps it going. In the whole piece it says how many times the points it is worth. Under two, the
+  longest row is said instead.
 - **Best**, on the whole piece with both hands: the best score kept at this speed.
-- **Accuracy**, at the end of the run: the share of the notes judged that were perfect or good. A wrong key is no note:
+- **Accuracy**, which the stars ask for: the share of the notes judged that were perfect or good. A wrong key is no note:
   it breaks the combo but leaves the accuracy.
 
 Under **Wait for me** there is no timing: a note you play there is worth 50, times the combo, and
@@ -302,25 +304,29 @@ stays out of the accuracy.
 
 ## The end of a run
 
-When the piece reaches its end, a dialog sums the run up: its score, its accuracy, its best combo,
-the stars it earned, and the measures to rework.
+When the piece reaches its end, a page takes its place: your points beside your best score at that speed, the
+piece's stars, how many notes you played, your longest row, the hardest bars, and one large button with
+what to do next (`Space`). **Finish**, or `Escape`, leaves the piece. A run that could not be saved says so there.
+
+**Without a piano**, the page says that nothing was counted, and offers other hands to hear.
 
 - **Stars**: one at 50 % speed, two at 75 %, three at 100 % with the falling notes not shown (the
   **Score** view), not even for a moment or on a pause; each needs 90 % accuracy with **Wait for me** off, on the whole piece (every
   note of your hands judged, struck or missed). A run counts at the slowest speed it was played
-  at. A MIDI piece has no score, so it stops at two. When no star came, the dialog says what they
-  ask. They are kept with the piece, and the dialog says "New best" when the run earned more
-  stars than any before, or beat the best score kept at its speed. A best score counts only for a
+  at. A MIDI piece has no score, so it stops at two. When no star came, the page says what the first
+  asks. They are kept with the piece, and never lost.
+- **New best score** is said when the run beat the one kept at its speed; else the page says what is left
+  to reach it. A best score counts only for a
   run over the whole piece, both hands, with the wait off (a piece written for one hand is played
   whole by that hand).
-- **The measures to rework**: the three that weigh most, a note missed or a wrong key weighing
+- **The hardest bars**: the three that weigh most, a note missed or a wrong key weighing
   two and a late note one, every time through the loop counted. They are named as the score prints
-  them; a measure played again by a repeat says which time (“3 (2nd time)”).
-- **Rework** loops those measures, slowed (100 % and 75 % to 50 %, 50 % to 25 %): measures 3 and 7
+  them, one that a repeat plays again named once, and drawn where there is a score.
+- **Practise these bars** loops them, slowed (100 % and 75 % to 50 %, 50 % to 25 %): measures 3 and 7
   play 3, 7, 3, 7… with no gap between them, measures side by side as one. It takes the loop's
   place; **Stop repeating**, or another loop, ends it. Its slower speed stays when it ends, and when you play
-  again: set the speed back yourself. Once the dialog is closed, **Practise the hard bars** waits
-  under **More** until you play again. **Play again** plays the piece from its start.
+  again: set the speed back yourself. Without a mistake, the large button offers the speed of the next
+  star instead. **Play it all again** plays the piece from its start.
 
 ## Install
 
@@ -339,7 +345,7 @@ Vulkan loader with a driver.
 gamme --version            # the version, the channel and the commit
 gamme piece.musicxml       # opens a piece without importing it
 gamme piece.mxl --at 30 --play --view falling   # from 0:30, playing, falling notes only
-gamme effects --show combo --strength medium    # the hit effects (a prototype), on fake judgements
+gamme effects --show combo --strength medium    # the light and sparks, on fake judgements
 gamme update               # the latest build of the channel you are on
 gamme update --channel beta
 gamme update --channel alpha --branch feat/2-play
@@ -451,9 +457,8 @@ The **settings page** (the Settings button of the home screen) chooses:
   strike on the built-in piano, not the piece and not a MIDI output, whose own touch setting
   applies; a value this version does not know reads as *Light*;
 - **On screen**: the **colours**, Gamme's Nocturne, dark or light, or your desktop's (Omarchy's theme,
-  see Brand), and the **note names**, C D E or do ré mi;
-- **Hit effects** (a prototype): their strength (*Off*, the default, *Light*, *Medium* or *Strong*),
-  each effect on its own, and a preview whose buttons show each kind on fake judgements;
+  see Brand), the **note names**, C D E or do ré mi, and **Light and sparks**, on or off. A strength
+  (`light`, `medium`, `strong`) or effects left out that an earlier version kept still hold;
 - **Daily goal**: how many minutes a day, or none;
 - **Gamme**: its version and how it is updated (above), and **About**, which says who made the piano's
   sound, the scores and the typefaces, and under which licences.

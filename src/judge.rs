@@ -96,11 +96,11 @@ impl Grade {
 
     pub fn word(self) -> &'static str {
         match self {
-            Grade::Perfect => "perfect",
-            Grade::Good => "good",
-            Grade::Late => "late",
-            Grade::Missed => "missed",
-            Grade::Wrong => "wrong",
+            Grade::Perfect => "Perfect",
+            Grade::Good => "Good",
+            Grade::Late => "Late",
+            Grade::Missed => "Missed",
+            Grade::Wrong => "Wrong",
         }
     }
 }

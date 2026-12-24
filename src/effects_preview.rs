@@ -2,8 +2,8 @@
 //! with fake judgements through what a real run uses (the flashes, the keys struck), and a button
 //! per kind. No clock, no judge and no sound: nothing is played, nothing is kept.
 //!
-//! It is on the settings page, under the effects' switch, and alone in a window with
-//! `gamme effects`, which can also hold one moment of one effect still, for a capture.
+//! It is alone in a window with `gamme effects`, which can also hold one moment of one effect still,
+//! for a capture.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -46,7 +46,7 @@ impl Show {
         (Show::Judged(Grade::Late), "late", "Late"),
         (Show::Judged(Grade::Missed), "missed", "Missed"),
         (Show::Judged(Grade::Wrong), "wrong", "Wrong"),
-        (Show::Combo, "combo", "Combo"),
+        (Show::Combo, "combo", "10 in a row"),
         (Show::Key, "key", "Key"),
         (Show::Run, "run", "A whole run"),
     ];
@@ -153,7 +153,6 @@ fn cues(show: Show, piece: &Timeline) -> Vec<Cue> {
         grade,
     };
     match show {
-        // A black key, so that its shake is seen beside those of the white ones.
         Show::Judged(Grade::Wrong) => vec![cue(0., 66, Some(Grade::Wrong))],
         Show::Judged(grade) => vec![cue(0., 64, Some(grade))],
         Show::Key => vec![cue(0., 64, None)],
@@ -214,8 +213,8 @@ pub struct Preview {
 }
 
 impl Preview {
-    /// The one of the settings page: nothing is shown until a button is pressed.
-    pub fn new() -> Self {
+    /// Nothing is shown until a button is pressed.
+    fn new() -> Self {
         let piece = Arc::new(piece());
         let now = Instant::now();
         Self {
@@ -412,15 +411,15 @@ mod tests {
             (plain.show, plain.effects, plain.at),
             (Show::Run, None, None)
         );
-        let still = parse("--show wrong --strength strong --only shake --at 60").unwrap();
-        assert_eq!(still.show, Show::Judged(Grade::Wrong));
-        let shake = Effects::new(Strength::Strong).only(Effect::Shake);
-        assert_eq!((still.effects, still.at), (Some(shake), Some(60.)));
+        let still = parse("--show combo --strength strong --only wave --at 60").unwrap();
+        assert_eq!(still.show, Show::Combo);
+        let wave = Effects::new(Strength::Strong).only(Effect::Wave);
+        assert_eq!((still.effects, still.at), (Some(wave), Some(60.)));
         for bad in [
             "--show",
             "--show all",
             "--strength huge",
-            "--only shake",
+            "--only wave",
             "--strength light --only confetti",
             "--at soon",
             "--at -1",
@@ -441,9 +440,8 @@ mod tests {
         // The combo's moments are its step's.
         let combo = shown("--show combo --at 100");
         let now = combo.still.unwrap();
-        let step = combo.flashes.step(now).unwrap();
-        assert_eq!(step.text, "combo 10");
-        assert_eq!(now - step.at, Duration::from_millis(100));
+        let reached = combo.flashes.step(now).unwrap();
+        assert_eq!(now - reached, Duration::from_millis(100));
         // A key judged missed was not struck.
         assert!(!shown("--show missed --at 50").lights.lit(64));
     }
@@ -484,12 +482,12 @@ mod tests {
         for ms in (0..10_000).step_by(10) {
             let now = start + Duration::from_millis(ms);
             preview.advance(now);
-            if let Some(step) = preview.flashes.step(now)
-                && steps.last() != Some(&step.text)
+            if let Some(reached) = preview.flashes.step(now)
+                && steps.last() != Some(&reached)
             {
-                steps.push(step.text);
+                steps.push(reached);
             }
         }
-        assert_eq!(steps, ["combo 10", "combo 25"]);
+        assert_eq!(steps.len(), 2, "10 and 25 in a row");
     }
 }
