@@ -3706,6 +3706,7 @@ mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::any::Any;
     use std::cell::{Cell, RefCell};
+    use std::collections::BTreeSet;
     use std::path::Path;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -4276,6 +4277,22 @@ mod tests {
             self.cx.run_until_parked();
         }
 
+        /// Another MIDI output is chosen over the piece, which is opened again: engraved anew.
+        fn opened_again(self) -> Self {
+            let opening = self.screen.update(self.cx, |screen, cx| {
+                let settings = Settings {
+                    midi_out: Some("Stage Piano MIDI 1".to_owned()),
+                    ..screen.settings.clone()
+                };
+                screen.take_settings(settings, cx);
+                screen.opening()
+            });
+            self.cx.run_until_parked();
+            let loaded = Loaded::engraved(engraved(&opening.piece), opening.hands().as_deref());
+            let Table { id, cx, home, .. } = self;
+            Self::seat(cx, home, opening, id, loaded.unwrap(), Arc::new(Nothing))
+        }
+
         /// The notes are asked for, one by one.
         fn learn_notes(&mut self) {
             self.more("more-learn-notes");
@@ -4504,7 +4521,7 @@ mod tests {
             let kept = store.clone();
             let shelf = cx.new(|cx| Shelf::with(Some(library), None, Some(kept), cx));
             let updates = cx.new(|cx| Updates::new(None, None, false, cx));
-            let ports = Arc::new(FakePorts::new(&[], &[]));
+            let ports = Arc::new(FakePorts::new(&["Stage Piano MIDI 1 20:0"], &[]));
             let midi_in = MidiIn::start(ports.clone(), || None);
             let (piece, listed) = (screen.downgrade(), shelf.clone());
             let mut screen = Some(screen);
@@ -4743,12 +4760,17 @@ mod tests {
 
         /// Another touch is chosen in the settings, over the piece, then he comes back to it.
         fn press_hard(&mut self) {
+            self.choose("settings-touch", "settings-touch-heavy");
+        }
+
+        /// The same, of an option of one of the settings.
+        fn choose(&mut self, select: &'static str, option: &'static str) {
             // As high as the settings' page, whose rows are reached without scrolling.
             self.cx.simulate_resize(size(px(1_100.), px(4_000.)));
             self.go_to(Open::Connect);
             self.click("connect-settings");
-            self.click("settings-touch");
-            self.click("settings-touch-heavy");
+            self.click(select);
+            self.click(option);
             self.escape();
             self.escape();
         }
@@ -8733,6 +8755,145 @@ mod tests {
         table.come_back();
         table.read(|_| false);
         assert!(table.says("Eight notes. You knew each one at once."));
+    }
+
+    /// Another MIDI output is chosen from the page of the notes: the piece is opened again under it.
+    #[gpui_kit::test]
+    fn another_output_chosen_over_the_notes_goes_back_to_them(cx: &mut TestAppContext) {
+        let test = "another_output_chosen_over_the_notes_goes_back_to_them";
+        if !at_home(&format!("play_screen::tests::{test}")) {
+            return;
+        }
+        let mut table = to_read(cx, &[]);
+        table.learn_notes();
+        table.find(Duration::ZERO);
+        table.find(Duration::ZERO);
+        let asked = table.warm().note().pitch.name(NoteNames::Letters);
+        let mut over = table.over_home();
+        over.left(|over| over.choose("settings-output", "settings-output-1"));
+        over.settle();
+        assert!(over.has("notes-page"), "the notes are left");
+        assert!(over.says("Note 3 of 8"));
+        // No piano is there on this window: the key is shown.
+        assert!(over.says(&format!("This note is {asked}")));
+    }
+
+    #[gpui_kit::test]
+    fn the_notes_go_on_as_they_were_once_the_piece_is_opened_again(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
+        table.learn_notes();
+        table.strike(127);
+        table.find(Duration::ZERO);
+        table.find(Duration::ZERO);
+        let before = table.warm();
+
+        let mut table = table.opened_again();
+        assert!(table.has("notes-page"), "the notes are left");
+        let warm = table.warm();
+        assert_eq!(warm.marks(), before.marks());
+        assert_eq!(
+            (warm.note().key, warm.status()),
+            (before.note().key, Status::Asked)
+        );
+        // Its note is lit on the new score, whose notes have other names.
+        let score = table.score_view();
+        let lit = score.read_with(table.cx, |view, _| view.reading().unwrap().lit.len());
+        assert_eq!(lit, 1);
+        table.read(|_| false);
+        assert!(table.says("You found every note"));
+
+        // Their end too, with the one missed marked.
+        let mut table = table.opened_again();
+        assert!(table.says("You found every note"), "their end is left");
+        let marked = table.screen.read_with(table.cx, |screen, _| {
+            let bars = &screen.warming.as_ref().unwrap().bars;
+            bars.iter().map(|(line, _)| line.marks.len()).sum::<usize>()
+        });
+        assert_eq!(marked, 1);
+    }
+
+    /// He went back to a part learnt to read its notes: "Now play them" plays that part, though the
+    /// guide of the piece opened again stands at the next.
+    #[gpui_kit::test]
+    fn the_notes_of_an_earlier_part_are_the_ones_played_after_them(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[("1-4", &[0, 1, 2, 3, 4, 5, 6, 7])]);
+        let rail = table.rail().unwrap();
+        rail.update(table.cx, |rail, cx| {
+            rail.look(Some(0), cx);
+            rail.practise(0, cx);
+        });
+        table.tick();
+        let part = table.played();
+        table.learn_notes();
+
+        let mut table = table.opened_again();
+        assert!(table.has("notes-page"), "the notes are left");
+        table.read(|_| false);
+        table.press("space");
+        assert!(table.playing());
+        assert_eq!(table.played(), part);
+    }
+
+    /// Without a piano, the end shows each bar of a passage of several lines.
+    #[gpui_kit::test]
+    fn every_bar_read_without_a_piano_is_in_reach_at_every_size(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "exercise-in-c.musicxml", &[]);
+        table.plug(false);
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            table.screen.update(table.cx, |screen, cx| {
+                screen.learn_notes(cx);
+                // Longer than a line of the score, whatever its passages are.
+                screen.warming.as_mut().unwrap().measures = 0..12;
+            });
+            table.cx.run_until_parked();
+            while !table.warm().over() {
+                table.press("space");
+            }
+            table.settle();
+            let score = table.score_view();
+            let score = score.read_with(table.cx, |view, _| view.score().clone());
+            let names = |bars: std::ops::Range<usize>| -> BTreeSet<String> {
+                let bars = score.measures()[bars].iter();
+                bars.map(|bar| bar.name.clone()).collect()
+            };
+            let shown: BTreeSet<String> = table.screen.read_with(table.cx, |screen, _| {
+                let lines = screen.warming.as_ref().unwrap().bars.iter();
+                lines
+                    .flat_map(|(line, _)| names(line.measures.clone()))
+                    .collect()
+            });
+            assert_eq!(shown, names(0..12), "{width} by {height}");
+
+            let lines = |table: &mut Table<'_>| -> Vec<Bounds<Pixels>> {
+                table.cx.update(|window, _| {
+                    let lines = window.find_all_by_label("The bars of the notes you read");
+                    lines.iter().map(|line| line.bounds()).collect()
+                })
+            };
+            let page = table.bounds("notes-end-body");
+            let count = lines(&mut table).len();
+            assert!(count > 1);
+            for at in 0..count {
+                let far = lines(&mut table)[at].center().y - page.center().y;
+                table.cx.simulate_event(ScrollWheelEvent {
+                    position: page.center(),
+                    delta: ScrollDelta::Pixels(point(px(0.), -far)),
+                    ..Default::default()
+                });
+                table.cx.run_until_parked();
+                let line = lines(&mut table)[at];
+                assert!(
+                    line.top() >= page.top() && line.bottom() <= page.bottom(),
+                    "line {at} at {width} by {height}: {line:?} in {page:?}"
+                );
+            }
+            // The last control of the page.
+            table.in_reach("notes-again", Some("notes-end-body"));
+            table.click("notes-again");
+            assert!(table.has("notes-page"), "{width} by {height}");
+            table.press("escape");
+        }
     }
 
     #[gpui_kit::test]

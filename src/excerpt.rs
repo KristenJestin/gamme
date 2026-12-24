@@ -901,7 +901,7 @@ mod tests {
                 .map(|line| (line.measures.start, line.marks.len()))
                 .collect()
         };
-        assert_eq!(shown(&[]), [(0, 0)], "the first line");
+        assert_eq!(shown(&[]), [(0, 0), (second, 0)], "every bar");
         assert_eq!(shown(&[head(0), head(1)]), [(0, 2)]);
         assert_eq!(shown(&[head(second)]), [(second, 1)]);
         assert_eq!(shown(&[head(second), head(0)]), [(0, 1), (second, 1)]);
@@ -926,5 +926,6 @@ mod tests {
         };
         assert_eq!(shown(&[head(0), head(4)]), [(2..5, 2)]);
         assert_eq!(shown(&[head(0)]), [(0..2, 1)]);
+        assert_eq!(shown(&[]), [(2..5, 0)], "every bar, once");
     }
 }
