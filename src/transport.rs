@@ -412,7 +412,36 @@ impl Transport {
             false => &[],
         };
         let (clock, timeline) = (&self.player.clock, &self.player.timeline);
+        let before = self.passages.change().is_some();
         self.passages.look(clock, timeline, names, self.steps);
+        if let Some(ms) = crate::passage_change::held_ms()
+            && !before
+            && self.passages.change().is_some()
+        {
+            let start = timeline.measure_start_ms(5).unwrap_or(0.);
+            let at = start + ms * clock.speed().factor();
+            self.player.pause();
+            self.player.clock.seek_ms(at);
+        }
+    }
+
+    /// Bars 2, 6 and 13 repeated, as an exercise, for the captures.
+    pub fn hold_for_a_capture(&mut self, cx: &mut Context<Self>) {
+        let Some(ms) = crate::passage_change::held_ms() else {
+            return;
+        };
+        let measures = vec![1, 5, 12];
+        let plan = run_end::Plan {
+            spans: Spans::of(measures.iter().map(|&at| (at, at))),
+            measures,
+            speed: 50,
+        };
+        self.practice.rework(plan, &self.player);
+        let end = self.player.timeline.measure_start_ms(2).unwrap_or(0.);
+        self.player.clock.seek_ms(end + ms.min(-300.) * 0.5);
+        if ms >= 0. {
+            self.toggle(cx);
+        }
     }
 
     /// The passage that came last, be it long ago.

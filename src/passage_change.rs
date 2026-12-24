@@ -31,6 +31,18 @@ pub const NAMED: Duration = Duration::from_millis(800);
 /// How long before its end the name starts to fade.
 const FADES: Duration = Duration::from_millis(250);
 
+/// The moment of a change the captures hold still, in ms; before it when negative.
+pub fn held_ms() -> Option<f64> {
+    std::env::var("GAMME_HOLD").ok()?.parse().ok()
+}
+
+fn age(since: Instant, now: Instant) -> Duration {
+    match held_ms() {
+        Some(ms) => Duration::from_secs_f64(ms.max(0.) / 1e3),
+        None => now.saturating_duration_since(since),
+    }
+}
+
 /// How the notes are drawn, as one passage follows another.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look {
@@ -54,7 +66,7 @@ pub struct Change {
 impl Change {
     /// How far the notes are, at `now`: they come fast, and slow down into place.
     pub fn look(&self, now: Instant) -> Look {
-        let age = now.saturating_duration_since(self.since).as_secs_f32();
+        let age = age(self.since, now).as_secs_f32();
         let left = (1. - age / MOVE.as_secs_f32()).max(0.).powi(3);
         Look {
             left,
@@ -64,7 +76,7 @@ impl Change {
 
     /// What the passage is called, and how strong its name is at `now`; none once it is gone.
     pub fn name(&self, now: Instant) -> Option<(SharedString, f32)> {
-        let age = now.saturating_duration_since(self.since);
+        let age = age(self.since, now);
         let left = NAMED.checked_sub(age).filter(|left| !left.is_zero())?;
         let strength = (left.as_secs_f32() / FADES.as_secs_f32()).min(1.);
         self.name.clone().map(|name| (name, strength))

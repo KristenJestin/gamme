@@ -1399,6 +1399,7 @@ impl PlayScreen {
             _keep: keep,
             _ended: ended,
         });
+        self.with_transport(Transport::hold_for_a_capture, cx);
         self.tell_hands(cx);
         self.place_ladder(cx);
         // Without a keyboard, nothing would wait.
