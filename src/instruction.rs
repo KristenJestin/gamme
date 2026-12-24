@@ -189,7 +189,7 @@ fn put(now: &Now, first: bool) -> Option<(Vec<(String, Ink)>, String)> {
     // Short, for the tries and the step beside it: a second row over the music in a low window leaves too
     // little height to the hand. Up to which key is on the hand's own numbers.
     let rest = |put: &Put| match put.neighbours {
-        true => "Then one finger on each white key.".to_owned(),
+        true => "Then a finger per white key.".to_owned(),
         false => "Then the others as the hand shows.".to_owned(),
     };
     match now.put.as_slice() {
@@ -644,7 +644,7 @@ mod tests {
         assert_eq!(
             said.line,
             "First C right of the middle, left of two black keys. \
-             Then one finger on each white key."
+             Then a finger per white key."
         );
         // Another start, another finger, farther keys: the key that starts it is said.
         now.guided.as_mut().unwrap().first = false;

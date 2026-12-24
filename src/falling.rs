@@ -229,10 +229,9 @@ const HAND_KEYS: f32 = 0.325;
 const STRIP: (f32, f32, f32) = (0.425, 78., 128.);
 
 /// In a low window, how high the keys stay on keys of [`WHITE_MOST`], and the strip: on shorter keys the
-/// thumb is too near the other fingers for the hand at rest (`hand.rs`, from 102 on), and the one drawn is
-/// askew. The strip keeps the room of the words under a bracket ([`BRACKET_LINE`]), narrow keys or not.
+/// thumb is too near the other fingers for the hand at rest (`hand_view.rs` has none on them). The strip keeps the room of the words under a bracket ([`BRACKET_LINE`]), narrow keys or not.
 /// The notes keep the rest: no more than these parts of the canvas are taken.
-const HAND_KEYS_LEAST: (f32, f32) = (104., 0.5);
+const HAND_KEYS_LEAST: (f32, f32) = (104., 0.58);
 const STRIP_LEAST: (f32, f32) = (36., 0.14);
 
 /// How much of its colour a hand has over the keys; under them it is as it looks on a white one, but solid.
@@ -3807,12 +3806,38 @@ mod tests {
             assert_eq!(layout.area + layout.keys + layout.strip, tall);
             assert!(layout.area > tall * 0.4);
         }
-        // However low, most is left to the notes.
+        // However low, some is left to the notes.
         let lowest = Layout::new(own, 900., 120.).with_hands();
-        assert_eq!((lowest.keys, lowest.strip), (60., 17.));
+        assert_eq!((lowest.keys, lowest.strip), (70., 17.));
         // Nothing is moved where the hands are hidden.
         let hidden = Layout::new(own, 1_100., 386.);
         assert_eq!((hidden.strip, hidden.hands), (0., false));
+    }
+
+    /// 102 px on white keys of 36: as `hand.rs` has its hand at rest.
+    #[test]
+    fn a_resting_hand_is_drawn_only_on_keys_high_enough_for_it() {
+        let own = Keyboard::fit(48, 83);
+        let (mut with, mut without) = (0, 0);
+        for wide in [1_100., 700.] {
+            for tall in (80..400).step_by(16) {
+                let layout = Layout::new(own, wide, tall as f32).with_hands();
+                let board = layout.board();
+                let piece = two_places();
+                let (_, drawn) = hand_view::testing::at(&piece, board, Playing::Right, 0., true);
+                let frame = &drawn[0].frame;
+                assert!(frame.numbers.len() >= 2, "{wide}x{tall}: {frame:?}");
+                assert_eq!(frame.alone, 0., "{wide}x{tall}: it is not too wide");
+                if frame.hand > 0. {
+                    with += 1;
+                    let needs = 102. * layout.white / 36.;
+                    assert!(layout.keys >= needs, "{wide}x{tall}: {} keys", layout.keys);
+                } else {
+                    without += 1;
+                }
+            }
+        }
+        assert!(with > 10 && without > 5, "{with} with, {without} without");
     }
 
     #[test]
