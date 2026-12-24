@@ -550,6 +550,14 @@ impl Closing {
         self.position + (ahead - past) * self.here + past * self.after
     }
 
+    /// Puts `bars` where they are drawn, without those then out of the area, which shows `ahead_ms`.
+    fn place(&self, bars: &mut Vec<Bar>, ahead_ms: f64) {
+        for bar in bars.iter_mut() {
+            bar.at = self.drawn(bar.at);
+        }
+        bars.retain(|bar| bar.at <= self.position + ahead_ms);
+    }
+
     /// The moment of the line drawn at `drawn`.
     fn moment(&self, drawn: f64) -> f64 {
         let ahead = drawn - self.position;
@@ -1554,11 +1562,7 @@ fn paint(
     });
     let mut bars = bars_on(timeline, &stretches, position, position + ahead_ms);
     let closing = Closing::new(change, &bars, position);
-    for bar in &mut bars {
-        bar.at = closing.drawn(bar.at);
-    }
-    // Those drawn further are out of the area.
-    bars.retain(|bar| bar.at <= position + ahead_ms);
+    closing.place(&mut bars, ahead_ms);
     // Not the one the piece stands in: its line has gone by.
     for bar in bars.iter().skip(1) {
         if let Some(seam) = bar.seam {
@@ -3430,18 +3434,24 @@ mod tests {
         assert_eq!(held.quads, comes.quads);
     }
 
-    #[gpui_kit::test]
-    fn nothing_of_the_passage_to_come_is_drawn_over_the_area(cx: &mut TestAppContext) {
-        let (piece, keyboard, position) = two_passages(16);
-        let guide = Guide {
-            spans: Spans::of([(1, 1), (5, 12)]),
-            bars: Some(Arc::default()),
-            ..changing(moving(0.))
+    #[test]
+    fn no_bar_of_the_passage_to_come_is_drawn_over_the_area() {
+        let bar = |at, seam| Bar {
+            measure: 0,
+            at,
+            seam,
         };
-        let piece = (piece, keyboard, position);
-        let [drawn] = guided(cx, piece, None, (560., 500.), [guide]);
-        let highest = drawn.quads.iter().map(|(bounds, _)| bounds.origin.y.0);
-        assert_eq!(highest.fold(f32::INFINITY, f32::min), 0.);
+        let mut bars = vec![
+            bar(1_000., None),
+            bar(2_000., Some(Seam::On)),
+            bar(3_000., None),
+            bar(4_000., None),
+        ];
+        let closing = Closing::new(moving(0.), &bars, 1_000.);
+        closing.place(&mut bars, 3_000.);
+        assert_eq!(bars.len(), 3, "the last is drawn past the 3 s shown");
+        assert!(bars.iter().all(|bar| bar.at <= 4_000.));
+        assert!(bars[2].at > 3_000., "further than it is");
     }
 
     #[gpui_kit::test]
