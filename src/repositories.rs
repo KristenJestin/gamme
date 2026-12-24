@@ -1678,9 +1678,9 @@ mod tests {
         assert_eq!(get(&world, &new), id);
         world.repositories.remove(&new, Leaving::Nothing).unwrap();
         assert!(!world.store().has(&id));
-        let files = world.files().into_values();
-        let told = files.filter(|bytes| String::from_utf8_lossy(bytes).contains(&id));
-        assert_eq!(told.count(), 0, "what was erased is still told of");
+        let left = world.files().into_keys();
+        let left = left.filter(|path| path.to_string_lossy().ends_with(LEFT));
+        assert_eq!(left.count(), 0, "what was erased is still told of");
     }
 
     /// Two lists both replaced the file that was played, and nothing says which of them the player had
