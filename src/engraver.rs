@@ -77,7 +77,7 @@ pub struct Engraved {
     /// The finger the score writes on each engraved note, 1 (the thumb) to 5, by the note's id; a
     /// note without one is not there.
     pub fingers: HashMap<String, u8>,
-    /// How each engraved note is spelled, by its id: what the warm-up reads (`warm_up.rs`).
+    /// How each engraved note is spelled, by its id: what `warm_up.rs` reads.
     pub spelled: HashMap<String, Spelled>,
     /// The slurs and the phrases (MEI's own mark) of the score, in its order: the ids of the notes
     /// each starts and ends on. Which of them mark a phrase is said by `passages.rs`.

@@ -79,7 +79,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `piece_page.rs` | The page of a piece, before it is played: be guided, choose the hands or listen, with what was learned of it, its best scores and its stars |
 | `way.rs` | The ways into a piece, pure: what each has the play screen do as it opens (the ladder, the hands, the speed, the bars looped, whether it plays) |
 | `learning.rs` | Where the player stands in the pieces a page shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
-| `excerpt.rs` | A few bars of a score, engraved apart on one line, or cut out of its page after the clefs of their line, drawn off the main thread at the size of their room |
+| `excerpt.rs` | A few bars of a score, engraved apart on one line, or cut out of its page after the clefs of their line, drawn off the main thread at the size of their room; those of the notes to see again, marked |
 | `display.rs` | The display sizes of the typeface, by the room the window has (`Air`), and the top of a page (`Hello`, centred, or `Heading`, over a list or a text), waiting to be in the kit |
 | `doc_page.rs` | A page that is read or set (`Doc`), its groups (`Group`) and their rows (`Row`), waiting to be in the kit: the settings, the connection of a piano, About and the help are made of it |
 | `connect.rs` | The page that helps to connect a piano: what to do, and what is found meanwhile (none, one, a key of it heard, unplugged) |
@@ -114,7 +114,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `score_process.rs` | The process each score is engraved in: Gamme started again with a hidden argument, held to a limit of memory and of time, ended with the piece or with Gamme; its answer bounded and checked, and what is said when there is none |
 | `score.rs` | A piece engraved: its pages, where its measures and notes sit, how each note is read, the cursor at each moment |
 | `raster.rs` | The pages rasterized (resvg), off the main thread |
-| `score_view.rs` | The score as the play screen holds it, whole pages or a strip of one system, the notes of the hand not played fainter, bars framed or chosen by dragging over them; the cursor, the sounding notes and the judgements on their notes drawn over it every frame, or what the warm-up lights; the `Playhead` the clock feeds |
+| `score_view.rs` | The score as the play screen holds it, whole pages or a strip of one system, the notes of the hand not played fainter, bars framed or chosen by dragging over them; the cursor, the sounding notes and the judgements on their notes drawn over it every frame, or the note asked with its column; the `Playhead` the clock feeds |
 | `timeline.rs` | The notes of a piece in time, each with its hand, its measure, its engraved note and the finger written on it (from Verovio's MIDI, or a MIDI file's tracks), and where its measures start |
 | `passages.rs` | A piece cut into passages of about 4 measures, along its phrases, then joined two by two (design §4.1), pure: for the practice ladder (`ladder.rs`) |
 | `coach.rs` | What leads the player up the ladder while a piece is played, pure: what the judge says handed to `ladder.rs` (its new runs, its passes over), and what to play, keep or pause of it |
@@ -123,27 +123,28 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `play_view.rs` | What stands around the music on the play screen: its top, the sentence with the figures in its corners, the row at the bottom |
 | `play_panels.rs` | What opens over the piece: "More", the hands, the speeds, all the steps ("Where you are"), the pause between two steps |
 | `play_parts.rs` | The controls of the play screen the kit has not yet (a choice of a few, a round play button, a button that opens a list), waiting to be in it |
-| `warm_up.rs` | The warm-up on a passage's notes (design §4.5), pure: which notes are asked and in what order, the keys struck for them, those that come back, what was missed or slow |
-| `warm_up_view.rs` | What it looks like on the play screen: its column beside the score, what is said of each note, the keyboard, what the score lights |
+| `warm_up.rs` | The notes of a passage learnt one by one (design §4.5), pure: which are asked and in what order, the keys struck for them, those that come back, those missed, slow or shown |
+| `notes_view.rs` | What it looks like, "Learn the notes one by one", a page over the piece: the question, a wrong key, the key shown without a piano, the end; what the score and the keyboard light |
 | `spelling.rs` | A written note in words, pure: its name (C D E, or do ré mi), its place on the staff, how far a wrong key was |
 | `help.rs` | The help page: the words of the play screen in six pictures (the steps, the times without a mistake, the points, the notes that fade, the fingers, the stars), what a teacher adds; the pictures are what the screens show, still, and must change with them |
 | `ladder.rs` | The practice ladder (design §4.1), pure: the steps, the 3 clean runs in a row that pass one, the order the passages are climbed in, going back to an earlier step, the sentence that says where the player stands |
 | `aid.rs` | The aid that fades (design §4.2), pure: how strong the falling notes are at the ladder's step played, how faint and how late a note is at a strength |
-| `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of the piece's parts (staves, or a MIDI file's tracks), the keys played (lit, sounded, kept, handed to the wait), and the guide of a piece of the library (`rail.rs`): what it asks is played, paused or kept from here; the warm-up in its place. What is drawn around the piece is `play_view.rs`'s and `play_panels.rs`'s |
+| `play_screen.rs` | The play screen: a piece opened, its three views (score and falling notes, falling notes, score), the hands of the piece's parts (staves, or a MIDI file's tracks), the keys played (lit, sounded, kept, handed to the wait), and the guide of a piece of the library (`rail.rs`): what it asks is played, paused or kept from here; the page of the notes one by one in its place. What is drawn around the piece is `play_view.rs`'s and `play_panels.rs`'s |
 | `practice.rs` | Practice: the hands the player plays (the computer plays the others), the player's chords, the judge of the wait (`Waiter`), the A–B loop chosen, or Rework in its place; the ladder's step in the place of all of them while it leads; without a piano, his part played for him and nothing judged |
 | `judge.rs` | The judge of every note (perfect, good, late, missed, wrong), pure, on the piece's time laid end to end across the loop's passes; `Live` feeds it from the clock, the run's judgements kept in order |
 | `latency.rs` | The latency calibration's clicks and its pure measure, the offset the judge takes away |
 | `tally.rs` | The run's score, combo and accuracy (design §5.2), pure, counted in the piece's order (a miss is said late) |
 | `stars.rs` | The stars a run earns (design §5.3), pure, from its `Feat` (slowest speed, accuracy, wait, whole piece, aid): for the end of a run and the progress (`progress.rs`) |
-| `progress.rs` | What a piece's runs earned (design §5.4): stars (never lowered), best score per speed, the last 200 runs, the ladder's steps passed and the best warm-ups per passage, one file per piece in `$XDG_STATE_HOME/gamme/progress`, read leniently and written atomically; the home screen's stars, the end's "New best" |
+| `progress.rs` | What a piece's runs earned (design §5.4): stars (never lowered), best score per speed, the last 200 runs, the ladder's steps passed and the best results on the notes per passage, one file per piece in `$XDG_STATE_HOME/gamme/progress`, read leniently and written atomically; the home screen's stars, the end's "New best" |
 | `daily.rs` | The daily goal and the days played (#28): what counts, when a day ends, the streak, pure; their file, `daily.json` in the progress folder, changed under its lock; `Daily`, one for the window, told of each key struck by the play screen, saves them as they go |
-| `goal_card.rs` | The daily goal as it is seen: the home screen's card (the offer, the week, the choice of a length), and the length's select, the settings' too |
+| `goal_card.rs` | The daily goal as it is seen: the home screen's card (the offer, today and the week), and the settings' select of its length |
+| `goal_page.rs` | The page of the daily goal, over the home screen: how long each day, or no goal |
 | `run_end.rs` | The end of a run: the measures most missed and Rework's plan (pure), and the dialog that shows them with the stars |
 | `flash.rs` | The judgements on screen, fading (pure), and every colour and size they are drawn with, from the palette |
 | `effects.rs` | The hit effects of the judgements (#48), a prototype off by default: each a pure function of a flash's or a key's age, drawn over the falling notes in at most `MOST` quads, nothing kept or allocated from one frame to the next; the choice, kept in the settings and held as a GPUI global |
 | `effects_preview.rs` | The hit effects on fake judgements, without a keyboard: on the settings page, and alone with `gamme effects`, which can hold one moment still for a capture |
 | `meter.rs` | What painting the falling notes costs, said every 300 frames with `GAMME_TIMING`, and what drawing a page of pieces does, said each time |
-| `figures.rs` | What the game counts and wins, as it is drawn, in the kit's typeface and icons: the run's figures, its stars, the dots of the warm-up |
+| `figures.rs` | What the game counts and wins, as it is drawn, in the kit's typeface and icons: the run's figures, its stars |
 | `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in plain rounded shapes, the fingers written on the notes, the judgements flashing on the notes and keys, their words over them; what guides the player there (`Guide`: the keys' names, the bars, the other hand fainter, a bubble at a key) |
 | `keyboard.rs` | The on-screen keyboard's keys and places, and the keys lit from outside (MIDI in) |
 | `wall_clock.rs` | The clock moved by the wall clock while no sound moves it (the piano not ready, no output) |

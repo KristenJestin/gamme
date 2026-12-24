@@ -35,6 +35,7 @@ use std::ops::Range;
 use crate::judge::{Grade, Judgement};
 use crate::passages::Passage;
 use crate::practice::Playing;
+#[cfg(test)]
 use crate::run_end::measure_name;
 use crate::timeline::{Hand, Timeline};
 
@@ -440,8 +441,9 @@ impl Ladder {
         format!("{}, {words}", self.name(passage, names))
     }
 
-    /// "measures 9–12", "measure 9", "the whole piece".
-    pub fn name(&self, passage: usize, names: &[impl AsRef<str>]) -> String {
+    /// "measures 9–12", "measure 9", "the whole piece", for the tests.
+    #[cfg(test)]
+    fn name(&self, passage: usize, names: &[impl AsRef<str>]) -> String {
         if passage + 1 == self.climbs.len() {
             return "the whole piece".to_owned();
         }
