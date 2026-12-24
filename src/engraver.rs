@@ -3485,12 +3485,10 @@ mod tests {
             );
             let mei = document(&mei).unwrap();
             let found = tempi(&mei);
-            let places = found.of_measure["m"]
-                .iter()
-                .map(|said| match said.place {
-                    Place::After(after) => (after, said.bpm),
-                    Place::On => unreachable!(),
-                });
+            let places = found.of_measure["m"].iter().map(|said| match said.place {
+                Place::After(after) => (after, said.bpm),
+                Place::On => unreachable!(),
+            });
             places.collect()
         };
         let group = |func: &str, meters: [(u8, u8); 2]| {
