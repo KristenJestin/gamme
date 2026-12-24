@@ -1712,7 +1712,12 @@ impl PlayScreen {
         let State::Ready(ready) = &self.state else {
             return;
         };
-        let playing = self.hands_now(ready, cx);
+        let heard = !ready.transport.read(cx).practice().keyboard();
+        let playing = match self.hands_now(ready, cx) {
+            // With no piano connected, both are heard to play along with on another one.
+            Playing::Listen if heard => Playing::Both,
+            playing => playing,
+        };
         let plan = self.hands.plan().cloned();
         let lays = plan.as_ref().is_none_or(|plan| plan.lays(playing));
         let seen = self.view != View::Score && !self.crowded(ready, window);
@@ -10385,6 +10390,19 @@ mod tests {
             let (tips, _) = hands_written();
             let has = |hand| tips.iter().any(|(of, _)| *of == hand);
             assert_eq!((has(Hand::Right), has(Hand::Left)), (right, left), "{id}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn with_no_piano_connected_the_hands_heard_are_shown_to_play_along(cx: &mut TestAppContext) {
+        let mut table = Table::open_on(cx, &[], true, piece_in_parts(4));
+        table.plug(false);
+        table.click("rail-leave");
+        table.click("transport-hands-both");
+        table.settle();
+        let (tips, _) = hands_written();
+        for hand in [Hand::Right, Hand::Left] {
+            assert!(tips.iter().any(|(of, _)| *of == hand), "{hand:?}: {tips:?}");
         }
     }
 
