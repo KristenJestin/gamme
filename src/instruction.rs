@@ -189,7 +189,7 @@ fn put(now: &Now, first: bool) -> Option<(Vec<(String, Ink)>, String)> {
     // Short: a second row over the music in a low window leaves too little height to the hand.
     let rest = |put: &Put| match put.neighbours {
         true => format!("Then one finger on each white key up to {}.", put.high),
-        false => "Then the others as the hand shows.".to_owned(),
+        false => "Then the others as the hand shows, up to your little finger on G.".to_owned(),
     };
     match now.put.as_slice() {
         [] => None,
