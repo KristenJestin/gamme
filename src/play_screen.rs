@@ -7738,6 +7738,151 @@ mod tests {
         assert!(said.starts_with("Press "), "{said}");
     }
 
+    /// Whether a piano is there, as the window's chip says it.
+    fn chip(there: bool, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            let here = cx.new(|cx| piano_here::PianoHere::new(move || there, cx));
+            piano_here::share(here, cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_notes_one_by_one_have_a_page_with_the_score_and_the_keyboard(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            table.learn_notes();
+            assert!(table.has("notes-page"), "the page of the notes is open");
+            assert!(table.says("Which key is the lit note?") && table.says("Note 1 of 8"));
+            for gone in ["play-top", "play-coach", "transport"] {
+                assert!(!table.has(gone), "{gone}");
+            }
+            // Each note asked is seen, in its column, over the keyboard.
+            for _ in 0..3 {
+                table.settle();
+                let [view, lit, column, keys] = [
+                    "score-scroll".into(),
+                    ("score-lit", 0_usize).into(),
+                    "score-cursor".into(),
+                    "notes-keys".into(),
+                ]
+                .map(|id: ElementId| table.bounds(id));
+                let seen = lit.top() >= view.top() && lit.bottom() <= view.bottom();
+                assert!(seen, "{width} by {height}: {lit:?} in {view:?}");
+                let under = column.left() <= lit.left() && column.right() >= lit.right();
+                assert!(under, "{width} by {height}: {lit:?} on {column:?}");
+                assert!(view.bottom() <= keys.top() && keys.bottom() <= px(height));
+                table.find(Duration::ZERO);
+            }
+            table.click("notes-back");
+            assert!(!table.has("notes-page") && table.has("play-coach"));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn without_a_piano_the_notes_are_learned_with_each_key_shown(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, TO_READ, &[]);
+        table.plug(false);
+        assert!(table.offers("more-learn-notes"), "it needs no piano");
+        table.learn_notes();
+        let mut seen = Vec::new();
+        while !table.warm().over() {
+            let note = table.warm().note().clone();
+            let name = note.pitch.name(NoteNames::Letters);
+            assert!(table.says(&format!("This note is {name}")));
+            seen.push(note.key);
+            table.click("notes-next");
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, [67, 69, 71, 72, 74, 76, 78, 79], "each once");
+        assert!(table.says("You saw every note"));
+        assert!(table.says("Eight notes. Connect your piano to find them yourself."));
+        let kept = table.store.load(&table.id).reading;
+        assert!(kept.is_empty(), "nothing was found: nothing is kept");
+        assert!(table.says("Now hear them"));
+        table.click("notes-play");
+        assert!(!table.has("notes-end") && table.playing());
+    }
+
+    #[gpui_kit::test]
+    fn a_piano_plugged_in_as_a_key_is_shown_finds_that_note_missed(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
+        table.learn_notes();
+        table.plug(false);
+        assert!(table.warm().held());
+        table.plug(true);
+        assert_eq!(table.warm().status(), Status::Shown, "its key was read");
+        table.read(|_| false);
+        let kept = table.store.load(&table.id).reading;
+        assert_eq!(kept["1-4"]["right"], Best { right: 7, of: 8 });
+    }
+
+    #[gpui_kit::test]
+    fn the_end_shows_the_bars_of_the_notes_that_took_longer(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
+        table.learn_notes();
+        while !table.warm().over() {
+            let slow = table.warm().note().key == 78;
+            table.find(Duration::from_secs(if slow { 6 } else { 0 }));
+        }
+        table.settle();
+        assert!(table.has("notes-end"), "the end of the notes");
+        assert!(table.says("You found every note"));
+        let line = "Eight notes. F\u{266f} took you a little longer: it is marked below.";
+        assert!(table.says(line));
+        assert!(table.has("excerpt-bars"), "its bars are drawn");
+    }
+
+    #[gpui_kit::test]
+    fn the_last_control_of_the_notes_is_reached_at_every_size(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
+        chip(true, table.cx);
+        let opened = asked_to_open(&mut table);
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            table.in_more(|table| table.in_reach("more-learn-notes", Some("play-more-list")));
+            table.learn_notes();
+            assert!(table.has("notes-page"), "the page of the notes is open");
+            for id in ["notes-back", "piano-chip", "notes-show"] {
+                table.in_reach(id, None);
+            }
+            table.click("notes-show");
+            table.in_reach("notes-next", None);
+            table.click("notes-next");
+            // One missed and one slow: the longest end.
+            while !table.warm().over() {
+                let slow = table.warm().note().key == 78;
+                table.find(Duration::from_secs(if slow { 6 } else { 0 }));
+            }
+            table.settle();
+            for id in ["notes-play", "notes-again"] {
+                table.in_reach(id, Some("notes-end-body"));
+            }
+            table.click("notes-again");
+            assert!(table.says("Which key is the lit note?") && table.says("Note 1 of 8"));
+            table.click("piano-chip");
+            assert_eq!(opened.take(), [Open::Piano], "{width} by {height}");
+            table.press("escape");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn space_goes_on_from_a_key_shown_and_plays_the_bars_at_the_end(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
+        table.learn_notes();
+        let first = table.warm().note().key;
+        table.press("space");
+        assert_eq!(table.warm().note().key, first, "it is asked");
+        table.plug(false);
+        table.press("space");
+        assert_ne!(table.warm().note().key, first, "it goes on");
+        table.plug(true);
+        table.read(|_| false);
+        assert!(!table.playing());
+        table.press("space");
+        assert!(table.playing() && table.has("play-step"));
+    }
+
     #[gpui_kit::test]
     fn a_warm_up_left_midway_gives_the_ladder_back_as_it_was(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[("1-4", &[0])]);

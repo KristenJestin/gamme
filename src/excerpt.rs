@@ -6,14 +6,16 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use gpui_design_system::color::{TEXT_CONTRAST, readable};
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{fade, palette};
 use gpui_kit::*;
 use resvg::usvg;
 
+use crate::display::surface;
 use crate::engraver::Engraved;
 use crate::raster;
-use crate::score::{Measure, Score};
+use crate::score::{Area, Measure, Placed, Score};
 
 /// How far before its first bar a line starts, in the page's units: the brace of its staves.
 const BRACE: f32 = 14.;
@@ -31,6 +33,10 @@ pub struct Excerpt {
     /// The bars drawn, in the order of play: those asked, or the first ones of them.
     pub measures: Range<usize>,
     page: usvg::Tree,
+    /// Which page of the score it is.
+    at: usize,
+    /// The heads of the notes marked, on that page.
+    marks: Vec<Area>,
     /// Left, top, width and height of each strip, side by side, all as high.
     strips: Vec<[f32; 4]>,
 }
@@ -82,8 +88,22 @@ impl Excerpt {
             piece: piece.to_owned(),
             measures: measures.start..measures.start + count,
             page: score.pages()[line.page].clone(),
+            at: line.page,
+            marks: Vec::new(),
             strips,
         })
+    }
+
+    /// The lines of the bars `measures` of `score` that have one of `heads`, each once, with those
+    /// marked; the first line when there is none.
+    #[cfg_attr(not(test), allow(dead_code, reason = "for the end of the notes' page"))]
+    pub fn lines(
+        piece: &str,
+        score: &Score,
+        measures: Range<usize>,
+        _heads: &[Placed],
+    ) -> Vec<Self> {
+        Self::of(piece, score, measures).into_iter().collect()
     }
 
     /// The bars from the one played `from`th on, `engraved` apart
@@ -117,6 +137,8 @@ struct Drawn {
     /// Device pixels for a unit.
     scale: f32,
     ink: Rgba,
+    /// The ink of the notes marked.
+    mark: Rgba,
 }
 
 /// The same bars are cut again each time the progress of their piece is read.
@@ -126,6 +148,7 @@ impl PartialEq for Excerpt {
         self.piece == other.piece
             && self.measures == other.measures
             && self.strips == other.strips
+            && (self.at, &self.marks) == (other.at, &other.marks)
             && self.page.size() == other.page.size()
     }
 }
@@ -156,8 +179,16 @@ impl ExcerptView {
             let (drawn, image) = cx
                 .background_executor()
                 .spawn(async move {
-                    let Drawn { of, scale, ink } = &wanted;
-                    let image = raster::strips(&of.page, &of.strips, *scale, *ink);
+                    let Drawn {
+                        of,
+                        scale,
+                        ink,
+                        mark,
+                    } = &wanted;
+                    let area = |a: &Area| [a.left, a.top, a.width(), a.height()];
+                    let marks: Vec<_> = of.marks.iter().map(area).collect();
+                    let marks = (&marks[..], *mark);
+                    let image = raster::strips(&of.page, &of.strips, *scale, *ink, marks);
                     (wanted, image)
                 })
                 .await;
@@ -183,8 +214,16 @@ impl Render for ExcerptView {
         let device = window.scale_factor();
         if let Some(of) = self.of.clone() {
             let scale = of.scale(self.room) * device;
-            let ink = palette(cx).text.to_rgb();
-            self.draw(Drawn { of, scale, ink }, cx);
+            let p = palette(cx);
+            let ink = p.text.to_rgb();
+            let mark = readable(p.wait, surface(&p), TEXT_CONTRAST).to_rgb();
+            let wanted = Drawn {
+                of,
+                scale,
+                ink,
+                mark,
+            };
+            self.draw(wanted, cx);
         }
         let image = self.image.as_ref().filter(|_| self.of.is_some());
         let shown = fade("excerpt", image.is_some(), PANEL, window, cx);
@@ -218,7 +257,7 @@ mod tests {
 
     use super::Excerpt;
     use crate::engraver::Engraver;
-    use crate::score::Score;
+    use crate::score::{Placed, Score};
 
     #[test]
     fn a_few_bars_are_cut_after_the_clefs_of_their_line() {
@@ -258,5 +297,31 @@ mod tests {
         assert_eq!(cut.scale((wide * 3., high * 2.)), 2.);
         let past = score.measures().len();
         assert!(Excerpt::of("a", &score, past..past + 1).is_none());
+    }
+
+    #[test]
+    fn the_lines_with_a_note_marked_are_shown_each_once() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exercise-in-c.musicxml");
+        let score = Score::place(engraver.engrave(&file).unwrap()).unwrap();
+        let first = &score.measures()[0];
+        let on_line =
+            |it: &&crate::score::Measure| it.page == first.page && it.area.top == first.area.top;
+        let second = score.measures().iter().take_while(on_line).count();
+        let head = |measure: usize| score.at(score.measures()[measure].at).sounding[0];
+        let shown = |heads: &[Placed]| -> Vec<(usize, usize)> {
+            // From its first bar, and again as a repeat would have it.
+            let lines = Excerpt::lines("a", &score, 0..second + 1, heads);
+            let lines = lines.iter();
+            lines
+                .map(|line| (line.measures.start, line.marks.len()))
+                .collect()
+        };
+        assert_eq!(shown(&[]), [(0, 0)], "the first line");
+        assert_eq!(shown(&[head(0), head(1)]), [(0, 2)]);
+        assert_eq!(shown(&[head(second)]), [(second, 1)]);
+        assert_eq!(shown(&[head(second), head(0)]), [(0, 1), (second, 1)]);
     }
 }
