@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, EventEmitter};
@@ -23,6 +23,9 @@ use crate::repositories::{
 };
 use crate::repository::LEVELS;
 use crate::web::{self, Cancel};
+
+/// How often the library's folder is looked at, for what another window did there.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// A piece of a repository: the repository's id, and the piece's name in its list.
 pub type Place = (String, String);
@@ -130,6 +133,8 @@ enum Then {
 
 /// What the library and the repositories hold, read together.
 struct Read {
+    /// [`Library::changed_at`], just before the pieces were read.
+    changed_at: Option<SystemTime>,
     pieces: Vec<Piece>,
     glances: HashMap<String, Glance>,
     begun: HashSet<Place>,
@@ -178,6 +183,10 @@ pub struct Shelf {
     unread: HashSet<String>,
     /// How many times the library was asked for: only the last answer is put in place.
     asked: usize,
+    /// Which of them the last answer put in place was for.
+    answered: usize,
+    /// When the library's folder had last changed, as of that answer.
+    changed_at: Option<SystemTime>,
     /// How many pieces a download put in place: an answer asked for before one may not know it.
     arrivals: usize,
     /// Whether the lists that are due are to be asked for, once the repositories are known.
@@ -235,6 +244,8 @@ impl Shelf {
             reading: HashSet::new(),
             unread: HashSet::new(),
             asked: 0,
+            answered: 0,
+            changed_at: None,
             arrivals: 0,
             lists_due: true,
             jobs: 0,
@@ -254,7 +265,37 @@ impl Shelf {
             .detach();
         }
         shelf.refresh(cx);
+        shelf.look(cx);
         shelf
+    }
+
+    /// Reads the library again each time its folder is no longer as it was read: another window put a
+    /// piece there, or removed one.
+    fn look(&self, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(LOOK_EVERY).await;
+                let library = library.clone();
+                let changed_at = cx
+                    .background_executor()
+                    .spawn(async move { library.changed_at() })
+                    .await;
+                let looked = this.update(cx, |this, cx| {
+                    // An answer on its way is waited for: asked for again each time, a slow one would
+                    // never be the last.
+                    if this.answered == this.asked && this.changed_at != changed_at {
+                        this.refresh(cx);
+                    }
+                });
+                if looked.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn library(&self) -> Option<&Library> {
@@ -279,10 +320,13 @@ impl Shelf {
             let read = cx
                 .background_executor()
                 .spawn(async move {
+                    // Before the pieces: a change made as they are read is seen at the next look.
+                    let changed_at = library.changed_at();
                     let mut pieces = library.list();
                     pieces.iter_mut().for_each(clean);
                     let repositories = repositories.map(|all| all.list()).unwrap_or_default();
                     Read {
+                        changed_at,
                         begun: store
                             .as_ref()
                             .map(|store| begun(store, &repositories, &pieces))
@@ -314,6 +358,8 @@ impl Shelf {
                     this.refresh(cx);
                     return;
                 }
+                this.answered = asked;
+                this.changed_at = read.changed_at;
                 this.pieces = read.pieces;
                 this.glances = read.glances;
                 this.begun = read.begun;
@@ -894,7 +940,11 @@ impl Shelf {
         };
         match step {
             Step::Started(key) => {
-                self.fetches.insert((id, key), Fetch::Getting);
+                let place = (id, key);
+                // Removed as its turn came, and the library read again since: it is left out.
+                if !job.gone.lock().unwrap().contains(&place) {
+                    self.fetches.insert(place, Fetch::Getting);
+                }
             }
             Step::Arrived(key, piece) => {
                 job.arrived += 1;
