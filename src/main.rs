@@ -51,6 +51,7 @@ mod midi_in;
 mod midi_out;
 mod notes_view;
 mod notice;
+mod passage_change;
 mod passages;
 mod paths;
 mod piano;

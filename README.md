@@ -261,7 +261,10 @@ Once **I’ll choose** is on, you say what you play:
   in the order they are played, so one played again by a repeat is another. Made while the piece is
   outside it, the loop starts at its first measure.
   Above the keys come only the bars that will be played, in their order, with a line between two passages
-  that names the bar that follows, and says where the repeat starts again. The times without a mistake
+  that names the bar that follows, and says where the repeat starts again. The passage still to come is
+  fainter and more spread out: as it starts, its notes close up in 0.4 seconds and its bars are named (“Bar
+  6”), without a pause in the music. A key you press meanwhile is never a mistake. If your system asks
+  for less motion, the bars are only named. The times without a mistake
   are counted as on the ladder (“1 of 3 times without a mistake”), a time being all the bars once, from
   their start; a mistake, other hands, another speed or the wait changed start the count again. The bars you
   chose go on until you stop them.
@@ -287,7 +290,8 @@ While you play a hand, every note of it is judged by when you strike its key, in
 | late | 120 to 250 ms after |
 | missed | not struck within 250 ms |
 
-A key struck where none of your notes is due is **wrong**. Each note of a chord is judged on its
+A key struck where none of your notes is due is **wrong**. In the 0.4 seconds in which one passage
+changes into the next, such a key is not counted, and a note is good where it would be late. Each note of a chord is judged on its
 own; a key repeated fast goes to each of its notes in turn. With **Wait for me** on there is no
 timing: a note is perfect when you strike it, a wrong key is wrong. Each time the loop comes round,
 or after a seek, the notes are owed again and judged afresh; changing the hands you play, or

@@ -477,7 +477,11 @@ pub mod testing {
     use crate::clock::Clock;
     use crate::piano::Hands;
     use crate::player::Audio;
-    use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
+    use crate::soundfont::{Error, Fetcher, Font, Progress, SMALL_PIANO};
+
+    /// How long a piano being installed takes to be given up: longer than a window waits for its
+    /// player as it goes, shorter than the next piece does.
+    const GIVES_UP_IN: Duration = Duration::from_millis(1_500);
 
     /// An output that makes no sound, and keeps the clock of each piece it was opened for. The wall
     /// clock, which is the tests', moves them.
@@ -489,7 +493,16 @@ pub mod testing {
         clocks: Mutex<Vec<Clock>>,
         closed: Arc<AtomicUsize>,
         broken: AtomicBool,
+        /// The folder its piano is installed in, when it needs one.
+        piano: Option<PathBuf>,
     }
+
+    /// A piano of 4 bytes.
+    const FONT: Font = Font {
+        id: "fake",
+        bytes: 4,
+        ..SMALL_PIANO
+    };
 
     /// An open output, which counts once it is closed.
     struct Open(Arc<AtomicUsize>);
@@ -517,31 +530,42 @@ pub mod testing {
         }
 
         fn needs_soundfont(&self) -> bool {
-            false
+            self.0.piano.is_some()
         }
     }
 
     impl Fetcher for Silent {
-        fn fetch(&self, _: &str, _: &Path, _: &Progress) -> Result<(), Error> {
+        /// It goes on until it is given up, which takes a while; the piano is there from then on.
+        fn fetch(&self, _: &str, _: &Path, progress: &Progress) -> Result<(), Error> {
+            while !progress.cancelled() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(GIVES_UP_IN);
+            if let Some(data) = &self.0.piano {
+                std::fs::write(FONT.path(data), [0_u8; FONT.bytes as usize])?;
+            }
             Err(Error::Cancelled)
         }
     }
 
     impl Silent {
+        /// One that needs a piano, installed in `data` once the first install is given up.
+        pub fn with_piano(data: PathBuf) -> Self {
+            Self(Arc::new(Opened {
+                piano: Some(data),
+                ..Opened::default()
+            }))
+        }
+
         pub fn output(&self) -> Output {
             let silent = self.clone();
+            let data = self.0.piano.clone().unwrap_or_default();
             Output {
                 settings: Box::new(|_| Task::ready(Settings::default())),
                 player: Arc::new(move |timeline, _| {
                     let audio = Arc::new(silent.clone());
-                    let font = SMALL_PIANO;
-                    Some(Player::new(
-                        timeline,
-                        PathBuf::new(),
-                        font,
-                        audio.clone(),
-                        audio,
-                    ))
+                    let data = data.clone();
+                    Some(Player::new(timeline, data, FONT, audio.clone(), audio))
                 }),
             }
         }

@@ -66,6 +66,10 @@
 //! own; stopped or left, it comes back to the end it was started from, and what the player had chosen
 //! before it is back (`transport.rs`). "I'll choose" gives him its bars.
 //!
+//! **One passage repeated changes into the next** (`passage_change.rs`) while the music goes on: the falling
+//! notes move into place, and the bars that come are named over them, or over the score where it is alone.
+//! With reduced motion asked for by the system, they are only named.
+//!
 //! Keys: Space plays and pauses, `v` changes the view, Left and Right move by measure, `+`, `-`
 //! and `0` zoom the score, `h` changes the hands played, `w` waits or not, `a` and `b` set the
 //! first and last measures repeated where the piece is, `l` ends that, `n` brings the notes back where
@@ -3304,7 +3308,40 @@ impl PlayScreen {
             bubbles,
             beams: true,
             spans: self.goes_round(ready, cx),
+            change: (!cx.reduce_motion()).then(|| {
+                let change = ready.transport.read(cx).passage();
+                change.map_or_else(Default::default, |change| change.look(ready.clock.now()))
+            }),
         }
+    }
+
+    /// The name of the passage that just came, over the music, `low` or at its top.
+    fn passage_named(&self, ready: &Ready, low: bool, cx: &App) -> Option<AnyElement> {
+        let change = ready.transport.read(cx).passage()?;
+        let (name, strength) = change.name(ready.clock.now())?;
+        let strength = if cx.reduce_motion() { 1. } else { strength };
+        let p = palette(cx);
+        let chip = div()
+            .id("play-passage")
+            .aria_label(name.clone())
+            .px(space::MD)
+            .py(space::XS)
+            .rounded_full()
+            .border_1()
+            .border_color(p.acc)
+            .bg(p.card)
+            .ui_text()
+            .semibold()
+            .text_color(p.text)
+            .opacity(strength)
+            .child(name)
+            .test_support();
+        let line = div().absolute().left_0().w_full().flex().justify_center();
+        let line = match low {
+            true => line.bottom(space::SM),
+            false => line.top(space::SM),
+        };
+        Some(line.child(chip).into_any_element())
     }
 
     /// The bars that go round as it plays: those of the guide's step before it starts too.
@@ -3588,6 +3625,7 @@ impl PlayScreen {
                     &p,
                 ))
                 .children(fingers.then(|| play_view::fingers(cx)))
+                .children(self.passage_named(ready, false, cx))
         };
         let body = div().flex_1().min_h_0().flex().flex_col();
         let body = match (self.view, ready.score.clone()) {
@@ -3597,7 +3635,9 @@ impl PlayScreen {
                     .child(notes())
             }
             (View::Both | View::Score, Some(score)) => {
-                body.child(div().flex_1().min_h_0().child(score))
+                let named = self.passage_named(ready, true, cx);
+                let alone = div().relative().flex_1().min_h_0();
+                body.child(alone.child(score).children(named))
             }
             _ => body.child(notes()),
         };
@@ -3818,9 +3858,15 @@ impl Render for PlayScreen {
         let now = Instant::now();
         if let State::Ready(ready) = &self.state {
             let playing = ready.clock.playing();
-            // The judgements fade out on a piece paused too.
-            let fading = ready.transport.read(cx).flashes().borrow().any(now);
-            if playing || fading {
+            ready
+                .transport
+                .update(cx, |transport, _| transport.look_at_the_passage());
+            let transport = ready.transport.read(cx);
+            // The judgements fade out on a piece paused too, and a passage takes its place.
+            let fading = transport.flashes().borrow().any(now);
+            let change = transport.passage();
+            let changing = change.is_some_and(|change| change.shows(ready.clock.now()));
+            if playing || fading || changing {
                 window.request_animation_frame();
             }
             if playing && !self.marked {
@@ -10765,6 +10811,99 @@ mod tests {
         assert_eq!(backs.get(), 0);
         table.press("escape");
         assert_eq!((backs.get(), runs_kept(&table)), (1, 1));
+    }
+
+    /// The name of the passage that came, while it is shown.
+    fn passage_named(table: &mut Table<'_>) -> Option<String> {
+        table
+            .has("play-passage")
+            .then(|| table.label("play-passage"))
+    }
+
+    /// A round of the hard bars, a wrong key struck as each passage changes into the next.
+    fn a_key_struck_as_the_passage_changes(cx: &mut TestAppContext, wait: bool) {
+        let mut table = at_an_end_with_hard_bars(cx, false);
+        table.press("space");
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_wait(wait, cx));
+        table.tick();
+        assert_eq!(passage_named(&mut table), None, "what comes first");
+        for (bar, next, named) in [(1, 4, "Bar 5"), (4, 7, "Bar 8"), (7, 1, "Again from bar 2")] {
+            play_a_bar(&mut table, bar, false);
+            table.tick();
+            table.go_to((bar + 1) as f64 * MEASURE + 20.);
+            // No time is added: the piece goes on from there as anywhere, by one tick at half speed.
+            assert_eq!(table.clock().position_ms(), next as f64 * MEASURE + 20.);
+            table.tick();
+            let gone = table.clock().position_ms() - next as f64 * MEASURE;
+            assert!((36. ..=37.).contains(&gone), "{gone}");
+            assert_eq!(passage_named(&mut table).as_deref(), Some(named));
+            let row = table.counted().unwrap().row;
+            table.strike(100);
+            assert_eq!(table.counted().unwrap().row, row, "{named}");
+            table.go_to(next as f64 * MEASURE + 150.);
+            table.tick();
+        }
+        assert_eq!(table.label("play-tries"), "1 of 3 times without a mistake");
+        assert_eq!(table.counted().unwrap().row, 18, "none missed");
+        // The notes are in place, 600 ms after at half speed: it is a mistake again.
+        table.go_to(MEASURE + 300.);
+        table.strike(100);
+        assert_eq!(table.counted().unwrap().row, 0);
+        table.tick();
+        assert_eq!(table.label("play-tries"), NO_ROUND);
+    }
+
+    #[gpui_kit::test]
+    fn each_change_of_passage_is_named_and_a_key_struck_in_it_is_no_mistake(
+        cx: &mut TestAppContext,
+    ) {
+        a_key_struck_as_the_passage_changes(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn with_the_wait_too_a_key_struck_as_the_passage_changes_is_no_mistake(
+        cx: &mut TestAppContext,
+    ) {
+        a_key_struck_as_the_passage_changes(cx, true);
+    }
+
+    #[gpui_kit::test]
+    fn with_reduced_motion_the_passage_is_named_and_its_notes_do_not_move(cx: &mut TestAppContext) {
+        let mut table = at_an_end_with_hard_bars(cx, false);
+        table.press("space");
+        play_a_bar(&mut table, 1, false);
+        table.tick();
+        table.go_to(2. * MEASURE + 20.);
+        table.tick();
+        assert!(passage_named(&mut table).is_some());
+        assert_eq!(
+            table.notes_painted(),
+            0,
+            "they are still to take their place"
+        );
+        table.cx.update(|_, cx| cx.set_reduce_motion(true));
+        table.tick();
+        assert_eq!(passage_named(&mut table).as_deref(), Some("Bar 5"));
+        assert!(table.notes_painted() > 0, "there at once");
+    }
+
+    #[gpui_kit::test]
+    fn the_guide_that_goes_on_to_another_step_names_its_part_and_forgives_a_key(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = Table::open(cx, &[], true);
+        table.clock().hold_time();
+        table.pass_the_step();
+        assert!(table.has("play-passed"));
+        table.press("space");
+        table.tick();
+        assert!(table.playing());
+        assert_eq!(passage_named(&mut table).as_deref(), Some("Bars 1 to 4"));
+        table.strike(100);
+        let transport = table.transport();
+        let judged = transport.read_with(table.cx, |t, _| t.judged().unwrap().1.len());
+        assert_eq!(judged, 0);
     }
 
     /// Bars he had repeated before the run ended, 2 and 3.

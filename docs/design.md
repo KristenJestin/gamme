@@ -306,7 +306,8 @@ Each expected note is judged once, by the timing of the key struck for it (wait 
 | missed | not struck within 250 ms |
 
 A key struck where no note is expected within the window is **wrong**. With wait on, there is no
-timing: a note is perfect when struck, a wrong key is wrong. The judgement shows on the note
+timing: a note is perfect when struck, a wrong key is wrong. While one passage changes into the next
+(§8.1), a key for no note is not judged, and no note is late. The judgement shows on the note
 itself, on the falling note, the engraved one and the key, and is animated.
 
 ### 5.2 Score and combo
@@ -439,6 +440,11 @@ chip and "More"; the sentence, its line and the step; the music, one system whol
 falling notes and the keyboard; the hands, the one play button and the speed. "More" shows only what
 can be used now.
 
+- **From one passage to the next** (a repeat, or the guide that moves) nothing is added to the time: the beat
+  goes on, and the change is seen over the first notes of the new passage. Before, they are fainter and
+  further apart; then they close up in 0.4 seconds, fast at first, each note at its key when it is due.
+  The bars are named for 0.8 seconds. A key struck while the notes move is for its note, never late, or for
+  nothing: it is no mistake. With reduced motion, only the name.
 - **The sentence** says what to do now, and changes only when that does (`instruction.rs`). A mistake
   is said by the key struck and the one to press, and what it keeps before what it starts again.
 - **A piano unplugged** while it is played pauses the piece: a run is never marked on keys that
