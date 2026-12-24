@@ -34,6 +34,7 @@ mod ladder;
 mod latency;
 mod learning;
 mod library;
+mod listening;
 mod main_button;
 mod meter;
 mod midi_in;

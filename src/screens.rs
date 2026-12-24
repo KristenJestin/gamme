@@ -27,6 +27,7 @@ use crate::doc_page::OpenPiano;
 use crate::help::{self, HelpPage};
 use crate::home::{self, Home};
 use crate::library::Piece;
+use crate::listening::Output;
 use crate::midi_in::MidiIn;
 use crate::midi_out::{Alsa, Ports};
 use crate::piano_here::{self, PianoHere};
@@ -179,7 +180,8 @@ impl Screens {
         let here = cx.new(|cx| PianoHere::new(move || keyboard.listening_to_any(), cx));
         piano_here::share(here, cx);
         let home = cx.new(|cx| Home::new(shelf.clone(), updates.clone(), cx));
-        let pieces = cx.new(|cx| PiecesPage::new(shelf.clone(), updates.clone(), cx));
+        let heard_on = Output::chosen(ports.clone());
+        let pieces = cx.new(|cx| PiecesPage::new(shelf.clone(), updates.clone(), heard_on, cx));
         let play = cx.subscribe_in(&shelf, window, |this, _, Play(piece), window, cx| {
             this.piece(piece, window, cx);
         });
@@ -727,6 +729,15 @@ mod tests {
         pianos: &[&str],
         cx: &'a mut TestAppContext,
     ) -> (Entity<Screens>, &'a mut VisualTestContext) {
+        screens_on(world, Arc::new(FakePorts::new(&[], pianos)), cx)
+    }
+
+    /// The same, on these ports.
+    fn screens_on<'a>(
+        world: &World,
+        ports: Arc<FakePorts>,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Screens>, &'a mut VisualTestContext) {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
@@ -735,7 +746,6 @@ mod tests {
         let repositories = world.repositories.clone();
         let shelf = cx.new(|cx| Shelf::with(Some(library), Some(repositories), Some(store), cx));
         let updates = cx.new(|cx| Updates::new(None, None, false, cx));
-        let ports = Arc::new(FakePorts::new(&[], pianos));
         let midi_in = MidiIn::start(ports.clone(), || None);
         let (screens, cx) = cx.add_window_view(|window, cx| {
             let mut screens = Screens::with(shelf, updates, ports, midi_in, window, cx);
@@ -1022,6 +1032,50 @@ mod tests {
         assert_eq!(shows(cx), "pieces-back");
         cx.simulate_keystrokes("escape");
         assert_eq!(shows(cx), "home-settings");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_is_heard_from_its_list_where_the_settings_say_until_another_page_shows(
+        cx: &mut TestAppContext,
+    ) {
+        const ALL_NOTES_OFF: [u8; 3] = [0xB0, 123, 0];
+        let test = "a_piece_is_heard_from_its_list_where_the_settings_say_until_another_page_shows";
+        if !at_home(test) {
+            return;
+        }
+        let settings = config::Settings {
+            midi_out: Some("Digital Piano".into()),
+            ..config::Settings::default()
+        };
+        config::save(&paths::config().unwrap(), &settings).unwrap();
+        let world = World::new();
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let file = file.join("tests/fixtures/a-tune.mid");
+        let piece = world.library().import(&file).unwrap();
+        let listen = SharedString::from(format!("piece-{}-listen", piece.id));
+        let ports = Arc::new(FakePorts::new(&["Digital Piano 20:0"], &[]));
+        let (_, cx) = screens_on(&world, ports.clone(), cx);
+        let until = |cx: &mut VisualTestContext, what: &str, done: &dyn Fn() -> bool| {
+            let started = Instant::now();
+            while !done() {
+                assert!(started.elapsed() < Duration::from_secs(20), "never: {what}");
+                std::thread::sleep(Duration::from_millis(2));
+                cx.run_until_parked();
+            }
+        };
+        let struck = || ports.sent().iter().any(|it| it[0] & 0xF0 == 0x90);
+        let let_go = || ports.sent().last().is_some_and(|it| *it == ALL_NOTES_OFF);
+
+        click_settled(cx, "home-choose");
+        assert_eq!(page_shown(cx), "pieces-back");
+        cx.update(|window, cx| window.click(listen, cx));
+        until(cx, "a note", &struck);
+        assert_eq!(page_shown(cx), "pieces-back", "the page did not stay");
+        // No piano is there: this helps to connect one, over the page.
+        cx.update(|window, cx| window.click("piano-chip", cx));
+        assert_eq!(page_shown(cx), "connect-back");
+        until(cx, "its notes let go", &let_go);
+        assert_eq!(ports.connections(), 1);
     }
 
     /// [`super::testing::at_home`], for a test of this module.

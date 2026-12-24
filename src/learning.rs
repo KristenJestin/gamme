@@ -152,13 +152,13 @@ pub struct Learning {
 
 /// The window's engraver.
 #[cfg(not(test))]
-fn engraver() -> &'static crate::engraver::Engraver {
+pub fn engraver() -> &'static crate::engraver::Engraver {
     crate::engraver::shared()
 }
 
 /// The tests' own, whose resources are in a temporary folder.
 #[cfg(test)]
-fn engraver() -> &'static crate::engraver::Engraver {
+pub fn engraver() -> &'static crate::engraver::Engraver {
     use std::sync::OnceLock;
 
     use crate::engraver::Engraver;
