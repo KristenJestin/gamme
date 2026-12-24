@@ -710,6 +710,11 @@ fn fingers(
             .filter(|node| node.tag_name().name() == "note")
             .filter_map(|note| note.attribute((XML, "id")))
             .collect();
+        if notes.len() > 1 {
+            for note in &notes {
+                lone.remove(note);
+            }
+        }
         let mut own = notes
             .iter()
             .copied()
@@ -745,7 +750,7 @@ fn fingers(
             let together = notes.iter().filter_map(|note| struck.get(note));
             together
                 .flat_map(|event| &event.on)
-                .any(|other| !notes.contains(&other.as_str()) && staff(other) == staff(notes[0]))
+                .any(|other| !found.contains_key(other.as_str()) && staff(other) == staff(notes[0]))
         });
         for note in stacked.iter().flatten() {
             found.remove(note);
