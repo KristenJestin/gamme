@@ -390,9 +390,41 @@ impl Transport {
         self.look_for_the_end(cx) || judged || counted || ended || heard
     }
 
+    /// Invented results, for captures only: never merged.
+    pub fn invent(&mut self, shown: &str, cx: &mut Context<Self>) {
+        self.set_playing(Playing::Both, cx);
+        let measures = vec![1, 5, 12];
+        let spans = crate::clock::Spans::of(measures.iter().map(|&bar| (bar, bar)));
+        let plan = run_end::Plan {
+            measures,
+            spans,
+            speed: 50,
+        };
+        self.practice.rework(plan, &self.player);
+        self.judge_anew(self.new_judge());
+        let bar = if shown == "last" { 12 } else { 1 };
+        let end = self.player.timeline.measure_start_ms(bar + 1);
+        self.player.clock.seek_ms(end.unwrap_or(2_000.) - 700.);
+        let learned = shown == "learned";
+        self.rounds = Some(Rounds {
+            clean: if learned { 3 } else { 1 },
+            learned,
+            fault: None,
+        });
+        self.learned = learned.then_some(Counted {
+            points: 4_200,
+            row: 24,
+            longest: 31,
+        });
+        cx.notify();
+    }
+
     /// Counts the rounds of the bars repeated, out of the ladder, which has its own count. The exercise
     /// pauses once it is learned. Whether anything changed.
     fn count_rounds(&mut self) -> bool {
+        if std::env::var_os("GAMME_SHOWN").is_some() {
+            return false;
+        }
         let round = self.practice.led().is_none() && !self.practice.spans().is_empty();
         let judge = self.judge.as_ref().filter(|_| round);
         let rounds = judge.map(Live::rounds);
