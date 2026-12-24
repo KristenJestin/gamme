@@ -231,9 +231,9 @@ is which. The score engraved shows its own fingers only.
   suggestion, nor have the notes beside written fingers that are in no order of a hand, nor a hand of
   more than 20 000 notes.
 - **How good it is** is measured on Gamme's own pieces: the fingers they write are hidden, computed and
-  compared, on pieces its settings were not tuned on. About 6 in 10 are the same, in single notes as in
-  chords. Another finger is not always a wrong one, as editors differ too, but some are; a test keeps
-  this share from falling.
+  compared, on pieces kept apart, which its settings were not tuned on. 60 % are the same in single
+  notes, and 68 % in chords (190 of 279). Another finger is not always a wrong one, as editors differ
+  too, but some are; a test keeps these shares from falling.
 
 **The hand on the keys** says where to put the fingers (`src/hand.rs`, #311): a hand seen from above, soft
 and see-through, laid on the on-screen keyboard, with the number of each finger on its tip. Its shape

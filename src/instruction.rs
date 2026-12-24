@@ -229,16 +229,22 @@ fn put(now: &Now, first: bool) -> Option<(Vec<(String, Ink)>, String)> {
 /// The same in one line, under a title that says something else: short enough to stay clear of the
 /// points beside it in the lowest window.
 fn put_in_a_line(now: &Now) -> Option<String> {
-    let (title, line) = put(now, false)?;
-    let title: String = title.into_iter().map(|(words, _)| words).collect();
+    let on = |put: &Put| {
+        let finger = finger_alone(put.low.0);
+        format!("{} {finger} on {}", hand_name(put.hand), put.low.1)
+    };
     Some(match now.put.as_slice() {
+        [] => return None,
         [one] if one.neighbours => format!(
-            "{title}. Then one finger on each white key, up to your {} on {}.",
-            finger_alone(one.high.0),
+            "Put your {}, then one finger on each white key up to {}.",
+            on(one),
             one.high.1
         ),
-        [_] => format!("{title}. Then the others as the hand shows."),
-        _ => line,
+        [one] => format!("Put your {}, the others as the hand shows.", on(one)),
+        both => {
+            let each: Vec<String> = both.iter().map(on).collect();
+            run_on(&format!("{}, the others as shown.", each.join(", ")))
+        }
     })
 }
 
