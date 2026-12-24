@@ -67,7 +67,9 @@ from was removed since, add that one back first; if it is still there but no lon
 the piece's file, if you have it, makes a new piece.
 
 Once here, a piece needs no network. **Keep for offline**, in its menu, downloads it without opening
-it; under the list, one button does so for the level and another for all of Gamme's pieces. "About
+it; under the list, one button does so for the level, the pieces of the lists you added included, and
+another for all of Gamme's pieces. Those that do not arrive are said until they do, or you put them
+away: **Try again** asks for all of them. "About
 this piece…", in its menu, says its source, its licence and whom it is owed to.
 
 Gamme's own pieces are sixty, twelve for each level, all in the public domain and offered one by one
@@ -82,7 +84,8 @@ or all at once; [`docs/pdmx.md`](docs/pdmx.md) says how each was chosen and chec
 
 **More pieces from the web** has the lists the pieces come from: Gamme's own, always there, and those
 you add. Paste the `https` address of one and look at it: Gamme says what it holds, and adds it once you
-say yes. Its pieces then join yours, at their levels. Removing a list keeps
+say yes. Its pieces then join yours, at their levels. A list is read again once a day at most, and
+when you click **Look for new pieces**. Removing a list keeps
 its downloaded pieces and their progress, unless you choose otherwise. A piece whose file changes
 in its list keeps its stars, its scores and its ladder. Gamme has not checked the pieces
 of the lists you add: it takes score files only, each held to the sum its list gives.
