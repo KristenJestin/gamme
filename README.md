@@ -324,8 +324,8 @@ what to do next (`Space`). **Finish**, or `Escape`, leaves the piece. A run that
 - **Stars**: one at 50 % speed, two at 75 %, three at 100 % with the falling notes not shown (the
   **Score** view), not even for a moment or on a pause; each needs 90 % accuracy with **Wait for me** off, on the whole piece (every
   note of your hands judged, struck or missed). A run counts at the slowest speed it was played
-  at. A MIDI piece has no score, so it stops at two. When no star came, the page says what the first
-  asks. They are kept with the piece, and never lost.
+  at. A MIDI piece has no score, so it stops at two. The page says that they are your
+  reward for the piece and what wins the next one, with a lock in the place of each star still to win. They are kept with the piece, and never lost.
 - **New best score** is said when the run beat the one kept at its speed; else the page says what is left
   to reach it. A best score counts only for a
   run over the whole piece, both hands, with the wait off from its first note to its last (a piece written

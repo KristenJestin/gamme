@@ -62,17 +62,24 @@ struct Hard {
     share: String,
 }
 
+/// The piece's stars, kept ones among them, of the `most` it has, and what is said of them: that they
+/// are the player's reward, then what wins the next one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stars {
+    won: u8,
+    most: u8,
+    title: String,
+    line: &'static str,
+}
+
 /// The end of a piece the player played.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Played {
-    /// The piece's stars, kept ones among them.
-    stars: u8,
+    stars: Stars,
     new_best: bool,
     title: String,
     line: String,
     tiles: Vec<Tile>,
-    /// What the next star asks, when it is not only a speed.
-    note: Option<&'static str>,
     today: Option<String>,
     hard: Option<Hard>,
     main: (Do, String),
@@ -88,14 +95,6 @@ pub fn at_speed(percent: u32) -> String {
         "at {}",
         first.into_iter().chain(letters).collect::<String>()
     )
-}
-
-/// "1 star", "2 stars".
-fn stars_words(stars: u8) -> String {
-    match stars {
-        1 => "1 star".to_owned(),
-        stars => format!("{stars} stars"),
-    }
 }
 
 /// "6 and 7", "3, 5 and 7".
@@ -187,36 +186,51 @@ fn line(summary: &Summary, kept: Option<&Outcome>) -> String {
     }
 }
 
-/// The piece's stars, and what earned them or what the first one asks.
-fn star_tile(summary: &Summary, stars: u8) -> Tile {
-    let feat = &summary.feat;
-    let (figure, words) = match (stars, summary.stars) {
-        (0, _) => (
-            "No star yet".to_owned(),
-            match () {
-                () if feat.waited => "the music does not wait for a star".to_owned(),
-                () if !feat.whole => "a star is for the whole piece".to_owned(),
-                () if feat.speed < stars::SPEEDS[0] => "the first is at half speed".to_owned(),
-                () => "the first is 9 notes in 10 on time".to_owned(),
-            },
-        ),
-        (stars, now) if now == stars => {
-            let speed = speed_words(stars::SPEEDS[usize::from(stars) - 1]);
-            let speed = speed.to_lowercase();
-            (
-                stars_words(stars),
-                format!("{speed}, 9 notes in 10 on time"),
-            )
+impl Stars {
+    /// `won` are the piece's, this run's among them.
+    fn of(summary: &Summary, won: u8) -> Self {
+        // A piece with no score to read has no third star (`stars.rs`).
+        let most = match summary.feat.engraved {
+            true => stars::MOST,
+            false => stars::MOST - 1,
+        };
+        let most = most.max(won);
+        let title = match won {
+            0 => "Stars are your reward for this piece".to_owned(),
+            _ => {
+                let won_said = match won {
+                    1 => "1 star".to_owned(),
+                    won if won < most => format!("{won} stars"),
+                    2 => "both stars".to_owned(),
+                    won => format!("all {won} stars"),
+                };
+                // Those of an earlier run: this one won fewer.
+                let kept = if summary.stars < won { ", kept" } else { "" };
+                format!("Your reward for this piece: {won_said}{kept}")
+            }
+        };
+        let line = match won {
+            0 => {
+                "First star: the whole piece at half speed or faster, 9 notes in 10 on time, and the \
+                 music does not wait."
+            }
+            1 => {
+                "Next star: the whole piece at 75 % speed or faster, 9 notes in 10 on time, and the \
+                 music does not wait."
+            }
+            2 if most > 2 => {
+                "Next star: the whole piece at full speed, without the falling notes, 9 notes in 10 \
+                 on time, and the music does not wait."
+            }
+            2 => "A piece with no score to read has two stars.",
+            _ => "Won at full speed, without the falling notes, 9 notes in 10 on time.",
+        };
+        Self {
+            won,
+            most,
+            title,
+            line,
         }
-        (stars, _) => (
-            format!("{}, kept", stars_words(stars)),
-            "stars are never lost".to_owned(),
-        ),
-    };
-    Tile {
-        id: "end-stars",
-        figure,
-        words,
     }
 }
 
@@ -235,6 +249,7 @@ impl Played {
         let (score, feat) = (summary.standing.score, &summary.feat);
         let stars = summary.stars.max(known);
         let stars = stars.max(kept.map_or(0, |kept| kept.stars));
+        let reward = Stars::of(summary, stars);
         let (struck, owed) = summary.struck;
         let longest = summary.standing.best_combo;
         let mut tiles = Vec::new();
@@ -253,16 +268,10 @@ impl Played {
                 words: "right keys in a row".to_owned(),
             });
         }
-        tiles.push(star_tile(summary, stars));
 
         // The star after the one this run earned, at the speed it asks.
         let beaten = kept.is_none_or(|kept| kept.before.is_none_or(|best| score > best));
-        let most = if feat.engraved {
-            stars::MOST
-        } else {
-            stars::MOST - 1
-        };
-        let next = (summary.stars > 0 && summary.stars == stars && stars < most)
+        let next = (summary.stars > 0 && summary.stars == stars && stars < reward.most)
             .then(|| stars::SPEEDS[usize::from(stars)]);
         let faster = next
             .filter(|&speed| beaten && speed > feat.speed)
@@ -294,7 +303,7 @@ impl Played {
             (None, None) => (again, None),
         };
         Self {
-            stars,
+            stars: reward,
             new_best: kept.is_some_and(|kept| kept.new_best),
             title: match score {
                 0 => "That was the whole piece".to_owned(),
@@ -302,8 +311,6 @@ impl Played {
             },
             line: line(summary, kept),
             tiles,
-            note: (next == Some(stars::SPEEDS[2]))
-                .then_some("Star 3 is played on the music alone, without the falling notes."),
             today: today.map(|(minutes, reached)| match reached {
                 true => format!("Daily goal reached: {minutes}"),
                 false => format!("Daily goal: {minutes}"),
@@ -492,9 +499,65 @@ impl EndPage {
             .gap(px(12.))
             .child(MainButton::new("end-main", main.1).on_click(Self::asks(on, main.0)))
             .children(second.map(|(what, words)| {
-                Button::secondary("end-second", words).on_click(Self::asks(on, what))
+                MainButton::beside("end-second", words).on_click(Self::asks(on, what))
             }))
-            .child(Button::secondary("end-finish", "Finish").on_click(Self::asks(on, Do::Finish)))
+            .child(MainButton::beside("end-finish", "Finish").on_click(Self::asks(on, Do::Finish)))
+    }
+
+    /// The stars won, a lock for each still to win, and what they are beside them.
+    fn stars(stars: Stars, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+        let (p, air) = (palette(cx), Air::of(window));
+        let count = format!("{} of {} stars", stars.won, stars.most);
+        let row = figures::reward(stars.won, stars.most, air.pick([42., 44., 48., 54.]), cx);
+        let row: Vec<_> = row
+            .into_iter()
+            .zip(STAR_LIGHTS)
+            .enumerate()
+            .map(|(at, (star, id))| {
+                let light = (at < usize::from(stars.won)).then(|| {
+                    div()
+                        .absolute()
+                        .inset(px(-STAR_LIGHT))
+                        .child(round_glow(id, window, cx))
+                });
+                div().relative().flex_none().children(light).child(star)
+            })
+            .collect();
+        let row = div()
+            .id("end-star-row")
+            .aria_label(SharedString::from(count))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(air.pick([10., 10., 12., 14.])))
+            .children(row)
+            .test_support();
+        let words = div()
+            .id("end-stars")
+            .aria_label(SharedString::from(format!(
+                "{}. {}",
+                stars.title, stars.line
+            )))
+            .min_w_0()
+            .text_left()
+            .child(
+                div()
+                    .face(BODY)
+                    .semibold()
+                    .text_color(p.text)
+                    .child(stars.title),
+            )
+            .child(div().face(SMALL).text_color(p.mute).child(stars.line))
+            .test_support();
+        div()
+            .max_w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(20.))
+            .mb(px(air.pick([6., 14., 18., 20.])))
+            .child(row)
+            .child(words)
     }
 
     /// The card of the hardest bars.
@@ -583,32 +646,7 @@ impl EndPage {
         cx: &mut App,
     ) -> Div {
         let (p, air) = (palette(cx), Air::of(window));
-        let stars_said = format!("{} of {} stars", played.stars, stars::MOST);
-        let row = figures::stars_of(played.stars, air.pick([42., 44., 48., 54.]), cx);
-        let row: Vec<_> = row
-            .into_iter()
-            .zip(STAR_LIGHTS)
-            .enumerate()
-            .map(|(at, (star, id))| {
-                let won = at < usize::from(played.stars);
-                let light = won.then(|| {
-                    div()
-                        .absolute()
-                        .inset(px(-STAR_LIGHT))
-                        .child(round_glow(id, window, cx))
-                });
-                div().relative().flex_none().children(light).child(star)
-            })
-            .collect();
-        let stars = div()
-            .id("end-star-row")
-            .aria_label(SharedString::from(stars_said))
-            .flex()
-            .items_center()
-            .gap(px(air.pick([18., 18., 20., 24.])))
-            .mb(px(air.pick([6., 14., 18., 20.])))
-            .children(row)
-            .test_support();
+        let stars = Self::stars(played.stars, window, cx);
         let new_best = played.new_best.then(|| {
             div()
                 .id("end-new-best")
@@ -623,23 +661,32 @@ impl EndPage {
                 .child("New best score")
                 .test_support()
         });
-        let small = |id: &'static str, words: SharedString| {
-            div()
-                .id(id)
-                .aria_label(words.clone())
-                .mt(px(air.pick([6., 8., 10., 10.])))
-                .face(SMALL)
-                .text_color(p.mute)
-                .child(words)
-                .test_support()
-        };
         let tiles: Vec<AnyElement> = played
             .tiles
             .into_iter()
             .map(|one| tile(one, air, cx))
             .collect();
-        let note = played.note.map(|note| small("end-note", note.into()));
-        let today = played.today.map(|today| small("end-today", today.into()));
+        // None when no note was struck.
+        let tiles = (!tiles.is_empty()).then(|| {
+            div()
+                .mt(px(air.pick([10., 12., 18., 20.])))
+                .flex()
+                .flex_wrap()
+                .justify_center()
+                .gap(px(14.))
+                .children(tiles)
+        });
+        let today = played.today.map(|today| {
+            let today = SharedString::from(today);
+            div()
+                .id("end-today")
+                .aria_label(today.clone())
+                .mt(px(air.pick([6., 8., 10., 10.])))
+                .face(SMALL)
+                .text_color(p.mute)
+                .child(today)
+                .test_support()
+        });
         let hard = played.hard.map(|hard| Self::hard(hard, bars, window, cx));
         let gap = px(air.pick([12., 16., 22., 26.]));
         div()
@@ -649,16 +696,7 @@ impl EndPage {
             .child(stars)
             .children(new_best)
             .children(words(played.title, played.line, air, cx))
-            .child(
-                div()
-                    .mt(px(air.pick([10., 12., 18., 20.])))
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap(px(14.))
-                    .children(tiles),
-            )
-            .children(note)
+            .children(tiles)
             .child(div().h(gap))
             .children(hard.map(|hard| div().w_full().mb(gap).child(hard)))
             .child(Self::acts(on, played.main, played.second))
@@ -782,7 +820,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_design_system::{Identity, Theme};
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
         VisualTestContext, Window, div, px,
@@ -792,6 +830,7 @@ mod tests {
     use crate::doc_page::testing::{SIZES, click_the_last};
     use crate::excerpt::{Excerpt, SETTLE};
     use crate::judge::{Grade, Judgement};
+    use crate::main_button::testing::one_height;
     use crate::practice::Playing;
     use crate::progress::Outcome;
     use crate::run_end::Summary;
@@ -951,36 +990,83 @@ mod tests {
         assert_eq!(end.main.1, "Practise this bar");
     }
 
-    #[test]
-    fn the_stars_are_said_with_what_earned_them_and_never_lost() {
-        assert_eq!(stars::ACCURACY, 90, "9 notes in 10");
-        let star = |end: &Played| {
-            let tile = end.tiles.last().unwrap();
-            (end.stars, tile.figure.clone(), tile.words.clone())
-        };
-        let clean = ends(&run(0.75, &[]), None, 0);
-        let earned = "75 % speed, 9 notes in 10 on time".to_owned();
-        assert_eq!(star(&clean), (2, "2 stars".to_owned(), earned));
-        // Nothing to practise: the next star, and what it asks beside its speed.
-        assert_eq!(
-            clean.main,
-            (Do::AtSpeed(100), "Try full speed, for star 3".to_owned())
-        );
-        assert!(clean.note.is_some());
+    /// A run with too few notes on time for a star.
+    fn poor(speed: f64) -> Vec<Judgement> {
         let faults: Vec<_> = (0..20).map(|note| (note, Missed)).collect();
-        let worse = ends(&run(0.75, &faults), None, 2);
-        let lost = "stars are never lost".to_owned();
-        assert_eq!(star(&worse), (2, "2 stars, kept".to_owned(), lost.clone()));
-        // They are said too while the run is not saved, or when it cannot be.
-        let unsaved = Played::of(&summary(&run(0.75, &faults)), &names(), None, 2, None);
-        assert_eq!(star(&unsaved), (2, "2 stars, kept".to_owned(), lost));
-        let none = ends(&run(0.75, &faults), None, 0);
-        assert_eq!(star(&none).1, "No star yet");
-        // The music alone at full speed: there is no other.
+        run(speed, &faults)
+    }
+
+    /// How many stars are won, of how many, and what is said of them.
+    #[track_caller]
+    fn assert_stars(end: &Played, won: (u8, u8), title: &str, line: &str) {
+        let said = &end.stars;
+        assert_eq!((said.won, said.most), won);
+        assert_eq!((said.title.as_str(), said.line), (title, line));
+    }
+
+    const FIRST: &str = "First star: the whole piece at half speed or faster, 9 notes in 10 on \
+                         time, and the music does not wait.";
+    const SECOND: &str = "Next star: the whole piece at 75 % speed or faster, 9 notes in 10 on \
+                          time, and the music does not wait.";
+    const THIRD: &str = "Next star: the whole piece at full speed, without the falling notes, 9 \
+                         notes in 10 on time, and the music does not wait.";
+
+    #[test]
+    fn with_no_star_they_are_said_to_be_a_reward_and_what_wins_the_first() {
+        assert_eq!((stars::ACCURACY, stars::SPEEDS), (90, [50, 75, 100]));
+        let end = ends(&poor(0.75), None, 0);
+        assert_stars(&end, (0, 3), "Stars are your reward for this piece", FIRST);
+    }
+
+    #[test]
+    fn with_one_star_what_wins_the_second_is_said() {
+        let end = ends(&run(0.5, &[]), None, 0);
+        assert_stars(&end, (1, 3), "Your reward for this piece: 1 star", SECOND);
+    }
+
+    #[test]
+    fn with_two_stars_the_third_is_without_the_falling_notes() {
+        let end = ends(&run(0.75, &[]), None, 0);
+        assert_stars(&end, (2, 3), "Your reward for this piece: 2 stars", THIRD);
+        // Nothing to practise: the next star.
+        let next = "Try full speed, for star 3".to_owned();
+        assert_eq!(end.main, (Do::AtSpeed(100), next));
+    }
+
+    #[test]
+    fn with_every_star_what_won_them_is_said() {
         let all = Summary::of(&run(1., &[]), 40, true, false, true, &[25, 50]);
         let end = Played::of(&all, &names(), Some(&kept(&all, None, 0)), 0, None);
-        assert_eq!((end.stars, end.main.0, end.second), (3, Do::Again, None));
-        assert_eq!(end.note, None);
+        let line = "Won at full speed, without the falling notes, 9 notes in 10 on time.";
+        assert_stars(
+            &end,
+            (3, 3),
+            "Your reward for this piece: all 3 stars",
+            line,
+        );
+        assert_eq!((end.main.0, end.second), (Do::Again, None));
+    }
+
+    #[test]
+    fn a_piece_with_no_score_has_two_stars_and_no_third_to_win() {
+        let of = |run: &[Judgement]| {
+            let all = Summary::of(run, 40, true, true, false, &[25, 50]);
+            Played::of(&all, &names(), Some(&kept(&all, None, 0)), 0, None)
+        };
+        let line = "A piece with no score to read has two stars.";
+        let title = "Your reward for this piece: both stars";
+        assert_stars(&of(&run(1., &[])), (2, 2), title, line);
+        let title = "Your reward for this piece: 1 star";
+        assert_stars(&of(&run(0.5, &[])), (1, 2), title, SECOND);
+    }
+
+    #[test]
+    fn stars_won_before_are_said_to_be_kept() {
+        let title = "Your reward for this piece: 2 stars, kept";
+        assert_stars(&ends(&poor(0.75), None, 2), (2, 3), title, THIRD);
+        // They are said too while the run is not saved, or when it cannot be.
+        let unsaved = Played::of(&summary(&poor(0.75)), &names(), None, 2, None);
+        assert_stars(&unsaved, (2, 3), title, THIRD);
     }
 
     #[test]
@@ -1076,6 +1162,27 @@ mod tests {
             assert!(there(cx, "end-new-best") && there(cx, "end-hard"));
         }
         assert_eq!(asked.borrow()[0], Do::Finish);
+        one_height(cx, &["end-main", "end-second", "end-finish"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_stars_are_shown_with_their_words_beside_them(cx: &mut TestAppContext) {
+        let end = || End::Played(Box::new(ends(&run(0.75, &[]), None, 0)));
+        let (_, cx) = shown(end, cx);
+        for (width, height) in SIZES {
+            cx.simulate_resize(gpui_kit::size(px(width), px(height)));
+            cx.run_until_parked();
+            let [row, words, title] = ["end-star-row", "end-stars", "end-title"]
+                .map(|id| cx.update(|window, _| window.find(id).bounds()));
+            assert!(words.left() > row.right(), "{width} by {height}");
+            assert!(words.right() <= px(width), "{width} by {height}");
+            assert!(words.bottom() <= title.top(), "{width} by {height}");
+            // One star after the other, none taller than the next: a lock is as large as a star.
+            assert!(row.size.width > row.size.height * 3., "{width} by {height}");
+        }
+        let said = format!("Your reward for this piece: 2 stars. {THIRD}");
+        let found = cx.update(|window, _| window.find_all_by_label(&said).len());
+        assert_eq!(found, 1);
     }
 
     /// At the widths of the approved mockup: 620 px in a low window, the whole card in a large one.

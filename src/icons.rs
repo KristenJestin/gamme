@@ -10,6 +10,7 @@ pub const DOWNLOAD: Icon = Icon::Lucide("download");
 pub const MUSIC: Icon = Icon::Lucide("music");
 pub const PAUSE: Icon = Icon::Lucide("pause");
 pub const STAR: Icon = Icon::Lucide("star");
+pub const LOCK: Icon = Icon::Lucide("lock");
 pub const STAR_FILL: Icon = Icon::Lucide("star-fill");
 pub const SPARKS: Icon = Icon::Lucide("sparkles");
 pub const REPEAT: Icon = Icon::Lucide("repeat");
@@ -32,6 +33,7 @@ gpui_kit::assets::icon_assets!(
         Music,
         Pause,
         Star,
+        Lock,
         StarFill,
         Sparkles,
         Repeat,
