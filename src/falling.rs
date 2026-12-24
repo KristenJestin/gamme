@@ -2161,7 +2161,7 @@ mod tests {
                     velocity: 80,
                     at: Instant::now(),
                 };
-                let judged = live.key(played, &clock).unwrap();
+                let judged = live.key(played, &clock, false).unwrap();
                 assert_eq!(
                     (judged.grade, judged.note, judged.pass),
                     (Grade::Perfect, Some(index), pass),
