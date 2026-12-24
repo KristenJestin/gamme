@@ -695,9 +695,7 @@ fn strayed(
     let among = last_keys(timeline, other, from, at + TOGETHER_MS)
         .is_some_and(|(low, high)| key + BESIDE >= low && key <= high + BESIDE);
     let far = away > UNDER_THE_HAND && held > FIVE_FINGERS;
-    (far || (among && away > UNDER_IT_AMONG_THE_OTHER_S))
-        .then_some(Strayed { key, hand, higher })
-        .filter(|_| false)
+    (far || (among && away > UNDER_IT_AMONG_THE_OTHER_S)).then_some(Strayed { key, hand, higher })
 }
 
 /// The clock as the score's playhead.

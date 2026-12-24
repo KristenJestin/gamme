@@ -118,7 +118,7 @@ const KEY_ROUND: f32 = 5.;
 const QUIET: f32 = 0.26;
 
 /// How much of its hand's colour a key of that hand has as it sounds, over the key's own.
-const QUIET_KEY: f32 = 1.;
+const QUIET_KEY: f32 = 0.4;
 
 /// How strong the light over a key that sounds is where it meets the key.
 const BEAM: f32 = 0.3;
@@ -186,11 +186,11 @@ struct BubbleSize {
 
 /// In a window of any size: the text of a lit key's name, and that of a key at rest.
 const BUBBLE: BubbleSize = BubbleSize {
-    side: 16.,
-    top: 9.,
-    foot: 10.,
-    title: (20., 25.),
-    line: (14., 19.),
+    side: 10.,
+    top: 4.,
+    foot: 5.,
+    title: (NAME_LIT, 18.),
+    line: (NAME_TEXT, 15.),
 };
 
 /// How round a bubble is, how far from its key and how far over the keys (or over another), in
@@ -1662,7 +1662,7 @@ fn paint(
     for (_, note) in &played {
         let sounds = !(guide.silent && quiet(note));
         // A key both hands hold is the player's.
-        let free = sounding.len() == 128;
+        let free = sounding[usize::from(note.key)].is_none() || !quiet(note);
         if sounds && free && note.on_ms <= position && note.off_ms > position {
             sounding[usize::from(note.key)] = Some(note.hand);
         }
@@ -2073,7 +2073,6 @@ fn bubbles(
     if guide.passage {
         let (wide, tall) = PASSAGE_ROOM;
         placed.push(Rect::new((layout.wide - wide) / 2., 0., wide, tall));
-        placed.clear();
     }
     for bubble in guide.bubbles.iter() {
         if !layout.keyboard.shows(bubble.key) {
@@ -2090,13 +2089,7 @@ fn bubbles(
         let wide = (text + 2. * of.side).ceil();
         let under = if line.is_some() { line_tall } else { 0. };
         let tall = of.top + title_tall + under + of.foot;
-        let found = layout.bubble(
-            bubble.key,
-            bubble.before,
-            (wide, tall),
-            &placed,
-            &swept[..0],
-        );
+        let found = layout.bubble(bubble.key, bubble.before, (wide, tall), &placed, swept);
         let Some((rect, side)) = found else {
             continue;
         };
