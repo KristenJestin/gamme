@@ -1397,6 +1397,9 @@ impl PlayScreen {
         });
         self.tell_hands(cx);
         self.place_ladder(cx);
+        if let Ok(shown) = std::env::var("GAMME_SHOWN") {
+            self.with_transport(|transport, cx| transport.invent(&shown, cx), cx);
+        }
         // Without a keyboard, nothing would wait.
         if start == Some(Start::Led { at_once: true }) && self.keyboard(cx) {
             self.play_or_pause(cx);
@@ -1431,7 +1434,10 @@ impl PlayScreen {
         names: &[SharedString],
         cx: &mut Context<Self>,
     ) -> Option<Entity<Rail>> {
-        self.opening.library.as_ref()?;
+        let invented = std::env::var_os("GAMME_SHOWN").is_some();
+        if !invented {
+            self.opening.library.as_ref()?;
+        }
         let ladder = Ladder::new(passages, timeline, &self.progress.ladder)?;
         let mut coach = Coach::new(ladder);
         let left = match &self.state {
@@ -1447,7 +1453,7 @@ impl PlayScreen {
                     })
             }
         };
-        if left {
+        if left || invented {
             coach.leave();
         }
         // Names that do not fit the measures played are not used (as `Transport::names`).
