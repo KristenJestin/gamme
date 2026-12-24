@@ -55,6 +55,12 @@ advanced. After the levels, **Your pieces** has those you played, the files you 
 level, the last played first; it is there when you have one. A piece is once in each list. A click on a piece opens its page, downloaded first if it is not here. Beside it is what you did of it:
 its stars and what earned them, or how many of its parts you have learned.
 
+**The play button** of a piece plays it from its start, both hands at full speed, and the page stays: the
+same button stops it, and another piece takes its place. One that is not here is downloaded first; if it
+cannot be heard, its row says why. It stops when you open a piece, show another level, leave the page or
+close the window. Nothing of it counts: no run, no star, no time for the daily goal, nothing recorded. **Tab** goes from
+one of these buttons to the next, **Shift+Tab** back, **Enter** or **Space** presses it.
+
 **Add my own music** adds a file, chosen or dropped on the window: MusicXML (`.mxl`,
 `.musicxml`) and MEI are engraved, MIDI (`.mid`, `.midi`) has falling notes only. The file is
 copied, with its title and composer, into `$XDG_DATA_HOME/gamme/library` (`~/.local/share/gamme/library`
@@ -152,8 +158,11 @@ you play from the next start.
 The piece is seen in one of three ways, under **More**, **Show**: **Both** (the default: the music, its
 cursor and the notes that sound, over the falling notes), **Falling notes** and **Music**. They share
 one clock: changing keeps the place. A MIDI piece has no score, so it shows the falling notes only.
-The hand you do not play is drawn fainter in both. A hand you listen to on its own is named, and the
+The hand you do not play is drawn fainter in both, its keys too. A hand you listen to on its own is named, and the
 other one is faint, its keys still.
+
+While the music waits for you, a wrong key is named beside itself, and the right one beside its own. A note away from where
+your hand just was, or among the other hand's keys, says which hand plays it and which way it goes: “Right hand, lower”.
 
 The notes fall toward the keys that play them, from three seconds of the piece ahead to ten in a
 tall window, the right hand in violet and the left in cyan; a key lights in its hand's colour while
@@ -255,7 +264,10 @@ Once **I’ll choose** is on, you say what you play:
   in the order they are played, so one played again by a repeat is another. Made while the piece is
   outside it, the loop starts at its first measure.
   Above the keys come only the bars that will be played, in their order, with a line between two passages
-  that names the bar that follows, and says where the repeat starts again. The times without a mistake
+  that names the bar that follows, and says where the repeat starts again. The passage still to come is
+  fainter and more spread out: as it starts, its notes close up in 0.4 seconds and its bars are named (“Bar
+  6”), without a pause in the music. A key you press meanwhile is never a mistake. If your system asks
+  for less motion, the bars are only named. The times without a mistake
   are counted as on the ladder (“1 of 3 times without a mistake”), a time being all the bars once, from
   their start; a mistake, other hands, another speed or the wait changed start the count again. The bars you
   chose go on until you stop them.
@@ -281,7 +293,8 @@ While you play a hand, every note of it is judged by when you strike its key, in
 | late | 120 to 250 ms after |
 | missed | not struck within 250 ms |
 
-A key struck where none of your notes is due is **wrong**. Each note of a chord is judged on its
+A key struck where none of your notes is due is **wrong**. In the 0.4 seconds in which one passage
+changes into the next, such a key is not counted, and a note is good where it would be late. Each note of a chord is judged on its
 own; a key repeated fast goes to each of its notes in turn. With **Wait for me** on there is no
 timing: a note is perfect when you strike it, a wrong key is wrong. Each time the loop comes round,
 or after a seek, the notes are owed again and judged afresh; changing the hands you play, or

@@ -77,6 +77,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help, the settings, the connection of a piano and About; the window's toasts |
 | `home.rs` | The home screen (design §8.1): one piece and one button, by what the library holds and whether a piano is there; the notice without one, the daily goal, the pieces played last, the levels; the update's button (Help goes in a "⋯" menu while one is offered) |
 | `pieces_page.rs` | "Choose a piece": the pieces by level, then the player's own, the last played first; adding a file (its dialog, the picker, a drop), keeping a level or all of Gamme's pieces here; a restart waits for its imports and the downloads |
+| `listening.rs` | A piece heard from its list, the page staying: read and played off the main thread, one at a time, downloaded first when it is not here, silenced as its row or the page goes; it writes nothing (no run, star, time or session) |
 | `piece_list.rs` | The pieces as the pages list them, each once in a list, with what was done of it in words; what a click on one does; the card in two columns that makes and draws only those in view, waiting to be in the kit |
 | `choice_bar.rs`, `notice.rs` | A bar of a few choices, a plain notice with one button: waiting to be in the kit |
 | `piece_page.rs` | The page of a piece, before it is played: be guided, choose the hands or listen, with what was learned of it, its best scores and its stars |
@@ -121,6 +122,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `score_view.rs` | The score as the play screen holds it, whole pages or a strip of one system, the notes of the hand not played fainter, bars framed or chosen by dragging over them; the cursor, the sounding notes and the judgements on their notes drawn over it every frame, or the note asked with its column; the `Playhead` the clock feeds |
 | `timeline.rs` | The notes of a piece in time, each with its hand, its measure, its engraved note and the finger written on it (from Verovio's MIDI, or a MIDI file's tracks), and where its measures start |
 | `passages.rs` | A piece cut into passages of about 4 measures, along its phrases, then joined two by two (design §4.1), pure: for the practice ladder (`ladder.rs`) |
+| `passage_change.rs` | The change from one passage repeated to the next, or to another step of the guide: when it is one, how long it shows, its name; the clock and the sound know nothing of it |
 | `coach.rs` | What leads the player up the ladder while a piece is played, pure: what the judge says handed to `ladder.rs` (its new runs, its passes over), and what to play, keep or pause of it |
 | `rail.rs` | The guide of a piece: the ladder and its coach as the play screen holds them, what is kept of them, what the page of the steps and the pause between two steps are told; what it asks of the play screen is an event |
 | `instruction.rs` | The one sentence of the play screen and the line under it, pure: what to do now, by what the screen knows |
@@ -130,6 +132,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `warm_up.rs` | The notes of a passage learnt one by one (design §4.5), pure: which are asked and in what order, the keys struck for them, those that come back, those missed, slow or shown |
 | `notes_view.rs` | What it looks like, "Learn the notes one by one", a page over the piece: the question, a wrong key, the key shown without a piano, the end; what the score and the keyboard light |
 | `fingering.rs` | Which finger plays each note and where the hand sits (design §4.3), pure: the score's fingers kept, the others computed around them as suggestions, the cheapest way through the piece; read by no screen yet |
+| `hand.rs` | The hand drawn on the keys (design §4.3), pure: from the keys of a place and those that play to the outline of a hand and the numbers of its fingers, or the numbers alone with the ends of a bracket; the slide between two, what keeps it from blinking, the poses kept; painted by no screen yet |
 | `spelling.rs` | A written note in words, pure: its name (C D E, or do ré mi), its place on the staff, how far a wrong key was |
 | `help.rs` | The help page: the words of the play screen in six pictures (the steps, the times without a mistake, the points, the notes that fade, the fingers, the stars), what a teacher adds; the pictures are what the screens show, still, and must change with them |
 | `ladder.rs` | The practice ladder (design §4.1), pure: the steps, the 3 clean runs in a row that pass one, the order the passages are climbed in, going back to an earlier step, the sentence that says where the player stands |

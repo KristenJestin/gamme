@@ -21,7 +21,7 @@ use crate::progress::{Glance, Store};
 use crate::repositories::{
     Found, Leaving, ListError, PieceError, Repositories, Repository, Standing, Step, begun_as,
 };
-use crate::repository::LEVELS;
+use crate::repository::{Entry, LEVELS};
 use crate::web::{self, Cancel};
 
 /// How often the library's folder is looked at, for what another window did there.
@@ -129,6 +129,8 @@ enum Then {
     Nothing,
     Play,
     Listen,
+    /// Heard from its list (`listening.rs`), which looks for it and says what came of it.
+    Hear,
 }
 
 /// What the library and the repositories hold, read together.
@@ -202,8 +204,11 @@ pub struct Shelf {
     /// Whether the library was read once: until then it is not empty, only unknown.
     pub loaded: bool,
     fetches: HashMap<Place, Fetch>,
-    /// The way to stop a piece downloaded alone.
+    /// The way to stop a piece downloaded alone, until its download ends. One stopped then asked for
+    /// again has another there: that of the download to come after the one that ends.
     alone: HashMap<Place, Cancel>,
+    /// What each of these is for, as asked last.
+    thens: HashMap<Place, Then>,
     pub job: Option<Job>,
     /// The repositories whose list is being read.
     reading: HashSet<String>,
@@ -307,6 +312,7 @@ impl Shelf {
             changes: 0,
             fetches: HashMap::new(),
             alone: HashMap::new(),
+            thens: HashMap::new(),
             job: None,
             reading: HashSet::new(),
             unread: HashSet::new(),
@@ -579,13 +585,19 @@ impl Shelf {
         self.rows.iter().filter(wanted).count()
     }
 
+    /// Nothing for one that was stopped, though it may take a while to end.
     pub fn fetch(&self, place: &Place) -> Option<&Fetch> {
-        self.fetches.get(place)
+        self.fetches.get(place).filter(|_| !self.stopped(place))
+    }
+
+    /// Whether the piece `place`, downloaded alone, was stopped, and has not ended.
+    fn stopped(&self, place: &Place) -> bool {
+        self.alone.get(place).is_some_and(Cancel::cancelled)
     }
 
     /// Whether the piece `place` can be stopped on its own.
     pub fn stoppable(&self, place: &Place) -> bool {
-        self.alone.contains_key(place)
+        self.alone.contains_key(place) && !self.stopped(place)
     }
 
     pub fn is_reading(&self, id: &str) -> bool {
@@ -699,6 +711,11 @@ impl Shelf {
         self.open_to(place, Then::Listen, cx);
     }
 
+    /// Downloads the piece of a row, which is not here, to be heard from its list: no page opens.
+    pub fn fetch_to_hear(&mut self, place: &Place, cx: &mut Context<Self>) {
+        self.download_to(place, Then::Hear, cx);
+    }
+
     fn open_to(&mut self, place: &Place, then: Then, cx: &mut Context<Self>) {
         let Some(row) = self.rows.iter().find(|row| &row.place == place) else {
             return;
@@ -711,7 +728,7 @@ impl Shelf {
 
     fn go_on(&mut self, id: &str, then: Then, cx: &mut Context<Self>) {
         match then {
-            Then::Nothing => {}
+            Then::Nothing | Then::Hear => {}
             Then::Play => self.play(id, cx),
             Then::Listen => self.listen(id, 0., cx),
         }
@@ -731,19 +748,44 @@ impl Shelf {
     }
 
     fn download_to(&mut self, place: &Place, then: Then, cx: &mut Context<Self>) {
-        let Some(repositories) = self.repositories.clone() else {
-            return;
-        };
-        let Some((source, entry)) = self.source(&place.0).and_then(|source| {
-            let entry = source.entries().iter().find(|entry| entry.key == place.1)?;
-            Some((source.clone(), entry.clone()))
-        }) else {
-            return;
-        };
-        // One that was stopped, and has not ended, would take this one's place in `alone`.
-        if self.busy(place) || self.alone.contains_key(place) {
+        if self.stopped(place) {
+            // It starts again once it has ended, unless this one is stopped too: two at once would write
+            // the same piece.
+            if self.listed(place).is_some() {
+                self.fetches.insert(place.clone(), Fetch::Getting);
+                self.alone.insert(place.clone(), Cancel::default());
+                self.thens.insert(place.clone(), then);
+                cx.notify();
+            }
             return;
         }
+        if self.busy(place) || self.alone.contains_key(place) {
+            // On its way to be opened or heard, it is for what was asked last.
+            if then != Then::Nothing
+                && let Some(asked) = self.thens.get_mut(place)
+                && *asked != Then::Nothing
+            {
+                *asked = then;
+            }
+            return;
+        }
+        self.begin(place, then, Cancel::default(), cx);
+    }
+
+    /// The piece `place` in the list of its repository.
+    fn listed(&self, place: &Place) -> Option<(Repository, Entry)> {
+        let source = self.source(&place.0)?;
+        let entry = source.entries().iter().find(|entry| entry.key == place.1)?;
+        Some((source.clone(), entry.clone()))
+    }
+
+    /// Starts the download of a piece that has none, which `cancel` stops.
+    fn begin(&mut self, place: &Place, then: Then, cancel: Cancel, cx: &mut Context<Self>) {
+        let listed = self.listed(place);
+        let (Some(repositories), Some((source, entry))) = (self.repositories.clone(), listed)
+        else {
+            return;
+        };
         // Asked for again since it was removed, it is one to try again.
         let row = self.rows.iter().find(|row| row.place == *place);
         if row.is_some_and(|row| row.stand == Stand::Missing)
@@ -751,20 +793,31 @@ impl Shelf {
         {
             job.here.remove(place);
         }
-        let cancel = Cancel::default();
         self.fetches.insert(place.clone(), Fetch::Getting);
         self.alone.insert(place.clone(), cancel.clone());
+        self.thens.insert(place.clone(), then);
         cx.notify();
         let place = place.clone();
         cx.spawn(async move |this, cx| {
             let title = entry.title.clone();
+            let stop = cancel.clone();
             let got = web::apart(cx.background_executor().clone(), move || {
-                repositories.download(&source, &entry, &cancel)
+                repositories.download(&source, &entry, &stop)
             })
             .await;
             this.update(cx, |this, cx| {
-                this.alone.remove(&place);
+                let stopped = cancel.cancelled();
+                // The way to stop what was asked last, when that is still wanted.
+                let last = this.alone.remove(&place);
+                let wanted = last.filter(|last| !last.cancelled());
                 this.fetches.remove(&place);
+                let asked = this.thens.remove(&place).unwrap_or(then);
+                // Stopped too late, it is here, and no more.
+                let then = if wanted.is_some() {
+                    asked
+                } else {
+                    Then::Nothing
+                };
                 match got {
                     Ok(piece) => {
                         let id = piece.id.clone();
@@ -778,16 +831,24 @@ impl Shelf {
                             then => this.go_on(&id, then, cx),
                         }
                     }
-                    Err(PieceError::Web(web::Error::Cancelled) | PieceError::Removed) => {}
-                    Err(error) => {
-                        this.fetches.insert(place, Fetch::Failed(error.to_string()));
-                        toast(
-                            Toast::failure("Not downloaded: ")
-                                .quoted_title(&title)
-                                .detail(said(&error)),
-                            cx,
-                        );
-                    }
+                    Err(error) => match (error, wanted) {
+                        // Asked for again since it was stopped.
+                        (_, Some(cancel)) if stopped => this.begin(&place, then, cancel, cx),
+                        (_, None) => {}
+                        (PieceError::Web(web::Error::Cancelled) | PieceError::Removed, _) => {}
+                        (error, _) => {
+                            this.fetches.insert(place, Fetch::Failed(error.to_string()));
+                            // Its row says it.
+                            if then != Then::Hear {
+                                toast(
+                                    Toast::failure("Not downloaded: ")
+                                        .quoted_title(&title)
+                                        .detail(said(&error)),
+                                    cx,
+                                );
+                            }
+                        }
+                    },
                 }
                 cx.notify();
             })
@@ -1882,6 +1943,40 @@ mod tests {
             Stand::Missing,
             "removed by another window, it is still here"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_new_file_stopped_then_asked_for_again_does_not_bring_back_a_piece_removed(
+        cx: &mut TestAppContext,
+    ) {
+        let mut world = World::new();
+        own(&world, &["1"]);
+        let before = shelf(&world, cx);
+        let id = own_id(&before, cx);
+        before.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        cx.run_until_parked();
+        world.publish(crate::repositories::OWN, &[("1", &score("1 again"))]);
+        before.update(cx, |shelf, cx| shelf.read_list(&id, true, cx));
+        cx.run_until_parked();
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let place = (id, "1".to_owned());
+        shelf.update(cx, |shelf, cx| shelf.download(&place, false, cx));
+        until(cx, |_| slow.waiting.load(Relaxed) == 1);
+        shelf.update(cx, |shelf, cx| {
+            shelf.stop_one(&place, cx);
+            shelf.download(&place, false, cx);
+            let piece = shelf.rows()[0].stand.piece().unwrap().to_owned();
+            shelf.remove_piece(&piece, cx);
+        });
+        cx.run_until_parked();
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        let back = world.library().list();
+        assert!(back.is_empty(), "removed, it came back: {back:?}");
     }
 
     #[gpui_kit::test]

@@ -5,6 +5,9 @@
 //! (`repositories_page.rs`), and keeping pieces on this computer: those of a level, or all of Gamme's
 //! own.
 //!
+//! A piece is heard from its list too, the page staying (`listening.rs`): for as long as its row, with
+//! the button that stops it, is on the page.
+//!
 //! The home screen (`home.rs`) opens it, at a level, at the player's own or not, and it goes back
 //! there.
 //!
@@ -26,6 +29,7 @@ use crate::display::{self, Air, Display as _, Heading};
 use crate::doc_page::OpenPiano;
 use crate::icons;
 use crate::library::{ImportError, Piece};
+use crate::listening::{Listening, Output};
 use crate::meter;
 use crate::notice::Notice;
 use crate::piano_here;
@@ -44,6 +48,8 @@ pub struct OpenRepositories;
 pub struct PiecesPage {
     shelf: Entity<Shelf>,
     pieces: Entity<Pieces>,
+    /// The piece heard from the list.
+    listening: Entity<Listening>,
     /// The pieces of each level, then the player's own.
     places: [Rc<Vec<Item>>; YOURS + 1],
     /// How many pieces they are: one may be in two of them.
@@ -113,18 +119,33 @@ pub fn in_words(number: usize) -> String {
 }
 
 impl PiecesPage {
-    pub fn new(shelf: Entity<Shelf>, updates: Entity<Updates>, cx: &mut Context<Self>) -> Self {
+    /// Its pieces are heard on `output`.
+    pub fn new(
+        shelf: Entity<Shelf>,
+        updates: Entity<Updates>,
+        output: Output,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&shelf, |this, _, cx| {
             this.hold_updates(cx);
+            // First: a piece that arrives may have another row.
+            this.listening
+                .update(cx, |listening, cx| listening.follow(cx));
             this.place(cx);
+            this.hush(cx);
             cx.notify();
         })
         .detach();
-        let pieces = cx.new(|cx| Pieces::new(shelf.clone(), cx));
+        let listening = cx.new(|cx| Listening::new(shelf.clone(), output, cx));
+        let scroll = ScrollHandle::new();
+        let pieces = cx.new(|cx| {
+            Pieces::new(shelf.clone(), cx).heard_by(listening.clone(), scroll.clone(), cx)
+        });
         cx.observe(&pieces, |_, _, cx| cx.notify()).detach();
         let mut page = Self {
             shelf,
             pieces,
+            listening,
             places: Default::default(),
             count: 0,
             chosen: None,
@@ -132,7 +153,7 @@ impl PiecesPage {
             adding: false,
             importing: 0,
             updates,
-            scroll: ScrollHandle::new(),
+            scroll,
             focus: cx.focus_handle(),
         };
         page.place(cx);
@@ -163,13 +184,42 @@ impl PiecesPage {
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.adding = false;
         self.pieces.update(cx, |pieces, cx| pieces.rest(cx));
+        self.listening
+            .update(cx, |listening, cx| listening.stop(cx));
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        // A dialog or a menu takes its own Escape before this.
-        if event.keystroke.key == "escape" {
-            self.back(cx);
+    /// Silence, once the piece heard is not in the list shown: nothing there would stop it.
+    fn hush(&mut self, cx: &mut Context<Self>) {
+        let items = &self.places[self.shown(cx)];
+        let listening = self.listening.read(cx);
+        if !items.iter().any(|item| listening.is_of(item)) {
+            self.listening
+                .update(cx, |listening, cx| listening.stop(cx));
         }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            // A dialog or a menu takes its own Escape before this.
+            "escape" => self.back(cx),
+            "tab" => self.step(event.keystroke.modifiers.shift, window, cx),
+            _ => {}
+        }
+    }
+
+    /// The keyboard goes from a button that plays a piece to the next, or to the one before; past the
+    /// last one, to the page.
+    fn step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let pieces = self.pieces.clone();
+        let dialogs = pieces.read(cx).dialogs.clone();
+        if self.adding || dialogs.read(cx).is_open(cx) {
+            return;
+        }
+        let items = self.places[self.shown(cx)].clone();
+        if !pieces.update(cx, |pieces, cx| pieces.step(&items, back, window, cx)) {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
@@ -292,6 +342,7 @@ impl PiecesPage {
         let choose = move |at: usize, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
                 this.chosen = Some(at);
+                this.hush(cx);
                 cx.notify();
             })
             .ok();
@@ -487,6 +538,12 @@ impl Render for PiecesPage {
         let tight = is_tight(window);
         let shown = self.shown(cx);
         let items = self.places[shown].clone();
+        // The button that had the keyboard went with its piece: the page has it again.
+        let focused = self.pieces.read(cx).focused(window);
+        if focused.is_some_and(|name| !items.iter().any(|item| item.name() == name)) {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
         let line = match self.count {
             0 => "Pick one to see it and hear it.".to_owned(),
             1 => "One piece. Pick it to see it and hear it.".to_owned(),
@@ -599,17 +656,24 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering::Relaxed;
 
+    use std::time::{Duration, Instant};
+
     use gpui_design_system::{Identity, Menu, Theme};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, ScrollDelta,
-        ScrollWheelEvent, TestAppContext, VisualTestContext, point, px, size,
+        AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, KeyUpEvent, Keystroke,
+        ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px, size,
     };
 
     use super::{Back, PiecesPage, in_words};
+    use crate::daily::testing::FakeClock;
+    use crate::daily::{self, Daily};
     use crate::library::Piece;
+    use crate::listening::testing::Silent;
+    use crate::paths;
     use crate::piece_file::Kind;
     use crate::piece_list::{Item, Pieces, YOURS};
+    use crate::progress::Store;
     use crate::repositories::testing::{ADDRESS, Apart, Slow, World, score, until};
     use crate::repositories::{Leaving, OWN, Repository};
     use crate::repository::{LEVELS, LIST};
@@ -627,10 +691,22 @@ mod tests {
         page: Entity<PiecesPage>,
         shelf: Entity<Shelf>,
         updates: Entity<Updates>,
+        /// What its pieces are heard on.
+        silent: Silent,
         cx: &'a mut VisualTestContext,
     }
 
     fn page<'a>(world: &World, fake: Option<&Fake>, cx: &'a mut TestAppContext) -> Shown<'a> {
+        page_on(Silent::default(), world, fake, cx)
+    }
+
+    /// The same, its pieces heard on `silent`.
+    fn page_on<'a>(
+        silent: Silent,
+        world: &World,
+        fake: Option<&Fake>,
+        cx: &'a mut TestAppContext,
+    ) -> Shown<'a> {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
@@ -641,13 +717,15 @@ mod tests {
         let (here, config) = (fake.map(Fake::here), fake.map(Fake::config));
         let updates = cx.new(|cx| Updates::new(here, config, false, cx));
         let (of, with) = (shelf.clone(), updates.clone());
-        let (page, cx) = cx.add_window_view(|_, cx| PiecesPage::new(of, with, cx));
+        let output = silent.output();
+        let (page, cx) = cx.add_window_view(|_, cx| PiecesPage::new(of, with, output, cx));
         cx.simulate_resize(size(px(1_100.), px(1_400.)));
         cx.run_until_parked();
         Shown {
             page,
             shelf,
             updates,
+            silent,
             cx,
         }
     }
@@ -1838,5 +1916,744 @@ mod tests {
         assert!(!can(cx));
         cx.run_until_parked();
         assert!(can(cx));
+    }
+
+    /// A piece of the tests' own, in the library.
+    fn imported(world: &World, fixture: &str) -> Piece {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        world.library().import(&folder.join(fixture)).unwrap()
+    }
+
+    /// A score with notes to hear, whose file is unlike any other of another number.
+    fn song(number: usize) -> Vec<u8> {
+        let song = include_str!("../tests/fixtures/little-song.musicxml");
+        format!("{song}<!-- {number} -->\n").into_bytes()
+    }
+
+    /// Gamme publishes this many of them, at the first level.
+    fn publish_songs(world: &World, count: usize) {
+        let songs: Vec<_> = (0..count).map(|at| (at.to_string(), song(at))).collect();
+        let songs: Vec<_> = songs
+            .iter()
+            .map(|(key, bytes)| (key.as_str(), bytes.as_slice()))
+            .collect();
+        world.publish(OWN, &songs);
+    }
+
+    /// The same, their list read already and their server slow from here on.
+    fn slow_songs(count: usize) -> (World, Arc<Slow>) {
+        let mut world = World::new();
+        publish_songs(&world, count);
+        let own = world.repositories.list().remove(0);
+        world
+            .repositories
+            .refresh(&own, &web::Cancel::default())
+            .unwrap();
+        let slow = world.slow_down();
+        (world, slow)
+    }
+
+    /// The button of a piece that plays it, by the name of its row.
+    fn listen_to(name: &str) -> ElementId {
+        named(format!("{name}-listen"))
+    }
+
+    fn name_of(piece: &Piece) -> String {
+        format!("piece-{}", piece.id)
+    }
+
+    impl Shown<'_> {
+        /// Lets the window go on until `done`, which threads of their own may bring about.
+        #[track_caller]
+        fn wait(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+            let since = Instant::now();
+            self.cx.run_until_parked();
+            while !done(self) {
+                assert!(since.elapsed() < Duration::from_secs(30), "never: {what}");
+                std::thread::sleep(Duration::from_millis(2));
+                self.cx.run_until_parked();
+            }
+        }
+
+        /// Waits until these pieces sound and no other, by the order their outputs were opened in.
+        #[track_caller]
+        fn hears(&mut self, pieces: &[usize]) {
+            self.wait(&format!("{pieces:?} heard"), |shown| {
+                shown.silent.sounding() == pieces
+            });
+        }
+
+        /// The time goes by, as the page looks at it.
+        fn pass(&mut self, millis: u64) {
+            for _ in 0..millis.div_ceil(50) {
+                self.cx.executor().advance_clock(Duration::from_millis(50));
+                self.cx.run_until_parked();
+            }
+        }
+
+        /// Leaves the time to open to an output that should not: each opens on a thread of its own.
+        fn settle(&mut self) {
+            self.pass(500);
+            std::thread::sleep(Duration::from_millis(200));
+            self.pass(50);
+        }
+
+        fn label(&mut self, id: ElementId) -> Option<String> {
+            self.cx.run_until_parked();
+            self.cx.update(|window, _| {
+                let found = window.try_find(id)?;
+                Some(found.label().unwrap_or_default().to_owned())
+            })
+        }
+
+        /// What a row says at its end.
+        fn says(&mut self, name: &str) -> String {
+            self.label(named(format!("{name}-done")))
+                .unwrap_or_default()
+        }
+
+        /// Whether the button of a piece stops it.
+        #[track_caller]
+        fn stops(&mut self, name: &str) -> bool {
+            let label = self.label(listen_to(name)).expect("its button");
+            let stops = label.starts_with("Stop ");
+            assert!(stops || label.starts_with("Listen to "), "{label}");
+            stops
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_here_is_played_and_stopped_by_its_button_and_the_page_stays(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        // One with a score, one with none.
+        let pieces = ["little-song.musicxml", "a-tune.mid"].map(|it| imported(&world, it));
+        let mut shown = page(&world, None, cx);
+        let opened = shown.played();
+        for (at, name) in pieces.iter().map(name_of).enumerate() {
+            assert!(!shown.stops(&name));
+            shown.click(listen_to(&name));
+            shown.hears(&[at]);
+            shown.pass(100);
+            assert!(shown.stops(&name), "no way to stop it");
+            assert_eq!(shown.says(&name), "Playing");
+            assert_eq!(*opened.borrow(), [""; 0], "the page did not stay");
+
+            shown.click(listen_to(&name));
+            assert_eq!(shown.silent.sounding(), [0; 0], "it goes on");
+            assert!(!shown.stops(&name));
+            assert_eq!(shown.says(&name), "");
+            shown.wait("its output closed", |it| it.silent.closed() == at + 1);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_not_here_is_fetched_then_played(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let opened = shown.played();
+        let name = row_name(&shown.first());
+        shown.click(listen_to(&name));
+        shown.wait("asked for", |_| slow.waiting.load(Relaxed) == 1);
+        assert_eq!(shown.says(&name), "Getting it…");
+        assert!(shown.stops(&name));
+        assert_eq!(shown.silent.opened(), 0);
+
+        slow.answer();
+        shown.hears(&[0]);
+        shown.pass(100);
+        assert_eq!(shown.says(&name), "Playing");
+        assert_eq!(*opened.borrow(), [""; 0], "the page did not stay");
+        shown.click(listen_to(&name));
+        assert_eq!(shown.silent.sounding(), [0; 0]);
+    }
+
+    #[gpui_kit::test]
+    fn a_second_piece_stops_the_first(cx: &mut TestAppContext) {
+        let world = World::new();
+        let first = name_of(&imported(&world, "a-tune.mid"));
+        let second = name_of(&imported(&world, "three-voices.mid"));
+        let mut shown = page(&world, None, cx);
+        shown.click(listen_to(&first));
+        shown.hears(&[0]);
+        shown.click(listen_to(&second));
+        assert!(!shown.silent.sounding().contains(&0), "both are heard");
+        shown.hears(&[1]);
+        assert_eq!(shown.silent.closed(), 1, "opened before the first closed");
+        assert!(!shown.stops(&first));
+        assert!(shown.stops(&second));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_being_read_as_another_is_asked_for_is_never_heard(cx: &mut TestAppContext) {
+        let world = World::new();
+        let first = name_of(&imported(&world, "little-song.musicxml"));
+        let second = name_of(&imported(&world, "a-tune.mid"));
+        let mut shown = page(&world, None, cx);
+        shown.cx.update(|window, cx| {
+            window.click(listen_to(&first), cx);
+            window.click(listen_to(&second), cx);
+        });
+        shown.wait("one is heard", |it| it.silent.opened() > 0);
+        shown.settle();
+        assert_eq!(shown.silent.opened(), 1, "the first was played too");
+        assert!(!shown.stops(&first));
+        assert!(shown.stops(&second));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_being_fetched_as_another_is_asked_for_is_never_heard(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(2);
+        let mut shown = page(&world, None, cx);
+        let (first, second) = (row_name(&shown.first()), row_name(&shown.last(1)));
+        shown.click(listen_to(&first));
+        shown.click(listen_to(&second));
+        shown.wait("asked for", |_| slow.waiting.load(Relaxed) == 2);
+        assert!(!shown.stops(&first));
+        slow.answer();
+        let shelf = shown.shelf.clone();
+        shown.wait("both arrived", |it| {
+            shelf.read_with(it.cx, |shelf, _| shelf.pieces.len() == 2)
+        });
+        shown.wait("one is heard", |it| it.silent.opened() > 0);
+        shown.settle();
+        assert_eq!(shown.silent.opened(), 1, "the first was played too");
+        assert!(!shown.stops(&first));
+        assert!(shown.stops(&second));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_opened_silences_the_one_heard_then_opens(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_songs(&world, 2);
+        let mut shown = page(&world, None, cx);
+        let opened = shown.played();
+        let (heard, other) = (shown.first(), shown.last(1));
+        shown.click(listen_to(&row_name(&heard)));
+        shown.hears(&[0]);
+        // At once, though it is still to be downloaded.
+        let silent = shown.silent.clone();
+        let after = shown.cx.update(|window, cx| {
+            window.click(row_of(&other), cx);
+            silent.sounding()
+        });
+        assert_eq!(after, [0; 0], "it is heard over the piece that opens");
+        shown.wait("it opens", |_| !opened.borrow().is_empty());
+        assert_eq!(*opened.borrow(), ["Study 1"]);
+        assert_eq!(shown.silent.opened(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_on_its_way_to_be_heard_opens_in_silence_once_clicked(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let opened = shown.played();
+        let row = shown.first();
+        shown.click(listen_to(&row_name(&row)));
+        shown.wait("asked for", |_| slow.waiting.load(Relaxed) == 1);
+        shown.click(row_of(&row));
+        slow.answer();
+        shown.wait("it opens", |_| !opened.borrow().is_empty());
+        shown.settle();
+        assert_eq!(shown.silent.opened(), 0);
+    }
+
+    /// The only piece of a slow list, asked for by its button `asked`, then stopped by its menu: its
+    /// download has not ended.
+    fn stopped_on_its_way(shown: &mut Shown, slow: &Slow, asked: fn(&Row) -> ElementId) -> Row {
+        let row = shown.first();
+        shown.click(asked(&row));
+        shown.wait("asked for", |_| slow.waiting.load(Relaxed) == 1);
+        shown.pick(&row, "stop");
+        row
+    }
+
+    /// The button of a row that plays its piece from the list.
+    fn by_ear(row: &Row) -> ElementId {
+        listen_to(&row_name(row))
+    }
+
+    impl Shown<'_> {
+        /// Lets every download end, then what could be heard after it.
+        fn downloads_end(&mut self, slow: &Slow) {
+            slow.answer();
+            let shelf = self.shelf.clone();
+            self.wait("the downloads over", |it| {
+                shelf.read_with(it.cx, |shelf, _| !shelf.is_downloading())
+            });
+            self.settle();
+        }
+
+        fn has_no_piece(&mut self) -> bool {
+            self.shelf
+                .read_with(self.cx, |shelf, _| shelf.pieces.is_empty())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_stopped_on_its_way_is_heard_once_asked_for_again(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let row = stopped_on_its_way(&mut shown, &slow, by_ear);
+        let name = row_name(&row);
+        shown.click(by_ear(&row));
+        let (says, stops) = (shown.says(&name), shown.stops(&name));
+        slow.answer();
+        shown.hears(&[0]);
+        assert_eq!(says, "Getting it…", "its row did not say it was on its way");
+        assert!(stops, "no way to stop it");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_stopped_on_its_way_opens_once_asked_for_again(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let opened = shown.played();
+        let row = stopped_on_its_way(&mut shown, &slow, row_of);
+        shown.click(row_of(&row));
+        let says = shown.says(&row_name(&row));
+        slow.answer();
+        shown.wait("it opens", |_| !opened.borrow().is_empty());
+        assert_eq!(*opened.borrow(), ["Study 0"]);
+        assert_eq!(says, "Getting it…", "its row did not say it was on its way");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_asked_for_again_then_silenced_is_not_heard(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let row = stopped_on_its_way(&mut shown, &slow, by_ear);
+        shown.click(by_ear(&row));
+        shown.click(by_ear(&row));
+        shown.downloads_end(&slow);
+        assert_eq!(shown.silent.opened(), 0, "it is heard though stopped again");
+    }
+
+    #[gpui_kit::test]
+    fn a_download_asked_for_again_then_stopped_does_not_come(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let opened = shown.played();
+        let row = stopped_on_its_way(&mut shown, &slow, row_of);
+        shown.click(row_of(&row));
+        shown.pick(&row, "stop");
+        shown.downloads_end(&slow);
+        assert_eq!(*opened.borrow(), [""; 0], "it opens though stopped again");
+        assert!(shown.has_no_piece(), "it came though stopped again");
+        assert_eq!(shown.says(&row_name(&row)), "");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_stopped_then_opened_then_listened_to_is_only_heard(cx: &mut TestAppContext) {
+        does_the_last([row_of, by_ear], (1, 0), cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_stopped_then_listened_to_then_opened_only_opens(cx: &mut TestAppContext) {
+        does_the_last([by_ear, row_of], (0, 1), cx);
+    }
+
+    /// A piece stopped on its way is asked for by one of `asked`, then by the other: how many times it
+    /// is heard, and opened.
+    fn does_the_last(
+        asked: [fn(&Row) -> ElementId; 2],
+        done: (usize, usize),
+        cx: &mut TestAppContext,
+    ) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let opened = shown.played();
+        let row = stopped_on_its_way(&mut shown, &slow, by_ear);
+        for asked in asked {
+            shown.click(asked(&row));
+        }
+        shown.downloads_end(&slow);
+        let did = (shown.silent.opened(), opened.borrow().len());
+        assert_eq!(did, done, "heard, then opened");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_waits_for_the_piano_the_one_before_was_installing(cx: &mut TestAppContext) {
+        let world = World::new();
+        let first = name_of(&imported(&world, "a-tune.mid"));
+        let second = name_of(&imported(&world, "three-voices.mid"));
+        let silent = Silent::with_piano(world.home.path().join("data/gamme"));
+        let mut shown = page_on(silent, &world, None, cx);
+        shown.click(listen_to(&first));
+        shown.wait("the piano being installed", |it| {
+            it.pass(50);
+            it.says(&first).starts_with("Getting the piano")
+        });
+        shown.click(listen_to(&second));
+        let why = named(format!("{second}-why"));
+        shown.wait("the second is heard, or says why not", |it| {
+            it.pass(50);
+            it.has(why.clone()) || !it.silent.sounding().is_empty()
+        });
+        assert_eq!(shown.label(why), None, "it did not wait for the piano");
+        assert_eq!(shown.silent.opened(), 1, "the first is heard too");
+    }
+
+    #[gpui_kit::test]
+    fn each_way_out_of_the_page_silences_the_piece(cx: &mut TestAppContext) {
+        let world = World::new();
+        let name = name_of(&imported(&world, "a-tune.mid"));
+        let mut shown = page(&world, None, cx);
+        for (at, way) in ["escape", "pieces-back", "repositories"]
+            .into_iter()
+            .enumerate()
+        {
+            shown
+                .page
+                .update_in(shown.cx, |page, window, cx| page.enter(None, window, cx));
+            shown.click(listen_to(&name));
+            shown.hears(&[at]);
+            match way {
+                "escape" => shown.cx.simulate_keystrokes(way),
+                way => shown.click(way),
+            }
+            assert_eq!(shown.silent.sounding(), [0; 0], "{way}");
+            shown.wait("its output closed", |it| it.silent.closed() == at + 1);
+        }
+        // Left before it was read, it does not start afterwards.
+        shown.cx.update(|window, cx| {
+            window.click(listen_to(&name), cx);
+            window.click("pieces-back", cx);
+        });
+        shown.settle();
+        assert_eq!(shown.silent.opened(), 3, "it started once left");
+    }
+
+    #[gpui_kit::test]
+    fn the_window_closed_silences_the_piece(cx: &mut TestAppContext) {
+        let world = World::new();
+        let name = name_of(&imported(&world, "a-tune.mid"));
+        let mut shown = page(&world, None, cx);
+        shown.click(listen_to(&name));
+        shown.hears(&[0]);
+        let Shown {
+            page, silent, cx, ..
+        } = shown;
+        drop(page);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert_eq!(silent.sounding(), [0; 0]);
+        assert_eq!(silent.closed(), 1, "the window did not wait for its output");
+    }
+
+    #[gpui_kit::test]
+    fn the_app_quitting_silences_the_piece(cx: &mut TestAppContext) {
+        let world = World::new();
+        let name = name_of(&imported(&world, "a-tune.mid"));
+        let mut shown = page(&world, None, cx);
+        shown.click(listen_to(&name));
+        shown.hears(&[0]);
+        shown.cx.cx.update(|cx| cx.shutdown());
+        assert_eq!(shown.silent.sounding(), [0; 0]);
+        assert_eq!(shown.silent.closed(), 1, "it did not wait for its output");
+    }
+
+    #[gpui_kit::test]
+    fn without_network_the_row_says_why_the_piece_cannot_be_heard(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_songs(&world, 1);
+        let file = format!("{OWN}scores/0.musicxml");
+        world.give(&file, Err(web::Error::NoAnswer("no network".into())));
+        let mut shown = page(&world, None, cx);
+        let name = row_name(&shown.first());
+        let why = named(format!("{name}-why"));
+        shown.click(listen_to(&name));
+        let said = shown.label(why.clone());
+        assert_eq!(said.as_deref(), Some("The address does not answer"));
+        assert!(shown.says(&name).starts_with("Did not arrive"));
+        assert!(!shown.stops(&name), "it cannot be tried again");
+        assert_eq!(shown.silent.opened(), 0);
+
+        world.give(&file, Ok(song(0)));
+        shown.click(listen_to(&name));
+        shown.hears(&[0]);
+        assert!(!shown.has(why));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_that_comes_after_all_no_longer_says_why_it_did_not(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_songs(&world, 1);
+        let file = format!("{OWN}scores/0.musicxml");
+        world.give(&file, Err(web::Error::NoAnswer("no network".into())));
+        let mut shown = page(&world, None, cx);
+        let row = shown.first();
+        let why = named(format!("{}-why", row_name(&row)));
+        shown.click(listen_to(&row_name(&row)));
+        assert!(shown.has(why.clone()));
+        world.give(&file, Ok(song(0)));
+        shown.pick(&row, "download");
+        assert!(!shown.has(why));
+        assert_eq!(shown.says(&row_name(&row)), "");
+        assert_eq!(
+            shown.silent.opened(),
+            0,
+            "it was not asked to be heard again"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_sound_that_does_not_open_is_said_on_the_row(cx: &mut TestAppContext) {
+        let world = World::new();
+        let name = name_of(&imported(&world, "a-tune.mid"));
+        let mut shown = page(&world, None, cx);
+        shown.silent.break_it(true);
+        shown.click(listen_to(&name));
+        let why = named(format!("{name}-why"));
+        shown.wait("it says why", |it| {
+            it.pass(50);
+            it.has(why.clone())
+        });
+        assert_eq!(shown.label(why.clone()).as_deref(), Some("No sound card"));
+        assert!(shown.says(&name).starts_with("Cannot be heard"));
+        assert!(!shown.stops(&name));
+
+        shown.silent.break_it(false);
+        shown.click(listen_to(&name));
+        shown.hears(&[0]);
+        assert!(!shown.has(why));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_whose_row_goes_is_silenced(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_songs(&world, 1);
+        let piece = imported(&world, "a-tune.mid");
+        let name = name_of(&piece);
+        let mut shown = page(&world, None, cx);
+        shown.click("level-yours");
+        shown.click(listen_to(&name));
+        shown.hears(&[0]);
+        shown.click("level-1");
+        assert_eq!(shown.silent.sounding(), [0; 0], "nothing there stops it");
+
+        shown.click("level-yours");
+        shown.click(listen_to(&name));
+        shown.hears(&[1]);
+        shown
+            .shelf
+            .update(shown.cx, |shelf, cx| shelf.remove_piece(&piece.id, cx));
+        shown.cx.run_until_parked();
+        assert_eq!(shown.silent.sounding(), [0; 0], "it is not here any more");
+    }
+
+    #[gpui_kit::test]
+    fn every_button_that_plays_a_piece_is_reached_with_the_keyboard_at_every_size(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        publish_songs(&world, 13);
+        let mut shown = page(&world, None, cx);
+        let names: Vec<String> = shown.shelf.read_with(shown.cx, |shelf, _| {
+            shelf.rows().iter().map(row_name).collect()
+        });
+        assert_eq!(names.len(), 13);
+        let focused = |shown: &mut Shown| {
+            shown.cx.run_until_parked();
+            let pieces = shown
+                .page
+                .read_with(shown.cx, |page, _| page.pieces.clone());
+            shown
+                .cx
+                .update(|window, cx| pieces.read(cx).focused(window))
+        };
+        let press = |shown: &mut Shown, key: &str| {
+            shown.cx.simulate_keystrokes(key);
+            let keystroke = Keystroke::parse(key).unwrap();
+            shown.cx.simulate_event(KeyUpEvent { keystroke });
+            shown.cx.run_until_parked();
+        };
+        for (turn, size) in SIZES.into_iter().take(3).enumerate() {
+            shown.resize(size);
+            shown.turn(100_000.);
+            shown
+                .page
+                .update_in(shown.cx, |page, window, cx| page.enter(None, window, cx));
+            for name in &names {
+                press(&mut shown, "tab");
+                assert_eq!(focused(&mut shown).as_ref(), Some(name), "{size:?}");
+                assert!(shown.sees(listen_to(name)), "{name} out of view, {size:?}");
+                let right = shown
+                    .cx
+                    .update(|window, _| window.find(listen_to(name)).bounds().right());
+                assert!(right <= px(size.0), "{name} is cut, {size:?}");
+            }
+            // The last one: played, stopped, and left for the page, which keeps its own keys.
+            press(&mut shown, "enter");
+            shown.hears(&[turn]);
+            press(&mut shown, "space");
+            assert_eq!(shown.silent.sounding(), [0; 0], "{size:?}");
+            press(&mut shown, "shift-tab");
+            assert_eq!(focused(&mut shown).as_ref(), Some(&names[11]), "{size:?}");
+            press(&mut shown, "tab");
+            press(&mut shown, "tab");
+            let own = shown.page.read_with(shown.cx, |page, _| page.focus.clone());
+            assert!(shown.cx.update(|window, _| own.is_focused(window)));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn every_button_that_plays_a_piece_is_scrolled_to_and_clicked_at_every_size(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        publish_songs(&world, 13);
+        let mut shown = page(&world, None, cx);
+        let rows: Vec<Row> = shown
+            .shelf
+            .read_with(shown.cx, |shelf, _| shelf.rows().to_vec());
+        let mut heard = 0;
+        for size in SIZES.into_iter().take(3) {
+            shown.resize(size);
+            for row in [&rows[0], &rows[1], &rows[12]] {
+                shown.turn(100_000.);
+                let button = listen_to(&row_name(row));
+                for _ in 0..40 {
+                    if shown.sees(button.clone()) {
+                        break;
+                    }
+                    shown.turn(-60.);
+                }
+                assert!(shown.sees(button.clone()), "{} at {size:?}", row.title);
+                shown.click(button.clone());
+                shown.hears(&[heard]);
+                shown.click(button);
+                assert_eq!(shown.silent.sounding(), [0; 0]);
+                heard += 1;
+            }
+        }
+    }
+
+    /// A piece here heard from its start to its end, with a goal for the day and a keyboard, and its
+    /// name. In a home of its own: what a run leaves would go there.
+    fn heard_to_its_end<'a>(world: &World, cx: &'a mut TestAppContext) -> (Shown<'a>, Piece) {
+        let piece = imported(world, "a-tune.mid");
+        let clock = FakeClock::at(18);
+        let (store, days) = (world.store().clone(), clock.clock());
+        let daily = cx.new(|cx| Daily::new(Some(store), days, || true, cx));
+        cx.update(|cx| daily::share(daily.clone(), cx));
+        daily.update(cx, |daily, cx| daily.set_goal(10, cx));
+        let mut shown = page(world, None, cx);
+        let name = name_of(&piece);
+        shown.click(listen_to(&name));
+        shown.hears(&[0]);
+        for _ in 0..2_000 {
+            shown.pass(500);
+            clock.pass(1);
+            if !shown.stops(&name) {
+                break;
+            }
+        }
+        assert!(!shown.stops(&name), "it does not end by itself");
+        shown.wait("its output closed", |it| it.silent.closed() == 1);
+        // What is written in the background is, and what is read again is shown.
+        daily.update(shown.cx, |daily, cx| daily.leave(cx));
+        shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+        shown.pass(2_000);
+        (shown, piece)
+    }
+
+    /// Where a run would be kept: by the page's shelf, or by the play screen, in the test's own home.
+    fn stores(world: &World) -> [Store; 2] {
+        [world.store().clone(), Store::open().unwrap()]
+    }
+
+    /// [`crate::screens::testing::at_home`], for a test of this module.
+    fn at_home(test: &str) -> bool {
+        crate::screens::testing::at_home(&format!("pieces_page::tests::{test}"))
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_heard_from_its_list_is_no_run(cx: &mut TestAppContext) {
+        if !at_home("a_piece_heard_from_its_list_is_no_run") {
+            return;
+        }
+        let world = World::new();
+        let (_, piece) = heard_to_its_end(&world, cx);
+        for store in stores(&world) {
+            assert_eq!(store.load(&piece.id).history.len(), 0, "a run is kept");
+            assert!(!store.has(&piece.id), "a progress is kept");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_heard_from_its_list_earns_no_star(cx: &mut TestAppContext) {
+        if !at_home("a_piece_heard_from_its_list_earns_no_star") {
+            return;
+        }
+        let world = World::new();
+        let (shown, piece) = heard_to_its_end(&world, cx);
+        let stars = shown.shelf.read_with(shown.cx, |shelf, _| {
+            shelf
+                .glances
+                .get(&piece.id)
+                .map_or(0, |glance| glance.stars)
+        });
+        assert_eq!(stars, 0);
+        for store in stores(&world) {
+            assert_eq!(store.load(&piece.id).stars, 0);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_heard_from_its_list_is_not_begun(cx: &mut TestAppContext) {
+        if !at_home("a_piece_heard_from_its_list_is_not_begun") {
+            return;
+        }
+        let world = World::new();
+        let (mut shown, piece) = heard_to_its_end(&world, cx);
+        assert_eq!(shown.says(&name_of(&piece)), "");
+        assert_eq!(world.library().list()[0].last_played, None);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_heard_from_its_list_is_no_time_played(cx: &mut TestAppContext) {
+        if !at_home("a_piece_heard_from_its_list_is_no_time_played") {
+            return;
+        }
+        let world = World::new();
+        let (shown, _) = heard_to_its_end(&world, cx);
+        let kept = world.files().into_iter();
+        let kept = kept.filter(|(path, _)| path.ends_with("daily.json"));
+        let kept: Vec<_> = kept
+            .map(|(_, bytes)| serde_json::from_slice::<serde_json::Value>(&bytes).unwrap())
+            .collect();
+        assert_eq!(kept.len(), 1, "the goal is kept");
+        let days = &kept[0]["days"];
+        let none = days.as_object().is_none_or(|days| days.is_empty());
+        assert!(none, "{days}");
+        drop(shown);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_heard_from_its_list_is_no_session(cx: &mut TestAppContext) {
+        if !at_home("a_piece_heard_from_its_list_is_no_session") {
+            return;
+        }
+        let world = World::new();
+        let (shown, _) = heard_to_its_end(&world, cx);
+        // One is written by a thread of its own.
+        std::thread::sleep(Duration::from_millis(300));
+        let files = world.files().into_keys();
+        let recorded: Vec<_> = files
+            .filter(|path| path.components().any(|it| it.as_os_str() == "sessions"))
+            .collect();
+        assert!(recorded.is_empty(), "{recorded:?}");
+        assert!(!paths::data().unwrap().join("sessions").exists());
+        drop(shown);
     }
 }

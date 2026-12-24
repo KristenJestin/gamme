@@ -66,6 +66,13 @@
 //! own; stopped or left, it comes back to the end it was started from, and what the player had chosen
 //! before it is back (`transport.rs`). "I'll choose" gives him its bars.
 //!
+//! **One passage repeated changes into the next** (`passage_change.rs`) while the music goes on: the falling
+//! notes move into place, and the bars that come are named over them, or over the score where it is alone.
+//! With reduced motion asked for by the system, they are only named.
+//!
+//! **A note away from its hand** ([`strayed`]) is said beside its key while the music waits for it: which
+//! hand plays it, and which way it goes from there.
+//!
 //! Keys: Space plays and pauses, `v` changes the view, Left and Right move by measure, `+`, `-`
 //! and `0` zoom the score, `h` changes the hands played, `w` waits or not, `a` and `b` set the
 //! first and last measures repeated where the piece is, `l` ends that, `n` brings the notes back where
@@ -597,6 +604,99 @@ fn hand_id(playing: Playing) -> &'static str {
 
 /// The hands whose notes are asked, when the step's own has none.
 const READ_BY: [Playing; 3] = [Playing::Right, Playing::Left, Playing::Both];
+
+/// The clock and the notes round apart; and a chord is not written to the millisecond.
+const SLACK_MS: f64 = 1.;
+const TOGETHER_MS: f64 = 30.;
+
+/// How many of a hand's last chords or notes say where it is.
+const LAST_STRUCK: usize = 4;
+
+/// How far from those keys a note is still under the hand, in semitones: a major third. And among the
+/// other hand's keys, where it could be taken for one of its notes: a tone.
+const UNDER_THE_HAND: u8 = 4;
+const UNDER_IT_AMONG_THE_OTHER_S: u8 = 2;
+
+/// What five fingers hold without moving, in semitones: a fifth.
+const FIVE_FINGERS: u8 = 7;
+
+/// How near the other hand's keys is among them, in semitones: a tone.
+const BESIDE: u8 = 2;
+
+/// A hand sent away from its last keys, and the nearest key it goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Strayed {
+    key: u8,
+    hand: Hand,
+    higher: bool,
+}
+
+impl Strayed {
+    /// "Right hand, lower".
+    fn said(self) -> &'static str {
+        match (self.hand, self.higher) {
+            (Hand::Right, false) => "Right hand, lower",
+            (Hand::Right, true) => "Right hand, higher",
+            (Hand::Left, false) => "Left hand, lower",
+            (Hand::Left, true) => "Left hand, higher",
+        }
+    }
+}
+
+/// The lowest and the highest key of the last [`LAST_STRUCK`] chords or notes `hand` strikes from
+/// `from` until `until`; none where it strikes none.
+fn last_keys(timeline: &Timeline, hand: Hand, from: f64, until: f64) -> Option<(u8, u8)> {
+    let notes = timeline.notes();
+    let first = notes.partition_point(|note| note.on_ms < from - SLACK_MS);
+    let end = notes.partition_point(|note| note.on_ms < until);
+    let mut keys: Option<(u8, u8)> = None;
+    let (mut struck, mut at) = (0, f64::INFINITY);
+    let his = notes.get(first..end)?.iter().rev();
+    for note in his.filter(|note| note.hand == hand) {
+        if at - note.on_ms > TOGETHER_MS {
+            struck += 1;
+            at = note.on_ms;
+        }
+        if struck > LAST_STRUCK {
+            break;
+        }
+        let (low, high) = keys.unwrap_or((note.key, note.key));
+        keys = Some((low.min(note.key), high.max(note.key)));
+    }
+    keys
+}
+
+/// Whether `hand` has to move away from its last keys for those of `keys` it plays at `at`, in what is
+/// played since `from`: they are further than [`UNDER_THE_HAND`] and out of its [`FIVE_FINGERS`], or
+/// among the keys of the other hand and further than [`UNDER_IT_AMONG_THE_OTHER_S`]. Never for the
+/// first of a passage: the hand is nowhere yet.
+fn strayed(
+    timeline: &Timeline,
+    keys: &[Press],
+    hand: Hand,
+    (from, at): (f64, f64),
+) -> Option<Strayed> {
+    let his = || keys.iter().filter(|key| key.hand == hand);
+    let lowest = his().map(|key| key.key).min()?;
+    let highest = his().map(|key| key.key).max()?;
+    let (low, high) = last_keys(timeline, hand, from, at - SLACK_MS)?;
+    // A chord that holds one of them, or keys around it, is where the hand is.
+    let (key, away, held, higher) = if highest < low {
+        (highest, low - highest, high - highest, false)
+    } else if lowest > high {
+        (lowest, lowest - high, lowest - low, true)
+    } else {
+        return None;
+    };
+    let other = match hand {
+        Hand::Right => Hand::Left,
+        Hand::Left => Hand::Right,
+    };
+    let among = last_keys(timeline, other, from, at + TOGETHER_MS)
+        .is_some_and(|(low, high)| key + BESIDE >= low && key <= high + BESIDE);
+    let far = away > UNDER_THE_HAND && held > FIVE_FINGERS;
+    (far || (among && away > UNDER_IT_AMONG_THE_OTHER_S)).then_some(Strayed { key, hand, higher })
+}
 
 /// The clock as the score's playhead.
 struct ClockHead(Clock);
@@ -2955,9 +3055,6 @@ impl PlayScreen {
         from: f64,
         cx: &App,
     ) -> (f64, Vec<Press>) {
-        /// The clock and the notes round apart; and a chord is not written to the millisecond.
-        const SLACK_MS: f64 = 1.;
-        const TOGETHER_MS: f64 = 30.;
         let notes = ready.timeline.notes();
         let first = notes.partition_point(|note| note.on_ms < from - SLACK_MS);
         let mut his = notes[first..]
@@ -3265,22 +3362,61 @@ impl PlayScreen {
         }
     }
 
-    /// What is said on the falling notes: the names, the bars, and a wrong key beside the right one.
+    /// The hands that have to move away for the keys asked now, and from when to when in the piece
+    /// that is said: since the notes before.
+    fn strayed_now(
+        &self,
+        ready: &Ready,
+        now: &Now,
+        cx: &App,
+    ) -> (Vec<Strayed>, Option<(f64, f64)>) {
+        if now.keys.is_empty() {
+            return (Vec::new(), None);
+        }
+        let (at, _) = self.keys_now(ready, cx);
+        // Since the start of the bars that go round, where they do.
+        let spans = self.goes_round(ready, cx);
+        let starts = spans.as_slice().iter();
+        let from = starts
+            .filter_map(|&(first, _)| ready.timeline.measure_start_ms(first))
+            .filter(|start| *start <= at + SLACK_MS)
+            .fold(0., f64::max);
+        let strayed = [Hand::Right, Hand::Left]
+            .into_iter()
+            .filter_map(|hand| strayed(&ready.timeline, &now.keys, hand, (from, at)))
+            .collect();
+        let notes = ready.timeline.notes();
+        let end = notes.partition_point(|note| note.on_ms < at - SLACK_MS);
+        let mut before = notes[..end].iter().rev();
+        let before = before.find(|note| warm_up::plays(now.playing, note.hand));
+        let since = before.map_or(from, |note| note.on_ms.max(from));
+        // The first of the round to come is asked before this one is over.
+        let to_come = ready.clock.position_ms() <= at + SLACK_MS;
+        (strayed, to_come.then_some((since, at)))
+    }
+
+    /// What is said on the falling notes: the names, the bars, a wrong key beside the right one, and a
+    /// hand that has to move away.
     fn guide_on_the_notes(&self, ready: &Ready, now: &Now, wrong: Option<u8>, cx: &App) -> Guide {
-        let bubbles: Arc<[Bubble]> = match (wrong, now.keys.first()) {
+        let (strayed, said_ms) = self.strayed_now(ready, now, cx);
+        // Of keys asked together, the one he is the most likely to look for elsewhere.
+        let away = strayed.first();
+        let right = away.and_then(|away| now.keys.iter().find(|key| key.key == away.key));
+        let bubbles: Arc<[Bubble]> = match (wrong, right.or(now.keys.first())) {
             (Some(wrong), Some(right)) if wrong != right.key => {
-                let finger = right.finger;
-                let finger = finger.and_then(|n| Some((instruction::finger(right.hand, n)?, n)));
-                let line = match finger {
-                    Some((finger, n)) => format!("{finger} ({n})"),
-                    None => "the lit key".to_owned(),
+                let line: Option<SharedString> = match away {
+                    Some(away) => Some(away.said().into()),
+                    None => right.finger.and_then(|n| {
+                        let finger = instruction::finger(right.hand, n)?;
+                        Some(format!("{finger} ({n})").into())
+                    }),
                 };
                 // Each on its own side, so that neither hides the other's key.
                 let after = wrong > right.key;
                 let here = Bubble {
                     key: right.key,
                     title: format!("{} is here", right.name).into(),
-                    line: Some(line.into()),
+                    line,
                     of: Of::Hand(right.hand),
                     before: after,
                 };
@@ -3294,7 +3430,17 @@ impl PlayScreen {
                 };
                 [here, struck].into()
             }
-            _ => Arc::default(),
+            _ => {
+                let away = strayed.iter().map(|away| Bubble {
+                    key: away.key,
+                    title: away.said().into(),
+                    line: None,
+                    of: Of::Hand(away.hand),
+                    // Where the hand comes from.
+                    before: away.higher,
+                });
+                away.collect()
+            }
         };
         Guide {
             quiet: self.quiet(ready, cx),
@@ -3302,9 +3448,49 @@ impl PlayScreen {
             names: self.settings.names_on_keys(),
             bars: Some(ready.bars.clone()),
             bubbles,
+            said_ms,
+            passage: self.passage_name(ready, cx).is_some(),
             beams: true,
             spans: self.goes_round(ready, cx),
+            change: (!cx.reduce_motion()).then(|| {
+                let change = ready.transport.read(cx).passage();
+                change.map_or_else(Default::default, |change| change.look(ready.clock.now()))
+            }),
         }
+    }
+
+    /// The name of the passage that just came, and how strong it is.
+    fn passage_name(&self, ready: &Ready, cx: &App) -> Option<(SharedString, f32)> {
+        let change = ready.transport.read(cx).passage()?;
+        change.name(ready.clock.now())
+    }
+
+    /// That name over the music, `low` or at its top, in the room the bubbles leave it.
+    fn passage_named(&self, ready: &Ready, low: bool, cx: &App) -> Option<AnyElement> {
+        let (name, strength) = self.passage_name(ready, cx)?;
+        let strength = if cx.reduce_motion() { 1. } else { strength };
+        let p = palette(cx);
+        let chip = div()
+            .id("play-passage")
+            .aria_label(name.clone())
+            .px(space::MD)
+            .py(space::XS)
+            .rounded_full()
+            .border_1()
+            .border_color(p.acc)
+            .bg(p.card)
+            .ui_text()
+            .semibold()
+            .text_color(p.text)
+            .opacity(strength)
+            .child(name)
+            .test_support();
+        let line = div().absolute().left_0().w_full().flex().justify_center();
+        let line = match low {
+            true => line.bottom(space::SM),
+            false => line.top(space::SM),
+        };
+        Some(line.child(chip).into_any_element())
     }
 
     /// The bars that go round as it plays: those of the guide's step before it starts too.
@@ -3588,6 +3774,7 @@ impl PlayScreen {
                     &p,
                 ))
                 .children(fingers.then(|| play_view::fingers(cx)))
+                .children(self.passage_named(ready, false, cx))
         };
         let body = div().flex_1().min_h_0().flex().flex_col();
         let body = match (self.view, ready.score.clone()) {
@@ -3597,7 +3784,9 @@ impl PlayScreen {
                     .child(notes())
             }
             (View::Both | View::Score, Some(score)) => {
-                body.child(div().flex_1().min_h_0().child(score))
+                let named = self.passage_named(ready, true, cx);
+                let alone = div().relative().flex_1().min_h_0();
+                body.child(alone.child(score).children(named))
             }
             _ => body.child(notes()),
         };
@@ -3818,9 +4007,15 @@ impl Render for PlayScreen {
         let now = Instant::now();
         if let State::Ready(ready) = &self.state {
             let playing = ready.clock.playing();
-            // The judgements fade out on a piece paused too.
-            let fading = ready.transport.read(cx).flashes().borrow().any(now);
-            if playing || fading {
+            ready
+                .transport
+                .update(cx, |transport, _| transport.look_at_the_passage());
+            let transport = ready.transport.read(cx);
+            // The judgements fade out on a piece paused too, and a passage takes its place.
+            let fading = transport.flashes().borrow().any(now);
+            let change = transport.passage();
+            let changing = change.is_some_and(|change| change.shows(ready.clock.now()));
+            if playing || fading || changing {
                 window.request_animation_frame();
             }
             if playing && !self.marked {
@@ -3977,7 +4172,7 @@ mod tests {
 
     use super::{
         Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MakePlayer, Open, Opening,
-        PlayScreen, State, Unsaved, View, kept_progress,
+        PlayScreen, State, Strayed, Unsaved, View, kept_progress,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
@@ -3988,7 +4183,8 @@ mod tests {
     use crate::effects;
     use crate::end_page::Do;
     use crate::engraver::{Engraved, Engraver};
-    use crate::falling::{key_fill, key_names_written, note_fill};
+    use crate::falling::{PASSAGE_ROOM, key_fill, key_names_written, note_fill};
+    use crate::instruction::Press;
     use crate::judge::Grade;
     use crate::library::{self, Library};
     use crate::midi_in::{MidiIn, Played};
@@ -10765,6 +10961,294 @@ mod tests {
         assert_eq!(backs.get(), 0);
         table.press("escape");
         assert_eq!((backs.get(), runs_kept(&table)), (1, 1));
+    }
+
+    /// A melody around G4 to D5 with one D4 beside the chord of the other hand, which lasts each of its
+    /// four bars; the D4 is struck at 3.5 s.
+    fn a_melody_with_a_low_note() -> Timeline {
+        let melody = [[67, 71, 74], [72, 69, 62], [67, 71, 72], [74, 71, 67]];
+        let mut notes = Vec::new();
+        for (bar, keys) in melody.into_iter().enumerate() {
+            let start = bar as f64 * MEASURE;
+            let struck = keys.into_iter().zip(1_u8..);
+            let struck = struck.map(|(key, beat)| (key, Hand::Right, f64::from(beat) * 500., 400.));
+            let chord = [55, 59, 60].map(|key| (key, Hand::Left, 0., 1_900.));
+            let bar = chord.into_iter().chain(struck);
+            notes.extend(bar.map(|(key, hand, on, lasts)| Note {
+                key,
+                velocity: 90,
+                on_ms: start + on,
+                off_ms: start + on + lasts,
+                hand,
+                part: 0,
+                measure: 0,
+                element: None,
+            }));
+        }
+        let starts = (0..4).map(|bar| f64::from(bar) * MEASURE).collect();
+        Timeline::new(notes, starts, 4. * MEASURE)
+    }
+
+    /// What the bubbles say, and beside which key.
+    fn bubbles_of(table: &mut Table<'_>) -> Vec<(u8, String, Option<String>)> {
+        let screen = table.screen.clone();
+        let guide = table.cx.update(|window, cx| {
+            let screen = screen.read(cx);
+            let State::Ready(ready) = &screen.state else {
+                panic!("the piece is there");
+            };
+            let (now, wrong) = screen.now(ready, window, cx);
+            screen.guide_on_the_notes(ready, &now, wrong, cx)
+        });
+        let said = guide.bubbles.iter();
+        said.map(|it| {
+            let line = it.line.as_ref().map(ToString::to_string);
+            (it.key, it.title.to_string(), line)
+        })
+        .collect()
+    }
+
+    /// Right hand alone, the music waiting: he strikes each note until `key`, which is asked.
+    fn played_until(table: &mut Table<'_>, key: u8) {
+        table.press("space");
+        let transport = table.transport();
+        let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
+        let mut melody = timeline.notes().iter().filter(|n| n.hand == Hand::Right);
+        loop {
+            let note = melody.next().expect("the note is in the piece");
+            table.go_to(note.on_ms);
+            table.tick();
+            if note.key == key {
+                return;
+            }
+            let said = bubbles_of(table);
+            assert!(said.is_empty(), "{} is under the hand: {said:?}", note.key);
+            table.strike(note.key);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_note_beside_the_other_hand_s_chord_names_its_hand_and_the_way(cx: &mut TestAppContext) {
+        let mut table = Table::open_on(cx, &[], true, a_melody_with_a_low_note());
+        played_until(&mut table, 62);
+        let lower = "Right hand, lower".to_owned();
+        assert_eq!(bubbles_of(&mut table), [(62, lower.clone(), None)]);
+        table.strike(64);
+        table.cx.run_until_parked();
+        let (asked, struck) = (named(&mut table, 62), named(&mut table, 64));
+        assert_eq!(
+            bubbles_of(&mut table),
+            [
+                (62, format!("{asked} is here"), Some(lower)),
+                (64, format!("You pressed {struck}"), None),
+            ]
+        );
+    }
+
+    /// Whether each hand strays for `keys`, after `right` and `left` one by one.
+    fn strays(right: &[u8], left: &[u8], keys: &[(u8, Hand)]) -> Vec<Strayed> {
+        let hands = [(right, Hand::Right), (left, Hand::Left)];
+        let struck = hands.into_iter().flat_map(|(keys, hand)| {
+            // The last of each hand together, half a second before `keys`.
+            let from = 10 - keys.len();
+            let keys = keys.iter().zip(from..);
+            keys.map(move |(&key, beat)| (key, hand, beat as f64 * 500.))
+        });
+        let notes = struck.map(|(key, hand, on_ms)| Note {
+            key,
+            velocity: 90,
+            on_ms,
+            off_ms: on_ms + 500.,
+            hand,
+            part: 0,
+            measure: 0,
+            element: None,
+        });
+        let timeline = Timeline::new(notes.collect(), vec![0.], 9_000.);
+        let keys = keys.iter().map(|&(key, hand)| Press {
+            name: String::new(),
+            key,
+            hand,
+            finger: None,
+        });
+        let keys: Vec<Press> = keys.collect();
+        [Hand::Right, Hand::Left]
+            .into_iter()
+            .filter_map(|hand| super::strayed(&timeline, &keys, hand, (0., 5_000.)))
+            .collect()
+    }
+
+    #[test]
+    fn a_note_far_from_the_hand_s_last_ones_is_said_with_its_way() {
+        use Hand::{Left, Right};
+        let far = |key, hand, higher| vec![Strayed { key, hand, higher }];
+        // More than a third under its keys, and more than a fifth under the highest.
+        assert_eq!(
+            strays(&[67, 72], &[], &[(62, Right)]),
+            far(62, Right, false)
+        );
+        assert_eq!(strays(&[60, 64], &[], &[(69, Right)]), far(69, Right, true));
+        assert_eq!(strays(&[], &[52, 48], &[(40, Left)]), far(40, Left, false));
+        // The nearest key of a chord.
+        let chord = [(76, Right), (79, Right), (84, Right)];
+        assert_eq!(strays(&[60], &[], &chord), far(76, Right, true));
+        // Each hand for itself.
+        let both = [(36, Left), (84, Right)];
+        assert_eq!(
+            strays(&[67, 72], &[52, 48], &both),
+            [far(84, Right, true), far(36, Left, false)].concat()
+        );
+    }
+
+    #[test]
+    fn a_note_among_the_other_hand_s_keys_is_said_from_less_far() {
+        use Hand::{Left, Right};
+        let lower = vec![Strayed {
+            key: 62,
+            hand: Right,
+            higher: false,
+        }];
+        assert_eq!(strays(&[67, 65], &[55, 59, 60], &[(62, Right)]), lower);
+        assert!(strays(&[67, 65], &[48, 52], &[(62, Right)]).is_empty());
+        let higher = vec![Strayed {
+            key: 60,
+            hand: Left,
+            higher: true,
+        }];
+        assert_eq!(strays(&[60, 64], &[57, 55], &[(60, Left)]), higher);
+    }
+
+    #[test]
+    fn a_note_under_the_hand_is_not_said() {
+        use Hand::Right;
+        let none = |what: &str, right: &[u8], left: &[u8], keys: &[(u8, Hand)]| {
+            assert_eq!(strays(right, left, keys), Vec::new(), "{what}");
+        };
+        none("a fifth, five fingers", &[60, 60], &[], &[(67, Right)]);
+        none("a tone, by the other", &[67, 65, 64], &[60], &[(62, Right)]);
+        none("a third", &[60, 64, 67, 72], &[], &[(76, Right)]);
+        none("around", &[64], &[], &[(55, Right), (72, Right)]);
+        none("the first", &[], &[60], &[(62, Right)]);
+        // What was struck five notes ago says nothing of where the hand is.
+        let moved = [84, 60, 62, 60, 62];
+        assert_eq!(strays(&moved, &[], &[(76, Right)]).len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_name_of_a_passage_is_in_the_room_the_bubbles_leave_it(cx: &mut TestAppContext) {
+        let mut table = at_an_end_with_hard_bars(cx, false);
+        table.press("space");
+        play_a_bar(&mut table, 1, false);
+        table.tick();
+        table.go_to(2. * MEASURE + 20.);
+        table.tick();
+        assert!(passage_named(&mut table).is_some());
+        let name = table.bounds("play-passage");
+        let screen = table.screen.clone();
+        let passage = table.cx.update(|window, cx| {
+            let screen = screen.read(cx);
+            let State::Ready(ready) = &screen.state else {
+                panic!("the piece is there");
+            };
+            let (now, wrong) = screen.now(ready, window, cx);
+            screen.guide_on_the_notes(ready, &now, wrong, cx).passage
+        });
+        assert!(passage, "the bubbles know of it");
+        let (wide, tall) = PASSAGE_ROOM;
+        assert!(name.size.width <= px(wide) && name.size.height + space::SM <= px(tall));
+    }
+
+    /// The name of the passage that came, while it is shown.
+    fn passage_named(table: &mut Table<'_>) -> Option<String> {
+        table
+            .has("play-passage")
+            .then(|| table.label("play-passage"))
+    }
+
+    /// A round of the hard bars, a wrong key struck as each passage changes into the next.
+    fn a_key_struck_as_the_passage_changes(cx: &mut TestAppContext, wait: bool) {
+        let mut table = at_an_end_with_hard_bars(cx, false);
+        table.press("space");
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_wait(wait, cx));
+        table.tick();
+        assert_eq!(passage_named(&mut table), None, "what comes first");
+        for (bar, next, named) in [(1, 4, "Bar 5"), (4, 7, "Bar 8"), (7, 1, "Again from bar 2")] {
+            play_a_bar(&mut table, bar, false);
+            table.tick();
+            table.go_to((bar + 1) as f64 * MEASURE + 20.);
+            // No time is added: the piece goes on from there as anywhere, by one tick at half speed.
+            assert_eq!(table.clock().position_ms(), next as f64 * MEASURE + 20.);
+            table.tick();
+            let gone = table.clock().position_ms() - next as f64 * MEASURE;
+            assert!((36. ..=37.).contains(&gone), "{gone}");
+            assert_eq!(passage_named(&mut table).as_deref(), Some(named));
+            let row = table.counted().unwrap().row;
+            table.strike(100);
+            assert_eq!(table.counted().unwrap().row, row, "{named}");
+            table.go_to(next as f64 * MEASURE + 150.);
+            table.tick();
+        }
+        assert_eq!(table.label("play-tries"), "1 of 3 times without a mistake");
+        assert_eq!(table.counted().unwrap().row, 18, "none missed");
+        // The notes are in place, 600 ms after at half speed: it is a mistake again.
+        table.go_to(MEASURE + 300.);
+        table.strike(100);
+        assert_eq!(table.counted().unwrap().row, 0);
+        table.tick();
+        assert_eq!(table.label("play-tries"), NO_ROUND);
+    }
+
+    #[gpui_kit::test]
+    fn each_change_of_passage_is_named_and_a_key_struck_in_it_is_no_mistake(
+        cx: &mut TestAppContext,
+    ) {
+        a_key_struck_as_the_passage_changes(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn with_the_wait_too_a_key_struck_as_the_passage_changes_is_no_mistake(
+        cx: &mut TestAppContext,
+    ) {
+        a_key_struck_as_the_passage_changes(cx, true);
+    }
+
+    #[gpui_kit::test]
+    fn with_reduced_motion_the_passage_is_named_and_its_notes_do_not_move(cx: &mut TestAppContext) {
+        let mut table = at_an_end_with_hard_bars(cx, false);
+        table.press("space");
+        play_a_bar(&mut table, 1, false);
+        table.tick();
+        table.go_to(2. * MEASURE + 20.);
+        table.tick();
+        assert!(passage_named(&mut table).is_some());
+        assert_eq!(
+            table.notes_painted(),
+            0,
+            "they are still to take their place"
+        );
+        table.cx.update(|_, cx| cx.set_reduce_motion(true));
+        table.tick();
+        assert_eq!(passage_named(&mut table).as_deref(), Some("Bar 5"));
+        assert!(table.notes_painted() > 0, "there at once");
+    }
+
+    #[gpui_kit::test]
+    fn the_guide_that_goes_on_to_another_step_names_its_part_and_forgives_a_key(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = Table::open(cx, &[], true);
+        table.clock().hold_time();
+        table.pass_the_step();
+        assert!(table.has("play-passed"));
+        table.press("space");
+        table.tick();
+        assert!(table.playing());
+        assert_eq!(passage_named(&mut table).as_deref(), Some("Bars 1 to 4"));
+        table.strike(100);
+        let transport = table.transport();
+        let judged = transport.read_with(table.cx, |t, _| t.judged().unwrap().1.len());
+        assert_eq!(judged, 0);
     }
 
     /// Bars he had repeated before the run ended, 2 and 3.

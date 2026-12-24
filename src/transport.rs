@@ -31,6 +31,9 @@
 //! started from ([`Transport::leave_exercise`]), what the player had chosen before it given back. Bars he
 //! chose himself go on until he stops them.
 //!
+//! One passage repeated changes into the next here (`passage_change.rs`): the clock and the sound go on, and
+//! the judge is told which keys were struck meanwhile.
+//!
 //! All of what is played of a piece of the library, and what the judge says of it, is told to its
 //! recorder ([`Transport::record`], `sessions.rs`), which never makes the window wait.
 
@@ -46,6 +49,7 @@ use crate::daily;
 use crate::flash::{self, Flashes};
 use crate::judge::{Grade, Judgement, Live, PlayedBy};
 use crate::midi_in::{MidiIn, Played};
+use crate::passage_change::{Change, Watch};
 use crate::player::{Player, Sound};
 use crate::practice::{self, Choice, Playing, Practice};
 use crate::rounds::Rounds;
@@ -130,6 +134,11 @@ pub struct Transport {
     heard: Option<Playing>,
     /// The step the ladder plays, or played last, as it is recorded.
     step: Option<sessions::Step>,
+    /// The passages as they follow each other.
+    passages: Watch,
+    /// What the ladder played last, and how many times that was another step.
+    driven: Option<Drive>,
+    steps: u64,
     /// Where the clock stood at the last look, if it played.
     stood_ms: Option<f64>,
     _refresh: Task<()>,
@@ -246,6 +255,9 @@ impl Transport {
             learned: None,
             heard: None,
             step: None,
+            passages: Watch::default(),
+            driven: None,
+            steps: 0,
             stood_ms: None,
             _refresh: refresh,
         }
@@ -377,6 +389,7 @@ impl Transport {
     /// At each tick, and wherever a run may end or start between two: what is there for less than a
     /// tick counts. Whether anything changed.
     fn look(&mut self, cx: &mut Context<Self>) -> bool {
+        self.look_at_the_passage();
         let ended = self.look_at_the_end(PlayedBy::now(&self.player.clock), cx);
         let heard = self.look_at_what_is_heard();
         if let Some(judge) = &mut self.judge {
@@ -388,6 +401,23 @@ impl Transport {
         self.tell_bar();
         self.follow_aid();
         self.look_for_the_end(cx) || judged || counted || ended || heard
+    }
+
+    /// Looks whether another passage is played: at each frame too, for its notes to start from where they
+    /// were seen.
+    pub fn look_at_the_passage(&mut self) {
+        let names: &[SharedString] = match self.names.len() == self.player.timeline.measure_count()
+        {
+            true => &self.names,
+            false => &[],
+        };
+        let (clock, timeline) = (&self.player.clock, &self.player.timeline);
+        self.passages.look(clock, timeline, names, self.steps);
+    }
+
+    /// The passage that came last, be it long ago.
+    pub fn passage(&self) -> Option<&Change> {
+        self.passages.change()
     }
 
     /// Counts the rounds of the bars repeated, out of the ladder, which has its own count. The exercise
@@ -828,8 +858,16 @@ impl Transport {
     /// A key from MIDI in, for the judge and the wait. The judge reads the clock first: the
     /// wait's release moves it on.
     pub fn key(&mut self, played: Played, cx: &mut Context<Self>) {
+        self.look_at_the_passage();
+        let clock = &self.player.clock;
+        // As the judge takes it away.
+        let latency_ms = match clock.wait() {
+            Wait::Off => self.latency_ms,
+            _ => 0.,
+        };
+        let changing = self.passages.moving(played.at, latency_ms, clock);
         let judge = self.judge.as_mut();
-        let said = judge.and_then(|judge| judge.key(played, &self.player.clock));
+        let said = judge.and_then(|judge| judge.key(played, &self.player.clock, changing));
         let judged = self.catch_up(Some(played));
         self.count_rounds();
         if said.is_none() {
@@ -877,6 +915,7 @@ impl Transport {
     /// Plays what the ladder asks, from its first measure, with a judge of its own.
     pub fn drive(&mut self, drive: &Drive, cx: &mut Context<Self>) {
         self.stop(cx);
+        self.follow_step(drive);
         self.practice.lead(drive, &self.player);
         self.player.seek_measure(drive.measures.start);
         self.judge_anew(self.new_judge());
@@ -884,9 +923,18 @@ impl Transport {
         self.toggle(cx);
     }
 
+    /// The ladder is about to play `drive`.
+    fn follow_step(&mut self, drive: &Drive) {
+        if self.driven.as_ref() != Some(drive) {
+            self.steps += 1;
+            self.driven = Some(drive.clone());
+        }
+    }
+
     /// Plays what the ladder asks for the player to hear, once, before he plays it.
     pub fn hear(&mut self, drive: &Drive, cx: &mut Context<Self>) {
         self.stop(cx);
+        self.follow_step(drive);
         self.practice.lead(drive, &self.player);
         self.practice.set_hearing(true, &self.player);
         self.player.seek_measure(drive.measures.start);
@@ -1133,6 +1181,7 @@ impl Transport {
             }
         };
         self.player.seek_measure(target);
+        self.look_at_the_passage();
     }
 
     pub fn next_measure(&mut self, cx: &mut Context<Self>) {
@@ -1147,6 +1196,7 @@ impl Transport {
         };
         if let Some(next) = next {
             self.player.seek_measure(next);
+            self.look_at_the_passage();
         }
     }
 }
@@ -1529,6 +1579,113 @@ mod tests {
             assert_eq!(run[0].speed, 0.75);
             let late = run[0].offset_ms.unwrap();
             assert!(late >= 99.9, "{late}");
+        });
+    }
+
+    /// The second bar alone, its first note on its first beat.
+    #[gpui_kit::test]
+    fn a_key_struck_a_little_early_as_a_passage_starts_again_is_for_its_first_note(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            t.repeat((1, 1), cx);
+            clock.play();
+            t.look(cx);
+            let on = |ms: u64| assert!(clock.advance(&clock.snapshot(), ms * 1_000));
+            for key in 65..70 {
+                t.key(struck(&clock, key), cx);
+                on(if key == 69 { 400 } else { 500 });
+            }
+            // 100 ms before the end, for the first note of the next time.
+            t.key(struck(&clock, 65), cx);
+            on(110);
+            t.look(cx);
+            assert_eq!(clock.position_ms(), 2_510.);
+            let said = |t: &Transport| -> Vec<_> {
+                let run = t.judge.as_ref().unwrap().run().judgements();
+                run.iter().map(|one| (one.grade, one.pass)).collect()
+            };
+            let first = said(t)[0].1;
+            assert_eq!(said(t).last(), Some(&(Grade::Good, first + 1)));
+            // It changes nothing that another is struck as the notes take their place.
+            t.key(struck(&clock, 90), cx);
+            assert_eq!(said(t).len(), 6);
+            on(400);
+            t.key(struck(&clock, 90), cx);
+            assert_eq!(said(t).last(), Some(&(Grade::Wrong, first + 1)));
+            assert_eq!(said(t).len(), 7, "none missed");
+        });
+    }
+
+    /// The second bar played over and over without a mistake, and the clock `ms` after it came round; the
+    /// keys are heard `latency_ms` late.
+    fn as_a_passage_starts_again(
+        t: &mut Transport,
+        latency_ms: f64,
+        ms: u64,
+        cx: &mut Context<Transport>,
+    ) -> Clock {
+        t.latency_ms = latency_ms;
+        let judge = t.new_judge();
+        t.judge_anew(judge);
+        let clock = t.player.clock.clone();
+        t.repeat((1, 1), cx);
+        clock.play();
+        t.look(cx);
+        let on = |ms: u64| assert!(clock.advance(&clock.snapshot(), ms * 1_000));
+        on(latency_ms as u64);
+        for key in 65..70 {
+            t.key(struck(&clock, key), cx);
+            on(if key == 69 {
+                500 - latency_ms as u64
+            } else {
+                500
+            });
+        }
+        on(ms);
+        t.look(cx);
+        clock
+    }
+
+    #[gpui_kit::test]
+    fn a_first_note_found_late_as_the_passage_changes_is_no_mistake(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let clock = as_a_passage_starts_again(t, 0., 200, cx);
+            assert_eq!(t.rounds().unwrap().clean, 1);
+            t.key(struck(&clock, 65), cx);
+            let last = *t.judge.as_ref().unwrap().run().judgements().last().unwrap();
+            assert_eq!((last.grade, last.key), (Grade::Good, 65));
+            assert_eq!(t.rounds().unwrap().fault, None);
+            assert_eq!(t.rounds().unwrap().clean, 1);
+            // The next, once the notes are in place, is late as anywhere.
+            assert!(clock.advance(&clock.snapshot(), 500_000));
+            t.key(struck(&clock, 66), cx);
+            let last = *t.judge.as_ref().unwrap().run().judgements().last().unwrap();
+            assert_eq!(last.grade, Grade::Late);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_latency_is_taken_away_from_a_key_struck_as_the_passage_changes(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let count = |t: &Transport| t.judge.as_ref().unwrap().run().count(Grade::Wrong);
+            let clock = as_a_passage_starts_again(t, 100., 50, cx);
+            t.key(struck(&clock, 90), cx);
+            assert_eq!(count(t), 1, "struck before the passage changed");
+            // The time is held: each is another time the passage comes, seen that much after it did.
+            let on = |ms: u64| assert!(clock.advance(&clock.snapshot(), ms * 1_000));
+            on(2_400);
+            on(500);
+            t.key(struck(&clock, 90), cx);
+            assert_eq!(count(t), 1, "350 ms after it came");
+            on(2_000);
+            on(600);
+            t.key(struck(&clock, 90), cx);
+            assert_eq!(count(t), 2, "450 ms after it came");
         });
     }
 

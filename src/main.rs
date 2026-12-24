@@ -28,6 +28,11 @@ mod flash;
 mod glow;
 mod goal_card;
 mod goal_page;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the screens that show the hands paint it (#311)")
+)]
+mod hand;
 mod help;
 mod history;
 mod home;
@@ -39,12 +44,14 @@ mod ladder;
 mod latency;
 mod learning;
 mod library;
+mod listening;
 mod main_button;
 mod meter;
 mod midi_in;
 mod midi_out;
 mod notes_view;
 mod notice;
+mod passage_change;
 mod passages;
 mod paths;
 mod piano;

@@ -234,6 +234,37 @@ The screens do not show it yet: a note without a written finger has none on the 
   chords. Another finger is not always a wrong one, as editors differ too, but some are; a test keeps
   this share from falling.
 
+**The hand on the keys** says where to put the fingers (`src/hand.rs`, #311): a hand seen from above, soft
+and see-through, laid on the on-screen keyboard, with the number of each finger on its tip. The drawing is
+built; no screen shows it yet. Its shape and its limits were approved on a mockup.
+
+- **Where it belongs**: on the keyboard of the play screen, on the keys themselves, the wrist under them. Each
+  hand played has its own, over the place computed with the fingers. It sits still while the hand does,
+  and slides whole to the next place.
+- **The hand at rest** is drawn on neighbouring keys. When they are too far apart for it, it gives way to a
+  hand between that one and one open over an octave. An octave always has its hand.
+- **Only the fingers that play** must be on their keys. A finger at rest has a number only when it is on
+  its key. While nothing plays, the hand lies on the five keys of its place, or on the outer two when it
+  cannot reach them all. A key held too far from those struck is let go, as in the computed fingers.
+- **The numbers alone**, past what a hand can show without looking broken (a tenth, as a rule): those of
+  the keys that play, and a bracket under these, from the first to the last, that says why.
+- **Never a crossed hand**: when the thumb passes under, or a finger over it, the hand drawn is that of the
+  next place, and the sentence says to pass the thumb under.
+- **No blinking**: once the hand has given way to its numbers, it comes back only when the next two moments
+  can be drawn. The hand fades out, then the bracket comes; the numbers never leave.
+- **The left hand** is the mirror of the right one. On narrower keys the hand is the same, smaller.
+- **Worked out once** for each place and size, then kept; a slide blends two ready outlines.
+- **Its two shapes are traced from photographs**; the four long fingers of the first are redrawn, and no
+  photograph is in Gamme:
+  - at rest: R. M. Breithaupt, *Natural Piano-Technic, vol. II, School of Weight-Touch*, C. F. Kahnt
+    Nachfolger, Leipzig, 1909, fig. XII c, page 35 ([scan at the Internet
+    Archive](https://archive.org/details/naturalpianotech02breiuoft)). Taken to be in the public domain in
+    the United States and the European Union: published in 1909, its author died in 1945. The photographer
+    is not named.
+  - open: "Hupfeld piano played", CC0, on [Wikimedia
+    Commons](https://commons.wikimedia.org/wiki/File:Hupfeld_piano_played_(2018-10-04_@pxhere_1546039).jpg),
+    its left hand set flat, then mirrored.
+
 ### 4.4 What Gamme does not teach
 
 Posture, technique, the weight of the hand, pedalling and expression need a teacher or a good
@@ -275,7 +306,8 @@ Each expected note is judged once, by the timing of the key struck for it (wait 
 | missed | not struck within 250 ms |
 
 A key struck where no note is expected within the window is **wrong**. With wait on, there is no
-timing: a note is perfect when struck, a wrong key is wrong. The judgement shows on the note
+timing: a note is perfect when struck, a wrong key is wrong. While one passage changes into the next
+(§8.1), a key for no note is not judged, and no note is late. The judgement shows on the note
 itself, on the falling note, the engraved one and the key, and is animated.
 
 ### 5.2 Score and combo
@@ -358,7 +390,9 @@ screen follow them; the others do as their issues are done.
 - A screen answers **one question**, in one large sentence at its top, centred, with a line under it
   that says how. The home screen's is "what do I do now?".
 - **A page that is a list** (the pieces, the lists of the web) has its title on the left, 36 px, the
-  way back above it, and no large button. Each thing is in it once.
+  way back above it, and no large button. Each thing is in it once. In "Choose a piece", a small button
+  at the start of each row plays the piece from there, to choose by ear: it is no practice, and keeps
+  nothing (`listening.rs`).
 - **One large main button** a screen at most (`main_button.rs`). It says what it does in two or three
   words, and those change with what is there: "Start here", "Carry on", "Listen to it". The buttons
   beside it in a row have its height and its text (`MainButton::beside`): it stands out by its colour.
@@ -406,6 +440,11 @@ chip and "More"; the sentence, its line and the step; the music, one system whol
 falling notes and the keyboard; the hands, the one play button and the speed. "More" shows only what
 can be used now.
 
+- **From one passage to the next** (a repeat, or the guide that moves) nothing is added to the time: the beat
+  goes on, and the change is seen over the first notes of the new passage. Before, they are fainter and
+  further apart; then they close up in 0.4 seconds, fast at first, each note at its key when it is due.
+  The bars are named for 0.8 seconds. A key struck while the notes move is for its note, never late, or for
+  nothing: it is no mistake. With reduced motion, only the name.
 - **The sentence** says what to do now, and changes only when that does (`instruction.rs`). A mistake
   is said by the key struck and the one to press, and what it keeps before what it starts again.
 - **A piano unplugged** while it is played pauses the piece: a run is never marked on keys that
