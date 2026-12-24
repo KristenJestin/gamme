@@ -85,6 +85,10 @@ pub mod ffi {
         ) -> Result<String>;
         fn render_to_midi(tk: Pin<&mut Toolkit>) -> Result<String>;
         fn render_to_timemap(tk: Pin<&mut Toolkit>, json_options: &str) -> Result<String>;
+        /// How many quarter notes after the start of its measure a `<tempo>` of this `xml:id` is, in
+        /// the score this thread rendered last to MIDI or to a timemap; 0 when that is not known
+        /// (Gamme's, `build.rs`).
+        fn get_place_of_tempo(xml_id: &str) -> f64;
         fn render_to_expansion_map(tk: Pin<&mut Toolkit>) -> String;
         /// Render the document as Plaine & Easie code. Only the top staff
         /// / layer is exported (upstream limitation).

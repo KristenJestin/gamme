@@ -73,7 +73,10 @@ const CORRECTED: [(&str, &[(&str, &str)]); 20] = [
     ("src/view_page.cpp", &[MARK_OF_NO_START, SIGN_OF_A_GROUP]),
     ("src/view_element.cpp", &[COUNT_OF_NO_UNIT]),
     ("src/metersiggrp.cpp", &METERS_OF_A_GROUP),
-    ("src/doc.cpp", &[LINK_TO_THE_END, LINKS_FOLLOWED]),
+    (
+        "src/doc.cpp",
+        &[LINK_TO_THE_END, LINKS_FOLLOWED, FIRST_TEMPO_SAID],
+    ),
     ("src/layerelement.cpp", &[LENGTH_OF_ALL]),
 ];
 
@@ -288,7 +291,7 @@ const CORRECTIONS: [(&str, &str); 58] = [
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 25] = [
+const TIMING_CORRECTIONS: [(&str, &str); 27] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
@@ -303,9 +306,11 @@ const TIMING_CORRECTIONS: [(&str, &str); 25] = [
     TIMED_FROM_NONE,
     TIMED_FROM,
     TIMED_ONCE,
+    PLACED_FROM_NONE,
     PLACED_ASIDE,
     TEMPI_FROM_NONE,
     TEMPO_BEFORE,
+    TEMPO_DEFINED,
     TEMPO_SAID,
     TEMPI_OF_MEASURE,
     TEMPO_OF_MEASURE,
@@ -534,7 +539,11 @@ const KEPT_ASIDE: (&str, &str) = (
             const size_t end = std::min(all.size(), place + said.lasts);
             const bool turns = said.turns && (said.lasts > 1);
             if (said.agreed && !turns && (sound[end] == sound[place]) && (cut[end] == cut[place + 1])) {
-                t_silences[place].lasts = said.lasts;
+                // One that says more measures than are left ends with the piece (#219).
+                t_silences[place].lasts = (int)(end - place);
+                if (t_silences[place].lasts < said.lasts) {
+                    for (pugi::xml_node rest : said.by) rest.text().set(t_silences[place].lasts);
+                }
                 for (size_t next = place + 1; next < end; ++next) t_silences[next].from = (int)place;
                 continue;
             }
@@ -1458,12 +1467,13 @@ const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
 /// voices share sounded twice at once, each key struck twice (#153). It is heard once in a measure,
 /// where it is written or, in another measure or when an ossia writes it, where it is stood for. Two
 /// staves that share one are played by the same keys: once too. One of a reading left aside
-/// ([`LINK_TO_THE_END`]) is not heard where it is written either.
+/// ([`LINK_TO_THE_END`]) is not heard where it is written either: only where it is stood for, each time
+/// at that one's own time. It kept the last of them, and was heard once in a measure (#219).
 const HEARD_ALREADY: (&str, &str) = (
     "namespace vrv {\n",
     r#"namespace vrv {
 
-using HeardIn = std::set<std::pair<const Object *, const Object *>>;
+using HeardIn = std::set<std::tuple<const Object *, const Object *, double>>;
 static thread_local HeardIn t_heard, t_timed;
 static thread_local const Measure *t_heardIn = NULL, *t_timedIn = NULL;
 
@@ -1477,23 +1487,103 @@ static bool IsAside(const Object *what)
     return false;
 }
 
-static bool IsHeard(HeardIn &heard, const Measure *measure, const Object *what)
+// When the notes and the rests of a beam left aside are played.
+struct TimeAside {
+    Fraction on;
+    Fraction off;
+    double realOn;
+    double realOff;
+};
+// By what stands for the beam; and what stood for it last, whose times its notes have.
+static thread_local std::map<const Object *, std::vector<TimeAside>> t_timesAside;
+static thread_local std::map<const Object *, const Object *> t_lastAside;
+
+static std::vector<DurationInterface *> TimedIn(const Object *what)
+{
+    ListOfObjects found;
+    ClassIdsComparison timed({ NOTE, REST });
+    const_cast<Object *>(what)->FindAllDescendantsByComparison(&found, &timed);
+    std::vector<DurationInterface *> all;
+    for (Object *one : found) all.push_back(one->GetDurationInterface());
+    return all;
+}
+
+static std::vector<TimeAside> TimesOf(const std::vector<DurationInterface *> &timed)
+{
+    std::vector<TimeAside> times;
+    for (const DurationInterface *one : timed) {
+        times.push_back({ one->GetScoreTimeOnset(), one->GetScoreTimeOffset(),
+            one->GetRealTimeOnsetMilliseconds() / 1000.0, one->GetRealTimeOffsetMilliseconds() / 1000.0 });
+    }
+    return times;
+}
+
+// The times of a beam left aside, while it is played for one of those that stand for it: when they were
+// all placed, its notes may have been moved a little since (an arpeggio), and are here too.
+class StandingAside {
+public:
+    StandingAside(const Object *standing, const Object *what)
+    {
+        const auto its = t_timesAside.find(standing);
+        const auto last = t_lastAside.find(what);
+        if ((its == t_timesAside.end()) || (last == t_lastAside.end()) || (last->second == standing)) return;
+        const std::vector<TimeAside> &placed = t_timesAside.at(last->second);
+        m_timed = TimedIn(what);
+        m_before = TimesOf(m_timed);
+        std::vector<TimeAside> times = m_before;
+        for (size_t i = 0; i < std::min({ times.size(), placed.size(), its->second.size() }); ++i) {
+            const TimeAside &own = its->second[i];
+            times[i].on = times[i].on - placed[i].on + own.on;
+            times[i].off = times[i].off - placed[i].off + own.off;
+            times[i].realOn += own.realOn - placed[i].realOn;
+            times[i].realOff += own.realOff - placed[i].realOff;
+        }
+        this->Set(times);
+    }
+    ~StandingAside() { this->Set(m_before); }
+    StandingAside(const StandingAside &) = delete;
+    StandingAside &operator=(const StandingAside &) = delete;
+
+private:
+    void Set(const std::vector<TimeAside> &times)
+    {
+        for (size_t i = 0; i < m_timed.size(); ++i) {
+            m_timed[i]->SetScoreTimeOnset(times[i].on);
+            m_timed[i]->SetScoreTimeOffset(times[i].off);
+            m_timed[i]->SetRealTimeOnsetSeconds(times[i].realOn);
+            m_timed[i]->SetRealTimeOffsetSeconds(times[i].realOff);
+        }
+    }
+
+    std::vector<DurationInterface *> m_timed;
+    std::vector<TimeAside> m_before;
+};
+
+static bool IsHeard(HeardIn &heard, const Measure *measure, const Object *standing, const Object *what)
 {
     // What an ossia writes is not played, unlike the staff it is written over, which it holds too.
     const Staff *staff = dynamic_cast<const Staff *>(what->GetFirstAncestor(STAFF));
     const bool plays = (!staff || !staff->IsOssia()) && !IsAside(what);
     if (plays && measure && (what->GetFirstAncestor(MEASURE) == measure)) return true;
-    return !heard.insert({ measure, what }).second;
+    // One left aside is heard at each time it is stood for in a measure.
+    const auto aside = t_timesAside.find(standing);
+    const bool isTimed = (aside != t_timesAside.end()) && !aside->second.empty();
+    const double time = isTimed ? aside->second.front().on.ToDouble() : 0.0;
+    return !heard.insert({ measure, what, time }).second;
 }
 
-// The tempi said in each measure, by their place in it, in quarter notes. The one it starts with is the
-// first, but in a piece that has said none yet.
+// The tempi said in each measure, with their place in it, in quarter notes: as they are read, then in the
+// order they are played in once it is read whole ([`EndTempi`]). The one it starts with is the first, but
+// in a piece that has said none yet.
 struct TempoSaid {
     double place;
     double tempo;
 };
 static thread_local std::map<const Measure *, std::vector<TempoSaid>> t_tempi;
 static thread_local const Measure *t_adjusted = NULL;
+static thread_local bool t_tempoSaid = false;
+// The place of each tempo, by its name: `engraver.rs` asks for those written on something.
+static thread_local std::map<std::string, double> t_tempoPlaces;
 // Less than half a tick is the rounding of a place.
 static constexpr double PLACE_ROUNDED = 1.0 / 240;
 
@@ -1508,9 +1598,22 @@ static double Playable(double bpm)
     return bpm;
 }
 
+// Whether a piece says a tempo before its measures. 120 is one, and what one that says none is played at.
+void SayFirstTempo(bool said)
+{
+    t_tempoSaid = said;
+}
+
+double PlaceOfTempo(const std::string &id)
+{
+    const auto place = t_tempoPlaces.find(id);
+    return (place != t_tempoPlaces.end()) ? place->second : 0.0;
+}
+
 static void KeepTempo(const Tempo *tempo, double bpm)
 {
     Playable(bpm);
+    t_tempoSaid = true;
     const Object *measure = tempo->GetFirstAncestor(MEASURE);
     if (!measure) return;
     double place = 0.0;
@@ -1519,9 +1622,26 @@ static void KeepTempo(const Tempo *tempo, double bpm)
         && (start->Is(TIMESTAMP_ATTR) || (start->GetFirstAncestor(MEASURE) == measure))) {
         place = (start->GetAlignment()->GetTime() * SCORE_TIME_UNIT).ToDouble();
     }
-    std::vector<TempoSaid> &tempi = t_tempi[vrv_cast<const Measure *>(measure)];
-    const auto after = [](double at, const TempoSaid &one) { return at < one.place; };
-    tempi.insert(std::upper_bound(tempi.begin(), tempi.end(), place, after), { place, bpm });
+    t_tempoPlaces[tempo->GetID()] = place;
+    t_tempi[vrv_cast<const Measure *>(measure)].push_back({ place, bpm });
+}
+
+// A measure is read, and lasts so many quarter notes: puts its tempi in the order they are played in, the
+// last written of those at one place last, as `engraver.rs` does, and says the one the next measure starts
+// with. The one it started with goes when its first beat has another: it is not heard.
+static double EndTempi(const Measure *measure, double lasts, double tempo)
+{
+    const auto said = t_tempi.find(measure);
+    if ((said == t_tempi.end()) || said->second.empty()) return Playable(tempo);
+    std::vector<TempoSaid> &tempi = said->second;
+    for (TempoSaid &one : tempi) one.place = std::max(std::min(one.place, lasts), 0.0);
+    std::stable_sort(tempi.begin(), tempi.end(),
+        [](const TempoSaid &one, const TempoSaid &other) { return one.place < other.place; });
+    const auto later = std::find_if(
+        tempi.begin() + 1, tempi.end(), [](const TempoSaid &one) { return one.place > PLACE_ROUNDED; });
+    tempi.erase(tempi.begin(), later - 1);
+    Playable(tempi.front().tempo);
+    return tempi.back().tempo;
 }
 
 // The tempo at a time of the measure being adjusted, or just before it; its last one if none is known.
@@ -1553,7 +1673,8 @@ const HEARD_ONCE: (&str, &str) = (
 
     // Only resolve simple sameas links to avoid infinite recursion
     const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
-    if (sameas && !sameas->HasSameasLink() && !IsHeard(t_heard, t_heardIn, sameas)) {
+    if (sameas && !sameas->HasSameasLink() && !IsHeard(t_heard, t_heardIn, layerElement, sameas)) {
+        const StandingAside its(layerElement, sameas);
 ",
 );
 
@@ -1578,8 +1699,14 @@ const TIMED_ONCE: (&str, &str) = (
 
     // Only resolve simple sameas links to avoid infinite recursion
     const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
-    if (sameas && !sameas->HasSameasLink() && !IsHeard(t_timed, t_timedIn, sameas)) {
+    if (sameas && !sameas->HasSameasLink() && !IsHeard(t_timed, t_timedIn, layerElement, sameas)) {
+        const StandingAside its(layerElement, sameas);
 ",
+);
+
+const PLACED_FROM_NONE: (&str, &str) = (
+    "InitOnsetOffsetFunctor::InitOnsetOffsetFunctor(Doc *doc) : DocFunctor(doc)\n{\n",
+    "InitOnsetOffsetFunctor::InitOnsetOffsetFunctor(Doc *doc) : DocFunctor(doc)\n{\n    t_timesAside.clear();\n    t_lastAside.clear();\n",
 );
 
 /// The notes of a reading left aside are given no time: those of a beam that is stood for get theirs
@@ -1598,6 +1725,8 @@ const PLACED_ASIDE: (&str, &str) = (
             note->SetScoreTimeOffset(stopTime);
             note->SetRealTimeOffsetSeconds(stopTime.ToDouble() * 60.0 / m_currentTempo);
         }
+        t_timesAside[layerElement] = TimesOf(TimedIn(aside));
+        t_lastAside[aside] = layerElement;
     }
     else if (layerElement->IsAnyOf(std::array{ BEAM, LIGATURE, FTREM, TUPLET }) && layerElement->HasSameasLink()) {
 ",
@@ -1609,18 +1738,27 @@ const PLACED_ASIDE: (&str, &str) = (
 /// tempo they are played at.
 const TEMPI_FROM_NONE: (&str, &str) = (
     "InitMaxMeasureDurationFunctor::InitMaxMeasureDurationFunctor() : Functor()\n{\n",
-    "InitMaxMeasureDurationFunctor::InitMaxMeasureDurationFunctor() : Functor()\n{\n    t_tempi.clear();\n    t_adjusted = NULL;\n",
+    "InitMaxMeasureDurationFunctor::InitMaxMeasureDurationFunctor() : Functor()\n{\n    t_tempi.clear();\n    t_tempoPlaces.clear();\n    t_tempoSaid = false;\n    t_adjusted = NULL;\n",
 );
 
-/// The first tempo of a piece may be given after its first beat, and is its tempo before too.
+/// The first tempo of a piece may be given after its first beat, and is its tempo before too: unless the
+/// piece said one before its measures, 120 even, which was taken for none (#219).
 const TEMPO_BEFORE: (&str, &str) = (
     "    measure->ClearScoreTimeOnset();\n",
-    r"    if ((m_currentScoreTime > 0) || (m_currentTempo != MIDI_TEMPO)) {
-        // Another may be said at its start: it is not refused, but fits an int.
-        t_tempi[measure].push_back({ 0.0, std::clamp(this->GetAdjustedTempo(), 0.0, 120000000.0) });
-    }
+    r"    if ((m_currentScoreTime > 0) || t_tempoSaid) t_tempi[measure].push_back({ 0.0, this->GetAdjustedTempo() });
     measure->ClearScoreTimeOnset();
 ",
+);
+
+const TEMPO_DEFINED: (&str, &str) = (
+    "    if (scoreDef->HasMidiBpm()) {\n        m_currentTempo = scoreDef->GetMidiBpm();\n",
+    "    if (scoreDef->HasMidiBpm() || scoreDef->HasMm()) t_tempoSaid = true;\n    if (scoreDef->HasMidiBpm()) {\n        m_currentTempo = scoreDef->GetMidiBpm();\n",
+);
+
+/// The score's own definition is looked at before its measures.
+const FIRST_TEMPO_SAID: (&str, &str) = (
+    "    initMaxMeasureDuration.SetCurrentTempo(tempo);\n",
+    "    initMaxMeasureDuration.SetCurrentTempo(tempo);\n    void SayFirstTempo(bool said);\n    SayFirstTempo(scoreDef->HasMidiBpm() || scoreDef->HasMm());\n",
 );
 
 const TEMPO_SAID: (&str, &str) = (
@@ -1646,10 +1784,15 @@ const TEMPI_OF_MEASURE: (&str, &str) = (
     "    t_adjusted = measure;\n    // Update the current tempo\n",
 );
 
-/// The tempo each measure is played at, wherever it is said (#234).
+/// The tempo each measure is played at, wherever it is said (#234): the last one played in it, which the
+/// next measure starts with, was the last one written (#219).
 const TEMPO_OF_MEASURE: (&str, &str) = (
     "    const double tempo = this->GetAdjustedTempo();\n    measure->SetCurrentTempo(tempo);\n",
-    "    const double tempo = Playable(this->GetAdjustedTempo());\n    measure->SetCurrentTempo(tempo);\n",
+    r"    const Fraction lasts = measure->m_measureAligner.GetRightAlignment()->GetTime() * m_multiRestFactor * SCORE_TIME_UNIT;
+    const double tempo = EndTempi(measure, lasts.ToDouble(), this->GetAdjustedTempo());
+    m_currentTempo = tempo / m_tempoAdjustment;
+    measure->SetCurrentTempo(tempo);
+",
 );
 
 const ARPEGGIO_TEMPO: (&str, &str) = (

@@ -438,10 +438,10 @@ impl Toolkit {
         let mei = ffi::get_mei(tk.pin_mut(), "{}").map_err(unread)?;
         let mei = document(&mei)?;
         let mut tempi = tempi(&mei);
-        if tempi.are_on_rests(&mei) {
-            let options = r#"{"includeMeasures": true, "includeRests": true}"#;
-            let rests = ffi::render_to_timemap(tk.pin_mut(), options).map_err(unread)?;
-            tempi.place_on_rests(&rests)?;
+        for (place, _) in tempi.of_measure.values_mut().flatten() {
+            if let Place::On(tempo) = place {
+                *place = Place::After(ffi::get_place_of_tempo(tempo));
+            }
         }
         let midi = follow_tempi(&mut events, midi, &tempi)?;
         let (written, spelled) = (written(&mei), spelled(&mei));
@@ -850,69 +850,15 @@ struct Tempi<'a> {
     first: Option<f64>,
     /// Those of each measure, by its id, in the document's order.
     of_measure: HashMap<&'a str, Vec<(Place<'a>, f64)>>,
-    /// The first note of each chord, by the chord's id.
-    chords: HashMap<&'a str, &'a str>,
 }
 
 /// Where a tempo of a measure is.
 enum Place<'a> {
     /// That many quarter notes after the measure's start.
     After(f64),
-    /// On the note of this id, or on the first one of this chord.
+    /// Where what the tempo of this id is written on is: a note, a rest, a space. Verovio knows it,
+    /// a grace note being at the beat it leads to (#219).
     On(&'a str),
-}
-
-/// A moment of the timemap with its rests, which [`Event`] leaves out: the score's cursor stops at each.
-#[derive(Deserialize)]
-struct Rests {
-    qstamp: f64,
-    #[serde(rename = "measureOn")]
-    measure_on: Option<String>,
-    #[serde(default, rename = "restsOn")]
-    on: Vec<String>,
-}
-
-impl Tempi<'_> {
-    fn are_on_rests(&self, document: &roxmltree::Document) -> bool {
-        let places = self.of_measure.values().flatten();
-        let on: HashSet<&str> = places
-            .filter_map(|(place, _)| match place {
-                Place::On(id) => Some(*id),
-                Place::After(_) => None,
-            })
-            .collect();
-        let named =
-            |it: roxmltree::Node| it.attribute((XML, "id")).is_some_and(|id| on.contains(id));
-        !on.is_empty()
-            && document
-                .descendants()
-                .any(|it| it.tag_name().name() == "rest" && named(it))
-    }
-
-    /// Places those on a rest (#160), by the timemap with its rests. A rest has the same place each time
-    /// its measure is played.
-    fn place_on_rests(&mut self, timemap: &str) -> Result<()> {
-        let events: Vec<Rests> = serde_json::from_str(timemap)
-            .map_err(|error| format!("Verovio's timemap cannot be read: {error}"))?;
-        let mut places = HashMap::new();
-        let mut start = 0.;
-        for event in &events {
-            if event.measure_on.is_some() {
-                start = event.qstamp;
-            }
-            for rest in &event.on {
-                places.entry(rest.as_str()).or_insert(event.qstamp - start);
-            }
-        }
-        for (place, _) in self.of_measure.values_mut().flatten() {
-            if let Place::On(id) = place
-                && let Some(&after) = places.get(*id)
-            {
-                *place = Place::After(after);
-            }
-        }
-        Ok(())
-    }
 }
 
 fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
@@ -932,7 +878,6 @@ fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
     let mut tempi = Tempi {
         first: None,
         of_measure: HashMap::new(),
-        chords: HashMap::new(),
     };
     let mut measure = None;
     // One said between two measures: the next one's.
@@ -980,20 +925,14 @@ fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
                     of_measure.push((Place::After(0.), bpm));
                 }
             }
-            "chord" => {
-                let note = node.descendants().find(|it| it.tag_name().name() == "note");
-                let note = note.and_then(|note| note.attribute((XML, "id")));
-                tempi.chords.extend(node.attribute((XML, "id")).zip(note));
-            }
             "tempo" => {
                 let (Some(measure), Some(bpm)) = (measure, said(node)) else {
                     continue;
                 };
-                let on = node.attribute("startid");
-                let on = on.and_then(|id| id.strip_prefix('#'));
+                let on = node.attribute("startid").and(node.attribute((XML, "id")));
                 let place = match (number(node, "tstamp"), on) {
                     (Some(beat), _) if unit > 0. => Place::After((beat - 1.) * 4. / unit),
-                    (_, Some(note)) => Place::On(note),
+                    (_, Some(tempo)) => Place::On(tempo),
                     _ => Place::After(0.),
                 };
                 let of_measure = tempi.of_measure.entry(measure).or_default();
@@ -1027,16 +966,8 @@ fn follow_tempi(events: &mut [Event], midi: Vec<u8>, tempi: &Tempi) -> Result<Ve
         for (place, bpm) in tempi.of_measure.get(id).into_iter().flatten() {
             let after = match place {
                 Place::After(quarters) => *quarters,
-                Place::On(id) => {
-                    let note = tempi.chords.get(id).unwrap_or(id);
-                    of_measure
-                        .iter()
-                        .find(|event| event.on.iter().any(|on| on == note))
-                        .map(|event| event.qstamp - start)
-                        // The first note of a measure is a little late after a grace note.
-                        .filter(|after| *after > 0.25)
-                        .unwrap_or(0.)
-                }
+                // Not asked of Verovio.
+                Place::On(_) => 0.,
             };
             // One past the end is the next measure's.
             marks.push((after.min(length).max(0.), *bpm));

@@ -230,9 +230,33 @@ fn too_much(document: &Document) -> Option<&'static str> {
     if !sound {
         return Some("holds a number or a reference that no score has");
     }
+    if !parts_are_read(document) {
+        return Some(
+            "has a part that never says its clef, its beats or how its notes are counted, and would be left out: export it again from the program it was written with",
+        );
+    }
     (!parts_go_together(document)).then_some(
         "has parts that do not hold the same measures, and Gamme cannot tell which go together: export it again from the program it was written with, every measure in every part",
     )
+}
+
+/// Whether a part says anything of itself. Verovio leaves out one that does not.
+fn has_attributes(part: Node) -> bool {
+    let mut measures = part.children().filter(|node| is(node, "measure"));
+    measures.any(|measure| child(measure, "attributes").is_some())
+}
+
+/// Whether each part that has notes is read. A score none of whose parts is has nothing to draw, which
+/// Verovio says.
+fn parts_are_read(document: &Document) -> bool {
+    let root = document.root_element();
+    let parts = root.children().filter(|node| is(node, "part"));
+    let (read, left_out): (Vec<Node>, Vec<Node>) = parts.partition(|part| has_attributes(*part));
+    let sounds = |part: &Node| {
+        let mut notes = part.descendants().filter(|node| is(node, "note"));
+        notes.any(|note| child(note, "rest").is_none())
+    };
+    read.is_empty() || !left_out.iter().any(sounds)
 }
 
 /// Whether Verovio puts the measures of the parts together as they are played: by their place when a
@@ -276,10 +300,16 @@ fn parts_go_together(document: &Document) -> bool {
     // They are read in the order of the list. How many divisions make a quarter note is said once for
     // all of them, or again.
     let mut divisions = 1;
-    let mut parts = document
+    let listed: Vec<Node> = document
         .descendants()
         .filter(|node| is(node, "score-part"))
         .filter_map(|listed| named(listed.attribute("id")))
+        .collect();
+    // The first is the first of those Verovio reads.
+    let any = listed.iter().any(|part| has_attributes(*part));
+    let mut parts = listed
+        .into_iter()
+        .filter(|part| !any || has_attributes(*part))
         .map(|part| {
             let mut measures: Vec<Measure> = Vec::new();
             for measure in part.children().filter(|node| is(node, "measure")) {
