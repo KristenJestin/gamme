@@ -651,8 +651,8 @@ fn accidental<'a>(note: &roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str>
 /// `<fingering>` of a MusicXML file on its own note, a chord's too.
 ///
 /// The only text of a chord, on one of its notes or on it as a whole, is all its notes' when it has
-/// as many lines ([`by_line`]). Not when another voice of its staff strikes a note without a finger at
-/// the same moment: one of the lines may be that one's.
+/// as many lines ([`by_line`]). On a lone note it is a change of finger. Neither when another voice of
+/// the staff strikes a note without a finger at the same moment: one of the lines may be that one's.
 ///
 /// Nothing is guessed: any other fingering put on a chord as a whole, or on a beat, is on no note in
 /// particular, and is left out. Of a change of finger on a held note ("3-2", or two fingerings), the
@@ -676,6 +676,8 @@ fn fingers(
     let mut found: HashMap<&str, (u8, usize)> = HashMap::new();
     // The texts on each note, or on a chord as a whole.
     let mut texts: HashMap<&str, Vec<String>> = HashMap::new();
+    // The notes a text of several lines is on; those in a chord are taken out as it is read.
+    let mut lone: HashSet<&str> = HashSet::new();
     for fing in named("fing") {
         let on = fing
             .attribute("startid")
@@ -692,18 +694,27 @@ fn fingers(
         if let Some((note, finger)) = note.zip(finger(&text)) {
             let several = text.lines().filter(|line| !line.trim().is_empty()).count();
             found.entry(note).or_insert((finger, 0)).1 += several;
+            if several > 1 {
+                lone.insert(note);
+            }
         }
         if let Some(on) = on {
             texts.entry(on).or_default().push(text);
         }
     }
-    let mut chords: Vec<Vec<&str>> = Vec::new();
+    // The notes each text of several lines gives its fingers to.
+    let mut stacked: Vec<Vec<&str>> = Vec::new();
     for chord in named("chord") {
         let notes: Vec<&str> = chord
             .descendants()
             .filter(|node| node.tag_name().name() == "note")
             .filter_map(|note| note.attribute((XML, "id")))
             .collect();
+        if notes.len() > 1 {
+            for note in &notes {
+                lone.remove(note);
+            }
+        }
         let mut own = notes
             .iter()
             .copied()
@@ -714,7 +725,7 @@ fn fingers(
             && let Some(fingers) = by_line(text, &notes, written)
         {
             found.extend(fingers.map(|(note, finger)| (note, (finger, 1))));
-            chords.push(notes);
+            stacked.push(notes);
             continue;
         }
         let mut fingered = notes.iter().filter(|&&note| found.contains_key(note));
@@ -725,7 +736,8 @@ fn fingers(
             found.remove(only);
         }
     }
-    if !chords.is_empty() {
+    stacked.extend(lone.into_iter().map(|note| vec![note]));
+    if !stacked.is_empty() {
         let mut struck: HashMap<&str, &Event> = HashMap::new();
         for event in events {
             for note in &event.on {
@@ -733,14 +745,14 @@ fn fingers(
             }
         }
         let staff = |note: &str| written.get(note).map(|it| it.staff);
-        // All are looked at before any is taken away: two chords may be beside each other.
-        chords.retain(|notes| {
+        // All are looked at before any is taken away: two may be beside each other.
+        stacked.retain(|notes| {
             let together = notes.iter().filter_map(|note| struck.get(note));
             together
                 .flat_map(|event| &event.on)
                 .any(|other| !found.contains_key(other.as_str()) && staff(other) == staff(notes[0]))
         });
-        for note in chords.iter().flatten() {
+        for note in stacked.iter().flatten() {
             found.remove(note);
         }
     }
@@ -3725,10 +3737,15 @@ mod tests {
         found
     }
 
+    /// A measure of four quarters, on two staves.
+    fn on_two_staves(bar: &[String]) -> String {
+        let score = measured((4, 4), &[bar.concat()]);
+        score.replacen("</time>", "</time><staves>2</staves>", 1)
+    }
+
     /// The fingers of a measure of four quarters, on two staves.
     fn fingers_of(bar: &[String]) -> Vec<(u8, u8)> {
-        let score = measured((4, 4), &[bar.concat()]);
-        let score = score.replacen("</time>", "</time><staves>2</staves>", 1);
+        let score = on_two_staves(bar);
         let cache = tempfile::tempdir().unwrap();
         let engraver = Engraver::start(Some(cache.path().join("gamme")));
         fingers_by_key(&engraver.engrave_score(Kind::MusicXml, score).unwrap())
@@ -3818,6 +3835,44 @@ mod tests {
         assert_eq!(fingers_of(&bar), NONE);
     }
 
+    /// Neither is over the other.
+    #[test]
+    fn the_fingers_of_two_notes_on_one_key_are_of_neither() {
+        let bar = [
+            note("C5", 2, 1, ""),
+            fingered("C5", "<chord/>", "3\n1"),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), NONE);
+    }
+
+    /// The score has them both all the same.
+    #[test]
+    fn the_fingers_of_a_lone_note_that_may_be_another_voice_s_are_of_none() {
+        let bar = [
+            fingered("G5", "", "3\n1"),
+            BACK_A_QUARTER.into(),
+            note("C5", 2, 2, ""),
+            THREE_QUARTERS.into(),
+        ];
+        assert_one_over_the_other(Kind::MusicXml, &on_two_staves(&bar), Layout::Pages);
+        assert_eq!(fingers_of(&bar), NONE);
+    }
+
+    /// Neither a note that has its own finger nor the other hand's leaves a doubt.
+    #[test]
+    fn a_lone_note_keeps_its_change_of_finger_beside_notes_that_ask_for_none() {
+        let bar = [
+            fingered("G5", "", "4\n5"),
+            BACK_A_QUARTER.into(),
+            fingered("C5", "", "1").replace("<voice>1</voice>", "<voice>2</voice>"),
+            BACK_A_QUARTER.into(),
+            note("C3", 2, 5, "<staff>2</staff>"),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), [(72, 1), (79, 4)]);
+    }
+
     /// The hand strikes three notes, and two fingers are written.
     #[test]
     fn fingers_that_may_be_of_another_voice_s_note_are_of_none() {
@@ -3857,6 +3912,18 @@ mod tests {
             note("R", 4, 1, ""),
         ];
         assert_eq!(fingers_of(&bar), [(72, 1), (76, 3), (79, 4)]);
+    }
+
+    /// The note without a finger is of the same chord, not of another voice.
+    #[test]
+    fn a_change_of_finger_in_a_chord_is_kept_beside_its_note_without_one() {
+        let bar = [
+            fingered("C5", "", "1"),
+            note("E5", 2, 1, "<chord/>|"),
+            fingered("G5", "<chord/>", "4\n5"),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), [(72, 1), (79, 4)]);
     }
 
     /// Verovio does not say which character it is: those of the piece's texts that are neither
