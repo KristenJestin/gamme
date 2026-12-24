@@ -23,12 +23,16 @@
 //!
 //! The messages come on the MIDI library's threads, one per port, never the window's: nothing
 //! there calls GPUI. A key held on two keyboards is let go when the last one lets go of it, and
-//! the keys held on a port that goes, and its pedal, are let go then.
+//! the keys held on a port that goes, and its pedal, are let go then. It is told let go from each
+//! keyboard that struck it, one gone since included: MIDI out sent the output piano the other's note,
+//! and does not send it the release of its own key.
 //!
 //! When the keys go to another [`Keys`] (the settings take them from the piece, for a calibration say),
 //! those held then, and the pedal, are let go for the one that had them, which will not hear it otherwise. A
 //! key held through it belongs to neither until it is struck again: its release is not told. The pedal is
-//! told as it stands to the one that comes.
+//! told as it stands to the one that comes. With the pedal held on several keyboards, the one that had
+//! them hears it until it is up on all: one may be the output piano, not to be told its pedal is up
+//! while it is down.
 //!
 //! A port connected to afresh starts with no key held and its pedal up, whatever they were before.
 //! A pedal the player holds all along therefore counts as up until it next moves: a port cannot be
@@ -143,6 +147,9 @@ struct Listened {
     /// The keys held on it, and its pedal.
     held: [bool; 128],
     pedal: u8,
+    /// The keys struck on it that were not told let go from it: those held, and those it let go of
+    /// while another keyboard held them.
+    struck: [bool; 128],
 }
 
 /// The connection the pedal is held on: `holder`, the one it was held on, for as long as its pedal
@@ -155,26 +162,45 @@ fn holding(connections: &[Listened], holder: Option<u64>) -> Option<&Listened> {
         .filter(|c| c.pedal > 0)
 }
 
+/// What the keys left while its pedal was held on more than one keyboard: it hears the pedal until
+/// all are up.
+struct Left {
+    /// Its [`Attached`]'s.
+    id: u64,
+    keys: Arc<dyn Keys>,
+    /// Whether it is still to be told that the pedal is up. It is dropped later, not where a pedal is
+    /// handled.
+    waits: bool,
+}
+
 /// The keys held on each connection, and where they go.
 struct Hub {
     keys: Option<(u64, Arc<dyn Keys>)>,
+    left: Vec<Left>,
     connections: Vec<Listened>,
+    /// The connections closed whose keys, struck there, another keyboard held then.
+    gone: Vec<Listened>,
     /// On how many connections each key is held.
     count: [u8; 128],
     /// The pedal as it was handed on last: its holder's (see [`holding`]).
     pedal: u8,
     /// The connection it was handed on from, by its serial; none while it is up.
     holder: Option<u64>,
+    /// Whether what has the keys was told the pedal from more than one connection since it went down.
+    shared: bool,
 }
 
 impl Default for Hub {
     fn default() -> Self {
         Self {
             keys: None,
+            left: Vec::new(),
             connections: Vec::new(),
+            gone: Vec::new(),
             count: [0; 128],
             pedal: 0,
             holder: None,
+            shared: false,
         }
     }
 }
@@ -187,6 +213,7 @@ impl Hub {
             connected: false,
             held: [false; 128],
             pedal: 0,
+            struck: [false; 128],
         });
     }
 
@@ -219,26 +246,40 @@ impl Hub {
                 return;
             }
         };
-        let Listened { port, held, .. } = &mut self.connections[index];
+        let connection = &mut self.connections[index];
         let at_key = usize::from(key);
         let count = &mut self.count[at_key];
         if velocity > 0 {
-            if !std::mem::replace(&mut held[at_key], true) {
+            if !std::mem::replace(&mut connection.held[at_key], true) {
                 *count = count.saturating_add(1);
+            }
+            connection.struck[at_key] = true;
+            if let Some((_, keys)) = &self.keys {
+                keys.played(Played { key, velocity, at }, &connection.port);
             }
         } else {
             // Not struck here (struck before Gamme listened): nothing to let go.
-            if !std::mem::take(&mut held[at_key]) {
+            if !std::mem::take(&mut connection.held[at_key]) {
                 return;
             }
             *count = count.saturating_sub(1);
-            // Another keyboard holds it.
-            if *count > 0 {
-                return;
+            // Else another keyboard holds it.
+            if *count == 0 {
+                self.let_go(key, at);
             }
         }
-        if let Some((_, keys)) = &self.keys {
-            keys.played(Played { key, velocity, at }, port);
+    }
+
+    /// No keyboard holds `key` any more: it is let go on each that struck it. MIDI out does not send a
+    /// piano its own, and would keep the other's.
+    fn let_go(&mut self, key: u8, at: Instant) {
+        for connection in self.connections.iter_mut().chain(&mut self.gone) {
+            if std::mem::take(&mut connection.struck[usize::from(key)])
+                && let Some((_, keys)) = &self.keys
+            {
+                let velocity = 0;
+                keys.played(Played { key, velocity, at }, &connection.port);
+            }
         }
     }
 
@@ -252,33 +293,47 @@ impl Hub {
         if value == self.pedal && holder == self.holder {
             return;
         }
+        let down = value >= PEDAL_DOWN;
+        self.shared = down && (self.shared || self.holder.is_some() && holder != self.holder);
         self.pedal = value;
         self.holder = holder;
+        let from = holding.map_or(moved, |c| &c.port);
         if let Some((_, keys)) = &self.keys {
-            keys.pedal(Pedal { value, at }, holding.map_or(moved, |c| &c.port));
+            keys.pedal(Pedal { value, at }, from);
+        }
+        for left in self.left.iter_mut().filter(|left| left.waits) {
+            left.waits = down;
+            let value = if down { value } else { 0 };
+            left.keys.pedal(Pedal { value, at }, from);
         }
     }
 
     /// The keys are about to go elsewhere: what is held is let go for what had them. The connections keep
-    /// their pedal, for what comes next to be told of it. A key is let go on each keyboard that holds it:
-    /// MIDI out does not send a piano its own, and would keep the other's.
+    /// their pedal, for what comes next to be told of it.
+    ///
+    /// The pedal held on several keyboards is not let up at once: one of them may be the output piano,
+    /// which would be told its pedal is up while it is down. What had the keys hears the pedal until all
+    /// are up ([`Left`]).
     fn hand_over(&mut self, at: Instant) {
-        let had = self.keys.take().map(|(_, keys)| keys);
         for key in 0..128u8 {
-            let at_key = usize::from(key);
-            self.count[at_key] = 0;
-            let mut told = false;
-            for connection in &mut self.connections {
-                if std::mem::take(&mut connection.held[at_key])
-                    && !std::mem::replace(&mut told, true)
-                    && let Some(keys) = &had
-                {
-                    let velocity = 0;
-                    keys.played(Played { key, velocity, at }, &connection.port);
-                }
-            }
+            self.let_go(key, at);
         }
-        if let (Some(keys), Some(from)) = (&had, holding(&self.connections, self.holder)) {
+        self.count = [0; 128];
+        for connection in &mut self.connections {
+            connection.held = [false; 128];
+        }
+        self.gone.clear();
+        self.left.retain(|left| left.waits);
+        let other = |c: &Listened| c.pedal >= PEDAL_DOWN && Some(c.serial) != self.holder;
+        let several = self.shared || self.connections.iter().any(other);
+        self.shared = false;
+        let Some((id, keys)) = self.keys.take() else {
+            return;
+        };
+        if several {
+            let waits = true;
+            self.left.push(Left { id, keys, waits });
+        } else if let Some(from) = holding(&self.connections, self.holder) {
             keys.pedal(Pedal { value: 0, at }, &from.port);
         }
     }
@@ -288,26 +343,20 @@ impl Hub {
         let Some(index) = self.connections.iter().position(|c| c.serial == serial) else {
             return;
         };
-        let Listened { port, held, .. } = self.connections.remove(index);
+        let connection = self.connections.remove(index);
+        let (port, held) = (connection.port.clone(), connection.held);
+        self.gone.push(connection);
         for key in 0..128u8 {
             let at_key = usize::from(key);
             if !held[at_key] {
                 continue;
             }
             self.count[at_key] = self.count[at_key].saturating_sub(1);
-            if self.count[at_key] == 0
-                && let Some((_, keys)) = &self.keys
-            {
-                keys.played(
-                    Played {
-                        key,
-                        velocity: 0,
-                        at,
-                    },
-                    &port,
-                );
+            if self.count[at_key] == 0 {
+                self.let_go(key, at);
             }
         }
+        self.gone.retain(|gone| gone.struck.contains(&true));
         self.pedal_moved(&port, at);
     }
 }
@@ -402,7 +451,16 @@ impl MidiIn {
     pub fn attach(&self, keys: Arc<dyn Keys>) -> Attached {
         let id = self.0.attachments.fetch_add(1, Relaxed) + 1;
         let mut hub = lock(&self.0.hub);
-        hub.hand_over(Instant::now());
+        // The one that has them already goes on with what it holds.
+        let same = |(_, had): &(u64, Arc<dyn Keys>)| Arc::ptr_eq(had, &keys);
+        if !hub.keys.as_ref().is_some_and(same) {
+            hub.hand_over(Instant::now());
+            // One that comes back before it was told the pedal is up goes on from there.
+            if let Some(back) = hub.left.iter().position(|l| Arc::ptr_eq(&l.keys, &keys)) {
+                hub.left.remove(back);
+                hub.shared = true;
+            }
+        }
         // A pedal held already is told, from the keyboard that holds it.
         if let Some(from) = holding(&hub.connections, hub.holder) {
             let pedal = Pedal {
@@ -444,6 +502,7 @@ impl Drop for Attached {
         if hub.keys.as_ref().is_some_and(|(id, _)| *id == self.id) {
             hub.keys = None;
         }
+        hub.left.retain(|left| left.id != self.id);
     }
 }
 
