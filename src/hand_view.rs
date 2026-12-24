@@ -1311,6 +1311,8 @@ mod tests {
         let mut hands = hands_of(&piece);
         let mut at = |ms: f64| middle(&shown(&mut hands, &piece, &asks(ms, &bars)));
         let start = at(2_000.);
+        // Sent there, then at the next key, which it does not slide to.
+        at(5_100.);
         let (last, nearly) = (at(5_500.), at(5_998.5));
         assert!(last > start + FAR, "{start} then {last}");
         assert!((nearly - start).abs() < 3., "{nearly}, {start}");

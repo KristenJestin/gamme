@@ -230,9 +230,10 @@ const STRIP: (f32, f32, f32) = (0.425, 78., 128.);
 
 /// In a low window, how high the keys stay on keys of [`WHITE_MOST`], and the strip: on shorter keys the
 /// thumb is too near the other fingers for the hand at rest (`hand.rs`, from 102 on), and the one drawn is
-/// askew. The notes keep the rest: no more than these parts of the canvas are taken.
+/// askew. The strip keeps the room of the words under a bracket ([`BRACKET_LINE`]), narrow keys or not.
+/// The notes keep the rest: no more than these parts of the canvas are taken.
 const HAND_KEYS_LEAST: (f32, f32) = (104., 0.5);
-const STRIP_LEAST: (f32, f32) = (36., 0.12);
+const STRIP_LEAST: (f32, f32) = (36., 0.14);
 
 /// How much of its colour a hand has over the keys; under them it is as it looks on a white one, but solid.
 const HAND_OVER: f32 = 0.62;
@@ -1044,7 +1045,7 @@ impl Layout {
             .round();
         let (share, less, most) = STRIP;
         let least = STRIP_LEAST.0.min(height * STRIP_LEAST.1);
-        let strip = (height * share - less).clamp(least, most) * unit;
+        let strip = ((height * share - less).min(most) * unit).max(least);
         let strip = strip.min(height - keys).round();
         let area = height - keys - strip;
         Self {
@@ -3786,10 +3787,10 @@ mod tests {
         let own = Keyboard::fit(48, 83);
         let layouts = CANVASES.map(|(w, h)| Layout::new(own, w, h).with_hands());
         assert_eq!(layouts.map(|it| it.keys), [126., 125., 104., 104.]);
-        assert_eq!(layouts.map(|it| it.strip), [128., 86., 52., 30.]);
+        assert_eq!(layouts.map(|it| it.strip), [128., 86., 52., 35.]);
         // Under the guide's lines in the lowest window: high enough still for the hand at rest.
         let guided = Layout::new(own, 900., 210.).with_hands();
-        assert_eq!((guided.keys, guided.strip, guided.area), (104., 25., 81.));
+        assert_eq!((guided.keys, guided.strip, guided.area), (104., 29., 77.));
         // The hand on five neighbours is then the same at every size, its thumb well under the others.
         for layout in layouts.into_iter().chain([guided]) {
             let board = layout.board();
@@ -3809,7 +3810,7 @@ mod tests {
         }
         // However low, most is left to the notes.
         let lowest = Layout::new(own, 900., 120.).with_hands();
-        assert_eq!((lowest.keys, lowest.strip), (60., 14.));
+        assert_eq!((lowest.keys, lowest.strip), (60., 17.));
         // Nothing is moved where the hands are hidden.
         let hidden = Layout::new(own, 1_100., 386.);
         assert_eq!((hidden.strip, hidden.hands), (0., false));
