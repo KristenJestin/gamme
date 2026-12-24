@@ -3308,7 +3308,7 @@ impl PlayScreen {
             bubbles,
             beams: true,
             spans: self.goes_round(ready, cx),
-            change: (!cx.reduce_motion()).then(|| {
+            change: Some({
                 let change = ready.transport.read(cx).passage();
                 change.map_or_else(Default::default, |change| change.look(ready.clock.now()))
             }),

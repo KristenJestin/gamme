@@ -606,7 +606,7 @@ impl Judge {
                     .struck
                     .iter()
                     .any(|owed| self.expected[owed.index].key == key && holds(line - owed.due));
-            return (!again && !changing).then(|| {
+            return (!again).then(|| {
                 let early = self.early_for(key, line, &moment);
                 let wrong = self.wrong(key, line, &moment);
                 let at = self.run.judgements.len() - 1;
@@ -626,7 +626,7 @@ impl Judge {
         });
         // Found again among the notes of another passage, it is not late.
         let grade = match grade {
-            Grade::Late if changing => Grade::Good,
+            Grade::Late if changing && moment.wait => Grade::Good,
             grade => grade,
         };
         let judgement = self.judge(owed, grade, offset_ms, &moment);
