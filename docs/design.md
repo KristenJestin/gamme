@@ -271,7 +271,9 @@ Accuracy is the share of notes judged perfect or good; those played with wait on
 ### 5.3 The end of a run
 
 A page in the place of the piece: the points beside the best score, the stars, and **the measures most
-missed**, with a loop on them, slowed, as the thing to do next. Heard without a piano, it says why nothing
+missed**, with a loop on them, slowed, as the thing to do next. That loop is a guided exercise: it says why
+these bars, ends after 3 times in a row without a mistake, moves no step of the ladder, and leads back to
+this page, the player's own choices given back. Heard without a piano, it says why nothing
 was counted. Stars per piece: one at 50 % speed, two at 75 %, three at 100 % with the aid
 gone; each needs at least 90 % accuracy with wait off. The page says beside them that they are the
 player's reward for the piece and what wins the next one; a star still to win is a lock, never an empty

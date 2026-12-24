@@ -756,7 +756,8 @@ fn step_line(at: usize, step: StepLine, air: Air, on: &On<OnSteps>, p: &Palette)
     .into_any_element()
 }
 
-/// The pause between two steps: what is learned, what it earned, what comes next.
+/// The pause between two steps, or once an exercise is learned: what is learned, what it earned, what
+/// comes next.
 pub struct Passed {
     /// "Right hand learned".
     pub title: String,
@@ -773,6 +774,8 @@ pub struct Passed {
     pub go_on: &'static str,
     /// "Play the right hand again".
     pub again: String,
+    /// "Stop for today", "Back to your results".
+    pub stop: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -961,8 +964,7 @@ pub fn passed(passed: Passed, on: On<OnPassed>, window: &Window, cx: &App) -> An
                     MainButton::beside("passed-again", passed.again).on_click(act(OnPassed::Again)),
                 )
                 .child(
-                    MainButton::beside("passed-stop", "Stop for today")
-                        .on_click(act(OnPassed::Stop)),
+                    MainButton::beside("passed-stop", passed.stop).on_click(act(OnPassed::Stop)),
                 ),
         );
     page("play-passed", content, cx)
@@ -984,12 +986,15 @@ mod tests {
     use crate::main_button::testing::one_height;
     use crate::theme;
 
-    /// The pause between two steps, alone in a window, and what it asked.
-    struct Pause(Rc<RefCell<Vec<OnPassed>>>);
+    /// The pause between two steps, or after an exercise, alone in a window, and what it asked.
+    struct Pause {
+        exercise: bool,
+        asked: Rc<RefCell<Vec<OnPassed>>>,
+    }
 
     impl Render for Pause {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let earned = Passed {
+            let step = Passed {
                 title: "Right hand learned".to_owned(),
                 line: "Bars 1 to 4, slowly.".to_owned(),
                 points: 1_200,
@@ -1001,8 +1006,21 @@ mod tests {
                 music: None,
                 go_on: "Go on",
                 again: "Play the right hand again".to_owned(),
+                stop: "Stop for today",
             };
-            let asked = self.0.clone();
+            let exercise = Passed {
+                title: "Bars 2, 6 and 13 learned".to_owned(),
+                line: "Where you missed the most, at half speed.".to_owned(),
+                points: 4_200,
+                longest: 31,
+                next: None,
+                music: None,
+                go_on: "Play it all again",
+                again: "Practise them once more".to_owned(),
+                stop: "Back to your results",
+            };
+            let earned = if self.exercise { exercise } else { step };
+            let asked = self.asked.clone();
             let on = Rc::new(move |what, _: &mut Window, _: &mut gpui_kit::App| {
                 asked.borrow_mut().push(what);
             });
@@ -1010,20 +1028,32 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
-    fn the_buttons_of_a_pause_have_one_height_and_are_in_reach(cx: &mut TestAppContext) {
+    fn one_height_and_in_reach(cx: &mut TestAppContext, exercise: bool) {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
         });
         let asked = Rc::new(RefCell::new(Vec::new()));
-        let heard = asked.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| Pause(heard));
+        let pause = Pause {
+            exercise,
+            asked: asked.clone(),
+        };
+        let (_, cx) = cx.add_window_view(move |_, _| pause);
         cx.run_until_parked();
         for size in SIZES {
             click_the_last(cx, size, "passed-stop");
             assert_eq!(asked.take(), [OnPassed::Stop], "{size:?}");
         }
         one_height(cx, &["rail-go-on", "passed-again", "passed-stop"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_buttons_of_a_pause_have_one_height_and_are_in_reach(cx: &mut TestAppContext) {
+        one_height_and_in_reach(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn the_buttons_after_an_exercise_have_one_height_and_are_in_reach(cx: &mut TestAppContext) {
+        one_height_and_in_reach(cx, true);
     }
 }
