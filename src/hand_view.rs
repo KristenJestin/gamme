@@ -989,6 +989,9 @@ mod tests {
 
     const BEAT: f64 = 500.;
 
+    /// Most of the way between the [`two_places`], seven white keys apart, whose hands differ in shape.
+    const FAR: f32 = 4. * 36.;
+
     fn board() -> Board {
         Board {
             keyboard: Keyboard::fit(36, 96),
