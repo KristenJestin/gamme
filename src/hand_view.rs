@@ -871,7 +871,20 @@ impl Hands {
         }
         let frame = frame.unwrap_or_else(|| still(own));
         let plays = match target {
-            Target::Rest(_) => [false; 5],
+            // Before it plays, those of the keys lit there: none where the hand comes in later.
+            Target::Rest(_) => {
+                let mut plays = [false; 5];
+                let first = next.map(|(step, _)| &side.steps[step]);
+                let first = first.filter(|step| (step.on_ms - asks.at_ms).abs() <= TOGETHER_MS);
+                let laid = plan.keys(hand, target)?;
+                for (finger, key) in first.into_iter().flat_map(|step| step.struck()) {
+                    let finger = usize::from(finger).wrapping_sub(1);
+                    if laid.get(finger) == Some(&Some(key)) {
+                        plays[finger] = true;
+                    }
+                }
+                plays
+            }
             Target::Step(step) => {
                 let step = &side.steps[step];
                 // Waited for, however short; else only while it sounds, the other hand asked or not.
@@ -1072,7 +1085,7 @@ mod tests {
     }
 
     #[test]
-    fn before_playing_the_hand_lies_where_it_starts_with_no_finger_playing() {
+    fn before_playing_the_hand_lies_where_it_starts() {
         let piece = two_places();
         let mut hands = hands_of(&piece);
         let placed = Asks {
@@ -1082,7 +1095,7 @@ mod tests {
         };
         let drawn = shown(&mut hands, &piece, &placed);
         assert_eq!(drawn.keys, [60, 62, 64, 65, 67].map(Some));
-        assert_eq!(drawn.plays, [false; 5]);
+        assert_eq!(drawn.plays, [true, false, false, false, false]);
         assert_eq!(drawn.frame.numbers.len(), 5);
         assert_eq!(drawn.frame.hand, 1.);
         let laid = hands.plan().unwrap().placed(Hand::Right, 0., &[]).unwrap();
