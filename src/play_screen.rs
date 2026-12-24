@@ -58,7 +58,8 @@
 //!   the place of all of it, on the same score, the piece paused: the keys struck go to it, not to the
 //!   judge, and leaving it gives everything back as it was. Without a piano each key is shown. Its best
 //!   result is kept in the piece's progress. Escape leaves it, Space takes its main button, and of the
-//!   other keys only those that zoom do something.
+//!   other keys only those that zoom do something. A piece opened again under it, as the settings
+//!   change what it is played by, comes back to it.
 //!
 //! Keys: Space plays and pauses, `v` changes the view, Left and Right move by measure, `+`, `-`
 //! and `0` zoom the score, `h` changes the hands played, `w` waits or not, `a` and `b` set the
@@ -174,6 +175,8 @@ pub struct Opening {
     pub way: Option<Way>,
     /// Out of the guide, what he had chosen when it is opened again; `way` is not asked then.
     pub again: Option<Free>,
+    /// The notes he was learning one by one when it is opened again.
+    pub notes: Option<Asked>,
 }
 
 impl Opening {
@@ -188,6 +191,7 @@ impl Opening {
             font: None,
             way: None,
             again: None,
+            notes: None,
         }
     }
 
@@ -531,14 +535,28 @@ impl midi_in::Keys for Struck {
     }
 }
 
-/// The notes being learned one by one, and what they are of.
-struct Warming {
+/// The notes asked one by one, and what they are of: what is kept of them as the piece is opened again.
+#[derive(Clone, Debug)]
+pub struct Asked {
     warm: WarmUp,
     /// The notes of the passage, whatever the hand.
     notes: Vec<Read>,
     /// The passage: its measures, in the order of play, and its id.
     measures: Range<usize>,
     passage: String,
+    /// The step practised on it.
+    step: usize,
+    playing: Playing,
+}
+
+/// The notes being learned one by one.
+struct Warming {
+    warm: WarmUp,
+    /// As in [`Asked`].
+    notes: Vec<Read>,
+    measures: Range<usize>,
+    passage: String,
+    step: usize,
     playing: Playing,
     /// The number of this one: what was asked for another does nothing to it.
     turn: u64,
@@ -548,6 +566,19 @@ struct Warming {
     bars: Vec<(Arc<Excerpt>, Entity<ExcerptView>)>,
     /// What gives way to the next note.
     _next: Option<Task<()>>,
+}
+
+impl Warming {
+    fn asked(&self) -> Asked {
+        Asked {
+            warm: self.warm.clone(),
+            notes: self.notes.clone(),
+            measures: self.measures.clone(),
+            passage: self.passage.clone(),
+            step: self.step,
+            playing: self.playing,
+        }
+    }
 }
 
 /// What the progress keeps the result of a hand's notes under.
@@ -1189,6 +1220,9 @@ impl PlayScreen {
         self.hands_unfit = loaded.unfit;
         self.put(player, loaded.score, loaded.passages, at, play, cx);
         self.record(loaded.file, loaded.written, cx);
+        if let Some(asked) = self.opening.notes.take() {
+            self.back_to_notes(asked, cx);
+        }
     }
 
     /// What is played of a piece of the library is recorded from now on.
@@ -1602,25 +1636,67 @@ impl PlayScreen {
         let has = |playing| notes.iter().any(|note| warm_up::plays(playing, note.hand));
         let ladder = rail.read(cx).coach().ladder();
         let (passage, step) = ladder.practised();
-        let step = STEPS[step].playing;
+        let own = STEPS[step].playing;
         let one = READ_BY.into_iter().find(|playing| has(*playing));
-        let Some(playing) = Some(step).filter(|step| has(*step)).or(one) else {
+        let Some(playing) = Some(own).filter(|own| has(*own)).or(one) else {
             return;
         };
         let passage = &ladder.climbs()[passage];
-        let of = (passage.id.clone(), passage.measures.clone());
+        let Some(warm) = Self::warm_up(&notes, playing) else {
+            return;
+        };
+        let asked = Asked {
+            warm,
+            notes,
+            measures: passage.measures.clone(),
+            passage: passage.id.clone(),
+            step,
+            playing,
+        };
         let transport = ready.transport.clone();
         transport.update(cx, Transport::pause);
-        self.ask_notes(notes, of, playing, cx);
+        self.open_notes(asked, cx);
+    }
+
+    /// The notes asked before the piece was opened again go on where they were, on its new score.
+    fn back_to_notes(&mut self, mut asked: Asked, cx: &mut Context<Self>) {
+        let State::Ready(Ready {
+            score: Some(score),
+            timeline,
+            ..
+        }) = &self.state
+        else {
+            return;
+        };
+        let score = score.read(cx).score();
+        let notes: Vec<Read> = warm_up::notes(timeline, score, asked.measures.clone()).collect();
+        let Some(mut warm) = asked.warm.engraved_again(&asked.notes, &notes) else {
+            return;
+        };
+        let now = Instant::now();
+        // One just found was about to give way.
+        warm.advance(now);
+        warm.plug(self.keyboard(cx), now);
+        let ended = warm.over().then(|| warm.counted());
+        (asked.warm, asked.notes) = (warm, notes);
+        self.open_notes(asked, cx);
+        if let Some(counted) = ended {
+            self.show_bars_read(counted, cx);
+        }
+    }
+
+    /// The page of the notes over the piece, its score on theirs.
+    fn open_notes(&mut self, asked: Asked, cx: &mut Context<Self>) {
+        let quiet = match asked.playing {
+            Playing::Right => Some(Hand::Left),
+            Playing::Left => Some(Hand::Right),
+            Playing::Both | Playing::Listen => None,
+        };
+        self.ask_notes(asked, cx);
         if let State::Ready(Ready {
             score: Some(score), ..
         }) = &self.state
         {
-            let quiet = match playing {
-                Playing::Right => Some(Hand::Left),
-                Playing::Left => Some(Hand::Right),
-                Playing::Both | Playing::Listen => None,
-            };
             score.update(cx, |score, cx| {
                 score.set_strip(true, cx);
                 score.set_quiet(quiet, cx);
@@ -1629,20 +1705,24 @@ impl PlayScreen {
         }
     }
 
-    /// Asks `notes`, those that `playing` plays.
-    fn ask_notes(
-        &mut self,
-        notes: Vec<Read>,
-        (passage, measures): (String, Range<usize>),
-        playing: Playing,
-        cx: &mut Context<Self>,
-    ) {
+    /// Those of `notes` that `playing` plays, from the first.
+    fn warm_up(notes: &[Read], playing: Playing) -> Option<WarmUp> {
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos() as u64);
-        let Some(mut warm) = WarmUp::new(&notes, playing, seed, Instant::now()) else {
-            return;
-        };
+        WarmUp::new(notes, playing, seed, Instant::now())
+    }
+
+    /// Asks these notes.
+    fn ask_notes(&mut self, asked: Asked, cx: &mut Context<Self>) {
+        let Asked {
+            mut warm,
+            notes,
+            measures,
+            passage,
+            step,
+            playing,
+        } = asked;
         if !self.keyboard(cx) {
             warm.hold(false, Instant::now());
         }
@@ -1660,6 +1740,7 @@ impl PlayScreen {
             notes,
             measures,
             passage,
+            step,
             playing,
             turn: self.warmed,
             zoom,
@@ -1829,14 +1910,38 @@ impl PlayScreen {
                 self.note_left(cx);
             }
             Want::Play => {
+                let (passage, step) = (warming.passage.clone(), warming.step);
                 self.leave_notes(cx);
-                self.play_or_pause(cx);
+                self.play_part(&passage, step, cx);
             }
             Want::Again => {
-                let of = (warming.passage.clone(), warming.measures.clone());
-                let (notes, playing) = (warming.notes.clone(), warming.playing);
-                self.ask_notes(notes, of, playing, cx);
+                let mut asked = warming.asked();
+                if let Some(warm) = Self::warm_up(&asked.notes, asked.playing) {
+                    asked.warm = warm;
+                    self.ask_notes(asked, cx);
+                }
             }
+        }
+    }
+
+    /// Plays the part whose notes were read: the one the guide is on, unless the piece was opened again
+    /// since, which puts the guide back where the player stands.
+    fn play_part(&mut self, passage: &str, step: usize, cx: &mut Context<Self>) {
+        let rail = match &self.state {
+            State::Ready(ready) => ready.rail.clone().filter(|rail| rail.read(cx).shown()),
+            _ => None,
+        };
+        let elsewhere = rail.and_then(|rail| {
+            let ladder = rail.read(cx).coach().ladder();
+            let at = ladder.climbs().iter().position(|it| it.id == passage)?;
+            (at != ladder.practised().0).then_some((rail, at))
+        });
+        match elsewhere {
+            Some((rail, at)) => rail.update(cx, |rail, cx| {
+                rail.look(Some(at), cx);
+                rail.practise(step, cx);
+            }),
+            None => self.play_or_pause(cx),
         }
     }
 
@@ -2387,6 +2492,7 @@ impl PlayScreen {
         self.opening.view = self.view;
         self.opening.way = None;
         self.opening.again = (!guided).then_some(free);
+        self.opening.notes = self.warming.as_ref().map(Warming::asked);
         cx.emit(Open::Again);
     }
 
@@ -3706,6 +3812,7 @@ mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::any::Any;
     use std::cell::{Cell, RefCell};
+    use std::collections::BTreeSet;
     use std::path::Path;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -4276,6 +4383,20 @@ mod tests {
             self.cx.run_until_parked();
         }
 
+        /// Another MIDI output is chosen over the piece, which is opened again: engraved anew.
+        fn opened_again(self) -> Self {
+            let opening = self.screen.update(self.cx, |screen, cx| {
+                let mut settings = screen.settings.clone();
+                settings.midi_out = Some("Stage Piano MIDI 1".to_owned());
+                screen.take_settings(settings, cx);
+                screen.opening()
+            });
+            self.cx.run_until_parked();
+            let loaded = Loaded::engraved(engraved(&opening.piece), opening.hands().as_deref());
+            let Table { id, cx, home, .. } = self;
+            Self::seat(cx, home, opening, id, loaded.unwrap(), Arc::new(Nothing))
+        }
+
         /// The notes are asked for, one by one.
         fn learn_notes(&mut self) {
             self.more("more-learn-notes");
@@ -4504,7 +4625,7 @@ mod tests {
             let kept = store.clone();
             let shelf = cx.new(|cx| Shelf::with(Some(library), None, Some(kept), cx));
             let updates = cx.new(|cx| Updates::new(None, None, false, cx));
-            let ports = Arc::new(FakePorts::new(&[], &[]));
+            let ports = Arc::new(FakePorts::new(&["Stage Piano MIDI 1 20:0"], &[]));
             let midi_in = MidiIn::start(ports.clone(), || None);
             let (piece, listed) = (screen.downgrade(), shelf.clone());
             let mut screen = Some(screen);
@@ -4743,12 +4864,17 @@ mod tests {
 
         /// Another touch is chosen in the settings, over the piece, then he comes back to it.
         fn press_hard(&mut self) {
+            self.choose("settings-touch", "settings-touch-heavy");
+        }
+
+        /// The same, of an option of one of the settings.
+        fn choose(&mut self, select: &'static str, option: &'static str) {
             // As high as the settings' page, whose rows are reached without scrolling.
             self.cx.simulate_resize(size(px(1_100.), px(4_000.)));
             self.go_to(Open::Connect);
             self.click("connect-settings");
-            self.click("settings-touch");
-            self.click("settings-touch-heavy");
+            self.click(select);
+            self.click(option);
             self.escape();
             self.escape();
         }
@@ -8733,6 +8859,145 @@ mod tests {
         table.come_back();
         table.read(|_| false);
         assert!(table.says("Eight notes. You knew each one at once."));
+    }
+
+    /// Another MIDI output is chosen from the page of the notes: the piece is opened again under it.
+    #[gpui_kit::test]
+    fn another_output_chosen_over_the_notes_goes_back_to_them(cx: &mut TestAppContext) {
+        let test = "another_output_chosen_over_the_notes_goes_back_to_them";
+        if !at_home(&format!("play_screen::tests::{test}")) {
+            return;
+        }
+        let mut table = to_read(cx, &[]);
+        table.learn_notes();
+        table.find(Duration::ZERO);
+        table.find(Duration::ZERO);
+        let asked = table.warm().note().pitch.name(NoteNames::Letters);
+        let mut over = table.over_home();
+        over.left(|over| over.choose("settings-output", "settings-output-1"));
+        over.settle();
+        assert!(over.has("notes-page"), "the notes are left");
+        assert!(over.says("Note 3 of 8"));
+        // No piano is there on this window: the key is shown.
+        assert!(over.says(&format!("This note is {asked}")));
+    }
+
+    #[gpui_kit::test]
+    fn the_notes_go_on_as_they_were_once_the_piece_is_opened_again(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
+        table.learn_notes();
+        table.strike(127);
+        table.find(Duration::ZERO);
+        table.find(Duration::ZERO);
+        let before = table.warm();
+
+        let mut table = table.opened_again();
+        assert!(table.has("notes-page"), "the notes are left");
+        let warm = table.warm();
+        assert_eq!(warm.marks(), before.marks());
+        assert_eq!(
+            (warm.note().key, warm.status()),
+            (before.note().key, Status::Asked)
+        );
+        // Its note is lit on the new score, whose notes have other names.
+        let score = table.score_view();
+        let lit = score.read_with(table.cx, |view, _| view.reading().unwrap().lit.len());
+        assert_eq!(lit, 1);
+        table.read(|_| false);
+        assert!(table.says("You found every note"));
+
+        // Their end too, with the one missed marked.
+        let mut table = table.opened_again();
+        assert!(table.says("You found every note"), "their end is left");
+        let marked = table.screen.read_with(table.cx, |screen, _| {
+            let bars = &screen.warming.as_ref().unwrap().bars;
+            bars.iter().map(|(line, _)| line.marks.len()).sum::<usize>()
+        });
+        assert_eq!(marked, 1);
+    }
+
+    /// He went back to a part learnt to read its notes: "Now play them" plays that part, though the
+    /// guide of the piece opened again stands at the next.
+    #[gpui_kit::test]
+    fn the_notes_of_an_earlier_part_are_the_ones_played_after_them(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[("1-4", &[0, 1, 2, 3, 4, 5, 6, 7])]);
+        let rail = table.rail().unwrap();
+        rail.update(table.cx, |rail, cx| {
+            rail.look(Some(0), cx);
+            rail.practise(0, cx);
+        });
+        table.tick();
+        let part = table.played();
+        table.learn_notes();
+
+        let mut table = table.opened_again();
+        assert!(table.has("notes-page"), "the notes are left");
+        table.read(|_| false);
+        table.press("space");
+        assert!(table.playing());
+        assert_eq!(table.played(), part);
+    }
+
+    /// Without a piano, the end shows each bar of a passage of several lines.
+    #[gpui_kit::test]
+    fn every_bar_read_without_a_piano_is_in_reach_at_every_size(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "exercise-in-c.musicxml", &[]);
+        table.plug(false);
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            table.screen.update(table.cx, |screen, cx| {
+                screen.learn_notes(cx);
+                // Longer than a line of the score, whatever its passages are.
+                screen.warming.as_mut().unwrap().measures = 0..12;
+            });
+            table.cx.run_until_parked();
+            while !table.warm().over() {
+                table.press("space");
+            }
+            table.settle();
+            let score = table.score_view();
+            let score = score.read_with(table.cx, |view, _| view.score().clone());
+            let names = |bars: std::ops::Range<usize>| -> BTreeSet<String> {
+                let bars = score.measures()[bars].iter();
+                bars.map(|bar| bar.name.clone()).collect()
+            };
+            let shown: BTreeSet<String> = table.screen.read_with(table.cx, |screen, _| {
+                let lines = screen.warming.as_ref().unwrap().bars.iter();
+                lines
+                    .flat_map(|(line, _)| names(line.measures.clone()))
+                    .collect()
+            });
+            assert_eq!(shown, names(0..12), "{width} by {height}");
+
+            let lines = |table: &mut Table<'_>| -> Vec<Bounds<Pixels>> {
+                table.cx.update(|window, _| {
+                    let lines = window.find_all_by_label("The bars of the notes you read");
+                    lines.iter().map(|line| line.bounds()).collect()
+                })
+            };
+            let page = table.bounds("notes-end-body");
+            let count = lines(&mut table).len();
+            assert!(count > 1);
+            for at in 0..count {
+                let far = lines(&mut table)[at].center().y - page.center().y;
+                table.cx.simulate_event(ScrollWheelEvent {
+                    position: page.center(),
+                    delta: ScrollDelta::Pixels(point(px(0.), -far)),
+                    ..Default::default()
+                });
+                table.cx.run_until_parked();
+                let line = lines(&mut table)[at];
+                assert!(
+                    line.top() >= page.top() && line.bottom() <= page.bottom(),
+                    "line {at} at {width} by {height}: {line:?} in {page:?}"
+                );
+            }
+            // The last control of the page.
+            table.in_reach("notes-again", Some("notes-end-body"));
+            table.click("notes-again");
+            assert!(table.has("notes-page"), "{width} by {height}");
+            table.press("escape");
+        }
     }
 
     #[gpui_kit::test]
