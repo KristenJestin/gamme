@@ -460,6 +460,20 @@ impl Shelf {
         (1..=LEVELS).find_map(|level| self.level(level).next())
     }
 
+    /// [`Shelf::first`], from the list that keeps it the piece it was ([`Shelf::preferred`]).
+    pub fn first_to_open(&self) -> Option<Row> {
+        let first = self.first()?;
+        let mut from = first;
+        if first.stand == Stand::Missing {
+            let (_, file) = self.files().find(|(row, _)| row.place == first.place)?;
+            from = self.preferred().get(file).copied().unwrap_or(first);
+        }
+        Some(Row {
+            level: first.level,
+            ..from.clone()
+        })
+    }
+
     pub fn source(&self, id: &str) -> Option<&Repository> {
         self.sources.iter().find(|source| source.id == id)
     }

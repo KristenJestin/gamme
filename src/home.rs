@@ -91,23 +91,20 @@ struct Seen {
     own_first: bool,
     /// How many pieces the list of the player's own has.
     yours: usize,
-    /// How many pieces each level has.
+    /// How many pieces the list of each level has.
     levels: [usize; LEVELS as usize],
 }
 
 impl Seen {
     fn of(shelf: &Shelf) -> Self {
         let now = now(shelf);
-        let mut levels = [0; LEVELS as usize];
-        for level in shelf.rows().iter().filter_map(|row| row.level) {
-            levels[usize::from(level.clamp(1, LEVELS)) - 1] += 1;
-        }
+        let (lists, _) = piece_list::places(shelf);
         Self {
             at: Some(shelf.changes()),
             own_first: matches!(&now, Now::First(row) if is_own_first(shelf, row)),
             now,
-            yours: piece_list::places(shelf).0[YOURS].len(),
-            levels,
+            yours: lists[YOURS].len(),
+            levels: std::array::from_fn(|at| lists[at].len()),
         }
     }
 }
@@ -165,8 +162,8 @@ fn now(shelf: &Shelf) -> Now {
     if let Some(last) = last.filter(|piece| piece.last_played.is_some()) {
         return Now::Begun(last.clone());
     }
-    match (shelf.first(), last) {
-        (Some(first), _) => Now::First(first.clone()),
+    match (shelf.first_to_open(), last) {
+        (Some(first), _) => Now::First(first),
         (None, Some(piece)) => Now::New(piece.clone()),
         (None, None) if shelf.no_list() || shelf.library().is_none() => Now::NoList,
         (None, None) => Now::Reading,
