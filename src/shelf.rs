@@ -138,13 +138,16 @@ struct Read {
 }
 
 /// The pieces of the lists that have a progress kept, here or removed since: under the id a download
-/// gives them, or that of their file imported ([`Repositories`] chooses between the two).
-fn begun(store: &Store, repositories: &[Repository]) -> HashSet<Place> {
+/// gives them, or that of their file imported ([`Repositories`] chooses between the two), unless one
+/// of `pieces`, those of the library, has it: that one is begun, whatever its file is now.
+fn begun(store: &Store, repositories: &[Repository], pieces: &[Piece]) -> HashSet<Place> {
+    let taken: HashSet<&str> = pieces.iter().map(|piece| piece.id.as_str()).collect();
     let places = repositories.iter().flat_map(|repository| {
         repository.entries().iter().filter_map(|entry| {
             let named = library::sum(format!("{}\n{}", repository.id, entry.key).as_bytes());
-            let ids = [library::id_of(&named), library::id_of(&entry.sha256)];
-            let begun = ids.iter().any(|id| store.has(id));
+            let imported = library::id_of(&entry.sha256);
+            let begun = store.has(&library::id_of(&named))
+                || (!taken.contains(imported.as_str()) && store.has(&imported));
             begun.then(|| (repository.id.clone(), entry.key.clone()))
         })
     });
@@ -166,6 +169,8 @@ pub struct Shelf {
     pub sources: Vec<Repository>,
     /// Every piece of every list, in order.
     rows: Vec<Row>,
+    /// How many times the pieces or the lists changed.
+    changes: usize,
     /// Whether the library was read once: until then it is not empty, only unknown.
     pub loaded: bool,
     fetches: HashMap<Place, Fetch>,
@@ -228,6 +233,7 @@ impl Shelf {
             kept: HashSet::new(),
             sources: Vec::new(),
             rows: Vec::new(),
+            changes: 0,
             fetches: HashMap::new(),
             alone: HashMap::new(),
             job: None,
@@ -284,7 +290,7 @@ impl Shelf {
                     Read {
                         begun: store
                             .as_ref()
-                            .map(|store| begun(store, &repositories))
+                            .map(|store| begun(store, &repositories, &pieces))
                             .unwrap_or_default(),
                         kept: store
                             .as_ref()
@@ -353,6 +359,7 @@ impl Shelf {
 
     /// Works the rows out again, once the pieces or the lists changed.
     fn settle(&mut self) {
+        self.changes += 1;
         self.rows = self
             .sources
             .iter()
@@ -403,6 +410,34 @@ impl Shelf {
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
+    }
+
+    /// Tells whether the pieces or the lists changed since another time: a step of a download that
+    /// brings none leaves it as it was.
+    pub fn changes(&self) -> usize {
+        self.changes
+    }
+
+    /// The rows, each with the sum of its file: they are the entries of the lists, in their order.
+    pub fn files(&self) -> impl Iterator<Item = (&Row, &str)> {
+        let entries = self.sources.iter().flat_map(|source| source.entries());
+        let files = entries.map(|entry| entry.sha256.as_str());
+        self.rows.iter().zip(files)
+    }
+
+    /// The row to get a file from, by its sum, when another list that has it will not do as well: the
+    /// one of a piece here that it is the new file of, else the one it was begun from.
+    pub fn preferred(&self) -> HashMap<&str, &Row> {
+        let mut preferred: HashMap<&str, &Row> = HashMap::new();
+        let changed = |row: &Row| matches!(row.stand, Stand::Changed(_));
+        for (row, file) in self.files().filter(|(row, _)| changed(row)) {
+            preferred.entry(file).or_insert(row);
+        }
+        let missing = |row: &Row| row.stand == Stand::Missing && self.is_begun(&row.place);
+        for (row, file) in self.files().filter(|(row, _)| missing(row)) {
+            preferred.entry(file).or_insert(row);
+        }
+        preferred
     }
 
     /// Whether the player began the piece `place`, here or removed since.
@@ -710,9 +745,16 @@ impl Shelf {
         wanted.fold((0, 0), |(count, bytes), row| (count + 1, bytes + row.bytes))
     }
 
-    /// Downloads them.
+    /// Downloads them, each from the list that keeps it the piece it was ([`Shelf::preferred`]).
     pub fn keep_own(&mut self, cx: &mut Context<Self>) {
-        self.download_those(|row| row.from.is_none(), cx);
+        let preferred = self.preferred();
+        let own = self.files().filter(|(row, _)| row.from.is_none());
+        let places = own.map(|(row, file)| match row.stand {
+            Stand::Missing => preferred.get(file).map_or(&row.place, |row| &row.place),
+            _ => &row.place,
+        });
+        let places: HashSet<Place> = places.cloned().collect();
+        self.keep(&places, cx);
     }
 
     /// Downloads what is missing or changed of these pieces, whatever lists have them.

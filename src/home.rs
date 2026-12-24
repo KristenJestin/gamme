@@ -84,6 +84,8 @@ enum Now {
 /// when the shelf changes, never as the page is drawn.
 #[derive(Default)]
 struct Seen {
+    /// At which of the shelf's changes; none before the first look.
+    at: Option<usize>,
     now: Now,
     /// Whether that is the first piece whose file comes with Gamme (`learning.rs`).
     own_first: bool,
@@ -101,6 +103,7 @@ impl Seen {
             levels[usize::from(level.clamp(1, LEVELS)) - 1] += 1;
         }
         Self {
+            at: Some(shelf.changes()),
             own_first: matches!(&now, Now::First(row) if is_own_first(shelf, row)),
             now,
             yours: piece_list::places(shelf).0[YOURS].len(),
@@ -334,7 +337,9 @@ impl Home {
             return;
         }
         let shelf = self.shelf.read(cx);
-        self.seen = Seen::of(shelf);
+        if self.seen.at != Some(shelf.changes()) {
+            self.seen = Seen::of(shelf);
+        }
         let now = &self.seen.now;
         let library = shelf.library();
         let here = |piece: &Piece, bars| Some(Wanted::piece(library?, piece, bars));
