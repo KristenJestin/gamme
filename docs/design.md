@@ -218,7 +218,8 @@ so that the hand learns them from the start.
 
 Most scores write few fingers, or none. For the notes they leave without one, Gamme computes a finger
 (`src/fingering.rs`), **always marked as a suggestion**: it is one good way to play, not the only one.
-The screens do not show it yet: a note without a written finger has none on the falling notes.
+On the falling notes a written finger is on a white plate, a suggested one has none, and **More** says which
+is which. The score engraved shows its own fingers only.
 
 - **How**: each hand takes the cheapest way through the whole piece. It stays in place while it can,
   and moves as a whole when it must, rather than stretch the thumb far from its fingers. The fingers
@@ -235,8 +236,8 @@ The screens do not show it yet: a note without a written finger has none on the 
   this share from falling.
 
 **The hand on the keys** says where to put the fingers (`src/hand.rs`, #311): a hand seen from above, soft
-and see-through, laid on the on-screen keyboard, with the number of each finger on its tip. The drawing is
-built; no screen shows it yet. Its shape and its limits were approved on a mockup.
+and see-through, laid on the on-screen keyboard, with the number of each finger on its tip. Its shape
+and its limits were approved on a mockup. What the play screen does with it is `src/hand_view.rs`'s.
 
 - **Where it belongs**: on the keyboard of the play screen, on the keys themselves, the wrist under them. Each
   hand played has its own, over the place computed with the fingers. It sits still while the hand does,
@@ -253,7 +254,16 @@ built; no screen shows it yet. Its shape and its limits were approved on a mocku
 - **No blinking**: once the hand has given way to its numbers, it comes back only when the next two moments
   can be drawn. The hand fades out, then the bracket comes; the numbers never leave.
 - **The left hand** is the mirror of the right one. On narrower keys the hand is the same, smaller.
-- **Worked out once** for each place and size, then kept; a slide blends two ready outlines.
+- **Worked out once** for each place and size, then kept; a slide blends two ready outlines. It is done off
+  the main thread and ahead of the music; until a hand is ready, it is not drawn, and nothing waits for it.
+- **Before playing**, the hand lies where the piece, or the bars repeated, start, with the names of its
+  fingers, and the sentence says where to put it. While the music waits, it is on the keys asked.
+- **A move is said three beats ahead**, taken as three quarters of the bar: a band over the keys to come, and
+  the sentence. The hand slides just before the note is due; where the music waits, once it is sent there.
+  With the system's reduced motion it does not slide.
+- **A thumb passes under** no farther than a fourth, as in a broken chord; beyond it, the whole hand moves.
+- **Nothing hides anything**: the numbers stay below the notes and above the names of the keys, the words give
+  way to the notes and the bubbles, and two thumbs on one key have their numbers side by side.
 - **Its two shapes are traced from photographs**; the four long fingers of the first are redrawn, and no
   photograph is in Gamme:
   - at rest: R. M. Breithaupt, *Natural Piano-Technic, vol. II, School of Weight-Touch*, C. F. Kahnt
