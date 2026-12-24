@@ -1742,6 +1742,71 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_piece_removed_as_its_turn_comes_is_not_said_to_download(cx: &mut TestAppContext) {
+        let mut world = World::new();
+        own(&world, &["1", "2"]);
+        // A window reads the list; the web is slow for the next one.
+        shelf(&world, cx);
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let place = (id.clone(), "2".to_owned());
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        until(cx, |_| slow.waiting.load(Relaxed) == 1);
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("2")).unwrap();
+        let mine = world.library().import(&file).unwrap();
+        shelf.update(cx, |shelf, cx| shelf.refresh(cx));
+        cx.run_until_parked();
+        shelf.update(cx, |shelf, cx| shelf.remove_piece(&mine.id, cx));
+        cx.run_until_parked();
+        let shown = shelf.update(cx, |shelf, cx| {
+            assert_eq!(shelf.count(&id), (0, 2));
+            assert_eq!(shelf.fetch(&place), None);
+            // The job looked whether it was removed just before it was, and for it on the disk just
+            // after: its step comes once the library is read again.
+            let number = shelf.job.as_ref().unwrap().number;
+            shelf.stepped(number, id.clone(), Step::Started("2".into()), cx);
+            shelf.fetch(&place).cloned()
+        });
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        assert_eq!(shown, None, "removed, it is said to download again");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_another_window_imports_or_removes_is_shown_so(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1"]);
+        let shelf = shelf(&world, cx);
+        let stand = |cx: &mut TestAppContext| {
+            // Nothing is asked of this window: only time passes.
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+            cx.run_until_parked();
+            shelf.read_with(cx, |shelf, _| shelf.rows()[0].stand.clone())
+        };
+        assert_eq!(stand(cx), Stand::Missing);
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("1")).unwrap();
+        let mine = world.library().import(&file).unwrap();
+        assert_eq!(
+            stand(cx),
+            Stand::Here(mine.id.clone()),
+            "imported by another window, it is still to download"
+        );
+        world.library().remove(&mine.id).unwrap();
+        assert_eq!(
+            stand(cx),
+            Stand::Missing,
+            "removed by another window, it is still here"
+        );
+    }
+
+    #[gpui_kit::test]
     fn a_piece_that_cannot_be_removed_still_gets_its_new_file_alone(cx: &mut TestAppContext) {
         not_removed_on_its_way(true, cx);
     }
