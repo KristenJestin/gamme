@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use base64::Engine as _;
 use midly::num::{u24, u28};
@@ -47,7 +47,12 @@ pub enum Layout {
     /// it holds, evenly wide. A bar that is not written after the one before it, and those that follow,
     /// are left out.
     Bars(Range<usize>),
+    /// The same on a page this wide, in Verovio's units (twice those of the page drawn).
+    Wide { bars: Range<usize>, width: u32 },
 }
+
+/// The text a score was engraved from, and what it is.
+pub type Source = Arc<(Kind, String)>;
 
 /// Written last in a resource folder: a folder without it was never finished.
 const UNPACKED: &str = ".unpacked";
@@ -82,6 +87,10 @@ pub struct Engraved {
     /// The slurs and the phrases (MEI's own mark) of the score, in its order: the ids of the notes
     /// each starts and ends on. Which of them mark a phrase is said by `passages.rs`.
     pub slurs: Vec<(String, String)>,
+    /// What it was engraved from, for a few bars of it to be engraved again: put there by who asked,
+    /// not by the process.
+    #[serde(skip)]
+    pub source: Option<Source>,
 }
 
 /// A note's letter and accidental, as its score writes them.
@@ -168,8 +177,11 @@ impl Engraver {
 
     /// The same, given up once the piece is `left`.
     pub fn engrave_until(&self, kind: Kind, score: String, left: &Left) -> Result<Engraved> {
-        self.draw(kind, &score, left)
-            .unwrap_or_else(|fault| Err(fault.to_string()))
+        let mut engraved = self
+            .draw(kind, &score, left)
+            .unwrap_or_else(|fault| Err(fault.to_string()))?;
+        engraved.source = Some(Arc::new((kind, score)));
+        Ok(engraved)
     }
 
     /// The same, a fault of the process told from the refusal of the score.
@@ -226,7 +238,14 @@ pub fn engrave_here(
     let mut toolkit = Toolkit::new(cache)?;
     match layout {
         Layout::Pages => toolkit.engrave(kind, score),
-        Layout::Bars(bars) => toolkit.engrave_bars(kind, score, bars.clone()),
+        Layout::Bars(bars) => toolkit.engrave_bars(kind, score, bars.clone(), BARS_LAYOUT),
+        Layout::Wide { bars, width } => {
+            // Even a bar alone goes from one side to the other.
+            let layout = serde_json::json!({
+                "breaks": "auto", "minLastJustification": 0.0, "mnumInterval": 64, "pageWidth": width,
+            });
+            toolkit.engrave_bars(kind, score, bars.clone(), &layout.to_string())
+        }
     }
 }
 
@@ -333,9 +352,15 @@ impl Toolkit {
         Ok(numbers)
     }
 
-    /// [`Layout::Bars`]: a page, and an event for each bar asked that may be on it, with nothing of
-    /// its notes.
-    fn engrave_bars(&mut self, kind: Kind, score: &str, bars: Range<usize>) -> Result<Engraved> {
+    /// [`Layout::Bars`], or [`Layout::Wide`], as `layout` lays it out: a page, and an event for each
+    /// bar asked that may be on it, with nothing of its notes.
+    fn engrave_bars(
+        &mut self,
+        kind: Kind,
+        score: &str,
+        bars: Range<usize>,
+        layout: &str,
+    ) -> Result<Engraved> {
         const NO_BARS: &str = "These bars cannot be drawn apart";
         if !ffi::set_options(self.0.pin_mut(), BARS_READ) {
             return Err("Verovio refused its layout".into());
@@ -373,7 +398,7 @@ impl Toolkit {
 
         let tk = &mut self.0;
         let selection = serde_json::json!({"start": &first, "end": last}).to_string();
-        if !ffi::set_options(tk.pin_mut(), BARS_LAYOUT) || !ffi::select(tk.pin_mut(), &selection) {
+        if !ffi::set_options(tk.pin_mut(), layout) || !ffi::select(tk.pin_mut(), &selection) {
             return Err(NO_BARS.into());
         }
         ffi::redo_layout(tk.pin_mut(), "{}");
@@ -394,6 +419,7 @@ impl Toolkit {
             fingers: HashMap::new(),
             spelled: HashMap::new(),
             slurs: Vec::new(),
+            source: None,
         })
     }
 
@@ -429,6 +455,7 @@ impl Toolkit {
             fingers,
             spelled,
             slurs,
+            source: None,
         })
     }
 }
@@ -3647,6 +3674,22 @@ mod tests {
         let bars = drawn(bars.unwrap().unwrap());
         assert!(before == whole(), "the pages changed");
         assert!(before != bars, "the bars are not drawn apart");
+    }
+
+    #[test]
+    fn bars_are_laid_out_from_one_side_to_the_other_of_a_page_as_wide_as_asked() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let score = include_str!("../tests/fixtures/five-fingers.musicxml");
+        for width in [1_200, 1_800, 3_000] {
+            let layout = Layout::Wide { bars: 0..2, width };
+            let bars = engraver.draw_as(Kind::MusicXml, score, layout, &Left::default());
+            let score = crate::score::Score::place(bars.unwrap().unwrap()).unwrap();
+            let page = width as f32 / 2.;
+            assert_eq!(score.page_size(0).0, page);
+            let right = score.measures()[1].area.right;
+            assert!((page - 40.0..=page).contains(&right), "{right} of {page}");
+        }
     }
 
     /// What Verovio says of a character that no font it has draws.

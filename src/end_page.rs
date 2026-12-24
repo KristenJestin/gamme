@@ -383,6 +383,8 @@ const LINE: [Face; 4] = [
 /// The room of the page's column, and that of the music in it: its width and its height.
 const COLUMN: [f32; 4] = [764., 764., 820., 1_016.];
 const MUSIC: [f32; 4] = [104., 104., 130., 168.];
+/// The widest the music gets, in the middle of its card: in a low window, less than the card.
+const WIDEST: [f32; 4] = [620., 620., f32::INFINITY, f32::INFINITY];
 /// The light of each star won, and how far it goes round it.
 const STAR_LIGHTS: [&str; stars::MOST as usize] = ["end-star-1", "end-star-2", "end-star-3"];
 const STAR_LIGHT: f32 = 26.;
@@ -517,15 +519,18 @@ impl EndPage {
             let column = air
                 .pick(COLUMN)
                 .min(f32::from(window.viewport_size().width) - 56.);
-            let wide = (column - 2. * INSIDE - gap * (count - 1.)) / count;
+            // Between the card's borders.
+            let all = (column - 2. * INSIDE - 2.).min(air.pick(WIDEST));
+            let wide = (all - gap * (count - 1.)) / count;
             let room = (wide, air.pick(MUSIC));
             div()
                 .mt(px(air.pick([4., 8., 14., 18.])))
-                .w_full()
+                .mx_auto()
+                .w(px(all))
                 .flex()
                 .gap(px(gap))
                 .children(views.into_iter().map(|(bars, view)| {
-                    view.update(cx, |view, _| view.show(Some(bars), room));
+                    view.update(cx, |view, cx| view.fill(bars, room, cx));
                     div().flex_1().min_w_0().child(view)
                 }))
         });
@@ -780,11 +785,12 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
-        VisualTestContext, Window, div,
+        VisualTestContext, Window, div, px,
     };
 
-    use super::{Do, End, EndPage, Hard, Played, at_speed, hear_next};
+    use super::{Bars, Do, End, EndPage, Hard, Played, at_speed, hear_next};
     use crate::doc_page::testing::{SIZES, click_the_last};
+    use crate::excerpt::{Excerpt, SETTLE};
     use crate::judge::{Grade, Judgement};
     use crate::practice::Playing;
     use crate::progress::Outcome;
@@ -1003,6 +1009,7 @@ mod tests {
     /// The page alone in a window, and what it asked.
     struct Shown {
         end: Box<dyn Fn() -> End>,
+        bars: Option<Bars>,
         asked: Rc<RefCell<Vec<Do>>>,
     }
 
@@ -1014,11 +1021,19 @@ mod tests {
             };
             div()
                 .size_full()
-                .child(EndPage::new((self.end)(), "Home", on))
+                .child(EndPage::new((self.end)(), "Home", on).bars(self.bars.clone()))
         }
     }
 
     fn shown(
+        end: impl Fn() -> End + 'static,
+        cx: &mut TestAppContext,
+    ) -> (Rc<RefCell<Vec<Do>>>, &mut VisualTestContext) {
+        shown_with(None, end, cx)
+    }
+
+    fn shown_with(
+        bars: Option<Bars>,
         end: impl Fn() -> End + 'static,
         cx: &mut TestAppContext,
     ) -> (Rc<RefCell<Vec<Do>>>, &mut VisualTestContext) {
@@ -1030,6 +1045,7 @@ mod tests {
         let heard = asked.clone();
         let (_, cx) = cx.add_window_view(move |_, _| Shown {
             end: Box::new(end),
+            bars,
             asked: heard,
         });
         cx.run_until_parked();
@@ -1060,6 +1076,44 @@ mod tests {
             assert!(there(cx, "end-new-best") && there(cx, "end-hard"));
         }
         assert_eq!(asked.borrow()[0], Do::Finish);
+    }
+
+    /// At the widths of the approved mockup: 620 px in a low window, the whole card in a large one.
+    #[gpui_kit::test]
+    fn the_hardest_bars_come_as_wide_as_their_card_and_move_nothing(cx: &mut TestAppContext) {
+        let hard = [5, 6];
+        let score = Rc::new(crate::excerpt::testing::score(&hard));
+        let bars: Bars = Rc::new(move |_| Excerpt::around("end", &score, &hard));
+        let faults = [(10, Missed), (12, Missed)];
+        let end = move || End::Played(Box::new(ends(&run(0.5, &faults), None, 0)));
+        let (_, cx) = shown_with(Some(bars), end, cx);
+        for (size, wanted) in [
+            ((1_100., 700.), 620.),
+            ((1_100., 560.), 620.),
+            ((900., 560.), 620.),
+            ((1_900., 1_020.), 966.),
+        ] {
+            cx.simulate_resize(gpui_kit::size(px(size.0), px(size.1)));
+            cx.run_until_parked();
+            let places = |cx: &mut VisualTestContext| {
+                ["end-title", "end-hard", "end-main", "end-finish"]
+                    .map(|id| cx.update(|window, _| window.find(id).bounds()))
+            };
+            let before = places(cx);
+            assert!(there(cx, "excerpt-bars"), "{size:?}: bars at once");
+            cx.executor().advance_clock(SETTLE);
+            cx.run_until_parked();
+            assert_eq!(places(cx), before, "{size:?}");
+            let music = cx.update(|window, _| window.find("excerpt-bars").bounds());
+            let wide = f32::from(music.size.width);
+            assert!(
+                (wide - wanted).abs() <= 0.02 * wanted,
+                "{size:?}: {wide} px"
+            );
+            let aside = music.center().x - before[1].center().x;
+            assert!(aside.abs() <= px(1.), "{size:?}: not in the middle");
+            assert!(music.size.height <= before[1].size.height, "{size:?}");
+        }
     }
 
     #[gpui_kit::test]
