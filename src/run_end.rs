@@ -22,7 +22,7 @@ use gpui_kit::{AnyElement, App};
 
 use crate::clock::Spans;
 use crate::figures;
-use crate::judge::{Grade, Judgement};
+use crate::judge::{Grade, Judgement, Run};
 use crate::stars::{self, Feat};
 use crate::tally::{Standing, Tally};
 
@@ -120,6 +120,8 @@ pub struct Summary {
     pub feat: Feat,
     /// Whether every note of the piece was the player's: both hands.
     pub both: bool,
+    /// Whether a note was judged more than once ([`Run::again`]).
+    pub again: bool,
     pub stars: u8,
     pub missed: Vec<Faults>,
     /// Every measure with a fault, in the order of play.
@@ -155,8 +157,17 @@ impl Summary {
             rework: rework(&missed, feat.speed, offered),
             feat,
             both,
+            again: false,
             missed,
         }
+    }
+
+    /// The same, with what only the judge of `run` knows of it.
+    pub fn judged_in(mut self, run: &Run) -> Self {
+        self.feat.waited |= run.waited();
+        self.stars = stars::earned(&self.feat);
+        self.again = run.again();
+        self
     }
 }
 

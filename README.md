@@ -317,8 +317,9 @@ what to do next (`Space`). **Finish**, or `Escape`, leaves the piece. A run that
   asks. They are kept with the piece, and never lost.
 - **New best score** is said when the run beat the one kept at its speed; else the page says what is left
   to reach it. A best score counts only for a
-  run over the whole piece, both hands, with the wait off (a piece written for one hand is played
-  whole by that hand).
+  run over the whole piece, both hands, with the wait off from its first note to its last (a piece written
+  for one hand is played whole by that hand), and no passage played twice: once you looped or went back,
+  play it again from its start after its end.
 - **The hardest bars**: the three that weigh most, a note missed or a wrong key weighing
   two and a late note one, every time through the loop counted. They are named as the score prints
   them, one that a repeat plays again named once, and drawn where there is a score.
