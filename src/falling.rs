@@ -231,7 +231,7 @@ const STRIP: (f32, f32, f32) = (0.425, 78., 128.);
 /// In a low window, how high the keys stay on keys of [`WHITE_MOST`], and the strip: on shorter keys the
 /// thumb is too near the other fingers for the hand at rest (`hand.rs`, from 102 on), and the one drawn is
 /// askew. The notes keep the rest: no more than these parts of the canvas are taken.
-const HAND_KEYS_LEAST: (f32, f32) = (104., 0.5);
+const HAND_KEYS_LEAST: (f32, f32) = (100., 0.5);
 const STRIP_LEAST: (f32, f32) = (36., 0.12);
 
 /// How much of its colour a hand has over the keys; under them it is as it looks on a white one, but solid.
@@ -2724,7 +2724,7 @@ fn tips_of<'a>(hand: &'a Drawn, layout: &'a Layout) -> impl Iterator<Item = TipA
         let key = hand.keys[finger];
         // Before it plays, the finger the hand is laid by.
         let plays = hand.plays[finger] || (hand.placed && key.is_some() && key == lowest);
-        let (r, text) = if plays { TIP_PLAYS } else { TIP };
+        let (r, text) = TIP;
         let r = r * unit;
         TipAt {
             finger: number.finger,

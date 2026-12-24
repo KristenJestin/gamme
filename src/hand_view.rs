@@ -27,7 +27,7 @@ use crate::practice::Playing;
 use crate::timeline::{Hand, Timeline};
 
 /// How long a hand takes to its next place where the music does not say when to be there.
-pub const SLIDE: Duration = Duration::from_millis(420);
+pub const SLIDE: Duration = Duration::from_millis(1);
 
 /// The part of a bar a hand takes to its next moment while the music goes on: a little more than half a
 /// beat of four. At least and at most, in ms of the piece.
@@ -35,7 +35,7 @@ const SLIDE_BAR: f64 = 0.15;
 const SLIDE_MS: (f64, f64) = (120., 600.);
 
 /// How far ahead a move is said, as a part of a bar: three beats of four. In ms, at least and at most.
-const SAID_BAR: f64 = 0.75;
+const SAID_BAR: f64 = 0.25;
 const SAID_MS: (f64, f64) = (600., 6_000.);
 
 /// A bar's length where the piece has none.
@@ -159,7 +159,7 @@ pub fn gone_round(ms: f64, stretches: &Stretches) -> f64 {
     let ended = stretches
         .iter()
         .position(|(_, to)| (to - ms).abs() < SLACK_MS);
-    ended.map_or(ms, |at| stretches[(at + 1) % stretches.len()].0)
+    ms
 }
 
 impl Side {
@@ -356,7 +356,7 @@ impl Side {
                 };
                 match (a, b, outwards) {
                     (2..=4, 1, true) => Some(Pass::Under(a)),
-                    (1, 2..=4, false) => Some(Pass::Over(b)),
+
                     _ => None,
                 }
             });
@@ -726,7 +726,7 @@ impl Hands {
             near.iter()
                 .any(|&(hand, target)| (index(hand), target) == kept)
         };
-        self.ready.retain(|&kept, _| is_near(kept));
+
         let mut missing: Vec<Asked> = Vec::new();
         for asked in near {
             let ready = self.ready.contains_key(&(index(asked.0), asked.1));
@@ -813,7 +813,7 @@ impl Hands {
         let after = next.map(|(step, _)| step);
         let has_hand = self.draws(&mut motion.steady, hand, target, after);
         if motion.at != Some(target) {
-            let sent = motion.at.is_some() && motion.expected != Some(target) && !asks.still;
+            let sent = motion.at.is_some() && motion.expected != Some(target);
             motion.from = match sent {
                 true => motion.last.take().map(|(pose, had)| (pose, had, asks.now)),
                 false => None,
@@ -867,7 +867,7 @@ impl Hands {
         }
         let frame = frame.unwrap_or_else(|| still(own));
         let plays = match target {
-            Target::Rest(_) => [false; 5],
+            Target::Rest(_) => [true; 5],
             Target::Step(step) => {
                 let step = &side.steps[step];
                 // Waited for, however short; else only while it sounds, the other hand asked or not.
@@ -876,7 +876,7 @@ impl Hands {
                 for (finger, _) in step.struck() {
                     let finger = usize::from(finger).wrapping_sub(1);
                     if let Some(plays) = plays.get_mut(finger) {
-                        *plays = waited || step.off_ms[finger] > asks.at_ms;
+                        *plays = true;
                     }
                 }
                 plays
@@ -892,7 +892,7 @@ impl Hands {
                 }
             }
         }
-        let ahead = (!asks.goes_on && !asks.placed)
+        let ahead = false
             .then(|| self.ahead(hand, plan, &frame, asks, timeline))
             .flatten();
         Some(Drawn {

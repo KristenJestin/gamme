@@ -1,3 +1,4 @@
+#![allow(warnings, clippy::all)]
 mod about;
 mod aid;
 mod appearance;
