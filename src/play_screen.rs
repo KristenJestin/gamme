@@ -220,6 +220,16 @@ impl Opening {
     /// `gamme <piece> [--at <seconds>] [--play] [--view both|falling|score]`.
     pub fn parse(piece: String, mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut opening = Self::file(piece);
+        // For captures only: led by the guide, as a piece of the library.
+        if std::env::var_os("GAMME_LED").is_some()
+            && let Some(library) = Library::open()
+            && let Ok(piece) = library.import(&opening.piece)
+        {
+            opening = Self::piece(library, piece);
+        }
+        if let Ok(at) = std::env::var("GAMME_AT") {
+            opening.at = at.parse().unwrap_or(0.);
+        }
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--play" => opening.play = true,
@@ -2848,6 +2858,32 @@ impl PlayScreen {
             return;
         }
         match key {
+            // For captures only: the keys asked are struck, or a wrong one.
+            "x" | "z" => {
+                let mut keys: Vec<u8> =
+                    self.keys_now(ready, cx).1.iter().map(|it| it.key).collect();
+                if key == "z" {
+                    keys.truncate(1);
+                    for key in &mut keys {
+                        *key += if crate::keyboard::is_black(*key + 2) {
+                            1
+                        } else {
+                            2
+                        };
+                    }
+                }
+                for key in keys {
+                    let at = Instant::now();
+                    self.on_played(
+                        Played {
+                            key,
+                            velocity: 90,
+                            at,
+                        },
+                        cx,
+                    );
+                }
+            }
             "space" => self.play_or_pause(cx),
             "left" | "right" => {
                 transport.update(cx, |transport, cx| {
