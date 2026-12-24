@@ -1844,16 +1844,17 @@ mod tests {
 
     #[test]
     fn hairpins_of_an_mei_as_short_as_can_be_are_drawn() {
+        // One of them starts and ends at the same place on the page.
         let short = |form: &str| {
-            let lines: String = (1..400)
+            let lines: String = (1..1_000)
                 .map(|n| {
-                    let end = 1.0 + 0.01 * f64::from(n);
+                    let end = 1.0 + 0.001 * f64::from(n);
                     format!(
-                        r#"<hairpin staff="1" form="{form}" niente="true" tstamp="1" tstamp2="0m+{end:.2}"/>"#
+                        r#"<hairpin staff="1" form="{form}" niente="true" tstamp="1" tstamp2="0m+{end:.3}"/>"#
                     )
                 })
                 .collect();
-            dance("</staff>", &format!("</staff>{lines}"))
+            danced(&r#"<note pname="c" oct="4" dur="4"/>"#.repeat(4), &lines)
         };
         assert_drawn(&[("opening", short("cres")), ("closing", short("dim"))]);
     }

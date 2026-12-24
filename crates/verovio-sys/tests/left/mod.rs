@@ -519,10 +519,6 @@ pub fn scores() -> Vec<(String, String)> {
     ];
     let mut all = Vec::new();
     for (letter, family) in families {
-        // The others were tried first.
-        if letter < 'l' {
-            continue;
-        }
         let mut scores = Vec::new();
         family(&mut scores);
         let named = scores.into_iter().enumerate();
