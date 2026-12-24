@@ -32,8 +32,9 @@ const WHITE: f64 = 36.;
 /// The photographs' unit: the palm is 725 across, and 112 on keys of [`WHITE`].
 const SCALE: f64 = 112. / 725.;
 
-/// The poses kept: more than the places of a passage and its hands.
-const MOST_KEPT: usize = 128;
+/// The poses kept: more than those of a passage played round and round, for both hands (up to 200 in the
+/// published pieces). Each is about 5 KB.
+const MOST_KEPT: usize = 512;
 
 type Point = [f64; 2];
 
@@ -113,6 +114,8 @@ struct Asked {
     near: Five<Option<u8>>,
     /// The keys struck together cross: no hand is drawn so.
     crossed: bool,
+    /// Nothing plays: the hand is only placed.
+    placed: bool,
 }
 
 impl Moment {
@@ -166,7 +169,8 @@ impl Moment {
             with[finger] = near[finger];
             near[finger].filter(|_| want[finger].is_none() && in_order(&with, left))
         });
-        if want.iter().all(Option::is_none) {
+        let placed = want.iter().all(Option::is_none);
+        if placed {
             // Nothing plays: the keys of the place count alike.
             (want, near) = (near, [None; 5]);
         }
@@ -176,7 +180,35 @@ impl Moment {
             struck: struck.map(|key| key.is_some()),
             near,
             crossed,
+            placed,
         })
+    }
+
+    /// What is asked instead when no hand can be drawn on all the keys of `asked`: only placed, a hand has
+    /// its outer fingers on theirs, and the others where they fall; and a key held too far away is let
+    /// go. None when nothing can be left out.
+    fn eased(&self, asked: &Asked, board: &Board) -> Option<Asked> {
+        if asked.placed {
+            let outer = [
+                asked.want.iter().position(Option::is_some)?,
+                asked.want.iter().rposition(Option::is_some)?,
+            ];
+            let only = |wanted: bool| {
+                std::array::from_fn(|f| asked.want[f].filter(|_| outer.contains(&f) == wanted))
+            };
+            return Some(Asked {
+                want: only(true),
+                near: only(false),
+                ..*asked
+            });
+        }
+        let held = |press: &Press| !press.struck;
+        if asked.crossed || self.presses.iter().all(held) || !self.presses.iter().any(held) {
+            return None;
+        }
+        let mut struck = self.clone();
+        struck.presses.retain(|press| press.struck);
+        struck.settled(board)
     }
 }
 
@@ -207,6 +239,7 @@ pub struct Pose {
     line: Vec<[f32; 2]>,
     /// How low the wrist is: the outline goes further down, for the hand to fade out around it.
     wrist: f32,
+    /// Where the numbers are, on the tips of the fingers.
     tips: Five<[f32; 2]>,
     played: Five<bool>,
     /// The fingers that must be on their keys, and those that are.
@@ -341,10 +374,10 @@ impl Steady {
         let now = can(moment).unwrap_or(false);
         let was = match self.last {
             Some((at, could, drawn)) if at == moment && could == now => return drawn,
-            Some((at, _, drawn)) if at == moment || at + 1 == moment => drawn,
+            Some((at, _, drawn)) if at == moment || at.checked_add(1) == Some(moment) => drawn,
             _ => true,
         };
-        let drawn = now && (was || can(moment + 1).unwrap_or(true));
+        let drawn = now && (was || can(moment.saturating_add(1)).unwrap_or(true));
         self.last = Some((moment, now, drawn));
         drawn
     }
@@ -368,9 +401,22 @@ impl Poses {
             return None;
         }
         let asked = moment.settled(board)?;
+        let pose = self.kept(&asked, board)?;
+        if !pose.holds
+            && let Some(eased) = moment.eased(&asked, board)
+            && let Some(eased) = self.kept(&eased, board)
+            && eased.holds
+        {
+            return Some(eased);
+        }
+        Some(pose)
+    }
+
+    /// The pose of what is asked, worked out unless it was before.
+    fn kept(&mut self, asked: &Asked, board: &Board) -> Option<Arc<Pose>> {
         let (low, high) = board.keyboard.keys().into_inner();
         let sizes = [board.left, board.white, board.tall, board.black_tall];
-        let key = (asked, (low, high, sizes.map(f32::to_bits)));
+        let key = (*asked, (low, high, sizes.map(f32::to_bits)));
         self.asked += 1;
         if let Some((pose, last)) = self.kept.get_mut(&key) {
             *last = self.asked;
@@ -382,7 +428,7 @@ impl Poses {
                 self.kept.remove(&oldest);
             }
         }
-        let pose = Arc::new(lay(&asked, board)?);
+        let pose = Arc::new(lay(asked, board)?);
         self.kept.insert(key, (pose.clone(), self.asked));
         Some(pose)
     }
@@ -402,13 +448,22 @@ fn lay(asked: &Asked, board: &Board) -> Option<Pose> {
     };
     let (want, near) = (asked.want.map(key), asked.near.map(key));
     let (bent, at_rest) = bend(&want, &near, size);
-    let points = smooth(&outline(&bent, at_rest));
+    let hand = match at_rest {
+        true => RESTING,
+        false => opened(bent.thumb_open, bent.fingers_open),
+    };
+    let points = smooth(&outline(&bent, &hand, at_rest));
 
     let across = |x: f64| (x * side * unit) as f32 + board.left;
     let put = |p: Point| [across(p[0]), (p[1] * unit) as f32];
-    let on = |finger: usize| {
-        want[finger].is_some()
-            || near[finger].is_some_and(|key| (bent.tips[finger][0] - key.x).abs() < ON_KEY)
+    let beside = |f: usize, key: Key| (bent.tips[f][0] - key.x).abs() >= ON_KEY;
+    let pressed = want.map(|key| key.filter(|_| !asked.placed));
+    let on =
+        |f: usize| pressed[f].is_some() || want[f].or(near[f]).is_some_and(|key| !beside(f, key));
+    // The number of a finger that plays is on its key, though the finger makes room for its neighbour.
+    let tip = |f: usize| match pressed[f] {
+        Some(key) if beside(f, key) => put([key.x, bent.tips[f][1]]),
+        _ => put(bent.tips[f]),
     };
     let ends = want.iter().flatten().map(|key| across(key.x));
     let (low, high) = ends.fold((f32::MAX, f32::MIN), |(low, high), x| {
@@ -416,11 +471,11 @@ fn lay(asked: &Asked, board: &Board) -> Option<Pose> {
     });
     let half = ((WHITE / 2. - 1.) * unit) as f32;
     // An open hand is broad: more of its wrist is shown.
-    let wrist = bent.put(bent.hand.wrist[1])[1] + 24. * bent.thumb_open.min(1.);
+    let wrist = bent.put(hand.wrist[1])[1] + 24. * bent.thumb_open.min(1.);
     let pose = Pose {
         line: points.into_iter().map(put).collect(),
         wrist: (wrist * unit) as f32,
-        tips: bent.tips.map(put),
+        tips: std::array::from_fn(tip),
         played: asked.struck,
         wanted: asked.want.map(|key| key.is_some()),
         on_key: std::array::from_fn(on),
@@ -698,23 +753,6 @@ impl Traced {
             [mix(bent(a), a, 0.3), mix(bent(b), b, 0.6), c],
         )
     }
-
-    /// The hand at `thumb` and `fingers` of the way from `self` to `other`: a thumb opens without the
-    /// others.
-    fn toward(&self, other: &Self, thumb: f64, fingers: f64) -> Self {
-        let by = |f: usize| if f == 0 { thumb } else { fingers };
-        Self {
-            knuckles: std::array::from_fn(|f| mix(self.knuckles[f], other.knuckles[f], by(f))),
-            pulps: std::array::from_fn(|f| mix(self.pulps[f], other.pulps[f], by(f))),
-            wrist: std::array::from_fn(|i| mix(self.wrist[i], other.wrist[i], thumb)),
-            thumb: std::array::from_fn(|i| mix(self.thumb[i], other.thumb[i], thumb)),
-            web: std::array::from_fn(|i| {
-                let by = if i < 2 { thumb } else { fingers };
-                mix(self.web[i], other.web[i], by)
-            }),
-            edge: std::array::from_fn(|i| mix(self.edge[i], other.edge[i], fingers)),
-        }
-    }
 }
 
 /// The two hands the others are between, in the same units: the one at rest, its thumb out and its fingers
@@ -743,18 +781,46 @@ static HANDS: LazyLock<[Traced; 2]> = LazyLock::new(|| {
     [rest, OPEN.map(flat)]
 });
 
-/// The hand open by these parts, each rounded to a hundredth.
+/// An opening, to a hundredth.
+fn rounded(part: f64) -> f64 {
+    (part * 100.).round() / 100.
+}
+
+/// The hand open by these parts, from the one at rest to the open one: a thumb opens without the others.
 fn opened(thumb: f64, fingers: f64) -> Traced {
-    let round = |part: f64| (part * 100.).round() / 100.;
     let [rest, open] = &*HANDS;
-    rest.toward(open, round(thumb), round(fingers))
+    let (knuckles, pulps) = joints(thumb, fingers);
+    let (thumb, fingers) = (rounded(thumb), rounded(fingers));
+    Traced {
+        knuckles,
+        pulps,
+        wrist: std::array::from_fn(|i| mix(rest.wrist[i], open.wrist[i], thumb)),
+        thumb: std::array::from_fn(|i| mix(rest.thumb[i], open.thumb[i], thumb)),
+        web: std::array::from_fn(|i| {
+            let by = if i < 2 { thumb } else { fingers };
+            mix(rest.web[i], open.web[i], by)
+        }),
+        edge: std::array::from_fn(|i| mix(rest.edge[i], open.edge[i], fingers)),
+    }
+}
+
+/// Its knuckles and its pulps alone.
+fn joints(thumb: f64, fingers: f64) -> (Five<Point>, Five<Point>) {
+    let [rest, open] = &*HANDS;
+    let (thumb, fingers) = (rounded(thumb), rounded(fingers));
+    let by = |f: usize| if f == 0 { thumb } else { fingers };
+    (
+        std::array::from_fn(|f| mix(rest.knuckles[f], open.knuckles[f], by(f))),
+        std::array::from_fn(|f| mix(rest.pulps[f], open.pulps[f], by(f))),
+    )
 }
 
 /// A hand on its keys.
 #[derive(Clone, Copy, Debug)]
 struct Bent {
-    /// The hand bent, before it is.
-    hand: Traced,
+    /// The knuckles and the pulps of the hand bent, before it is: all that a search needs of it.
+    knuckles: Five<Point>,
+    pulps: Five<Point>,
     /// Where it is, and how far it is turned.
     at: Point,
     turn: f64,
@@ -875,7 +941,8 @@ fn at_rest(keys: &Five<Key>, on: Five<bool>, size: Size) -> Option<Bent> {
         && (lengths[0] > 0.901 && lengths[0] < 1.079)
         && (1..5).all(|f| (turns[f] - FAN[f]).abs() <= 15. && (0.56..=1.02).contains(&lengths[f]));
     at_ease.then(|| Bent {
-        hand: RESTING,
+        knuckles: RESTING.knuckles,
+        pulps: RESTING.pulps,
         at: [at[0], at[1]],
         turn: at[2],
         thumb_open: 0.,
@@ -948,15 +1015,15 @@ fn reaching(want: &Five<Option<Key>>, near: &Five<Option<Key>>, size: Size) -> B
     let mut best: Option<([f64; 5], f64)> = None;
     for open in [0., 0.5, 1.] {
         for turn in [-8., 8.] {
-            let hand = opened(open, open);
+            let (_, pulps) = joints(open, open);
             let mut start = [0., 0., turn, open, open];
             for (f, key) in &on {
-                let from = add([key.x, usual[*f]], hand.pulps[*f], -SCALE);
+                let from = add([key.x, usual[*f]], pulps[*f], -SCALE);
                 start[0] += from[0] / on.len() as f64;
                 start[1] += from[1] / on.len() as f64;
             }
             let steps = [14., 14., 5., 0.3, 0.3];
-            let found = descend(start, steps, 0.55, 0.02, |at| reach.bent(at).0);
+            let found = descend(start, steps, 0.55, 0.02, |at| reach.cost(at));
             if best.is_none_or(|(_, cost)| found.1 < cost) {
                 best = Some(found);
             }
@@ -997,13 +1064,20 @@ impl Reach<'_> {
         (self.size.black - 30.).min(24.)
     }
 
+    /// What a hand costs. None opens more than the photograph's, but the thumb a little.
+    fn cost(&self, at: &[f64; 5]) -> f64 {
+        let can = (0. ..=1.1).contains(&at[3]) && (0. ..=1.).contains(&at[4]);
+        if can { self.bent(at).0 } else { f64::INFINITY }
+    }
+
     /// The hand at a place (x, y), a turn, and an opening of its thumb and of its other fingers; and what
-    /// it costs, a sum of squares. No hand opens more than the photograph's, but the thumb a little.
+    /// it costs, a sum of squares.
     fn bent(&self, at: &[f64; 5]) -> (f64, Bent) {
         let &[x, y, turn, thumb_open, fingers_open] = at;
-        let hand = opened(thumb_open, fingers_open);
+        let (knuckles, pulps) = joints(thumb_open, fingers_open);
         let mut bent = Bent {
-            hand,
+            knuckles,
+            pulps,
             at: [x, y],
             turn,
             thumb_open,
@@ -1013,9 +1087,6 @@ impl Reach<'_> {
             tips: [[0.; 2]; 5],
             on: self.want.map(|key| key.is_some()),
         };
-        if !(0. ..=1.1).contains(&thumb_open) || !(0. ..=1.).contains(&fingers_open) {
-            return (f64::INFINITY, bent);
-        }
         let mut cost = squared(turn / 8.)
             + squared((thumb_open - self.wish) / 0.45)
             + 0.5 * squared((fingers_open - self.wish) / 0.45)
@@ -1113,18 +1184,18 @@ impl Reach<'_> {
 impl Bent {
     /// Where the finger's tip is by itself, or turned by `by` about its knuckle.
     fn natural(&self, f: usize, by: f64) -> Point {
-        let root = self.hand.knuckles[f];
-        let whole = subtract(self.hand.pulps[f], root);
+        let root = self.knuckles[f];
+        let whole = subtract(self.pulps[f], root);
         self.put(add(root, turned(whole, by), 1.))
     }
 
     /// Puts the finger's tip there.
     fn set(&mut self, f: usize, tip: Point) {
         self.tips[f] = tip;
-        let root = self.hand.knuckles[f];
+        let root = self.knuckles[f];
         let from = subtract(tip, self.at);
         let now = turned([from[0] / SCALE, from[1] / SCALE], -self.turn);
-        let (now, whole) = (subtract(now, root), subtract(self.hand.pulps[f], root));
+        let (now, whole) = (subtract(now, root), subtract(self.pulps[f], root));
         let turn = heading(now) - heading(whole);
         self.turns[f] = match turn {
             turn if turn > 180. => turn - 360.,
@@ -1148,13 +1219,13 @@ struct Ray {
 
 /// The points of a hand, always as many in the same order: the wrist, the thumb, the skin beside the
 /// index, each finger up one side and down the other, the palm's edge.
-fn outline(bent: &Bent, at_rest: bool) -> Vec<Point> {
+fn outline(bent: &Bent, hand: &Traced, at_rest: bool) -> Vec<Point> {
     let fatter = if at_rest { THUMB_FATTER } else { 0. };
-    let (wrist, thumb, web) = bent.hand.thumb_side(bent.turns[0], bent.lengths[0], fatter);
+    let (wrist, thumb, web) = hand.thumb_side(bent.turns[0], bent.lengths[0], fatter);
     let open = bent.fingers_open.min(1.);
     let opening = |[rest, wide]: [f64; 2]| rest + (wide - rest) * open;
     let rays: Five<Ray> = std::array::from_fn(|f| {
-        let (root, tip) = (bent.put(bent.hand.knuckles[f]), bent.tips[f]);
+        let (root, tip) = (bent.put(hand.knuckles[f]), bent.tips[f]);
         let v = subtract(tip, root);
         let long = length(v);
         let along = [v[0] / long, v[1] / long];
@@ -1209,7 +1280,7 @@ fn outline(bent: &Bent, at_rest: bool) -> Vec<Point> {
         points.extend(end(next));
     }
     points.extend([side(4, 1., 0.72), side(4, 1., 0.4)]);
-    points.extend(bent.hand.edge.map(|p| bent.put(p)));
+    points.extend(hand.edge.map(|p| bent.put(p)));
     // The arm goes on under the wrist.
     let (first, last) = (points[1], points[points.len() - 1]);
     points[0] = [first[0] - 6., first[1] + 160.];
@@ -1509,6 +1580,47 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_only_placed_is_kept_at_an_octave() {
+        for board in TALL.map(board) {
+            for octave in [octave(), octave_on_black()] {
+                let placed = Moment {
+                    presses: Vec::new(),
+                    ..octave
+                };
+                let frame = still(shown(&pose(&placed, &board)));
+                assert_eq!((frame.hand, frame.alone), (1., 0.), "{placed:?}, {board:?}");
+                let ends = [1, 5].map(|finger| fingers(&frame).contains(&finger));
+                assert_eq!(ends, [true, true]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_held_too_far_away_is_let_go() {
+        let rests = [(1, 69), (2, 71), (3, 72), (4, 74)];
+        let struck = moment(Hand::Right, &[(5, 76)], &rests);
+        let mut both = struck.clone();
+        both.presses.push(press(false)(&(1, 60)));
+        let board = board(TALL[0]);
+        let (found, expected) = (pose(&both, &board), pose(&struck, &board));
+        assert!(found.holds(), "a hand is drawn");
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn a_key_held_has_its_number_and_does_not_play() {
+        let mut held = moment(Hand::Right, &[(5, 67)], &[(1, 60), (3, 64)]);
+        held.presses.push(press(false)(&(1, 60)));
+        let frame = still(shown(&pose(&held, &board(TALL[0]))));
+        let plays = |finger| {
+            let mut numbers = frame.numbers.iter();
+            let number = numbers.find(|number| number.finger == finger);
+            number.map(|number| number.plays)
+        };
+        assert_eq!([plays(1), plays(5)], [Some(false), Some(true)]);
+    }
+
+    #[test]
     fn past_its_limits_the_hand_leaves_its_numbers_and_a_bracket() {
         for board in TALL.map(board) {
             let frame = still(shown(&pose(&tenth(), &board)));
@@ -1595,6 +1707,8 @@ mod tests {
         let mut steady = Steady::default();
         assert!(!steady.draws(1, |at| can.get(at).copied()));
         assert!(!steady.draws(2, |at| can.get(at).copied()));
+        assert!(steady.draws(0, |at| can.get(at).copied()));
+        assert!(steady.draws(usize::MAX, |_| Some(true)));
         assert!(steady.draws(0, |at| can.get(at).copied()));
         // A window made larger: the hand that could not be drawn at this moment now can.
         assert!(!steady.draws(1, |at| can.get(at).copied()));
@@ -1785,9 +1899,36 @@ mod tests {
 
     #[test]
     fn the_numbers_sit_on_the_right_keys() {
+        numbers_on_their_keys(&places());
+    }
+
+    /// The left hand on D over F sharp, whose fourth finger lies on a G, between two black keys and a
+    /// finger on one of them.
+    fn beside_black(plays: &[(u8, u8)]) -> Moment {
+        let place = [(1, 62), (2, 59), (3, 57), (4, 55), (5, 54)];
+        Moment {
+            presses: plays.iter().map(press(true)).collect(),
+            ..moment(Hand::Left, &[], &place)
+        }
+    }
+
+    #[test]
+    fn a_hand_only_placed_has_its_numbers_on_their_keys() {
+        numbers_on_their_keys(&[("only placed", beside_black(&[]))]);
+    }
+
+    #[test]
+    fn a_finger_that_plays_beside_a_black_key_has_its_number_on_its_own() {
+        let fourth = beside_black(&[(4, 55)]);
+        numbers_on_their_keys(&[("the fourth finger plays", fourth.clone())]);
+        let frame = still(shown(&pose(&fourth, &board(TALL[0]))));
+        assert!(fingers(&frame).contains(&4));
+    }
+
+    fn numbers_on_their_keys(moments: &[(&str, Moment)]) {
         for board in boards() {
-            for (name, moment) in places() {
-                let pose = pose(&moment, &board);
+            for (name, moment) in moments {
+                let pose = pose(moment, &board);
                 for number in still(shown(&pose)).numbers {
                     let [x, y] = number.at;
                     let under = |key: &u8| {
@@ -1917,5 +2058,5 @@ mod tests {
         assert!(mean < Duration::from_millis(MOST_MS), "{said}");
     }
 
-    const MOST_MS: u64 = 200;
+    const MOST_MS: u64 = 50;
 }
