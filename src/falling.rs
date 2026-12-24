@@ -204,6 +204,10 @@ const BUBBLE_UP: f32 = 5.;
 const POINT: f32 = 7.;
 const POINT_UP: f32 = 13.;
 
+/// How much higher than just over the keys a bubble is still by its key, in pixels: over another, and a
+/// little more. Further up, nothing would tell what it is about.
+const BUBBLE_RAISED: f32 = 64.;
+
 /// The room the name of a passage that comes takes at the top of the notes, in their middle, in
 /// pixels: its width and its height (`play_screen.rs` draws it over the canvas).
 pub const PASSAGE_ROOM: (f32, f32) = (240., 48.);
@@ -1211,8 +1215,10 @@ impl Layout {
 
     /// Where a bubble `wide` by `tall` goes for `key`, and whether it is at its left: on the side
     /// asked, else on the other, just over the keys, where it hides none of `notes`. Failing that, as
-    /// low as it can beside the key without hiding one still to be played; and with no such place, on
-    /// a side whatever it hides, or over the key (no side) where the canvas has no room beside it.
+    /// low as it can beside the key without hiding one still to be played, up to [`BUBBLE_RAISED`];
+    /// then in the nearest free place along the keys (no side: its words name its key); then as high as
+    /// it takes. With no such place, on a side whatever it hides, or over the key (no side) where the
+    /// canvas has no room beside it.
     /// Always whole in the canvas, and over those already `placed` that it would touch. None where
     /// there is no such place.
     fn bubble(
@@ -1269,12 +1275,31 @@ impl Layout {
                 .filter_map(|before| Some((lowest(beside(before), true)?, Some(before))))
                 .reduce(|asked, other| if other.0.y > asked.0.y { other } else { asked })
         };
+        let foot = self.area - BUBBLE_UP - tall;
+        // Along the keys, against what is in the way.
+        let along = || {
+            let by_bubbles = placed
+                .iter()
+                .flat_map(|it| [it.x - BUBBLE_AWAY - wide, it.x + it.w + BUBBLE_AWAY]);
+            let by_notes = notes
+                .iter()
+                .flat_map(|note| [note.rect.x - wide, note.rect.x + note.rect.w]);
+            let far = |rect: &Rect| (rect.x + wide / 2. - x - w / 2.).abs();
+            by_bubbles
+                .chain(by_notes)
+                .filter_map(|left| lowest(left, false))
+                .filter(|rect| rect.y == foot && !hides(rect))
+                .min_by(|a, b| far(a).total_cmp(&far(b)))
+                .map(|rect| (rect, None))
+        };
         let over = || {
             let most = (self.wide - wide).max(0.);
             let left = (x + (w - wide) / 2.).round().clamp(0., most);
             Some((lowest(left, false)?, None))
         };
         clear
+            .or_else(|| higher().filter(|(rect, _)| foot - rect.y <= BUBBLE_RAISED))
+            .or_else(along)
             .or_else(higher)
             .or_else(|| at_the_keys.into_iter().flatten().next())
             .or_else(over)
