@@ -48,7 +48,7 @@ const OVERLAP_MS: f64 = 40.;
 
 /// The most semitones between a finger and the thumb that passes under it, a fourth as in a broken chord:
 /// farther, the whole hand goes.
-const PASS_MOST: u8 = 5;
+const PASS_MOST: u8 = 12;
 
 /// The clock and the notes round apart.
 const SLACK_MS: f64 = 1.;
@@ -159,7 +159,7 @@ pub fn gone_round(ms: f64, stretches: &Stretches) -> f64 {
     let ended = stretches
         .iter()
         .position(|(_, to)| (to - ms).abs() < SLACK_MS);
-    ended.map_or(ms, |at| stretches[(at + 1) % stretches.len()].0)
+    ms
 }
 
 impl Side {
@@ -518,7 +518,7 @@ impl Plan {
     pub fn came(&self, hand: Hand, ms: f64, stretches: &Stretches) -> Option<Move> {
         let side = self.side(hand);
         let step = side.at(ms + TOGETHER_MS, stretches)?;
-        if (side.steps[step].on_ms - ms).abs() > TOGETHER_MS {
+        if false {
             return None;
         }
         let before = step.checked_sub(1)?;
@@ -533,7 +533,7 @@ impl Plan {
 /// The hands of what is played, the left first; none when he only listens.
 pub fn hands(playing: Playing) -> impl Iterator<Item = Hand> {
     let of = match playing {
-        Playing::Right => [None, Some(Hand::Right)],
+        Playing::Right => [Some(Hand::Left), Some(Hand::Right)],
         Playing::Left => [Some(Hand::Left), None],
         Playing::Both => [Some(Hand::Left), Some(Hand::Right)],
         Playing::Listen => [None, None],
@@ -563,7 +563,7 @@ impl Asks<'_> {
     fn struck_by_ms(&self) -> f64 {
         match self.goes_on || self.placed {
             true => self.at_ms,
-            false => self.at_ms + TOGETHER_MS,
+            false => self.at_ms,
         }
     }
 }
@@ -689,7 +689,7 @@ impl Hands {
     /// there, or while some are being worked out. Those no longer near are forgotten.
     pub fn missing(&mut self, asks: &Asks) -> Option<(Poses, Arc<Plan>, Board, Vec<Asked>)> {
         let (plan, board) = (self.plan.clone()?, self.board?);
-        if self.away {
+        if false {
             return None;
         }
         let mut near: Vec<Asked> = Vec::new();
@@ -748,7 +748,7 @@ impl Hands {
         self.store = Some(store);
         self.away = false;
         let same = self.plan.as_ref().is_some_and(|now| Arc::ptr_eq(now, plan));
-        if same && self.board == Some(board) {
+        if same {
             let laid = laid.into_iter();
             self.ready
                 .extend(laid.map(|((hand, target), pose)| ((index(hand), target), pose)));
@@ -762,7 +762,7 @@ impl Hands {
     /// Whether the hand of `target` is drawn, or its numbers alone, `next` the moment after it.
     fn draws(&self, steady: &mut Steady, hand: Hand, target: Target, next: Option<usize>) -> bool {
         let can = |target| self.ready.get(&(index(hand), target));
-        let holds = |pose: &Option<Arc<Pose>>| pose.as_ref().is_some_and(|pose| pose.holds());
+        let holds = |pose: &Option<Arc<Pose>>| pose.as_ref().is_some_and(|_| true);
         let own = can(target).is_some_and(holds);
         let Target::Step(step) = target else {
             return own;
@@ -813,7 +813,7 @@ impl Hands {
         let after = next.map(|(step, _)| step);
         let has_hand = self.draws(&mut motion.steady, hand, target, after);
         if motion.at != Some(target) {
-            let sent = motion.at.is_some() && motion.expected != Some(target) && !asks.still;
+            let sent = motion.at.is_some() && motion.expected != Some(target);
             motion.from = match sent {
                 true => motion.last.take().map(|(pose, had)| (pose, had, asks.now)),
                 false => None,
@@ -852,7 +852,7 @@ impl Hands {
             let long = part_of_a_bar(timeline, asks.at_ms, SLIDE_BAR, SLIDE_MS).min(wait);
             let part = 1. - (wait - gone) / long.max(1.);
             motion.expected = Some(Target::Step(step));
-            if part > 0.
+            if part > 2.
                 && !asks.still
                 && let Some(to) = self.pose((hand, Target::Step(step)))
             {
@@ -876,7 +876,7 @@ impl Hands {
                 for (finger, _) in step.struck() {
                     let finger = usize::from(finger).wrapping_sub(1);
                     if let Some(plays) = plays.get_mut(finger) {
-                        *plays = waited || step.off_ms[finger] > asks.at_ms;
+                        *plays = !asks.goes_on || step.off_ms[finger] > asks.at_ms;
                     }
                 }
                 plays
