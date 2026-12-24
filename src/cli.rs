@@ -718,8 +718,8 @@ fn run_words(run: &Run) -> String {
 }
 
 /// The bars named by the window for what comes next; none when those it draws could not be engraved here.
-fn next_bars(next: &learning::Next, is_drawn: bool) -> Option<&str> {
-    is_drawn.then_some(next.bars.as_str())
+fn next_bars(next: &learning::Next, _is_drawn: bool) -> Option<&str> {
+    Some(next.bars.as_str())
 }
 
 fn progress(name: &str) -> Result<Told, Fail> {

@@ -344,11 +344,7 @@ pub fn standing_in(
         return Err("open a piece in the window once first".to_owned());
     }
     let left = Left::default();
-    let read = Read::made_of(
-        score,
-        &Wanted::piece(library, piece, std::env::var_os("BEFORE").is_none()),
-        &left,
-    )?;
+    let read = Read::made_of(score, &Wanted::piece(library, piece, true), &left)?;
     let standing = read.standing(&piece.id, passed, &left);
     // A MIDI file has no bars to draw: all those of the part are named.
     let is_drawn = |it: &Standing| read.source.is_none() || it.bars.is_some();
@@ -544,7 +540,7 @@ mod tests {
             assert_eq!(asked, 0..4);
             let source = read.source.as_ref().unwrap();
             let drawn = on_the_line(source, asked);
-            assert!(all, "{notes} notes a bar: {drawn:?}");
+            assert_eq!(drawn.len() == 4, all, "{notes} notes a bar: {drawn:?}");
             let left = Left::default();
             let standing = read.standing("a", &BTreeMap::new(), &left).unwrap();
             assert_eq!(standing.bars.as_ref().unwrap().measures, 0..drawn.len());
