@@ -9,6 +9,8 @@
 //! - **The wait off**: a run played with the wait on, even for a part of it, earns none: its accuracy
 //!   leaves out the notes judged under the wait (`tally.rs`), and the music may have stood at one
 //!   judged after.
+//! - **A passage looped**, or gone back to, earns nothing more: each note counts in the accuracy as it
+//!   was judged the first time (`tally.rs`).
 //! - **The whole piece**: a run earns stars only when each note the player owes was judged, struck
 //!   or missed, once at least: a run started near the end, or a seek over a passage, earns none.
 //!   The design says stars are per piece; this is how a run stands for the piece.
@@ -33,8 +35,8 @@ pub const SPEEDS: [u32; 3] = [50, 75, 100];
 pub struct Feat {
     /// The slowest speed it was played at, in percent.
     pub speed: u32,
-    /// The share of its timed notes perfect or good, in percent, rounded down; none when nothing
-    /// was timed.
+    /// The share of its timed notes perfect or good the first time, in percent, rounded down; none
+    /// when nothing was timed.
     pub accuracy: Option<u32>,
     /// Whether the wait was on while it played, even for a part of it; from the judgements alone,
     /// whether a note was judged under it.

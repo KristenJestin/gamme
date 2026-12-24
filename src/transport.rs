@@ -744,11 +744,16 @@ impl Transport {
 
     /// Pauses before another judge is made for the ladder, or out of it. A run played freely may
     /// have ended since the last tick: it is kept. The buffer being rendered may still end the piece
-    /// after this look; coming back to the ladder paused it well before.
+    /// after this look; coming back to the ladder paused it well before. A note missed since then is
+    /// that judge's to count.
     fn stop(&mut self, cx: &mut Context<Self>) {
         let before = PlayedBy::now(&self.player.clock);
         self.player.pause();
         self.look_at_the_end(before, cx);
+        if let Some(judge) = &mut self.judge {
+            judge.tick(&self.player.clock);
+        }
+        self.catch_up(None);
     }
 
     /// The piece, or what the ladder plays of it, is about to be left, and its judge hears no tick any
@@ -894,6 +899,8 @@ impl Transport {
     /// A wait that cannot be had (listening, no keyboard) is not turned on.
     pub fn set_wait(&mut self, wait: bool, cx: &mut Context<Self>) {
         if self.change(cx, |practice, player| practice.set_wait(wait, player)) {
+            // On for less than a tick, it counts.
+            self.look(cx);
             cx.emit(self.practice.choice());
             cx.notify();
         }
@@ -1029,13 +1036,13 @@ impl Transport {
     }
 
     /// The speed the run's score is kept under, the slowest it was played at; none once it was played
-    /// with the wait on or a note came again, or when he does not play every note: no best score is
-    /// kept of that.
+    /// with the wait on, a note came again or one was passed over, or when he does not play every note:
+    /// no best score is kept of that.
     pub fn best_speed(&self) -> Option<u32> {
         let judge = self.judge.as_ref().filter(|judge| judge.both())?;
         let run = judge.run();
         let waits = self.player.clock.wait() != Wait::Off;
-        if waits || run.waited() || run.again() {
+        if waits || run.waited() || run.again() || judge.skipped() {
             return None;
         }
         let now = self.player.clock.speed().percent();
@@ -1319,6 +1326,7 @@ mod tests {
             Arc::new(Nothing),
             audio,
         );
+        player.clock.hold_time();
         let choice = Choice {
             playing: Playing::Right,
             wait: false,
@@ -1339,11 +1347,11 @@ mod tests {
     }
 
     /// `key` struck now, where `clock` stands.
-    fn struck(_: &Clock, key: u8) -> Played {
+    fn struck(clock: &Clock, key: u8) -> Played {
         Played {
             key,
             velocity: 90,
-            at: Instant::now(),
+            at: clock.now(),
         }
     }
 

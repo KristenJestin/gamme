@@ -4551,7 +4551,7 @@ mod tests {
             let played = Played {
                 key,
                 velocity: 90,
-                at: Instant::now(),
+                at: self.clock().now(),
             };
             self.screen
                 .update(self.cx, |screen, cx| screen.on_played(played, cx));
@@ -10331,6 +10331,7 @@ mod tests {
         table.screen.update(table.cx, |screen, _| {
             screen.progress.best = [(50, 1_000_000), (100, 1)].into();
         });
+        table.clock().hold_time();
         on_his_own(&mut table, Playing::Both);
         let transport = table.transport();
         assert_eq!(best_shown(&mut table), Some(play_view::Best::Of(1)));
@@ -10356,6 +10357,7 @@ mod tests {
         table.screen.update(table.cx, |screen, _| {
             screen.progress.best = [(100, 1)].into();
         });
+        table.clock().hold_time();
         on_his_own(&mut table, Playing::Both);
         let best = Some(play_view::Best::Of(1));
         assert_eq!(best_shown(&mut table), best);
