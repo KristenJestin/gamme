@@ -201,6 +201,20 @@ impl WarmUp {
         })
     }
 
+    /// The same, on its passage engraved again: the notes `before`, those of the passage in the piece's
+    /// order, are now `after`, under other names. None when they are not the same notes.
+    pub fn engraved_again(mut self, before: &[Read], after: &[Read]) -> Option<Self> {
+        let mut pairs = before.iter().zip(after);
+        if before.len() != after.len() || !pairs.all(|(one, other)| one.same(other)) {
+            return None;
+        }
+        for note in &mut self.asked {
+            let at = before.iter().position(|it| it.element == note.element)?;
+            *note = after[at].clone();
+        }
+        Some(self)
+    }
+
     /// The note asked now; the last one once it is over.
     pub fn note(&self) -> &Read {
         &self.asked[self.now]
