@@ -2136,6 +2136,20 @@ mod tests {
     }
 
     #[test]
+    fn a_key_let_go_even_twice_is_nothing_played() {
+        let (_home, store) = store();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        // Struck on two keyboards, it is let go for each of them.
+        for velocity in [40, 0, 0] {
+            recorder.unjudged(61, velocity, Instant::now(), 1, 2_100.);
+        }
+        recorder.close().recv_blocking().unwrap_err();
+        let read = only(&store, ID);
+        let struck: Vec<_> = read.notes.iter().map(|it| (it.key, it.velocity)).collect();
+        assert_eq!((struck, read.unread), (vec![(61, Some(40))], 0));
+    }
+
+    #[test]
     fn what_a_write_that_failed_left_is_written_over() {
         let (_home, store) = store();
         let mut told = Told::to(&store, ID, HOUR);
