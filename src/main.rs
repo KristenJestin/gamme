@@ -2,7 +2,6 @@ mod about;
 mod aid;
 mod appearance;
 mod choice_bar;
-#[cfg(test)]
 mod cli;
 mod clock;
 mod coach;
@@ -25,6 +24,7 @@ mod glow;
 mod goal_card;
 mod goal_page;
 mod help;
+mod history;
 mod home;
 mod icons;
 mod instruction;
@@ -69,7 +69,7 @@ mod score_view;
 mod screens;
 #[allow(
     dead_code,
-    reason = "the screen of a piece's past sessions reads them (#226)"
+    reason = "the screen of a piece's past sessions reads them by day (#226)"
 )]
 mod sessions;
 mod settings;
@@ -92,6 +92,7 @@ mod warm_up;
 mod way;
 mod web;
 mod week;
+mod when;
 
 use gpui_kit::*;
 
@@ -100,6 +101,8 @@ const USAGE: &str = "usage: gamme
        gamme play <piece> [--piano small|grand]
        gamme effects [--show <what>] [--strength off|light|medium|strong] [--only <effect>] [--at <ms>]
        gamme update [--channel stable|beta|alpha] [--branch <name>] [--version X.Y.Z[-pre]] [--force]
+       gamme history | gamme pieces | gamme progress | gamme sessions
+       gamme goal | gamme settings | gamme repositories | gamme midi
        gamme --version
 
 Learn the piano: the score at the centre, falling notes as a help that fades with mastery.
@@ -112,7 +115,9 @@ if they choose one.
 `gamme effects` shows the light and sparks of the keys on fake judgements: perfect, good, late, missed,
 wrong, combo, key or run, at a strength (the settings' choice), one effect only or all of them, one
 moment held still with --at.
-`gamme update` replaces this binary with the channel's latest build (`gamme update --help`).";
+`gamme update` replaces this binary with the channel's latest build (`gamme update --help`).
+`gamme pieces` and those beside it read what Gamme knows, as text or as JSON, without a window
+(`gamme pieces --help`).";
 
 /// What `--version` prints: the version, the channel and the commit (`build.rs`).
 fn version() -> String {
@@ -138,6 +143,7 @@ fn main() -> std::process::ExitCode {
         // Before a piece: `play` is a command, as `update` is.
         Some("play") => return play_command(args.collect()),
         Some("effects") => return effects_command(args),
+        Some(command) if cli::is_command(command) => return cli::run(command, args.collect()),
         Some(piece) if !piece.starts_with('-') => {
             match play_screen::Opening::parse(piece.to_owned(), args) {
                 Ok(piece) => opening = Some(piece),

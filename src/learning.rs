@@ -176,11 +176,22 @@ impl Read {
     /// Blocking. The error is not shown: the page says less.
     fn of(wanted: &Wanted, left: &Left) -> Result<Self, String> {
         let started = meter::start();
-        let (kind, score) = match &wanted.file {
+        let score = match &wanted.file {
             File::At(file) => library::open_score(file).map_err(|error| error.to_string())?,
             File::First => piece_file::read_imported("first.mxl", FIRST)
                 .map(|(read, score)| (read.kind, score))?,
         };
+        let read = Self::made_of(score, wanted, left)?;
+        meter::work(started, "a piece read");
+        Ok(read)
+    }
+
+    /// What the score of `wanted` gives. Blocking.
+    fn made_of(
+        (kind, score): (Kind, Vec<u8>),
+        wanted: &Wanted,
+        left: &Left,
+    ) -> Result<Self, String> {
         let mut read = match kind {
             Kind::Midi => {
                 let timeline = Timeline::from_smf(&score)?;
@@ -212,7 +223,6 @@ impl Read {
         if let Some(hands) = &wanted.hands {
             read.timeline = read.timeline.with_hands(hands);
         }
-        meter::work(started, "a piece read");
         Ok(read)
     }
 
@@ -315,6 +325,25 @@ fn how(step: usize) -> String {
         step if step.speed == 100 => "at full speed".to_owned(),
         step => format!("at {} % speed", step.speed),
     }
+}
+
+/// Where the player stands in a piece of the library, its bars not drawn, for who only looks at it
+/// (`cli.rs`). None for a piece with nothing to play. The error is why it is not told: it could not be
+/// read, or that would write in the cache folder ([`crate::engraver::is_unpacked`]). Blocking.
+pub fn standing_in(
+    library: &library::Library,
+    piece: &Piece,
+    passed: &BTreeMap<String, BTreeSet<u32>>,
+) -> Result<Option<Standing>, String> {
+    // What the file is, whatever the library says it is: only a score is engraved.
+    let score = library::open_score(&library.file(piece)).map_err(|error| error.to_string())?;
+    let is_unpacked = || crate::paths::cache().is_some_and(|it| crate::engraver::is_unpacked(&it));
+    if score.0.engraved() && !is_unpacked() {
+        return Err("open a piece in the window once first".to_owned());
+    }
+    let left = Left::default();
+    let read = Read::made_of(score, &Wanted::piece(library, piece, false), &left)?;
+    Ok(read.standing(&piece.id, passed, &left))
 }
 
 impl Learning {

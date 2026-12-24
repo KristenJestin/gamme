@@ -492,6 +492,15 @@ impl Progress {
         outcome
     }
 
+    /// Why the file may hold more than what was read of it, as a phrase that goes after its name.
+    pub fn trouble(&self) -> Option<&'static str> {
+        match self.held.foreign {
+            Some(Foreign::Newer) => Some("is of a newer Gamme"),
+            Some(Foreign::Unknown) => Some("is damaged"),
+            None => self.held.lossy.then_some("is damaged"),
+        }
+    }
+
     pub fn glance(&self) -> Glance {
         Glance {
             stars: self.stars,

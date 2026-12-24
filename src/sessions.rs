@@ -798,7 +798,8 @@ impl Session {
         played.map(|((_, setting), _)| setting).collect()
     }
 
-    fn glance(&self, name: String) -> Glance {
+    /// What it comes to; `name` is its file's.
+    pub fn glance(&self, name: String) -> Glance {
         // A damaged file may hold any number of them.
         let (mut hands, mut speeds, mut seen) = (Vec::new(), Vec::new(), BTreeSet::new());
         for setting in self.settings_played() {
@@ -835,6 +836,34 @@ impl Session {
             judged,
             counts,
         }
+    }
+
+    /// What was said of each bar, in the order of the piece.
+    pub fn bars(&self) -> Vec<Bar> {
+        let mut bars = BTreeMap::new();
+        self.add_bars(&mut bars);
+        bars.into_values().collect()
+    }
+
+    /// What the game said, as the judge says it (`run_end.rs` reads it so), a bar at the first measure it
+    /// is. A key struck too early is a wrong one there.
+    pub fn judgements(&self) -> Vec<Judgement> {
+        let firsts = self.firsts();
+        let first = |measure: u32| firsts.get(measure as usize).copied().unwrap_or(measure);
+        let judged = self.notes.iter().filter_map(|note| {
+            Some(Judgement {
+                grade: note.grade?,
+                key: note.key,
+                note: None,
+                measure: first(note.measure),
+                pass: note.pass,
+                offset_ms: note.offset.map(f64::from),
+                timed: note.offset.is_some(),
+                speed: 1.,
+                at_ms: note.ms as f64,
+            })
+        });
+        judged.collect()
     }
 
     /// Adds what was said of each bar to `bars`, each at the first measure it is.
@@ -1212,6 +1241,32 @@ impl Store {
         }
     }
 
+    /// The ids of the pieces that have sessions, in order.
+    pub fn recorded(&self) -> io::Result<Vec<String>> {
+        let folders = self.pieces()?.into_iter();
+        let names = folders.filter_map(|it| Some(it.file_name()?.to_str()?.to_owned()));
+        let mut ids: Vec<String> = names.collect();
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// Each session of a piece with the name of its file, the oldest first, read as it is come to; none
+    /// of one erased since it was listed. No lock is taken: a window that begins or writes one never
+    /// finds it held.
+    pub fn each(
+        &self,
+        piece: &str,
+    ) -> io::Result<impl Iterator<Item = (String, Result<Session, Unread>)> + use<>> {
+        let kept = Self::kept(&self.folder(piece)?)?;
+        Ok(kept.into_iter().filter_map(|it| {
+            let name = it.path.file_name().unwrap_or_default().to_string_lossy();
+            match read(&it.path) {
+                Err(Unread::Damaged(error)) if error.kind() == io::ErrorKind::NotFound => None,
+                session => Some((name.into_owned(), session)),
+            }
+        }))
+    }
+
     /// The past sessions of a piece, and what was said of its bars each day. The bars are those of
     /// `file` (a sum) only when one is given: another version's may be others. `day_of` is the day of
     /// a moment (ms since the epoch); a session is of the day it began.
@@ -1228,15 +1283,13 @@ impl Store {
             unread: 0,
         };
         let mut days: BTreeMap<D, BTreeMap<u32, Bar>> = BTreeMap::new();
-        for it in Self::kept(&self.folder(piece)?)? {
-            let session = match read(&it.path) {
+        for (name, session) in self.each(piece)? {
+            let session = match session {
                 Ok(session) => session,
                 Err(Unread::Newer) => {
                     past.newer += 1;
                     continue;
                 }
-                // Erased since it was listed.
-                Err(Unread::Damaged(error)) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(Unread::Damaged(_)) => {
                     past.unread += 1;
                     continue;
@@ -1245,8 +1298,7 @@ impl Store {
             if file.is_none_or(|file| file == session.about.file) {
                 session.add_bars(days.entry(day_of(session.started)).or_default());
             }
-            let name = it.path.file_name().unwrap_or_default().to_string_lossy();
-            past.sessions.push(session.glance(name.into_owned()));
+            past.sessions.push(session.glance(name));
         }
         days.retain(|_, bars| !bars.is_empty());
         let bars = |(day, bars): (D, BTreeMap<u32, Bar>)| (day, bars.into_values().collect());
