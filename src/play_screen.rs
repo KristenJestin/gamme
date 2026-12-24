@@ -4429,7 +4429,7 @@ mod tests {
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::spelling::{self, NoteNames};
     use crate::timeline::{Hand, Note, PartHand, Timeline};
-    use crate::transport::{Counted, Transport};
+    use crate::transport::{Counted, Transport, unwritten};
     use crate::updates::Updates;
     use crate::warm_up::{self, FOUND, Read, Status, WarmUp};
     use crate::way::Way;
@@ -6887,40 +6887,43 @@ mod tests {
         }
         let mut table = off_the_ladder(cx).recorded();
         let store = table.sessions();
-        let struck = Instant::now();
         table.strike(60);
         let mut over = table.over_home();
+        let played = over.cx.update(|_, cx| unwritten(cx));
         over.open_again();
-        // Before the write of every two seconds, which would hide a session not ended.
-        let left = Duration::from_millis(1_800).saturating_sub(struck.elapsed());
-        let kept = within(left.max(Duration::from_millis(300)), &store, &over.id);
-        assert_eq!(kept, 1, "the session is lost");
+        assert!(all_written(&played), "the session goes on");
+        assert_eq!(notes_kept(&store, &over.id), [1], "the note is lost");
+        let again = over.cx.update(|_, cx| unwritten(cx));
         over.cx.simulate_keystrokes("escape");
         over.settle();
-        let past = store.past(&over.id, None, |ms| ms).unwrap().sessions;
-        let notes = past.iter().map(|it| store.session(&over.id, &it.name));
-        let notes: Vec<_> = notes.map(|it| it.unwrap().notes.len()).collect();
-        assert_eq!(notes, [1]);
+        assert!(all_written(&again), "the piece opened again goes on");
+        assert_eq!(notes_kept(&store, &over.id), [1]);
         // Where the piece opened again records.
         let own = sessions::Store::open().unwrap();
-        assert_eq!(soon(&own, &over.id), 0, "a session of nothing");
+        let nothing: [usize; 0] = [];
+        assert_eq!(notes_kept(&own, &over.id), nothing, "a session of nothing");
     }
 
-    /// The sessions of `id` in `store`, once there is one; none when it does not come soon: what is
-    /// played is written every two seconds, and it must not wait for that.
-    fn soon(store: &sessions::Store, id: &str) -> usize {
-        within(Duration::from_millis(1_500), store, id)
-    }
-
-    fn within(wait: Duration, store: &sessions::Store, id: &str) -> usize {
-        let since = Instant::now();
-        loop {
-            let sessions = store.past(id, None, |ms| ms).unwrap().sessions.len();
-            if sessions > 0 || since.elapsed() > wait {
-                return sessions;
+    /// Waits until the sessions of [`unwritten`] are over and written, however slow the disk is. False
+    /// when one is still recorded: its file may be there, and even its notes, written every two seconds.
+    fn all_written(sessions: &[async_channel::Receiver<()>]) -> bool {
+        assert!(!sessions.is_empty(), "nothing is recorded");
+        // Longer than what cannot be written is tried again.
+        let until = Instant::now() + Duration::from_secs(10);
+        while !sessions.iter().all(|it| it.is_closed()) {
+            if Instant::now() > until {
+                return false;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+        true
+    }
+
+    /// How many notes each session of `id` has in `store`.
+    fn notes_kept(store: &sessions::Store, id: &str) -> Vec<usize> {
+        let past = store.past(id, None, |ms| ms).unwrap().sessions;
+        let notes = past.iter().map(|it| store.session(id, &it.name));
+        notes.map(|it| it.unwrap().notes.len()).collect()
     }
 
     #[gpui_kit::test]
@@ -6929,8 +6932,10 @@ mod tests {
         let store = table.sessions();
         table.strike(60);
         let mut over = table.over_home();
+        let played = over.cx.update(|_, cx| unwritten(cx));
         over.left(|over| over.cx.simulate_keystrokes("escape"));
-        assert_eq!(soon(&store, &over.id), 1);
+        assert!(all_written(&played), "the session goes on");
+        assert_eq!(notes_kept(&store, &over.id), [1], "the note is lost");
     }
 
     #[gpui_kit::test]
