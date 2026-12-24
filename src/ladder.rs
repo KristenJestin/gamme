@@ -89,6 +89,7 @@ impl Step {
 }
 
 /// `step`, by its place in [`STEPS`], played with `hands`: "both hands, 75 %".
+#[cfg(test)]
 fn step_words(hands: &str, step: usize) -> String {
     let how = match STEPS[step] {
         Step { wait: true, .. } => "wait".to_owned(),
@@ -167,12 +168,14 @@ impl Climb {
     }
 
     /// "both hands, 75 %".
+    #[cfg(test)]
     fn words(&self, step: usize) -> String {
         format!("{}, {} %", self.hands(step), STEPS[step].speed)
     }
 
     /// A step told from the others in a few words: "left hand, wait", "both hands, slow", "both
     /// hands, 75 %".
+    #[cfg(test)]
     pub fn step_words(&self, step: usize) -> String {
         step_words(self.hands(step), step)
     }
@@ -428,8 +431,9 @@ impl Ladder {
         })
     }
 
-    /// Where the player stands, as the opening of a piece says it: "measures 9–12, both hands,
-    /// 75 %". `names` are the measures' as the score prints them, in the order of play.
+    /// Where the player stands, in a line for the tests: "measures 9–12, both hands, 75 %". `names`
+    /// are the measures' as the score prints them, in the order of play.
+    #[cfg(test)]
     pub fn sentence(&self, names: &[impl AsRef<str>]) -> String {
         let (passage, step) = self.standing();
         let words = self.climbs[passage].words(step);

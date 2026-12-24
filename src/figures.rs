@@ -1,8 +1,8 @@
-//! What the game counts and wins, as it is drawn (README, "Brand"): the figures of a run, its stars,
-//! the boxes of the clean runs and the dots of the warm-up's notes. They are in the kit's typeface,
+//! What the game counts and wins, as it is drawn (README, "Brand"): the figures of a run, its stars
+//! and the dots of the warm-up's notes. They are in the kit's typeface,
 //! plain shapes and its icons, like the rest; only their sizes are the game's.
 
-use gpui_design_system::{Icon, Type as _, icon, palette};
+use gpui_design_system::{Type as _, icon, palette};
 use gpui_kit::{
     AnyElement, App, Div, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div, px,
 };
@@ -69,38 +69,6 @@ pub fn dot(ink: Hsla, filled: bool) -> Div {
         true => dot.bg(ink),
         false => dot.border_2().border_color(ink),
     }
-}
-
-/// One of the boxes of the clean runs in a row (`rail.rs`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RunBox {
-    Empty,
-    /// A clean run.
-    Clean,
-    /// Emptied by a fault.
-    Lost,
-}
-
-/// A box of the clean runs, with its mark.
-pub fn run_box(state: RunBox, cx: &App) -> impl IntoElement {
-    let p = palette(cx);
-    let (edge, ground, mark) = match state {
-        RunBox::Empty => (p.line2, p.field, None),
-        RunBox::Clean => (p.ok, p.ok, Some((Icon::Check, p.bg))),
-        RunBox::Lost => (p.fail, p.fail_bg, Some((Icon::Close, p.fail))),
-    };
-    div()
-        .flex_none()
-        .w(px(64.))
-        .h(px(36.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(10.))
-        .border_2()
-        .border_color(edge)
-        .bg(ground)
-        .children(mark.map(|(mark, ink)| icon(mark).size(px(18.)).text_color(ink)))
 }
 
 #[cfg(test)]
