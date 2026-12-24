@@ -158,8 +158,11 @@ you play from the next start.
 The piece is seen in one of three ways, under **More**, **Show**: **Both** (the default: the music, its
 cursor and the notes that sound, over the falling notes), **Falling notes** and **Music**. They share
 one clock: changing keeps the place. A MIDI piece has no score, so it shows the falling notes only.
-The hand you do not play is drawn fainter in both. A hand you listen to on its own is named, and the
+The hand you do not play is drawn fainter in both, its keys too. A hand you listen to on its own is named, and the
 other one is faint, its keys still.
+
+While the music waits for you, a wrong key is named beside itself, and the right one beside its own. A note away from where
+your hand just was, or among the other hand's keys, says which hand plays it and which way it goes: “Right hand, lower”.
 
 The notes fall toward the keys that play them, from three seconds of the piece ahead to ten in a
 tall window, the right hand in violet and the left in cyan; a key lights in its hand's colour while
