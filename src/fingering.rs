@@ -13,6 +13,8 @@
 //!   while it can and moves whole when it must. How much each weighs ([`price`]) was tuned on a part of
 //!   Gamme's own pieces, and measured on the others.
 //! - **The left hand is the right one in a mirror**: everything is worked out from the thumb outwards.
+//! - **The tempo changes nothing**: a rest, and how long a key is held over the next, are told by their
+//!   share of the notes beside them, not by their milliseconds.
 //! - **A key still held** keeps its finger while the others play, as far as the hand can: a key it
 //!   cannot hold while it strikes the next ones, or with the finger written on them, is let go.
 //! - **Nothing rather than something wrong**: more keys than fingers, a chord no hand reaches, the
@@ -27,12 +29,22 @@ use crate::timeline::{Hand, Note, Timeline};
 /// pieces.
 const MOST_NOTES: usize = 20_000;
 
-/// Notes this near, in ms, are struck together.
+/// Notes this near, in ms, are struck together. In ms at any tempo, as are the grace notes and the
+/// rolled chords of an engraved piece (some 29 ms from one note to the next), which are not.
 const TOGETHER_MS: f64 = 15.;
 
-/// A key let go no later than this after the next is struck is not held over it: players overlap the
-/// notes of a line.
+/// A key let go no later than this share of the shortest note struck next is not held over it: players
+/// overlap the notes of a line.
+const OVERLAP: f64 = 0.15;
+
+/// Nor is one let go this soon, in ms: a grace note starts before the end of the note it follows, by as
+/// much at any tempo.
 const OVERLAP_MS: f64 = 40.;
+
+/// The silence before a note, as a share of the time since the one before it was struck, from which it
+/// is a rest: less than the third of a beat a triplet rests, and more than what is left of the shortest
+/// notes, which an engraved piece lets go a little early.
+const REST: f64 = 0.3;
 
 /// The widest a chord may be, in white keys from its first to its last: a tenth, and a black key more.
 const WIDEST: f64 = 9.5;
@@ -74,16 +86,15 @@ mod price {
     /// Each white key a finger plays away from its rest, how many times more in a chord, and what
     /// comes on top far away.
     pub const AWAY: f64 = 1.7;
-    pub const AWAY_IN_CHORD: f64 = 6.;
+    pub const AWAY_IN_CHORD: f64 = 3.25;
     pub const FAR_AWAY: f64 = 10.;
     /// Moving the hand, and each white key it moves by, up to an octave.
     pub const MOVE: f64 = 2.15;
     pub const MOVE_KEY: f64 = 0.5;
-    /// What is left of going from one moment to the next, then of moving the hand, after a long
-    /// silence; and the silence, in ms, that takes half of the rest away.
-    pub const AFTER_SILENCE: f64 = 0.05;
-    pub const MOVE_AFTER_SILENCE: f64 = 0.1;
-    pub const SILENCE_MS: f64 = 300.;
+    /// What is left of moving the hand after a rest, when the fingers before it count no more.
+    pub const MOVE_AFTER_REST: f64 = 0.1;
+    /// Other fingers on a chord than on the one before it, of the same shape.
+    pub const SAME_SHAPE: f64 = 1.;
     /// A key held that changes finger.
     pub const HELD_CHANGED: f64 = 20.;
 }
@@ -221,6 +232,7 @@ type Fingers = Vec<Option<usize>>;
 /// The notes a hand strikes together, with the keys it still holds, and what each way to play them
 /// costs from the start: by [`Fingers`], then by place.
 struct Moment {
+    on_ms: f64,
     /// From the thumb outwards.
     keys: Vec<Key>,
     ways: Vec<Fingers>,
@@ -349,10 +361,15 @@ fn struck_keys(
 fn with_held(struck: &[Key], before: Option<&Moment>, on_ms: f64) -> Vec<Key> {
     let mut keys = struck.to_vec();
     let middle = keys.iter().map(|key| key.at).sum::<f64>() / keys.len() as f64;
+    let shortest = struck
+        .iter()
+        .map(|key| key.off_ms - on_ms)
+        .fold(f64::MAX, f64::min);
+    let overlap = OVERLAP_MS.max(OVERLAP * shortest);
     let mut held: Vec<Key> = before
         .iter()
         .flat_map(|before| &before.keys)
-        .filter(|key| key.off_ms > on_ms + OVERLAP_MS)
+        .filter(|key| key.off_ms > on_ms + overlap)
         .filter(|key| keys.iter().all(|struck| struck.key != key.key))
         .map(|key| Key {
             struck: false,
@@ -459,6 +476,7 @@ impl Moment {
         let highest = keys.last()?.at.ceil() as i32 + 2;
         let places = usize::try_from(highest - lowest + 1).ok()?;
         let mut moment = Self {
+            on_ms,
             costs: vec![f64::INFINITY; ways.len() * places],
             from: vec![0; ways.len() * places],
             keys,
@@ -466,7 +484,7 @@ impl Moment {
             lowest,
             places,
         };
-        let come = before.map(|before| Come::new(before, &moment, on_ms));
+        let come = before.map(|before| Come::new(before, &moment));
         for way in 0..moment.ways.len() {
             let shape = moment.shape(way);
             let steps = come.as_ref().map(|come| come.steps(&moment, way));
@@ -492,6 +510,16 @@ impl Moment {
 
     fn is_chord(&self) -> bool {
         self.keys.iter().filter(|key| key.struck).count() > 1
+    }
+
+    /// Whether this chord is the one `before` it moved whole, to a half step: a major triad, then a
+    /// minor one.
+    fn is_same_shape(&self, before: &Moment) -> bool {
+        let apart = |moment: &Moment, index: usize| moment.keys[index].pitch - moment.keys[0].pitch;
+        self.is_chord()
+            && before.is_chord()
+            && self.keys.len() == before.keys.len()
+            && (1..self.keys.len()).all(|at| (apart(self, at) - apart(before, at)).abs() <= 1)
     }
 
     /// What the fingers of `way` cost by themselves, wherever the hand is.
@@ -561,8 +589,9 @@ impl Moment {
 /// How a moment is come to from the one before.
 struct Come<'a> {
     before: &'a Moment,
-    /// What is left of the price of a step after the silence between the two.
-    eased: f64,
+    /// Whether the hand rested between the two.
+    rested: bool,
+    same_shape: bool,
     /// For each way before, then each place now: the least it costs to have the hand there, and from
     /// where.
     into: Vec<(f64, u16)>,
@@ -570,15 +599,17 @@ struct Come<'a> {
 }
 
 impl<'a> Come<'a> {
-    fn new(before: &'a Moment, now: &Moment, on_ms: f64) -> Self {
+    fn new(before: &'a Moment, now: &Moment) -> Self {
         let released = before
             .keys
             .iter()
             .map(|key| key.off_ms)
             .fold(f64::MIN, f64::max);
-        let silence = (on_ms - released).max(0.);
-        let left = |least: f64| least + (1. - least) / (1. + silence / price::SILENCE_MS);
-        let moving = left(price::MOVE_AFTER_SILENCE);
+        let rested = now.on_ms - released >= REST * (now.on_ms - before.on_ms);
+        let moving = match rested {
+            true => price::MOVE_AFTER_REST,
+            false => 1.,
+        };
         let mut into = Vec::with_capacity(before.ways.len() * now.places);
         for costs in before.costs.chunks(before.places).enumerate() {
             let (way, costs) = costs;
@@ -599,7 +630,8 @@ impl<'a> Come<'a> {
         }
         Self {
             before,
-            eased: left(price::AFTER_SILENCE),
+            rested,
+            same_shape: now.is_same_shape(before),
             into,
             places: now.places,
         }
@@ -608,6 +640,14 @@ impl<'a> Come<'a> {
     /// What going from each way before to `way` of `now` costs, the hand apart.
     fn steps(&self, now: &Moment, way: usize) -> Vec<f64> {
         let step = |fingers: &Fingers| {
+            let reshaped = match self.same_shape && *fingers != now.ways[way] {
+                true => price::SAME_SHAPE,
+                false => 0.,
+            };
+            // Nothing is held over a rest either.
+            if self.rested {
+                return reshaped;
+            }
             let (mut cost, mut pairs, mut changed) = (0., 0_u32, 0.);
             for (from, first) in self.before.keys.iter().zip(fingers) {
                 for (to, second) in now.keys.iter().zip(&now.ways[way]) {
@@ -626,7 +666,7 @@ impl<'a> Come<'a> {
                 0 | 1 => price::IN_LINE,
                 _ => price::FROM_CHORD,
             };
-            each * cost / f64::from(pairs.max(1)).sqrt() * self.eased + changed
+            each * cost / f64::from(pairs.max(1)).sqrt() + changed + reshaped
         };
         self.before.ways.iter().map(step).collect()
     }
@@ -1070,6 +1110,131 @@ mod tests {
         assert!(keys.is_sorted_by(|a, b| a > b), "{keys:?}");
     }
 
+    /// The same notes, `times` as slow.
+    fn slower(notes: &[Note], times: f64) -> Vec<Note> {
+        let slower = |note: &Note| Note {
+            on_ms: note.on_ms * times,
+            off_ms: note.off_ms * times,
+            ..*note
+        };
+        notes.iter().map(slower).collect()
+    }
+
+    #[test]
+    fn notes_that_overlap_a_little_are_a_line_at_any_tempo() {
+        let mut notes = melody(Hand::Right, &[60, 62, 64, 65, 67, 69]);
+        for note in &mut notes {
+            note.off_ms += 30.;
+        }
+        for times in [0.5, 1., 2., 4.] {
+            let fingers = said(&suggested(&slower(&notes, times)));
+            assert_eq!(fingers, "121234", "{times} as slow");
+        }
+    }
+
+    /// Three notes, a rest of `share` of the last one's time, then three far above.
+    fn with_a_rest(share: f64) -> Vec<Note> {
+        let mut notes = melody(Hand::Right, &[60, 62, 64, 72, 74, 76]);
+        notes[2].off_ms -= share * 500.;
+        notes
+    }
+
+    #[test]
+    fn a_rest_lets_the_hand_start_afresh_at_any_tempo() {
+        for times in [0.25, 0.5, 1., 2., 4.] {
+            let after = |share: f64| said(&suggested(&slower(&with_a_rest(share), times)));
+            assert_eq!(after(0.), "121345", "no rest, {times} as slow");
+            // Let go early, as a note played short is.
+            assert_eq!(after(0.2), "121345", "a short note, {times} as slow");
+            assert_eq!(after(0.4), "123123", "a rest, {times} as slow");
+            assert_eq!(after(0.75), "123123", "a long rest, {times} as slow");
+        }
+    }
+
+    #[test]
+    fn the_hand_moves_at_ease_over_a_rest() {
+        let mut notes = melody(Hand::Right, &[60, 64, 67, 67, 71, 74]);
+        assert_eq!(said(&suggested(&notes)), "124135", "no rest");
+        notes[2].off_ms -= 250.;
+        assert_eq!(said(&suggested(&notes)), "135135", "a rest");
+    }
+
+    #[test]
+    fn a_grace_note_is_not_struck_over_the_note_it_follows() {
+        let mut notes = melody(Hand::Right, &[72, 71, 69, 67]);
+        // As Verovio plays it: near the end of the B, let go with it.
+        (notes[2].on_ms, notes[2].off_ms) = (971., 996.);
+        (notes[1].off_ms, notes[3].on_ms, notes[3].off_ms) = (996., 1000., 1500.);
+        assert_eq!(said(&suggested(&notes)), "4321");
+    }
+
+    #[test]
+    fn a_chord_moved_whole_keeps_its_fingers() {
+        let fifths: [&[u8]; 3] = [&[60, 67], &[62, 69], &[64, 71]];
+        assert_eq!(said(&suggested(&line(Hand::Right, &fifths))), "151515");
+        let fifths: [&[u8]; 2] = [&[48, 55], &[50, 57]];
+        assert_eq!(said(&suggested(&line(Hand::Left, &fifths))), "5151");
+    }
+
+    /// Those every method teaches, on each of the twelve keys, major then minor: the right hand's and
+    /// the left hand's, from the lowest key up.
+    #[test]
+    fn plain_chords_have_the_fingers_the_methods_teach() {
+        let chords: [(&[u8], &str, &str); 9] = [
+            (&[0, 4, 7], "135", "531"),
+            (&[0, 3, 7], "135", "531"),
+            (&[4, 7, 12], "125", "531"),
+            (&[3, 7, 12], "125", "531"),
+            (&[7, 12, 16], "135", "521"),
+            (&[7, 12, 15], "135", "521"),
+            (&[4, 7, 12, 16], "1245", "5421"),
+            (&[3, 7, 12, 15], "1245", "5421"),
+            (&[0, 12], "15", "51"),
+        ];
+        for (steps, right, left) in chords {
+            for root in 48..60 {
+                let keys: Vec<u8> = steps.iter().map(|step| root + step).collect();
+                for (hand, taught) in [(Hand::Right, right), (Hand::Left, left)] {
+                    let fingers = said(&suggested(&line(hand, &[&keys])));
+                    assert_eq!(fingers, taught, "{keys:?}, {hand:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_thumb_keeps_off_the_black_keys() {
+        assert_eq!(said(&suggested(&melody(Hand::Right, &[61, 63, 65]))), "234");
+        // In a chord too.
+        let chord = suggested(&line(Hand::Right, &[&[61, 63]]));
+        assert_eq!(said(&chord), "23", "two black keys at once");
+    }
+
+    #[test]
+    fn a_key_struck_again_keeps_its_finger() {
+        assert_eq!(said(&suggested(&melody(Hand::Right, &[60, 61, 61]))), "122");
+    }
+
+    #[test]
+    fn the_little_finger_is_at_ease_in_a_chord_only() {
+        assert_eq!(said(&suggested(&melody(Hand::Right, &[60, 65]))), "14");
+        let chord = suggested(&line(Hand::Right, &[&[60, 65]]));
+        assert_eq!(said(&chord), "25", "the same keys at once");
+    }
+
+    #[test]
+    fn a_note_after_a_chord_has_a_finger_of_its_own() {
+        let fingering = suggested(&line(Hand::Right, &[&[60, 62], &[63]]));
+        assert_eq!(said(&fingering), "123");
+    }
+
+    #[test]
+    fn a_key_held_gives_its_finger_to_no_other() {
+        // The thumb is left to the lowest key, struck last, while the first is held.
+        let fingering = suggested(&holding(&[62, 69, 60], 0, 4));
+        assert_eq!(said(&fingering), "251");
+    }
+
     fn here(path: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
     }
@@ -1116,8 +1281,8 @@ mod tests {
         "tchaikovsky-italian-song.mxl",
     ];
 
-    /// Those with fingers it was only measured on. A piece added since is in neither list, and is not
-    /// counted: the shares say how the computation changes, not the pieces.
+    /// Those with fingers it was only measured on. A piece added since goes here, whose shares then say
+    /// the change of the pieces too: never tune on it.
     const KEPT_APART: [&str; 9] = [
         "brahms-op-39-15.mxl",
         "czerny-recreation-1.mxl",
@@ -1130,11 +1295,19 @@ mod tests {
         "steps-and-chords.musicxml",
     ];
 
-    /// The notes of a published piece, as Verovio plays them.
-    fn published(engraver: &Engraver, name: &str) -> Timeline {
+    /// The score of a published piece, as text.
+    fn published_score(name: &str) -> String {
         let bytes = std::fs::read(here("pieces/scores").join(name)).unwrap();
         let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
-        let score = String::from_utf8(score).unwrap();
+        String::from_utf8(score).unwrap()
+    }
+
+    /// The notes of a published piece, as Verovio plays them.
+    fn published(engraver: &Engraver, name: &str) -> Timeline {
+        played(engraver, published_score(name))
+    }
+
+    fn played(engraver: &Engraver, score: String) -> Timeline {
         let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
         let timeline =
             Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
@@ -1173,6 +1346,85 @@ mod tests {
     }
 
     #[test]
+    fn every_published_piece_with_fingers_is_measured() {
+        let mut missing = Vec::new();
+        for entry in std::fs::read_dir(here("pieces/scores")).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let measured = TUNED_ON.contains(&&*name) || KEPT_APART.contains(&&*name);
+            // `<fingering>` in MusicXML, `<fing>` in MEI.
+            if !measured && published_score(&name).contains("<fing") {
+                missing.push(name);
+            }
+        }
+        assert!(missing.is_empty(), "to add to KEPT_APART: {missing:?}");
+    }
+
+    /// `score` with every tempo it says `times` as fast.
+    fn at_tempo(score: &str, times: f64) -> String {
+        let mut parts = score.split("tempo=\"");
+        let mut faster = parts.next().unwrap().to_owned();
+        assert!(score.contains("tempo=\""), "the score says no tempo");
+        for part in parts {
+            let (tempo, rest) = part.split_once('"').unwrap();
+            let tempo = tempo.parse::<f64>().unwrap() * times;
+            faster += &format!("tempo=\"{tempo}\"{rest}");
+        }
+        faster
+    }
+
+    /// The player's speed changes no time of the piece (`timeline.rs`); the tempo its score says does.
+    /// Its grace notes and its rolled chords are as quick at any.
+    #[test]
+    fn a_piece_has_the_same_fingers_at_any_tempo() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let mut changed = Vec::new();
+        for name in [
+            "beethoven-anh-5-1.mxl",
+            "burgmuller-arabesque.mxl",
+            "diabelli-op-168-1.mxl",
+            "handel-sarabande.mxl",
+            "schumann-short-study.mxl",
+            "tchaikovsky-italian-song.mxl",
+        ] {
+            let score = published_score(name);
+            let own = played(&engraver, score.clone());
+            // With none of its own told.
+            let fingers = |notes: &[Note]| suggested(notes).fingers;
+            let wanted = fingers(own.notes());
+            for times in [0.5, 0.8, 1.5, 2.] {
+                let other = played(&engraver, at_tempo(&score, times));
+                let last = |timeline: &Timeline| timeline.notes().last().unwrap().on_ms;
+                let slower = last(&own) / last(&other);
+                assert!(
+                    (slower - times).abs() < 0.01,
+                    "{name}: {slower}, not {times}"
+                );
+                let keys = |timeline: &Timeline| -> Vec<u8> {
+                    timeline.notes().iter().map(|note| note.key).collect()
+                };
+                assert_eq!(keys(&own), keys(&other), "{name}, {times} as fast");
+                let found = fingers(other.notes());
+                let count = found.iter().zip(&wanted).filter(|(a, b)| a != b).count();
+                if count > 0 {
+                    changed.push(format!("{name}, {times} as fast: {count}"));
+                }
+            }
+            // Each note let go a little earlier.
+            let mut shorter = own.notes().to_vec();
+            for note in &mut shorter {
+                note.off_ms -= 0.05 * (note.off_ms - note.on_ms);
+            }
+            let found = fingers(&shorter);
+            let count = found.iter().zip(&wanted).filter(|(a, b)| a != b).count();
+            if count > 0 {
+                changed.push(format!("{name}, let go early: {count}"));
+            }
+        }
+        assert!(changed.is_empty(), "fingers changed: {changed:#?}");
+    }
+
+    #[test]
     fn the_fingers_the_published_pieces_write_are_found_as_often_as_before() {
         let cache = tempfile::tempdir().unwrap();
         let engraver = Engraver::start(Some(cache.path().join("gamme")));
@@ -1199,7 +1451,7 @@ mod tests {
         assert_in_order(&fingering);
 
         // Tuned on, then kept apart; single notes, then chords.
-        let least = [72., 80., 59.8, 64.8];
+        let least = [73.3, 83., 59.8, 68.];
         assert!(
             percents
                 .iter()
@@ -1207,60 +1459,5 @@ mod tests {
                 .all(|(found, least)| *found >= least),
             "at least {least:?} %, found {percents:?}"
         );
-    }
-
-    /// `score` with each tempo `times` as fast.
-    fn at_speed(score: &str, times: f64) -> String {
-        let mut parts = score.split("tempo=\"");
-        let mut out = parts.next().unwrap().to_string();
-        for part in parts {
-            let (tempo, rest) = part.split_once('"').unwrap();
-            let tempo = tempo.parse::<f64>().unwrap() * times;
-            out += &format!("tempo=\"{tempo}\"{rest}");
-        }
-        out
-    }
-
-    #[test]
-    fn dump_the_notes() {
-        let cache = tempfile::tempdir().unwrap();
-        let engraver = Engraver::start(Some(cache.path().join("gamme")));
-        let mut out = std::io::stderr();
-        for name in TUNED_ON.iter().chain(&KEPT_APART).chain([&HEAVIEST]) {
-            let bytes = std::fs::read(here("pieces/scores").join(name)).unwrap();
-            let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
-            let score = String::from_utf8(score).unwrap();
-            for times in [1., 0.5, 0.8, 1.5, 2.] {
-                if times != 1. && (!score.contains("tempo=\"") || *name == HEAVIEST) {
-                    continue;
-                }
-                let engraved = engraver
-                    .engrave_score(Kind::MusicXml, at_speed(&score, times))
-                    .unwrap();
-                let timeline =
-                    Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
-                        .unwrap()
-                        .with_fingers(&engraved.fingers);
-                let hidden = suggested(timeline.notes());
-                writeln!(out, "\nDUMP {name} {times}").unwrap();
-                for (chunk, notes) in timeline.notes().chunks(20).enumerate() {
-                    let mut line = String::from("NOTES");
-                    for (index, note) in notes.iter().enumerate() {
-                        line += &format!(
-                            " {},{},{},{},{},{},{},{}",
-                            note.key,
-                            note.on_ms,
-                            note.off_ms,
-                            u8::from(note.hand == Hand::Left),
-                            note.element.map_or(-1, i64::from),
-                            note.measure,
-                            timeline.finger(note).unwrap_or(0),
-                            hidden.finger(chunk * 20 + index).map_or(0, Finger::number),
-                        );
-                    }
-                    writeln!(out, "{line}").unwrap();
-                }
-            }
-        }
     }
 }

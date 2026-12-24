@@ -77,4 +77,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/verovio-libs
           key: ${{ steps.verovio.outputs.key }}
-      - run: cargo test --locked --bin gamme fingering::tests -- --nocapture --test-threads 1
+      - name: The new tests on the old code
+        run: |
+          cp src/fingering.rs "$RUNNER_TEMP/new.rs"
+          cp proofs/old.rs src/fingering.rs
+          if cargo test --locked --bin gamme fingering::tests -- --test-threads 1; then exit 1; fi
+          cp "$RUNNER_TEMP/new.rs" src/fingering.rs
+      - name: The new tests on the new code
+        if: always()
+        run: cargo test --locked --bin gamme fingering::tests -- --test-threads 1
+      - name: Each rule broken
+        run: python3 proofs/proofs.py
