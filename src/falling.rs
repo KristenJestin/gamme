@@ -2155,14 +2155,13 @@ fn paint(
         let at = if rests {
             let letter = (key % 12, covered(key));
             let known = resting.iter().position(|(of, _)| *of == letter);
-            let known = known.unwrap_or_else(|| {
+            known.unwrap_or_else(|| {
                 let (text, weight) = (key_name(key, names), FontWeight::MEDIUM);
                 let ink = if letter.1 { night } else { look.name };
                 let name = Lettering::new(&style, text, NAME_TEXT, weight, ink, window);
                 resting.push((letter, name));
                 resting.len() - 1
-            });
-            known
+            })
         } else {
             let (text, size) = (key_name(key, names), layout.name_lit(names));
             let ink = Look::ink_on(color);
