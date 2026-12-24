@@ -39,7 +39,8 @@ given, and the code is 0.
 ## Catching up
 
 A program that was not running finds everything again with `gamme history --json`, then with `--since`
-and the `next` of the answer before. `gamme sessions` takes and gives the same.
+and the `next` of the answer before. `gamme sessions` takes and gives the same; a `next` is for the
+command that gave it, with the same `--piece`.
 
 - `--since` gives **what was played at that moment or after, and what was written since**: a session is
   written a little after it is played, and longer after when a write failed. A session still recorded is
@@ -83,17 +84,20 @@ percents. The text without `--json` is for people, and may change.
 | `session` | A session, with the keys of `gamme sessions`. `at` is when it began |
 | `run` | A run to the end of the piece: `piece`, `title`, the keys of a run (see `gamme progress show`), and `session`, `hands` and `bars` |
 | `best` | That run set the best score of its speed: `piece`, `title`, `speed`, `score`, and `before`, the one it beat |
-| `stars` | That run gave the piece more stars: `piece`, `title`, `stars`, `before` |
+| `stars` | That run gave the piece more stars: `piece`, `title`, `stars`, and `before`, `null` for none |
 | `day` | A day with a goal: `date`, `played_ms`, `minutes` (its goal, `null` for none), `reached`. `at` is `null`, and it is put at the end of the day |
 
 - **The session of a run** is told by the time it ended, as it is not kept with the run: from the start
-  of the session to a minute after its last note. When two sessions may have it, or none, `session`,
-  `hands` and `bars` are `null`. So they are for a run after the computer slept during its session.
+  of the session to a minute after its last line. When two sessions may have it, or none, `session`,
+  `hands` and `bars` are `null`.
 - `hands` (`right`, `left`, `both`) and `bars` (those something was judged in) come from the notes the
-  session recorded; `null` too when it does not say which run it was.
+  session recorded. They are `null` too when it does not say which run it was: the computer slept, or
+  its clock was set, during the session, or its file was written again since (a copy). A run paused for
+  half an hour goes on in another session, which has only the bars played from there.
 - `best` and `stars` are the runs kept, added again as the window adds them. When some may be gone (a
-  piece has 200, or some are of an older Gamme), only the best scores and the stars there are now are
-  given, with the first run kept that has them, and `before` is `null`.
+  piece has 200, or some are of an older Gamme), no `stars` is given, and `best` is only the best score
+  there is now of each speed, with the first run kept that has it: one that is gone may have had the
+  same. `before` is `null` then.
 
 `next` is what to give `--since` next time, in ms. `undated` is what the history has no time for:
 `kinds`, the names `gamme progress show` gives them (`steps`, `reading`), `command`, that command, and

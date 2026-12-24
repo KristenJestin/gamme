@@ -1016,7 +1016,7 @@ fn runs_told(
     for (n, run) in progress.history.iter().enumerate() {
         let session = history::session_of(&spans, run.at).map(|it| it.name.as_str());
         let file = recorded.iter().find(|it| Some(it.file.as_str()) == session);
-        let way = file.and_then(|it| history::way(it.session.as_ref().ok()?, run.at));
+        let way = file.and_then(|it| history::way(it.session.as_ref().ok()?, it.written, run.at));
         // Two runs are not the same one of a session.
         let one = way.as_ref().map(|way| (session, way.run));
         let way = way.filter(|_| one != before);

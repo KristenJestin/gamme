@@ -26,6 +26,10 @@ const BACK: u64 = 60_000;
 /// the end of its last notes.
 const ENDS_WITHIN: u64 = 60_000;
 
+/// How long after its last line was told a session is written, in ms: every two seconds, unless it could
+/// not be.
+const SAVED_WITHIN: u64 = 10_000;
+
 /// When a file was last written, in ms since the epoch; none when that cannot be said.
 pub fn written(path: &Path) -> Option<u64> {
     let at = fs::metadata(path).ok()?.modified().ok()?;
@@ -126,9 +130,13 @@ pub struct Way {
     pub bars: Vec<String>,
 }
 
-/// How the run that ended at `ended` (seconds since the epoch) was played; none when the session does not
-/// say which it was.
-pub fn way(session: &Session, ended: u64) -> Option<Way> {
+/// How the run that ended at `ended` (seconds since the epoch) was played; none when the session, last
+/// `written` then, does not say which it was.
+pub fn way(session: &Session, written: Option<u64>, ended: u64) -> Option<Way> {
+    // Its times leave out those the computer slept, and do not follow a clock that is set: they say
+    // nothing of when a run was then, and its last write is not when its last line was told.
+    let last = session.started.saturating_add(session.length);
+    written.filter(|written| written.abs_diff(last) <= SAVED_WITHIN)?;
     let ended = ended.saturating_mul(1_000).saturating_sub(session.started);
     let judged = || session.notes.iter().filter(|note| note.grade.is_some());
     // It is kept to the second: what was struck within that one may be the next run's.
@@ -139,9 +147,10 @@ pub fn way(session: &Session, ended: u64) -> Option<Way> {
     let run = runs.pop_first().filter(|_| runs.is_empty())?;
 
     let its = || judged().filter(|note| note.run == run);
-    let last = its().map(|note| note.at).max()?;
-    let settings = session.settings.iter().filter(|(at, _)| *at <= last);
-    let hands = settings.last()?.1.hands;
+    // Other hands are another run: those of its first note are its own.
+    let first = its().map(|note| note.at).min()?;
+    let mut settings = session.settings.iter().filter(|(at, _)| *at <= first);
+    let hands = settings.next_back()?.1.hands;
     // A bar that is repeated is the same one each time.
     let written = &session.about.written;
     let first = |measure: u32| {
@@ -201,7 +210,8 @@ pub fn won(progress: &Progress) -> Vec<(usize, Won)> {
         }
     }
     // Runs are gone past the last ones, and older versions kept less of them: which beat what is not known
-    // then. The best there is now is that of the first run that has it.
+    // then. The best score there is now is given to the first run kept that has it. Stars are not: many
+    // runs earn as many.
     let all = runs.len() < HISTORY
         && progress.trouble().is_none()
         && runs.iter().all(|run| run.both.is_some());
@@ -218,13 +228,7 @@ pub fn won(progress: &Progress) -> Vec<(usize, Won)> {
             *before = None;
             now == Some(&*score)
         }
-        Won::Stars { stars, before } => {
-            if all && again.stars == progress.stars {
-                return true;
-            }
-            *before = None;
-            *stars == progress.stars
-        }
+        Won::Stars { .. } => all && again.stars == progress.stars,
     });
     won
 }
@@ -232,6 +236,57 @@ pub fn won(progress: &Progress) -> Vec<(usize, Won)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::judge::Grade;
+    use crate::sessions::{Note, Setting};
+
+    /// Two runs: bar 1 with the right hand, for a minute, then bar 2 with the left one.
+    #[test]
+    fn a_run_is_told_by_its_time_unless_the_clock_does_not_say() {
+        let note = |at: u64, run: u32| Note {
+            at,
+            key: 60,
+            velocity: None,
+            measure: run,
+            run,
+            pass: 0,
+            ms: 0,
+            hand: None,
+            grade: Some(Grade::Missed),
+            offset: None,
+        };
+        let setting = |hands: Playing| Setting {
+            hands,
+            speed: 50,
+            wait: false,
+            piano: true,
+            looped: Vec::new(),
+            step: None,
+        };
+        let session = Session {
+            started: 1_000_000,
+            settings: vec![
+                (0, setting(Playing::Right)),
+                (60_000, setting(Playing::Left)),
+            ],
+            notes: vec![note(1_000, 0), note(60_000, 0), note(69_500, 1)],
+            length: 69_500,
+            ..Session::default()
+        };
+        let told = |written: u64, ended: u64| {
+            let way = way(&session, Some(written), ended)?;
+            Some((way.run, way.hands, way.bars.join(" ")))
+        };
+        let written = 1_072_000;
+        let first = (0, Playing::Right, "1".to_owned());
+        assert_eq!(told(written, 1_061), Some(first));
+        let second = (1, Playing::Left, "2".to_owned());
+        assert_eq!(told(written, 1_071), Some(second));
+        // The last note of a run and the first one of the next in the same second.
+        assert_eq!(told(written, 1_069), None);
+        // The computer slept ten minutes meanwhile.
+        assert_eq!(told(written + 600_000, 1_061), None);
+        assert_eq!(way(&session, None, 1_061), None);
+    }
 
     #[test]
     fn only_the_locks_held_on_whole_files_are_read() {

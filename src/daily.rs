@@ -102,7 +102,7 @@ impl Day {
     /// When it is over, in seconds since the epoch, where the computer is now.
     fn ended(self) -> i64 {
         let at = (self.0 + 1) * 24 * 60 * 60 + DAY_ENDS;
-        at - ahead(at)
+        at - ahead(at - ahead(at))
     }
 
     /// The Monday of its week.
