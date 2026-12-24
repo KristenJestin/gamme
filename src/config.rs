@@ -63,6 +63,10 @@ pub struct Settings {
     pub effects: Effects,
     /// How the notes are named: C D E until do ré mi is chosen.
     pub note_names: NoteNames,
+    /// Whether the keys of a piece's piano carry their names: they do until he hides them. A value
+    /// that is not yes or no is yes, what who never chose sees.
+    #[serde(skip_serializing, deserialize_with = "shown_or_not")]
+    pub key_names: bool,
     /// Whether Gamme looks for a new version by itself (`updates.rs`). Missing, it does; a value
     /// that is not yes or no is no: nothing is asked of the network on a doubt.
     #[serde(default = "yes", deserialize_with = "yes_or_no")]
@@ -86,6 +90,7 @@ impl Default for Settings {
             latency_ms: 0,
             effects: Effects::default(),
             note_names: NoteNames::default(),
+            key_names: false,
             check_updates: true,
             extra: Map::new(),
             unread: Vec::new(),
@@ -130,7 +135,19 @@ fn yes_or_no<'de, D: serde::Deserializer<'de>>(read: D) -> Result<bool, D::Error
     Ok(Value::deserialize(read)?.as_bool().unwrap_or(false))
 }
 
+fn shown_or_not<'de, D: serde::Deserializer<'de>>(read: D) -> Result<bool, D::Error> {
+    match Value::deserialize(read)? {
+        Value::String(_) => Err(serde::de::Error::custom("not yes or no")),
+        value => Ok(value.as_bool().unwrap_or(false)),
+    }
+}
+
 impl Settings {
+    /// How the keys of a piece's piano are named; none when their names are hidden.
+    pub fn names_on_keys(&self) -> Option<NoteNames> {
+        Some(self.note_names)
+    }
+
     /// What `key` holds now, as it is written in the file.
     fn written(&self, key: &str) -> Option<Value> {
         match key {
@@ -463,6 +480,62 @@ mod tests {
         save(&config.0, &settings).unwrap();
         let text = std::fs::read_to_string(file(&config.0)).unwrap();
         assert!(text.contains("\"note_names\": \"numbers\""), "{text}");
+    }
+
+    #[test]
+    fn the_names_on_the_keys_are_kept_shown_or_hidden_as_chosen() {
+        let config = Temp::new("key-names");
+        for shown in [true, false] {
+            let chosen = Settings {
+                key_names: shown,
+                ..Settings::default()
+            };
+            save(&config.0, &chosen).unwrap();
+            assert_eq!(read(&config.0).unwrap().key_names, shown);
+        }
+    }
+
+    #[test]
+    fn settings_kept_before_the_names_on_the_keys_could_be_hidden_show_them() {
+        let config = Temp::new("key-names-before");
+        std::fs::create_dir_all(&config.0).unwrap();
+        std::fs::write(file(&config.0), r#"{"piano":"grand","touch":"heavy"}"#).unwrap();
+        let settings = read(&config.0).unwrap();
+        assert_eq!(
+            (settings.piano.as_str(), settings.touch),
+            ("grand", Touch::Heavy)
+        );
+        assert!(settings.key_names);
+    }
+
+    #[test]
+    fn a_damaged_choice_of_the_names_on_the_keys_loses_no_other_setting() {
+        let config = Temp::new("key-names-damaged");
+        std::fs::create_dir_all(&config.0).unwrap();
+        for damaged in [r#""maybe""#, "3", "null", "[false]"] {
+            let text = format!(r#"{{"piano":"grand","latency_ms":42,"key_names":{damaged}}}"#);
+            std::fs::write(file(&config.0), text).unwrap();
+            let kept = read(&config.0).map(|settings| (settings.piano, settings.latency_ms));
+            assert_eq!(kept, Ok(("grand".to_owned(), 42)), "{damaged}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_choice_of_the_names_on_the_keys_shows_them() {
+        let config = Temp::new("key-names-damaged-shown");
+        std::fs::create_dir_all(&config.0).unwrap();
+        std::fs::write(file(&config.0), r#"{"key_names":3}"#).unwrap();
+        assert!(read(&config.0).unwrap().key_names);
+    }
+
+    #[test]
+    fn a_damaged_choice_of_the_names_on_the_keys_is_written_back_as_it_was() {
+        let config = Temp::new("key-names-written-back");
+        std::fs::create_dir_all(&config.0).unwrap();
+        std::fs::write(file(&config.0), r#"{"key_names":3}"#).unwrap();
+        let settings = read(&config.0).unwrap();
+        save(&config.0, &settings).unwrap();
+        assert_eq!(kept_file(&config.0)["key_names"], 3);
     }
 
     #[test]

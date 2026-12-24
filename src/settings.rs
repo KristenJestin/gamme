@@ -877,6 +877,12 @@ impl SettingsPage {
                 this.update(cx, |this, cx| this.choose_effects(on, cx)).ok();
             },
         );
+        let key_names = switch(
+            "settings-key-names",
+            self.settings.key_names,
+            !self.read,
+            |_, _, _| {},
+        );
         Group::new("settings-on-screen", "On screen")
             .child(Row::new("settings-colours", "Colours", line).control(colours))
             .child(
@@ -890,6 +896,7 @@ impl SettingsPage {
                 )
                 .control(effects),
             )
+            .child(Row::new("settings-key-names-row", "", "").control(key_names))
     }
 
     /// The daily goal, where it is found again once refused or turned off.
@@ -1310,6 +1317,60 @@ mod tests {
         cx.run_until_parked();
         assert!(!updates.read_with(cx, |updates, _| updates.checks()));
         assert!(!config::read(&kept).unwrap().check_updates);
+    }
+
+    #[gpui_kit::test]
+    fn the_names_on_the_piano_keys_are_hidden_then_shown_and_kept_so(cx: &mut TestAppContext) {
+        let _saves = SAVES.lock();
+        let folder = tempfile::tempdir().unwrap();
+        let kept = folder.path().join("config");
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        let chosen = [(); 2].map(|()| {
+            cx.update(|window, cx| window.click("settings-key-names", cx));
+            cx.run_until_parked();
+            config::read(&kept).unwrap().key_names
+        });
+        assert_eq!(chosen, [false, true]);
+    }
+
+    #[gpui_kit::test]
+    fn the_names_on_the_piano_keys_are_said_in_plain_words(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        let words = [
+            "Names on the piano keys",
+            "Shown around the keys of your piece.",
+        ];
+        assert_eq!(words.map(|words| says(cx, words)), [true, true]);
+    }
+
+    #[gpui_kit::test]
+    fn the_names_on_the_piano_keys_come_after_the_note_names(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        let mut rows = [
+            "settings-effects-row",
+            "settings-key-names-row",
+            "settings-names-row",
+        ];
+        cx.update(|window, _| {
+            rows.sort_by(|&a, &b| {
+                let top = |id: &'static str| f32::from(window.find(id).bounds().top());
+                top(a).total_cmp(&top(b))
+            });
+        });
+        let wanted = [
+            "settings-names-row",
+            "settings-key-names-row",
+            "settings-effects-row",
+        ];
+        assert_eq!(rows, wanted);
     }
 
     /// What the play screen turned off is off here too, though the file does not say so yet.

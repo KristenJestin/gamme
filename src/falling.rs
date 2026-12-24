@@ -896,6 +896,16 @@ thread_local! {
     static LETTERED: RefCell<Vec<Lettered>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The names of keys the last frame wrote.
+#[cfg(test)]
+pub fn key_names_written() -> Vec<SharedString> {
+    let names = |text: &SharedString| KEY_NAMES.iter().flatten().any(|name| name == text);
+    LETTERED.with_borrow(|written| {
+        let texts = written.iter().map(|written| written.text.clone());
+        texts.filter(names).collect()
+    })
+}
+
 /// A text of the guide, ready to be written, as many times as wanted.
 struct Lettering {
     line: ShapedLine,
@@ -1059,7 +1069,7 @@ pub fn keys(
     let nothing = Timeline::new(Vec::new(), Vec::new(), 0.);
     let flashes = Flashes::default();
     let guide = Guide {
-        names: Some(names),
+        names: Some(names).filter(|_| false),
         ..Guide::default()
     };
     let keys = canvas(
