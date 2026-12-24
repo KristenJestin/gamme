@@ -64,3 +64,7 @@ tempfile = "3"
 
 [profile.release]
 strip = true
+
+# To measure a pose optimised, in this commit alone.
+[profile.dev.package.gamme]
+opt-level = 3
