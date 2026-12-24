@@ -3160,20 +3160,18 @@ mod tests {
                 "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name>Piano</part-name></score-part></part-list><part id=\"P1\"><measure number=\"1\">{COUNTED}{start}{half}{middle}{half}{last}</measure></part></score-partwise>"
             )
         };
-        // An MEI may say it before any measure, and another in the first one.
-        let mei = |tempo: &str, first: &str| {
+        // An MEI may say it before any measure.
+        let mei = |tempo: &str| {
             format!(
-                r#"<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0"><meiHead><fileDesc><titleStmt><title>Dance</title></titleStmt><pubStmt/></fileDesc></meiHead><music><body><mdiv><score><scoreDef meter.count="4" meter.unit="4" midi.bpm="{tempo}"><staffGrp><staffDef n="1" lines="5" clef.shape="G" clef.line="2"/></staffGrp></scoreDef><section><measure n="1"><staff n="1"><layer n="1"><note pname="c" oct="4" dur="2"/><note pname="c" oct="4" dur="2"/></layer></staff>{first}</measure></section></score></mdiv></body></music></mei>"#
+                r#"<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0"><meiHead><fileDesc><titleStmt><title>Dance</title></titleStmt><pubStmt/></fileDesc></meiHead><music><body><mdiv><score><scoreDef meter.count="4" meter.unit="4" midi.bpm="{tempo}"><staffGrp><staffDef n="1" lines="5" clef.shape="G" clef.line="2"/></staffGrp></scoreDef><section><measure n="1"><staff n="1"><layer n="1"><note pname="c" oct="4" dur="2"/><note pname="c" oct="4" dur="2"/></layer></staff></measure></section></score></mdiv></body></music></mei>"#
             )
         };
-        let ordinary = r#"<tempo staff="1" tstamp="1" midi.bpm="60">slow</tempo>"#;
         let mut wrong = Vec::new();
         for tempo in ["0.01", "3", "1000000000", "100000000000000000000"] {
             for (place, score) in [
                 ("first", score(&sound(tempo), "")),
                 ("inside", score("", &sound(tempo))),
-                ("before the measures", mei(tempo, "")),
-                ("before another", mei(tempo, ordinary)),
+                ("before the measures", mei(tempo)),
             ] {
                 let played = played_or_why(score);
                 if !matches!(&played, Err(why) if why.contains("tempo")) {
@@ -3211,6 +3209,9 @@ mod tests {
         };
         let single = read(&format!("{}C", "-".repeat(18_000)));
         let several = read(&format!("{}C", "2-".repeat(9_000)));
+        // Temporary, for #234: said past the capture of the tests' output.
+        let said = format!("SILENCES READ: {several:?}, and {single:?} for single ones\n");
+        std::io::Write::write_all(&mut std::io::stderr(), said.as_bytes()).unwrap();
         assert!(
             several < single * 2,
             "{several:?}, and {single:?} for single ones"
