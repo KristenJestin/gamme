@@ -2987,12 +2987,12 @@ mod tests {
     };
 
     use super::{
-        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Guide, HandsOver, KEY_CONTRAST,
-        LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT, NAME_TEXT,
-        PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST, Said, Seam, Stretch,
-        TIPS, WRITTEN, Written, bars_on, beam_fill, faded, falling, hand_fill, judged, key_fill,
-        lit_from_above, note_fill, notes_on, outline, quiet_fill, unrolled, word_place, word_tall,
-        word_under,
+        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Fading, Guide, HandsOver,
+        KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT,
+        NAME_TEXT, PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST, Said, Seam,
+        Stretch, TIPS, WRITTEN, Written, bars_on, beam_fill, faded, faded_over, falling, hand_fill,
+        judged, key_fill, lit_from_above, note_fill, notes_on, outline, quiet_fill, unrolled,
+        word_place, word_tall, word_under,
     };
     use crate::aid;
     use crate::clock::{Clock, Spans};
