@@ -124,6 +124,13 @@ pub struct Transport {
     _refresh: Task<()>,
 }
 
+/// The sessions not all written yet, each closed once it is: they outlive the piece, and the app
+/// quitting waits for them.
+#[derive(Default)]
+struct Unwritten(Vec<async_channel::Receiver<()>>);
+
+impl Global for Unwritten {}
+
 /// A run ended and its end was made: said once, for the play screen to keep it with the piece
 /// (`progress.rs`).
 pub struct Ended(pub Summary);
@@ -252,20 +259,21 @@ impl Transport {
         };
         match Recorder::start(store, about, self.setting()) {
             Ok(recorder) => {
-                let over = recorder.over();
+                if !cx.has_global::<Unwritten>() {
+                    App::on_app_quit(cx, |cx| {
+                        let left = std::mem::take(&mut cx.default_global::<Unwritten>().0);
+                        async move {
+                            for over in left {
+                                over.recv().await.ok();
+                            }
+                        }
+                    })
+                    .detach();
+                }
+                let left = &mut cx.default_global::<Unwritten>().0;
+                left.retain(|over| !over.is_closed());
+                left.push(recorder.over());
                 self.recorder = Some(recorder);
-                let written = over.clone();
-                let quit = App::on_app_quit(cx, move |_| {
-                    let written = written.clone();
-                    async move {
-                        written.recv().await.ok();
-                    }
-                });
-                cx.spawn(async move |_, _| {
-                    let _quit = quit;
-                    over.recv().await.ok();
-                })
-                .detach();
             }
             Err(error) => eprintln!("gamme: what is played is not recorded: {error}"),
         }
