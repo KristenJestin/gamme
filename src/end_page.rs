@@ -539,6 +539,8 @@ impl EndPage {
                 stars.title, stars.line
             )))
             .min_w_0()
+            // Two lines of about one length, rather than a word alone on the second.
+            .max_w(px(480.))
             .text_left()
             .child(
                 div()
