@@ -2103,6 +2103,27 @@ mod tests {
     }
 
     #[test]
+    fn a_session_over_makes_room_while_a_program_being_started_holds_its_file() {
+        let (_home, mut store) = store();
+        store.most = 1;
+        let mut told = Told::to(&store, ID, HOUR);
+        told.note(0, note(60, 0, Some(Hand::Right), Some(Grade::Perfect)));
+        told.save();
+        // What a program being started has of every open file until it runs: the same file, and so
+        // the same lock.
+        let copy = told.writer.open.as_ref().unwrap().file.try_clone().unwrap();
+        // Still recorded, it is kept.
+        session(&store, ID, 2 * HOUR, 3);
+        assert_eq!(past(&store, ID).sessions[0].counts.right, 1);
+        drop(told);
+        session(&store, ID, 3 * HOUR, 4);
+        let left = past(&store, ID).sessions;
+        let right: Vec<_> = left.iter().map(|it| it.counts.right).collect();
+        assert_eq!(right, [4], "only the last session is left");
+        drop(copy);
+    }
+
+    #[test]
     fn a_piece_s_sessions_are_erased_and_nothing_else() {
         let (home, store) = store();
         let progress = crate::progress::Store::at(&home.path().join("state/gamme"));
