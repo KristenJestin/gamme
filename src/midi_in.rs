@@ -296,17 +296,20 @@ impl Hub {
             return;
         }
         let down = value >= PEDAL_DOWN;
-        self.shared =
-            self.shared || self.holder.is_some() && holder.is_some_and(|_| holder != self.holder);
+        self.shared = down && (self.shared || self.holder.is_some() && holder != self.holder);
         self.pedal = value;
         self.holder = holder;
         let from = holding.map_or(moved, |c| &c.port);
         if let Some((_, keys)) = &self.keys {
             keys.pedal(Pedal { value, at }, from);
         }
+        if down {
+            return;
+        }
+        // Up on all, even where it rests above 0.
         for left in self.left.iter_mut().filter(|left| left.waits) {
-            left.waits = down;
-            left.keys.pedal(Pedal { value, at }, from);
+            left.waits = false;
+            left.keys.pedal(Pedal { value: 0, at }, from);
         }
     }
 
@@ -326,8 +329,7 @@ impl Hub {
         }
         self.gone.clear();
         self.left.retain(|left| left.waits);
-        let last = self.connections.last().map(|c| c.serial);
-        let other = |c: &Listened| c.pedal >= PEDAL_DOWN && Some(c.serial) != last;
+        let other = |c: &Listened| c.pedal >= PEDAL_DOWN && Some(c.serial) != self.holder;
         let several = self.shared || self.connections.iter().any(other);
         self.shared = false;
         let Some((id, keys)) = self.keys.take() else {
@@ -461,6 +463,7 @@ impl MidiIn {
             // One that comes back before it was told the pedal is up goes on from there.
             if let Some(back) = hub.left.iter().position(|l| Arc::ptr_eq(&l.keys, &keys)) {
                 hub.left.remove(back);
+                hub.shared = true;
             }
         }
         // A pedal held already is told, from the keyboard that holds it.
@@ -504,7 +507,7 @@ impl Drop for Attached {
         if hub.keys.as_ref().is_some_and(|(id, _)| *id == self.id) {
             hub.keys = None;
         }
-        hub.left.retain(|left| left.id != self.id || left.waits);
+        hub.left.retain(|left| left.id != self.id);
     }
 }
 
