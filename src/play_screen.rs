@@ -2362,6 +2362,11 @@ impl PlayScreen {
         self.opening.clone()
     }
 
+    #[cfg(test)]
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
     /// Whether it goes back to the piece's page rather than home.
     pub fn set_from_page(&mut self, from_page: bool) {
         self.from_page = from_page;
@@ -3711,9 +3716,10 @@ mod tests {
     use crate::score::Score;
     use crate::score_view::{LitInk, Playhead as _, ScoreView};
     use crate::screens::Screens;
+    use crate::screens::testing::at_home;
     use crate::sessions;
     use crate::settings;
-    use crate::shelf::Shelf;
+    use crate::shelf::{Play, Shelf};
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::spelling::{self, NoteNames};
     use crate::timeline::{Hand, Note, PartHand, Timeline};
@@ -4448,6 +4454,11 @@ mod tests {
 
         /// The piece on the window's own screens, the home screen behind it.
         fn over_home(self) -> OverHome<'a> {
+            self.over(false)
+        }
+
+        /// [`Table::over_home`], or over the piece's own `page`, which is over it.
+        fn over(self, page: bool) -> OverHome<'a> {
             let Table {
                 screen,
                 store,
@@ -4456,20 +4467,30 @@ mod tests {
                 home,
             } = self;
             let library = Library::at(home.path().join("library"));
+            let listing = library.list().remove(0);
             let kept = store.clone();
             let shelf = cx.new(|cx| Shelf::with(Some(library), None, Some(kept), cx));
             let updates = cx.new(|cx| Updates::new(None, None, false, cx));
             let ports = Arc::new(FakePorts::new(&[], &[]));
             let midi_in = MidiIn::start(ports.clone(), || None);
             let (piece, listed) = (screen.downgrade(), shelf.clone());
-            cx.update(|window, cx| {
+            let mut screen = Some(screen);
+            let screens = cx.update(|window, cx| {
                 window.replace_root(cx, |window, cx| {
                     let mut screens = Screens::with(listed, updates, ports, midi_in, window, cx);
-                    screens.show(screen, window, cx);
+                    if let Some(screen) = screen.take_if(|_| !page) {
+                        screens.show(screen, window, cx);
+                    }
                     screens
                 })
             });
             cx.run_until_parked();
+            if let Some(screen) = screen {
+                shelf.update(cx, |_, cx| cx.emit(Play(listing)));
+                cx.run_until_parked();
+                screens.update_in(cx, |screens, window, cx| screens.show(screen, window, cx));
+                cx.run_until_parked();
+            }
             OverHome {
                 piece,
                 shelf,
@@ -4675,6 +4696,30 @@ mod tests {
             leave(self);
             self.cx.run_until_parked();
             assert!(self.piece.upgrade().is_none(), "the screen is gone");
+        }
+
+        /// Clicks once what unfolds or fades in has.
+        fn click(&mut self, id: &'static str) {
+            self.settle();
+            self.cx.update(|window, cx| window.click(id, cx));
+            self.settle();
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..4 {
+                self.cx.executor().advance_clock(Duration::from_millis(500));
+                self.cx.update(|window, _| window.refresh());
+                self.cx.run_until_parked();
+            }
+        }
+
+        fn has(&mut self, id: &'static str) -> bool {
+            self.cx.update(|window, _| window.try_find(id).is_some())
+        }
+
+        fn says(&mut self, words: &str) -> bool {
+            self.cx
+                .update(|window, _| !window.find_all_by_label(words).is_empty())
         }
 
         /// The piece's stars, as the home screen has them.
@@ -5630,6 +5675,71 @@ mod tests {
             let piece = over.piece.upgrade().unwrap();
             piece.update(over.cx, |screen, cx| screen.leave(cx));
         });
+    }
+
+    /// A whole run is over and not written yet, the piece opened from its `page` or from the home
+    /// screen. Another touch is chosen over it, so that it is opened again, and it is left: the run
+    /// written then, its stars are there.
+    fn new_stars_once_opened_again(cx: &mut TestAppContext, page: bool) {
+        let mut table = Table::open(cx, &[], true);
+        on_his_own(&mut table, Playing::Both);
+        table.press("space");
+        table.tick();
+        table.prepared();
+        table.play_on(|_| {});
+        let hold = table.hold_saves();
+        table.tick();
+        let ended = table.screen.read_with(table.cx, |screen, _| screen.runs);
+        assert_eq!(ended, 1, "the run is over");
+
+        let mut over = table.over(page);
+        // As high as the settings' page, whose rows are reached without scrolling.
+        over.cx.simulate_resize(size(px(1_100.), px(4_000.)));
+        over.left(|over| {
+            let piece = over.piece.upgrade().unwrap();
+            piece.update(over.cx, |screen, cx| screen.go_to(Open::Connect, cx));
+            drop(piece);
+            over.click("connect-settings");
+            over.click("settings-touch");
+            over.click("settings-touch-heavy");
+            for _ in 0..2 {
+                over.cx.simulate_keystrokes("escape");
+                over.cx.run_until_parked();
+            }
+        });
+        assert!(over.has("play-back"), "the piece is opened again");
+        over.cx.simulate_keystrokes("escape");
+        over.settle();
+        assert!(!over.has("play-back"), "and left");
+        assert_eq!(over.stars(), 0, "read before the run is written");
+        let star = "Whole piece at half speed";
+        assert_eq!(over.says(star), page);
+
+        drop(hold);
+        over.settle();
+        let kept = over.store.load(&over.id);
+        assert_eq!(kept.history.len(), 1, "the run is lost");
+        assert!(kept.stars > 0, "it earned some");
+        assert_eq!(over.stars(), kept.stars, "the old stars are shown");
+        assert_eq!(over.says(&format!("{star}, earned")), page);
+    }
+
+    #[gpui_kit::test]
+    fn the_stars_of_a_run_are_at_home_though_the_piece_was_opened_again(cx: &mut TestAppContext) {
+        let test = "the_stars_of_a_run_are_at_home_though_the_piece_was_opened_again";
+        if at_home(&format!("play_screen::tests::{test}")) {
+            new_stars_once_opened_again(cx, false);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_stars_of_a_run_are_on_its_page_though_the_piece_was_opened_again(
+        cx: &mut TestAppContext,
+    ) {
+        let test = "the_stars_of_a_run_are_on_its_page_though_the_piece_was_opened_again";
+        if at_home(&format!("play_screen::tests::{test}")) {
+            new_stars_once_opened_again(cx, true);
+        }
     }
 
     /// The third clean run of the first step is over, and the tick that says so has not come.

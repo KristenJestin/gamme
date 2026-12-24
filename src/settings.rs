@@ -94,10 +94,14 @@ pub fn keep_effects(folder: Option<PathBuf>, on: bool, cx: &mut App) {
         return;
     };
     let turn = ASKED.fetch_add(1, Relaxed) + 1;
+    #[cfg(test)]
+    let held = testing::held(cx);
     cx.spawn(async move |cx| {
         let saved = cx
             .background_executor()
             .spawn(async move {
+                #[cfg(test)]
+                testing::let_go(held).await;
                 write_in_turn(turn, || {
                     let mut settings = config::read(&folder).map_err(std::io::Error::other)?;
                     settings.effects = chosen;
@@ -678,10 +682,16 @@ impl SettingsPage {
         };
         let settings = self.settings.clone();
         let turn = ASKED.fetch_add(1, Relaxed) + 1;
+        #[cfg(test)]
+        let held = testing::held(cx);
         cx.spawn(async move |this, cx| {
             let saved = cx
                 .background_executor()
-                .spawn(async move { write_in_turn(turn, || config::save(&folder, &settings)) })
+                .spawn(async move {
+                    #[cfg(test)]
+                    testing::let_go(held).await;
+                    write_in_turn(turn, || config::save(&folder, &settings))
+                })
                 .await;
             if let Err(error) = saved {
                 this.update(cx, |_, cx| not_kept(&error, cx)).ok();
@@ -991,6 +1001,35 @@ impl Render for SettingsPage {
 pub mod testing {
     use std::sync::Mutex;
 
+    use gpui_kit::{App, Global};
+
+    /// What the writes asked for from now on wait for: its closing.
+    struct Held(async_channel::Receiver<()>);
+
+    impl Global for Held {}
+
+    /// The writes asked for from now on write nothing until what this gives is dropped.
+    pub fn hold_writes(cx: &mut App) -> async_channel::Sender<()> {
+        let (hold, held) = async_channel::bounded(1);
+        cx.set_global(Held(held));
+        hold
+    }
+
+    /// Those asked for from now on are held no more; those asked for before still are.
+    pub fn hold_no_more(cx: &mut App) {
+        cx.remove_global::<Held>();
+    }
+
+    pub(super) fn held(cx: &App) -> Option<async_channel::Receiver<()>> {
+        cx.try_global::<Held>().map(|held| held.0.clone())
+    }
+
+    pub(super) async fn let_go(held: Option<async_channel::Receiver<()>>) {
+        if let Some(held) = held {
+            held.recv().await.ok();
+        }
+    }
+
     /// Held by each test that keeps settings: the saves are numbered for the whole process, and one
     /// that comes after another test's newer one is not written.
     pub static SAVES: Mutex<()> = Mutex::new(());
@@ -1011,7 +1050,7 @@ mod tests {
         AppContext as _, Entity, SharedString, TestAppContext, VisualTestContext, px, size,
     };
 
-    use super::testing::SAVES;
+    use super::testing::{SAVES, hold_no_more, hold_writes};
     use super::{
         Back, Folders, LISTEN_EVERY, LIT, OpenAbout, OpenConnect, PortInfo, SettingsPage, delay,
         keep_effects, mib, piano_line, port_choice,
@@ -1407,6 +1446,35 @@ mod tests {
         assert!(cx.update(|_, cx| effects::current(cx)).on());
         let kept = config::read(&folder.path().join("config")).unwrap();
         assert!(kept.effects.on());
+    }
+
+    /// Turned off over a piece while what was just changed here is still on its way to the file.
+    #[gpui_kit::test]
+    fn light_and_sparks_switched_as_a_setting_is_written_keep_both(cx: &mut TestAppContext) {
+        let _saves = SAVES.lock();
+        let folder = tempfile::tempdir().unwrap();
+        let kept = folder.path().join("config");
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        let hold = cx.update(|_, cx| hold_writes(cx));
+        choose(cx, "settings-touch", "heavy");
+        let now = config::read(&kept).unwrap();
+        assert_eq!(now.touch, Touch::default(), "on its way");
+
+        cx.update(|_, cx| {
+            hold_no_more(cx);
+            keep_effects(Some(kept.clone()), false, cx);
+        });
+        cx.run_until_parked();
+        drop(hold);
+        cx.run_until_parked();
+        let now = config::read(&kept).unwrap();
+        assert_eq!(
+            (now.touch, now.effects.on()),
+            (Touch::Heavy, false),
+            "one of the two changes is lost"
+        );
     }
 
     #[gpui_kit::test]
