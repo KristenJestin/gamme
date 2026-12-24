@@ -1637,6 +1637,52 @@ mod tests {
         assert!(lost.is_empty(), "it came back as a new piece: {lost:?}");
     }
 
+    /// Its links are left by the first removal: neither another window's, nor that of what an older
+    /// Gamme, which does not know them, added again takes them away.
+    #[test]
+    fn a_repository_removed_more_than_once_leaves_its_links() {
+        let mut lost = Vec::new();
+        for way in ["by two windows", "added since by an older Gamme"] {
+            let world = World::new();
+            world.publish(ADDRESS, &[("1", &score("One"))]);
+            let list = world.add();
+            let id = begin(&world, &score("One")).id;
+            world.library().remove(&id).unwrap();
+            let list = republish(&world, &list, &[("1", &score("One again"))]);
+            world.repositories.remove(&list, Leaving::All).unwrap();
+            if way != "by two windows" {
+                let root = &world.repositories.root;
+                let left = world.files().into_iter();
+                let left: Vec<_> = left.filter(|(path, _)| path.starts_with(root)).collect();
+                let added = world.add();
+                let plain = Repository {
+                    replaced: BTreeMap::new(),
+                    ..added
+                };
+                world.repositories.write_about(&plain).unwrap();
+                for (path, bytes) in left {
+                    fs::write(path, bytes).unwrap();
+                }
+            }
+            world.repositories.remove(&list, Leaving::All).unwrap();
+            if get(&world, &world.add()) != id {
+                lost.push(way);
+            }
+        }
+        assert!(lost.is_empty(), "it came back as a new piece: {lost:?}");
+    }
+
+    #[test]
+    fn a_repository_removed_with_its_progress_leaves_no_link_to_it() {
+        let (world, new, _, id) = got_again();
+        assert_eq!(get(&world, &new), id);
+        world.repositories.remove(&new, Leaving::Nothing).unwrap();
+        assert!(!world.store().has(&id));
+        let files = world.files().into_values();
+        let told = files.filter(|bytes| String::from_utf8_lossy(bytes).contains(&id));
+        assert_eq!(told.count(), 0, "what was erased is still told of");
+    }
+
     /// Two lists both replaced the file that was played, and nothing says which of them the player had
     /// it from: each shows it as begun, and the first one opened, whichever it is, gets it.
     #[test]

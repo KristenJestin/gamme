@@ -2093,6 +2093,47 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_piece_asked_for_on_its_way_does_not_open_once_the_others_are_stopped(
+        cx: &mut TestAppContext,
+    ) {
+        let mut world = World::new();
+        own(&world, &["1", "2"]);
+        // A window reads the list; the web is slow for the next one.
+        shelf(&world, cx);
+        let fast = world.repositories.clone();
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let place = (id.clone(), "1".to_owned());
+        let played = Rc::new(RefCell::new(0));
+        let heard = played.clone();
+        cx.update(|cx| {
+            cx.subscribe(&shelf, move |_, _: &Play, _| *heard.borrow_mut() += 1)
+                .detach();
+        });
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        until(cx, |cx| {
+            shelf.read_with(cx, |it, _| it.fetch(&place) == Some(&Fetch::Getting))
+        });
+        shelf.update(cx, |shelf, cx| {
+            shelf.open(&place, cx);
+            shelf.stop(cx);
+            // Its file was put in place just before the stop: its step comes after.
+            let source = shelf.source(&id).unwrap();
+            let got = fast.download(source, &source.entries()[0], &Cancel::default());
+            let step = Step::Arrived("1".into(), Box::new(got.unwrap()));
+            let number = shelf.job.as_ref().unwrap().number;
+            shelf.stepped(number, id.clone(), step, cx);
+        });
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        assert_eq!(*played.borrow(), 0, "stopped, it opened");
+    }
+
+    #[gpui_kit::test]
     fn a_level_kept_just_after_one_of_its_pieces_was_stopped_has_it_too(cx: &mut TestAppContext) {
         let mut world = World::new();
         own(&world, &["1", "2"]);
