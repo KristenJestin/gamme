@@ -865,7 +865,7 @@ impl Transport {
             Wait::Off => self.latency_ms,
             _ => 0.,
         };
-        let changing = self.passages.moving(played.at, latency_ms, clock);
+        let changing = self.passages.moving(played.at, latency_ms.min(0.), clock);
         let judge = self.judge.as_mut();
         let said = judge.and_then(|judge| judge.key(played, &self.player.clock, changing));
         let judged = self.catch_up(Some(played));

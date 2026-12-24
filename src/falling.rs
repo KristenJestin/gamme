@@ -555,7 +555,7 @@ impl Closing {
         for bar in bars.iter_mut() {
             bar.at = self.drawn(bar.at);
         }
-        bars.retain(|bar| bar.at <= self.position + ahead_ms);
+        bars.retain(|bar| bar.at <= self.position + 2. * ahead_ms);
     }
 
     /// The moment of the line drawn at `drawn`.
