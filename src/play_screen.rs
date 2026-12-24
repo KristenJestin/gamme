@@ -1724,7 +1724,10 @@ impl PlayScreen {
         let position = hand_view::gone_round(ready.clock.position_ms(), &stretches);
         let plays = ready.transport.read(cx).player().wants_to_play();
         let waits = self.asks_keys(ready, cx);
-        let asked = waits.then(|| self.keys_now(ready, cx));
+        // Once the last chord is struck nothing is owed: the hands stay on it, not on the first one.
+        let clock = &ready.transport.read(cx).player().clock;
+        let owes = !plays || clock.owed_at(Instant::now()).is_some();
+        let asked = (waits && owes).then(|| self.keys_now(ready, cx));
         let asked = asked.filter(|(_, keys)| !keys.is_empty());
         let starts = stretches.iter().map(|(from, _)| *from);
         let starts = starts.chain(stretches.is_empty().then_some(0.));
@@ -10383,6 +10386,37 @@ mod tests {
             let has = |hand| tips.iter().any(|(of, _)| *of == hand);
             assert_eq!((has(Hand::Right), has(Hand::Left)), (right, left), "{id}");
         }
+    }
+
+    #[gpui_kit::test]
+    fn once_the_last_note_is_struck_the_hand_stays_on_it(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.click("transport-hands");
+        table.click("hands-right");
+        table.more("more-wait");
+        table.click("transport-play");
+        let last = table.screen.read_with(table.cx, |screen, _| {
+            let State::Ready(ready) = &screen.state else {
+                panic!("no piece");
+            };
+            ready.timeline.notes().last().copied().expect("a note")
+        });
+        let beats = (last.on_ms / 500.).round() as u32;
+        for beat in (1..=beats).filter(|beat| beat % 4 != 0) {
+            table.go_to(f64::from(beat) * 500.);
+            table.strike(72 + (beat % 4) as u8);
+            table.tick();
+        }
+        table.go_to(last.on_ms + 100.);
+        table.settle();
+        assert!(table.playing());
+        let played = table.screen.read_with(table.cx, |screen, _| {
+            let drawn = &screen.hands_over.as_ref().expect("the hands").drawn[0];
+            let fingers = drawn.keys.into_iter().zip(drawn.plays);
+            let played = fingers.filter(|(_, plays)| *plays).map(|(key, _)| key);
+            played.collect::<Vec<_>>()
+        });
+        assert_eq!(played, [Some(75)]);
     }
 
     #[gpui_kit::test]

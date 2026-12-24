@@ -46,6 +46,10 @@ const BAR_MS: f64 = 2_000.;
 const TOGETHER_MS: f64 = 15.;
 const OVERLAP_MS: f64 = 40.;
 
+/// The most semitones between a finger and the thumb that passes under it, a fourth as in a broken chord:
+/// farther, the whole hand goes.
+const PASS_MOST: u8 = 5;
+
 /// The clock and the notes round apart.
 const SLACK_MS: f64 = 1.;
 
@@ -343,6 +347,7 @@ impl Side {
         let pass = before
             .only()
             .zip(after.only())
+            .filter(|((_, was), (_, goes))| was.abs_diff(*goes) <= PASS_MOST)
             .and_then(|((a, was), (b, goes))| {
                 // From the thumb outwards.
                 let outwards = match hand {
@@ -492,7 +497,7 @@ impl Plan {
         stretches: &Stretches,
     ) -> Option<(Move, u8)> {
         let side = self.side(hand);
-        let mut step = side.at(ms, stretches)?;
+        let mut step = side.at(ms + TOGETHER_MS, stretches)?;
         let mut gone = 0.;
         loop {
             let (next, wait) = side.after(step, stretches)?;
@@ -508,10 +513,14 @@ impl Plan {
         }
     }
 
-    /// How `hand` comes to the moment it is at when the piece is at `ms`, when it had to move for it.
+    /// How `hand` comes to the keys it strikes at `ms`, when it had to move for them; none when it strikes
+    /// nothing then.
     pub fn came(&self, hand: Hand, ms: f64, stretches: &Stretches) -> Option<Move> {
         let side = self.side(hand);
-        let step = side.at(ms, stretches)?;
+        let step = side.at(ms + TOGETHER_MS, stretches)?;
+        if (side.steps[step].on_ms - ms).abs() > TOGETHER_MS {
+            return None;
+        }
         let before = step.checked_sub(1)?;
         // Not what comes first: the hand was laid there.
         if stretch_of(stretches, side.steps[before].on_ms) != stretch_of(stretches, ms) {
@@ -546,6 +555,17 @@ pub struct Asks<'a> {
     /// With the system's reduced motion, no slide.
     pub still: bool,
     pub now: Instant,
+}
+
+impl Asks<'_> {
+    /// Up to when a moment struck is the one the hands are at: with the keys waited for go those struck
+    /// together with them, a little later in a piece somebody played.
+    fn struck_by_ms(&self) -> f64 {
+        match self.goes_on || self.placed {
+            true => self.at_ms,
+            false => self.at_ms + TOGETHER_MS,
+        }
+    }
 }
 
 /// The place a hand goes to next, shown a little ahead: the finger that plays first there.
@@ -676,7 +696,8 @@ impl Hands {
         let mut later: Vec<Vec<Asked>> = Vec::new();
         for hand in hands(asks.playing) {
             let side = plan.side(hand);
-            let Some(target) = plan.target(hand, asks.at_ms, asks.placed, asks.stretches) else {
+            let by_ms = asks.struck_by_ms();
+            let Some(target) = plan.target(hand, by_ms, asks.placed, asks.stretches) else {
                 continue;
             };
             near.push((hand, target));
@@ -783,7 +804,7 @@ impl Hands {
         timeline: &Timeline,
     ) -> Option<Drawn> {
         let side = plan.side(hand);
-        let target = plan.target(hand, asks.at_ms, asks.placed, asks.stretches)?;
+        let target = plan.target(hand, asks.struck_by_ms(), asks.placed, asks.stretches)?;
         let pose = self.pose((hand, target))?.clone();
         let next = match target {
             Target::Step(step) => side.after(step, asks.stretches),
@@ -849,11 +870,13 @@ impl Hands {
             Target::Rest(_) => [false; 5],
             Target::Step(step) => {
                 let step = &side.steps[step];
+                // Waited for, however short; else only while it sounds, the other hand asked or not.
+                let waited = !asks.goes_on && (step.on_ms - asks.at_ms).abs() <= TOGETHER_MS;
                 let mut plays = [false; 5];
                 for (finger, _) in step.struck() {
                     let finger = usize::from(finger).wrapping_sub(1);
                     if let Some(plays) = plays.get_mut(finger) {
-                        *plays = !asks.goes_on || step.off_ms[finger] > asks.at_ms;
+                        *plays = waited || step.off_ms[finger] > asks.at_ms;
                     }
                 }
                 plays
@@ -894,7 +917,7 @@ impl Hands {
         let within = said_ahead(timeline, asks.at_ms);
         let (by, _) = plan.to_come(hand, asks.at_ms, within, asks.stretches)?;
         let side = plan.side(hand);
-        let mut step = side.at(asks.at_ms, asks.stretches)?;
+        let mut step = side.at(asks.struck_by_ms(), asks.stretches)?;
         loop {
             let (next, _) = side.after(step, asks.stretches)?;
             if side.moved(hand, step, next) == Some(by) {
@@ -1091,6 +1114,83 @@ mod tests {
         assert!(to_come(7.).is_some());
         assert_eq!(plan.came(Hand::Right, 7. * BEAT, &[]), None);
         assert_eq!(plan.came(Hand::Right, 8. * BEAT, &[]), Some(by));
+        let held = plan.came(Hand::Right, 8.5 * BEAT, &[]);
+        assert_eq!(held, None, "the other hand is asked: this one has come");
+    }
+
+    /// The left hand strikes one note, `late` ms after the right one's third, or on the first beat; the
+    /// right one plays on, a note a beat.
+    fn both(left_ms: f64) -> Timeline {
+        let right = tune(&[60, 62, 64, 65]);
+        let left = Note {
+            key: 48,
+            on_ms: left_ms,
+            off_ms: left_ms + BEAT,
+            hand: Hand::Left,
+            ..right.notes()[0]
+        };
+        let notes = right.notes().iter().copied().chain([left]);
+        Timeline::new(notes.collect(), vec![0.], right.duration_ms())
+    }
+
+    fn left_waiting(piece: &Timeline, at_ms: f64) -> Drawn {
+        let mut hands = hands_of(piece);
+        let waits = Asks {
+            playing: Playing::Both,
+            goes_on: false,
+            ..asks(at_ms, &[])
+        };
+        prepare(&mut hands, &waits);
+        let mut drawn = hands.frame(&waits, piece).into_iter();
+        drawn
+            .find(|drawn| drawn.hand == Hand::Left)
+            .expect("the left hand")
+    }
+
+    #[test]
+    fn while_the_other_hand_is_waited_for_a_finger_that_is_done_does_not_play() {
+        let piece = both(0.);
+        let plays = |at_ms| left_waiting(&piece, at_ms).plays.contains(&true);
+        assert!(plays(0.), "it is asked");
+        assert!(!plays(2. * BEAT), "its note is over");
+    }
+
+    #[test]
+    fn a_hand_that_strikes_a_little_after_the_other_is_waited_for_with_it() {
+        let piece = both(2. * BEAT + 10.);
+        assert!(left_waiting(&piece, 2. * BEAT).plays.contains(&true));
+    }
+
+    #[test]
+    fn a_thumb_passes_under_no_farther_than_a_fourth() {
+        let step = |place, finger, key| Step {
+            on_ms: place as f64 * BEAT,
+            place,
+            moment: Some(Moment {
+                hand: Hand::Right,
+                place: [None; 5],
+                next: None,
+                presses: vec![Press {
+                    finger,
+                    key,
+                    struck: true,
+                }],
+            }),
+            off_ms: [0.; 5],
+        };
+        let pass = |to: u8| {
+            let side = Side {
+                steps: vec![step(0, 3, 64), step(1, 1, to)],
+                places: vec![
+                    [60, 62, 64, 65, 67].map(Some),
+                    [0, 2, 4, 5, 7].map(|by| Some(to + by)),
+                ],
+                stays: Vec::new(),
+            };
+            side.moved(Hand::Right, 0, 1).expect("a move").pass
+        };
+        assert_eq!([pass(65), pass(69)], [Some(Pass::Under(3)); 2]);
+        assert_eq!(pass(72), None, "the whole hand goes");
     }
 
     #[test]
@@ -1121,7 +1221,21 @@ mod tests {
         let (before, just_before, there) = (at(due - 400.), at(due - 2.), at(due));
         assert_eq!(before, just_before);
         assert!(there > before + 200.);
-        assert!(!hands.moving(Instant::now()));
+        // Nor where the music waits, which gives the hand a time of its own to go.
+        let mut hands = hands_of(&piece);
+        let now = Instant::now();
+        let mut at = |beat: f64| {
+            let still = Asks {
+                still: true,
+                goes_on: false,
+                now,
+                ..asks(beat * BEAT, &[])
+            };
+            middle(&shown(&mut hands, &piece, &still))
+        };
+        let (before, sent) = (at(7.), at(8.));
+        assert!(sent > before + 200., "{before} then {sent}");
+        assert!(!hands.moving(now));
     }
 
     #[test]

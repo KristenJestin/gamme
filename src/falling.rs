@@ -2204,8 +2204,9 @@ fn paint(
         }
         brackets(&hands.drawn, &layout, &look, &style, origin, window, cx);
         for hand in &hands.drawn {
+            let other = hands.drawn.iter().find(|other| other.hand != hand.hand);
             hand_numbers(
-                hand,
+                (hand, other),
                 hands.wrong,
                 &layout,
                 &look,
@@ -2305,7 +2306,8 @@ fn paint(
             );
         }
         for hand in hands.drawn.iter().filter(|hand| hand.placed) {
-            finger_names(hand, &placed, &layout, &look, &style, origin, window, cx);
+            let written = finger_names(hand, &placed, &layout, &look, &style, origin, window, cx);
+            placed.extend(written);
         }
     }
     keyboard
@@ -2661,13 +2663,74 @@ thread_local! {
     static PLATED: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
 }
 
+/// A number on a fingertip: its middle, its radius and the size of its figure.
+struct TipAt {
+    finger: u8,
+    at: (f32, f32),
+    r: f32,
+    text: f32,
+    key: Option<u8>,
+    plays: bool,
+}
+
+/// How much smaller the numbers are on narrow keys.
+fn tip_unit(layout: &Layout) -> f32 {
+    (layout.white / WHITE_MOST).clamp(0.6, 1.)
+}
+
+/// A number's height in the canvas, clear of the names of the keys and never over the notes.
+fn tip_row(layout: &Layout, y: f32, r: f32) -> f32 {
+    let names = layout.names_top().unwrap_or(layout.area + layout.keys);
+    let most = (names - r - 1.).max(layout.area + r);
+    (layout.area + y).clamp(layout.area + r, most)
+}
+
+fn tips_of<'a>(hand: &'a Drawn, layout: &'a Layout) -> impl Iterator<Item = TipAt> + 'a {
+    let unit = tip_unit(layout);
+    let lowest = hand.keys.iter().copied().flatten().min();
+    hand.frame.numbers.iter().map(move |number| {
+        let finger = usize::from(number.finger) - 1;
+        let key = hand.keys[finger];
+        // Before it plays, the finger the hand is laid by.
+        let plays = hand.plays[finger] || (hand.placed && key.is_some() && key == lowest);
+        let (r, text) = if plays { TIP_PLAYS } else { TIP };
+        let r = r * unit;
+        TipAt {
+            finger: number.finger,
+            at: (number.at[0], tip_row(layout, number.at[1], r)),
+            r,
+            text: text * unit,
+            key,
+            plays,
+        }
+    })
+}
+
+/// How far `tip` gives way to the numbers of the `other` hand, which gives way as much: both thumbs may
+/// be on one key.
+fn gives_way(tip: &TipAt, hand: Hand, other: Option<&Drawn>, layout: &Layout) -> f32 {
+    let outwards = match hand {
+        Hand::Right => 1.,
+        Hand::Left => -1.,
+    };
+    let others = other
+        .into_iter()
+        .flat_map(|other| tips_of(other, layout))
+        .filter_map(|other| {
+            let room = tip.r + other.r + 1.;
+            let (x, y) = (tip.at.0 - other.at.0, tip.at.1 - other.at.1);
+            (x.abs() < room && y.abs() < room).then_some(room - x * outwards)
+        });
+    outwards * others.fold(0., f32::max) / 2.
+}
+
 /// The numbers on the fingertips, and the next place of the hand when it is near.
 #[expect(
     clippy::too_many_arguments,
     reason = "a part of one canvas's paint: what it draws, and where"
 )]
 fn hand_numbers(
-    hand: &Drawn,
+    (hand, other): (&Drawn, Option<&Drawn>),
     wrong: Option<u8>,
     layout: &Layout,
     look: &Look,
@@ -2676,15 +2739,9 @@ fn hand_numbers(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let unit = (layout.white / WHITE_MOST).clamp(0.6, 1.);
+    let unit = tip_unit(layout);
     let color = Look::hand(hand.hand, false);
     let (white, night) = (hex(0xFFFFFF), hex(theme::NIGHT));
-    // Clear of the names of the keys, and never over the notes.
-    let names = layout.names_top().unwrap_or(layout.area + layout.keys);
-    let clear = |y: f32, r: f32| {
-        let most = (names - r - 1.).max(layout.area + r);
-        (layout.area + y).clamp(layout.area + r, most)
-    };
     let circle = |x: f32, y: f32, r: f32, fill: Hsla, window: &mut Window| {
         let rect = Rect::new(x - r, y - r, 2. * r, 2. * r);
         Shape::round(rect, r, fill).paint(origin, window);
@@ -2710,7 +2767,7 @@ fn hand_numbers(
     if let Some(ahead) = hand.ahead {
         let ink = mix(color, night, 0.25);
         let r = TIP_PLAYS.0 * unit;
-        let (x, y) = (ahead.at[0], clear(ahead.at[1], r));
+        let (x, y) = (ahead.at[0], tip_row(layout, ahead.at[1], r));
         let toward = if x > ahead.from[0] { 1. } else { -1. };
         let (from, to) = (ahead.from[0] + toward * 16. * unit, x - toward * (r + 8.));
         if (to - from) * toward > 4. {
@@ -2731,21 +2788,18 @@ fn hand_numbers(
         window.paint_quad(ring);
         figure(ahead.finger, x, y, TIP.1 * unit, night, window);
     }
-    let lowest = hand.keys.iter().copied().flatten().min();
-    for number in &hand.frame.numbers {
-        let finger = usize::from(number.finger) - 1;
-        let key = hand.keys[finger];
-        let missed = key.is_some() && key == wrong;
-        // Before it plays, the finger the hand is laid by.
-        let plays = hand.plays[finger] || (hand.placed && key.is_some() && key == lowest);
-        let (r, text) = if plays { TIP_PLAYS } else { TIP };
-        let r = r * unit;
-        let (x, y) = (number.at[0], clear(number.at[1], r));
+    for tip in tips_of(hand, layout) {
+        let missed = tip.key.is_some() && tip.key == wrong;
+        let (r, plays) = (tip.r, tip.plays);
+        let (x, y) = (
+            tip.at.0 + gives_way(&tip, hand.hand, other, layout),
+            tip.at.1,
+        );
         #[cfg(test)]
         TIPS.with_borrow_mut(|tips| {
             tips.push(Tip {
                 hand: hand.hand,
-                finger: number.finger,
+                finger: tip.finger,
                 at: Rect::new(x - r, y - r, 2. * r, 2. * r),
                 plays,
             });
@@ -2762,12 +2816,12 @@ fn hand_numbers(
         } else {
             Look::ink_on(fill)
         };
-        figure(number.finger, x, y, text * unit, ink, window);
+        figure(tip.finger, x, y, tip.text, ink, window);
     }
 }
 
 /// The names of the fingers over their keys, before anything is played, each where it hides nothing of
-/// `placed`: its number says it otherwise, as does the sentence.
+/// `placed`: its number says it otherwise, as does the sentence. Gives where they are.
 #[expect(
     clippy::too_many_arguments,
     reason = "a part of one canvas's paint: what it draws, and where"
@@ -2781,7 +2835,8 @@ fn finger_names(
     origin: Point<Pixels>,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Vec<Rect> {
+    let mut written = Vec::new();
     const SHORT: [&str; 5] = ["thumb", "index", "middle", "ring", "little"];
     let lowest = hand.keys.iter().copied().flatten().min();
     let accent = readable(Look::hand(hand.hand, false), look.ground, TEXT_CONTRAST);
@@ -2808,7 +2863,9 @@ fn finger_names(
         }
         Shape::plain(lead, accent.opacity(0.6)).paint(origin, window);
         words.write((name.x, name.y), tall, origin, window, cx);
+        written.extend([name, lead]);
     }
+    written
 }
 
 /// Paints what is said beside the keys, over everything else, each with its point toward its key, away
@@ -3726,6 +3783,39 @@ mod tests {
                     let hidden = tips.iter().find(|tip| tip.at.touches(&name.at));
                     assert_eq!(hidden, None, "{size:?}: over {}", name.text);
                 }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn two_hands_with_their_thumbs_on_one_key_hide_nothing_of_each_other(cx: &mut TestAppContext) {
+        let own = Keyboard::fit(48, 83);
+        let hand = |hand, keys: [u8; 5]| {
+            (0..).zip(keys).map(move |(beat, key)| {
+                let on_ms = f64::from(beat) * 500.;
+                Note {
+                    hand,
+                    ..note(key, on_ms, on_ms + 500.)
+                }
+            })
+        };
+        let left = hand(Hand::Left, [60, 59, 57, 55, 53]);
+        let right = hand(Hand::Right, [60, 62, 64, 65, 67]);
+        let piece = Timeline::new(left.chain(right).collect(), vec![0., 2_000.], 2_500.);
+        for size in CANVASES {
+            for placed in [true, false] {
+                let guide = with_hands(&piece, own, size, Playing::Both, 0., placed);
+                let [drawn] = guided(cx, (piece.clone(), own, 0.), None, size, [guide]);
+                let tips = TIPS.with_borrow(Vec::clone);
+                let of = |hand| tips.iter().filter(move |tip| tip.hand == hand);
+                assert_eq!(tips.iter().filter(|tip| tip.finger == 1).count(), 2);
+                for (left, right) in
+                    of(Hand::Left).flat_map(|l| of(Hand::Right).map(move |r| (l, r)))
+                {
+                    assert!(!left.at.touches(&right.at), "{size:?}: {left:?}, {right:?}");
+                }
+                let thumbs = drawn.texts.iter().filter(|text| &*text.text == "thumb");
+                assert!(thumbs.count() <= 1, "{size:?}: one over the other");
             }
         }
     }

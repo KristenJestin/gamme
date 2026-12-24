@@ -529,7 +529,10 @@ fn chosen(now: &Now) -> Said {
         (None, Some(_), playing) => match (&now.fault, playing) {
             (Some(fault), _) => format!("{fault}. Your points stay. The 3 tries start again."),
             (None, Playing::Both) => format!("You play both hands. {goes_on}"),
-            (None, playing) => format!("You play the {}. {rest}", hands(playing)),
+            (None, playing) => {
+                let rest = moves.as_deref().unwrap_or(rest);
+                format!("You play the {}. {rest}", hands(playing))
+            }
         },
         (None, None, _) if now.ready => {
             "Press Start. Each right key earns points, and more when you get several in a row."
@@ -895,6 +898,19 @@ mod tests {
         assert_eq!(
             said.line,
             "You play the right hand. The computer plays the other hand."
+        );
+        let mut moves = now.clone();
+        moves.waits = true;
+        moves.came = Some(Move {
+            hand: Hand::Right,
+            higher: true,
+            pass: None,
+            finger: 1,
+            key: 77,
+        });
+        assert_eq!(
+            say(&moves).line,
+            "You play the right hand. Your whole right hand moves to the right."
         );
         now.fault = Some("A missed note in bar 7".to_owned());
         assert_eq!(
