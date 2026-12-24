@@ -85,6 +85,9 @@ pub struct Job {
     /// How many pieces it fetches, and how many arrived.
     pub total: usize,
     pub arrived: usize,
+    /// Those of the total it has still to say something of: that they arrived, or not, or are not
+    /// wanted any more.
+    due: HashSet<Place>,
     pub failed: Vec<Failure>,
     /// What the one before did not get, and this one does not ask for: said again with its own
     /// failures, once it is over.
@@ -130,17 +133,21 @@ struct Read {
     pieces: Vec<Piece>,
     glances: HashMap<String, Glance>,
     begun: HashSet<Place>,
+    kept: HashSet<String>,
     repositories: Vec<Repository>,
 }
 
 /// The pieces of the lists that have a progress kept, here or removed since: under the id a download
-/// gives them, or that of their file imported ([`Repositories`] chooses between the two).
-fn begun(store: &Store, repositories: &[Repository]) -> HashSet<Place> {
+/// gives them, or that of their file imported ([`Repositories`] chooses between the two), unless one
+/// of `pieces`, those of the library, has it: that one is begun, whatever its file is now.
+fn begun(store: &Store, repositories: &[Repository], pieces: &[Piece]) -> HashSet<Place> {
+    let taken: HashSet<&str> = pieces.iter().map(|piece| piece.id.as_str()).collect();
     let places = repositories.iter().flat_map(|repository| {
         repository.entries().iter().filter_map(|entry| {
             let named = library::sum(format!("{}\n{}", repository.id, entry.key).as_bytes());
-            let ids = [library::id_of(&named), library::id_of(&entry.sha256)];
-            let begun = ids.iter().any(|id| store.has(id));
+            let imported = library::id_of(&entry.sha256);
+            let begun = store.has(&library::id_of(&named))
+                || (!taken.contains(imported.as_str()) && store.has(&imported));
             begun.then(|| (repository.id.clone(), entry.key.clone()))
         })
     });
@@ -157,9 +164,13 @@ pub struct Shelf {
     pub glances: HashMap<String, Glance>,
     /// The pieces of the lists the player began.
     begun: HashSet<Place>,
+    /// The pieces of the library that have a progress kept, by their id.
+    kept: HashSet<String>,
     pub sources: Vec<Repository>,
     /// Every piece of every list, in order.
     rows: Vec<Row>,
+    /// How many times the pieces or the lists changed.
+    changes: usize,
     /// Whether the library was read once: until then it is not empty, only unknown.
     pub loaded: bool,
     fetches: HashMap<Place, Fetch>,
@@ -219,8 +230,10 @@ impl Shelf {
             pieces: Vec::new(),
             glances: HashMap::new(),
             begun: HashSet::new(),
+            kept: HashSet::new(),
             sources: Vec::new(),
             rows: Vec::new(),
+            changes: 0,
             fetches: HashMap::new(),
             alone: HashMap::new(),
             job: None,
@@ -277,7 +290,14 @@ impl Shelf {
                     Read {
                         begun: store
                             .as_ref()
-                            .map(|store| begun(store, &repositories))
+                            .map(|store| begun(store, &repositories, &pieces))
+                            .unwrap_or_default(),
+                        kept: store
+                            .as_ref()
+                            .map(|store| {
+                                let ids = pieces.iter().map(|piece| &piece.id);
+                                ids.filter(|id| store.has(id)).cloned().collect()
+                            })
                             .unwrap_or_default(),
                         glances: store
                             .map(|store| {
@@ -302,6 +322,7 @@ impl Shelf {
                 this.pieces = read.pieces;
                 this.glances = read.glances;
                 this.begun = read.begun;
+                this.kept = read.kept;
                 this.sources = read.repositories;
                 this.loaded = true;
                 this.settle();
@@ -338,6 +359,7 @@ impl Shelf {
 
     /// Works the rows out again, once the pieces or the lists changed.
     fn settle(&mut self) {
+        self.changes += 1;
         self.rows = self
             .sources
             .iter()
@@ -390,9 +412,42 @@ impl Shelf {
         &self.rows
     }
 
+    /// Tells whether the pieces or the lists changed since another time: a step of a download that
+    /// brings none leaves it as it was.
+    pub fn changes(&self) -> usize {
+        self.changes
+    }
+
+    /// The rows, each with the sum of its file: they are the entries of the lists, in their order.
+    pub fn files(&self) -> impl Iterator<Item = (&Row, &str)> {
+        let entries = self.sources.iter().flat_map(|source| source.entries());
+        let files = entries.map(|entry| entry.sha256.as_str());
+        self.rows.iter().zip(files)
+    }
+
+    /// The row to get a file from, by its sum, when another list that has it will not do as well: the
+    /// one of a piece here that it is the new file of, else the one it was begun from.
+    pub fn preferred(&self) -> HashMap<&str, &Row> {
+        let mut preferred: HashMap<&str, &Row> = HashMap::new();
+        let changed = |row: &Row| matches!(row.stand, Stand::Changed(_));
+        for (row, file) in self.files().filter(|(row, _)| changed(row)) {
+            preferred.entry(file).or_insert(row);
+        }
+        let missing = |row: &Row| row.stand == Stand::Missing && self.is_begun(&row.place);
+        for (row, file) in self.files().filter(|(row, _)| missing(row)) {
+            preferred.entry(file).or_insert(row);
+        }
+        preferred
+    }
+
     /// Whether the player began the piece `place`, here or removed since.
     pub fn is_begun(&self, place: &Place) -> bool {
         self.begun.contains(place)
+    }
+
+    /// Whether the piece `id` of the library has a progress kept, whatever the lists say of it now.
+    pub fn has_progress(&self, id: &str) -> bool {
+        self.kept.contains(id)
     }
 
     /// The pieces of a level, Gamme's own first.
@@ -690,9 +745,16 @@ impl Shelf {
         wanted.fold((0, 0), |(count, bytes), row| (count + 1, bytes + row.bytes))
     }
 
-    /// Downloads them.
+    /// Downloads them, each from the list that keeps it the piece it was ([`Shelf::preferred`]).
     pub fn keep_own(&mut self, cx: &mut Context<Self>) {
-        self.download_those(|row| row.from.is_none(), cx);
+        let preferred = self.preferred();
+        let own = self.files().filter(|(row, _)| row.from.is_none());
+        let places = own.map(|(row, file)| match row.stand {
+            Stand::Missing => preferred.get(file).map_or(&row.place, |row| &row.place),
+            _ => &row.place,
+        });
+        let places: HashSet<Place> = places.cloned().collect();
+        self.keep(&places, cx);
     }
 
     /// Downloads what is missing or changed of these pieces, whatever lists have them.
@@ -740,12 +802,12 @@ impl Shelf {
                 Some((source.clone(), wanted))
             })
             .collect();
-        let mut total = 0;
+        let mut due = HashSet::new();
         for (source, wanted) in &parts {
-            total += wanted.len();
             for (key, _) in wanted {
-                self.fetches
-                    .insert((source.id.clone(), key.clone()), Fetch::Waiting);
+                let place = (source.id.clone(), key.clone());
+                self.fetches.insert(place.clone(), Fetch::Waiting);
+                due.insert(place);
             }
         }
         // What the last one did not get is still to be tried again after this one.
@@ -769,8 +831,9 @@ impl Shelf {
         self.job = Some(Job {
             repositories: parts.iter().map(|(source, _)| source.id.clone()).collect(),
             from,
-            total,
+            total: due.len(),
             arrived: 0,
+            due,
             failed: Vec::new(),
             earlier,
             here: here(&self.rows).collect(),
@@ -826,12 +889,15 @@ impl Shelf {
             }
             Step::Arrived(key, piece) => {
                 job.arrived += 1;
-                self.fetches.remove(&(id, key));
+                let place = (id, key);
+                job.due.remove(&place);
+                self.fetches.remove(&place);
                 self.arrived(*piece);
             }
             Step::Unwanted(key) => {
                 job.total -= 1;
                 let place = (id, key);
+                job.due.remove(&place);
                 // Asked for again, it has a download of its own, or what that one said.
                 let its_own = self.alone.contains_key(&place)
                     || matches!(self.fetches.get(&place), Some(Fetch::Failed(_)));
@@ -841,6 +907,7 @@ impl Shelf {
             }
             Step::Failed(key, error) => {
                 let place = (id, key);
+                job.due.remove(&place);
                 let row = self.rows.iter().find(|row| row.place == place);
                 job.failed.push(Failure {
                     title: row.map_or_else(|| place.1.clone(), |row| row.title.clone()),
@@ -1049,15 +1116,12 @@ impl Shelf {
             return;
         };
         let its = |place: &Place| place.0 == id;
-        // Those it still had to get, and those it did not.
-        let waiting = self.fetches.iter().filter(|(place, fetch)| {
-            its(place)
-                && matches!(fetch, Fetch::Waiting | Fetch::Getting)
-                && !self.alone.contains_key(*place)
-        });
+        // Those it still had to get, one the player just removed too, and those it did not.
+        let due = job.due.iter().filter(|place| its(place));
         let failed = job.failed.iter().filter(|it| its(&it.place));
         // One of an earlier job is not in the total.
-        job.total = job.total.saturating_sub(waiting.count() + failed.count());
+        job.total = job.total.saturating_sub(due.count() + failed.count());
+        job.due.retain(|place| !its(place));
         job.repositories.retain(|it| it != id);
         job.failed.retain(|it| !its(&it.place));
         job.earlier.retain(|it| !its(&it.place));
@@ -1929,6 +1993,43 @@ mod tests {
         assert_eq!(world.titles(), titles.into());
         assert_eq!(slow.waiting.load(Relaxed), 2, "the removed list was asked");
         shelf.read_with(cx, |shelf, _| assert!(shelf.job.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_changed_piece_removed_then_its_list_are_out_of_the_total(cx: &mut TestAppContext) {
+        let mut world = World::new();
+        own(&world, &["1"]);
+        world.publish(ADDRESS, &[("e", &score("e"))]);
+        let added = world.add();
+        world.all(&added);
+        let piece = world.library().list().remove(0);
+        world.publish(ADDRESS, &[("e", &score("e again"))]);
+        let cancel = Cancel::default();
+        world.repositories.refresh(&added, &cancel).unwrap();
+        // A window reads the lists; the web is slow for the next one.
+        shelf(&world, cx);
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        shelf.update(cx, |shelf, cx| {
+            let places = shelf.rows().iter().map(|row| row.place.clone()).collect();
+            shelf.keep(&places, cx);
+            assert_eq!(shelf.job.as_ref().unwrap().total, 2);
+        });
+        until(cx, |_| slow.waiting.load(Relaxed) == 1);
+        shelf.update(cx, |shelf, cx| shelf.remove_piece(&piece.id, cx));
+        cx.run_until_parked();
+        let total = shelf.update(cx, |shelf, cx| {
+            assert!(shelf.pieces.is_empty());
+            shelf.remove_source(&added.id, Leaving::All, cx);
+            shelf.job.as_ref().unwrap().total
+        });
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        assert_eq!(world.titles(), ["Study 1".to_owned()].into());
+        assert_eq!(total, 1, "the piece removed is still in the total");
     }
 
     #[gpui_kit::test]
