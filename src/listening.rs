@@ -163,8 +163,9 @@ pub struct Listening {
 
 /// The first letter of a reason, as a sentence starts.
 fn sentence(why: &str) -> String {
-    let _ = why;
-    "Something went wrong".to_owned()
+    let mut letters = why.chars();
+    let first = letters.next().map(|first| first.to_uppercase().to_string());
+    format!("{}{}", first.unwrap_or_default(), letters.as_str())
 }
 
 /// The notes of a piece, its hands as they were chosen for it. Given up once `left`. Blocking.
@@ -233,7 +234,7 @@ impl Listening {
 
     /// Whether `item` is heard, or will be: its button stops it.
     pub fn is_on(&self, item: &Item) -> bool {
-        let failed = |heard: &Heard| matches!(heard.stage, Stage::Failed(_) | Stage::Coming);
+        let failed = |heard: &Heard| matches!(heard.stage, Stage::Failed(_));
         self.is_of(item) && !self.heard.as_ref().is_some_and(failed)
     }
 
@@ -288,10 +289,7 @@ impl Listening {
             Stage::Failed(_) => {
                 // Its file did not come, and was asked for again since, or came: the row says that now.
                 let failed = |place: &Place| matches!(shelf.fetch(place), Some(Fetch::Failed(_)));
-                if heard.name.is_empty()
-                    && heard.id.is_none()
-                    && !heard.place.as_ref().is_some_and(failed)
-                {
+                if heard.id.is_none() && !heard.place.as_ref().is_some_and(failed) {
                     self.heard = None;
                     cx.notify();
                 }
@@ -308,8 +306,7 @@ impl Listening {
         let Some(place) = &heard.place else {
             return;
         };
-        let two = shelf.rows().len() == 2;
-        let row = shelf.rows().iter().find(|row| two || row.place == *place);
+        let row = shelf.rows().iter().find(|row| row.place == *place);
         if let Some(id) = row.and_then(|row| row.stand.piece()) {
             heard.id = Some(id.to_owned());
             self.read(cx);
@@ -366,13 +363,7 @@ impl Listening {
 
     /// Plays what was made for `turn`, if it is still wanted.
     fn play(&mut self, turn: u64, made: Result<Player, String>, cx: &mut Context<Self>) {
-        if self.turn != turn {
-            if let Ok(mut player) = made {
-                player.play();
-                std::mem::forget(player);
-            }
-            return;
-        }
+        // One never played has no output to close: it is dropped as it is.
         let Some(heard) = self.heard.as_mut().filter(|_| self.turn == turn) else {
             return;
         };
@@ -407,9 +398,6 @@ impl Listening {
 
     /// Looks at the piece of `turn`: false once it is over.
     fn look(&mut self, turn: u64, cx: &mut Context<Self>) -> bool {
-        if let Some(daily) = crate::daily::current(cx) {
-            daily.update(cx, |daily, _| daily.key());
-        }
         let Some(Heard { stage, .. }) = self.heard.as_mut().filter(|_| self.turn == turn) else {
             return false;
         };
@@ -437,7 +425,6 @@ impl Listening {
         if sounding.player.clock.ended() {
             let over = *sounding.over.get_or_insert(now);
             if now.saturating_duration_since(over) >= RING {
-                self.keep_as_practice(cx);
                 self.stop(cx);
                 return false;
             }
@@ -452,10 +439,6 @@ impl Listening {
 
     /// Silence, and nothing more to come.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        let coming = |heard: &Heard| matches!(heard.stage, Stage::Coming | Stage::Reading(_));
-        if self.heard.as_ref().is_some_and(coming) {
-            return;
-        }
         if self.heard.is_some() {
             self.end();
             cx.notify();
@@ -466,39 +449,8 @@ impl Listening {
         self.turn += 1;
         match self.heard.take().map(|heard| heard.stage) {
             Some(Stage::Reading(left)) => left.leave(),
-            Some(Stage::Sounding(sounding)) if !sounding.player.clock.ended() => {
-                std::mem::forget(sounding.player);
-            }
             Some(Stage::Sounding(sounding)) => self.closing.close(sounding.player),
             _ => {}
-        }
-    }
-
-    /// Broken on purpose: what is heard is kept as if it had been played.
-    fn keep_as_practice(&self, cx: &mut Context<Self>) {
-        let Some(id) = self.heard.as_ref().and_then(|heard| heard.id.clone()) else {
-            return;
-        };
-        let run = crate::progress::Run {
-            at: 1,
-            speed: 100,
-            score: 10,
-            accuracy: Some(100),
-            best_combo: 1,
-            stars: 3,
-            waited: false,
-            aided: false,
-            whole: true,
-            both: Some(true),
-        };
-        if let Some(store) = crate::progress::Store::open() {
-            store.record(&id, run).ok();
-        }
-        if let Some(library) = self.shelf.read(cx).library() {
-            library.mark_played(&id, 1).ok();
-        }
-        if let Some(data) = paths::data() {
-            std::fs::create_dir_all(data.join("sessions")).ok();
         }
     }
 

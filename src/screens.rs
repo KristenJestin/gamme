@@ -1061,7 +1061,12 @@ mod tests {
                 cx.run_until_parked();
             }
         };
-        let struck = || ports.sent().iter().any(|it| it[0] & 0xF0 == 0x90);
+        let notes = || {
+            let sent = ports.sent();
+            let on = sent.iter().filter(|it| it[0] & 0xF0 == 0x90 && it[2] > 0);
+            on.count()
+        };
+        let struck = || notes() > 0;
         let let_go = || ports.sent().last().is_some_and(|it| *it == ALL_NOTES_OFF);
 
         click_settled(cx, "home-choose");
@@ -1073,6 +1078,7 @@ mod tests {
         cx.update(|window, cx| window.click("piano-chip", cx));
         assert_eq!(page_shown(cx), "connect-back");
         until(cx, "its notes let go", &let_go);
+        assert!(notes() < 4, "it went on to its end");
         assert_eq!(ports.connections(), 1);
     }
 

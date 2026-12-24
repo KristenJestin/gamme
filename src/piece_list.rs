@@ -328,7 +328,7 @@ impl Pieces {
             .and_then(|name| items.iter().position(|item| item.name() == name));
         let next = match (at, back) {
             (Some(at), true) => at.checked_sub(1),
-            (Some(at), false) => Some(at + 1).filter(|at| *at < last),
+            (Some(at), false) => Some(at + 1).filter(|at| *at <= last),
             (None, true) => Some(last),
             (None, false) => {
                 let above = f32::from(-(top + offset.y)) / HIGH;
@@ -542,7 +542,6 @@ impl Pieces {
                 .test_support()
         });
         let listen = this.read(cx).by_ear.as_ref();
-        let listen = listen.filter(|_| !is_tight(window));
         let listen = listen.map(|by_ear| by_ear.draw(item, window, cx));
         let end = said.words.map(|words| {
             let label = match &said.failed {
