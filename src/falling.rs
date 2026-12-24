@@ -3750,7 +3750,7 @@ mod tests {
         let bubble = |key, title: &'static str, of, before| Bubble {
             key,
             title: title.into(),
-            line: None,
+            line: (of != Said::Wrong).then(|| "Right hand, lower".into()),
             of,
             before,
         };
@@ -3776,7 +3776,6 @@ mod tests {
             let up = Layout::new(own, size.0, size.1).area - rect.y - rect.h;
             assert!(up <= 80., "{up} over the keys in {size:?}");
             assert!(!rect.touches(&asked));
-            // The chord of the bar that sounds is under neither.
             for note in drawn.rects(note_fill(hex(theme::ACCENT))) {
                 assert!(!note.touches(&rect), "{note:?}, {rect:?}");
             }
