@@ -564,6 +564,19 @@ mod tests {
         assert_eq!(warm.went(Mark::Missed).count(), 0);
     }
 
+    /// The first key of a keyboard just plugged in may come before it is known to be there.
+    #[test]
+    fn a_key_struck_while_the_answer_is_shown_does_not_find_the_note() {
+        let mut warm = warm_up(&keys(&[60, 62]), 2);
+        let (first, at) = (warm.note().key, warm.since.unwrap());
+        warm.plug(false, at);
+        assert_eq!(warm.strike(first, at), Some(Grade::Perfect));
+        warm.plug(true, at);
+        warm.advance(at);
+        assert_eq!(rest(&mut warm).last(), Some(&first), "it comes back");
+        assert_eq!(warm.outcome(), Outcome { right: 1, of: 2 });
+    }
+
     #[test]
     fn a_note_asked_on_a_keyboard_is_not_passed_over() {
         let mut warm = warm_up(&keys(&[60, 62]), 2);

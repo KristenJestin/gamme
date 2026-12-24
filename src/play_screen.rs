@@ -4033,6 +4033,14 @@ mod tests {
             self.in_more(|table| table.has(line))
         }
 
+        /// Back from another page.
+        fn come_back(&mut self) {
+            let screen = self.screen.clone();
+            self.cx
+                .update(|window, cx| screen.update(cx, |screen, cx| screen.resume(window, cx)));
+            self.cx.run_until_parked();
+        }
+
         /// The notes are asked for, one by one.
         fn learn_notes(&mut self) {
             self.more("more-learn-notes");
@@ -7743,8 +7751,48 @@ mod tests {
             assert!(table.says("Which key is the lit note?") && table.says("Note 1 of 8"));
             table.click("piano-chip");
             assert_eq!(opened.take(), [Open::Piano], "{width} by {height}");
+            table.come_back();
             table.press("escape");
         }
+    }
+
+    #[gpui_kit::test]
+    fn the_time_on_another_page_is_not_the_note_s(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
+        chip(true, table.cx);
+        table.learn_notes();
+        table.click("piano-chip");
+        // A minute goes by there.
+        table.screen.update(table.cx, |screen, _| {
+            let asked = Instant::now() - Duration::from_secs(60);
+            let warming = screen.warming.as_mut().unwrap();
+            warming.warm.hold(true, asked);
+        });
+        table.come_back();
+        table.read(|_| false);
+        assert!(table.says("Eight notes. You knew each one at once."));
+    }
+
+    #[gpui_kit::test]
+    fn the_window_keeps_no_image_of_an_end_that_is_left(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
+        table.learn_notes();
+        table.read(|_| false);
+        table.settle();
+        let image = table.screen.read_with(table.cx, |screen, cx| {
+            let bars = &screen.warming.as_ref().unwrap().bars;
+            bars[0].1.read(cx).image().expect("the bars are drawn")
+        });
+        let kept = |table: &mut Table<'_>| {
+            table
+                .cx
+                .update(|window, _| window.has_image_atlas_entry(&image))
+        };
+        assert!(kept(&mut table), "they are on screen");
+        table.click("notes-again");
+        // GPUI lets go of it at the app's next update.
+        table.settle();
+        assert!(!kept(&mut table), "the window keeps the bars");
     }
 
     #[gpui_kit::test]

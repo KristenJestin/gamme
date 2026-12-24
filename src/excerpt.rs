@@ -199,6 +199,12 @@ impl ExcerptView {
         }
     }
 
+    /// The image shown.
+    #[cfg(test)]
+    pub fn image(&self) -> Option<Arc<RenderImage>> {
+        self.image.as_ref().map(|(_, image)| image.clone())
+    }
+
     /// The bars to show, whole in `room` (its width and height, in pixels); none leaves the room
     /// empty.
     pub fn show(&mut self, of: Option<Arc<Excerpt>>, room: (f32, f32)) {
@@ -359,5 +365,26 @@ mod tests {
         assert_eq!(shown(&[head(0), head(1)]), [(0, 2)]);
         assert_eq!(shown(&[head(second)]), [(second, 1)]);
         assert_eq!(shown(&[head(second), head(0)]), [(0, 1), (second, 1)]);
+    }
+
+    /// Three bars, the first two played twice: the second time, the third follows them on the line.
+    #[test]
+    fn bars_played_again_are_shown_once_with_all_their_marks() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/five-fingers.musicxml");
+        let score = Score::place(engraver.engrave(&file).unwrap()).unwrap();
+        assert_eq!(score.measures().len(), 5);
+        let head = |measure: usize| score.at(score.measures()[measure].at).sounding[0];
+        let shown = |heads: &[Placed]| -> Vec<_> {
+            let lines = Excerpt::lines("a", &score, 0..5, heads);
+            let lines = lines.iter();
+            lines
+                .map(|line| (line.measures.clone(), line.marks.len()))
+                .collect()
+        };
+        assert_eq!(shown(&[head(0), head(4)]), [(2..5, 2)]);
+        assert_eq!(shown(&[head(0)]), [(0..2, 1)]);
     }
 }
