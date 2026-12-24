@@ -4,8 +4,8 @@
 //!
 //! - **Perfect**: the key whitens under a column of light, sparks burst from it (fewer for good
 //!   and late, in their colour), its word pops up and falls back.
-//! - **Keys in a row**: at each step (10, 25, 50...) the count pops over the keys, and a wave runs along
-//!   them from their middle. From the third on, each lights the edge of the keys, more as the row grows.
+//! - **Keys in a row**: at each step (10, 25, 50...) a wave runs along the keys from their middle; the
+//!   count is beside the sentence (`play_view.rs`), never over the notes. From the third on, each lights the edge of the keys, more as the row grows.
 //! - **Wrong and missed**: nothing. The key's colour and its word say it (`falling.rs`), and the row's
 //!   light goes: a row that ends is no punishment.
 //! - **Keys**: a key the player strikes springs back once before it settles, and puffs.
@@ -31,8 +31,7 @@ use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights};
 use crate::theme;
 
-/// The most quads the effects add to a frame, but for the count of a combo's step (one word) and
-/// the keys' own.
+/// The most quads the effects add to a frame, but for the keys' own.
 pub const MOST: usize = 400;
 
 /// How fast what is thrown up falls back, in pixels per second, per second.
@@ -80,8 +79,6 @@ pub enum Effect {
     Burst,
     /// Perfect: the word pops.
     Pop,
-    /// In a row: the count pops.
-    Counter,
     /// In a row: a wave on the keys.
     Wave,
     /// In a row: the edge of the keys lights up.
@@ -94,15 +91,14 @@ pub enum Effect {
 
 /// Those there are no more, which a kept choice may leave out: it is written back with them. Their bits
 /// follow those of [`Effect::ALL`].
-const GONE: [&str; 3] = ["shake", "mist", "dust"];
+const GONE: [&str; 4] = ["counter", "shake", "mist", "dust"];
 
 impl Effect {
     /// By kind: perfect, keys in a row, keys.
-    pub const ALL: [Effect; 8] = [
+    pub const ALL: [Effect; 7] = [
         Effect::Glow,
         Effect::Burst,
         Effect::Pop,
-        Effect::Counter,
         Effect::Wave,
         Effect::Edge,
         Effect::Bounce,
@@ -114,7 +110,6 @@ impl Effect {
             Effect::Glow => "glow",
             Effect::Burst => "burst",
             Effect::Pop => "pop",
-            Effect::Counter => "counter",
             Effect::Wave => "wave",
             Effect::Edge => "edge",
             Effect::Bounce => "bounce",
@@ -251,29 +246,6 @@ impl Effects {
         }
         self.level([0.75, 1.25, 2.]) * pop(flash.ms(now))
     }
-
-    /// The count of a combo's step, as it shows at `now`; none when none does.
-    pub fn counter(self, flashes: &Flashes, now: Instant) -> Option<Counter> {
-        let step = flashes.step(now).filter(|_| self.draws(Effect::Counter))?;
-        let ms = now.saturating_duration_since(step.at).as_secs_f32() * 1e3;
-        Some(Counter {
-            text: step.text,
-            size: self.level([18., 28., 40.]),
-            rise: (self.level([8., 16., 24.]) * pop(ms)).round(),
-            opacity: fade(ms / ROW_MS),
-        })
-    }
-}
-
-/// The count of a combo's step on screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Counter {
-    pub text: &'static str,
-    /// The size of its text, in pixels.
-    pub size: f32,
-    /// How far it has popped up, in pixels.
-    pub rise: f32,
-    pub opacity: f32,
 }
 
 /// The settings' `effects`: `{"strength": "medium", "without": ["wave"]}`, and turned off,
@@ -342,10 +314,20 @@ impl<'de> Deserialize<'de> for Effects {
     }
 }
 
-/// The effects the falling notes are drawn with: none until the settings are read.
+/// The effects the falling notes are drawn with: those chosen, but none where motion is reduced. The
+/// words and the points stay, and the choice too.
+pub fn shown(cx: &App) -> Effects {
+    current(cx)
+}
+
+/// The effects chosen: none until the settings are read.
 pub fn current(cx: &App) -> Effects {
-    let known = cx.try_global::<Effects>().copied();
-    known.unwrap_or(Effects::new(Strength::Off))
+    known(cx).unwrap_or(Effects::new(Strength::Off))
+}
+
+/// The effects chosen, once the settings are read, or changed since on the play screen.
+pub fn known(cx: &App) -> Option<Effects> {
+    cx.try_global::<Effects>().copied()
 }
 
 /// Uses the effects the settings keep, read off the main thread.
@@ -586,8 +568,8 @@ pub fn draw(
         let ms = now.saturating_duration_since(at).as_secs_f32() * 1e3;
         brush.edge(effects, count, ms);
     }
-    if let Some(step) = flashes.step(now).filter(|_| effects.draws(Effect::Wave)) {
-        let ms = now.saturating_duration_since(step.at).as_secs_f32() * 1e3;
+    if let Some(at) = flashes.step(now).filter(|_| effects.draws(Effect::Wave)) {
+        let ms = now.saturating_duration_since(at).as_secs_f32() * 1e3;
         brush.wave(effects, ms);
     }
     for flash in flashes.newest(now) {
@@ -626,6 +608,7 @@ mod tests {
     use std::time::Duration;
 
     use gpui_design_system::theme::Shade;
+    use gpui_kit::TestAppContext;
 
     use crate::flash::FLASH;
     use crate::judge::{Expected, Judge, Judgement, Moment, Windows};
@@ -643,6 +626,16 @@ mod tests {
 
     /// Those of a right key.
     const RIGHT: [Grade; 3] = [Grade::Perfect, Grade::Good, Grade::Late];
+
+    #[gpui_kit::test]
+    fn none_is_shown_where_motion_is_reduced_and_the_choice_stays(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Effects::default());
+            assert!(shown(cx).on());
+            cx.set_reduce_motion(true);
+            assert!(!shown(cx).on() && current(cx).on());
+        });
+    }
 
     fn judged(grade: Grade, key: u8, at_ms: f64) -> Judgement {
         Judgement {
@@ -692,7 +685,6 @@ mod tests {
         for ms in (0..900).step_by(10) {
             let now = start + ms * MS;
             assert!(drawn(off, &flashes, &lights, now).is_empty());
-            assert_eq!(off.counter(&flashes, now), None);
             assert_eq!(off.bounce(lights.struck_ms(60, now)), 0.);
             assert!(!moving(off, layout().keyboard, &lights, now));
             for flash in flashes.newest(now) {
@@ -786,7 +778,6 @@ mod tests {
         }
         let does = |effects: Effects, now: Instant| {
             !drawn(effects, &flashes, &lights, now).is_empty()
-                || effects.counter(&flashes, now).is_some()
                 || effects.bounce(lights.struck_ms(60, now)) > 0.
                 || flashes.newest(now).any(|flash| {
                     effects.heat(flash, now) > 0. || effects.rise(flash, now) != flash.rise(now)
@@ -797,7 +788,7 @@ mod tests {
                 let effects = Effects::new(strength).only(effect);
                 assert!(does(effects, start + 50 * MS), "{strength:?} {effect:?}");
                 let over = match effect {
-                    Effect::Counter | Effect::Wave | Effect::Edge => ROW,
+                    Effect::Wave | Effect::Edge => ROW,
                     _ => FLASH,
                 };
                 assert!(!does(effects, start + over), "{strength:?} {effect:?}");

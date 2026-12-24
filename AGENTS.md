@@ -140,13 +140,13 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `daily.rs` | The daily goal and the days played (#28): what counts, when a day ends, the streak, pure; their file, `daily.json` in the progress folder, changed under its lock; `Daily`, one for the window, told of each key struck by the play screen, saves them as they go |
 | `goal_card.rs` | The daily goal as it is seen: the home screen's card (the offer, today and the week), and the settings' select of its length |
 | `goal_page.rs` | The page of the daily goal, over the home screen: how long each day, or no goal |
-| `run_end.rs` | The end of a run: the measures most missed and Rework's plan (pure), and the dialog that shows them with the stars |
+| `run_end.rs` | What a run came to, pure: the measures most missed and Rework's plan; `end_page.rs` shows it |
 | `flash.rs` | The judgements on screen, fading (pure), and every colour and size they are drawn with, from the palette |
 | `effects.rs` | The hit effects of the judgements (#48), "Light and sparks", on until turned off: each a pure function of a flash's or a key's age, drawn over the falling notes in at most `MOST` quads, nothing kept or allocated from one frame to the next; the choice, kept in the settings and held as a GPUI global |
 | `effects_preview.rs` | The hit effects on fake judgements, without a keyboard: alone with `gamme effects`, which can hold one moment still for a capture |
 | `meter.rs` | What painting the falling notes costs, said every 300 frames with `GAMME_TIMING`, and what drawing a page of pieces does, said each time |
-| `figures.rs` | What the game counts and wins, as it is drawn, in the kit's typeface and icons: the run's figures, its stars |
-| `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in plain rounded shapes, the fingers written on the notes, the judgements flashing on the notes and keys, their words over them; what guides the player there (`Guide`: the keys' names, the bars, the other hand fainter, a bubble at a key) |
+| `figures.rs` | What the game wins, as it is drawn, in the kit's icons: the stars |
+| `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in plain rounded shapes, the fingers written on the notes, the judgements flashing on the notes and keys, their words on the keys; what guides the player there (`Guide`: the keys' names, the bars, the other hand fainter, a bubble at a key) |
 | `keyboard.rs` | The on-screen keyboard's keys and places, and the keys lit from outside (MIDI in) |
 | `wall_clock.rs` | The clock moved by the wall clock while no sound moves it (the piano not ready, no output) |
 | `clock.rs` | The play position shared with the audio thread (atomics): play, pause, seek, speed; the chords it waits at and the loop it goes round (spans of measures, apart or not), obeyed by whoever steps it (`step`, `commit`); where the piece stood at a key's instant (`position_at`) |

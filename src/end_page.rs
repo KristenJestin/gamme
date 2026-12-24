@@ -79,7 +79,7 @@ pub struct Played {
 }
 
 /// "at half speed", "at 75 % speed".
-fn at_speed(percent: u32) -> String {
+pub fn at_speed(percent: u32) -> String {
     let words = speed_words(percent);
     let mut letters = words.chars();
     let first = letters.next().map(|first| first.to_ascii_lowercase());
@@ -221,16 +221,19 @@ fn star_tile(summary: &Summary, stars: u8) -> Tile {
 
 impl Played {
     /// The end of the run `summary`, `names` the bars as the score prints them, in the order of play;
-    /// `kept` what the run did to what is kept of the piece, none when nothing is; `today` the day's
-    /// minutes and whether its goal is reached, none without a goal.
+    /// `kept` what the run did to what is kept of the piece, none until it is, or when it is not;
+    /// `known` the piece's stars all the same; `today` the day's minutes and whether its goal is
+    /// reached, none without a goal.
     pub fn of(
         summary: &Summary,
         names: &[impl AsRef<str>],
         kept: Option<&Outcome>,
+        known: u8,
         today: Option<(String, bool)>,
     ) -> Self {
         let (score, feat) = (summary.standing.score, &summary.feat);
-        let stars = summary.stars.max(kept.map_or(0, |kept| kept.stars));
+        let (stars, _) = (summary.stars, known);
+        let stars = stars.max(kept.map_or(0, |kept| kept.stars));
         let (struck, owed) = summary.struck;
         let longest = summary.standing.best_combo;
         let mut tiles = Vec::new();
@@ -329,6 +332,18 @@ pub enum End {
         heard: Playing,
         both: bool,
     },
+}
+
+impl End {
+    /// What the main button asks.
+    pub fn main(&self) -> Do {
+        match self {
+            End::Played(played) => played.main.0,
+            End::Heard { heard, both } => {
+                hear_next(*heard, *both).map_or(Do::Again, |(what, _)| what)
+            }
+        }
+    }
 }
 
 /// The hardest bars, made when they are first shown.
@@ -810,7 +825,7 @@ mod tests {
     fn ends(run: &[Judgement], before: Option<u64>, stars: u8) -> Played {
         let summary = summary(run);
         let kept = kept(&summary, before, stars);
-        Played::of(&summary, &names(), Some(&kept), None)
+        Played::of(&summary, &names(), Some(&kept), 0, None)
     }
 
     #[test]
@@ -852,13 +867,13 @@ mod tests {
             let mut summary = whole.clone();
             change(&mut summary);
             let none = Outcome::default();
-            Played::of(&summary, &names(), Some(&none), None).line
+            Played::of(&summary, &names(), Some(&none), 0, None).line
         };
         assert!(line(&|it| it.feat.waited = true).contains("does not wait"));
         assert!(line(&|it| it.both = false).contains("both hands"));
         assert!(line(&|it| it.feat.whole = false).contains("the whole piece"));
         // A file opened from elsewhere: nothing is kept of it.
-        let end = Played::of(&whole, &names(), None, None);
+        let end = Played::of(&whole, &names(), None, 0, None);
         assert_eq!(end.line, "You played it at half speed.");
     }
 
@@ -907,7 +922,7 @@ mod tests {
         let run = run(0.5, &[(10, Missed), (30, Missed)]);
         // Bars 1 to 10, twice.
         let names: Vec<String> = (0..20).map(|n| (n % 10 + 1).to_string()).collect();
-        let end = Played::of(&summary(&run), &names, None, None);
+        let end = Played::of(&summary(&run), &names, None, 0, None);
         let hard = end.hard.unwrap();
         assert_eq!(hard.title, "Bar 6 was the hardest");
         assert_eq!(hard.share, "all 2 missed notes");
@@ -933,12 +948,15 @@ mod tests {
         let faults: Vec<_> = (0..20).map(|note| (note, Missed)).collect();
         let worse = ends(&run(0.75, &faults), None, 2);
         let lost = "stars are never lost".to_owned();
-        assert_eq!(star(&worse), (2, "2 stars, kept".to_owned(), lost));
+        assert_eq!(star(&worse), (2, "2 stars, kept".to_owned(), lost.clone()));
+        // They are said too while the run is not saved, or when it cannot be.
+        let unsaved = Played::of(&summary(&run(0.75, &faults)), &names(), None, 2, None);
+        assert_eq!(star(&unsaved), (2, "2 stars, kept".to_owned(), lost));
         let none = ends(&run(0.75, &faults), None, 0);
         assert_eq!(star(&none).1, "No star yet");
         // The music alone at full speed: there is no other.
         let all = Summary::of(&run(1., &[]), 40, true, false, true, &[25, 50]);
-        let end = Played::of(&all, &names(), Some(&kept(&all, None, 0)), None);
+        let end = Played::of(&all, &names(), Some(&kept(&all, None, 0)), 0, None);
         assert_eq!((end.stars, end.main.0, end.second), (3, Do::Again, None));
         assert_eq!(end.note, None);
     }

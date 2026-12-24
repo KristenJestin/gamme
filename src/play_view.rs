@@ -8,6 +8,7 @@ use gpui_design_system::{Button, Icon, Type as _, palette};
 use gpui_kit::*;
 
 use crate::display::{Air, Display as _, Face, surface};
+use crate::end_page::at_speed;
 use crate::icons;
 use crate::instruction::{Ink, Said};
 use crate::ladder::{CLEAN_RUNS, STEPS};
@@ -181,6 +182,8 @@ pub struct Figures {
     /// What the points of the whole piece are compared with, at its speed; none for a run no best
     /// score is kept of.
     pub whole: Option<Best>,
+    /// That speed, in percent.
+    pub speed: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,12 +192,19 @@ pub enum Best {
     Of(u64),
 }
 
-/// The line under the points, and whether it is good news.
-fn best_words(figures: &Figures) -> Option<(String, bool)> {
+/// The line under the points, and whether it is good news; `wide` where there is room for the speed.
+fn best_words(figures: &Figures, wide: bool) -> Option<(String, bool)> {
     match figures.whole? {
         Best::None => Some(("No best score yet".to_owned(), false)),
         Best::Of(best) if figures.points > best => Some(("New best score".to_owned(), true)),
-        Best::Of(best) => Some((format!("Best: {}", grouped(best)), false)),
+        Best::Of(best) => {
+            let best = grouped(best);
+            let words = match wide {
+                false => format!("Best {}: {best}", at_speed(figures.speed)),
+                true => format!("Best: {best}"),
+            };
+            Some((words, false))
+        }
     }
 }
 
@@ -278,7 +288,7 @@ fn corners(figures: &Figures, window: &Window, cx: &App) -> [Stateful<Div>; 2] {
             .text_color(p.mute)
     };
     let points = grouped(figures.points);
-    let best = best_words(figures);
+    let best = best_words(figures, !narrow(window));
     let left = corner("play-points", format!("{points} points"))
         .left(far)
         .child(figure(points, "points", p.text, air))
@@ -640,13 +650,21 @@ mod tests {
 
     #[test]
     fn the_whole_piece_is_compared_with_its_best_at_its_speed() {
-        let of = |points, whole| {
-            best_words(&Figures {
+        let at = |points, whole, wide| {
+            let figures = Figures {
                 points,
                 whole,
+                speed: 50,
                 ..Figures::default()
-            })
+            };
+            best_words(&figures, wide)
         };
+        let of = |points, whole| at(points, whole, false);
+        assert_eq!(
+            at(500, Some(Best::Of(600)), true),
+            Some(("Best at half speed: 600".to_owned(), false)),
+            "with its speed where there is room"
+        );
         assert_eq!(of(500, None), None, "a step has no best");
         assert_eq!(
             of(0, Some(Best::None)),

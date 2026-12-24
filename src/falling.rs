@@ -831,6 +831,27 @@ fn word_tall() -> f32 {
     (flash::WORD_SIZE * 1.4).round()
 }
 
+/// Where a word `tall` goes that would be at `over`: there, or a line at a time under the words `said`
+/// it would cross, further down the keys and never up over the notes; none past `foot`, where the
+/// colour of its key alone says it.
+fn word_under(
+    said: &[flash::Place],
+    over: flash::Place,
+    tall: f32,
+    foot: f32,
+) -> Option<flash::Place> {
+    let mut top = over.top;
+    let under = |other: &flash::Place, top: f32| {
+        let aside = over.left >= other.left + other.wide || other.left >= over.left + over.wide;
+        let apart = top >= other.top + tall || other.top >= top + tall;
+        (!aside && !apart).then_some(other.top - tall)
+    };
+    while let Some(next) = said.iter().find_map(|other| under(other, top)) {
+        top = next;
+    }
+    (top == over.top || top + tall <= foot).then_some(flash::Place { top, ..over })
+}
+
 /// Where a word `text` pixels wide goes on the keys whose middle is at `middle`, risen by `rise`
 /// (0 to 1, more for what pops), under an area `area` high, in a canvas `width` wide: on whole
 /// pixels.
@@ -989,7 +1010,7 @@ pub fn faded(
                 lights: &lights,
                 flashes: &flashes,
                 now,
-                effects: effects::current(cx),
+                effects: effects::shown(cx),
                 marks: &[],
                 guide: &guide,
                 alone: false,
@@ -1049,7 +1070,7 @@ pub fn keys(
                 lights: &lights,
                 flashes: &flashes,
                 now,
-                effects: effects::current(cx),
+                effects: effects::shown(cx),
                 marks: &marks,
                 guide: &guide,
                 alone: true,
@@ -1418,8 +1439,9 @@ fn paint(
         |shape| put(shape, window),
     );
 
-    // The words, over the keys they say, rising as they fade; the newest nearest the keys, an
-    // older one in its way lifted over it.
+    // The words, on the keys they say, rising as they fade; the newest at their edge, an older one
+    // in its way under it.
+    let foot = layout.names_top().unwrap_or(layout.area + layout.keys);
     let font_size = px(flash::WORD_SIZE);
     let tall = word_tall();
     let mut said: Vec<flash::Place> = Vec::new();
@@ -1450,7 +1472,9 @@ fn paint(
         let wide = f32::from(line.width());
         let rise = effects.rise(&word.flash, now);
         let over = word_place(middle, wide, rise, layout.area, width);
-        let place = flash::lift(&said, over.left, over.wide, over.top, tall);
+        let Some(place) = word_under(&said, over, tall, foot) else {
+            continue;
+        };
         said.push(place);
         // On the ground's colour: a word over its key, tinted alike, still reads.
         let ground = look.ground.opacity(strength);
@@ -1462,32 +1486,6 @@ fn paint(
         let _ = line.paint(at, px(tall), TextAlign::Left, None, window, cx);
     }
 
-    // A step of the combo, from the edge of the keys, over their middle and over the words said
-    // there: on the ground's colour as they are.
-    if let Some(counter) = effects.counter(shown.flashes, now) {
-        let text = SharedString::from(counter.text);
-        let ink = readable(hex(theme::ACCENT), look.ground, TEXT_CONTRAST);
-        let run = TextRun {
-            color: ink.opacity(counter.opacity),
-            ..style.to_run(text.len())
-        };
-        let line = window
-            .text_system()
-            .shape_line(text, px(counter.size), &[run], None);
-        let tall = (counter.size * 1.4).round();
-        let wide = (f32::from(line.width()) + 2. * flash::WORD_SIDE).ceil();
-        let left = (layout.left + (layout.across() - wide) / 2.).round();
-        let top = layout.area - APART - tall - counter.rise;
-        let place = flash::lift(&said, left.max(0.), wide, top, tall);
-        let chip = Rect::new(place.left, place.top.max(0.), place.wide, tall);
-        let ground = look.ground.opacity(flash::WORD_GROUND * counter.opacity);
-        put(Shape::round(chip, tall / 2., ground), window);
-        let at = point(
-            origin.x + px(chip.x + flash::WORD_SIDE),
-            origin.y + px(chip.y),
-        );
-        let _ = line.paint(at, px(tall), TextAlign::Left, None, window, cx);
-    }
     if !guide.bubbles.is_empty() {
         bubbles(&guide.bubbles, &layout, &look, &style, origin, window, cx);
     }
@@ -1577,7 +1575,7 @@ mod tests {
         APART, BUBBLE_UP, Bubble, Guide, KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout,
         Lettered, Look, NAME_LIT, NAME_TEXT, PLATES, QUIET, Rect, Said, WRITTEN, Written,
         beam_fill, faded, falling, key_fill, lit_from_above, note_fill, quiet_fill, word_place,
-        word_tall,
+        word_tall, word_under,
     };
     use crate::aid;
     use crate::clock::Clock;
@@ -1748,6 +1746,25 @@ mod tests {
         let top = |rise| word_place(91., 47., rise, 400., width).top;
         assert!(top(0.) > 400. && top(2.) >= 400., "no note is behind it");
         assert!(top(1.) < top(0.));
+    }
+
+    #[test]
+    fn a_word_in_the_way_of_another_goes_down_the_keys_never_up_over_the_notes() {
+        let (area, tall, foot) = (400., 21., 480.);
+        let mut said = Vec::new();
+        for n in 0..3 {
+            let over = word_place(91. + n as f32 * 10., 47., 0., area, 290.);
+            let place = word_under(&said, over, tall, foot).unwrap();
+            assert!(place.top >= area, "a note is behind it: {place:?}");
+            assert_eq!(place.top, over.top + n as f32 * tall);
+            said.push(place);
+        }
+        // No room is left on the keys; beside them there is.
+        let over = |middle| word_place(middle, 47., 0., area, 290.);
+        assert_eq!(word_under(&said, over(100.), tall, foot), None);
+        assert_eq!(word_under(&said, over(240.), tall, foot), Some(over(240.)));
+        // The newest is said however short the keys are.
+        assert!(word_under(&[], over(100.), tall, area + 10.).is_some());
     }
 
     #[test]

@@ -305,6 +305,8 @@ impl Transport {
 
     /// A keyboard was plugged in, or out. What was played before it is over first.
     fn keyboard_changed(&mut self, keyboard: bool, cx: &mut Context<Self>) {
+        // What is heard next would be his to play: the end that offers it goes.
+        self.heard = self.heard.filter(|_| !keyboard);
         let judged = self.practice.judged();
         self.change(cx, |practice, player| {
             let plays = player.wants_to_play() || player.clock.playing();
@@ -469,7 +471,6 @@ impl Transport {
     }
 
     /// The hands a piece was heard with to its end, with no keyboard, until it plays again.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn heard(&self) -> Option<Playing> {
         self.heard
     }
@@ -504,14 +505,13 @@ impl Transport {
     }
 
     /// The piece again from its start, at `percent` of its speed.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn play_again_at(&mut self, percent: u32, cx: &mut Context<Self>) {
         self.set_speed(percent, cx);
         self.play_again(cx);
     }
 
-    /// The piece again from its start, with these hands.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The piece again from its start, these hands heard. The hands kept with the piece, those he
+    /// chose to play, stay.
     pub fn play_again_with(&mut self, playing: Playing, cx: &mut Context<Self>) {
         self.set_playing(playing, cx);
         self.play_again(cx);
@@ -657,6 +657,12 @@ impl Transport {
     }
 
     pub fn set_playing(&mut self, playing: Playing, cx: &mut Context<Self>) {
+        self.change_playing(playing, cx);
+        cx.emit(self.practice.choice());
+    }
+
+    /// The same, without saying it: nothing keeps it.
+    fn change_playing(&mut self, playing: Playing, cx: &mut Context<Self>) {
         self.look_if_stopped(cx);
         let before = PlayedBy::now(&self.player.clock);
         self.practice.set_playing(playing, &self.player);
@@ -668,7 +674,6 @@ impl Transport {
             judge = self.new_judge();
         }
         self.judge_anew(judge);
-        cx.emit(self.practice.choice());
         cx.notify();
     }
 

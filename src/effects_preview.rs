@@ -440,9 +440,8 @@ mod tests {
         // The combo's moments are its step's.
         let combo = shown("--show combo --at 100");
         let now = combo.still.unwrap();
-        let step = combo.flashes.step(now).unwrap();
-        assert_eq!(step.text, "10 in a row");
-        assert_eq!(now - step.at, Duration::from_millis(100));
+        let reached = combo.flashes.step(now).unwrap();
+        assert_eq!(now - reached, Duration::from_millis(100));
         // A key judged missed was not struck.
         assert!(!shown("--show missed --at 50").lights.lit(64));
     }
@@ -483,12 +482,12 @@ mod tests {
         for ms in (0..10_000).step_by(10) {
             let now = start + Duration::from_millis(ms);
             preview.advance(now);
-            if let Some(step) = preview.flashes.step(now)
-                && steps.last() != Some(&step.text)
+            if let Some(reached) = preview.flashes.step(now)
+                && steps.last() != Some(&reached)
             {
-                steps.push(step.text);
+                steps.push(reached);
             }
         }
-        assert_eq!(steps, ["10 in a row", "25 in a row"]);
+        assert_eq!(steps.len(), 2, "10 and 25 in a row");
     }
 }

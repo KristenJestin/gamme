@@ -1,4 +1,4 @@
-//! The stars a run earns (design §5.3), pure: what the end of a run shows (`run_end.rs`), and what
+//! The stars a run earns (design §5.3), pure: what the end of a run shows (`end_page.rs`), and what
 //! the progress of a piece keeps (`progress.rs`) from the same [`Feat`].
 //!
 //! - **One** star at 50 % speed, **two** at 75 %, **three** at 100 % with the aid gone (the
@@ -79,13 +79,6 @@ pub fn earned(feat: &Feat) -> u8 {
     } else {
         by_speed.min(MOST - 1)
     }
-}
-
-/// What the third star still asks of a run that earned two: none when it earned it, or when it
-/// cannot (fewer than two, a MIDI piece).
-pub fn third_asks(feat: &Feat) -> Option<&'static str> {
-    (earned(feat) == MOST - 1 && feat.engraved && feat.speed >= SPEEDS[2] && feat.aided)
-        .then_some("The third star is played on the score alone, without the falling notes.")
 }
 
 #[cfg(test)]
@@ -173,15 +166,12 @@ mod tests {
             ..best()
         };
         assert_eq!(earned(&aided), 2);
-        assert!(third_asks(&aided).is_some());
         let midi = Feat {
             aided: true,
             engraved: false,
             ..best()
         };
         assert_eq!(earned(&midi), 2, "a MIDI piece stops at two");
-        assert_eq!(third_asks(&midi), None);
-        assert_eq!(third_asks(&best()), None);
         assert_eq!(
             earned(&Feat {
                 engraved: false,

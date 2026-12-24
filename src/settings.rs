@@ -37,7 +37,7 @@ use crate::soundfont::Font;
 use crate::spelling::NoteNames;
 use crate::touch::Touch;
 use crate::updates::Updates;
-use crate::{appearance, goal_card, latency, paths, soundfont, update_view};
+use crate::{appearance, effects, goal_card, latency, paths, soundfont, update_view};
 
 /// How often a calibration is looked at while its clicks play.
 const WATCH_EVERY: Duration = Duration::from_millis(33);
@@ -57,6 +57,59 @@ const LONG: Pixels = px(230.);
 /// over a newer one.
 static ASKED: AtomicU64 = AtomicU64::new(0);
 static WRITTEN: Mutex<u64> = Mutex::new(0);
+
+/// Writes with `write`, unless a save asked for after `turn` was written already. Blocking.
+fn write_in_turn(turn: u64, write: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut written = WRITTEN.lock().expect("the saves' lock");
+    if *written > turn {
+        return Ok(());
+    }
+    *written = turn;
+    write()
+}
+
+fn nowhere_to_keep(cx: &mut App) {
+    toast(
+        Toast::failure("Nowhere to keep the settings")
+            .detail("Gamme found no home folder to keep them in."),
+        cx,
+    );
+}
+
+fn not_kept(error: &std::io::Error, cx: &mut App) {
+    toast(
+        Toast::failure("The settings were not kept").detail(error.to_string()),
+        cx,
+    );
+}
+
+/// "Light and sparks" turned on or off away from the settings page: used at once, and kept in `folder`
+/// with the other settings as they are there, off the main thread. Settings that cannot be read are
+/// left as they are. A failure is said.
+pub fn keep_effects(folder: Option<PathBuf>, on: bool, cx: &mut App) {
+    let chosen = effects::current(cx).switched(on);
+    cx.set_global(chosen);
+    let Some(folder) = folder else {
+        nowhere_to_keep(cx);
+        return;
+    };
+    let turn = ASKED.fetch_add(1, Relaxed) + 1;
+    cx.spawn(async move |cx| {
+        let saved = cx
+            .background_executor()
+            .spawn(async move {
+                write_in_turn(turn, || {
+                    let settings = config::read(&folder).map_err(std::io::Error::other)?;
+                    config::save(&folder, &settings)
+                })
+            })
+            .await;
+        if let Err(error) = saved {
+            cx.update(|cx| not_kept(&error, cx));
+        }
+    })
+    .detach();
+}
 
 /// The options of a select of ports, what each stands for, and the one chosen.
 #[derive(Debug, PartialEq, Eq)]
@@ -321,6 +374,10 @@ impl SettingsPage {
                             cx,
                         );
                     }
+                }
+                // Turned on or off on the play screen, maybe not written yet.
+                if let Some(effects) = effects::known(cx) {
+                    this.settings.effects = effects;
                 }
                 this.read = true;
                 cx.notify();
@@ -607,11 +664,7 @@ impl SettingsPage {
     fn keep(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(folder) = self.config.clone() else {
-            toast(
-                Toast::failure("Nowhere to keep the settings")
-                    .detail("Gamme found no home folder to keep them in."),
-                cx,
-            );
+            nowhere_to_keep(cx);
             return;
         };
         let settings = self.settings.clone();
@@ -619,23 +672,10 @@ impl SettingsPage {
         cx.spawn(async move |this, cx| {
             let saved = cx
                 .background_executor()
-                .spawn(async move {
-                    let mut written = WRITTEN.lock().expect("the saves' lock");
-                    if *written > turn {
-                        return Ok(());
-                    }
-                    *written = turn;
-                    config::save(&folder, &settings)
-                })
+                .spawn(async move { write_in_turn(turn, || config::save(&folder, &settings)) })
                 .await;
             if let Err(error) = saved {
-                this.update(cx, |_, cx| {
-                    toast(
-                        Toast::failure("The settings were not kept").detail(error.to_string()),
-                        cx,
-                    );
-                })
-                .ok();
+                this.update(cx, |_, cx| not_kept(&error, cx)).ok();
             }
         })
         .detach();
@@ -921,6 +961,15 @@ impl Render for SettingsPage {
 }
 
 #[cfg(test)]
+pub mod testing {
+    use std::sync::Mutex;
+
+    /// Held by each test that keeps settings: the saves are numbered for the whole process, and one
+    /// that comes after another test's newer one is not written.
+    pub static SAVES: Mutex<()> = Mutex::new(());
+}
+
+#[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::cell::Cell;
@@ -935,9 +984,10 @@ mod tests {
         AppContext as _, Entity, SharedString, TestAppContext, VisualTestContext, px, size,
     };
 
+    use super::testing::SAVES;
     use super::{
         Back, Folders, LISTEN_EVERY, LIT, OpenAbout, OpenConnect, PortInfo, SettingsPage, delay,
-        mib, piano_line, port_choice,
+        keep_effects, mib, piano_line, port_choice,
     };
     use crate::config::Settings;
     use crate::daily::testing::FakeClock;
@@ -955,10 +1005,6 @@ mod tests {
 
     const KEYBOARD: &str = "Stage Keys MIDI 1 40:0";
     const SPEAKERS: &str = "Stage Piano MIDI 1 20:0";
-
-    /// Held by each test that keeps settings: the saves are numbered for the whole process, and one
-    /// that comes after another test's newer one is not written.
-    static SAVES: Mutex<()> = Mutex::new(());
 
     /// The folders of a test, never the real ones.
     fn folders(folder: &Path) -> Folders {
@@ -1263,6 +1309,43 @@ mod tests {
         cx.run_until_parked();
         assert!(!updates.read_with(cx, |updates, _| updates.checks()));
         assert!(!config::read(&kept).unwrap().check_updates);
+    }
+
+    /// What the play screen turned off is off here too, though the file does not say so yet.
+    #[gpui_kit::test]
+    fn the_switch_shows_what_was_chosen_over_a_piece(cx: &mut TestAppContext) {
+        let _saves = SAVES.lock();
+        let folder = tempfile::tempdir().unwrap();
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let off = Effects::default().switched(false);
+        cx.update(|cx| cx.set_global(off));
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        cx.update(|window, cx| window.click("settings-effects", cx));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| effects::current(cx)).on());
+        let kept = config::read(&folder.path().join("config")).unwrap();
+        assert!(kept.effects.on());
+    }
+
+    #[gpui_kit::test]
+    fn settings_that_cannot_be_read_are_left_as_they_are(cx: &mut TestAppContext) {
+        let _saves = SAVES.lock();
+        let folder = tempfile::tempdir().unwrap();
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 560.), cx);
+        let config = folder.path().join("config");
+        let file = config.join("settings.json");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(&file, "not settings").unwrap();
+        cx.update(|_, cx| keep_effects(Some(config), false, cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not settings");
+        assert!(
+            !cx.update(|_, cx| effects::current(cx)).on(),
+            "used all the same"
+        );
     }
 
     #[gpui_kit::test]

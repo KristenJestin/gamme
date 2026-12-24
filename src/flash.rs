@@ -55,19 +55,8 @@ pub const NEAR_MS: f64 = 1_000.;
 const TOGETHER: Duration = Duration::from_millis(40);
 /// The most kept: more than a frame ever shows.
 const KEPT: usize = 64;
-/// The steps of the combo that are celebrated, as they are said.
-const STEPS: [(u32, &str); 10] = [
-    (10, "10 in a row"),
-    (25, "25 in a row"),
-    (50, "50 in a row"),
-    (100, "100 in a row"),
-    (200, "200 in a row"),
-    (300, "300 in a row"),
-    (400, "400 in a row"),
-    (500, "500 in a row"),
-    (750, "750 in a row"),
-    (1000, "1000 in a row"),
-];
+/// The steps of the combo that are celebrated.
+const STEPS: [u32; 10] = [10, 25, 50, 100, 200, 300, 400, 500, 750, 1000];
 /// What a right key earns while the music waits, by its place in the row, the tenth and those after it
 /// alike (`tally.rs`): there is no timing to say. Made ahead: a frame formats nothing.
 const WON: [&str; 10] = [
@@ -177,13 +166,6 @@ pub struct Word {
     pub flash: Flash,
 }
 
-/// A step of the combo just reached.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Step {
-    pub text: &'static str,
-    pub at: Instant,
-}
-
 /// A judgement of the combo: its place in the piece's order, and when it was said.
 #[derive(Clone, Copy, Debug)]
 struct Said {
@@ -252,7 +234,8 @@ pub struct Flashes {
     shown: VecDeque<Flash>,
     seeds: u32,
     combo: Combo,
-    step: Option<Step>,
+    /// When the combo reached its last step; none once it is broken.
+    step: Option<Instant>,
     /// When the last key of the row came; none once it is broken.
     last: Option<Instant>,
 }
@@ -289,24 +272,22 @@ impl Flashes {
         });
         self.seeds = self.seeds.wrapping_add(1);
         if self.combo.count < before {
-            // Broken: its last step is said no more, and its light goes.
+            // Broken: the light of its last step goes, and its own.
             self.step = None;
             self.last = None;
         }
         if count.is_some() {
             self.last = Some(at);
         }
-        if let Some(count) = count
-            && let Some((_, text)) = STEPS.iter().find(|(step, _)| *step == count)
-        {
-            self.step = Some(Step { text, at });
+        if count.is_some_and(|count| STEPS.contains(&count)) {
+            self.step = Some(at);
         }
     }
 
-    /// The step of the combo that shows at `now`, for [`ROW`].
-    pub fn step(&self, now: Instant) -> Option<Step> {
+    /// When the step of the combo that shows at `now` was reached: it does for [`ROW`].
+    pub fn step(&self, now: Instant) -> Option<Instant> {
         self.step
-            .filter(|step| now.saturating_duration_since(step.at) < ROW)
+            .filter(|&at| now.saturating_duration_since(at) < ROW)
     }
 
     /// The keys in a row that light the edge of the keys at `now`, from [`ROW_LIT`] on, and when the
@@ -590,12 +571,12 @@ mod tests {
         assert_eq!(flashes.row(last + 100 * MS), None);
     }
 
-    /// The steps said for `run`, each judgement its grade, its pass, its moment in the piece and
+    /// The steps reached in `run`, each judgement its grade, its pass, its moment in the piece and
     /// when it is said, in ms; and that the count is the tally's at the end.
-    fn steps(run: &[(Grade, u32, f64, u32)]) -> Vec<&'static str> {
+    fn steps(run: &[(Grade, u32, f64, u32)]) -> Vec<u32> {
         let start = Instant::now();
         let mut flashes = Flashes::default();
-        let mut said = Vec::new();
+        let mut reached = Vec::new();
         let mut judgements = Vec::new();
         for &(grade, pass, at_ms, ms) in run {
             let judgement = Judgement {
@@ -606,32 +587,26 @@ mod tests {
             let at = start + ms * MS;
             flashes.add(&judgement, at);
             judgements.push(judgement);
-            said.extend(
-                flashes
-                    .step(at)
-                    .filter(|step| step.at == at)
-                    .map(|step| step.text),
-            );
+            if flashes.step(at) == Some(at) {
+                reached.push(flashes.combo.count);
+            }
         }
         let standing = crate::tally::Tally::of(&judgements).standing();
         assert_eq!(flashes.combo.count, standing.combo);
-        said
+        reached
     }
 
     #[test]
-    fn a_combo_says_its_steps_once_each_and_starts_again_after_a_miss() {
+    fn a_combo_reaches_its_steps_once_each_and_starts_again_after_a_miss() {
         let hit = |n: u32| (Grade::Perfect, 0, f64::from(n) * 200., n * 200);
         let mut run: Vec<_> = (0..30).map(hit).collect();
-        assert_eq!(steps(&run), ["10 in a row", "25 in a row"]);
+        assert_eq!(steps(&run), [10, 25]);
         // The loop came round: the combo goes on.
         run.extend((0..25).map(|n| (Grade::Late, 1, f64::from(n) * 200., 6_000 + n * 200)));
-        assert_eq!(steps(&run), ["10 in a row", "25 in a row", "50 in a row"]);
+        assert_eq!(steps(&run), [10, 25, 50]);
         run.push((Grade::Wrong, 1, 5_100., 11_100));
         run.extend((26..37).map(|n| (Grade::Good, 1, f64::from(n) * 200., 6_000 + n * 200)));
-        assert_eq!(
-            steps(&run),
-            ["10 in a row", "25 in a row", "50 in a row", "10 in a row"]
-        );
+        assert_eq!(steps(&run), [10, 25, 50, 10]);
     }
 
     #[test]
@@ -639,10 +614,10 @@ mod tests {
         let hit = |n: u32| (Grade::Perfect, 0, f64::from(n) * 100., n * 100);
         // The note at 900 is missed, said after those at 1000 to 1200 were struck.
         let mut run: Vec<_> = (0..13).filter(|n| *n != 9).map(hit).collect();
-        assert_eq!(steps(&run), ["10 in a row"]);
+        assert_eq!(steps(&run), [10]);
         run.push((Grade::Missed, 0, 900., 1_250));
         run.extend((13..20).map(hit));
-        assert_eq!(steps(&run), ["10 in a row", "10 in a row"]);
+        assert_eq!(steps(&run), [10, 10]);
     }
 
     #[test]
@@ -654,11 +629,11 @@ mod tests {
             .collect();
         run.push((Grade::Perfect, 0, 920., 900));
         run.push((Grade::Perfect, 0, 900., 2_900));
-        assert_eq!(steps(&run), ["10 in a row"]);
+        assert_eq!(steps(&run), [10]);
     }
 
     #[test]
-    fn a_step_is_said_no_more_once_the_combo_is_broken() {
+    fn a_step_shows_no_more_once_the_combo_is_broken() {
         let start = Instant::now();
         let mut flashes = Flashes::default();
         let at = |grade, n: u32| Judgement {

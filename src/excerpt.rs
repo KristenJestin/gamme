@@ -138,7 +138,6 @@ impl Excerpt {
     /// The bars `marked` of `score`, that of `piece`, in the order of play, each marked and each drawn:
     /// those that follow one another on a line together, the others apart. One excerpt alone has the
     /// bars around them too. A bar a repeat plays again is drawn once.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn around(piece: &str, score: &Score, marked: &[usize]) -> Vec<Self> {
         let all = score.measures();
         let same = |one: usize, other: usize| {
