@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, EventEmitter};
 
-use crate::library::{ChangedAt, Library, Piece};
+use crate::library::{Library, Piece};
 use crate::piece_file;
 use crate::progress::{Glance, Store};
 use crate::repositories::{
@@ -136,7 +136,7 @@ enum Then {
 /// What the library and the repositories hold, read together.
 struct Read {
     /// [`Library::changed_at`], just before the pieces were read.
-    changed_at: ChangedAt,
+    changed_at: Option<SystemTime>,
     pieces: Vec<Piece>,
     glances: HashMap<String, Glance>,
     begun: HashSet<Place>,
@@ -207,7 +207,7 @@ pub struct Shelf {
     /// The way to stop a piece downloaded alone, until its download ends. One stopped then asked for
     /// again has another there: that of the download to come after the one that ends.
     alone: HashMap<Place, Cancel>,
-    /// What each of these is for, as asked last.
+    /// What each of these is for, as asked last, and each asked for as a job was getting it.
     thens: HashMap<Place, Then>,
     pub job: Option<Job>,
     /// The repositories whose list is being read.
@@ -218,8 +218,8 @@ pub struct Shelf {
     asked: usize,
     /// Which of them the last answer put in place was for.
     answered: usize,
-    /// When the library's folders had last changed, as of that answer.
-    changed_at: ChangedAt,
+    /// When the library's folder had last changed, as of that answer.
+    changed_at: Option<SystemTime>,
     /// How many pieces a download put in place: an answer asked for before one may not know it.
     arrivals: usize,
     /// Whether the lists that are due are to be asked for, once the repositories are known.
@@ -318,7 +318,7 @@ impl Shelf {
             unread: HashSet::new(),
             asked: 0,
             answered: 0,
-            changed_at: ChangedAt::new(),
+            changed_at: None,
             arrivals: 0,
             lists_due: true,
             jobs: 0,
@@ -337,8 +337,8 @@ impl Shelf {
         self.settle();
     }
 
-    /// Reads the library again each time its folders are no longer as they were read: another window
-    /// put a piece there, removed one, or changed what is kept of one.
+    /// Reads the library again each time its folder is no longer as it was read: another window put a
+    /// piece there, or removed one.
     fn look(&self, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
@@ -354,7 +354,7 @@ impl Shelf {
                 let looked = this.update(cx, |this, cx| {
                     // An answer on its way is waited for: asked for again each time, a slow one would
                     // never be the last.
-                    if this.answered == this.asked && this.changed_at.len() > changed_at.len() + 9 {
+                    if this.answered == this.asked && this.changed_at != changed_at {
                         this.refresh(cx);
                     }
                 });
@@ -1041,13 +1041,15 @@ impl Shelf {
             }
             Step::Arrived(key, piece) => {
                 job.arrived += 1;
+                let stopping = job.stopping();
                 let place = (id, key);
                 job.due.remove(&place);
                 self.fetches.remove(&place);
                 let id = piece.id.clone();
                 self.arrived(*piece);
-                // Asked for on its way, unless by a download of its own.
-                if !self.alone.contains_key(&place)
+                // Asked for on its way, unless by a download of its own, or all were stopped since.
+                if !stopping
+                    && !self.alone.contains_key(&place)
                     && let Some(then) = self.thens.remove(&place)
                 {
                     self.go_on(&id, then, cx);
@@ -1980,31 +1982,6 @@ mod tests {
         );
     }
 
-    #[gpui_kit::test]
-    fn a_piece_another_window_plays_is_shown_so(cx: &mut TestAppContext) {
-        let world = World::new();
-        own(&world, &["1"]);
-        let mine = import_one(&world);
-        // Not in the same instant as what comes next, for a disk that counts them coarsely.
-        let folder = world.library().file(&mine);
-        let before = SystemTime::now() - Duration::from_secs(60);
-        let folder = std::fs::File::open(folder.parent().unwrap()).unwrap();
-        folder.set_modified(before).unwrap();
-        let shelf = shelf(&world, cx);
-        stands_later(&shelf, cx);
-        world
-            .library()
-            .mark_played(&mine.id, 1_700_000_000)
-            .unwrap();
-        stands_later(&shelf, cx);
-        let played = shelf.read_with(cx, |shelf, _| shelf.pieces[0].last_played);
-        assert_eq!(
-            played,
-            Some(1_700_000_000),
-            "played in another window, it does not say so"
-        );
-    }
-
     /// An older Gamme got the new file of a piece begun as a file of the player's, and noted nothing;
     /// another list still has the old file.
     #[gpui_kit::test]
@@ -2090,6 +2067,47 @@ mod tests {
             shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
         });
         assert_eq!(*played.borrow(), ["Study 1"], "it was not opened, once");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_asked_for_on_its_way_does_not_open_once_the_others_are_stopped(
+        cx: &mut TestAppContext,
+    ) {
+        let mut world = World::new();
+        own(&world, &["1", "2"]);
+        // A window reads the list; the web is slow for the next one.
+        shelf(&world, cx);
+        let fast = world.repositories.clone();
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let place = (id.clone(), "1".to_owned());
+        let played = Rc::new(RefCell::new(0));
+        let heard = played.clone();
+        cx.update(|cx| {
+            cx.subscribe(&shelf, move |_, _: &Play, _| *heard.borrow_mut() += 1)
+                .detach();
+        });
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        until(cx, |cx| {
+            shelf.read_with(cx, |it, _| it.fetch(&place) == Some(&Fetch::Getting))
+        });
+        shelf.update(cx, |shelf, cx| {
+            shelf.open(&place, cx);
+            shelf.stop(cx);
+            // Its file was put in place just before the stop: its step comes after.
+            let source = shelf.source(&id).unwrap();
+            let got = fast.download(source, &source.entries()[0], &Cancel::default());
+            let step = Step::Arrived("1".into(), Box::new(got.unwrap()));
+            let number = shelf.job.as_ref().unwrap().number;
+            shelf.stepped(number, id.clone(), step, cx);
+        });
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        assert_eq!(*played.borrow(), 0, "stopped, it opened");
     }
 
     #[gpui_kit::test]

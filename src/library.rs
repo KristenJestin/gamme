@@ -169,9 +169,6 @@ pub fn open_summed(file: &Path) -> Result<((Kind, Vec<u8>), String), ImportError
     opened.map_err(|why| refused(&name, &why))
 }
 
-/// When each folder of the library last changed ([`Library::changed_at`]): to be told from another.
-pub type ChangedAt = Vec<(PathBuf, SystemTime)>;
-
 /// Where a downloaded file goes.
 #[derive(Clone, Copy)]
 pub enum Spot<'a> {
@@ -233,24 +230,10 @@ impl Library {
         pieces
     }
 
-    /// When the folder last changed, and that of each piece, by any window: a piece put there or taken
-    /// out of it, or what is kept of one written again. Empty while there is no folder.
-    pub fn changed_at(&self) -> ChangedAt {
-        let pieces = fs::read_dir(&self.root).into_iter().flatten();
-        let pieces = pieces.filter_map(Result::ok).map(|entry| entry.path());
-        let folders = pieces.filter(|path| {
-            let name = path.file_name().and_then(|name| name.to_str());
-            name.is_some_and(is_id)
-        });
-        let with_time = |path: PathBuf| {
-            let at = fs::metadata(&path).ok()?.modified().ok()?;
-            Some((path, at))
-        };
-        let all = folders.chain([self.root.clone()]);
-        let mut changed: ChangedAt = all.filter_map(with_time).collect();
-        // A folder gives them in no order.
-        changed.sort_unstable();
-        changed
+    /// When a piece was last put in the folder or taken out of it, by any window: a change inside a
+    /// piece does not count. `None` while there is no folder.
+    pub fn changed_at(&self) -> Option<SystemTime> {
+        fs::metadata(&self.root).ok()?.modified().ok()
     }
 
     /// Copies a file into the library, with its metadata. The error is the sentence to show.
