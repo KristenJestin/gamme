@@ -1551,6 +1551,35 @@ mod tests {
         assert!(lost.is_empty(), "it came back as a new piece: {lost:?}");
     }
 
+    #[test]
+    fn measured_a_long_list_downloaded() {
+        let took = [100, 400].map(|count| {
+            let world = World::new();
+            let names: Vec<_> = (0..count).map(|n| n.to_string()).collect();
+            let scores: Vec<_> = names.iter().map(|name| score(name)).collect();
+            let pieces = names.iter().map(String::as_str);
+            let pieces: Vec<_> = pieces.zip(scores.iter().map(Vec::as_slice)).collect();
+            world.publish(ADDRESS, &pieces);
+            let repository = world.add();
+            let since = Instant::now();
+            assert_eq!(arrived(&world.all(&repository)).len(), count);
+            let all = since.elapsed();
+            let since = Instant::now();
+            for _ in 0..count {
+                world.repositories.list();
+            }
+            let lists = since.elapsed();
+            let since = Instant::now();
+            for _ in 0..count {
+                world.library().list();
+            }
+            (count, all, lists, since.elapsed())
+        });
+        panic!(
+            "MEASURED (pieces, downloaded, lists read each time, full library each time): {took:?}"
+        );
+    }
+
     /// Each took its time to read, for every piece: a long list was slow to download.
     #[test]
     fn pieces_never_begun_are_downloaded_without_reading_the_lists_again() {
