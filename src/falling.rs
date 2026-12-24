@@ -2719,12 +2719,11 @@ fn tip_row(layout: &Layout, y: f32, r: f32) -> f32 {
 
 fn tips_of<'a>(hand: &'a Drawn, layout: &'a Layout) -> impl Iterator<Item = TipAt> + 'a {
     let unit = tip_unit(layout);
-    let lowest = hand.keys.iter().copied().flatten().min();
     hand.frame.numbers.iter().map(move |number| {
         let finger = usize::from(number.finger) - 1;
         let key = hand.keys[finger];
-        // Before it plays, the finger the hand is laid by.
-        let plays = hand.plays[finger] || (hand.placed && key.is_some() && key == lowest);
+        // The finger of the lit key and no other, before it plays too: he would press where it is.
+        let plays = hand.plays[finger];
         let (r, text) = if plays { TIP_PLAYS } else { TIP };
         let r = r * unit;
         TipAt {
@@ -3899,6 +3898,39 @@ mod tests {
         let resting = tips.iter().find(|tip| !tip.plays).unwrap();
         assert!(playing[0].at.w > resting.at.w);
         assert!(tips.iter().all(|tip| tip.hand == Hand::Right));
+    }
+
+    /// The left hand starts on the key next to its lowest one, by which the sentence lays it; the right
+    /// hand comes in a bar later.
+    #[gpui_kit::test]
+    fn before_playing_only_the_finger_of_the_lit_key_is_told_from_the_others(
+        cx: &mut TestAppContext,
+    ) {
+        let own = Keyboard::fit(48, 83);
+        let hand = |hand, from: f64, keys: [u8; 8]| {
+            (0_u8..).zip(keys).map(move |(beat, key)| {
+                let on_ms = from + f64::from(beat) * 500.;
+                Note {
+                    hand,
+                    ..note(key, on_ms, on_ms + 500.)
+                }
+            })
+        };
+        let left = hand(Hand::Left, 0., [53, 55, 57, 59, 57, 55, 53, 52]);
+        let right = hand(Hand::Right, 2_000., [60, 62, 64, 65, 67, 65, 64, 62]);
+        let bars = vec![0., 2_000., 4_000.];
+        let piece = Timeline::new(left.chain(right).collect(), bars, 6_000.);
+        for size in CANVASES {
+            let guide = with_hands(&piece, own, size, Playing::Both, 0., true);
+            let keys = guide.hands.as_ref().unwrap().drawn[0].keys;
+            assert_eq!(keys[4], Some(52), "its little finger lies lower: {keys:?}");
+            guided(cx, (piece.clone(), own, 0.), None, size, [guide]);
+            let tips = TIPS.with_borrow(Vec::clone);
+            assert!(tips.iter().any(|tip| tip.hand == Hand::Right));
+            let told = tips.iter().filter(|tip| tip.plays);
+            let told: Vec<_> = told.map(|tip| (tip.hand, tip.finger)).collect();
+            assert_eq!(told, [(Hand::Left, 4)], "{size:?}: {keys:?}");
+        }
     }
 
     #[gpui_kit::test]
