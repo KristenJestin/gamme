@@ -472,6 +472,14 @@ impl Open {
     }
 }
 
+impl Drop for Open {
+    fn drop(&mut self) {
+        // Not only closed, as for a [`Turn`]: the copy a program being started holds would keep it
+        // locked, as if it were still recorded, and it would make no room.
+        self.file.unlock().ok();
+    }
+}
+
 /// Writes what is told, in one file after another. Blocking.
 struct Writer {
     store: Store,
