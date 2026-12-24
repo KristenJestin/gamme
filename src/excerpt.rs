@@ -734,7 +734,9 @@ mod tests {
         let bars = of.measures.clone();
         let whole = of.again(engraved(bars.clone()));
         assert!(whole.is_some_and(|it| it.measures == bars), "all are there");
-        assert!(of.again(engraved(bars.start..bars.end - 1)).is_none());
+        let some = |end| of.again(engraved(bars.start..end)).is_some();
+        assert!(!some(6), "shown without a bar that is marked");
+        assert!(!some(bars.end - 1), "shown without one around them");
     }
 
     /// What the view shows.
@@ -795,15 +797,15 @@ mod tests {
             let view = cx.new(|_| ExcerptView::default());
             view.update(cx, |view, cx| view.fill(of.clone(), room, cx));
             cx.run_until_parked();
-            (of, shown(&view, cx))
+            let shown = view.read_with(cx, |view, _| view.of.clone());
+            shown.is_some_and(|shown| Arc::ptr_eq(&shown, &of))
         };
-        let (of, shown) = filled(cut(&[5, 6]).remove(0), cx);
-        assert!(!Arc::ptr_eq(&of, &shown), "a good score is engraved again");
+        let same = filled(cut(&[5, 6]).remove(0), cx);
+        assert!(!same, "a good score is engraved again");
         for broken in ["<score-partwise/>", ""] {
             let mut of = cut(&[5, 6]).remove(0);
             of.source = Some(Arc::new((Kind::MusicXml, broken.to_owned())));
-            let (of, shown) = filled(of, cx);
-            assert!(Arc::ptr_eq(&of, &shown), "{broken:?}");
+            assert!(filled(of, cx), "{broken:?}: those of today went");
         }
     }
 
