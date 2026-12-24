@@ -7,6 +7,8 @@
 //!   note missed or a wrong key. A late note keeps it going.
 //! - **Accuracy**: the share of the notes judged (perfect, good, late, missed) that were perfect or
 //!   good. A wrong key is no note: it breaks the combo and scores nothing, and leaves the accuracy.
+//!   A note judged again (a passage looped, or gone back to) counts there as it was the first time:
+//!   the accuracy is that of the run without the loop.
 //! - **The wait** has no timing (`judge.rs`): a note struck under it earns [`WAITED`] points, times
 //!   the combo as the others. It is left out of the accuracy, which would be 100 % for any note
 //!   struck, and counted apart, to be said.
@@ -20,6 +22,8 @@
 //! are worth less than was shown. The score then holds where it was until the count catches up. When
 //! it has no time to, the last notes missed, the run ends on what was shown, a little above the
 //! strict count.
+
+use std::collections::HashMap;
 
 use crate::judge::{Grade, Judgement};
 
@@ -47,7 +51,7 @@ pub struct Standing {
     /// The notes struck in a row since the last miss or wrong key.
     pub combo: u32,
     pub best_combo: u32,
-    /// The notes judged with timing (perfect, good, late, missed).
+    /// The notes judged with timing (perfect, good, late, missed), each the first time alone.
     pub notes: u32,
     /// Of them, those perfect or good.
     pub accurate: u32,
@@ -72,8 +76,8 @@ impl Standing {
         self.combo.clamp(1, COMBO_CAP)
     }
 
-    /// `self` after `judgement`, in the piece's order.
-    fn after(mut self, grade: Grade, timed: bool) -> Self {
+    /// `self` after a judgement, in the piece's order; `first` when its note was not judged before.
+    fn after(mut self, grade: Grade, timed: bool, first: bool) -> Self {
         let breaks = matches!(grade, Grade::Missed | Grade::Wrong);
         self.combo = if breaks { 0 } else { self.combo + 1 };
         self.best_combo = self.best_combo.max(self.combo);
@@ -81,6 +85,7 @@ impl Standing {
         match (grade, timed) {
             (Grade::Wrong, _) => self.wrong += 1,
             (_, false) => self.waited += 1,
+            (_, true) if !first => {}
             (_, true) => {
                 self.notes += 1;
                 if matches!(grade, Grade::Perfect | Grade::Good) {
@@ -99,8 +104,11 @@ struct Counted {
     at_ms: f64,
     /// The order it came in: two at the same moment (a chord) keep it.
     came: usize,
+    note: Option<usize>,
     grade: Grade,
     timed: bool,
+    /// Whether its note was judged in no pass before.
+    first: bool,
     after: Standing,
 }
 
@@ -121,6 +129,8 @@ pub struct Tally {
     run: u64,
     /// In the piece's order.
     counted: Vec<Counted>,
+    /// The notes judged so far, and the first pass each was judged in.
+    notes: HashMap<usize, u32>,
     /// The highest score the run had: it never goes down (see the module).
     held: u64,
 }
@@ -139,6 +149,7 @@ impl Tally {
         if run != self.run || judgements.len() < self.counted.len() {
             self.run = run;
             self.counted.clear();
+            self.notes.clear();
             self.held = 0;
         }
         let new = &judgements[self.counted.len()..];
@@ -157,12 +168,20 @@ impl Tally {
     }
 
     fn push(&mut self, judgement: &Judgement) {
+        let (note, pass) = (judgement.note, judgement.pass);
+        let known = note.and_then(|note| self.notes.get(&note).copied());
+        let first = note.is_some() && known.is_none_or(|known| pass < known);
+        if let Some(note) = note.filter(|_| first) {
+            self.notes.insert(note, pass);
+        }
         let new = Counted {
-            pass: judgement.pass,
+            pass,
             at_ms: judgement.at_ms,
             came: self.counted.len(),
+            note,
             grade: judgement.grade,
             timed: judgement.timed,
+            first,
             after: Standing::default(),
         };
         // From the end: what comes late is never far behind.
@@ -172,12 +191,18 @@ impl Tally {
             .rposition(|counted| counted.before(&new))
             .map_or(0, |before| before + 1);
         self.counted.insert(at, new);
+        // In a loop shorter than a note's window, the next pass may be judged before this one.
+        if first && known.is_some() {
+            for later in self.counted[at + 1..].iter_mut() {
+                later.first &= later.note != note;
+            }
+        }
         let mut standing = match at {
             0 => Standing::default(),
             _ => self.counted[at - 1].after,
         };
         for counted in &mut self.counted[at..] {
-            standing = standing.after(counted.grade, counted.timed);
+            standing = standing.after(counted.grade, counted.timed, counted.first);
             counted.after = standing;
         }
         self.held = self.held.max(standing.score);
@@ -201,11 +226,12 @@ pub fn grouped(score: u64) -> String {
 mod tests {
     use super::*;
 
+    /// The note judged is the one at `at_ms`.
     fn judged(grade: Grade, pass: u32, at_ms: f64) -> Judgement {
         Judgement {
             grade,
             key: 60,
-            note: (grade != Grade::Wrong).then_some(0),
+            note: (grade != Grade::Wrong).then_some(at_ms as usize),
             measure: 0,
             pass,
             offset_ms: None,
@@ -369,6 +395,46 @@ mod tests {
         assert_eq!(standing.combo, 1, "the miss of pass 0 comes before pass 1");
         // Held where it was before the miss was said: the strict count is 200.
         assert_eq!(standing.score, 100 + 200);
+    }
+
+    #[test]
+    fn a_note_played_again_is_as_accurate_as_the_first_time() {
+        let made = [
+            judged(Missed, 0, 0.),
+            judged(Perfect, 0, 500.),
+            judged(Perfect, 1, 0.),
+            judged(Missed, 1, 500.),
+            judged(Perfect, 2, 0.),
+            judged(Perfect, 2, 500.),
+        ];
+        let standing = Tally::of(&made).standing();
+        assert_eq!((standing.notes, standing.accurate), (2, 1));
+        assert_eq!(standing.accuracy(), Some(50));
+        // Each time earns its points: 100 and 200, the miss, then 100 and 200.
+        assert_eq!((standing.score, standing.combo), (600, 2));
+    }
+
+    /// A loop shorter than a note's window: struck for the next pass before it is said missed.
+    #[test]
+    fn a_miss_said_after_the_next_pass_is_still_the_first_time() {
+        let made = [judged(Good, 1, 0.), judged(Missed, 0, 0.)];
+        let mut tally = Tally::of(&made[..1]);
+        assert_eq!(tally.standing().accuracy(), Some(100));
+        tally.follow(0, &made);
+        assert_eq!(tally.standing().accuracy(), Some(0));
+        assert_eq!(tally.standing().notes, 1);
+    }
+
+    #[test]
+    fn a_note_waited_for_the_first_time_stays_out_of_the_accuracy() {
+        let made = [
+            untimed(Perfect, 0.),
+            judged(Missed, 0, 500.),
+            judged(Perfect, 1, 0.),
+        ];
+        let standing = Tally::of(&made).standing();
+        assert_eq!((standing.notes, standing.waited), (1, 1));
+        assert_eq!(standing.accuracy(), Some(0));
     }
 
     #[test]
