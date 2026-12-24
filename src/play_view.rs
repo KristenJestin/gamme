@@ -99,7 +99,7 @@ pub struct Top {
     /// Where the way back goes, and as its tooltip says it.
     pub back: (&'static str, &'static str),
     pub title: SharedString,
-    /// Whether the piece has a guide, and whether it leads; none without one.
+    /// Whether the piece has a guide, and whether it leads, or gave him an exercise; none without one.
     pub guided: Option<bool>,
 }
 
@@ -217,7 +217,8 @@ fn times_words(figures: &Figures) -> Option<String> {
 /// The sentence and what goes with it.
 pub struct Coach {
     pub said: Said,
-    /// The times in a row without a mistake, and the bars of the part; none out of the guide.
+    /// The times in a row without a mistake, and how many bars that is: of the guide's part, or of those
+    /// repeated; none elsewhere.
     pub tries: Option<(u32, usize)>,
     /// The step played, from 0; none out of the guide.
     pub step: Option<usize>,

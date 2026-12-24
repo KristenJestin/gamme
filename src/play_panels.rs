@@ -756,7 +756,8 @@ fn step_line(at: usize, step: StepLine, air: Air, on: &On<OnSteps>, p: &Palette)
     .into_any_element()
 }
 
-/// The pause between two steps: what is learned, what it earned, what comes next.
+/// The pause between two steps, or once an exercise is learned: what is learned, what it earned, what
+/// comes next.
 pub struct Passed {
     /// "Right hand learned".
     pub title: String,
@@ -773,6 +774,8 @@ pub struct Passed {
     pub go_on: &'static str,
     /// "Play the right hand again".
     pub again: String,
+    /// "Stop for today", "Back to your results".
+    pub stop: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -958,12 +961,99 @@ pub fn passed(passed: Passed, on: On<OnPassed>, window: &Window, cx: &App) -> An
                 .gap(px(12.))
                 .child(MainButton::new("rail-go-on", passed.go_on).on_click(act(OnPassed::GoOn)))
                 .child(
-                    Button::secondary("passed-again", passed.again).on_click(act(OnPassed::Again)),
+                    MainButton::beside("passed-again", passed.again).on_click(act(OnPassed::Again)),
                 )
                 .child(
-                    Button::secondary("passed-stop", "Stop for today")
-                        .on_click(act(OnPassed::Stop)),
+                    MainButton::beside("passed-stop", passed.stop).on_click(act(OnPassed::Stop)),
                 ),
         );
     page("play-passed", content, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_design_system::{Identity, Theme};
+    use gpui_kit::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
+    };
+
+    use super::{OnPassed, Passed, passed};
+    use crate::doc_page::testing::{SIZES, click_the_last};
+    use crate::main_button::testing::one_height;
+    use crate::theme;
+
+    /// The pause between two steps, or after an exercise, alone in a window, and what it asked.
+    struct Pause {
+        exercise: bool,
+        asked: Rc<RefCell<Vec<OnPassed>>>,
+    }
+
+    impl Render for Pause {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let step = Passed {
+                title: "Right hand learned".to_owned(),
+                line: "Bars 1 to 4, slowly.".to_owned(),
+                points: 1_200,
+                longest: 24,
+                next: Some((
+                    "Next: the left hand, same bars".into(),
+                    "Step 2 of 8".into(),
+                )),
+                music: None,
+                go_on: "Go on",
+                again: "Play the right hand again".to_owned(),
+                stop: "Stop for today",
+            };
+            let exercise = Passed {
+                title: "Bars 2, 6 and 13 learned".to_owned(),
+                line: "Where you missed the most, at half speed.".to_owned(),
+                points: 4_200,
+                longest: 31,
+                next: None,
+                music: None,
+                go_on: "Play it all again",
+                again: "Practise them once more".to_owned(),
+                stop: "Back to your results",
+            };
+            let earned = if self.exercise { exercise } else { step };
+            let asked = self.asked.clone();
+            let on = Rc::new(move |what, _: &mut Window, _: &mut gpui_kit::App| {
+                asked.borrow_mut().push(what);
+            });
+            div().size_full().child(passed(earned, on, window, cx))
+        }
+    }
+
+    fn one_height_and_in_reach(cx: &mut TestAppContext, exercise: bool) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let pause = Pause {
+            exercise,
+            asked: asked.clone(),
+        };
+        let (_, cx) = cx.add_window_view(move |_, _| pause);
+        cx.run_until_parked();
+        for size in SIZES {
+            click_the_last(cx, size, "passed-stop");
+            assert_eq!(asked.take(), [OnPassed::Stop], "{size:?}");
+        }
+        one_height(cx, &["rail-go-on", "passed-again", "passed-stop"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_buttons_of_a_pause_have_one_height_and_are_in_reach(cx: &mut TestAppContext) {
+        one_height_and_in_reach(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn the_buttons_after_an_exercise_have_one_height_and_are_in_reach(cx: &mut TestAppContext) {
+        one_height_and_in_reach(cx, true);
+    }
 }

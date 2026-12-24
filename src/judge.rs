@@ -31,7 +31,9 @@
 //!   stands (a little before, within its measure, for a seek seen a frame late); the notes it left
 //!   unjudged are not judged: the player was not given them. Each pass owes its notes again. The
 //!   judge's first moment, and a loop changed without a seek, start from where the clock stands:
-//!   what is behind was not owed, or was judged already.
+//!   what is behind was not owed, or was judged already. Each pass of a loop is a [`Lap`], from which the
+//!   rounds without a mistake are counted ([`Live::rounds`]); a change of the loop, the speed or the wait
+//!   starts them again.
 //! - **Missed** is said once a note's late window has closed, and [`GRACE_MS`] more: a key is read
 //!   by the window a little after it arrived, and must not find its note missed already. When the
 //!   clock has stopped at the end of the piece, what is still owed is missed: a piece that ends
@@ -58,6 +60,7 @@ use serde::{Deserialize, Serialize};
 use crate::clock::{self, Clock, Spans, Wait};
 use crate::midi_in::Played;
 use crate::practice::{EARLY_MS, Playing};
+use crate::rounds::Rounds;
 use crate::timeline::{Hand, Timeline};
 
 /// Notes of one key starting this close, in ms of the piece, are struck as one.
@@ -283,6 +286,21 @@ impl Run {
     }
 }
 
+/// A pass of a loop, for the rounds it makes (`rounds.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lap {
+    /// As [`Judgement::pass`].
+    pub pass: u32,
+    /// The span it plays, by its place in the loop.
+    pub span: usize,
+    /// Whether it plays that span from its start.
+    pub whole: bool,
+    /// Whether the clock came to it from the end of the span before.
+    pub wrapped: bool,
+    /// How many notes its span owes.
+    pub owed: usize,
+}
+
 /// A note owed in one pass: its place in the judge's notes, and its moment on the judge's line.
 #[derive(Clone, Copy, Debug)]
 struct Owed {
@@ -325,6 +343,10 @@ pub struct Judge {
     seam: Option<f64>,
     /// The loop changed since the last moment: a pass starts afresh.
     loop_changed: bool,
+    /// The passes of the loop, since it, the speed or the wait last changed, by pass.
+    laps: Vec<Lap>,
+    /// The speed and the wait of the last moment.
+    by: Option<(f64, bool)>,
     /// The clock's counter of seeks last seen; none before the first moment.
     seeks: Option<u32>,
     started: bool,
@@ -377,6 +399,8 @@ impl Judge {
             span: None,
             seam: None,
             loop_changed: false,
+            laps: Vec::new(),
+            by: None,
             seeks: None,
             started: false,
             ended: false,
@@ -426,6 +450,35 @@ impl Judge {
     /// owed. A pass left by a seek is never one.
     pub fn played(&self) -> Option<u32> {
         self.played
+    }
+
+    /// The rounds of the loop, counted; those of another loop, speed or wait are not.
+    pub fn rounds(&self) -> Rounds {
+        Rounds::of(
+            &self.laps,
+            self.looped.len(),
+            self.run.judgements(),
+            self.played,
+        )
+    }
+
+    /// The pass that starts, or goes on, at `moment` is one of the loop's.
+    fn lap(&mut self, moment: &Moment, wrapped: bool) {
+        let looped = self
+            .span
+            .and_then(|span| Some((span, self.looped.get(span)?)));
+        let Some((span, &(start, end))) = looped else {
+            return;
+        };
+        // A seek to its start is seen a little later.
+        let from = moment.ms - SEEK_SLACK_MS * moment.speed - CLOCK_ROUNDING_MS;
+        self.laps.push(Lap {
+            pass: self.pass,
+            span,
+            whole: wrapped || from <= start,
+            wrapped,
+            owed: self.first_from(end) - self.first_from(start),
+        });
     }
 
     /// The pass before this one is over, when this one came from a wrap of the loop.
@@ -590,6 +643,11 @@ impl Judge {
 
     fn observe(&mut self, moment: &Moment) {
         self.follow(moment);
+        let by = (moment.speed, moment.wait);
+        if self.by.replace(by).is_some_and(|before| before != by) {
+            self.laps.clear();
+            self.lap(moment, false);
+        }
         self.run.waited |= moment.wait && moment.playing;
         let line = self.line(moment);
         let grace = if moment.wait {
@@ -653,6 +711,7 @@ impl Judge {
             self.seam = Some(seam);
             self.span = Some(span);
             self.pass += 1;
+            self.lap(moment, true);
             // Nothing of the new pass was made yet (nothing came near the seam): from its start.
             if self.next.pass < self.pass {
                 self.next = Next {
@@ -684,6 +743,9 @@ impl Judge {
 
     fn restart(&mut self, moment: &Moment, slack: f64) {
         self.close();
+        if self.ended || self.loop_changed {
+            self.laps.clear();
+        }
         if self.ended {
             self.played = None;
             self.finished = Some(std::mem::take(&mut self.run));
@@ -724,6 +786,7 @@ impl Judge {
             end,
             span: self.span,
         };
+        self.lap(moment, false);
     }
 
     fn first_from(&self, ms: f64) -> usize {
@@ -929,6 +992,11 @@ impl Live {
     /// The pass of the run last played to the end of the loop ([`Judge::played`]).
     pub fn played(&self) -> Option<u32> {
         self.judge.played()
+    }
+
+    /// See [`Judge::rounds`].
+    pub fn rounds(&self) -> Rounds {
+        self.judge.rounds()
     }
 
     /// See [`Judge::leave`].

@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use crate::coach::{Coach, Drive, Heard, Mode, Said};
 use crate::instruction::bars;
-use crate::judge::Judgement;
+use crate::judge::{Grade, Judgement};
 use crate::ladder::{CLEAN_RUNS, STEPS};
 use crate::play_panels::{Part, StepLine, Steps};
 use crate::run_end::{capitalised, measure_name};
@@ -85,6 +85,16 @@ fn the(hands: &str) -> String {
         "both hands" => hands.to_owned(),
         hand => format!("the {hand}"),
     }
+}
+
+/// "A missed note in bar 3": a mistake and its measure, `names` those of the piece.
+pub fn fault_words(grade: Grade, measure: usize, names: &[impl AsRef<str>]) -> String {
+    let what = match grade {
+        Grade::Wrong => "A wrong key",
+        Grade::Late => "A late note",
+        _ => "A missed note",
+    };
+    format!("{what} in bar {}", measure_name(measure, names))
 }
 
 /// How a step is played, after what it plays.
@@ -283,17 +293,10 @@ impl Rail {
 
     /// "Missed note in bar 3", when the last thing said is a mistake.
     pub fn fault(&self) -> Option<String> {
-        use crate::judge::Grade;
         let Some(Said::Fault { grade, measure }) = self.coach.said() else {
             return None;
         };
-        let what = match grade {
-            Grade::Wrong => "A wrong key",
-            Grade::Late => "A late note",
-            _ => "A missed note",
-        };
-        let bar = measure_name(measure as usize, &self.names);
-        Some(format!("{what} in bar {bar}"))
+        Some(fault_words(grade, measure as usize, &self.names))
     }
 
     /// What a passage has come to, in a few words.
