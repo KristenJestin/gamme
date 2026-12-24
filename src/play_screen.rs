@@ -717,6 +717,8 @@ pub struct PlayScreen {
     away: bool,
     /// When he came back from it: a key struck before is told after.
     back_at: Option<Instant>,
+    /// Whether he played since then: a run may be under way, on a pause too.
+    played_since: bool,
     view: View,
     /// Whether the player brought the falling notes back, where the ladder's step fades them.
     brought_back: bool,
@@ -757,8 +759,6 @@ pub struct PlayScreen {
     /// The highest number heard of each kind of save. Shared with those on their way, which may end
     /// once the screen is gone.
     heard: Rc<Cell<[u64; Unsaved::COUNT]>>,
-    /// See [`PlayScreen::saving`]; those written since are still there.
-    saving: Vec<async_channel::Receiver<()>>,
     /// Where the piece's progress is kept; none without a home.
     store: Option<Store>,
     /// Where what is played of it is recorded; none without a home.
@@ -833,10 +833,10 @@ impl Kept<u64> {
     }
 }
 
-/// The saves on their way to the progress of the pieces, each with its piece's id: they outlive the
-/// screen that asked for them, and a piece opened again meanwhile waits for its own.
+/// The saves on their way, each with its piece's id, closed once written, whatever came of it: they
+/// outlive the screen that asked for them, and the piece opened again meanwhile has them for its own.
 #[derive(Default)]
-struct OnTheirWay(Vec<(String, async_channel::Receiver<()>)>);
+struct OnTheirWay(Vec<(String, Unsaved, async_channel::Receiver<()>)>);
 
 impl Global for OnTheirWay {}
 
@@ -848,12 +848,14 @@ fn kept_progress(store: Option<Store>, id: Option<String>, cx: &mut App) -> Task
     };
     let saves = cx.default_global::<OnTheirWay>().0.iter();
     let before: Vec<_> = saves
-        .filter(|(of, _)| *of == id)
-        .map(|(_, over)| over.clone())
+        // The others go to the piece's metadata.
+        .filter(|(of, what, _)| {
+            *of == id && matches!(what, Unsaved::Run | Unsaved::Step | Unsaved::WarmUp)
+        })
+        .map(|(_, _, over)| over.clone())
         .collect();
     cx.background_executor().spawn(async move {
         for over in before {
-            // It closes once written, whatever came of it.
             over.recv().await.ok();
         }
         store.load(&id)
@@ -897,20 +899,21 @@ impl PlayScreen {
         cx.on_release(move |_, _| leaving.leave()).detach();
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
-            // The kept settings and the piano's file are a read: with the piece, off the main
-            // thread.
-            let (loaded, practice, (settings, unreadable), installed) = cx
+            let (loaded, practice) = cx
                 .background_executor()
                 .spawn(async move {
                     let loaded = load(&piece, engraved, opened.hands().as_deref(), &left);
-                    let practice = opened.practice();
-                    let (settings, unreadable) = config::load();
-                    let font = asked.unwrap_or_else(|| settings.font());
-                    let installed = paths::data().is_some_and(|data| font.installed(&data));
-                    (loaded, practice, (settings, unreadable), installed)
+                    (loaded, opened.practice())
                 })
                 .await;
             let progress = progress.await;
+            // Last, as they may be changed while the piece is read.
+            let (settings, unreadable) = cx.update(settings::kept).await;
+            let font = asked.unwrap_or_else(|| settings.font());
+            let installed = cx
+                .background_executor()
+                .spawn(async move { paths::data().is_some_and(|data| font.installed(&data)) })
+                .await;
             this.update(cx, |this, cx| {
                 this.settings = settings;
                 if let (Some((_, piece)), Some(_)) = (&mut this.opening.library, practice) {
@@ -987,6 +990,7 @@ impl PlayScreen {
             from_page: false,
             away: false,
             back_at: None,
+            played_since: false,
             opening,
             make_player,
             settings: Settings::default(),
@@ -1012,7 +1016,6 @@ impl PlayScreen {
             hands_kept: Arc::default(),
             asked: Rc::default(),
             heard: Rc::default(),
-            saving: Vec::new(),
             store,
             sessions: None,
             progress: Progress::default(),
@@ -1277,6 +1280,7 @@ impl PlayScreen {
         // The score is drawn again with the screen: a view is drawn only when told to, and it
         // asks for its own frames only once it sees the clock move or a judgement fade.
         let observe = cx.observe(&transport, |this, _, cx| {
+            this.see_playing(cx);
             this.tell_rail(cx);
             this.tell_keyboard(cx);
             this.tell_music(cx);
@@ -1953,12 +1957,10 @@ impl PlayScreen {
         let from = library.cloned();
         // Closed once written, whatever came of it.
         let (writing, over) = async_channel::bounded::<()>(1);
-        self.saving.retain(|over| !over.is_closed());
-        self.saving.push(over.clone());
-        if let (Some((_, piece)), Unsaved::Run | Unsaved::Step | Unsaved::WarmUp) = (&from, what) {
+        if let Some((_, piece)) = &from {
             let saves = &mut cx.default_global::<OnTheirWay>().0;
-            saves.retain(|(_, over)| !over.is_closed());
-            saves.push((piece.id.clone(), over.clone()));
+            saves.retain(|(_, _, over)| !over.is_closed());
+            saves.push((piece.id.clone(), what, over.clone()));
         }
         let quit = App::on_app_quit(cx, move |_| {
             let over = over.clone();
@@ -2270,10 +2272,18 @@ impl PlayScreen {
         self.tell_rail(cx);
     }
 
-    /// The saves not written yet: each closes once it is, whatever came of it.
-    pub fn saving(&self) -> Vec<async_channel::Receiver<()>> {
-        let on_their_way = self.saving.iter().filter(|over| !over.is_closed());
-        on_their_way.cloned().collect()
+    /// The saves of this piece not written yet, those of a screen it was open on before too: each closes
+    /// once it is, whatever came of it. A file out of the library has none.
+    pub fn saving(&self, cx: &App) -> Vec<async_channel::Receiver<()>> {
+        let (Some((_, piece)), Some(saves)) =
+            (&self.opening.library, cx.try_global::<OnTheirWay>())
+        else {
+            return Vec::new();
+        };
+        let own = saves.0.iter().filter(|(of, _, _)| *of == piece.id);
+        own.map(|(_, _, over)| over.clone())
+            .filter(|over| !over.is_closed())
+            .collect()
     }
 
     /// Asks for the way back, what just ended kept first: the window drops this screen as it
@@ -2290,12 +2300,13 @@ impl PlayScreen {
         cx.emit(page);
     }
 
-    /// Back from that page, which may have changed the settings.
+    /// Back from that page, which may have changed the settings: what it changed last may not be written
+    /// yet. The piece is there meanwhile.
     pub fn come_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resume(window, cx);
+        let kept = settings::kept(cx);
         cx.spawn(async move |this, cx| {
-            let kept = cx.background_executor().spawn(async { config::load().0 });
-            let kept = kept.await;
+            let (kept, _) = kept.await;
             this.update(cx, |this, cx| this.take_settings(kept, cx))
                 .ok();
         })
@@ -2306,6 +2317,7 @@ impl PlayScreen {
     fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.away = false;
         self.back_at = Some(Instant::now());
+        self.played_since = false;
         if let Some(warming) = &mut self.warming
             && !warming.warm.held()
         {
@@ -2317,9 +2329,20 @@ impl PlayScreen {
         cx.notify();
     }
 
+    /// Notes that the piece plays, once he is back.
+    fn see_playing(&mut self, cx: &App) {
+        if let State::Ready(ready) = &self.state
+            && self.back_at.is_some()
+            && ready.transport.read(cx).player().wants_to_play()
+        {
+            self.played_since = true;
+        }
+    }
+
     /// The names of the notes change where they are; what the piece's player and its judge were made
-    /// with has it opened again.
-    fn take_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+    /// with has it opened again, but not under a run he started since he is back: the next way back, or
+    /// the next opening, does it then.
+    fn take_settings(&mut self, mut settings: Settings, cx: &mut Context<Self>) {
         // Away again already: they are read anew on the way back.
         if self.away {
             return;
@@ -2328,7 +2351,17 @@ impl PlayScreen {
             let (piano, output) = (settings.piano.clone(), settings.midi_out.clone());
             (piano, output, settings.touch, settings.latency_ms)
         };
-        let anew = by(&self.settings) != by(&settings);
+        self.see_playing(cx);
+        let mut anew = by(&self.settings) != by(&settings);
+        if anew && self.played_since {
+            // Still told apart from the new ones by the next way back.
+            let used = &self.settings;
+            settings.piano.clone_from(&used.piano);
+            settings.midi_out.clone_from(&used.midi_out);
+            settings.touch = used.touch;
+            settings.latency_ms = used.latency_ms;
+            anew = false;
+        }
         self.settings = settings;
         cx.notify();
         let State::Ready(ready) = &self.state else {
@@ -2360,6 +2393,11 @@ impl PlayScreen {
     /// What it was opened with, to be opened again.
     pub fn opening(&self) -> Opening {
         self.opening.clone()
+    }
+
+    #[cfg(test)]
+    pub fn settings(&self) -> &Settings {
+        &self.settings
     }
 
     /// Whether it goes back to the piece's page rather than home.
@@ -3711,9 +3749,10 @@ mod tests {
     use crate::score::Score;
     use crate::score_view::{LitInk, Playhead as _, ScoreView};
     use crate::screens::Screens;
+    use crate::screens::testing::at_home;
     use crate::sessions;
-    use crate::settings;
-    use crate::shelf::Shelf;
+    use crate::settings::testing::hold_writes;
+    use crate::shelf::{Play, Shelf};
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::spelling::{self, NoteNames};
     use crate::timeline::{Hand, Note, PartHand, Timeline};
@@ -4448,6 +4487,11 @@ mod tests {
 
         /// The piece on the window's own screens, the home screen behind it.
         fn over_home(self) -> OverHome<'a> {
+            self.over(false)
+        }
+
+        /// [`Table::over_home`], or over the piece's own `page`, which is over it.
+        fn over(self, page: bool) -> OverHome<'a> {
             let Table {
                 screen,
                 store,
@@ -4456,20 +4500,30 @@ mod tests {
                 home,
             } = self;
             let library = Library::at(home.path().join("library"));
+            let listing = library.list().remove(0);
             let kept = store.clone();
             let shelf = cx.new(|cx| Shelf::with(Some(library), None, Some(kept), cx));
             let updates = cx.new(|cx| Updates::new(None, None, false, cx));
             let ports = Arc::new(FakePorts::new(&[], &[]));
             let midi_in = MidiIn::start(ports.clone(), || None);
             let (piece, listed) = (screen.downgrade(), shelf.clone());
-            cx.update(|window, cx| {
+            let mut screen = Some(screen);
+            let screens = cx.update(|window, cx| {
                 window.replace_root(cx, |window, cx| {
                     let mut screens = Screens::with(listed, updates, ports, midi_in, window, cx);
-                    screens.show(screen, window, cx);
+                    if let Some(screen) = screen.take_if(|_| !page) {
+                        screens.show(screen, window, cx);
+                    }
                     screens
                 })
             });
             cx.run_until_parked();
+            if let Some(screen) = screen {
+                shelf.update(cx, |_, cx| cx.emit(Play(listing)));
+                cx.run_until_parked();
+                screens.update_in(cx, |screens, window, cx| screens.show(screen, window, cx));
+                cx.run_until_parked();
+            }
             OverHome {
                 piece,
                 shelf,
@@ -4675,6 +4729,58 @@ mod tests {
             leave(self);
             self.cx.run_until_parked();
             assert!(self.piece.upgrade().is_none(), "the screen is gone");
+        }
+
+        fn go_to(&mut self, page: Open) {
+            let piece = self.piece.upgrade().unwrap();
+            piece.update(self.cx, |screen, cx| screen.go_to(page, cx));
+        }
+
+        fn escape(&mut self) {
+            self.cx.simulate_keystrokes("escape");
+            self.cx.run_until_parked();
+        }
+
+        /// Another touch is chosen in the settings, over the piece, then he comes back to it.
+        fn press_hard(&mut self) {
+            // As high as the settings' page, whose rows are reached without scrolling.
+            self.cx.simulate_resize(size(px(1_100.), px(4_000.)));
+            self.go_to(Open::Connect);
+            self.click("connect-settings");
+            self.click("settings-touch");
+            self.click("settings-touch-heavy");
+            self.escape();
+            self.escape();
+        }
+
+        /// [`OverHome::press_hard`]: the piece is opened again, its first screen gone.
+        fn open_again(&mut self) {
+            self.left(Self::press_hard);
+            assert!(self.has("play-back"), "the piece is opened again");
+        }
+
+        /// Clicks once what unfolds or fades in has.
+        fn click(&mut self, id: &'static str) {
+            self.settle();
+            self.cx.update(|window, cx| window.click(id, cx));
+            self.settle();
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..4 {
+                self.cx.executor().advance_clock(Duration::from_millis(500));
+                self.cx.update(|window, _| window.refresh());
+                self.cx.run_until_parked();
+            }
+        }
+
+        fn has(&mut self, id: &'static str) -> bool {
+            self.cx.update(|window, _| window.try_find(id).is_some())
+        }
+
+        fn says(&mut self, words: &str) -> bool {
+            self.cx
+                .update(|window, _| !window.find_all_by_label(words).is_empty())
         }
 
         /// The piece's stars, as the home screen has them.
@@ -5632,6 +5738,57 @@ mod tests {
         });
     }
 
+    /// A whole run is over and not written yet, the piece opened from its `page` or from the home
+    /// screen. Another touch is chosen over it, so that it is opened again, and it is left: the run
+    /// written then, its stars are there.
+    fn new_stars_once_opened_again(cx: &mut TestAppContext, page: bool) {
+        let mut table = Table::open(cx, &[], true);
+        on_his_own(&mut table, Playing::Both);
+        table.press("space");
+        table.tick();
+        table.prepared();
+        table.play_on(|_| {});
+        let hold = table.hold_saves();
+        table.tick();
+        let ended = table.screen.read_with(table.cx, |screen, _| screen.runs);
+        assert_eq!(ended, 1, "the run is over");
+
+        let mut over = table.over(page);
+        over.open_again();
+        over.cx.simulate_keystrokes("escape");
+        over.settle();
+        assert!(!over.has("play-back"), "and left");
+        assert_eq!(over.stars(), 0, "read before the run is written");
+        let star = "Whole piece at half speed";
+        assert_eq!(over.says(star), page);
+
+        drop(hold);
+        over.settle();
+        let kept = over.store.load(&over.id);
+        assert_eq!(kept.history.len(), 1, "the run is lost");
+        assert!(kept.stars > 0, "it earned some");
+        assert_eq!(over.stars(), kept.stars, "the old stars are shown");
+        assert_eq!(over.says(&format!("{star}, earned")), page);
+    }
+
+    #[gpui_kit::test]
+    fn the_stars_of_a_run_are_at_home_though_the_piece_was_opened_again(cx: &mut TestAppContext) {
+        let test = "the_stars_of_a_run_are_at_home_though_the_piece_was_opened_again";
+        if at_home(&format!("play_screen::tests::{test}")) {
+            new_stars_once_opened_again(cx, false);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_stars_of_a_run_are_on_its_page_though_the_piece_was_opened_again(
+        cx: &mut TestAppContext,
+    ) {
+        let test = "the_stars_of_a_run_are_on_its_page_though_the_piece_was_opened_again";
+        if at_home(&format!("play_screen::tests::{test}")) {
+            new_stars_once_opened_again(cx, true);
+        }
+    }
+
     /// The third clean run of the first step is over, and the tick that says so has not come.
     fn as_a_step_is_passed(cx: &mut TestAppContext) -> Table<'_> {
         let table = to_the_end_of_a_step(Table::open(cx, &[], true));
@@ -5948,13 +6105,92 @@ mod tests {
         assert!(table.sessions_played().is_empty());
     }
 
+    /// Another touch is chosen, and Space pressed this many times over the piece before it is written:
+    /// the run started goes on, and the piece is opened again by the next way back.
+    fn a_run_is_not_thrown_away(cx: &mut TestAppContext, presses: usize) {
+        let mut over = off_the_ladder(cx).over_home();
+        let hold = over.cx.update(|_, cx| hold_writes(cx));
+        over.press_hard();
+        for _ in 0..presses {
+            over.cx.simulate_keystrokes("space");
+            over.cx.executor().advance_clock(Duration::from_millis(100));
+            over.cx.run_until_parked();
+        }
+        let playing = over.piece.upgrade().is_some_and(|piece| {
+            piece.read_with(over.cx, |screen, _| match &screen.state {
+                State::Ready(ready) => ready.clock.playing(),
+                _ => false,
+            })
+        });
+        assert_eq!(playing, presses % 2 == 1);
+        drop(hold);
+        over.cx.run_until_parked();
+        assert!(over.piece.upgrade().is_some(), "the run is thrown away");
+
+        over.left(|over| {
+            over.go_to(Open::Help);
+            over.settle();
+            over.escape();
+        });
+        assert!(over.has("play-back"), "opened again with the touch");
+    }
+
+    #[gpui_kit::test]
+    fn a_run_started_before_the_settings_are_written_goes_on(cx: &mut TestAppContext) {
+        let test = "a_run_started_before_the_settings_are_written_goes_on";
+        if at_home(&format!("play_screen::tests::{test}")) {
+            a_run_is_not_thrown_away(cx, 1);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_run_paused_before_the_settings_are_written_is_still_there(cx: &mut TestAppContext) {
+        let test = "a_run_paused_before_the_settings_are_written_is_still_there";
+        if at_home(&format!("play_screen::tests::{test}")) {
+            a_run_is_not_thrown_away(cx, 2);
+        }
+    }
+
+    /// The settings changed over it, a piece is opened again: what was played before is one session, and
+    /// the piece opened again, not played yet, makes no other.
+    #[gpui_kit::test]
+    fn what_was_played_before_the_piece_is_opened_again_is_one_session(cx: &mut TestAppContext) {
+        let test = "what_was_played_before_the_piece_is_opened_again_is_one_session";
+        if !at_home(&format!("play_screen::tests::{test}")) {
+            return;
+        }
+        let mut table = off_the_ladder(cx).recorded();
+        let store = table.sessions();
+        let struck = Instant::now();
+        table.strike(60);
+        let mut over = table.over_home();
+        over.open_again();
+        // Before the write of every two seconds, which would hide a session not ended.
+        let left = Duration::from_millis(1_800).saturating_sub(struck.elapsed());
+        let kept = within(left.max(Duration::from_millis(300)), &store, &over.id);
+        assert_eq!(kept, 1, "the session is lost");
+        over.cx.simulate_keystrokes("escape");
+        over.settle();
+        let past = store.past(&over.id, None, |ms| ms).unwrap().sessions;
+        let notes = past.iter().map(|it| store.session(&over.id, &it.name));
+        let notes: Vec<_> = notes.map(|it| it.unwrap().notes.len()).collect();
+        assert_eq!(notes, [1]);
+        // Where the piece opened again records.
+        let own = sessions::Store::open().unwrap();
+        assert_eq!(soon(&own, &over.id), 0, "a session of nothing");
+    }
+
     /// The sessions of `id` in `store`, once there is one; none when it does not come soon: what is
     /// played is written every two seconds, and it must not wait for that.
     fn soon(store: &sessions::Store, id: &str) -> usize {
+        within(Duration::from_millis(1_500), store, id)
+    }
+
+    fn within(wait: Duration, store: &sessions::Store, id: &str) -> usize {
         let since = Instant::now();
         loop {
             let sessions = store.past(id, None, |ms| ms).unwrap().sessions.len();
-            if sessions > 0 || since.elapsed() > Duration::from_millis(1_500) {
+            if sessions > 0 || since.elapsed() > wait {
                 return sessions;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -9071,7 +9307,6 @@ mod tests {
     /// The switch of the settings, over the piece: used at once, the other settings left as they are.
     #[gpui_kit::test]
     fn light_and_sparks_are_turned_on_and_off_over_the_piece(cx: &mut TestAppContext) {
-        let _saves = settings::testing::SAVES.lock();
         let mut table = Table::open(cx, &[], true);
         let folder = table.home.path().join("config");
         let mut settings = Settings::default();
