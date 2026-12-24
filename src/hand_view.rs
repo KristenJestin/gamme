@@ -1471,7 +1471,7 @@ mod tests {
             assert_eq!((drawn.frame.hand, drawn.frame.alone), (0., 0.));
             assert!(drawn.frame.line.is_empty() && drawn.frame.numbers.len() >= fingers);
         }
-        let wide = line(Hand::Right, &[&[59, 76], &[59, 76]]);
+        let wide = line(Hand::Right, &[&[60, 76], &[60, 76]]);
         let mut hands = hands_of(&wide);
         hands.set_board(low);
         let drawn = shown(&mut hands, &wide, &asks(0., &[]));
