@@ -1122,6 +1122,65 @@ mod tests {
         assert_eq!(ids, [piece.id], "it came without what was learned");
     }
 
+    /// "new", in a list that replaces the file the player began, and "old", in another that still has
+    /// it. `updated`: the player got the new file as the piece begun before.
+    fn begun_in_two_lists(updated: bool) -> (World, Piece) {
+        let world = World::new();
+        world.publish(ADDRESS, &[("new", &score("e"))]);
+        let added = world.add();
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("e")).unwrap();
+        world.library().import(&file).unwrap();
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        world.publish(ADDRESS, &[("new", &score("e again"))]);
+        let cancel = web::Cancel::default();
+        let added = world.repositories.refresh(&added, &cancel).unwrap();
+        if updated {
+            world.all(&added);
+            assert_eq!(world.library().list()[0].id, piece.id);
+            world.library().remove(&piece.id).unwrap();
+        }
+        let other = "https://example.org/others/";
+        world.publish(other, &[("old", &score("e"))]);
+        let found = world.repositories.check(other, &cancel).unwrap();
+        world.repositories.add(&found).unwrap();
+        (world, piece)
+    }
+
+    /// Only the piece `key` is the player's; opened after the other, it has what was learned.
+    fn goes_to(key: &str, world: &World, piece: &Piece, cx: &mut TestAppContext) {
+        let mut shown = page(world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(titles[YOURS], [format!("Study {key}")], "who is begun");
+        let rows: Vec<Row> = shown
+            .shelf
+            .read_with(shown.cx, |shelf, _| shelf.rows().to_vec());
+        let (its, others): (Vec<_>, Vec<_>) = rows.iter().partition(|row| row.place.1 == key);
+        for row in others.into_iter().chain(its) {
+            shown
+                .shelf
+                .update(shown.cx, |shelf, cx| shelf.download(&row.place, false, cx));
+            shown.cx.run_until_parked();
+        }
+        let pieces = world.library().list();
+        assert_eq!(pieces.len(), 2);
+        let kept = pieces.iter().find(|it| it.id == piece.id).unwrap();
+        assert_eq!(kept.source.as_ref().unwrap().key, key);
+    }
+
+    #[gpui_kit::test]
+    fn what_was_learned_goes_to_the_file_played_though_a_list_replaced_it(cx: &mut TestAppContext) {
+        let (world, piece) = begun_in_two_lists(false);
+        goes_to("old", &world, &piece, cx);
+    }
+
+    #[gpui_kit::test]
+    fn what_was_learned_stays_with_the_new_file_the_player_got(cx: &mut TestAppContext) {
+        let (world, piece) = begun_in_two_lists(true);
+        goes_to("new", &world, &piece, cx);
+    }
+
     #[gpui_kit::test]
     fn a_file_is_at_the_level_of_the_first_list_that_gives_it_one(cx: &mut TestAppContext) {
         let world = World::new();
