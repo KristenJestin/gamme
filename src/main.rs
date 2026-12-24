@@ -13,7 +13,7 @@ mod display;
 mod doc_page;
 mod effects;
 mod effects_preview;
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)] // Until the play screen shows it.
 mod end_page;
 mod engraver;
 mod excerpt;

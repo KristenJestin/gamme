@@ -317,7 +317,7 @@ fn hear_next(heard: Playing, both: bool) -> Option<(Do, &'static str)> {
 
 /// What the page is about.
 pub enum End {
-    Played(Played),
+    Played(Box<Played>),
     /// Heard, with no piano: the hands it was heard with, and whether the piece is written for both.
     Heard {
         heard: Playing,
@@ -691,7 +691,7 @@ impl RenderOnce for EndPage {
                 cx,
             ));
         let content = match end {
-            End::Played(played) => Self::played(played, bars, &on, window, cx),
+            End::Played(played) => Self::played(*played, bars, &on, window, cx),
             End::Heard { heard, both } => Self::heard(heard, both, &on, window, cx),
         };
         div()
@@ -1003,7 +1003,7 @@ mod tests {
     fn the_end_of_a_run_is_in_reach_to_its_last_control(cx: &mut TestAppContext) {
         let faults = [(10, Missed), (12, Missed)];
         let score = summary(&run(0.5, &faults)).standing.score;
-        let end = move || End::Played(ends(&run(0.5, &faults), Some(score - 100), 0));
+        let end = move || End::Played(Box::new(ends(&run(0.5, &faults), Some(score - 100), 0)));
         let (asked, cx) = shown(end, cx);
         for size in SIZES {
             click_the_last(cx, size, "end-finish");
