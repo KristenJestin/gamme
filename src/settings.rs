@@ -1,7 +1,7 @@
 //! The settings page, in plain words, a row for each (`doc_page.rs`): the player's piano (the MIDI input
 //! the keys come from, the output the piece sounds on, the latency), the sound (which piano the built-in
-//! one plays, and the touch of the keys on it), what is on screen (the colours, how the notes are named),
-//! the hit effects (a prototype, off by default, with their preview: `effects_preview.rs`), the daily
+//! one plays, and the touch of the keys on it), what is on screen (the colours, how the notes are named,
+//! "Light and sparks": `effects.rs`, whose strength is only in the file), the daily
 //! goal (`daily.rs` keeps it), and Gamme itself (the version and its updates, `update_view.rs`, and the
 //! way to About). It takes the place of the page it was opened from until its way back (`screens.rs`).
 //!
@@ -22,18 +22,13 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui_design_system::{
-    Button, Field, Select, SelectOption, Switch, Toast, fade, palette, space, toast,
-};
+use gpui_design_system::{Button, Select, SelectOption, Toast, fade, toast};
 use gpui_kit::*;
 
 use crate::clock::Clock;
 use crate::config::{self, Settings};
 use crate::daily;
-use crate::display::{self, Display as _};
-use crate::doc_page::{Doc, Group, OpenPiano, Row};
-use crate::effects::{Effect, Effects, Strength};
-use crate::effects_preview::Preview;
+use crate::doc_page::{Doc, Group, OpenPiano, Row, switch};
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{self, PortInfo, Ports};
 use crate::piano_here::{self, Ear};
@@ -42,7 +37,7 @@ use crate::soundfont::Font;
 use crate::spelling::NoteNames;
 use crate::touch::Touch;
 use crate::updates::Updates;
-use crate::{appearance, goal_card, latency, paths, soundfont, update_view};
+use crate::{appearance, effects, goal_card, latency, paths, soundfont, update_view};
 
 /// How often a calibration is looked at while its clicks play.
 const WATCH_EVERY: Duration = Duration::from_millis(33);
@@ -62,6 +57,60 @@ const LONG: Pixels = px(230.);
 /// over a newer one.
 static ASKED: AtomicU64 = AtomicU64::new(0);
 static WRITTEN: Mutex<u64> = Mutex::new(0);
+
+/// Writes with `write`, unless a save asked for after `turn` was written already. Blocking.
+fn write_in_turn(turn: u64, write: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut written = WRITTEN.lock().expect("the saves' lock");
+    if *written > turn {
+        return Ok(());
+    }
+    *written = turn;
+    write()
+}
+
+fn nowhere_to_keep(cx: &mut App) {
+    toast(
+        Toast::failure("Nowhere to keep the settings")
+            .detail("Gamme found no home folder to keep them in."),
+        cx,
+    );
+}
+
+fn not_kept(error: &std::io::Error, cx: &mut App) {
+    toast(
+        Toast::failure("The settings were not kept").detail(error.to_string()),
+        cx,
+    );
+}
+
+/// "Light and sparks" turned on or off away from the settings page: used at once, and kept in `folder`
+/// with the other settings as they are there, off the main thread. Settings that cannot be read are
+/// left as they are. A failure is said.
+pub fn keep_effects(folder: Option<PathBuf>, on: bool, cx: &mut App) {
+    let chosen = effects::current(cx).switched(on);
+    cx.set_global(chosen);
+    let Some(folder) = folder else {
+        nowhere_to_keep(cx);
+        return;
+    };
+    let turn = ASKED.fetch_add(1, Relaxed) + 1;
+    cx.spawn(async move |cx| {
+        let saved = cx
+            .background_executor()
+            .spawn(async move {
+                write_in_turn(turn, || {
+                    let mut settings = config::read(&folder).map_err(std::io::Error::other)?;
+                    settings.effects = chosen;
+                    config::save(&folder, &settings)
+                })
+            })
+            .await;
+        if let Err(error) = saved {
+            cx.update(|cx| not_kept(&error, cx));
+        }
+    })
+    .detach();
+}
 
 /// The options of a select of ports, what each stands for, and the one chosen.
 #[derive(Debug, PartialEq, Eq)]
@@ -218,7 +267,6 @@ pub struct SettingsPage {
     calibrations: u64,
     /// What the last calibration came to.
     calibrated: Option<String>,
-    preview: Entity<Preview>,
     updates: Entity<Updates>,
 }
 
@@ -282,7 +330,6 @@ impl SettingsPage {
             calibration: None,
             calibrations: 0,
             calibrated: None,
-            preview: cx.new(|_| Preview::new()),
             updates,
         };
         page.read_kept(cx);
@@ -328,6 +375,10 @@ impl SettingsPage {
                             cx,
                         );
                     }
+                }
+                // Turned on or off on the play screen, maybe not written yet.
+                if let Some(effects) = effects::known(cx) {
+                    this.settings.effects = effects;
                 }
                 this.read = true;
                 cx.notify();
@@ -426,12 +477,11 @@ impl SettingsPage {
         }
     }
 
-    /// The effects are used at once, by the preview as by the next piece played.
-    fn choose_effects(&mut self, effects: Effects, cx: &mut Context<Self>) {
-        if self.read && self.settings.effects != effects {
-            self.settings.effects = effects;
-            cx.set_global(effects);
-            self.preview.update(cx, |_, cx| cx.notify());
+    /// "Light and sparks", used at once by the piece played.
+    fn choose_effects(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.read && self.settings.effects.on() != on {
+            self.settings.effects = self.settings.effects.switched(on);
+            cx.set_global(self.settings.effects);
             self.keep(cx);
         }
     }
@@ -615,11 +665,7 @@ impl SettingsPage {
     fn keep(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(folder) = self.config.clone() else {
-            toast(
-                Toast::failure("Nowhere to keep the settings")
-                    .detail("Gamme found no home folder to keep them in."),
-                cx,
-            );
+            nowhere_to_keep(cx);
             return;
         };
         let settings = self.settings.clone();
@@ -627,23 +673,10 @@ impl SettingsPage {
         cx.spawn(async move |this, cx| {
             let saved = cx
                 .background_executor()
-                .spawn(async move {
-                    let mut written = WRITTEN.lock().expect("the saves' lock");
-                    if *written > turn {
-                        return Ok(());
-                    }
-                    *written = turn;
-                    config::save(&folder, &settings)
-                })
+                .spawn(async move { write_in_turn(turn, || config::save(&folder, &settings)) })
                 .await;
             if let Err(error) = saved {
-                this.update(cx, |_, cx| {
-                    toast(
-                        Toast::failure("The settings were not kept").detail(error.to_string()),
-                        cx,
-                    );
-                })
-                .ok();
+                this.update(cx, |_, cx| not_kept(&error, cx)).ok();
             }
         })
         .detach();
@@ -835,70 +868,28 @@ impl SettingsPage {
                 this.update(cx, |this, cx| this.choose_names(NoteNames::ALL[index], cx))
                     .ok();
             });
+        let this = cx.entity().downgrade();
+        let effects = switch(
+            "settings-effects",
+            self.settings.effects.on(),
+            !self.read,
+            move |on, _, cx| {
+                this.update(cx, |this, cx| this.choose_effects(on, cx)).ok();
+            },
+        );
         Group::new("settings-on-screen", "On screen")
             .child(Row::new("settings-colours", "Colours", line).control(colours))
             .child(
                 Row::new("settings-names-row", "Note names", "C D E, or do ré mi.").control(names),
             )
-    }
-
-    /// The hit effects: how strong, which of them, and their preview.
-    fn effects(&self, cx: &mut Context<Self>) -> Group {
-        let p = palette(cx);
-        let effects = self.settings.effects;
-        let this = cx.entity().downgrade();
-        let strength = {
-            let this = this.clone();
-            let chosen = Strength::ALL
-                .iter()
-                .position(|strength| *strength == effects.strength)
-                .unwrap_or(0);
-            let options =
-                Strength::ALL.map(|strength| SelectOption::new(strength.id(), strength.name()));
-            Select::new("settings-effects-strength", options, chosen).on_choose(
-                move |index, _, cx| {
-                    this.update(cx, |this, cx| {
-                        let mut effects = this.settings.effects;
-                        effects.strength = Strength::ALL[index];
-                        this.choose_effects(effects, cx);
-                    })
-                    .ok();
-                },
+            .child(
+                Row::new(
+                    "settings-effects-row",
+                    "Light and sparks",
+                    "When you press a right key. Turned off, your points still show.",
+                )
+                .control(effects),
             )
-        };
-        let switches = Effect::ALL.map(|effect| {
-            let this = this.clone();
-            Switch::new(
-                ElementId::Name(format!("settings-effect-{}", effect.id()).into()),
-                effects.chosen(effect),
-                effect.name(),
-            )
-            .disabled(effects.strength == Strength::Off)
-            .on_click(move |_, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.choose_effects(this.settings.effects.toggled(effect), cx);
-                })
-                .ok();
-            })
-        });
-        let words = "To try: what a key you play does on the falling notes and the keys. The buttons \
-                     show each kind.";
-        Group::new("settings-effects", "Hit effects").child(
-            div()
-                .px(px(22.))
-                .py(px(16.))
-                .flex()
-                .flex_col()
-                .gap(space::LG)
-                .child(div().face(display::SMALL).text_color(p.mute).child(words))
-                .child(Field::new(
-                    "settings-effects-strength-field",
-                    "Strength",
-                    strength,
-                ))
-                .child(div().flex().flex_wrap().gap(space::LG).children(switches))
-                .child(self.preview.clone()),
-        )
     }
 
     /// The daily goal, where it is found again once refused or turned off.
@@ -965,10 +956,18 @@ impl Render for SettingsPage {
         .child(self.your_piano(window, cx))
         .child(self.sound(cx))
         .child(self.on_screen(cx))
-        .child(self.effects(cx))
         .children(Self::goal(cx))
         .child(self.gamme(cx))
     }
+}
+
+#[cfg(test)]
+pub mod testing {
+    use std::sync::Mutex;
+
+    /// Held by each test that keeps settings: the saves are numbered for the whole process, and one
+    /// that comes after another test's newer one is not written.
+    pub static SAVES: Mutex<()> = Mutex::new(());
 }
 
 #[cfg(test)]
@@ -986,15 +985,16 @@ mod tests {
         AppContext as _, Entity, SharedString, TestAppContext, VisualTestContext, px, size,
     };
 
+    use super::testing::SAVES;
     use super::{
         Back, Folders, LISTEN_EVERY, LIT, OpenAbout, OpenConnect, PortInfo, SettingsPage, delay,
-        mib, piano_line, port_choice,
+        keep_effects, mib, piano_line, port_choice,
     };
     use crate::config::Settings;
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
     use crate::doc_page::testing::{SIZES, click_the_last};
-    use crate::effects::{self, Effects, Strength};
+    use crate::effects::{self, Effects};
     use crate::midi_in::{Keys, MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
     use crate::progress::Store;
@@ -1006,10 +1006,6 @@ mod tests {
 
     const KEYBOARD: &str = "Stage Keys MIDI 1 40:0";
     const SPEAKERS: &str = "Stage Piano MIDI 1 20:0";
-
-    /// Held by each test that keeps settings: the saves are numbered for the whole process, and one
-    /// that comes after another test's newer one is not written.
-    static SAVES: Mutex<()> = Mutex::new(());
 
     /// The folders of a test, never the real ones.
     fn folders(folder: &Path) -> Folders {
@@ -1298,12 +1294,15 @@ mod tests {
         let fake = Fake::new("0.3.0", "stable", "main");
         fake.release("0.3.0", "");
         let (_, updates, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
-        assert_eq!(cx.update(|_, cx| effects::current(cx)), Effects::default());
 
-        let strong = Effects::new(Strength::Strong);
-        choose(cx, "settings-effects-strength", "strong");
-        assert_eq!(cx.update(|_, cx| effects::current(cx)), strong);
-        assert_eq!(config::read(&kept).unwrap().effects, strong);
+        // On for who never chose: a click turns them off, another gives them back.
+        for on in [false, true] {
+            cx.update(|window, cx| window.click("settings-effects", cx));
+            cx.run_until_parked();
+            let wanted = Effects::default().switched(on);
+            assert_eq!(cx.update(|_, cx| effects::current(cx)), wanted);
+            assert_eq!(config::read(&kept).unwrap().effects, wanted);
+        }
 
         // The check for new versions, turned off here, is off at once and at the next start.
         assert!(updates.read_with(cx, |updates, _| updates.checks()));
@@ -1311,6 +1310,43 @@ mod tests {
         cx.run_until_parked();
         assert!(!updates.read_with(cx, |updates, _| updates.checks()));
         assert!(!config::read(&kept).unwrap().check_updates);
+    }
+
+    /// What the play screen turned off is off here too, though the file does not say so yet.
+    #[gpui_kit::test]
+    fn the_switch_shows_what_was_chosen_over_a_piece(cx: &mut TestAppContext) {
+        let _saves = SAVES.lock();
+        let folder = tempfile::tempdir().unwrap();
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let off = Effects::default().switched(false);
+        cx.update(|cx| cx.set_global(off));
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        cx.update(|window, cx| window.click("settings-effects", cx));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| effects::current(cx)).on());
+        let kept = config::read(&folder.path().join("config")).unwrap();
+        assert!(kept.effects.on());
+    }
+
+    #[gpui_kit::test]
+    fn settings_that_cannot_be_read_are_left_as_they_are(cx: &mut TestAppContext) {
+        let _saves = SAVES.lock();
+        let folder = tempfile::tempdir().unwrap();
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 560.), cx);
+        let config = folder.path().join("config");
+        let file = config.join("settings.json");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(&file, "not settings").unwrap();
+        cx.update(|_, cx| keep_effects(Some(config), false, cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not settings");
+        assert!(
+            !cx.update(|_, cx| effects::current(cx)).on(),
+            "used all the same"
+        );
     }
 
     #[gpui_kit::test]

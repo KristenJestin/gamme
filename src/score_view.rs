@@ -777,6 +777,12 @@ impl ScoreView {
         self.reveal(cx);
     }
 
+    /// Whether the window is lower than the height under which a whole system is shown.
+    fn low(&self, window: &Window) -> bool {
+        let low = |under: Pixels| window.viewport_size().height < under;
+        self.whole_under.is_some_and(low)
+    }
+
     /// Has the view be a strip: it shows the system played, whole and in the middle, the pages drawn
     /// smaller if they must, and goes from one to the next. Off, the pages fill the view.
     pub fn set_strip(&mut self, strip: bool, cx: &mut Context<Self>) {
@@ -826,8 +832,7 @@ impl ScoreView {
     /// The width a page is drawn at, in logical pixels.
     fn page_width(&self, window: &Window) -> f32 {
         let width = self.full_width(window);
-        let low = |under: Pixels| window.viewport_size().height < under;
-        let whole = match self.strip || self.whole_under.is_some_and(low) {
+        let whole = match self.strip || self.low(window) {
             // Never smaller than the zoom goes: a system is to be read, not only seen.
             true => self.whole_width().max(width * ZOOM_MIN),
             false => f32::INFINITY,
@@ -1236,8 +1241,9 @@ impl ScoreView {
                     let [left, top, wide, high] = it.place;
                     place(left, top, wide, high).child(img(it.image.clone()).size_full())
                 });
-                // A halo around each note judged, and its word over it, rising; the newest
-                // word by its note, an older one in its way lifted over it.
+                // A halo around each note judged. Where no keyboard is under the pages to say its
+                // word, that word is over it, rising; the newest by its note, an older one in its way
+                // lifted over it.
                 let mut judged = Vec::new();
                 let mut words = Vec::new();
                 let mut said: Vec<flash::Place> = Vec::new();
@@ -1258,8 +1264,12 @@ impl ScoreView {
                             .border_color(ink.opacity(strength))
                             .bg(ink.opacity(0.25 * strength)),
                     );
+                    if self.strip && !self.low(window) {
+                        continue;
+                    }
+                    let word = ("score-word", said.len());
                     let size = flash::SCORE_WORD_SIZE;
-                    let text = SharedString::from(flash.grade.word());
+                    let text = SharedString::from(flash.says());
                     let tall = (size * 1.3).round();
                     let run = TextRun {
                         font: Font {
@@ -1282,6 +1292,7 @@ impl ScoreView {
                     said.push(place);
                     words.push(
                         div()
+                            .id(word)
                             .absolute()
                             .left(px(place.left))
                             .top(px(place.top))
@@ -1295,7 +1306,8 @@ impl ScoreView {
                             .text_size(px(size))
                             .line_height(px(tall))
                             .text_color(ink.opacity(strength))
-                            .child(text),
+                            .child(text)
+                            .test_support(),
                     );
                 }
                 let line = moment.cursor.filter(|c| c.page == page).map(|c| {

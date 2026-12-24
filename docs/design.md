@@ -273,8 +273,9 @@ Accuracy is the share of notes judged perfect or good; those played with wait on
 
 ### 5.3 The end of a run
 
-Score, accuracy, the stars earned, and **the measures most missed**, with "Rework": a loop on those
-measures, slowed. Stars per piece: one at 50 % speed, two at 75 %, three at 100 % with the aid
+A page in the place of the piece: the points beside the best score, the stars, and **the measures most
+missed**, with a loop on them, slowed, as the thing to do next. Heard without a piano, it says why nothing
+was counted. Stars per piece: one at 50 % speed, two at 75 %, three at 100 % with the aid
 gone; each needs at least 90 % accuracy with wait off.
 
 ### 5.4 Progress

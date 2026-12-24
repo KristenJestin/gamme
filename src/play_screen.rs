@@ -28,14 +28,15 @@
 //!   piece's parts change hands.
 //! - Without a piano nothing waits, nothing is judged, counted nor kept: the player's own part is
 //!   played for him, and the screen says so. A piano unplugged pauses the piece.
-//! - The end of a run (`run_end.rs`), made by the transport when the piece reaches its end, is
-//!   shown over the piece: its score, its stars, the measures most missed, and Rework. The
+//! - The end of a run (`run_end.rs`), made by the transport when the piece reaches its end, is a page
+//!   in the place of the piece (`end_page.rs`): its points, its stars, the hardest bars, and what to do
+//!   next. A piece heard to its end without a piano has one too, which counts nothing and says why. The
 //!   transport is told whether the falling notes are shown: the third star is earned without.
 //! - A run that ended is kept with the piece of the library, in its progress (`progress.rs`: the
 //!   stars, the best scores, the history), and the end says when the run beat what was kept, by
 //!   this window or another.
 //! - A run, a step, hands or a practice choice that could not be saved are said under the sentence
-//!   (`Unsaved`), or at the foot of the pause between two steps:
+//!   (`Unsaved`), at the foot of the pause between two steps, or on the page of the end:
 //!   nothing stops for it, and it stays until the next one is saved. Once the piece is left, a toast
 //!   says it.
 //! - Each key struck counts for the daily goal (`daily.rs`). Only the end of a run says so.
@@ -63,6 +64,7 @@
 //! they fade, Escape closes what is open over the piece, else goes back. While the guide leads, the
 //! hands, the wait and the measures are its own: `h`, `w`, `a`, `b` and `l` do nothing, and Space
 //! starts what it waits to start. On the pause between two steps, Space goes on, Escape goes back, and
+//! the other keys do nothing. At the end of a piece Space takes the main button, Escape goes back, and
 //! the other keys do nothing.
 
 use std::cell::Cell;
@@ -86,6 +88,8 @@ use crate::clock::{Clock, Spans};
 use crate::coach::{Coach, Mode, Said as Came};
 use crate::config::{self, Settings};
 use crate::daily;
+use crate::effects;
+use crate::end_page::{self, Do, End, EndPage};
 use crate::engraver::{self, Engraved};
 use crate::excerpt::{Excerpt, ExcerptView};
 use crate::falling::{self, Bubble, Guide, Said as Of, faded};
@@ -111,6 +115,7 @@ use crate::repositories::{self, Needs};
 use crate::run_end::{self, Summary};
 use crate::score::Score;
 use crate::score_view::{Bars, Playhead, ScoreView, timing};
+use crate::settings;
 use crate::soundfont::{self, Font};
 use crate::spelling::{self, Pitch};
 use crate::timeline::{Hand, PartHand, Timeline};
@@ -687,6 +692,8 @@ pub struct PlayScreen {
     make_player: MakePlayer,
     /// What the settings chose, read with the piece (the defaults until then).
     settings: Settings,
+    /// The folder they are kept in; none without a home.
+    config: Option<PathBuf>,
     title: SharedString,
     state: State,
     /// Whether it was opened from the piece's page, and goes back there rather than home.
@@ -863,7 +870,8 @@ impl PlayScreen {
                 audio,
             ))
         });
-        let screen = Self::loading(opening, Store::open(), make_player, midi_in, window, cx);
+        let mut screen = Self::loading(opening, Store::open(), make_player, midi_in, window, cx);
+        screen.config = paths::config();
         // What the piece's runs kept: what the first run to end is compared with.
         let progress = kept_progress(screen.store.clone(), id, cx);
         // The process that draws the score ends with the screen.
@@ -965,6 +973,7 @@ impl PlayScreen {
             opening,
             make_player,
             settings: Settings::default(),
+            config: None,
             state: State::Loading,
             lights,
             struck,
@@ -1236,6 +1245,12 @@ impl PlayScreen {
             this.tell_rail(cx);
             this.tell_keyboard(cx);
             this.tell_music(cx);
+            if this.end_main(cx).is_some() {
+                // What was open over the piece as it ended is not there under the page of the end.
+                this.panel = None;
+                this.show_hands(false, cx);
+                this.choose_bars(false, cx);
+            }
             if let State::Ready(Ready {
                 score: Some(score), ..
             }) = &this.state
@@ -2026,9 +2041,11 @@ impl PlayScreen {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         let run = Run::of(summary, at);
-        let here = self.progress.add(run.clone());
+        self.progress.add(run.clone());
         let Some(store) = self.store.clone() else {
-            self.outcome = Some(here);
+            self.saved(Unsaved::Run);
+            let said = "This run was not saved: Gamme found no home folder to keep it in.";
+            self.unsaved.push((Unsaved::Run, said.into()));
             return;
         };
         let ended = self.runs;
@@ -2319,6 +2336,7 @@ impl PlayScreen {
         if key == "escape" {
             match () {
                 () if self.warming.is_some() => self.leave_notes(cx),
+                () if self.end_main(cx).is_some() => self.leave(cx),
                 () if self.panel.is_some() || self.choosing || self.hands_open => self.close(cx),
                 () => self.leave(cx),
             }
@@ -2327,6 +2345,13 @@ impl PlayScreen {
         let State::Ready(ready) = &self.state else {
             return;
         };
+        if let Some(main) = self.end_main(cx) {
+            // Held down as the piece ends, it asks for nothing.
+            if key == "space" && !event.is_held {
+                self.on_end(main, cx);
+            }
+            return;
+        }
         // The pause between two steps takes Space alone: what is under it does not move.
         if self.warming.is_none() && self.pausing(cx) && key != "space" {
             return;
@@ -2578,7 +2603,11 @@ impl PlayScreen {
 
     /// A line of "More".
     fn on_more(&mut self, what: More, window: &Window, cx: &mut Context<Self>) {
-        if !matches!(what, More::Wait | More::BringBack | More::Show(_)) {
+        let stays = matches!(
+            what,
+            More::Wait | More::BringBack | More::Show(_) | More::Effects
+        );
+        if !stays {
             self.panel = None;
         }
         match what {
@@ -2601,6 +2630,10 @@ impl PlayScreen {
             More::LearnNotes => self.learn_notes(cx),
             More::BringBack => self.bring_back(window, cx),
             More::MixedUp => self.show_hands(true, cx),
+            More::Effects => {
+                let on = !effects::current(cx).on();
+                settings::keep_effects(self.config.clone(), on, cx);
+            }
             More::Help => self.go_to(Open::Help, cx),
             More::Show(at) => self.set_view(View::ALL[at], cx),
         }
@@ -2622,6 +2655,20 @@ impl PlayScreen {
                 self.panel = None;
                 rail.update(cx, |rail, cx| rail.practise(step, cx));
             }
+        }
+        cx.notify();
+    }
+
+    /// What the page of the end asks.
+    fn on_end(&mut self, what: Do, cx: &mut Context<Self>) {
+        match what {
+            Do::Practise => self.with_transport(Transport::rework, cx),
+            Do::Again => self.with_transport(Transport::play_again, cx),
+            Do::AtSpeed(speed) => self.with_transport(|t, cx| t.play_again_at(speed, cx), cx),
+            Do::Hear(hands) => self.with_transport(|t, cx| t.play_again_with(hands, cx), cx),
+            Do::Finish => self.leave(cx),
+            Do::Piano => self.go_to(Open::Piano, cx),
+            Do::Connect => self.go_to(Open::Connect, cx),
         }
         cx.notify();
     }
@@ -2816,33 +2863,61 @@ impl PlayScreen {
             row: counted.row,
             longest: counted.longest,
             whole: best,
+            speed: speed.unwrap_or_default(),
         })
     }
 
     /// What could not be saved, under the sentence.
     fn unsaved_line(&self, cx: &App) -> Option<AnyElement> {
-        let p = palette(cx);
         let (said, whole) = self.unsaved_words(cx)?;
-        Some(
-            div()
-                .id("play-unsaved")
-                .aria_label(said.clone())
-                .max_w_full()
-                .mt(space::XS)
-                .ui_text()
-                .when(!whole, |line| line.line_clamp(2).text_ellipsis())
-                .text_color(p.text)
-                .child(said)
-                .test_support()
-                .into_any_element(),
-        )
+        Some(Self::unsaved_shown(said, whole, cx))
     }
 
-    /// What is not saved, the piece's before the day's minutes, which are tried again; and whether it
-    /// is said whole however many lines that takes: an address in it is one long word.
+    /// What could not be saved, on the page of `end`: the run before anything else, for the page is
+    /// about it. A piece heard has no run, and one out of the library keeps none.
+    fn unsaved_at(&self, end: &End, cx: &App) -> Option<AnyElement> {
+        let of_a_run = |(what, _): &&(Unsaved, SharedString)| *what == Unsaved::Run;
+        let said = match end {
+            End::Played(_) if self.opening.library.is_none() => {
+                Some("This piece is not in your library: nothing is kept of it.".into())
+            }
+            End::Played(_) => {
+                let run = self.unsaved.iter().find(of_a_run);
+                run.or(self.unsaved.last()).map(|(_, said)| said.clone())
+            }
+            End::Heard { .. } => {
+                let other = self.unsaved.iter().rfind(|said| !of_a_run(said));
+                other.map(|(_, said)| said.clone())
+            }
+        };
+        let (said, whole) = Self::whole_or_not(said, cx)?;
+        Some(Self::unsaved_shown(said, whole, cx))
+    }
+
+    fn unsaved_shown(said: SharedString, whole: bool, cx: &App) -> AnyElement {
+        let p = palette(cx);
+        div()
+            .id("play-unsaved")
+            .aria_label(said.clone())
+            .max_w_full()
+            .mt(space::XS)
+            .ui_text()
+            .when(!whole, |line| line.line_clamp(2).text_ellipsis())
+            .text_color(p.text)
+            .child(said)
+            .test_support()
+            .into_any_element()
+    }
+
+    /// What is not saved, the last of it.
     fn unsaved_words(&self, cx: &App) -> Option<(SharedString, bool)> {
+        Self::whole_or_not(self.unsaved.last().map(|(_, said)| said.clone()), cx)
+    }
+
+    /// `said` of what is not saved of the piece, before the day's minutes, which are tried again; and
+    /// whether it is said whole however many lines that takes: an address in it is one long word.
+    fn whole_or_not(said: Option<SharedString>, cx: &App) -> Option<(SharedString, bool)> {
         let minutes = daily::current(cx).and_then(|daily| daily.read(cx).unsaved().cloned());
-        let said = self.unsaved.last().map(|(_, said)| said.clone());
         let said = said.or(minutes)?;
         let long = |word: &str| word.chars().count() > Anew::NAME;
         let whole = said.split(' ').any(long);
@@ -2981,6 +3056,9 @@ impl PlayScreen {
             show: ready.score.as_ref().map(|_| self.view.index()),
             // A score without a note has no part to give.
             mixed_up: !ready.timeline.parts().is_empty(),
+            // They are of the keys he presses.
+            effects: (practice.keyboard() && practice.playing() != Playing::Listen)
+                .then(|| effects::current(cx).on()),
         }
     }
 
@@ -3430,9 +3508,11 @@ impl Render for PlayScreen {
             .flex_col()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key));
+        if let Some(end) = self.end_shown(cx) {
+            return screen.child(end);
+        }
         if let (State::Ready(ready), None) = (&self.state, &self.warming) {
             let body = self.play_body(ready, now, window, cx);
-            let end = self.end_shown(ready, cx);
             let unsaved = self.unsaved_line(cx).filter(|_| passed.is_some());
             let unsaved = unsaved.map(|line| {
                 div()
@@ -3448,11 +3528,7 @@ impl Render for PlayScreen {
                     .text_center()
                     .child(line)
             });
-            return screen
-                .child(body)
-                .children(passed)
-                .children(unsaved)
-                .children(end);
+            return screen.child(body).children(passed).children(unsaved);
         }
         if let (State::Ready(ready), Some(warming)) = (&self.state, &self.warming) {
             return screen.child(self.notes_shown(ready, warming, now, window, cx));
@@ -3487,27 +3563,59 @@ impl Render for PlayScreen {
 }
 
 impl PlayScreen {
-    /// The end of the run that ended last, over the piece.
-    fn end_shown(&self, ready: &Ready, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let transport = &ready.transport;
-        let (summary, shown) = transport.read(cx).end()?;
-        let names = transport.read(cx).names();
-        let act = |what: fn(&mut Transport, &mut Context<Transport>)| {
-            let transport = transport.clone();
-            Box::new(move |_: &mut Window, cx: &mut App| transport.update(cx, what))
-                as run_end::Action
+    /// The end on screen: of the run that ended last, or of the piece heard without a piano. None while
+    /// the guide leads, which has its own, nor over the notes learned one by one.
+    fn end(&self, cx: &App) -> Option<End> {
+        let State::Ready(ready) = &self.state else {
+            return None;
         };
-        let actions = run_end::Actions {
-            rework: act(Transport::rework),
-            again: act(Transport::play_again),
-            close: act(Transport::close_end),
+        if self.warming.is_some() || self.laddered(cx) {
+            return None;
+        }
+        let transport = ready.transport.read(cx);
+        if let Some((summary, true)) = transport.end() {
+            let today = daily::current(cx).and_then(|daily| daily.read(cx).today());
+            let kept = self.outcome.as_ref();
+            let played =
+                end_page::Played::of(summary, transport.names(), kept, self.progress.stars, today);
+            return Some(End::Played(Box::new(played)));
+        }
+        let heard = transport.heard()?;
+        let has = |hand| ready.timeline.notes().iter().any(|note| note.hand == hand);
+        Some(End::Heard {
+            heard,
+            both: has(Hand::Right) && has(Hand::Left),
+        })
+    }
+
+    /// What the main button of the end on screen asks; none without an end.
+    fn end_main(&self, cx: &App) -> Option<Do> {
+        self.end(cx).map(|end| end.main())
+    }
+
+    /// The page of the end, in the place of the piece.
+    fn end_shown(&self, cx: &mut Context<Self>) -> Option<EndPage> {
+        let end = self.end(cx)?;
+        let State::Ready(ready) = &self.state else {
+            return None;
         };
-        let today = daily::current(cx)
-            .filter(|_| shown)
-            .and_then(|daily| daily.read(cx).today());
-        let outcome = self.outcome.as_ref();
-        let end = run_end::view(summary, names, outcome, today, shown, actions, cx);
-        Some(end.into_any_element())
+        let hardest = match ready.transport.read(cx).end() {
+            Some((summary, true)) => summary.rework.as_ref().map(|plan| plan.measures.clone()),
+            _ => None,
+        };
+        let bars = ready.score.clone().zip(hardest).map(|(score, hardest)| {
+            Rc::new(move |cx: &App| Excerpt::around("end", score.read(cx).score(), &hardest))
+                as end_page::Bars
+        });
+        let this = cx.entity().downgrade();
+        let on = move |what, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.on_end(what, cx)).ok();
+        };
+        let unsaved = self.unsaved_at(&end, cx);
+        let page = EndPage::new(end, self.back_words().0, on)
+            .bars(bars)
+            .unsaved(unsaved);
+        Some(page)
     }
 }
 
@@ -3538,12 +3646,13 @@ mod tests {
     use crate::aid;
     use crate::clock::{Clock, Wait};
     use crate::coach::Mode;
-    use crate::config::Settings;
+    use crate::config::{self, Settings};
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
+    use crate::effects;
+    use crate::end_page::Do;
     use crate::engraver::{Engraved, Engraver};
     use crate::falling::{key_fill, note_fill};
-    use crate::figures;
     use crate::judge::Grade;
     use crate::library::Library;
     use crate::midi_in::{MidiIn, Played};
@@ -3558,6 +3667,7 @@ mod tests {
     use crate::score::Score;
     use crate::score_view::{LitInk, Playhead as _, ScoreView};
     use crate::screens::Screens;
+    use crate::settings;
     use crate::shelf::Shelf;
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::spelling::{self, NoteNames};
@@ -4991,29 +5101,116 @@ mod tests {
         assert_eq!(stars_of_a_whole_run(cx, |_| {}), 3);
     }
 
-    /// What a run came to is said line by line, its figures in the height they have, at every size.
+    /// How many times the way back was asked for from now on.
+    fn backs(table: &mut Table<'_>) -> Rc<Cell<u32>> {
+        let backs = Rc::new(Cell::new(0));
+        let (heard, screen) = (backs.clone(), table.screen.clone());
+        table.cx.update(|_, cx| {
+            cx.subscribe(&screen, move |_, _: &Back, _| heard.set(heard.get() + 1))
+                .detach();
+        });
+        backs
+    }
+
+    /// How many runs are kept of the piece.
+    fn runs_kept(table: &Table<'_>) -> usize {
+        table.store.load(&table.id).history.len()
+    }
+
+    /// A bar with a wrong key: it is what there is to practise.
     #[gpui_kit::test]
-    fn the_end_of_a_run_shows_its_figures_and_its_stars(cx: &mut TestAppContext) {
+    fn the_end_of_a_run_is_a_page_of_its_own_with_what_to_do_next(cx: &mut TestAppContext) {
         let mut table = before_a_whole_run(cx);
         table.press("v");
         table.press("v");
-        table.play_to_the_end(|_| {});
-        for (width, height) in [(1900., 1020.), (1100., 700.), (900., 560.)] {
+        table.play_to_the_end(|table| table.strike(100));
+        for (width, height) in SIZES {
             table.resize(width, height);
-            assert!(table.says("Accuracy 100 %"));
-            assert!(table.says("Stars 3 of 3"));
-            let figures = ["run-end-score", "run-end-accuracy", "run-end-combo"];
-            let mut above = px(0.);
-            for id in figures.into_iter().chain(["run-end-stars"]) {
-                let line = table.bounds(id);
-                assert!(line.top() >= above, "{id} at {width}: {line:?}");
-                assert!(line.left() >= px(0.) && line.right() <= px(width));
-                if id != "run-end-stars" {
-                    assert!(line.size.height >= px(figures::TALL), "{id}: {line:?}");
-                }
-                above = line.bottom();
+            assert_eq!(table.label("end-star-row"), "3 of 3 stars");
+            assert!(table.label("end-title").ends_with(" points"));
+            assert!(table.label("end-hard-title").ends_with("was the hardest"));
+            assert!(!table.has("play-more"), "the piece is not under it");
+            for id in ["end-main", "end-second", "end-finish"] {
+                table.in_reach(id, Some("play-end"));
             }
         }
+        table.click("end-main");
+        assert!(table.playing() && !table.has("play-end"));
+        let transport = table.transport();
+        transport.read_with(table.cx, |t, _| {
+            assert!(t.practice().reworking().is_some(), "the hard bars");
+        });
+        assert_eq!(runs_kept(&table), 1);
+    }
+
+    #[gpui_kit::test]
+    fn escape_at_the_end_of_a_run_goes_back_and_keeps_it_once(cx: &mut TestAppContext) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        table.tick();
+        assert!(table.has("play-end"));
+        let backs = backs(&mut table);
+        for key in ["v", "left", "w", "b"] {
+            table.press(key);
+        }
+        assert!(table.has("play-end"), "the piece does not move under it");
+        table.press("escape");
+        assert_eq!((backs.get(), runs_kept(&table)), (1, 1));
+    }
+
+    #[gpui_kit::test]
+    fn what_is_open_over_the_piece_goes_as_it_ends(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        let backs = backs(&mut table);
+        table.play_to_the_end(|table| table.click("play-more"));
+        assert!(table.has("play-end") && !table.has("play-more-list"));
+        table.press("space");
+        assert!(table.playing() && !table.has("play-more-list"));
+        table.play_on(|table| table.click("play-more"));
+        table.tick();
+        let open = |screen: &PlayScreen| screen.panel.is_some() || screen.hands_open;
+        assert!(!table.screen.read_with(table.cx, |screen, _| open(screen)));
+        table.press("escape");
+        assert_eq!(backs.get(), 1);
+    }
+
+    /// Space takes the main button: the next star, faster.
+    #[gpui_kit::test]
+    fn a_clean_run_leads_to_a_faster_one_which_is_another_run(cx: &mut TestAppContext) {
+        let mut table = before_a_whole_run(cx);
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_speed(50, cx));
+        table.play_to_the_end(|_| {});
+        assert_eq!(table.label("end-line"), "Your first score at half speed.");
+        table.press("space");
+        assert!(table.playing() && !table.has("play-end"));
+        assert_eq!(table.played().1, 75);
+        table.tick();
+        table.play_on(|_| {});
+        table.tick();
+        assert!(table.has("play-end"));
+        let kept = table.store.load(&table.id);
+        assert_eq!(kept.history.len(), 2);
+        assert!(kept.best.contains_key(&50) && kept.best.contains_key(&75));
+    }
+
+    #[gpui_kit::test]
+    fn a_best_score_is_said_beaten_then_not(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table.play_to_the_end(|_| {});
+        assert!(table.has("end-new-best"));
+        let said = table.label("end-line");
+        assert!(said.ends_with("more than your last best, at full speed."));
+        table.press("space");
+        table.tick();
+        table.play_on(|table| table.strike(100));
+        table.tick();
+        assert!(!table.has("end-new-best"));
+        let said = table.label("end-line");
+        assert!(
+            said.starts_with("Your best at full speed is still "),
+            "{said}"
+        );
+        assert_eq!(runs_kept(&table), 3);
     }
 
     #[gpui_kit::test]
@@ -5100,6 +5297,33 @@ mod tests {
             "not seen yet"
         );
         table
+    }
+
+    /// Over the falling notes the keyboard says it, and the note on the score has its ring alone.
+    #[gpui_kit::test]
+    fn the_word_of_a_note_is_on_the_score_where_no_keyboard_says_it(cx: &mut TestAppContext) {
+        let mut table = before_a_whole_run(cx);
+        table.press("space");
+        table.tick();
+        let transport = table.transport();
+        let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
+        let first = &timeline.notes()[0];
+        let later = timeline.notes().iter();
+        let later = later.clone().find(|it| it.on_ms > first.on_ms + 1_000.);
+        for (note, view, said) in [
+            (first, View::Both, false),
+            (later.unwrap(), View::Score, true),
+        ] {
+            while table.screen.read_with(table.cx, |screen, _| screen.view) != view {
+                table.press("v");
+            }
+            table.go_to(note.on_ms);
+            table.strike(note.key);
+            table.tick();
+            let word = ("score-word", 0usize);
+            let shown = table.cx.update(|window, _| window.try_find(word).is_some());
+            assert_eq!(shown, said, "{view:?}");
+        }
     }
 
     /// Two runs, each with its own stars: the notes seen in the second cost the first nothing.
@@ -5644,7 +5868,7 @@ mod tests {
         let now = daily.read_with(table.cx, |daily, _| daily.today());
         assert_eq!(now, today);
         table.play_to_the_end(|_| {});
-        assert!(table.has("run-end-goal"));
+        assert!(table.has("end-today"));
     }
 
     #[gpui_kit::test]
@@ -5679,6 +5903,7 @@ mod tests {
         let file = table.progress_file();
         std::fs::write(&file, NEWER).unwrap();
         table.play_to_the_end(|_| {});
+        assert!(table.has("play-end") && !table.has("end-new-best"));
         assert!(table.says("This run was not saved: update Gamme, then play it again."));
         let transport = table.transport();
         assert!(transport.read_with(table.cx, |t, _| t.end().is_some_and(|(_, shown)| shown)));
@@ -5689,6 +5914,47 @@ mod tests {
         transport.update(table.cx, |t, cx| t.play_again(cx));
         table.tick();
         assert!(table.playing() && table.has("play-unsaved"));
+    }
+
+    /// The page is about the run: what is said there is that it is lost, whatever failed after it.
+    #[gpui_kit::test]
+    fn the_end_says_the_run_is_not_saved_before_anything_else(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table.play_to_the_end(|_| {});
+        assert!(!table.has("play-unsaved"));
+        table.screen.update(table.cx, |screen, cx| {
+            screen.unsaved = vec![
+                (Unsaved::Run, "This run was not saved.".into()),
+                (Unsaved::Step, "This step is not saved yet.".into()),
+            ];
+            cx.notify();
+        });
+        table.tick();
+        assert_eq!(table.label("play-unsaved"), "This run was not saved.");
+    }
+
+    #[gpui_kit::test]
+    fn the_end_of_a_piece_out_of_the_library_says_nothing_is_kept(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], false);
+        // A file opens to be listened to: with nothing his to play, no run would end.
+        table.click("transport-hands-both");
+        table.play_to_the_end(|_| {});
+        assert!(table.has("play-end") && !table.has("end-new-best"));
+        assert!(table.has("play-unsaved"), "it says so");
+        let said = "This piece is not in your library: nothing is kept of it.";
+        assert_eq!(table.label("play-unsaved"), said);
+    }
+
+    #[gpui_kit::test]
+    fn a_run_with_nowhere_to_keep_it_says_so_and_no_best(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx);
+        table
+            .screen
+            .update(table.cx, |screen, _| screen.store = None);
+        table.play_to_the_end(|_| {});
+        assert!(table.has("play-end") && !table.has("end-new-best"));
+        let said = table.label("play-unsaved");
+        assert!(said.starts_with("This run was not saved"), "{said}");
     }
 
     #[gpui_kit::test]
@@ -8272,6 +8538,108 @@ mod tests {
         table.tick();
         let kept = table.store.load(&table.id).history.len();
         assert_eq!(kept, 0, "no run is saved");
+    }
+
+    /// The piece heard to its end without a piano.
+    fn heard_to_the_end(cx: &mut TestAppContext) -> Table<'_> {
+        let mut table = Table::open(cx, &[], true);
+        table.plug(false);
+        on_his_own(&mut table, Playing::Both);
+        table.press("space");
+        table.tick();
+        table.go_to(8. * MEASURE + 1.);
+        table.tick();
+        table
+    }
+
+    #[gpui_kit::test]
+    fn the_end_without_a_piano_counts_nothing_and_says_why(cx: &mut TestAppContext) {
+        let mut table = heard_to_the_end(cx);
+        let why = "No piano was connected, so there are no points and no stars.";
+        assert_eq!(table.label("end-line"), why);
+        assert!(!table.has("end-star-row") && !table.has("end-new-best"));
+        // Another way to hear it, to its end again.
+        table.click("end-main");
+        assert!(table.playing() && !table.has("play-end"));
+        assert_eq!(table.played().0, Playing::Right);
+        let library = Library::at(table.home.path().join("library"));
+        let kept = library.list().remove(0).practice.unwrap().playing;
+        assert_eq!(kept, Playing::Both, "those he chose to play stay");
+        table.tick();
+        table.go_to(8. * MEASURE + 1.);
+        table.tick();
+        assert_eq!(table.label("end-line"), why);
+        let backs = backs(&mut table);
+        table.press("escape");
+        assert_eq!((backs.get(), runs_kept(&table)), (1, 0));
+    }
+
+    /// A run not saved before, with a piano, is no news of what was heard.
+    #[gpui_kit::test]
+    fn the_end_without_a_piano_says_nothing_of_a_run_lost_before(cx: &mut TestAppContext) {
+        let mut table = heard_to_the_end(cx);
+        table.screen.update(table.cx, |screen, cx| {
+            screen.unsaved = vec![(Unsaved::Run, "This run was not saved.".into())];
+            cx.notify();
+        });
+        table.tick();
+        assert!(table.has("play-end") && !table.has("play-unsaved"));
+    }
+
+    /// Opened to hear one hand: the end offers the other one, not the same again.
+    #[gpui_kit::test]
+    fn the_end_of_a_hand_heard_alone_offers_the_other(cx: &mut TestAppContext) {
+        let mut table = opened(cx, Way::Hear(Some(Hand::Right)), false, 0);
+        if !table.playing() {
+            table.press("space");
+        }
+        table.tick();
+        let transport = table.transport();
+        let end = transport.read_with(table.cx, |t, _| t.player().timeline.duration_ms());
+        table.go_to(end + 1.);
+        table.tick();
+        assert!(table.has("play-end"));
+        let next = table
+            .screen
+            .read_with(table.cx, |screen, cx| screen.end_main(cx));
+        assert_eq!(next, Some(Do::Hear(Playing::Left)));
+    }
+
+    #[gpui_kit::test]
+    fn a_piano_plugged_in_at_the_end_gives_the_piece_back(cx: &mut TestAppContext) {
+        let mut table = heard_to_the_end(cx);
+        assert!(table.has("play-end"));
+        table.plug(true);
+        assert!(!table.has("play-end") && table.has("transport-play"));
+        assert_eq!((judged(&mut table), runs_kept(&table)), (0, 0));
+    }
+
+    /// The switch of the settings, over the piece: used at once, the other settings left as they are.
+    #[gpui_kit::test]
+    fn light_and_sparks_are_turned_on_and_off_over_the_piece(cx: &mut TestAppContext) {
+        let _saves = settings::testing::SAVES.lock();
+        let mut table = Table::open(cx, &[], true);
+        let folder = table.home.path().join("config");
+        let mut settings = Settings::default();
+        settings.latency_ms = 12;
+        config::save(&folder, &settings).unwrap();
+        let given = Some(folder.clone());
+        table.screen.update(table.cx, |screen, cx| {
+            screen.config = given;
+            cx.set_global(settings.effects);
+        });
+        for on in [false, true] {
+            table.in_more(|table| {
+                table.click("more-effects");
+                assert!(table.has("play-more-list"), "it stays open");
+            });
+            let used = table.cx.update(|_, cx| effects::current(cx));
+            assert_eq!(used, settings.effects.switched(on));
+            let kept = config::read(&folder).unwrap();
+            assert_eq!((kept.effects, kept.latency_ms), (used, 12));
+        }
+        table.plug(false);
+        assert!(!table.offers("more-effects"), "he presses no key");
     }
 
     #[gpui_kit::test]
