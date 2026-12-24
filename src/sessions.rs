@@ -14,6 +14,9 @@
 //!   are nobody's: what is said missed then is not kept ([`Setting::judges`]).
 //! - **The room taken**: past [`MOST`], the oldest sessions are removed whole, whatever their piece,
 //!   when another begins. Never one being written, nor one of a newer format or that does not open.
+//! - **An erase is final**: it says when in `erased.json`, and a window that begins a file leaves out
+//!   what it still held from before. Both take turns (a lock on the folder), so that none begins one
+//!   with what is being erased.
 //! - **What cannot be read** is left out and counted, and changes nothing of the rest: a line in its
 //!   file, a file in its folder. It is not repaired. What is no session's file by its name or its
 //!   kind (a link, a pipe) is not looked at.
@@ -248,6 +251,14 @@ impl Said {
     /// Whether it is worth a session: a piece only opened has none.
     fn plays(&self) -> bool {
         !matches!(self.what, What::Setting(_))
+    }
+
+    /// When it was played, in ms since the computer started, or a little before: a miss is said after
+    /// its note was due.
+    fn played_at(&self) -> u64 {
+        let missed = matches!(&self.what, What::Note(note) if note.grade == Some(Grade::Missed));
+        let late = if missed { MISS_SAID } else { Duration::ZERO };
+        self.stamp.up.saturating_sub(late.as_millis() as u64)
     }
 
     fn line(self, began: Instant) -> Line {
@@ -490,6 +501,18 @@ impl Writer {
         }
     }
 
+    /// Leaves out what was played before the sessions were erased, at `erased` (ms since the computer
+    /// started). How it was set stays.
+    fn forget(&mut self, erased: u64) {
+        for said in std::mem::take(&mut self.said) {
+            if said.played_at() > erased {
+                self.said.push(said);
+            } else if let What::Setting(setting) = said.what {
+                self.setting = setting;
+            }
+        }
+    }
+
     /// Writes what was told, and puts it on the disk.
     fn save(&mut self) -> io::Result<()> {
         while let Some(first) = self.said.first() {
@@ -509,10 +532,24 @@ impl Writer {
                         self.setting = setting;
                     }
                 }
+                if self.said.is_empty() {
+                    return Ok(());
+                }
+                // Until the file is there for an erase to find, none comes in between.
+                let turn = self.store.turn()?;
+                if let Some(erased) = self.store.erased()?.of(&self.about.piece) {
+                    self.forget(erased);
+                }
                 let Some(first) = self.said.first() else {
                     return Ok(());
                 };
-                self.open = Some(self.store.create(&self.about, &self.setting, first.stamp)?);
+                if !first.plays() {
+                    continue;
+                }
+                let open = self.store.create(&self.about, &self.setting, first.stamp)?;
+                self.open = Some(open);
+                drop(turn);
+                self.store.make_room();
             }
             let Some(open) = &mut self.open else {
                 return Ok(());
@@ -578,7 +615,8 @@ pub struct Glance {
     /// The hands and the speeds (in percent) it was played at, in order, each once.
     pub hands: Vec<Playing>,
     pub speeds: Vec<u32>,
-    /// The bars the piece went into, as the player sees them, each once, in the order of play.
+    /// The bars the piece went into, as the player sees them, each once, in the order of play. Two
+    /// bars of the same number are both there.
     pub bars: Vec<String>,
     /// Whether the game judged anything. When not, no piano was connected, or the player listened, or
     /// stopped before the first note: nothing was missed.
@@ -645,6 +683,15 @@ impl Session {
         printed.unwrap_or_else(|| (u64::from(index) + 1).to_string())
     }
 
+    /// The first measure of the same written bar, for each measure `written` tells of.
+    fn firsts(&self) -> Vec<u32> {
+        let mut firsts = BTreeMap::new();
+        let written = self.about.written.iter().zip(0..);
+        written
+            .map(|(bar, index)| *firsts.entry(*bar).or_insert(index))
+            .collect()
+    }
+
     fn line(&mut self, line: Line) {
         let at = match line {
             Line::Setting { at, setting } => {
@@ -699,10 +746,11 @@ impl Session {
         }
         let noted = self.notes.iter().filter(|note| note.grade.is_some());
         let measures = self.measures.iter().map(|(_, measure)| *measure);
-        let measures: BTreeSet<u32> = measures.chain(noted.map(|note| note.measure)).collect();
-        let mut seen = BTreeSet::new();
-        let bars = measures.into_iter().map(|measure| self.bar(measure));
-        let bars = bars.filter(|bar| seen.insert(bar.clone())).collect();
+        let measures = measures.chain(noted.map(|note| note.measure));
+        let firsts = self.firsts();
+        let first = |measure: u32| firsts.get(measure as usize).copied().unwrap_or(measure);
+        let bars: BTreeSet<u32> = measures.map(first).collect();
+        let bars = bars.into_iter().map(|bar| self.bar(bar)).collect();
         let mut counts = Counts::default();
         let mut judged = false;
         for grade in self.notes.iter().filter_map(|note| note.grade) {
@@ -725,14 +773,12 @@ impl Session {
 
     /// Adds what was said of each bar to `bars`, each at the first measure it is.
     fn add_bars(&self, bars: &mut BTreeMap<u32, Bar>) {
-        let mut firsts: BTreeMap<String, u32> = BTreeMap::new();
-        for index in 0..self.about.bars.len() as u32 {
-            firsts.entry(self.bar(index)).or_insert(index);
-        }
+        let firsts = self.firsts();
         for note in &self.notes {
             let Some(grade) = note.grade else { continue };
             let name = self.bar(note.measure);
-            let first = firsts.get(&name).copied().unwrap_or(note.measure);
+            let first = firsts.get(note.measure as usize);
+            let first = first.copied().unwrap_or(note.measure);
             let bar = bars.entry(first).or_insert_with(|| Bar {
                 name,
                 first,
@@ -829,6 +875,34 @@ pub struct Store {
     wait: Duration,
 }
 
+/// The file that says what was erased, beside the pieces' folders.
+const ERASED: &str = "erased.json";
+
+/// When sessions were erased, in ms since the computer started: a clock nobody sets.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Erased {
+    /// The system's name for that start.
+    boot: String,
+    /// Those of every piece.
+    #[serde(default)]
+    all: Option<u64>,
+    /// Those of one, by its id.
+    #[serde(default)]
+    pieces: BTreeMap<String, u64>,
+}
+
+impl Erased {
+    fn of(&self, piece: &str) -> Option<u64> {
+        self.all.max(self.pieces.get(piece).copied())
+    }
+}
+
+/// The system's name for this start of the computer, empty when it says none.
+fn boot() -> String {
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    boot.trim().to_owned()
+}
+
 /// The turn to begin a file or to erase, over when it goes.
 struct Turn(fs::File);
 
@@ -889,7 +963,39 @@ impl Store {
         Err(io::Error::new(io::ErrorKind::InvalidInput, why))
     }
 
-    /// A file for a session that begins at `began`, then the room it needs made.
+    /// What was erased since the computer started.
+    fn erased(&self) -> io::Result<Erased> {
+        let boot = boot();
+        let read = match fs::read(self.root.join(ERASED)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        // What is played now was not before the computer started.
+        let read = read.filter(|erased: &Erased| erased.boot == boot);
+        Ok(read.unwrap_or(Erased {
+            boot,
+            ..Erased::default()
+        }))
+    }
+
+    /// Says that `piece`, or every one, is erased now: what a window has not written yet of what was
+    /// played before never is.
+    fn mark_erased(&self, piece: Option<&str>) -> io::Result<()> {
+        let mut erased = self.erased().unwrap_or_else(|_| Erased {
+            boot: boot(),
+            ..Erased::default()
+        });
+        match piece {
+            Some(piece) => {
+                erased.pieces.insert(piece.to_owned(), up());
+            }
+            None => erased.all = Some(up()),
+        }
+        config::write_private(&self.root, ERASED, &serde_json::to_vec(&erased)?)
+    }
+
+    /// A file for a session that begins at `began`.
     fn create(&self, about: &About, setting: &Setting, began: Stamp) -> io::Result<Open> {
         static CREATED: AtomicU64 = AtomicU64::new(0);
         let folder = self.folder(&about.piece)?;
@@ -942,7 +1048,6 @@ impl Store {
         for folder in [&folder, &self.root] {
             fs::File::open(folder).and_then(|it| it.sync_all()).ok();
         }
-        self.make_room();
         Ok(open)
     }
 
@@ -1075,21 +1180,28 @@ impl Store {
     }
 
     /// Erases every session of a piece, those that cannot be read and a newer version's included: the
-    /// player asked for it. One being recorded goes on in a new file. The stars, the best scores and
+    /// player asked for it. Final: what any window played before and has not written yet never is, and
+    /// one being recorded goes on in a new file with what comes after. The stars, the best scores and
     /// the parts learnt are elsewhere (`progress.rs`). The error is the first one, the rest erased
-    /// all the same.
+    /// all the same; but nothing is when another window does not give its turn.
     pub fn erase(&self, piece: &str) -> io::Result<()> {
-        Self::erase_folder(&self.folder(piece)?)
+        let folder = self.folder(piece)?;
+        let _turn = self.turn()?;
+        // First: a window that finds its file gone looks at it.
+        let marked = self.mark_erased(Some(piece));
+        marked.and(Self::erase_folder(&folder))
     }
 
     /// [`Store::erase`], of every piece.
     pub fn erase_all(&self) -> io::Result<()> {
+        let _turn = self.turn()?;
+        let marked = self.mark_erased(None);
         let erased: Vec<_> = self
             .pieces()?
             .iter()
             .map(|it| Self::erase_folder(it))
             .collect();
-        erased.into_iter().collect()
+        marked.and(erased.into_iter().collect())
     }
 
     fn erase_folder(folder: &Path) -> io::Result<()> {

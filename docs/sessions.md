@@ -24,7 +24,7 @@ the second `setting`. Times are whole milliseconds; `at` is since the session
 began, the time the computer sleeps left out.
 
 ```json
-{"session":{"version":1,"app":"0.5.0","piece":"0123456789abcdef01234567","file":"…64 hex digits…","started":1767200000000,"bars":["1","2","1","2","3"]}}
+{"session":{"version":1,"app":"0.5.0","piece":"0123456789abcdef01234567","file":"…64 hex digits…","started":1767200000000,"bars":["1","2","1","2","3"],"written":[0,1,0,1,2]}}
 {"setting":{"at":0,"hands":"both","speed":50,"wait":false,"piano":true,"loop":[[0,3]],"step":{"passage":"1-2","step":3}}}
 {"bar":{"at":0,"measure":0}}
 {"note":{"at":1012,"key":72,"velocity":80,"measure":0,"ms":500,"hand":"right","grade":"perfect","offset":12}}
@@ -42,6 +42,7 @@ began, the time the computer sleeps left out.
 | `file` | The SHA-256 of the piece's file as it was played. Another one may have other bars |
 | `started` | When it began, in ms since the epoch |
 | `bars` | The bars as the score prints them, in the order of play: a repeated bar is there each time. Empty when the piece prints none (a MIDI file): they are counted from 1 |
+| `written` | The bar of the written score each of `bars` is, from 0. A repeated bar has the same each time; two bars whose number is printed twice have not. Empty when nothing is repeated |
 
 ### `setting`
 
@@ -100,5 +101,7 @@ whatever their piece; one being recorded never is, and may go over by its own 8 
 newer format are neither counted nor removed. The oldest are told by their names, so by the computer's
 clock when they began.
 
-The player may erase the sessions of a piece, or all of them. The stars, the best scores and the parts
+The player may erase the sessions of a piece, or all of them, while one is recorded too: what was
+played before never comes back. `sessions/erased.json` says when it was, for the windows open then: in
+ms since the computer started, for `all` and for each of `pieces`, and the name of that start (`boot`). The stars, the best scores and the parts
 learnt are kept elsewhere and stay.
