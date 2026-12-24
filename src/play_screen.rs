@@ -4280,10 +4280,8 @@ mod tests {
         /// Another MIDI output is chosen over the piece, which is opened again: engraved anew.
         fn opened_again(self) -> Self {
             let opening = self.screen.update(self.cx, |screen, cx| {
-                let settings = Settings {
-                    midi_out: Some("Stage Piano MIDI 1".to_owned()),
-                    ..screen.settings.clone()
-                };
+                let mut settings = screen.settings.clone();
+                settings.midi_out = Some("Stage Piano MIDI 1".to_owned());
                 screen.take_settings(settings, cx);
                 screen.opening()
             });
