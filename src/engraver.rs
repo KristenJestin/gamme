@@ -4128,7 +4128,8 @@ mod tests {
                 "",
                 first.clone(),
             ),
-            // Before the beat, but on the first one of a measure.
+            // Before the beat, but on the first one of a measure: 29.3 ms, and a note struck between two
+            // ticks of the MIDI, 4.17 ms each, is on the first. The beam in the middle is the one written.
             (
                 "with a grace note",
                 vec![format!("{SAME}{g}{graced}{g}{SAME}")],
@@ -4138,11 +4139,11 @@ mod tests {
                     (29, 62),
                     (250, 65),
                     (500, 67),
-                    (971, 71),
+                    (967, 71),
                     (1000, 62),
                     (1250, 65),
                     (1500, 67),
-                    (1971, 71),
+                    (1967, 71),
                     (2000, 62),
                     (2250, 65),
                 ],

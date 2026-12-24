@@ -1630,7 +1630,6 @@ public:
             times[i].realOn += own[i].realOn - placed[i].realOn;
             times[i].realOff += own[i].realOff - placed[i].realOff;
         }
-        StartWithin(times);
         SetTimes(m_timed, times);
     }
     ~StandingFor()
