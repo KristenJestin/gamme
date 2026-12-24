@@ -10,24 +10,6 @@ use crate::display::{self, Display as _, surface};
 use crate::ring::Ring;
 use crate::week::Week;
 
-/// What the goal is, in two sentences.
-#[allow(
-    dead_code,
-    reason = "the settings' new page says it in its own words: to remove with the old one"
-)]
-pub fn rules(cx: &App) -> Div {
-    let p = palette(cx);
-    div()
-        .ui_text()
-        .text_color(p.mute)
-        .flex()
-        .flex_col()
-        .child(
-            "Time counts while you play your keyboard, and stops 30 seconds after your last key.",
-        )
-        .child("One day off does not end a streak. Two in a row start a new one.")
-}
-
 /// A choice of the goal, `chosen` now, in minutes; `off` when "Off" (0) is one of them. The kit's
 /// `Segmented` takes three at most: a select. A goal that is none of those offered (a file written
 /// by hand) is one too.

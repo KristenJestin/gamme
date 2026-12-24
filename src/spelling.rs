@@ -119,6 +119,11 @@ impl Pitch {
     }
 }
 
+/// The name of a key alone, a black one by its sharp.
+pub fn key_name(key: u8, names: NoteNames) -> String {
+    Pitch::of_key(key, false).name(names)
+}
+
 /// Where the accidental of a note comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Accidental {

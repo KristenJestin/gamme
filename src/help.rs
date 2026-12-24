@@ -1,555 +1,311 @@
-//! The help page (design §4.4): how the ladder works, why the falling notes fade, and what needs a
-//! teacher. Opened from the home screen, which it replaces until one of its three ways back: the
-//! button above its title, the one at its end, or Escape.
+//! The help page (design §4.4): the words of the play screen, each beside its picture, then what a
+//! teacher adds. It is read in about two minutes, so it says what the player meets and no more.
 //!
-//! It is read in about two minutes, so it says what the player meets and no more. Its pictures are
-//! the app's own parts, still: the rail's steps and cells (`rail.rs`), the boxes and the stars
-//! (`figures.rs`), and the falling notes (`falling.rs`) at three steps' strengths (`aid.rs`). The four
-//! notes engraved over them are two SVGs, one per width, their glyphs taken from Bravura.
+//! Its pictures are what the screens show, still: the steps and those passed, the times without a
+//! mistake, the points, the falling notes, the fingers and the stars. They must change with them.
 
-use std::sync::Arc;
-use std::time::Instant;
-
-use gpui_design_system::{Button, Icon, PageHeader, Palette, Section, Type as _, palette, space};
+use gpui_design_system::color::mix;
+use gpui_design_system::{Type as _, palette};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::aid;
-use crate::falling::{LOOKAHEAD_MS, faded};
-use crate::figures::{self, RunBox};
-use crate::flash::Flashes;
-use crate::keyboard::{Keyboard, Lights};
-use crate::rail;
-use crate::timeline::{Hand, Note, Timeline};
+use crate::display::{self, Display as _, Face, surface};
+use crate::doc_page::{Doc, OpenPiano, card};
+use crate::figures;
+use crate::ladder::{CLEAN_RUNS, STEPS};
+use crate::tally::grouped;
 
-/// Under this window's width, what stands side by side goes one above the other.
-const NARROW: f32 = 720.;
+/// The hand of the picture, palm away, drawn 132 by 118 with a margin on each side: the thumb leans
+/// out of the 132.
+const HAND: &[u8] = include_bytes!("../assets/help/hand.svg");
+const HAND_MARGIN: f32 = 6.;
+const HAND_SCALE: f32 = 96. / 132.;
+const HAND_WIDE: f32 = (132. + 2. * HAND_MARGIN) * HAND_SCALE;
+const HAND_HIGH: f32 = 118. * HAND_SCALE;
 
-/// The width of the pictures beside a text.
-const PICTURE: f32 = 300.;
+/// Where the number of each finger is on it, the thumb's first: the middle of its foot.
+const FINGERS: [(f32, f32); 5] = [(8., 76.), (43., 38.), (66., 24.), (89., 34.), (111.5, 56.)];
 
-/// The tune's keys, a quarter note each: E, G, F, D.
-const TUNE: [u8; 4] = [64, 67, 65, 62];
-const QUARTER_MS: f64 = 700.;
-/// When its first note is due: not yet, or its key would be down.
-const FIRST_MS: f64 = 50.;
-
-/// The steps whose falling notes are shown, by their place in the ladder, and what they are called.
-const SHOWN: [(usize, &str); 3] = [(0, "First steps"), (5, "Later"), (7, "Last step")];
-
-/// The tune engraved, at the width of each keyboard.
-const ENGRAVED: Engraved = Engraved {
-    file: include_bytes!("../assets/help/tune.svg"),
-    wide: 252.,
-    high: 56.,
-};
-const ENGRAVED_SMALL: Engraved = Engraved {
-    file: include_bytes!("../assets/help/tune-small.svg"),
-    wide: 120.,
-    high: 40.,
-};
-
-struct Engraved {
-    file: &'static [u8],
-    wide: f32,
-    high: f32,
-}
-
-/// The falling notes' height, their keys included.
-const FALL: f32 = 172.;
-
-/// The way back is asked: the window shows the home screen again.
+/// The way back is asked.
 pub struct Back;
 
 pub struct HelpPage {
     focus: FocusHandle,
-    tune: Arc<Timeline>,
-    /// No key is struck in a picture.
-    lights: Lights,
+    /// Where the way back leads.
+    from: &'static str,
 }
 
 impl EventEmitter<Back> for HelpPage {}
+impl EventEmitter<OpenPiano> for HelpPage {}
 
-/// The four notes of the picture.
-fn tune() -> Timeline {
-    let notes = TUNE.iter().enumerate().map(|(n, &key)| {
-        let on_ms = FIRST_MS + n as f64 * QUARTER_MS;
-        Note {
-            key,
-            velocity: 80,
-            on_ms,
-            off_ms: on_ms + QUARTER_MS,
-            hand: Hand::Right,
-            part: 0,
-            measure: 0,
-            element: None,
-        }
-    });
-    Timeline::new(notes.collect(), vec![0.], LOOKAHEAD_MS)
-}
+/// The six things explained: a title, and what it means.
+const EXPLAINED: [(&str, &str); 6] = [
+    (
+        "Eight small steps",
+        "Right hand, left hand, both: slowly, and the music waits for each note. Then it stops \
+         waiting, and speeds up. When four bars are learned, you go on to the next four.",
+    ),
+    (
+        "Three times without a mistake",
+        "That finishes a step: three times in a row, with no missed note and no wrong key. After a \
+         mistake, count again from one.",
+    ),
+    (
+        "Points, and keys in a row",
+        "A right key earns points. Several in a row earn more, up to ten times as much. A wrong key \
+         only starts a new row: the points you have never go down. The whole piece, played with both \
+         hands and without waiting, keeps your best score at each speed.",
+    ),
+    (
+        "The falling notes fade",
+        "They show which key comes next, in violet for the right hand and turquoise for the left. As \
+         you learn, they grow fainter, so that you read the notes above them. “More”, at the top, \
+         brings them back at any time.",
+    ),
+    (
+        "Numbers are fingers",
+        "On both hands, 1 is the thumb and 5 the little finger. They stand above or below the notes, \
+         and on the falling notes.",
+    ),
+    (
+        "Three stars for a piece",
+        "One for the whole piece at half speed, two at 75 % speed, three at full speed without the \
+         falling notes. Nine notes out of ten must be right, and the music does not wait.",
+    ),
+];
 
-/// How wide the page's column is inside a card, in a window `width` wide.
-fn inside(width: f32) -> f32 {
-    let page = width.min(f32::from(space::COLUMN)) - 2. * f32::from(space::XL);
-    // The card's padding and its edges.
-    page - 2. * f32::from(space::LG) - 2.
-}
+const TEACHER: &str = "Gamme hears which keys you press, and when. It cannot see how you sit, how \
+                       your hands move, or tell you how to play with feeling. For that, see a \
+                       teacher, even once in a while. If playing hurts, stop and ask one.";
 
-/// The width of each of the three pictures of the falling notes, and the keys they show, so that
-/// they stand side by side in `inside`: an octave, or its first five keys when there is less room.
-fn stage(inside: f32) -> (f32, Keyboard) {
-    // The two gaps, and the two edges of each.
-    let most = (inside - 2. * f32::from(space::MD)) / 3. - 2.;
-    if most >= ENGRAVED.wide {
-        return (ENGRAVED.wide, Keyboard::part(60, 71));
-    }
-    let keyboard = Keyboard::part(60, 67);
-    let whites = keyboard.whites() as f32;
-    ((most / whites).floor().clamp(16., 36.) * whites, keyboard)
-}
-
-/// A text, found by its words.
-fn said(text: impl Into<SharedString>, ink: Hsla) -> Stateful<Div> {
-    let text = text.into();
-    div()
-        .id(ElementId::Name(text.clone()))
-        .aria_label(text.clone())
-        .min_w_0()
-        .ui_text()
-        .text_color(ink)
-        .child(text)
-}
-
-/// The words under or beside a picture.
-fn caption(text: &'static str, p: &Palette) -> impl IntoElement {
-    said(text, p.mute)
-        .text_size(px(12.5))
-        .line_height(px(19.))
-        .test_support()
-}
-
-/// A few words in bold, and what they mean.
-fn point(title: &'static str, text: impl Into<SharedString>, p: &Palette) -> Div {
-    div()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .child(said(title, p.text).semibold().test_support())
-        .child(said(text, p.mute).test_support())
-}
-
-fn card(p: &Palette) -> Div {
-    div()
-        .p(space::LG)
-        .rounded(px(12.))
-        .border_1()
-        .border_color(p.line)
-        .bg(p.card)
-}
-
-/// Two texts and the picture that goes with them.
-fn pictured(texts: [Div; 2], picture: impl IntoElement, narrow: bool, p: &Palette) -> Div {
-    let texts = div()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(space::MD)
-        .children(texts);
-    let picture = div()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .items_center()
-        .child(picture);
-    let card = card(p).flex();
-    match narrow {
-        true => card.flex_col().gap(space::LG).child(texts).child(picture),
-        false => card
-            .items_center()
-            .gap(space::XXL)
-            .child(texts.flex_1())
-            .child(picture.w(px(PICTURE))),
-    }
-}
-
-/// Two texts side by side, or one above the other.
-fn pair(texts: [Div; 2], narrow: bool) -> Div {
-    let pair = div().flex();
-    match narrow {
-        true => pair.flex_col().gap(space::LG).children(texts),
-        false => pair
-            .gap(space::XXL)
-            .children(texts.map(|text| text.flex_1())),
-    }
-}
-
-/// The boxes of a step's three runs, under what they mean.
-fn runs(what: &'static str, boxes: [RunBox; 3], p: &Palette, cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .child(caption(what, p))
-        .child(
-            div()
-                .flex()
-                .gap(space::SM)
-                .children(boxes.map(|state| figures::run_box(state, cx))),
-        )
-}
-
-/// A row of the map of the passages, under what it is.
-fn level(what: &'static str, cells: &[(f32, Hsla)], p: &Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(space::XS)
-        .child(caption(what, p))
-        .child(
-            div().flex().w_full().gap(space::XS).children(
-                cells
-                    .iter()
-                    .map(|&(share, ink)| rail::cell(share, ink, p).flex_1()),
-            ),
-        )
-}
-
-impl HelpPage {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // For Escape.
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        Self {
-            focus,
-            tune: Arc::new(tune()),
-            lights: Lights::default(),
-        }
-    }
-
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" {
-            cx.emit(Back);
-        }
-    }
-
-    fn ladder(&self, narrow: bool, p: &Palette, cx: &App) -> Section {
-        let steps = pictured(
-            [
-                point(
-                    "Short passages",
-                    "Gamme cuts the piece into passages of about four measures. You learn them in \
-                     order: the next one opens when this one is learnt.",
-                    p,
-                ),
-                point(
-                    "Eight steps",
-                    "First at half speed, and the piece waits for you at each note: right hand, \
-                     left hand, both. Then it no longer waits. Then it speeds up, to 100 %.",
-                    p,
-                ),
-            ],
-            rail::picture(2, p),
-            narrow,
-            p,
-        );
-        let clean = pictured(
-            [
-                point(
-                    "Three clean runs in a row",
-                    "They pass the step. Clean means no missed note and no wrong key and, once the \
-                     piece no longer waits, no late note. After a mistake, you count from zero \
-                     again.",
-                    p,
-                ),
-                point(
-                    "Then a pause",
-                    "When a step is passed, the piece stops until you press Go on. Your steps are \
-                     kept, and you can play any of them again.",
-                    p,
-                ),
-            ],
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::MD)
-                .child(runs(
-                    "Two clean runs, one to go",
-                    [RunBox::Clean, RunBox::Clean, RunBox::Empty],
-                    p,
-                    cx,
-                ))
-                .child(runs(
-                    "A mistake: start the three again",
-                    [RunBox::Lost, RunBox::Lost, RunBox::Empty],
-                    p,
-                    cx,
-                )),
-            narrow,
-            p,
-        );
-        let joined = pictured(
-            [
-                point(
-                    "Passages join up",
-                    "When every short passage is learnt, they are joined two by two, up to the \
-                     whole piece. A joined passage starts with both hands, at half speed, without \
-                     waiting: you know its notes already.",
-                    p,
-                ),
-                point(
-                    "Your way out",
-                    "You can leave the ladder at any time and play the piece freely. The ladder \
-                     needs a MIDI keyboard, to hear what you play.",
-                    p,
-                ),
-            ],
-            div()
-                .w(px(236.))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(level("The whole piece", &[(0., p.acc)], p))
-                // Three of the five steps of a joined passage.
-                .child(level("Joined two by two", &[(0.6, p.acc), (0., p.acc)], p))
-                .child(level("Short passages, all learnt", &[(1., p.ok); 4], p)),
-            narrow,
-            p,
-        );
-        Section::new("help-ladder", "The ladder")
-            .sentence("You learn a piece a few measures at a time, one step after the other.")
-            .child(steps)
-            .child(clean)
-            .child(joined)
-    }
-
-    /// The tune engraved, over its falling notes as `step` has them.
-    fn fading(
-        &self,
-        (step, name): (usize, &'static str),
-        (wide, keyboard): (f32, Keyboard),
-        p: &Palette,
-    ) -> Div {
-        let engraved = match wide >= ENGRAVED.wide {
-            true => ENGRAVED,
-            false => ENGRAVED_SMALL,
-        };
-        let high = engraved.high * wide / engraved.wide;
-        let notes = faded(
-            self.tune.clone(),
-            keyboard,
-            0.,
-            aid::of_step(step),
-            self.lights.clone(),
-            Flashes::default(),
-            Instant::now(),
-            p,
-        );
+/// The steps, the first two passed.
+fn steps(cx: &App) -> Div {
+    let p = palette(cx);
+    let step = |at: usize| {
+        let passed = at < 2;
         div()
             .flex_none()
+            .size(px(25.))
+            .rounded_full()
+            .border_2()
+            .border_color(if passed { p.acc } else { p.line2 })
+            .when(passed, |step| step.bg(p.acc))
+            .flex()
+            .items_center()
+            .justify_center()
+            .face(Face(12.5, 16.))
+            .semibold()
+            .text_color(if passed { p.on_acc } else { p.mute })
+            .child((at + 1).to_string())
+    };
+    // Four a row.
+    div()
+        .w(px(4. * 25. + 3. * 7.))
+        .flex()
+        .flex_wrap()
+        .gap(px(7.))
+        .children((0..STEPS.len()).map(step))
+}
+
+/// The times without a mistake, one to go.
+fn times(cx: &App) -> Div {
+    let p = palette(cx);
+    let runs = CLEAN_RUNS as usize;
+    div().flex().gap(px(9.)).children((0..runs).map(|at| {
+        let time = div().flex_none().size(px(21.)).rounded_full();
+        match at + 1 < runs {
+            true => time.bg(p.ok),
+            false => time.border_3().border_color(p.line2),
+        }
+    }))
+}
+
+fn points(cx: &App) -> Div {
+    let p = palette(cx);
+    let figure = |figure: String, what: &'static str| {
+        div()
             .flex()
             .flex_col()
             .items_center()
-            .gap(space::SM)
-            .child(
-                svg()
-                    .data(engraved.file)
-                    .flex_none()
-                    .w(px(wide))
-                    .h(px(high))
-                    .text_color(p.text),
-            )
+            .whitespace_nowrap()
             .child(
                 div()
-                    .id(ElementId::Name(format!("help-notes-{}", step + 1).into()))
-                    .aria_label(name)
+                    .face(Face(22., 26.))
+                    .semibold()
+                    .text_color(p.text)
+                    .child(figure),
+            )
+            .child(div().face(Face(13., 22.)).text_color(p.mute).child(what))
+    };
+    div()
+        .flex()
+        .gap(px(26.))
+        .child(figure(grouped(3_250), "points"))
+        .child(figure("11".to_owned(), "in a row"))
+}
+
+/// A falling note of the right hand, fainter and fainter.
+fn fading(cx: &App) -> Div {
+    let p = palette(cx);
+    div()
+        .flex()
+        .gap(px(8.))
+        .children([1., 0.6, 0.25].map(|left| {
+            div()
+                .flex_none()
+                .w(px(26.))
+                .h(px(52.))
+                .rounded(px(8.))
+                .bg(p.acc.opacity(left))
+        }))
+}
+
+fn hand(cx: &App) -> Div {
+    let p = palette(cx);
+    div()
+        .relative()
+        .w(px(HAND_WIDE))
+        .h(px(HAND_HIGH))
+        .child(
+            svg()
+                .data(HAND)
+                .size_full()
+                .text_color(mix(surface(&p), p.acc, 0.3)),
+        )
+        .children(FINGERS.iter().enumerate().map(|(at, (x, y))| {
+            div()
+                .absolute()
+                .left(px((x + HAND_MARGIN) * HAND_SCALE - 8.))
+                .top(px(y * HAND_SCALE - 11.))
+                .w(px(16.))
+                .text_center()
+                .face(Face(11., 14.))
+                .semibold()
+                .text_color(p.text)
+                .child((at + 1).to_string())
+        }))
+}
+
+fn stars(cx: &App) -> Div {
+    div()
+        .flex()
+        .gap(px(5.))
+        .children(figures::stars_of(2, 26., cx))
+}
+
+impl HelpPage {
+    /// `from` is the page it goes back to.
+    pub fn new(from: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // For Escape.
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self { focus, from }
+    }
+
+    /// It is shown again, with the keyboard.
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// What is explained, each beside its picture, or under it where there is no room.
+    fn explained(cx: &App) -> Div {
+        let p = palette(cx);
+        let pictures = [
+            steps(cx),
+            times(cx),
+            points(cx),
+            fading(cx),
+            hand(cx),
+            stars(cx),
+        ];
+        let rows = EXPLAINED.into_iter().zip(pictures).enumerate();
+        card(cx)
+            .mt(px(28.))
+            .children(rows.map(|(at, ((title, words), picture))| {
+                let picture = div()
+                    .id(SharedString::from(format!("help-picture-{}", at + 1)))
                     .flex_none()
-                    .border_1()
-                    .border_color(p.line2)
-                    .child(div().w(px(wide)).h(px(FALL)).child(notes))
-                    .test_support(),
-            )
-            .child(caption(name, p))
-    }
-
-    fn notes(&self, width: f32, narrow: bool, p: &Palette, cx: &App) -> Section {
-        let stage = stage(inside(width));
-        let pictures = div()
-            .flex()
-            .justify_between()
-            .gap(space::MD)
-            .children(SHOWN.map(|shown| self.fading(shown, stage, p)));
-        let why = pair(
-            [
-                point(
-                    "Why they fade",
-                    "If you only follow falling notes, you learn to follow, not to read. So once \
-                     the piece no longer waits, they get fainter and come later at each step, and \
-                     at the last step they are gone. The score stays.",
-                    p,
-                ),
-                point(
-                    "Bring them back",
-                    format!(
-                        "If you are lost without them, turn on \u{201c}{}\u{201d}, beside the \
-                         views: the step still counts. Only the third star has to be played \
-                         without them. The notes of a MIDI piece never fade: it has no score to \
-                         read.",
-                        aid::BRING_BACK
-                    ),
-                    p,
-                ),
-            ],
-            narrow,
-        );
-        let star = |earned: u8, what: &'static str| {
-            let star = div()
-                .min_w_0()
-                .flex()
-                .child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .gap(space::XS)
-                        .children(figures::stars(earned, cx)),
-                )
-                .child(caption(what, p));
-            match narrow {
-                true => star.items_center().gap(space::MD),
-                false => star.flex_1().flex_col().gap(px(6.)),
-            }
-        };
-        let stars = div()
-            .flex()
-            .gap(space::MD)
-            .when(narrow, |stars| stars.flex_col())
-            .pt(space::LG)
-            .border_t_1()
-            .border_color(p.line)
-            .child(star(1, "The whole piece at 50 %"))
-            .child(star(2, "At 75 %"))
-            .child(star(3, "At 100 %, without the falling notes"));
-        Section::new("help-notes", "The falling notes")
-            .sentence("A help to start with. The score is what you learn to read.")
-            .child(
-                card(p)
+                    .w(px(150.))
+                    .h(px(104.))
+                    .rounded(px(14.))
+                    .overflow_hidden()
+                    .bg(p.rail)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(picture)
+                    .test_support();
+                let text = div()
+                    .id(SharedString::from(format!("help-words-{}", at + 1)))
+                    .aria_label(format!("{title}. {words}"))
+                    .flex_1()
+                    .min_w(px(240.))
                     .flex()
                     .flex_col()
-                    .gap(px(20.))
-                    .child(pictures)
-                    .child(why)
-                    .child(stars)
-                    .child(caption(
-                        "Each star needs 90 % of the notes on time, with the wait off. A MIDI file \
-                         has no score, so it stops at two.",
-                        p,
-                    )),
-            )
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .face(Face(17., 24.))
+                            .semibold()
+                            .text_color(p.text)
+                            .child(title),
+                    )
+                    .child(div().face(display::BODY).text_color(p.mute).child(words))
+                    .test_support();
+                div()
+                    .when(at > 0, |row| row.border_t_1().border_color(p.line))
+                    .px(px(26.))
+                    .py(px(22.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(26.))
+                    .gap_y(px(14.))
+                    .child(picture)
+                    .child(text)
+            }))
     }
 
-    fn teacher(narrow: bool, p: &Palette) -> Section {
-        Section::new("help-teacher", "What needs a teacher")
-            .sentence(
-                "Gamme checks which keys you play, and when. It does not see your hands, and does \
-                 not judge how the music sounds.",
-            )
+    fn teacher(cx: &App) -> impl IntoElement {
+        let p = palette(cx);
+        div()
+            .id("help-teacher")
+            .aria_label(TEACHER)
+            .mt(px(34.))
+            .flex()
+            .flex_col()
+            .gap(px(14.))
             .child(
-                card(p)
-                    .flex()
-                    .flex_col()
-                    .gap(space::LG)
-                    .child(pair(
-                        [
-                            point(
-                                "Posture",
-                                "How you sit, and how you hold your back, arms and wrists.",
-                                p,
-                            ),
-                            point(
-                                "Technique",
-                                "How your fingers move, and how the weight of your hand goes into \
-                                 the keys.",
-                                p,
-                            ),
-                        ],
-                        narrow,
-                    ))
-                    .child(pair(
-                        [
-                            point(
-                                "Pedalling",
-                                "When to press the pedal, and when to let it go.",
-                                p,
-                            ),
-                            point(
-                                "Expression",
-                                "Loud and soft, and the shape of a phrase: what turns notes into \
-                                 music.",
-                                p,
-                            ),
-                        ],
-                        narrow,
-                    )),
+                div()
+                    .face(display::SECTION)
+                    .semibold()
+                    .text_color(p.text)
+                    .child("What a teacher adds"),
             )
-            .child(
-                said(
-                    "You do not have to wait for a teacher to start. Learn your notes here, and \
-                     take the rest from a teacher, even now and then, or from a good video course. \
-                     If playing hurts, stop and ask one.",
-                    p.text,
-                )
-                .max_w(px(640.))
-                .test_support(),
-            )
+            .child(div().face(Face(16., 25.)).text_color(p.mute).child(TEACHER))
+            .test_support()
     }
 }
 
 impl Render for HelpPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let width = f32::from(window.viewport_size().width);
-        let narrow = width < NARROW;
-        let back = |button: Button| {
-            button
-                .leading(Icon::Previous)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(Back)))
-        };
-        let above =
-            back(Button::quiet("help-back", "Pieces")).tooltip("Back to the pieces (Escape)");
-        let end = back(Button::secondary("help-end", "Back to the pieces"));
-        div()
-            .id("help")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::on_key))
-            .size_full()
-            .bg(p.bg)
-            .overflow_y_scroll()
-            .flex()
-            .justify_center()
-            // As high as what it holds: stretched to the window, it would leave nothing to scroll.
-            .items_start()
-            .child(
-                div()
-                    .w(space::COLUMN)
-                    .max_w_full()
-                    .min_h_full()
-                    .px(space::XL)
-                    .py(space::XXXL)
-                    .flex()
-                    .flex_col()
-                    .gap(space::XXL)
-                    .child(
-                        PageHeader::new("help-header", "Help")
-                            .crumb(div().flex().child(above))
-                            .below(
-                                said("What Gamme teaches, and what it does not.", p.mute)
-                                    .test_support(),
-                            ),
-                    )
-                    .child(self.ladder(narrow, &p, cx))
-                    .child(self.notes(width, narrow, &p, cx))
-                    .child(Self::teacher(narrow, &p))
-                    .child(div().flex().child(end)),
-            )
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (this, that) = (cx.entity().downgrade(), cx.entity().downgrade());
+        Doc::new(
+            "help",
+            &self.focus,
+            self.from,
+            "How Gamme works",
+            "You learn a piece four bars at a time. Two minutes to read, or just start playing.",
+        )
+        .on_back(move |_, cx| {
+            this.update(cx, |_, cx| cx.emit(Back)).ok();
+        })
+        .on_piano(move |_, cx| {
+            that.update(cx, |_, cx| cx.emit(OpenPiano)).ok();
+        })
+        .child(Self::explained(cx))
+        .child(Self::teacher(cx))
     }
 }
 
@@ -560,27 +316,21 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_design_system::{Identity, Theme};
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px, size,
-    };
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{SharedString, TestAppContext, VisualTestContext, px, size};
 
-    use super::{Back, HelpPage, SHOWN, inside, stage, tune};
-    use crate::falling::LOOKAHEAD_MS;
-    use crate::{aid, theme};
+    use super::{Back, EXPLAINED, HelpPage};
+    use crate::doc_page::testing::{SIZES, click_the_last};
+    use crate::{ladder, stars, tally, theme};
 
-    /// The page in a window `width` by `height`, and how many times it asked to go back.
-    fn page(
-        cx: &mut TestAppContext,
-        width: f32,
-        height: f32,
-    ) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
+    /// The page, and how many times it asked to go back.
+    fn page(cx: &mut TestAppContext) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
         });
-        let (page, cx) = cx.add_window_view(HelpPage::new);
-        cx.simulate_resize(size(px(width), px(height)));
+        let (page, cx) = cx.add_window_view(|window, cx| HelpPage::new("Home", window, cx));
+        cx.simulate_resize(size(px(1_100.), px(700.)));
         let backs = Rc::new(Cell::new(0));
         let heard = backs.clone();
         cx.update(|_, cx| {
@@ -592,96 +342,51 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_button_above_the_title_goes_back(cx: &mut TestAppContext) {
-        let (backs, cx) = page(cx, 1_100., 760.);
+    fn the_way_back_says_where_it_leads_and_escape_goes_there_too(cx: &mut TestAppContext) {
+        let (backs, cx) = page(cx);
+        assert!(cx.update(|window, _| window.try_find_by_label("Home").is_some()));
         cx.update(|window, cx| window.click("help-back", cx));
-        cx.run_until_parked();
         assert_eq!(backs.get(), 1);
+        cx.simulate_keystrokes("space escape");
+        assert_eq!(backs.get(), 2);
     }
 
     #[gpui_kit::test]
-    fn the_button_at_the_end_is_scrolled_to_and_goes_back(cx: &mut TestAppContext) {
-        for (width, height) in [(1_100., 760.), (1_100., 560.), (480., 760.)] {
-            let (backs, cx) = page(cx, width, height);
-            let bottom = |cx: &mut VisualTestContext| {
-                cx.update(|window, _| window.find("help-end").bounds().bottom())
-            };
-            assert!(bottom(cx) > px(height), "out of view at first");
-            cx.simulate_event(ScrollWheelEvent {
-                position: point(px(200.), px(300.)),
-                delta: ScrollDelta::Pixels(point(px(0.), px(-10_000.))),
-                ..Default::default()
-            });
-            cx.run_until_parked();
-            assert!(bottom(cx) <= px(height), "{width} by {height}");
-            cx.update(|window, cx| window.click("help-end", cx));
-            cx.run_until_parked();
-            assert_eq!(backs.get(), 1);
+    fn the_last_words_are_scrolled_to(cx: &mut TestAppContext) {
+        let (_, cx) = page(cx);
+        for size in SIZES {
+            click_the_last(cx, size, "help-teacher");
         }
     }
 
     #[gpui_kit::test]
-    fn escape_goes_back_and_no_other_key(cx: &mut TestAppContext) {
-        let (backs, cx) = page(cx, 1_100., 760.);
-        cx.simulate_keystrokes("space n");
-        assert_eq!(backs.get(), 0);
-        cx.simulate_keystrokes("escape");
-        assert_eq!(backs.get(), 1);
-    }
-
-    #[gpui_kit::test]
-    fn everything_is_within_the_window_whatever_its_width(cx: &mut TestAppContext) {
-        let (_, cx) = page(cx, 1_100., 4_000.);
-        for width in [1_100., 800., 719., 480., 420.] {
+    fn each_picture_is_beside_its_words_or_over_them_within_the_window(cx: &mut TestAppContext) {
+        let (_, cx) = page(cx);
+        for width in [1_900., 1_100., 900., 480.] {
             cx.simulate_resize(size(px(width), px(4_000.)));
             cx.run_until_parked();
-            for id in [
-                "ladder-picture-1",
-                "Two clean runs, one to go",
-                "Short passages, all learnt",
-                "help-notes-1",
-                "help-notes-8",
-                "At 100 %, without the falling notes",
-                "Expression",
-                "help-end",
-            ] {
-                let bounds = cx.update(|window, _| window.find(id).bounds());
-                assert!(bounds.left() >= px(24.), "{id} at {width}");
-                assert!(bounds.right() <= px(width - 24.), "{id} at {width}");
+            for at in 1..=EXPLAINED.len() {
+                let [picture, words] = ["picture", "words"].map(|part| {
+                    let id = SharedString::from(format!("help-{part}-{at}"));
+                    cx.update(|window, _| window.find(id).bounds())
+                });
+                assert!(picture.left() >= px(24.), "{at} at {width}");
+                assert!(words.right() <= px(width - 24.), "{at} at {width}");
+                match width > 600. {
+                    true => assert!(picture.right() < words.left(), "{at} at {width}"),
+                    false => assert!(picture.bottom() < words.top(), "{at} at {width}"),
+                }
             }
-            // One picture after the other, none over the next.
-            let [first, second, third] = SHOWN.map(|(step, _)| {
-                let id = gpui_kit::SharedString::from(format!("help-notes-{}", step + 1));
-                cx.update(|window, _| window.find(id).bounds())
-            });
-            assert!(first.right() < second.left() && second.right() < third.left());
         }
     }
 
+    /// The figures of the words are the game's.
     #[test]
-    fn the_three_pictures_have_room_side_by_side() {
-        let (wide, keyboard) = stage(inside(1_100.));
-        assert_eq!((wide, keyboard.whites()), (252., 7));
-        let (wide, keyboard) = stage(inside(480.));
-        assert_eq!((wide, keyboard.whites()), (120., 5));
-        for width in 380..1_200 {
-            let inside = inside(width as f32);
-            let (wide, _) = stage(inside);
-            assert!(3. * (wide + 2.) + 24. <= inside, "{width}");
-        }
-    }
-
-    #[test]
-    fn the_pictures_show_every_note_then_some_then_none() {
-        let tune = tune();
-        let seen = SHOWN.map(|(step, _)| {
-            let seen = |on_ms| {
-                let shows = aid::shows(aid::of_step(step), on_ms, LOOKAHEAD_MS);
-                shows.cover > 0. && shows.color > 0.
-            };
-            let notes = tune.notes().iter();
-            notes.filter(|note| seen(note.on_ms)).count()
-        });
-        assert_eq!(seen, [4, 2, 0]);
+    fn the_words_say_what_the_game_does() {
+        assert_eq!(ladder::STEPS.len(), 8);
+        assert_eq!(ladder::CLEAN_RUNS, 3);
+        assert_eq!(tally::COMBO_CAP, 10);
+        assert_eq!(stars::SPEEDS, [50, 75, 100]);
+        assert_eq!(stars::ACCURACY, 90);
     }
 }

@@ -104,6 +104,8 @@ pub type Lists = [Vec<Item>; YOURS + 1];
 
 /// The pieces listed, and how many they are. A level has those its lists give it, a piece at the
 /// level of its first list, Gamme's own first, else at the one kept with it when it was downloaded.
+/// One that another list has a newer file of, as the list it was downloaded from, is that list's row
+/// there: it says so, and gets it.
 ///
 /// The player's own are those played or begun, the files they added and those here with no level,
 /// whatever level they are at too: the last played first, then those never played, then those begun
@@ -113,8 +115,13 @@ pub fn places(shelf: &Shelf) -> (Lists, usize) {
     let mut lists = Lists::default();
     let mut away = Vec::new();
     let mut count = 0;
+    let newer = shelf.rows().iter().filter_map(|row| match &row.stand {
+        Stand::Changed(id) => Some((id.as_str(), row)),
+        _ => None,
+    });
+    let newer: HashMap<&str, &Row> = newer.collect();
     // The row of each piece of the library that a list has.
-    let mut pieces: HashMap<&str, &Row> = HashMap::new();
+    let mut pieces: HashMap<&str, Row> = HashMap::new();
     let mut files = HashSet::new();
     // The rows are the entries of the lists, in their order.
     let entries = shelf.sources.iter().flat_map(|source| source.entries());
@@ -125,15 +132,22 @@ pub fn places(shelf: &Shelf) -> (Lists, usize) {
         if here.is_some_and(|id| pieces.contains_key(id)) || !files.insert(entry.sha256.as_str()) {
             continue;
         }
-        pieces.extend(here.map(|id| (id, row)));
+        let row = match here.and_then(|id| newer.get(id)) {
+            Some(newer) => Row {
+                level: row.level,
+                ..(*newer).clone()
+            },
+            None => row.clone(),
+        };
+        pieces.extend(here.map(|id| (id, row.clone())));
         let begun = here.is_none() && shelf.is_begun(&row.place);
         if let Some(level) = row.level {
             lists[place(level)].push(Item::Row(row.clone()));
         }
-        if begun {
-            away.push(Item::Row(row.clone()));
-        }
         count += usize::from(row.level.is_some() || begun);
+        if begun {
+            away.push(Item::Row(row));
+        }
     }
     // The library is in the order of the last played.
     for piece in &shelf.pieces {
@@ -141,7 +155,7 @@ pub fn places(shelf: &Shelf) -> (Lists, usize) {
             Some(row) => {
                 count += usize::from(row.level.is_none());
                 let begun = shelf.is_begun(&row.place);
-                (Item::Row((*row).clone()), row.level, begun)
+                (Item::Row(row.clone()), row.level, begun)
             }
             None => {
                 let level = piece.source.as_ref().and_then(|source| source.level);

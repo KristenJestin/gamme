@@ -17,6 +17,7 @@ use gpui_kit::*;
 
 use crate::choice_bar::ChoiceBar;
 use crate::display::{self, Air, Display as _, Heading, surface};
+use crate::doc_page::OpenPiano;
 use crate::icons;
 use crate::meter;
 use crate::notice::Notice;
@@ -32,9 +33,6 @@ use crate::web::{self, Cancel};
 
 /// The pages ask to go back to the pieces.
 pub struct Back;
-
-/// The pages ask for the settings page: what they say of the piano was clicked.
-pub struct OpenSettings;
 
 /// The widest these pages get, their sides included, but in a large window.
 const COLUMN: f32 = 860.;
@@ -84,7 +82,7 @@ pub struct RepositoriesPage {
 }
 
 impl EventEmitter<Back> for RepositoriesPage {}
-impl EventEmitter<OpenSettings> for RepositoriesPage {}
+impl EventEmitter<OpenPiano> for RepositoriesPage {}
 
 const LEAVINGS: [Leaving; 3] = [Leaving::All, Leaving::Progress, Leaving::Nothing];
 
@@ -398,11 +396,14 @@ impl RepositoriesPage {
                 };
                 let end = div().flex_none().flex().items_center().gap(px(6.));
                 let end = match source.own() {
-                    true => end
-                        .when(source.failed_at.is_some(), |end| {
-                            end.child(self.read_again(source, "Try again", cx))
-                        })
-                        .child(div().text_color(p.mute).child("Always here")),
+                    true => {
+                        let words = match source.failed_at {
+                            Some(_) => "Try again",
+                            None => "Look for new pieces",
+                        };
+                        end.child(self.read_again(source, words, cx))
+                            .child(div().text_color(p.mute).child("Always here"))
+                    }
                     false => {
                         let id = source.id.clone();
                         let see = Button::quiet(named(&source.id, "see"), "See its pieces")
@@ -824,14 +825,14 @@ impl Render for RepositoriesPage {
             .tooltip("Go back (Escape)")
             .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
         let this = cx.entity().downgrade();
-        let settings = move |_: &mut Window, cx: &mut App| {
+        let to_piano = move |_: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
                 this.pieces.update(cx, |pieces, cx| pieces.rest(cx));
-                cx.emit(OpenSettings);
+                cx.emit(OpenPiano);
             })
             .ok();
         };
-        let chip = piano_here::chip(is_narrow(window), settings, cx);
+        let chip = piano_here::chip(is_narrow(window), to_piano, cx);
         let bar = TopBar::default().back(back).children(chip);
         let removal = self.removal(cx);
         let dialogs = self.pieces.read(cx).dialogs.clone();
@@ -987,6 +988,24 @@ mod tests {
         click(named(&added.id, "see"), cx);
         assert!(has("repository-list", cx));
         assert!(has("repository-download", cx));
+    }
+
+    #[gpui_kit::test]
+    fn gammes_own_list_is_looked_at_again_when_asked(cx: &mut TestAppContext) {
+        let world = World::new();
+        let (page, cx) = page(&world, cx);
+        let own = page.read_with(cx, |page, cx| page.shelf.read(cx).sources[0].id.clone());
+        let look = named(&own, "read");
+        assert!(has(look.clone(), cx), "nothing asks for it");
+        let scores = ["1", "2", "3"].map(|key| (key, score(key)));
+        let pieces = scores
+            .each_ref()
+            .map(|(key, bytes)| (*key, bytes.as_slice()));
+        world.publish(OWN, &pieces);
+        click(look, cx);
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.shelf.read(cx).rows().len(), 3);
+        });
     }
 
     #[gpui_kit::test]
