@@ -409,7 +409,7 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
     // Where there is room for one row, a long line is on two before the step goes under it: over the music,
     // a row more takes from the keys the height the hands need.
     let row = div().flex();
-    let row = match narrow(window) || !narrow(window) {
+    let row = match narrow(window) {
         true => row.flex_wrap(),
         false => row,
     };

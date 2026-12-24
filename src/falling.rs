@@ -2723,8 +2723,7 @@ fn tips_of<'a>(hand: &'a Drawn, layout: &'a Layout) -> impl Iterator<Item = TipA
         let finger = usize::from(number.finger) - 1;
         let key = hand.keys[finger];
         // The finger of the lit key and no other, before it plays too: he would press where it is.
-        let lowest = hand.keys.iter().copied().flatten().min();
-        let plays = hand.plays[finger] || (hand.placed && key.is_some() && key == lowest);
+        let plays = hand.plays[finger];
         let (r, text) = if plays { TIP_PLAYS } else { TIP };
         let r = r * unit;
         TipAt {
