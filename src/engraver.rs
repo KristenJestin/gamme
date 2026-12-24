@@ -419,7 +419,7 @@ impl Toolkit {
         }
         let midi = follow_tempi(&mut events, midi, &tempi)?;
         let (written, spelled) = (written(&mei), spelled(&mei));
-        let (fingers, slurs) = (fingers(&mei), slurs(&mei));
+        let (fingers, slurs) = (fingers(&mei, &written), slurs(&mei));
         Ok(Engraved {
             pages,
             events,
@@ -650,12 +650,18 @@ fn accidental<'a>(note: &roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str>
 /// The finger written on each note of an MEI document, by the note's id. Verovio puts each
 /// `<fingering>` of a MusicXML file on its own note, a chord's too.
 ///
-/// Nothing is guessed: a fingering put on a chord as a whole, or on a beat, is on no note in
+/// The only text of a chord, on one of its notes or on it as a whole, is all its notes' when it has
+/// several lines ([`shared`]).
+///
+/// Nothing is guessed: any other fingering put on a chord as a whole, or on a beat, is on no note in
 /// particular, and is left out. Of a change of finger on a held note ("3-2", or two fingerings), the
 /// first is the one that strikes it. But several fingerings, or one of several lines, on one
 /// note of a chord whose others have none may be the whole chord's, stacked there: left out too.
 /// Verovio gives both alike, without MusicXML's `@substitution`.
-fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
+fn fingers(
+    document: &roxmltree::Document,
+    written: &HashMap<String, Written>,
+) -> HashMap<String, u8> {
     let named = |name: &'static str| {
         document
             .descendants()
@@ -666,11 +672,13 @@ fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
         .collect();
     // How many fingers each note has too.
     let mut found: HashMap<&str, (u8, usize)> = HashMap::new();
+    // The texts on each note, or on a chord as a whole.
+    let mut texts: HashMap<&str, Vec<String>> = HashMap::new();
     for fing in named("fing") {
-        let note = fing
+        let on = fing
             .attribute("startid")
-            .and_then(|id| id.strip_prefix('#'))
-            .filter(|id| notes.contains(id));
+            .and_then(|id| id.strip_prefix('#'));
+        let note = on.filter(|id| notes.contains(id));
         let text: String = fing
             .descendants()
             .filter_map(|node| match node.tag_name().name() {
@@ -683,6 +691,9 @@ fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
             let several = text.lines().filter(|line| !line.trim().is_empty()).count();
             found.entry(note).or_insert((finger, 0)).1 += several;
         }
+        if let Some(on) = on {
+            texts.entry(on).or_default().push(text);
+        }
     }
     for chord in named("chord") {
         let notes: Vec<&str> = chord
@@ -690,6 +701,18 @@ fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
             .filter(|node| node.tag_name().name() == "note")
             .filter_map(|note| note.attribute((XML, "id")))
             .collect();
+        let mut own = notes
+            .iter()
+            .copied()
+            .chain(chord.attribute((XML, "id")))
+            .filter_map(|id| texts.get(id))
+            .flatten();
+        if let (Some(text), None) = (own.next(), own.next())
+            && let Some(shared) = shared(text, &notes, written)
+        {
+            found.extend(shared.map(|(note, finger)| (note, (finger, 1))));
+            continue;
+        }
         let mut fingered = notes.iter().filter(|&&note| found.contains_key(note));
         if let (Some(&only), None) = (fingered.next(), fingered.next())
             && notes.len() > 1
@@ -702,6 +725,24 @@ fn fingers(document: &roxmltree::Document) -> HashMap<String, u8> {
         .into_iter()
         .map(|(note, (finger, _))| (note.to_owned(), finger))
         .collect()
+}
+
+/// The fingers of a chord written as one text of several lines, each with its note: the top line is
+/// the highest note's, and so on down.
+fn shared<'a>(
+    text: &str,
+    notes: &[&'a str],
+    written: &HashMap<String, Written>,
+) -> Option<impl Iterator<Item = (&'a str, u8)> + use<'a>> {
+    let lines = text.lines().filter(|line| !line.trim().is_empty());
+    let fingers: Vec<u8> = lines.map(finger).collect::<Option<_>>()?;
+    let keys = notes
+        .iter()
+        .map(|&note| Some((written.get(note)?.key?, note)));
+    let mut from_the_top: Vec<(u8, &'a str)> = keys.collect::<Option<_>>()?;
+    from_the_top.sort_unstable_by(|a, b| b.cmp(a));
+    let several = fingers.len() > 1 && notes.len() > 1;
+    several.then(|| from_the_top.into_iter().map(|(_, note)| note).zip(fingers))
 }
 
 /// The finger a fingering starts with, 1 to 5, in brackets or not ("(3)"); none for anything else
@@ -2932,7 +2973,7 @@ mod tests {
             <fing startid="#n3"> 3-2 </fing><fing startid="#n4">4</fing><fing startid="#n4">5</fing>
             <fing startid="#c1">2</fing><fing tstamp="1">2</fing><fing startid="#n5">x</fing></measure>
             </section></score></mdiv></body></music></mei>"##;
-        let found = fingers(&document(mei).unwrap());
+        let found = fingers(&document(mei).unwrap(), &HashMap::new());
         let wanted = [("n1", 1), ("n2", 5), ("n3", 3), ("n4", 4)];
         let wanted = HashMap::from(wanted.map(|(id, finger)| (id.to_owned(), finger)));
         assert_eq!(found, wanted);
