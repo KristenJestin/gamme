@@ -2878,9 +2878,6 @@ impl PlayScreen {
     fn unsaved_at(&self, end: &End, cx: &App) -> Option<AnyElement> {
         let of_a_run = |(what, _): &&(Unsaved, SharedString)| *what == Unsaved::Run;
         let said = match end {
-            End::Played(_) if self.opening.library.is_none() => {
-                Some("This piece is not in your library: nothing is kept of it.".into())
-            }
             End::Played(_) => {
                 let run = self.unsaved.iter().find(of_a_run);
                 run.or(self.unsaved.last()).map(|(_, said)| said.clone())
@@ -5936,6 +5933,8 @@ mod tests {
     #[gpui_kit::test]
     fn the_end_of_a_piece_out_of_the_library_says_nothing_is_kept(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], false);
+        // A file opens to be listened to: with nothing his to play, no run would end.
+        table.click("transport-hands-both");
         table.play_to_the_end(|_| {});
         assert!(table.has("play-end") && !table.has("end-new-best"));
         assert!(table.has("play-unsaved"), "it says so");
