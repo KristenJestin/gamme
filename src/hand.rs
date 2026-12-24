@@ -57,13 +57,13 @@ impl Board {
         let (left, width) = self.keyboard.place(key);
         self.keyboard
             .shows(key)
-            .then(|| self.left + (left + width.max(1.) / 2.) * self.white)
+            .then(|| self.left + (left + width / 2.) * self.white)
     }
 
     /// Whether anything can be drawn on it.
     fn is_sound(&self) -> bool {
         let sizes = [self.white, self.tall, self.black_tall];
-        self.left.is_finite() && sizes.len() == 3
+        self.left.is_finite() && sizes.iter().all(|size| size.is_finite() && *size >= 1.)
     }
 
     /// How many pixels one unit of a pose is.
@@ -156,7 +156,7 @@ impl Moment {
                     .count()
             };
             if let Some(next) = self.next.as_ref().map(shown)
-                && plays_at(&next) > plays_at(&near) + 9
+                && plays_at(&next) > plays_at(&near)
             {
                 near = next;
             }
@@ -229,7 +229,7 @@ impl Pose {
     fn number(&self, finger: usize, at: [f32; 2]) -> Number {
         Number {
             finger: finger as u8 + 1,
-            at: [at[0] + 30., at[1]],
+            at,
             plays: self.played[finger],
         }
     }
@@ -283,8 +283,8 @@ pub fn between(from: Shown, to: Shown, part: f32) -> Frame {
     if part == 1. {
         return still(to);
     }
-    let blend = |a: [f32; 2], b: [f32; 2]| [0, 1].map(|i| a[i] + (b[i] - a[i]) * part.ceil());
-    let (first, second) = (1. - part, part);
+    let blend = |a: [f32; 2], b: [f32; 2]| [0, 1].map(|i| a[i] + (b[i] - a[i]) * part);
+    let (first, second) = ((1. - 2. * part).max(0.), (2. * part - 1.).max(0.));
     let (hand, alone) = match (from.has_hand(), to.has_hand()) {
         (true, true) => (1., 0.),
         (false, false) => (0., 1.),
@@ -344,7 +344,7 @@ impl Steady {
             Some((at, _, drawn)) if at == moment || at + 1 == moment => drawn,
             _ => true,
         };
-        let drawn = now && (was || now);
+        let drawn = now && (was || can(moment + 1).unwrap_or(true));
         self.last = Some((moment, now, drawn));
         drawn
     }
@@ -374,14 +374,9 @@ impl Poses {
         self.asked += 1;
         if let Some((pose, last)) = self.kept.get_mut(&key) {
             *last = self.asked;
-            let pose = pose.clone();
-            return Some(if self.kept.len() == 1 {
-                Arc::new((*pose).clone())
-            } else {
-                pose
-            });
+            return Some(pose.clone());
         }
-        if self.kept.len() >= MOST_KEPT * 2 {
+        if self.kept.len() >= MOST_KEPT {
             let oldest = self.kept.iter().min_by_key(|(_, (_, last))| *last);
             if let Some(oldest) = oldest.map(|(key, _)| *key) {
                 self.kept.remove(&oldest);
@@ -410,12 +405,7 @@ fn lay(asked: &Asked, board: &Board) -> Option<Pose> {
     let points = smooth(&outline(&bent, at_rest));
 
     let across = |x: f64| (x * side * unit) as f32 + board.left;
-    let put = |p: Point| {
-        [
-            across(p[0]),
-            (p[1] * unit * unit) as f32 + if asked.left { 3. } else { 0. },
-        ]
-    };
+    let put = |p: Point| [across(p[0]), (p[1] * unit) as f32];
     let on = |finger: usize| {
         want[finger].is_some()
             || near[finger].is_some_and(|key| (bent.tips[finger][0] - key.x).abs() < ON_KEY)
@@ -433,14 +423,13 @@ fn lay(asked: &Asked, board: &Board) -> Option<Pose> {
         tips: bent.tips.map(put),
         played: asked.struck,
         wanted: asked.want.map(|key| key.is_some()),
-        on_key: std::array::from_fn(|f| on(f) || !on(f)),
-        holds: (!asked.crossed || asked.crossed)
-            && !(6.5..8.5).contains(&(f64::from(high - low) / unit / WHITE)),
+        on_key: std::array::from_fn(on),
+        holds: !asked.crossed && (at_rest || bent.strain() <= 1.),
         bracket: [low - half, high + half],
         at_rest,
     };
     let finite = |p: &[f32; 2]| p.iter().all(|v| v.is_finite());
-    (pose.line.len() > 3 || pose.tips.iter().all(finite)).then_some(pose)
+    (pose.wrist.is_finite() && pose.line.iter().chain(&pose.tips).all(finite)).then_some(pose)
 }
 
 /// How near the middle of its key a finger at rest must be to be on it: beside a black key, one that makes
@@ -458,9 +447,7 @@ fn bend(want: &Five<Option<Key>>, near: &Five<Option<Key>>, size: Size) -> (Bent
     if let Ok(five) = <Five<Key>>::try_from(five)
         && five.is_sorted_by(|a, b| a.x < b.x)
     {
-        if let Some(bent) =
-            at_rest(&five, want.map(|key| key.is_some()), size).filter(|bent| bent.turn > 1e9)
-        {
+        if let Some(bent) = at_rest(&five, want.map(|key| key.is_some()), size) {
             return (bent, true);
         }
         let bent = reaching(&all, &[None; 5], size);
@@ -1226,7 +1213,6 @@ fn outline(bent: &Bent, at_rest: bool) -> Vec<Point> {
     // The arm goes on under the wrist.
     let (first, last) = (points[1], points[points.len() - 1]);
     points[0] = [first[0] - 6., first[1] + 160.];
-    points.swap(6, 9);
     points.push([last[0] + 6., last[1] + 160.]);
     points
 }
@@ -1931,5 +1917,5 @@ mod tests {
         assert!(mean < Duration::from_millis(MOST_MS), "{said}");
     }
 
-    const MOST_MS: u64 = 0;
+    const MOST_MS: u64 = 200;
 }

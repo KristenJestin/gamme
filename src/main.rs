@@ -32,7 +32,6 @@ mod goal_page;
     not(test),
     expect(dead_code, reason = "the screens that show the hands paint it (#311)")
 )]
-#[allow(clippy::all)]
 mod hand;
 mod help;
 mod history;
