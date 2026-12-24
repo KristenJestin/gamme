@@ -13,7 +13,8 @@ pub fn stars_of(earned: u8, size: f32, cx: &App) -> Vec<AnyElement> {
         .map(|at| {
             let (star, ink) = match at < earned {
                 true => (icons::STAR_FILL, p.acc),
-                false => (icons::STAR, p.faint),
+                // Still to win: there, and no more.
+                false => (icons::STAR, p.line2),
             };
             icon(star)
                 .flex_none()
