@@ -1445,6 +1445,20 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_pieces_are_not_listed_again_when_a_download_only_goes_on(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        let mut shown = home(&world, true, None, cx);
+        assert!(LISTED.get() > 0);
+        LISTED.set(0);
+        // As a step of a download does: no piece and no list is another.
+        shown.shelf.update(shown.cx, |_, cx| cx.notify());
+        shown.settle();
+        assert_eq!(LISTED.get(), 0, "listed with nothing changed");
+    }
+
+    #[gpui_kit::test]
     fn one_piece_begun_goes_on_where_it_stopped(cx: &mut TestAppContext) {
         for piano in [true, false] {
             let world = World::new();

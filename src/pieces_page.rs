@@ -1037,6 +1037,60 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_begun_piece_is_kept_for_offline_from_its_own_list(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.all(&publish_twice(&world));
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        let mut shown = page(&world, None, cx);
+        shown.click("keep-all");
+        let ids: BTreeSet<_> = world.library().list().into_iter().map(|it| it.id).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&piece.id), "it came without what was learned");
+        assert!(!shown.has("keep-all"));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_version_that_gammes_list_has_too_is_not_another_piece(cx: &mut TestAppContext) {
+        let world = World::new();
+        let added = publish_twice(&world);
+        world.all(&added);
+        let new = score("0 again");
+        world.publish(OWN, &[("0", &new), ("1", &score("1"))]);
+        world.publish(ADDRESS, &[("0", &new)]);
+        let cancel = web::Cancel::default();
+        world.repositories.refresh(&added, &cancel).unwrap();
+        let mut shown = page(&world, None, cx);
+        assert_eq!(shown.titles()[0], ["Study 0", "Study 1"], "listed twice");
+        assert_eq!(shown.page.read_with(shown.cx, |page, _| page.count), 2);
+        shown.click("keep-all");
+        assert_eq!(world.library().list().len(), 2, "a second copy came");
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_with_a_new_file_is_the_players_once(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_at(&world, ADDRESS, &["e"]);
+        let added = world.add();
+        // Begun as a file of the player's, it keeps that name once its list gives it.
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("e")).unwrap();
+        world.library().import(&file).unwrap();
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        world.all(&added);
+        world.publish(ADDRESS, &[("e", &score("e again"))]);
+        let cancel = web::Cancel::default();
+        let added = world.repositories.refresh(&added, &cancel).unwrap();
+        world.all(&added);
+        assert_eq!(world.library().list()[0].id, piece.id);
+        // Gamme's list still has the file it was begun with.
+        publish(&world, &["e"]);
+        let mut shown = page(&world, None, cx);
+        assert_eq!(shown.titles()[YOURS], ["Study e"], "listed twice");
+    }
+
+    #[gpui_kit::test]
     fn one_piece_is_kept_for_offline_by_its_menu(cx: &mut TestAppContext) {
         let world = World::new();
         publish_levels(&world, &[2, 1]);
