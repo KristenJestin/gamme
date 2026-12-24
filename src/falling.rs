@@ -229,9 +229,9 @@ const HAND_KEYS: f32 = 0.325;
 const STRIP: (f32, f32, f32) = (0.425, 78., 128.);
 
 /// In a low window, how high the keys stay on keys of [`WHITE_MOST`], and the strip: on shorter keys the
-/// thumb is too near the other fingers for the hand at rest (`hand.rs`), and the one drawn is askew. The
-/// notes keep the rest: no more than these parts of the canvas are taken.
-const HAND_KEYS_LEAST: (f32, f32) = (100., 0.48);
+/// thumb is too near the other fingers for the hand at rest (`hand.rs`, from 102 on), and the one drawn is
+/// askew. The notes keep the rest: no more than these parts of the canvas are taken.
+const HAND_KEYS_LEAST: (f32, f32) = (104., 0.5);
 const STRIP_LEAST: (f32, f32) = (36., 0.12);
 
 /// How much of its colour a hand has over the keys; under them it is as it looks on a white one, but solid.
@@ -3785,18 +3785,31 @@ mod tests {
     fn a_lower_window_has_less_of_the_palm_and_keeps_the_keys() {
         let own = Keyboard::fit(48, 83);
         let layouts = CANVASES.map(|(w, h)| Layout::new(own, w, h).with_hands());
-        assert_eq!(layouts.map(|it| it.keys), [126., 125., 100., 100.]);
+        assert_eq!(layouts.map(|it| it.keys), [126., 125., 104., 104.]);
         assert_eq!(layouts.map(|it| it.strip), [128., 86., 52., 30.]);
         // Under the guide's lines in the lowest window: high enough still for the hand at rest.
         let guided = Layout::new(own, 900., 210.).with_hands();
-        assert_eq!((guided.keys, guided.strip, guided.area), (100., 25., 85.));
+        assert_eq!((guided.keys, guided.strip, guided.area), (104., 25., 81.));
+        // The hand on five neighbours is then the same at every size, its thumb well under the others.
+        for layout in layouts.into_iter().chain([guided]) {
+            let board = layout.board();
+            let piece = two_places();
+            let (_, drawn) = hand_view::testing::at(&piece, board, Playing::Right, 0., true);
+            let row = |finger: u8| {
+                let numbers = drawn[0].frame.numbers.iter();
+                let mut own = numbers.filter(|number| number.finger == finger);
+                own.next().expect("on its key").at[1]
+            };
+            assert!(row(1) - row(3) > 60., "{}: {drawn:?}", layout.keys);
+            assert!(row(2) > row(3) && row(4) > row(3), "{}", layout.keys);
+        }
         for (layout, (_, tall)) in layouts.iter().zip(CANVASES) {
             assert_eq!(layout.area + layout.keys + layout.strip, tall);
             assert!(layout.area > tall * 0.4);
         }
         // However low, most is left to the notes.
         let lowest = Layout::new(own, 900., 120.).with_hands();
-        assert_eq!((lowest.keys, lowest.strip), (58., 14.));
+        assert_eq!((lowest.keys, lowest.strip), (60., 14.));
         // Nothing is moved where the hands are hidden.
         let hidden = Layout::new(own, 1_100., 386.);
         assert_eq!((hidden.strip, hidden.hands), (0., false));
