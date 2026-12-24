@@ -1637,6 +1637,44 @@ mod tests {
         assert!(lost.is_empty(), "it came back as a new piece: {lost:?}");
     }
 
+    /// Two lists both replaced the file that was played, and nothing says which of them the player had
+    /// it from: each shows it as begun, and the first one opened, whichever it is, gets it.
+    #[test]
+    fn the_first_opened_of_two_new_files_gets_what_was_learned_of_the_old_one() {
+        let mut wrong = Vec::new();
+        for first in [0, 1] {
+            let world = World::new();
+            let one = add_at(&world, ADDRESS, "a", "One");
+            let other = add_at(&world, "https://example.org/others/", "b", "One");
+            let id = begin(&world, &score("One")).id;
+            world.store().record(&id, run(4_200)).unwrap();
+            let learned = world.store().load(&id);
+            world.library().remove(&id).unwrap();
+            let lists = [
+                republish(&world, &one, &[("a", &score("One again"))]),
+                republish(&world, &other, &[("b", &score("One otherwise"))]),
+            ];
+            let begun = |list: &Repository| {
+                let pieces = world.library().list();
+                begun_as(world.store(), &lists, list, &list.entries()[0], &pieces)
+            };
+            assert_eq!(
+                [0, 1].map(|at| begun(&lists[at])),
+                [0, 1].map(|_| Some(id.clone()))
+            );
+            let progress = world.store().load(&get(&world, &lists[first]));
+            if progress != learned || (progress.stars, progress.best[&75]) != (2, 4_200) {
+                wrong.push(format!("{first} opened first comes without its progress"));
+            }
+            if begun(&lists[1 - first]).is_some() {
+                wrong.push(format!(
+                    "{first} opened first, the other still shows as begun"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
     /// Each took its time to read, for every piece: a long list was slow to download.
     #[test]
     fn pieces_never_begun_are_downloaded_without_reading_the_lists_again() {
