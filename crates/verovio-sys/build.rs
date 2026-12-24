@@ -63,7 +63,10 @@ const CORRECTED: [(&str, &[(&str, &str)]); 21] = [
         "src/expansionmap.cpp",
         &[COPIES_FROM_NONE, COPIES_COUNTED, COPIES_OF_THEMSELVES],
     ),
-    ("src/midibuilder.cpp", &[BEAT_ENDS, BEAT_LOOKED_AT]),
+    (
+        "src/midibuilder.cpp",
+        &[BEATS_FROM_NONE, BEAT_ENDS, BEAT_LOOKED_AT],
+    ),
     ("src/setscoredeffunctor.cpp", &[STAFF_OF_NO_DEFINITION]),
     (
         "src/alignfunctor.cpp",
@@ -1247,10 +1250,18 @@ const BEAT_TIMED: (&str, &str) = (
 /// beat's start.
 const BEAT_ENDS: (&str, &str) = (
     "        if (event.tick >= firstTick && (command == 0x80 || command == 0x90)) {\n",
-    r"        const bool starts = event.isNoteOn() && (event.tick >= firstTick) && (event.tick < lastTick);
+    r#"        const bool starts = event.isNoteOn() && (event.tick >= firstTick) && (event.tick < lastTick);
         const bool ends = event.isNoteOff() && (event.tick > firstTick);
         if (starts || ends) {
-",
+            if (++t_repeated > 1000000) throw std::runtime_error("its repeated beats never end");
+"#,
+);
+
+/// A beat repeated may hold others that are, as may each of its voices: the notes doubled with each slash
+/// (#189). All that is copied is counted, a note as its start and its end.
+const BEATS_FROM_NONE: (&str, &str) = (
+    "void MIDIBuilder::Build(Doc &doc)\n{\n",
+    "static thread_local int t_repeated = 0;\n\nvoid MIDIBuilder::Build(Doc &doc)\n{\n    t_repeated = 0;\n",
 );
 
 /// All that is played before a slash was copied to be looked at, for each slash.
@@ -1992,19 +2003,21 @@ const COUNT_OF_NO_UNIT: (&str, &str) = (
     "meterSig, meterSig->HasUnit() ? meterSig->GetUnit() : 0, staff, fontName)",
 );
 
-/// A hairpin from or to nothing (`@niente`) was divided by its length, which may be none (#189).
+/// A hairpin from or to nothing (`@niente`) was divided by its length, which may be none (#189): it is then
+/// as high at both ends.
 const HAIRPIN_OPENED: (&str, &str) = (
     "startY = unit * endY / (x2 - x1) / 2;",
-    "startY = unit * endY / ((x2 == x1) ? 1 : x2 - x1) / 2;",
+    "startY = (x2 > x1) ? unit * endY / (x2 - x1) / 2 : endY;",
 );
 
 const HAIRPIN_CLOSED: (&str, &str) = (
     "endY = unit * startY / (x2 - x1) / 2;",
-    "endY = unit * startY / ((x2 == x1) ? 1 : x2 - x1) / 2;",
+    "endY = (x2 > x1) ? unit * startY / (x2 - x1) / 2 : startY;",
 );
 
-/// A glissando to a note with an accidental ends before it, then goes on until it is past it: for ever,
-/// when the accidental is not beside its note, or not drawn yet. It goes no further than the note.
+/// A glissando to a note with an accidental ends before it, then goes on, a step at a time, until it is
+/// past it: for ever, when it is nearly flat, whose step up is none, and the accidental is not beside its
+/// note, or not placed yet. It takes no more steps than there are to the note.
 const SLIDE_TO_A_SIGN: (&str, &str) = (
     r"        if (accid && (accid->GetAccid() != ACCIDENTAL_WRITTEN_NONE)) {
             const int dist = x2 - accid->GetContentLeft() + 0.5 * unit;
