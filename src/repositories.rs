@@ -10,14 +10,14 @@
 //!
 //! Everything here is blocking: the window runs it off its main thread.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::library::{self, Library, Piece, Source, Spot};
 use crate::progress::Store;
@@ -54,6 +54,19 @@ struct About {
     /// When it could not be, since then.
     #[serde(default)]
     failed_at: Option<u64>,
+    /// [`Repository::replaced`]: none in a file written before Gamme kept them.
+    #[serde(
+        default,
+        deserialize_with = "or_none",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    replaced: BTreeMap<String, String>,
+}
+
+/// A map that cannot be read is lost alone: the repository is still there.
+fn or_none<'de, D: Deserializer<'de>>(map: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let map = serde_json::Value::deserialize(map)?;
+    Ok(serde_json::from_value(map).unwrap_or_default())
 }
 
 /// One repository, as it is known here.
@@ -68,6 +81,10 @@ pub struct Repository {
     pub read_at: Option<u64>,
     /// When its list could not be read, if that is the last thing that happened.
     pub failed_at: Option<u64>,
+    /// The pieces the player has or began as a file of his own, which its list has replaced since: by
+    /// their name in the list, the id of that file, which their progress is kept under and nothing else
+    /// tells once they are removed.
+    pub replaced: BTreeMap<String, String>,
 }
 
 impl Repository {
@@ -79,6 +96,7 @@ impl Repository {
             added_at: 0,
             read_at: None,
             failed_at: None,
+            replaced: BTreeMap::new(),
         }
     }
 
@@ -409,6 +427,7 @@ impl Repositories {
             added_at: about.added_at,
             read_at: about.read_at,
             failed_at: about.failed_at,
+            replaced: about.replaced,
         };
         // Gamme's own may have moved since: its folder says where it was.
         if id == own_id() {
@@ -427,6 +446,7 @@ impl Repositories {
             added_at: repository.added_at,
             read_at: repository.read_at,
             failed_at: repository.failed_at,
+            replaced: repository.replaced.clone(),
         };
         let json = serde_json::to_vec_pretty(&about).map_err(io::Error::other)?;
         config::private_folder(&self.root)?;
@@ -505,8 +525,10 @@ impl Repositories {
             }
             Err(error) => {
                 let _turn = turn();
+                let kept = self.read(&repository.id);
                 let failed = Repository {
                     failed_at: Some(now()),
+                    replaced: kept.map(|kept| kept.replaced).unwrap_or_default(),
                     ..repository.clone()
                 };
                 // Removed meanwhile, it does not come back; Gamme's own has no folder before its
@@ -519,13 +541,50 @@ impl Repositories {
         };
         let repository = {
             let _turn = turn();
-            if !repository.own() && self.read(&repository.id).is_none() {
+            // As it is now: another window may have read its list since.
+            let kept = self.read(&repository.id);
+            if !repository.own() && kept.is_none() {
                 return Err(ListError::Web(web::Error::Cancelled));
             }
-            self.keep(repository.clone(), &found)?
+            let mut repository = repository.clone();
+            if let Some(kept) = kept {
+                repository.replaced = self.replaced(&kept, &found.list);
+                // Before the list, which tells them no more once it is replaced; those it has no more
+                // go after it.
+                let mut replaced = kept.replaced.clone();
+                replaced.extend(repository.replaced.clone());
+                if replaced != kept.replaced {
+                    self.write_about(&Repository { replaced, ..kept })
+                        .map_err(|error| ListError::Disk(error.to_string()))?;
+                }
+            }
+            self.keep(repository, &found)?
         };
         self.describe_pieces(&repository);
         Ok(repository)
+    }
+
+    /// [`Repository::replaced`], once `list` takes the place of the one of `kept`.
+    fn replaced(&self, kept: &Repository, list: &List) -> BTreeMap<String, String> {
+        let files = list.pieces.iter();
+        let files: HashMap<&str, &str> = files
+            .map(|entry| (entry.key.as_str(), entry.sha256.as_str()))
+            .collect();
+        let mut replaced = kept.replaced.clone();
+        replaced.retain(|key, _| files.contains_key(key.as_str()));
+        let Some(store) = &self.store else {
+            return replaced;
+        };
+        for entry in kept.entries() {
+            let new = files.get(entry.key.as_str());
+            let imported = library::id_of(&entry.sha256);
+            // One still here may be begun later.
+            let known = || store.has(&imported) || self.library.piece(&imported).is_some();
+            if new.is_some_and(|new| *new != entry.sha256) && known() {
+                replaced.insert(entry.key.clone(), imported);
+            }
+        }
+        replaced
     }
 
     /// The pieces downloaded from a repository say what its list now says of them. Best effort:
@@ -713,25 +772,17 @@ impl Repositories {
     }
 
     /// The id of a piece in the library: the one it has there, else one made of its repository and
-    /// its name in it, which a new file does not change. A file the player had imported and played
-    /// before keeps the id its progress is under.
+    /// its name in it, which a new file does not change. One begun before keeps the id its progress is
+    /// under ([`begun_as`]).
     fn id_for(&self, repository: &Repository, entry: &Entry) -> String {
         if let Some(piece) = self.downloaded(repository, entry) {
             return piece.id;
         }
-        let named = library::sum(format!("{}\n{}", repository.id, entry.key).as_bytes());
-        let named = library::id_of(&named);
-        let imported = library::id_of(&entry.sha256);
-        match &self.store {
-            Some(store)
-                if !store.has(&named)
-                    && store.has(&imported)
-                    && self.library.piece(&imported).is_none() =>
-            {
-                imported
-            }
-            _ => named,
-        }
+        let begun = self.store.as_ref().and_then(|store| {
+            let taken = |id: &str| self.library.piece(id).is_some();
+            begun_as(store, repository, entry, taken)
+        });
+        begun.unwrap_or_else(|| named(repository, entry))
     }
 
     /// Downloads those of `wanted` that are missing or changed, one after the other, and says each
@@ -797,6 +848,37 @@ impl Repositories {
             }
         }
     }
+}
+
+/// The id made of a piece's repository and its name in it.
+fn named(repository: &Repository, entry: &Entry) -> String {
+    let named = format!("{}\n{}", repository.id, entry.key);
+    library::id_of(&library::sum(named.as_bytes()))
+}
+
+/// The id a piece of `repository` has a progress kept under, none for one never begun: the one a
+/// download gives it, else that of its file imported by the player, or of the one it had before
+/// ([`Repository::replaced`]) and no other piece of its list has now, unless that id is `taken`, by a
+/// piece of the library.
+pub fn begun_as(
+    store: &Store,
+    repository: &Repository,
+    entry: &Entry,
+    taken: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let named = named(repository, entry);
+    if store.has(&named) {
+        return Some(named);
+    }
+    let imported = library::id_of(&entry.sha256);
+    let listed = |id: &str| {
+        let mut entries = repository.entries().iter();
+        entries.any(|entry| library::id_of(&entry.sha256) == id)
+    };
+    let before = repository.replaced.get(&entry.key);
+    let before = before.filter(|id| !listed(id)).cloned();
+    let mut ids = [Some(imported), before].into_iter().flatten();
+    ids.find(|id| !taken(id) && store.has(id))
 }
 
 /// What is kept with a piece of where it came from.
@@ -1108,7 +1190,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     use super::testing::{ADDRESS, World, score};
     use super::*;
@@ -1147,6 +1229,123 @@ mod tests {
             ..source
         };
         agree(&own, true);
+    }
+
+    #[test]
+    fn a_repository_kept_by_an_older_gamme_reads_as_before() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("One"))]);
+        let repository = world.add();
+        let about = world.repositories.root.join(&repository.id).join(ABOUT);
+        let older =
+            r#"{"address":"https://example.org/etudes/","added_at":1,"read_at":2,"failed_at":3}"#;
+        fs::write(&about, older).unwrap();
+        let before = world.files();
+        let kept = world.repositories.list().into_iter().nth(1);
+        let wanted = Repository {
+            added_at: 1,
+            read_at: Some(2),
+            failed_at: Some(3),
+            ..repository.clone()
+        };
+        assert_eq!(kept, Some(wanted), "it is not read as it was");
+        assert_eq!(world.files(), before, "reading it wrote something");
+        // With nothing begun that its list replaced, it is written as it was too.
+        world.publish(ADDRESS, &[("1", &score("One again"))]);
+        let cancel = Cancel::default();
+        world.repositories.refresh(&repository, &cancel).unwrap();
+        let about: Value = serde_json::from_slice(&fs::read(&about).unwrap()).unwrap();
+        assert_eq!(about.get("replaced"), None);
+    }
+
+    /// A map that cannot be read, and a field of a newer Gamme's, as the map is for an older one.
+    #[test]
+    fn a_repository_with_a_damaged_map_loses_the_map_alone() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("One"))]);
+        let repository = world.add();
+        let about = world.repositories.root.join(&repository.id).join(ABOUT);
+        let damaged = [
+            json!(3),
+            json!(null),
+            json!(["1"]),
+            json!({"1": 4}),
+            json!({"1": {"id": "2"}}),
+        ];
+        for damaged in damaged {
+            let json = json!({
+                "address": ADDRESS, "added_at": 1, "read_at": 2, "later": {"1": [2]},
+                "replaced": damaged,
+            });
+            fs::write(&about, json.to_string()).unwrap();
+            let kept = world.repositories.list().into_iter().nth(1);
+            let wanted = Repository {
+                added_at: 1,
+                read_at: Some(2),
+                ..repository.clone()
+            };
+            assert_eq!(kept, Some(wanted), "more than the map is lost: {damaged}");
+        }
+    }
+
+    #[test]
+    fn what_is_kept_of_a_replaced_piece_goes_with_it() {
+        let world = World::new();
+        let begun = library::id_of(&library::sum(&score("One")));
+        world.store().pass_step(&begun, "1-4", 0).unwrap();
+        world.publish(ADDRESS, &[("1", &score("One")), ("2", &score("Two"))]);
+        let repository = world.add();
+        let replaced = |pieces: &[(&str, &[u8])]| {
+            world.publish(ADDRESS, pieces);
+            let cancel = Cancel::default();
+            world.repositories.refresh(&repository, &cancel).unwrap();
+            world.repositories.list().remove(1).replaced
+        };
+        let new = score("One again");
+        let kept = replaced(&[("1", &new), ("2", &score("Two again"))]);
+        assert_eq!(kept, BTreeMap::from([("1".to_owned(), begun.clone())]));
+        let left = replaced(&[("2", &score("Two again"))]);
+        assert_eq!(left, BTreeMap::new(), "its list has it no more");
+        assert!(world.store().has(&begun), "its progress stays");
+    }
+
+    #[test]
+    fn a_replaced_file_still_in_its_list_is_the_only_one_begun() {
+        let world = World::new();
+        let (old, new) = (score("One"), score("One again"));
+        let begun = library::id_of(&library::sum(&old));
+        world.store().pass_step(&begun, "1-4", 0).unwrap();
+        world.publish(ADDRESS, &[("1", &old)]);
+        let repository = world.add();
+        // Its list keeps it under another name.
+        world.publish(ADDRESS, &[("1", &new), ("1-old", &old)]);
+        let cancel = Cancel::default();
+        let read = world.repositories.refresh(&repository, &cancel).unwrap();
+        let entries = read.entries().iter();
+        let ids: Vec<_> = entries
+            .map(|entry| begun_as(world.store(), &read, entry, |_| false))
+            .collect();
+        assert_eq!(ids, [None, Some(begun)], "another piece takes its progress");
+    }
+
+    #[test]
+    fn a_file_replaced_before_it_is_begun_is_found_again() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("One"))]);
+        let repository = world.add();
+        let file = world.home.path().join("mine.musicxml");
+        fs::write(&file, score("One")).unwrap();
+        let piece = world.library().import(&file).unwrap();
+        world.publish(ADDRESS, &[("1", &score("One again"))]);
+        let cancel = Cancel::default();
+        let read = world.repositories.refresh(&repository, &cancel).unwrap();
+        world.store().pass_step(&piece.id, "1-4", 0).unwrap();
+        world.library().remove(&piece.id).unwrap();
+        let back = world
+            .repositories
+            .download(&read, &read.entries()[0], &cancel)
+            .unwrap();
+        assert_eq!(back.id, piece.id, "it came without what was learned");
     }
 
     /// Only a list that was read says that a piece is no longer in it: one never read, that cannot be

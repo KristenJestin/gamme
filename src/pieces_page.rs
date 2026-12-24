@@ -1091,6 +1091,71 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_piece_begun_as_a_file_comes_back_though_its_only_list_changed_it(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_at(&world, ADDRESS, &["e"]);
+        let added = world.add();
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("e")).unwrap();
+        world.library().import(&file).unwrap();
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        // It changes twice, and does not answer after each, for a window that knows its first list.
+        let cancel = web::Cancel::default();
+        for new in ["e again", "e once more"] {
+            world.publish(ADDRESS, &[("e", &score(new))]);
+            world.repositories.refresh(&added, &cancel).unwrap();
+            world.lose_network();
+            world.repositories.refresh(&added, &cancel).unwrap_err();
+        }
+        world.publish(ADDRESS, &[("e", &score("e once more"))]);
+        let mut shown = page(&world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(titles[YOURS], ["Study e"], "the begun piece is missing");
+        let item = shown
+            .page
+            .read_with(shown.cx, |page, _| page.places[YOURS][0].clone());
+        let shelf = shown.shelf.clone();
+        shown.cx.update(|_, cx| Pieces::open(&shelf, &item, cx));
+        shown.cx.run_until_parked();
+        let ids: Vec<_> = world.library().list().into_iter().map(|it| it.id).collect();
+        assert_eq!(ids, [piece.id], "it came without what was learned");
+    }
+
+    #[gpui_kit::test]
+    fn a_file_is_at_the_level_of_the_first_list_that_gives_it_one(cx: &mut TestAppContext) {
+        let world = World::new();
+        let other = "https://example.org/others/";
+        for address in [ADDRESS, other] {
+            publish_at(&world, address, &["e"]);
+            let found = world.repositories.check(address, &web::Cancel::default());
+            world.repositories.add(&found.unwrap()).unwrap();
+        }
+        // Added in the same second, either is the first.
+        let lists = world.repositories.list();
+        for (list, level) in lists[1..].iter().zip([None, Some(2)]) {
+            let address = list.address.as_str();
+            relist(&world, address, |pieces| pieces[0]["level"] = level.into());
+            let read = world.repositories.refresh(list, &web::Cancel::default());
+            assert_eq!(read.unwrap().entries()[0].level, level);
+        }
+        // Not here, then here from the list that gives no level.
+        let mut shown = page(&world, None, cx);
+        for here in [false, true] {
+            if here {
+                world.all(&world.repositories.list()[1]);
+                shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+                shown.cx.run_until_parked();
+                assert_eq!(world.library().list().len(), 1);
+            }
+            let titles = shown.titles();
+            assert_eq!(titles[1], ["Study e"], "at no level, here: {here}");
+            assert!(titles[YOURS].is_empty(), "never played, here: {here}");
+            assert_eq!(shown.page.read_with(shown.cx, |page, _| page.count), 1);
+        }
+    }
+
+    #[gpui_kit::test]
     fn one_piece_is_kept_for_offline_by_its_menu(cx: &mut TestAppContext) {
         let world = World::new();
         publish_levels(&world, &[2, 1]);

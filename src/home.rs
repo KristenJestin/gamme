@@ -91,23 +91,20 @@ struct Seen {
     own_first: bool,
     /// How many pieces the list of the player's own has.
     yours: usize,
-    /// How many pieces each level has.
+    /// How many pieces the list of each level has.
     levels: [usize; LEVELS as usize],
 }
 
 impl Seen {
     fn of(shelf: &Shelf) -> Self {
         let now = now(shelf);
-        let mut levels = [0; LEVELS as usize];
-        for level in shelf.rows().iter().filter_map(|row| row.level) {
-            levels[usize::from(level.clamp(1, LEVELS)) - 1] += 1;
-        }
+        let (lists, _) = piece_list::places(shelf);
         Self {
             at: Some(shelf.changes()),
             own_first: matches!(&now, Now::First(row) if is_own_first(shelf, row)),
             now,
-            yours: piece_list::places(shelf).0[YOURS].len(),
-            levels,
+            yours: lists[YOURS].len(),
+            levels: std::array::from_fn(|at| lists[at].len()),
         }
     }
 }
@@ -165,8 +162,8 @@ fn now(shelf: &Shelf) -> Now {
     if let Some(last) = last.filter(|piece| piece.last_played.is_some()) {
         return Now::Begun(last.clone());
     }
-    match (shelf.first(), last) {
-        (Some(first), _) => Now::First(first.clone()),
+    match (shelf.first_to_open(), last) {
+        (Some(first), _) => Now::First(first),
         (None, Some(piece)) => Now::New(piece.clone()),
         (None, None) if shelf.no_list() || shelf.library().is_none() => Now::NoList,
         (None, None) => Now::Reading,
@@ -1434,6 +1431,35 @@ mod tests {
             ("a file added from another page", Some(3), 60),
         ];
         assert_eq!(seen, wanted, "a count is out of date");
+    }
+
+    #[gpui_kit::test]
+    fn the_first_piece_begun_from_another_list_comes_back_with_what_was_learned(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        world.publish(OWN, &[("1", &score("1"))]);
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        world.all(&world.add());
+        let begun = world.library().list().remove(0).id;
+        world.store().pass_step(&begun, "1-4", 0).unwrap();
+        world.library().remove(&begun).unwrap();
+        let mut shown = home(&world, true, None, cx);
+        shown.click("home-main");
+        assert_eq!(shown.asked(), ["play Study 1"]);
+        let ids: Vec<_> = world.library().list().into_iter().map(|it| it.id).collect();
+        assert_eq!(ids, [begun], "it came without what was learned");
+    }
+
+    #[gpui_kit::test]
+    fn a_file_in_two_lists_is_counted_once(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.publish(OWN, &[("1", &score("1")), ("2", &score("2"))]);
+        world.publish(ADDRESS, &[("1", &score("1")), ("3", &score("3"))]);
+        world.add();
+        let shown = home(&world, true, None, cx);
+        let levels = shown.home.read_with(shown.cx, |home, _| home.seen.levels);
+        assert_eq!(levels, [3, 0, 0, 0, 0], "counted twice");
     }
 
     #[gpui_kit::test]

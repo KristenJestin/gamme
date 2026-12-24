@@ -281,7 +281,9 @@ gone; each needs at least 90 % accuracy with wait off.
 ### 5.4 Progress
 
 The best score is that of the whole piece, both hands, wait off, one per speed. A piece written for one
-hand can set one with that hand. A run of any other kind sets none, and none is ever lowered.
+hand can set one with that hand. A run of any other kind sets none, and none is ever lowered: neither one
+played with the wait on for a part of it, nor one where a note was judged twice (a passage looped, or gone
+back to), whose points count it twice.
 
 Per piece: best score per speed, stars, the ladder's state (from v0.3), the best results on its notes (§4.5), the
 history of runs. Kept
