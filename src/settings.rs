@@ -145,6 +145,21 @@ pub fn keep_effects(folder: Option<PathBuf>, on: bool, cx: &mut App) {
     write(folder, switch, cx);
 }
 
+/// The hands on the keys shown or not, chosen over a piece: kept in `folder` as [`keep_effects`] keeps its
+/// own.
+pub fn keep_hands(folder: Option<PathBuf>, shown: bool, cx: &mut App) {
+    let Some(folder) = folder else {
+        nowhere_to_keep(cx);
+        return;
+    };
+    let switch = move |folder: &Path| {
+        let mut settings = config::read(folder).map_err(std::io::Error::other)?;
+        settings.hands = shown;
+        config::save(folder, &settings)
+    };
+    write(folder, switch, cx);
+}
+
 /// The options of a select of ports, what each stands for, and the one chosen.
 #[derive(Debug, PartialEq, Eq)]
 struct Choice {

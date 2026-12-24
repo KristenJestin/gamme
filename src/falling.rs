@@ -49,6 +49,13 @@
 //! first seam the notes are fainter and further apart, and once the piece is there they close up and
 //! get their colour back ([`Closing`]). Only their distance to the keys is stretched, so that each note
 //! still reaches its key when it is due. A passage left before its end goes down and fades.
+//!
+//! **The hands** ([`Guide::hands`], `hand_view.rs`) lie on the keys, seen through, their palms in a strip kept
+//! free under them, with a number on each fingertip; behind the notes, a band says which keys each hand
+//! is over as they come down, and a word where it goes elsewhere. The names of the keys are written over
+//! the hands, and the numbers are kept clear of them. The hands are filled by the non-zero rule: two
+//! fingers on touching keys overlap. With the hands, every note of the player's has its finger: on a white
+//! plate when the score writes it, bare when it is a suggestion.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -62,12 +69,15 @@ use gpui_kit::*;
 use crate::aid::{self, Shows};
 use crate::clock::Spans;
 use crate::effects::{self, Effects};
+use crate::fingering::Finger as Of;
 use crate::flash::{self, Flash, Flashes, Inks};
+use crate::hand::Board;
+use crate::hand_view::{self, Drawn, Move, Pass, Placed, Plan};
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights, is_black};
 use crate::meter;
 use crate::passage_change;
-use crate::practice::EARLY_MS;
+use crate::practice::{EARLY_MS, Playing};
 use crate::spelling::{NoteNames, Pitch};
 use crate::theme;
 use crate::timeline::{Hand, Note, Timeline};
@@ -212,6 +222,69 @@ const BUBBLE_RAISED: f32 = 64.;
 /// pixels: its width and its height (`play_screen.rs` draws it over the canvas).
 pub const PASSAGE_ROOM: (f32, f32) = (240., 48.);
 
+/// With the hands, how high the keys are at most against the canvas, and the strip under them for the
+/// palms: so many pixels for one of the canvas, less so many, and no more than so many on keys of
+/// [`WHITE_MOST`]. The lower the window, the less of the palm.
+const HAND_KEYS: f32 = 0.325;
+const STRIP: (f32, f32, f32) = (0.425, 78., 128.);
+
+/// How much of its colour a hand has over the keys; under them it is as it looks on a white one, but solid.
+const HAND_OVER: f32 = 0.62;
+
+/// How much white is over a finger on its lit key, for it not to be lost there.
+const HAND_LIT: f32 = 0.5;
+
+/// Over how much the hand fades out, and how far under its wrist it is gone, on keys of [`WHITE_MOST`];
+/// how much of it is left half way.
+const HAND_FADES: (f32, f32) = (70., 16.);
+const HAND_HALF: f32 = 0.6;
+
+/// The numbers on the fingertips: the radius of a plate and the size of its figure, at rest then for a
+/// finger that plays; the ring around it.
+const TIP: (f32, f32) = (9.5, 12.5);
+const TIP_PLAYS: (f32, f32) = (11.5, 14.);
+const TIP_RING: f32 = 1.8;
+
+/// The bracket under keys too far apart for a hand: how thick, and how far its ends go up; then the size
+/// of its words and the height of their lines.
+const BRACKET: f32 = 3.;
+const BRACKET_UP: f32 = 10.;
+const BRACKET_TEXT: f32 = 13.;
+const BRACKET_LINE: f32 = 18.;
+
+/// How much of its hand's colour a band has, and its edges; how far before a move it starts to lean.
+const BAND: f32 = 0.13;
+const BAND_EDGE: f32 = 0.5;
+const BAND_LEANS: f32 = 24.;
+
+/// What tells the play screen which keyboard was painted.
+pub type OnBoard = std::rc::Rc<dyn Fn(Board, &mut Window, &mut App)>;
+
+/// The hands over the keys, at a frame.
+#[derive(Clone)]
+pub struct HandsOver {
+    /// None while it is made: their room is kept.
+    pub plan: Option<Arc<Plan>>,
+    /// Whose hands are shown.
+    pub playing: Playing,
+    pub drawn: Vec<Drawn>,
+    /// Where they are laid before anything is played, for the sentence.
+    pub laid: Vec<Placed>,
+    /// The wrong key struck last, while it is said.
+    pub wrong: Option<u8>,
+    pub on_board: OnBoard,
+}
+
+impl std::fmt::Debug for HandsOver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HandsOver")
+            .field("playing", &self.playing)
+            .field("drawn", &self.drawn)
+            .field("wrong", &self.wrong)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What leads the player over the notes and the keys. The default draws nothing more.
 #[derive(Clone, Debug, Default)]
 pub struct Guide {
@@ -241,6 +314,8 @@ pub struct Guide {
     /// How the passage played follows the one before. None: the bars repeated are drawn alike, and
     /// nothing moves but as it is played.
     pub change: Option<passage_change::Look>,
+    /// The hands on the keys, and the fingers suggested. None: no hand, the score's fingers alone.
+    pub hands: Option<HandsOver>,
 }
 
 impl Guide {
@@ -917,6 +992,9 @@ pub struct Layout {
     /// The falling area's height; the keys are under it.
     pub area: f32,
     keys: f32,
+    /// Whether the hands are shown, and the height of the strip under the keys for their palms.
+    hands: bool,
+    strip: f32,
     /// How much of the piece the falling area shows ahead of now.
     ahead_ms: f64,
 }
@@ -942,7 +1020,42 @@ impl Layout {
             white,
             area,
             keys,
-            ahead_ms: (f64::from(area) / SECOND_TALL * 1e3).clamp(LOOKAHEAD_MS, LOOKAHEAD_MOST_MS),
+            hands: false,
+            strip: 0.,
+            ahead_ms: ahead_in(area),
+        }
+    }
+
+    /// The same with the hands on the keys: higher keys, and a strip under them.
+    fn with_hands(self) -> Self {
+        let height = self.area + self.keys;
+        let keys = (self.white * KEY_TALL)
+            .min(height * HAND_KEYS)
+            .max(40.)
+            .min(height)
+            .round();
+        let (share, less, most) = STRIP;
+        let strip = (height * share - less).clamp(0., most) * self.white / WHITE_MOST;
+        let strip = strip.min(height - keys).round();
+        let area = height - keys - strip;
+        Self {
+            area,
+            keys,
+            hands: true,
+            strip,
+            ahead_ms: ahead_in(area),
+            ..self
+        }
+    }
+
+    /// The keys as the hands are laid on them.
+    fn board(&self) -> Board {
+        Board {
+            keyboard: self.keyboard,
+            left: self.left,
+            white: self.white,
+            tall: self.keys,
+            black_tall: self.black_tall(),
         }
     }
 
@@ -1110,7 +1223,9 @@ impl Layout {
         let foot = self.keys - 1. - LIP;
         let room = foot - self.black_tall() - NAME_TALL;
         (self.white >= NAME_LEAST && room >= 0.).then(|| {
-            let under = (NAME_UP - 1. - LIP).min(room);
+            // At the very foot under a hand, whose thumb is just over them.
+            let under = if self.hands { 0. } else { NAME_UP - 1. - LIP };
+            let under = under.min(room);
             (self.area + foot - under - NAME_TALL).round()
         })
     }
@@ -1304,6 +1419,11 @@ impl Layout {
             .or_else(|| at_the_keys.into_iter().flatten().next())
             .or_else(over)
     }
+}
+
+/// How much of the piece an area so high shows ahead.
+fn ahead_in(area: f32) -> f64 {
+    (f64::from(area) / SECOND_TALL * 1e3).clamp(LOOKAHEAD_MS, LOOKAHEAD_MOST_MS)
 }
 
 /// How tall a word's box is.
@@ -1506,10 +1626,19 @@ pub fn faded(
                 alone: false,
             };
             let started = meter::start();
+            let own = keyboard;
             let keyboard = paint(
                 &timeline, keyboard, position, &shown, look, bounds, window, cx,
             );
             meter::painted(started, now);
+            if let Some(hands) = &guide.hands {
+                let own = Layout::new(
+                    own,
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                );
+                (hands.on_board)(own.with_hands().board(), window, cx);
+            }
             // The judgements ask for their frames (the play screen); a key struck on a piece
             // paused, for its own. By the time it is, not the frame's: one moment held still (the
             // effects' preview) asks for no more once it is past.
@@ -1610,7 +1739,14 @@ fn paint(
     let height = f32::from(bounds.size.height);
     let layout = match shown.alone {
         true => Layout::new(keyboard, width, height).alone(),
+        false if guide.hands.is_some() => Layout::new(keyboard, width, height).with_hands(),
         false => Layout::new(keyboard, width, height),
+    };
+    let plan = guide.hands.as_ref().and_then(|hands| hands.plan.clone());
+    // The finger of a note, and whose it is: the score's alone without the hands.
+    let finger_of = |index: usize, note: &Note| match &plan {
+        Some(plan) => plan.fingering().finger(index),
+        None => timeline.finger(note).map(Of::Written),
     };
     let (keyboard, ahead_ms) = (layout.keyboard, layout.ahead_ms);
     // On whole pixels of the window.
@@ -1683,6 +1819,7 @@ fn paint(
     }
     let due = |note: &Note| closing.moment(note.on_ms) - position;
     let quiet = |note: &Note| guide.quiet == Some(note.hand);
+    let mut turns: Vec<Band> = Vec::new();
     let mut sounding: [Option<Hand>; 128] = [None; 128];
     for (_, note) in &played {
         let sounds = !(guide.silent && quiet(note));
@@ -1691,6 +1828,13 @@ fn paint(
         if sounds && free && note.on_ms <= position && note.off_ms > position {
             sounding[usize::from(note.key)] = Some(note.hand);
         }
+    }
+    if let (Some(hands), Some(plan)) = (&guide.hands, &plan) {
+        let bands = bands(hands.playing, plan, &stretches, &closing, &layout, position);
+        for band in &bands {
+            band.paint(&layout, shown.strength, origin, window);
+        }
+        turns = bands;
     }
     // The light over the keys the piece plays, behind the notes; none for the quiet hand's.
     if guide.beams {
@@ -1769,6 +1913,8 @@ fn paint(
     }
     // Those a bar's name could be over.
     let mut low: Vec<Low> = Vec::new();
+    // Where the notes are, for what is said over them to hide none.
+    let mut fallen: Vec<Rect> = Vec::new();
     let labelled = guide.bars.is_some() && shown.strength > 0.;
     // The notes on white keys first: those on black keys lie over them, as their keys do.
     for black in [false, true] {
@@ -1778,12 +1924,15 @@ fn paint(
         {
             if let Some(rect) = layout.note(note.key, note.on_ms, note.off_ms, position) {
                 if labelled && rect.x < LABELS_MOST {
-                    let fingered = !quiet(note) && timeline.finger(note).is_some();
+                    let fingered = !quiet(note) && finger_of(index, note).is_some();
                     low.push(layout.low(note, fingered));
                 }
                 let shows = shows(index, note);
                 if shows.cover <= 0. {
                     continue;
+                }
+                if guide.hands.is_some() {
+                    fallen.push(rect);
                 }
                 let color = color_of(index, note);
                 let fill = match quiet(note) {
@@ -1829,13 +1978,18 @@ fn paint(
     {
         WRITTEN.with_borrow_mut(Vec::clear);
         LETTERED.with_borrow_mut(Vec::clear);
+        PLATED.with_borrow_mut(Vec::clear);
+        TIPS.with_borrow_mut(Vec::clear);
     }
     for (own, &(index, ref note)) in played.iter().enumerate() {
         if quiet(note) {
             continue;
         }
-        let written = timeline.finger(note);
+        let of = finger_of(index, note);
+        let written = of.map(Of::number);
         let figure = written.and_then(|n| FINGERS.get(usize::from(n).checked_sub(1)?).copied());
+        // Told from a suggestion, where there may be some.
+        let plated = plan.is_some() && matches!(of, Some(Of::Written(_)));
         let Some(figure) = figure else {
             continue;
         };
@@ -1854,7 +2008,20 @@ fn paint(
             continue;
         }
         let ink = match finger.above {
+            true if plan.is_some() && !plated => faint(look.faint, shows),
             true => faint(look.text, shows),
+            false if plated => {
+                let (x, wide) = layout.column(note.key);
+                let tall = plate.h.min(20.);
+                let w = (plate.w + 4.).max(tall).min(wide.max(plate.w));
+                let left = (plate.x + (plate.w - w) / 2.).clamp(x, x + (wide - w).max(0.));
+                let under = Rect::new(left, plate.y + (plate.h - tall) / 2., w, tall);
+                let paper = faint(hex(theme::PAPER), shows).opacity(shows.cover);
+                #[cfg(test)]
+                PLATED.with_borrow_mut(|plates| plates.push(under));
+                put(Shape::round(under, tall / 2., paper), window);
+                hex(theme::NIGHT)
+            }
             false => {
                 let color = faint(color_of(index, note), shows);
                 if plate.w > layout.column(note.key).1 {
@@ -1952,8 +2119,20 @@ fn paint(
     let behind = Rect::new(layout.left, top, layout.across(), keys);
     put(Shape::plain(behind, look.gap), window);
     let names = guide.names.zip(layout.names_top());
-    // The names at rest, by their key in the octave: each is shaped once, for all its keys.
-    let mut resting: Vec<(u8, Lettering)> = Vec::new();
+    // The names at rest, by their key in the octave: each is shaped once, for all its keys. All are
+    // written once the keys and the hands are there, where they go.
+    let mut resting: Vec<((u8, bool), Lettering)> = Vec::new();
+    let mut lit_names: Vec<Lettering> = Vec::new();
+    let mut written_at: Vec<(f32, f32, bool, usize)> = Vec::new();
+    // Under a hand the name of a key is darker, to read through it.
+    let covered = |key: u8| {
+        let hands = guide.hands.iter().flat_map(|hands| &hands.drawn);
+        let mut hands = hands.filter(|hand| hand.frame.hand > 0.);
+        hands.any(|hand| {
+            let keys = || hand.keys.iter().copied().flatten();
+            keys().min().is_some_and(|low| low <= key) && keys().max() >= Some(key)
+        })
+    };
     for key in keyboard.keys().filter(|&key| !is_black(key)) {
         let (x, w) = layout.key(key);
         let (color, lip) = pose(key, look.white);
@@ -1972,25 +2151,32 @@ fn paint(
         else {
             continue;
         };
-        let lit;
-        let name = if color == look.white {
-            let letter = key % 12;
+        let rests = color == look.white;
+        let at = if rests {
+            let letter = (key % 12, covered(key));
             let known = resting.iter().position(|(of, _)| *of == letter);
             let known = known.unwrap_or_else(|| {
                 let (text, weight) = (key_name(key, names), FontWeight::MEDIUM);
-                let name = Lettering::new(&style, text, NAME_TEXT, weight, look.name, window);
+                let ink = if letter.1 { night } else { look.name };
+                let name = Lettering::new(&style, text, NAME_TEXT, weight, ink, window);
                 resting.push((letter, name));
                 resting.len() - 1
             });
-            &resting[known].1
+            known
         } else {
             let (text, size) = (key_name(key, names), layout.name_lit(names));
             let ink = Look::ink_on(color);
-            lit = Lettering::new(&style, text, size, FontWeight::SEMIBOLD, ink, window);
-            &lit
+            let weight = FontWeight::SEMIBOLD;
+            lit_names.push(Lettering::new(&style, text, size, weight, ink, window));
+            lit_names.len() - 1
+        };
+        let name = if rests {
+            &resting[at].1
+        } else {
+            &lit_names[at]
         };
         let name_left = whole.x + (whole.w - name.wide()) / 2.;
-        name.write((name_left, name_top), NAME_TALL, origin, window, cx);
+        written_at.push((name_left, name_top, rests, at));
     }
     let black_height = layout.black_tall();
     for key in keyboard.keys().filter(|&key| is_black(key)) {
@@ -2011,6 +2197,32 @@ fn paint(
             false => key_fill(color),
         };
         put(Shape::key(face, fill), window);
+    }
+    if let Some(hands) = &guide.hands {
+        for hand in &hands.drawn {
+            hand_shape(hand, &layout, origin, window);
+        }
+        brackets(&hands.drawn, &layout, &look, &style, origin, window, cx);
+        for hand in &hands.drawn {
+            hand_numbers(
+                hand,
+                hands.wrong,
+                &layout,
+                &look,
+                &style,
+                origin,
+                window,
+                cx,
+            );
+        }
+    }
+    for (x, y, rests, at) in written_at {
+        let name = if rests {
+            &resting[at].1
+        } else {
+            &lit_names[at]
+        };
+        name.write((x, y), NAME_TALL, origin, window, cx);
     }
 
     effects::draw(
@@ -2070,10 +2282,516 @@ fn paint(
         let _ = line.paint(at, px(tall), TextAlign::Left, None, window, cx);
     }
 
+    let mut placed = Vec::new();
     if !guide.bubbles.is_empty() {
-        bubbles(guide, &swept, &layout, &look, &style, origin, window, cx);
+        placed = bubbles(guide, &swept, &layout, &look, &style, origin, window, cx);
+    }
+    if let Some(hands) = &guide.hands {
+        if guide.passage {
+            let (wide, tall) = PASSAGE_ROOM;
+            placed.push(Rect::new((layout.wide - wide) / 2., 0., wide, tall));
+        }
+        placed.extend(fallen);
+        if shown.strength > 0. {
+            turn_words(
+                &turns,
+                &mut placed,
+                &layout,
+                &look,
+                &style,
+                origin,
+                window,
+                cx,
+            );
+        }
+        for hand in hands.drawn.iter().filter(|hand| hand.placed) {
+            finger_names(hand, &placed, &layout, &look, &style, origin, window, cx);
+        }
     }
     keyboard
+}
+
+/// A shape's outline as GPUI builds it.
+fn outline(
+    points: &[[f32; 2]],
+    origin: Point<Pixels>,
+    mut path: PathBuilder,
+) -> Option<Path<Pixels>> {
+    let at = |p: &[f32; 2]| point(origin.x + px(p[0]), origin.y + px(p[1]));
+    path.move_to(at(points.first()?));
+    for p in &points[1..] {
+        path.line_to(at(p));
+    }
+    path.close();
+    path.build().ok()
+}
+
+/// `paint` with nothing seen out of `rect`.
+fn within(rect: Rect, origin: Point<Pixels>, window: &mut Window, paint: impl FnOnce(&mut Window)) {
+    let at = point(origin.x + px(rect.x), origin.y + px(rect.y));
+    let bounds = Bounds::new(at, size(px(rect.w.max(0.)), px(rect.h.max(0.))));
+    window.with_content_mask(Some(ContentMask { bounds }), paint);
+}
+
+/// The keys a hand is over while they come down, as the falling notes do.
+struct Band {
+    hand: Hand,
+    /// Its sides, and from which row to which, the first the nearest to the keys.
+    sides: (f32, f32),
+    rows: (f32, f32),
+    /// The sides it goes on to, when it does at its end.
+    next: Option<(f32, f32)>,
+    /// How it is come to, when that is to come.
+    by: Option<Move>,
+}
+
+impl Band {
+    fn paint(&self, layout: &Layout, strength: f32, origin: Point<Pixels>, window: &mut Window) {
+        if strength <= 0. {
+            return;
+        }
+        let ((left, right), (foot, top)) = (self.sides, self.rows);
+        let (to_left, to_right) = self.next.unwrap_or(self.sides);
+        let leans = match self.next {
+            Some(_) => top + BAND_LEANS.min((foot - top) / 2.),
+            None => top,
+        };
+        let sides = [
+            [[left, foot], [left, leans], [to_left, top]],
+            [[right, foot], [right, leans], [to_right, top]],
+        ];
+        let color = Look::hand(self.hand, false);
+        let around: Vec<[f32; 2]> = sides[0]
+            .into_iter()
+            .chain(sides[1].into_iter().rev())
+            .collect();
+        let area = Rect::new(0., 0., layout.wide, layout.area);
+        within(area, origin, window, |window| {
+            if let Some(path) = outline(&around, origin, PathBuilder::fill()) {
+                window.paint_path(path, color.opacity(BAND * strength));
+            }
+            for side in &sides {
+                let mut line = PathBuilder::stroke(px(1.5));
+                let at = |p: &[f32; 2]| point(origin.x + px(p[0]), origin.y + px(p[1]));
+                line.move_to(at(&side[0]));
+                line.line_to(at(&side[1]));
+                line.line_to(at(&side[2]));
+                if let Ok(line) = line.build() {
+                    window.paint_path(line, color.opacity(BAND_EDGE * strength));
+                }
+            }
+        });
+    }
+}
+
+/// The bands of the hands of `playing` in the falling area, on the line of what will be played.
+fn bands(
+    playing: Playing,
+    plan: &Plan,
+    stretches: &[Stretch],
+    closing: &Closing,
+    layout: &Layout,
+    position: f64,
+) -> Vec<Band> {
+    let mut bands: Vec<Band> = Vec::new();
+    for hand in hand_view::hands(playing) {
+        let stays = plan.stays(hand);
+        for stretch in stretches {
+            let from = stays.partition_point(|stay| stay.to_ms <= stretch.from);
+            // Whether the stay before is drawn, for this one to go on from it.
+            let mut joined = false;
+            for (index, stay) in stays.iter().enumerate().skip(from) {
+                if stay.from_ms >= stretch.to {
+                    break;
+                }
+                // Before its first note, the hand is there already.
+                let since = match index == from {
+                    true => stretch.from,
+                    false => stay.from_ms,
+                };
+                let foot = closing.drawn(stretch.at(since));
+                let top = closing.drawn(stretch.at(stay.to_ms.min(stretch.to)));
+                let shown = layout.keyboard.shows(stay.low) && layout.keyboard.shows(stay.high);
+                if !shown || top <= position || foot > position + layout.ahead_ms {
+                    joined = false;
+                    continue;
+                }
+                let was = std::mem::replace(&mut joined, true);
+                let (left, _) = layout.key(stay.low);
+                let (right, wide) = layout.key(stay.high);
+                let sides = (left, right + wide);
+                let row = |ms: f64| layout.row(ms, position).min(layout.area);
+                if let Some(before) = bands.last_mut().filter(|before| was && before.hand == hand) {
+                    before.next = Some(sides);
+                }
+                bands.push(Band {
+                    hand,
+                    sides,
+                    rows: (row(foot), row(top)),
+                    next: None,
+                    by: stay.by.filter(|_| index > from && foot > position),
+                });
+            }
+        }
+    }
+    bands
+}
+
+/// Where a hand goes elsewhere, in words beside its new keys, where they hide nothing of `placed`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a part of one canvas's paint: what it draws, and where"
+)]
+fn turn_words(
+    bands: &[Band],
+    placed: &mut Vec<Rect>,
+    layout: &Layout,
+    look: &Look,
+    style: &TextStyle,
+    origin: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for band in bands {
+        let Some(by) = band.by else {
+            continue;
+        };
+        let ink = readable(Look::hand(band.hand, false), look.ground, TEXT_CONTRAST);
+        let weight = FontWeight::SEMIBOLD;
+        let words = Lettering::new(style, turn_said(by), LABEL_TEXT, weight, ink, window);
+        let (wide, tall) = ((words.wide() + 14.).ceil(), LABEL_TALL + 6.);
+        let y = band.rows.0 - 5. - tall;
+        let places = [band.sides.1 + 8., band.sides.0 - 8. - wide];
+        let found = places.into_iter().find_map(|x| {
+            let rect = Rect::new(x, y, wide, tall);
+            let whole = x >= 0. && x + wide <= layout.wide && y >= 0. && y + tall < layout.area;
+            (whole && !placed.iter().any(|other| other.touches(&rect))).then_some(rect)
+        });
+        let Some(rect) = found else {
+            continue;
+        };
+        placed.push(rect);
+        Shape::round(rect, 6., Look::hand(band.hand, false)).paint(origin, window);
+        let inside = Rect::new(rect.x + 1., rect.y + 1., rect.w - 2., rect.h - 2.);
+        Shape::round(inside, 5., look.ground).paint(origin, window);
+        words.write((rect.x + 7., rect.y + 3.), LABEL_TALL, origin, window, cx);
+    }
+}
+
+/// "right hand slides right", or what the thumb does.
+fn turn_said(by: Move) -> SharedString {
+    SharedString::new_static(match (by.pass, by.hand, by.higher) {
+        (Some(Pass::Under(_)), ..) => "pass the thumb under",
+        (Some(Pass::Over(_)), ..) => "pass over the thumb",
+        (None, Hand::Right, true) => "right hand slides right →",
+        (None, Hand::Right, false) => "← right hand slides left",
+        (None, Hand::Left, true) => "left hand slides right →",
+        (None, Hand::Left, false) => "← left hand slides left",
+    })
+}
+
+/// The hand itself, over the keys and fading out under them.
+fn hand_shape(hand: &Drawn, layout: &Layout, origin: Point<Pixels>, window: &mut Window) {
+    let frame = &hand.frame;
+    if frame.hand <= 0. || frame.line.is_empty() {
+        return;
+    }
+    let line: Vec<[f32; 2]> = frame
+        .line
+        .iter()
+        .map(|&[x, y]| [x, layout.area + y])
+        .collect();
+    let fill = PathStyle::Fill(FillOptions::non_zero());
+    let Some(path) = outline(&line, origin, PathBuilder::fill().with_style(fill)) else {
+        return;
+    };
+    let unit = layout.white / WHITE_MOST;
+    let keys = layout.area + layout.keys;
+    let (over, gone) = HAND_FADES;
+    let end = (keys + layout.strip).min(layout.area + frame.wrist + gone * unit);
+    let start = (end - over * unit).max(keys + 4.).min(end.max(keys));
+    let half = (start + end) / 2.;
+    let (top, foot) = line.iter().fold((f32::MAX, f32::MIN), |(top, foot), p| {
+        (top.min(p[1]), foot.max(p[1]))
+    });
+    let part = |y: f32| ((y - top) / (foot - top).max(1.)).clamp(0., 1.);
+    let color = Look::hand(hand.hand, false);
+    // As it looks on a white key, so that the edge of the keys does not cut it in two.
+    let solid = mix(hex(0xFFFFFF), color, HAND_OVER);
+    let fades = |from: (f32, f32), to: (f32, f32)| {
+        let stop =
+            |(y, share): (f32, f32)| linear_color_stop(solid.opacity(share * frame.hand), part(y));
+        down(stop(from), stop(to))
+    };
+    let slices: [(f32, f32, Background); 4] = [
+        (
+            layout.area,
+            keys,
+            color.opacity(HAND_OVER * frame.hand).into(),
+        ),
+        (keys, start, solid.opacity(frame.hand).into()),
+        (start, half, fades((start, 1.), (half, HAND_HALF))),
+        (half, end, fades((half, HAND_HALF), (end, 0.))),
+    ];
+    for (from, to, fill) in slices {
+        if to > from {
+            let slice = Rect::new(0., from, layout.wide, to - from);
+            let path = path.clone();
+            within(slice, origin, window, |window| {
+                window.paint_path(path, fill)
+            });
+        }
+    }
+    // A finger on its lit key.
+    for number in &frame.numbers {
+        let finger = usize::from(number.finger) - 1;
+        let Some(key) = hand.keys[finger].filter(|_| hand.plays[finger]) else {
+            continue;
+        };
+        let (x, w) = layout.key(key);
+        if !layout.keyboard.shows(key) || (number.at[0] - x - w / 2.).abs() > w / 2. {
+            continue;
+        }
+        let tall = if is_black(key) {
+            layout.black_tall()
+        } else {
+            layout.keys
+        };
+        let path = path.clone();
+        within(
+            Rect::new(x, layout.area, w, tall),
+            origin,
+            window,
+            |window| {
+                window.paint_path(path, hex(0xFFFFFF).opacity(HAND_LIT * frame.hand));
+            },
+        );
+    }
+}
+
+/// The brackets under the keys of the hands too wide to be drawn, and why.
+fn brackets(
+    hands: &[Drawn],
+    layout: &Layout,
+    look: &Look,
+    style: &TextStyle,
+    origin: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Side by side, never one over the other.
+    let mut free = 0.;
+    for hand in hands.iter().filter(|hand| hand.frame.alone > 0.) {
+        let share = hand.frame.alone;
+        let [left, right] = hand.frame.bracket;
+        let low = layout.strip < BRACKET_UP + BRACKET + 3. * BRACKET_LINE;
+        let up = if low { BRACKET_UP / 2. } else { BRACKET_UP };
+        let y = layout.area + layout.keys + if low { 3. } else { 8. };
+        let color = Look::hand(hand.hand, false).opacity(share);
+        for rect in [
+            Rect::new(left, y, BRACKET, up),
+            Rect::new(left, y + up, right - left, BRACKET),
+            Rect::new(right - BRACKET, y, BRACKET, up),
+        ] {
+            if rect.y + rect.h <= layout.area + layout.keys + layout.strip {
+                Shape::round(rect, 1., color).paint(origin, window);
+            }
+        }
+        let ink = readable(Look::hand(hand.hand, false), look.ground, TEXT_CONTRAST);
+        let name = match hand.hand {
+            Hand::Right => "Right hand: very wide, so only its numbers are shown",
+            Hand::Left => "Left hand: very wide, so only its numbers are shown",
+        };
+        let how = "Too far for you? Play the low note first, then the high one.";
+        let lines = [
+            (name, FontWeight::SEMIBOLD, ink),
+            (how, FontWeight::NORMAL, look.faint),
+        ];
+        let mut top = y + up + BRACKET + if low { 0. } else { 3. };
+        let mut furthest: f32 = free;
+        for (words, weight, ink) in lines.into_iter().take(if low { 1 } else { 2 }) {
+            let text = SharedString::new_static(words);
+            let ink = ink.opacity(share);
+            let words = Lettering::new(style, text, BRACKET_TEXT, weight, ink, window);
+            let most = (layout.wide - words.wide() - 8.).max(free);
+            let x = ((left + right - words.wide()) / 2.)
+                .max(8.)
+                .clamp(free, most);
+            if top + BRACKET_LINE <= layout.area + layout.keys + layout.strip {
+                words.write((x, top), BRACKET_LINE, origin, window, cx);
+                furthest = furthest.max(x + words.wide() + 24.);
+            }
+            top += BRACKET_LINE;
+        }
+        free = furthest;
+    }
+}
+
+/// A number as it was painted, for the tests.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tip {
+    hand: Hand,
+    finger: u8,
+    at: Rect,
+    plays: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The numbers of the hands of the last frame, and the plates of the fingers the score writes.
+    static TIPS: RefCell<Vec<Tip>> = const { RefCell::new(Vec::new()) };
+    static PLATED: RefCell<Vec<Rect>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The numbers on the fingertips, and the next place of the hand when it is near.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a part of one canvas's paint: what it draws, and where"
+)]
+fn hand_numbers(
+    hand: &Drawn,
+    wrong: Option<u8>,
+    layout: &Layout,
+    look: &Look,
+    style: &TextStyle,
+    origin: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let unit = (layout.white / WHITE_MOST).clamp(0.6, 1.);
+    let color = Look::hand(hand.hand, false);
+    let (white, night) = (hex(0xFFFFFF), hex(theme::NIGHT));
+    // Clear of the names of the keys, and never over the notes.
+    let names = layout.names_top().unwrap_or(layout.area + layout.keys);
+    let clear = |y: f32, r: f32| {
+        let most = (names - r - 1.).max(layout.area + r);
+        (layout.area + y).clamp(layout.area + r, most)
+    };
+    let circle = |x: f32, y: f32, r: f32, fill: Hsla, window: &mut Window| {
+        let rect = Rect::new(x - r, y - r, 2. * r, 2. * r);
+        Shape::round(rect, r, fill).paint(origin, window);
+    };
+    let mut figure = |finger: u8, x: f32, y: f32, text: f32, ink: Hsla, window: &mut Window| {
+        let Some(&figure) = FINGERS.get(usize::from(finger).wrapping_sub(1)) else {
+            return;
+        };
+        let run = TextRun {
+            color: ink,
+            ..style.to_run(figure.len())
+        };
+        let words = SharedString::new_static(figure);
+        let line = window
+            .text_system()
+            .shape_line(words, px(text), &[run], None);
+        let tall = text + 4.;
+        let left = x - f32::from(line.width()) / 2.;
+        let at = point(origin.x + px(left), origin.y + px(y - tall / 2.));
+        // As the fingers of the notes: one that cannot be shaped is not written.
+        let _ = line.paint(at, px(tall), TextAlign::Left, None, window, cx);
+    };
+    if let Some(ahead) = hand.ahead {
+        let ink = mix(color, night, 0.25);
+        let r = TIP_PLAYS.0 * unit;
+        let (x, y) = (ahead.at[0], clear(ahead.at[1], r));
+        let toward = if x > ahead.from[0] { 1. } else { -1. };
+        let (from, to) = (ahead.from[0] + toward * 16. * unit, x - toward * (r + 8.));
+        if (to - from) * toward > 4. {
+            let line = Rect::new(from.min(to), y - 1.3, (to - from).abs(), 2.6);
+            Shape::plain(line, ink).paint(origin, window);
+            let head = [
+                [to + toward * 6., y],
+                [to - toward, y - 6.],
+                [to - toward, y + 6.],
+            ];
+            if let Some(head) = outline(&head, origin, PathBuilder::fill()) {
+                window.paint_path(head, ink);
+            }
+        }
+        let at = point(origin.x + px(x - r), origin.y + px(y - r));
+        let bounds = Bounds::new(at, size(px(2. * r), px(2. * r)));
+        let ring = quad(bounds, px(r), white, px(2.), ink, BorderStyle::Dashed);
+        window.paint_quad(ring);
+        figure(ahead.finger, x, y, TIP.1 * unit, night, window);
+    }
+    let lowest = hand.keys.iter().copied().flatten().min();
+    for number in &hand.frame.numbers {
+        let finger = usize::from(number.finger) - 1;
+        let key = hand.keys[finger];
+        let missed = key.is_some() && key == wrong;
+        // Before it plays, the finger the hand is laid by.
+        let plays = hand.plays[finger] || (hand.placed && key.is_some() && key == lowest);
+        let (r, text) = if plays { TIP_PLAYS } else { TIP };
+        let r = r * unit;
+        let (x, y) = (number.at[0], clear(number.at[1], r));
+        #[cfg(test)]
+        TIPS.with_borrow_mut(|tips| {
+            tips.push(Tip {
+                hand: hand.hand,
+                finger: number.finger,
+                at: Rect::new(x - r, y - r, 2. * r, 2. * r),
+                plays,
+            });
+        });
+        let (ring, fill) = match (missed, plays) {
+            (true, _) => (look.inks.get(Grade::Wrong), white),
+            (false, true) => (white, color),
+            (false, false) => (color, white),
+        };
+        circle(x, y, r, ring, window);
+        circle(x, y, r - TIP_RING, fill, window);
+        let ink = if fill == white {
+            night
+        } else {
+            Look::ink_on(fill)
+        };
+        figure(number.finger, x, y, text * unit, ink, window);
+    }
+}
+
+/// The names of the fingers over their keys, before anything is played, each where it hides nothing of
+/// `placed`: its number says it otherwise, as does the sentence.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a part of one canvas's paint: what it draws, and where"
+)]
+fn finger_names(
+    hand: &Drawn,
+    placed: &[Rect],
+    layout: &Layout,
+    look: &Look,
+    style: &TextStyle,
+    origin: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    const SHORT: [&str; 5] = ["thumb", "index", "middle", "ring", "little"];
+    let lowest = hand.keys.iter().copied().flatten().min();
+    let accent = readable(Look::hand(hand.hand, false), look.ground, TEXT_CONTRAST);
+    for number in &hand.frame.numbers {
+        let finger = usize::from(number.finger) - 1;
+        let first = hand.keys[finger].is_some() && hand.keys[finger] == lowest;
+        let (ink, weight) = match first {
+            true => (accent, FontWeight::SEMIBOLD),
+            false => (look.text, FontWeight::MEDIUM),
+        };
+        let text = SharedString::new_static(SHORT[finger]);
+        let words = Lettering::new(style, text, NAME_LIT - 1., weight, ink, window);
+        // One in two higher: side by side they would touch.
+        let up = if finger.is_multiple_of(2) { 16. } else { 40. };
+        let x = number.at[0];
+        let tall = 17.;
+        let top = layout.area - up - 2. - tall;
+        let name = Rect::new(x - words.wide() / 2., top, words.wide(), tall);
+        let lead = Rect::new((x - 0.75).round(), layout.area - up, 1., up);
+        let hides = |rect: &Rect| placed.iter().any(|other| other.touches(rect));
+        if top < 0. || name.x < 0. || name.x + name.w > layout.wide || hides(&name) || hides(&lead)
+        {
+            continue;
+        }
+        Shape::plain(lead, accent.opacity(0.6)).paint(origin, window);
+        words.write((name.x, name.y), tall, origin, window, cx);
+    }
 }
 
 /// Paints what is said beside the keys, over everything else, each with its point toward its key, away
@@ -2091,7 +2809,7 @@ fn bubbles(
     origin: Point<Pixels>,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Vec<Rect> {
     let of = &BUBBLE;
     let ((title_size, title_tall), (line_size, line_tall)) = (of.title, of.line);
     let mut placed: Vec<Rect> = Vec::new();
@@ -2143,6 +2861,7 @@ fn bubbles(
             line.write((x, y + title_tall), line_tall, origin, window, cx);
         }
     }
+    placed
 }
 
 #[cfg(test)]
