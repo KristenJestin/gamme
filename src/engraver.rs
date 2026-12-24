@@ -651,8 +651,8 @@ fn accidental<'a>(note: &roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str>
 /// `<fingering>` of a MusicXML file on its own note, a chord's too.
 ///
 /// The only text of a chord, on one of its notes or on it as a whole, is all its notes' when it has
-/// as many lines ([`by_line`]). Not when another voice of its staff strikes a note without a finger at
-/// the same moment: one of the lines may be that one's.
+/// as many lines ([`by_line`]). On a lone note it is a change of finger. Neither when another voice of
+/// the staff strikes a note without a finger at the same moment: one of the lines may be that one's.
 ///
 /// Nothing is guessed: any other fingering put on a chord as a whole, or on a beat, is on no note in
 /// particular, and is left out. Of a change of finger on a held note ("3-2", or two fingerings), the
@@ -676,6 +676,8 @@ fn fingers(
     let mut found: HashMap<&str, (u8, usize)> = HashMap::new();
     // The texts on each note, or on a chord as a whole.
     let mut texts: HashMap<&str, Vec<String>> = HashMap::new();
+    // The notes a text of several lines is on; those in a chord are taken out as it is read.
+    let mut lone: HashSet<&str> = HashSet::new();
     for fing in named("fing") {
         let on = fing
             .attribute("startid")
@@ -692,12 +694,16 @@ fn fingers(
         if let Some((note, finger)) = note.zip(finger(&text)) {
             let several = text.lines().filter(|line| !line.trim().is_empty()).count();
             found.entry(note).or_insert((finger, 0)).1 += several;
+            if several > 1 {
+                lone.insert(note);
+            }
         }
         if let Some(on) = on {
             texts.entry(on).or_default().push(text);
         }
     }
-    let mut chords: Vec<Vec<&str>> = Vec::new();
+    // The notes each text of several lines gives its fingers to.
+    let mut stacked: Vec<Vec<&str>> = Vec::new();
     for chord in named("chord") {
         let notes: Vec<&str> = chord
             .descendants()
@@ -714,7 +720,7 @@ fn fingers(
             && let Some(fingers) = by_line(text, &notes, written)
         {
             found.extend(fingers.map(|(note, finger)| (note, (finger, 1))));
-            chords.push(notes);
+            stacked.push(notes);
             continue;
         }
         let mut fingered = notes.iter().filter(|&&note| found.contains_key(note));
@@ -725,7 +731,8 @@ fn fingers(
             found.remove(only);
         }
     }
-    if !chords.is_empty() {
+    stacked.extend(lone.into_iter().map(|note| vec![note]));
+    if !stacked.is_empty() {
         let mut struck: HashMap<&str, &Event> = HashMap::new();
         for event in events {
             for note in &event.on {
@@ -733,14 +740,14 @@ fn fingers(
             }
         }
         let staff = |note: &str| written.get(note).map(|it| it.staff);
-        // All are looked at before any is taken away: two chords may be beside each other.
-        chords.retain(|notes| {
+        // All are looked at before any is taken away: two may be beside each other.
+        stacked.retain(|notes| {
             let together = notes.iter().filter_map(|note| struck.get(note));
             together
                 .flat_map(|event| &event.on)
-                .any(|other| !found.contains_key(other.as_str()) && staff(other) == staff(notes[0]))
+                .any(|other| !notes.contains(&other.as_str()) && staff(other) == staff(notes[0]))
         });
-        for note in chords.iter().flatten() {
+        for note in stacked.iter().flatten() {
             found.remove(note);
         }
     }
@@ -772,7 +779,7 @@ fn by_line<'a>(
     from_the_top.sort_unstable_by(|a, b| b.cmp(a));
     let in_order = fingers.is_sorted() || fingers.is_sorted_by(|a, b| a >= b);
     // Two notes on one key have no order.
-    let apart = from_the_top.is_sorted_by(|a, b| a.0 >= b.0);
+    let apart = from_the_top.is_sorted_by(|a, b| a.0 > b.0);
     let whole = fingers.len() > 1 && fingers.len() == notes.len();
     (whole && in_order && apart)
         .then(|| from_the_top.into_iter().map(|(_, note)| note).zip(fingers))
