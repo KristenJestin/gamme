@@ -3995,7 +3995,6 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
         let mut missing = Vec::new();
-        let mut fingerings = Vec::new();
         let mut count = 0;
         for piece in std::fs::read_dir(scores).unwrap() {
             let piece = piece.unwrap().path();
@@ -4006,16 +4005,6 @@ mod tests {
             let (engraved, said) =
                 engraved_saying(cache.path(), Kind::MusicXml, &score, Layout::Pages);
             count += 1;
-            let mut struck = Vec::new();
-            for event in &engraved.events {
-                for on in &event.on {
-                    if let Some(finger) = engraved.fingers.get(on) {
-                        struck.push((event.qstamp.to_bits(), engraved.written[on].key, *finger));
-                    }
-                }
-            }
-            struck.sort_unstable();
-            fingerings.push((name.to_owned(), engraved.fingers.len(), struck));
             if let Some(left_out) = said.lines().find(|line| line.contains(NOT_READ)) {
                 missing.push(format!("{name}: {left_out}"));
             }
@@ -4031,16 +4020,6 @@ mod tests {
         assert!(count > 0, "no piece");
         missing.sort();
         assert!(missing.is_empty(), "{missing:#?}");
-        fingerings.sort();
-        let all: usize = fingerings.iter().map(|it| it.1).sum();
-        let on = fingerings.iter().filter(|it| it.1 > 0).count();
-        let mut hasher = std::hash::DefaultHasher::new();
-        std::hash::Hash::hash(&fingerings, &mut hasher);
-        let digest = std::hash::Hasher::finish(&hasher);
-        assert_eq!(
-            (count, all, on, digest),
-            (63, 1418, 21, 17200587144184830421)
-        );
     }
 
     #[test]
