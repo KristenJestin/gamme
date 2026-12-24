@@ -80,6 +80,9 @@ mod price {
     pub const OTHER_FINGER: f64 = 1.;
     /// The third and the fourth finger in a row.
     pub const THREE_FOUR: f64 = 1.;
+    /// Two black keys side by side, one after the other, by the thumb and another finger or by one
+    /// finger: the long ones lie on both.
+    pub const SIDE_BY_SIDE: f64 = 3.;
     /// What two fingers cost: in a line, from a chord to the next, and in one chord.
     pub const IN_LINE: f64 = 0.8;
     pub const FROM_CHORD: f64 = 0.05;
@@ -524,6 +527,17 @@ fn pair(first: usize, second: usize, above: i32, at_once: bool) -> f64 {
     cost
 }
 
+/// What it costs on top to go `from` a black key `to` the one beside it without two long fingers.
+fn side_by_side(from: (&Key, usize), to: (&Key, usize)) -> f64 {
+    let ((from, first), (to, second)) = (from, to);
+    let beside = is_black(from.key) && is_black(to.key) && from.key.abs_diff(to.key) == 2;
+    let is_long = first != second && first != 0 && second != 0;
+    match beside && !is_long {
+        true => price::SIDE_BY_SIDE,
+        false => 0.,
+    }
+}
+
 impl Moment {
     /// The moment of `keys` played in one of `ways`, after `before`, the hand having `rested` between
     /// the two or not; none when no hand can.
@@ -713,6 +727,7 @@ impl<'a> Come<'a> {
                     };
                     if to.struck {
                         cost += pair(first, second, to.pitch - from.pitch, false);
+                        cost += side_by_side((from, first), (to, second));
                         pairs += 1;
                     } else if from.key == to.key && first != second {
                         changed += price::HELD_CHANGED;
@@ -1338,6 +1353,30 @@ mod tests {
         // In a chord too.
         let chord = suggested(&line(Hand::Right, &[&[61, 63]]));
         assert_eq!(said(&chord), "23", "two black keys at once");
+    }
+
+    /// F sharp, G sharp and A sharp: the thumb stays out while a long finger can play them.
+    #[test]
+    fn three_black_keys_in_a_row_are_for_the_long_fingers() {
+        let lines: [(Hand, &[u8], &str); 6] = [
+            (Hand::Right, &[66, 68, 70], "234"),
+            (Hand::Left, &[66, 68, 70], "432"),
+            (Hand::Right, &[70, 68, 66, 68, 70], "43234"),
+            (Hand::Left, &[66, 68, 70, 68, 66], "43234"),
+            // Among others: 2, 1, 2 without the price of keys side by side.
+            (Hand::Right, &[58, 66, 68, 70, 75], "12345"),
+            (Hand::Left, &[61, 63, 66, 68, 70], "54321"),
+        ];
+        for (hand, keys, fingers) in lines {
+            let found = said(&suggested(&melody(hand, keys)));
+            assert_eq!(found, fingers, "{keys:?}, {hand:?}");
+        }
+    }
+
+    #[test]
+    fn no_finger_slides_from_a_black_key_to_the_one_beside_it() {
+        let fingering = suggested(&melody(Hand::Left, &[61, 66, 68, 70, 77]));
+        assert_eq!(said(&fingering), "54321");
     }
 
     #[test]
