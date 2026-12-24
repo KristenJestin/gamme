@@ -12,8 +12,9 @@
 //!   - `stars` is the best a run ever earned (`stars.rs`) and is never lowered: a worse run does
 //!     not take a star away.
 //!   - `best` is the highest score at each speed (the run's slowest, in percent), of the runs that
-//!     stand for the piece: the whole piece, both hands, with the wait off. A score from a part of
-//!     the piece, from one hand, or helped by the wait, would not compare with another. One kept
+//!     stand for the piece: the whole piece once, both hands, with the wait off. A score from a part of
+//!     the piece, from one hand, helped by the wait, or with notes played again (a loop, a way
+//!     back), would not compare with another. One kept
 //!     before both hands were asked for stays.
 //!   - `history` is every run that ended, oldest first, the last [`HISTORY`] of them: about
 //!     150 bytes a run, so 30 KB at most per piece.
@@ -90,13 +91,14 @@ pub struct Run {
     pub best_combo: u32,
     /// The stars it earned.
     pub stars: u8,
-    /// Whether a note was judged under the wait.
+    /// Whether the wait was on while it played, even for a part of it.
     #[serde(default)]
     pub waited: bool,
     /// Whether the falling notes were shown while it played.
     #[serde(default)]
     pub aided: bool,
-    /// Whether it went over the whole piece.
+    /// Whether it went over the whole piece, once: false too when a passage was played again. A run
+    /// kept before that was asked may have been.
     #[serde(default)]
     pub whole: bool,
     /// Whether every note of the piece was the player's: both hands. None in a run kept before this
@@ -117,7 +119,7 @@ impl Run {
             stars: summary.stars,
             waited: summary.feat.waited,
             aided: summary.feat.aided,
-            whole: summary.feat.whole,
+            whole: summary.feat.whole && !summary.again,
             both: Some(summary.both),
         }
     }
