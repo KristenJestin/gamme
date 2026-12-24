@@ -1529,6 +1529,85 @@ mod tests {
         }
     }
 
+    /// "new", whose new file came as the piece begun as a file of the player's, removed since, and "old",
+    /// which another list still has that file for: their lists, the first as it was read before the new
+    /// file came, and the id of the piece.
+    fn got_again() -> (World, Repository, Repository, String) {
+        let world = World::new();
+        world.publish(ADDRESS, &[("new", &score("One"))]);
+        let new = world.add();
+        let id = begin(&world, &score("One")).id;
+        world.library().remove(&id).unwrap();
+        world.publish(ADDRESS, &[("new", &score("One again"))]);
+        let new = world
+            .repositories
+            .refresh(&new, &Cancel::default())
+            .unwrap();
+        assert_eq!(get(&world, &new), id);
+        world.library().remove(&id).unwrap();
+        let old = add_at(&world, "https://example.org/others/", "old", "One");
+        (world, new, old, id)
+    }
+
+    fn add_at(world: &World, address: &str, key: &str, name: &str) -> Repository {
+        world.publish(address, &[(key, &score(name))]);
+        let found = world.repositories.check(address, &Cancel::default());
+        world.repositories.add(&found.unwrap()).unwrap()
+    }
+
+    /// Downloads the only piece of a repository: the id it comes with.
+    fn get(world: &World, repository: &Repository) -> String {
+        let entry = &repository.entries()[0];
+        let got = world
+            .repositories
+            .download(repository, entry, &Cancel::default());
+        got.unwrap().id
+    }
+
+    /// "new" is here, or begun, as another piece than the one first begun: that one is "old"'s.
+    #[test]
+    fn what_was_learned_is_not_kept_for_a_piece_that_has_another() {
+        let mut lost = Vec::new();
+        for way in ["imported", "begun and removed", "from a third list"] {
+            let (world, _, old, id) = got_again();
+            if way == "from a third list" {
+                let third = add_at(&world, "https://example.org/third/", "3", "One again");
+                assert_ne!(get(&world, &third), id);
+            } else {
+                let second = begin(&world, &score("One again"));
+                if way == "begun and removed" {
+                    world.library().remove(&second.id).unwrap();
+                }
+            }
+            if get(&world, &old) != id {
+                lost.push(way);
+            }
+        }
+        assert!(lost.is_empty(), "nothing leads to it any more: {lost:?}");
+    }
+
+    #[test]
+    fn a_list_read_before_its_new_file_came_still_gives_the_same_piece() {
+        let (world, new, _, id) = got_again();
+        assert_eq!(get(&world, &new), id, "it came without what was learned");
+    }
+
+    #[test]
+    fn a_new_file_an_older_gamme_got_is_known_once_its_list_is_read() {
+        let (world, new, _, id) = got_again();
+        assert_eq!(get(&world, &world.repositories.read(&new.id).unwrap()), id);
+        let about = world.repositories.root.join(&new.id).join(ABOUT);
+        let mut json: Value = serde_json::from_slice(&fs::read(&about).unwrap()).unwrap();
+        assert!(json.as_object_mut().unwrap().remove("updated").is_some());
+        fs::write(&about, json.to_string()).unwrap();
+        let new = world
+            .repositories
+            .refresh(&new, &Cancel::default())
+            .unwrap();
+        world.library().remove(&id).unwrap();
+        assert_eq!(get(&world, &new), id, "it came without what was learned");
+    }
+
     /// One finds nobody and notes it, while the other keeps a new list, between what the first reads
     /// and what it writes: its list is a pipe, which holds it there.
     #[test]
