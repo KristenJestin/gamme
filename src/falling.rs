@@ -19,7 +19,7 @@
 //! ([`Layout::finger`]).
 //!
 //! A judgement (`flash.rs`) flashes in its grade's colour on the note it judged, while that note
-//! is near the keys, and on its key, and its word rises over the key and fades: one word for the
+//! is near the keys, and on its key, and its word is on the key and fades: one word for the
 //! notes of a chord judged alike.
 //!
 //! The notes may be weaker than whole ([`faded`], from the ladder's step: `aid.rs`), down to none:
@@ -28,8 +28,8 @@
 //! whole again as its judgement flashes. The rest is as it is with whole notes: the keyboard, the keys that
 //! sound, the lines of the measures, the judgements.
 //!
-//! The hit effects (`effects.rs`) are drawn over them when they are chosen; off, as they are by
-//! default, nothing here changes.
+//! The hit effects (`effects.rs`) are drawn over them while they are on; off, nothing here
+//! changes.
 //!
 //! What leads the player is asked for with a [`Guide`], and drawn only then: the hand the computer
 //! plays kept quiet, the names on the white keys, the bars named at the left of their lines, a beam
@@ -1315,7 +1315,7 @@ fn paint(
     // of its front edge shows (none pressed, but as it bounces).
     let pose = |key: u8, idle: Hsla| {
         if let Some(mark) = shown.marks.iter().find(|mark| mark.key == key) {
-            return (mark.ink, if mark.down { 0. } else { LIP }, 0.);
+            return (mark.ink, if mark.down { 0. } else { LIP });
         }
         let (color, down) = match (shown.lights.lit(key), sounding[usize::from(key)]) {
             (true, _) => (hex(theme::HIT), true),
@@ -2846,10 +2846,10 @@ mod tests {
             painted(cx)
         };
         let over = FLASH.as_millis() as u64;
-        // Never chosen, then off: the same quads, at the start and once all is over.
+        // Not known yet, then off: the same quads, at the start and once all is over.
         let moments = [0, 50, 100, 200, over];
         let plain = moments.map(|ms| at(cx, None, ms));
-        let off = Some(Effects::default());
+        let off = Some(Effects::new(Strength::Off));
         assert!(moments.map(|ms| at(cx, off, ms)) == plain);
         for strength in [Strength::Light, Strength::Medium, Strength::Strong] {
             let on = Some(Effects::new(strength));

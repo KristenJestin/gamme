@@ -1,7 +1,7 @@
 //! The settings page, in plain words, a row for each (`doc_page.rs`): the player's piano (the MIDI input
 //! the keys come from, the output the piece sounds on, the latency), the sound (which piano the built-in
-//! one plays, and the touch of the keys on it), what is on screen (the colours, how the notes are named),
-//! the hit effects (a prototype, off by default, with their preview: `effects_preview.rs`), the daily
+//! one plays, and the touch of the keys on it), what is on screen (the colours, how the notes are named,
+//! "Light and sparks": `effects.rs`, whose strength is only in the file), the daily
 //! goal (`daily.rs` keeps it), and Gamme itself (the version and its updates, `update_view.rs`, and the
 //! way to About). It takes the place of the page it was opened from until its way back (`screens.rs`).
 //!
@@ -22,18 +22,13 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui_design_system::{
-    Button, Field, Select, SelectOption, Switch, Toast, fade, palette, space, toast,
-};
+use gpui_design_system::{Button, Select, SelectOption, Toast, fade, toast};
 use gpui_kit::*;
 
 use crate::clock::Clock;
 use crate::config::{self, Settings};
 use crate::daily;
-use crate::display::{self, Display as _};
-use crate::doc_page::{Doc, Group, OpenPiano, Row};
-use crate::effects::{Effect, Effects, Strength};
-use crate::effects_preview::Preview;
+use crate::doc_page::{Doc, Group, OpenPiano, Row, switch};
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{self, PortInfo, Ports};
 use crate::piano_here::{self, Ear};
@@ -218,7 +213,6 @@ pub struct SettingsPage {
     calibrations: u64,
     /// What the last calibration came to.
     calibrated: Option<String>,
-    preview: Entity<Preview>,
     updates: Entity<Updates>,
 }
 
@@ -282,7 +276,6 @@ impl SettingsPage {
             calibration: None,
             calibrations: 0,
             calibrated: None,
-            preview: cx.new(|_| Preview::new()),
             updates,
         };
         page.read_kept(cx);
@@ -426,12 +419,11 @@ impl SettingsPage {
         }
     }
 
-    /// The effects are used at once, by the preview as by the next piece played.
-    fn choose_effects(&mut self, effects: Effects, cx: &mut Context<Self>) {
-        if self.read && self.settings.effects != effects {
-            self.settings.effects = effects;
-            cx.set_global(effects);
-            self.preview.update(cx, |_, cx| cx.notify());
+    /// "Light and sparks", used at once by the piece played.
+    fn choose_effects(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.read && self.settings.effects.on() != on {
+            self.settings.effects = self.settings.effects.switched(on);
+            cx.set_global(self.settings.effects);
             self.keep(cx);
         }
     }
@@ -835,70 +827,28 @@ impl SettingsPage {
                 this.update(cx, |this, cx| this.choose_names(NoteNames::ALL[index], cx))
                     .ok();
             });
+        let this = cx.entity().downgrade();
+        let effects = switch(
+            "settings-effects",
+            self.settings.effects.on(),
+            !self.read,
+            move |on, _, cx| {
+                this.update(cx, |this, cx| this.choose_effects(on, cx)).ok();
+            },
+        );
         Group::new("settings-on-screen", "On screen")
             .child(Row::new("settings-colours", "Colours", line).control(colours))
             .child(
                 Row::new("settings-names-row", "Note names", "C D E, or do ré mi.").control(names),
             )
-    }
-
-    /// The hit effects: how strong, which of them, and their preview.
-    fn effects(&self, cx: &mut Context<Self>) -> Group {
-        let p = palette(cx);
-        let effects = self.settings.effects;
-        let this = cx.entity().downgrade();
-        let strength = {
-            let this = this.clone();
-            let chosen = Strength::ALL
-                .iter()
-                .position(|strength| *strength == effects.strength)
-                .unwrap_or(0);
-            let options =
-                Strength::ALL.map(|strength| SelectOption::new(strength.id(), strength.name()));
-            Select::new("settings-effects-strength", options, chosen).on_choose(
-                move |index, _, cx| {
-                    this.update(cx, |this, cx| {
-                        let mut effects = this.settings.effects;
-                        effects.strength = Strength::ALL[index];
-                        this.choose_effects(effects, cx);
-                    })
-                    .ok();
-                },
+            .child(
+                Row::new(
+                    "settings-effects-row",
+                    "Light and sparks",
+                    "When you press a right key. Turned off, your points still show.",
+                )
+                .control(effects),
             )
-        };
-        let switches = Effect::ALL.map(|effect| {
-            let this = this.clone();
-            Switch::new(
-                ElementId::Name(format!("settings-effect-{}", effect.id()).into()),
-                effects.chosen(effect),
-                effect.name(),
-            )
-            .disabled(effects.strength == Strength::Off)
-            .on_click(move |_, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.choose_effects(this.settings.effects.toggled(effect), cx);
-                })
-                .ok();
-            })
-        });
-        let words = "To try: what a key you play does on the falling notes and the keys. The buttons \
-                     show each kind.";
-        Group::new("settings-effects", "Hit effects").child(
-            div()
-                .px(px(22.))
-                .py(px(16.))
-                .flex()
-                .flex_col()
-                .gap(space::LG)
-                .child(div().face(display::SMALL).text_color(p.mute).child(words))
-                .child(Field::new(
-                    "settings-effects-strength-field",
-                    "Strength",
-                    strength,
-                ))
-                .child(div().flex().flex_wrap().gap(space::LG).children(switches))
-                .child(self.preview.clone()),
-        )
     }
 
     /// The daily goal, where it is found again once refused or turned off.
@@ -965,7 +915,6 @@ impl Render for SettingsPage {
         .child(self.your_piano(window, cx))
         .child(self.sound(cx))
         .child(self.on_screen(cx))
-        .child(self.effects(cx))
         .children(Self::goal(cx))
         .child(self.gamme(cx))
     }
@@ -994,7 +943,7 @@ mod tests {
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
     use crate::doc_page::testing::{SIZES, click_the_last};
-    use crate::effects::{self, Effects, Strength};
+    use crate::effects::{self, Effects};
     use crate::midi_in::{Keys, MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
     use crate::progress::Store;
@@ -1298,12 +1247,15 @@ mod tests {
         let fake = Fake::new("0.3.0", "stable", "main");
         fake.release("0.3.0", "");
         let (_, updates, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
-        assert_eq!(cx.update(|_, cx| effects::current(cx)), Effects::default());
 
-        let strong = Effects::new(Strength::Strong);
-        choose(cx, "settings-effects-strength", "strong");
-        assert_eq!(cx.update(|_, cx| effects::current(cx)), strong);
-        assert_eq!(config::read(&kept).unwrap().effects, strong);
+        // On for who never chose: a click turns them off, another gives them back.
+        for on in [false, true] {
+            cx.update(|window, cx| window.click("settings-effects", cx));
+            cx.run_until_parked();
+            let wanted = Effects::default().switched(on);
+            assert_eq!(cx.update(|_, cx| effects::current(cx)), wanted);
+            assert_eq!(config::read(&kept).unwrap().effects, wanted);
+        }
 
         // The check for new versions, turned off here, is off at once and at the next start.
         assert!(updates.read_with(cx, |updates, _| updates.checks()));

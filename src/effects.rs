@@ -1,5 +1,5 @@
-//! Hit effects for the judgements (#48), a prototype behind a switch that is off by default: what
-//! each effect is, how strong it is, and how it is drawn over the falling notes and the keyboard
+//! Hit effects for the judgements (#48), "Light and sparks" on screen, one switch, on until the player
+//! turns it off: what each effect is, how strong it is, and how it is drawn over the falling notes and the keyboard
 //! (`falling.rs`), in light and round sparks of Nocturne's colours, from the edge of the keys.
 //!
 //! - **Perfect**: the key whitens under a column of light, sparks burst from it (fewer for good
@@ -69,29 +69,32 @@ impl Strength {
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|strength| strength.id() == id)
     }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Strength::Off => "Off",
-            Strength::Light => "Light",
-            Strength::Medium => "Medium",
-            Strength::Strong => "Strong",
-        }
-    }
 }
 
-/// One effect, to be tried, kept or left out on its own.
+/// One effect. The settings page once left each out on its own: what was chosen there still holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
+    /// Perfect: light on the key.
     Glow,
+    /// Perfect, good, late: sparks.
     Burst,
+    /// Perfect: the word pops.
     Pop,
+    /// In a row: the count pops.
     Counter,
+    /// In a row: a wave on the keys.
     Wave,
+    /// In a row: the edge of the keys lights up.
     Edge,
+    /// Keys: a small bounce.
     Bounce,
+    /// Keys: a puff.
     Puff,
 }
+
+/// Those there are no more, which a kept choice may leave out: it is written back with them. Their bits
+/// follow those of [`Effect::ALL`].
+const GONE: [&str; 3] = ["shake", "mist", "dust"];
 
 impl Effect {
     /// By kind: perfect, keys in a row, keys.
@@ -123,30 +126,28 @@ impl Effect {
         Self::ALL.into_iter().find(|effect| effect.id() == id)
     }
 
-    /// What the settings page calls it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Effect::Glow => "Perfect: light on the key",
-            Effect::Burst => "Perfect, good, late: particles",
-            Effect::Pop => "Perfect: the word pops",
-            Effect::Counter => "In a row: the count pops",
-            Effect::Wave => "In a row: a wave on the keys",
-            Effect::Edge => "In a row: the edge of the keys lights up",
-            Effect::Bounce => "Keys: a small bounce",
-            Effect::Puff => "Keys: a puff",
-        }
-    }
-
     fn bit(self) -> u16 {
         1 << self as u16
     }
 }
 
-/// The effects chosen: how strong, and which are left out. The default is off.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The bits of every effect there is.
+const EVERY: u16 = (1 << Effect::ALL.len()) - 1;
+
+/// The effects chosen: how strong, and which are left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Effects {
     pub strength: Strength,
+    /// How strong they are once turned on again.
+    back: Strength,
     without: u16,
+}
+
+impl Default for Effects {
+    /// Those of a player who never chose.
+    fn default() -> Self {
+        Self::new(Strength::Off)
+    }
 }
 
 impl Global for Effects {}
@@ -155,19 +156,48 @@ impl Effects {
     pub fn new(strength: Strength) -> Self {
         Self {
             strength,
+            back: match strength {
+                Strength::Off => Strength::Medium,
+                strength => strength,
+            },
             without: 0,
+        }
+    }
+
+    /// Whether any is drawn: what the switch shows.
+    pub fn on(self) -> bool {
+        self.strength != Strength::Off && self.without & EVERY != EVERY
+    }
+
+    /// The switch turned on or off. Turned on, they are as strong as they were, without those left
+    /// out; when all were, with every one: a switch that is on shows something.
+    pub fn switched(self, on: bool) -> Self {
+        match on {
+            true => Self {
+                strength: Strength::Medium,
+                without: match self.without & EVERY {
+                    EVERY => self.without,
+                    _ => self.without,
+                },
+                ..self
+            },
+            false => Self {
+                strength: Strength::Off,
+                ..self
+            },
         }
     }
 
     /// `effect` alone.
     pub fn only(self, effect: Effect) -> Self {
         Self {
-            without: !effect.bit(),
+            without: EVERY & !effect.bit(),
             ..self
         }
     }
 
     /// `effect` left out, or taken back.
+    #[cfg(test)]
     pub fn toggled(self, effect: Effect) -> Self {
         Self {
             without: self.without ^ effect.bit(),
@@ -246,51 +276,76 @@ pub struct Counter {
     pub opacity: f32,
 }
 
-/// The settings' `effects`: `{"strength": "medium", "without": ["shake"]}`.
+/// The settings' `effects`: `{"strength": "medium", "without": ["wave"]}`, and turned off,
+/// `{"strength": "off", "without": ["wave"], "back": "strong"}`, `back` left out when it is medium.
 #[derive(Serialize)]
 struct Kept {
     strength: &'static str,
     without: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    back: Option<&'static str>,
 }
 
 impl Serialize for Effects {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let ids = Effect::ALL.map(Effect::id);
+        let left_out = |(at, _): &(usize, &'static str)| self.without & (1 << at) != 0;
+        let off = self.strength == Strength::Off && self.back != Strength::Medium;
         Kept {
             strength: self.strength.id(),
-            without: Effect::ALL
+            without: ids
                 .into_iter()
-                .filter(|effect| !self.chosen(*effect))
-                .map(Effect::id)
+                .chain(GONE)
+                .enumerate()
+                .filter(left_out)
+                .map(|(_, id)| id)
                 .collect(),
+            back: off.then(|| self.back.id()),
         }
         .serialize(serializer)
     }
 }
 
 impl<'de> Deserialize<'de> for Effects {
-    /// What this version does not know (a strength, an effect, another type) is left aside: off,
-    /// and nothing left out. The rest of the settings is read all the same.
+    /// What this version does not know (a strength, an effect, another type) is left aside: the
+    /// default, and nothing left out. The rest of the settings is read all the same.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let kept = Value::deserialize(deserializer)?;
-        let strength = kept
-            .get("strength")
-            .and_then(Value::as_str)
-            .and_then(Strength::from_id)
-            .unwrap_or_default();
+        let strength = |key: &str| Strength::from_id(kept.get(key)?.as_str()?);
+        let chosen = strength("strength").map_or_else(Self::default, Self::new);
+        let back = strength("back")
+            .filter(|&back| chosen.strength == Strength::Off && back != Strength::Off);
+        let ids = Effect::ALL.map(Effect::id);
+        let bit = |id: &Value| {
+            let mut known = ids.into_iter().chain(GONE);
+            let id = id.as_str()?;
+            Some(1 << known.position(|known| known == id)?)
+        };
         let without = kept
             .get("without")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|id| Effect::from_id(id.as_str()?))
-            .fold(0, |without, effect| without | effect.bit());
-        Ok(Self { strength, without })
+            .filter_map(bit)
+            .fold(0, |without: u16, bit: u16| without | bit);
+        // Every one of the version that had no light at the edge, which it could not leave out.
+        let edge = Effect::Edge.bit();
+        let without = match (without | edge) & EVERY {
+            EVERY => without | edge,
+            _ => without,
+        };
+        Ok(Self {
+            back: back.unwrap_or(chosen.back),
+            without,
+            ..chosen
+        })
     }
 }
 
-/// The effects the falling notes are drawn with: off until they are chosen.
+/// The effects the falling notes are drawn with: none until the settings are read.
 pub fn current(cx: &App) -> Effects {
-    cx.try_global::<Effects>().copied().unwrap_or_default()
+    let known = cx.try_global::<Effects>().copied();
+    known.unwrap_or(Effects::new(Strength::Off))
 }
 
 /// Uses the effects the settings keep, read off the main thread.
@@ -621,9 +676,9 @@ mod tests {
     }
 
     #[test]
-    fn the_effects_are_off_by_default_and_nothing_is_drawn_then() {
-        let off = Effects::default();
-        assert_eq!(off.strength, Strength::Off);
+    fn nothing_is_drawn_once_they_are_off() {
+        let off = Effects::default().switched(false);
+        assert!(!off.on());
         let start = Instant::now();
         let lights = Lights::default();
         lights.press_at(60, start);
@@ -916,7 +971,7 @@ mod tests {
 
     #[test]
     fn the_judge_says_the_same_with_the_effects_on_and_off() {
-        let (judgements, standing, quads) = played(Effects::default());
+        let (judgements, standing, quads) = played(Effects::new(Strength::Off));
         assert_eq!(quads, 0);
         for grade in GRADES {
             assert!(judgements.iter().any(|j| j.grade == grade), "{grade:?}");
@@ -928,8 +983,50 @@ mod tests {
         }
     }
 
+    fn read(text: &str) -> Effects {
+        serde_json::from_str(text).unwrap()
+    }
+
     #[test]
-    fn the_effects_are_kept_by_their_names_and_what_is_unknown_is_off() {
+    fn who_never_chose_has_them_medium_and_who_turned_them_off_has_none() {
+        assert!(Effects::default().on());
+        assert_eq!(Effects::default().strength, Strength::Medium);
+        let off = read(r#"{"strength":"off","without":[]}"#);
+        assert!(!off.on());
+        assert_eq!(off.switched(true), Effects::default());
+    }
+
+    #[test]
+    fn turned_off_and_on_they_are_as_they_were_kept() {
+        let kept = read(r#"{"strength":"strong","without":["wave","shake"]}"#);
+        assert!(kept.on() && !kept.chosen(Effect::Wave));
+        // Through the file, as from one start to the next.
+        let off = read(&serde_json::to_string(&kept.switched(false)).unwrap());
+        assert!(!off.on());
+        assert_eq!(off.switched(true), kept);
+        let json = serde_json::to_string(&off.switched(true)).unwrap();
+        assert_eq!(json, r#"{"strength":"strong","without":["wave","shake"]}"#);
+    }
+
+    #[test]
+    fn turned_on_when_all_were_left_out_they_are_all_there() {
+        for strength in ["off", "light"] {
+            let ids = serde_json::to_string(&Effect::ALL.map(Effect::id)).unwrap();
+            let none = read(&format!(r#"{{"strength":"{strength}","without":{ids}}}"#));
+            assert!(!none.on(), "the switch says what is seen");
+            let on = none.switched(true);
+            assert!(on.on() && Effect::ALL.into_iter().all(|effect| on.draws(effect)));
+        }
+        // As the version that let each be left out kept it: it had none at the edge of the keys.
+        let before = r#"{"strength":"medium","without":["glow","burst","pop","counter","wave",
+            "shake","mist","dust","bounce","puff"]}"#;
+        let none = read(before);
+        assert!(!none.on() && !none.draws(Effect::Edge));
+        assert!(none.switched(true).draws(Effect::Glow));
+    }
+
+    #[test]
+    fn the_effects_are_kept_by_their_names_and_what_is_unknown_is_the_default() {
         let chosen = Effects::new(Strength::Medium)
             .toggled(Effect::Wave)
             .toggled(Effect::Puff);
@@ -947,8 +1044,8 @@ mod tests {
             let read = serde_json::from_str::<Effects>(text).unwrap();
             assert_eq!(read, Effects::default(), "{text}");
         }
-        // A later version's, and one there is no more.
-        let later = r#"{"strength":"light","without":["confetti",4,"shake","puff"]}"#;
+        // A later version's.
+        let later = r#"{"strength":"light","without":["confetti",4,"puff"]}"#;
         assert_eq!(
             serde_json::from_str::<Effects>(later).unwrap(),
             Effects::new(Strength::Light).toggled(Effect::Puff)

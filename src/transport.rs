@@ -1558,7 +1558,7 @@ mod tests {
         cx.executor().advance_clock(REFRESH);
         cx.run_until_parked();
         view.update(cx, |t, cx| t.toggle(cx));
-        let mut to_the_end = |cx: &mut VisualTestContext| {
+        let to_the_end = |cx: &mut VisualTestContext| {
             for _ in 0..2 * NOTES {
                 cx.executor().advance_clock(Duration::from_secs(1));
                 cx.run_until_parked();

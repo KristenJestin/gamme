@@ -2,8 +2,8 @@
 //! with fake judgements through what a real run uses (the flashes, the keys struck), and a button
 //! per kind. No clock, no judge and no sound: nothing is played, nothing is kept.
 //!
-//! It is on the settings page, under the effects' switch, and alone in a window with
-//! `gamme effects`, which can also hold one moment of one effect still, for a capture.
+//! It is alone in a window with `gamme effects`, which can also hold one moment of one effect still,
+//! for a capture.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -213,8 +213,8 @@ pub struct Preview {
 }
 
 impl Preview {
-    /// The one of the settings page: nothing is shown until a button is pressed.
-    pub fn new() -> Self {
+    /// Nothing is shown until a button is pressed.
+    fn new() -> Self {
         let piece = Arc::new(piece());
         let now = Instant::now();
         Self {

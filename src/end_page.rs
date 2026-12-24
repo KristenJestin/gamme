@@ -392,7 +392,7 @@ impl EndPage {
 }
 
 /// The large words of the page and the line under them.
-fn words(title: String, line: String, air: Air, cx: &App) -> [Stateful<Div>; 2] {
+fn words(title: String, line: String, air: Air, cx: &App) -> [impl IntoElement + use<>; 2] {
     let p = palette(cx);
     let (title, line) = (SharedString::from(title), SharedString::from(line));
     [

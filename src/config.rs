@@ -8,7 +8,7 @@
 //!
 //! The file is written beside and renamed over the old one, the folder `0700` and the file `0600`.
 //! Absent, or a key missing: the defaults (the small piano, no MIDI out, every input port, a light
-//! touch, no latency, no effects, notes named C D E, new versions looked for).
+//! touch, no latency, medium effects, notes named C D E, new versions looked for).
 //!
 //! What this version does not understand is not lost by saving:
 //! - a key it does not know (written by a newer Gamme, or by hand) is kept as it is, in
@@ -59,7 +59,7 @@ pub struct Settings {
     /// ±[`latency::LIMIT_MS`], it is 0.
     #[serde(default, deserialize_with = "latency_or_none")]
     pub latency_ms: i32,
-    /// The hit effects of the judgements, a prototype (#48): off until they are chosen.
+    /// The hit effects of the judgements, "Light and sparks": on, medium, until he turns them off.
     pub effects: Effects,
     /// How the notes are named: C D E until do ré mi is chosen.
     pub note_names: NoteNames,
@@ -727,11 +727,24 @@ mod tests {
     }
 
     #[test]
-    fn the_effects_are_off_until_chosen_and_a_later_one_is_kept() {
+    fn the_effects_are_on_until_turned_off_and_a_later_one_is_kept() {
         let config = Temp::new("effects");
         std::fs::create_dir_all(&config.0).unwrap();
         std::fs::write(file(&config.0), r#"{"piano":"grand"}"#).unwrap();
-        assert_eq!(read(&config.0).unwrap().effects.strength, Strength::Off);
+        assert_eq!(read(&config.0).unwrap().effects.strength, Strength::Medium);
+        // Turned off by an earlier version, they stay so.
+        std::fs::write(
+            file(&config.0),
+            r#"{"effects":{"strength":"off","without":["shake"]}}"#,
+        )
+        .unwrap();
+        let off = read(&config.0).unwrap();
+        assert!(!off.effects.on());
+        save(&config.0, &off).unwrap();
+        assert_eq!(
+            kept_file(&config.0)["effects"],
+            serde_json::json!({"strength": "off", "without": ["shake"]})
+        );
         std::fs::write(
             file(&config.0),
             r#"{"piano":"grand","effects":{"strength":"huge","without":["confetti"]}}"#,

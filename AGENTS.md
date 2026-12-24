@@ -110,6 +110,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `touch.rs` | The touch of the player's keys on the built-in piano: the pure velocity curve (light, normal, heavy, fixed), applied before the keys enter `piano.rs`'s ring |
 | `theme.rs` | Gamme's palette, "Nocturne", light and dark, on the kit's tokens |
 | `appearance.rs` | Omarchy's colours or Gamme's: the choice, kept in the state folder, and its control |
+| `end_page.rs` | The end of a piece as a page: the points beside the best score, the stars, the hardest bars drawn, what to do next; and that of a piece heard without a piano |
 | `engraver.rs` | What Verovio makes of a score, its resources unpacked once into the cache: a piece's pages, timemap, MIDI, written notes, fingerings and slurs; the `Engraver` the window asks |
 | `score_process.rs` | The process each score is engraved in: Gamme started again with a hidden argument, held to a limit of memory and of time, ended with the piece or with Gamme; its answer bounded and checked, and what is said when there is none |
 | `score.rs` | A piece engraved: its pages, where its measures and notes sit, how each note is read, the cursor at each moment |
@@ -140,8 +141,8 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `goal_card.rs` | The daily goal as it is seen: the home screen's card (the offer, the week, the choice of a length), and the length's select, the settings' too |
 | `run_end.rs` | The end of a run: the measures most missed and Rework's plan (pure), and the dialog that shows them with the stars |
 | `flash.rs` | The judgements on screen, fading (pure), and every colour and size they are drawn with, from the palette |
-| `effects.rs` | The hit effects of the judgements (#48), a prototype off by default: each a pure function of a flash's or a key's age, drawn over the falling notes in at most `MOST` quads, nothing kept or allocated from one frame to the next; the choice, kept in the settings and held as a GPUI global |
-| `effects_preview.rs` | The hit effects on fake judgements, without a keyboard: on the settings page, and alone with `gamme effects`, which can hold one moment still for a capture |
+| `effects.rs` | The hit effects of the judgements (#48), "Light and sparks", on until turned off: each a pure function of a flash's or a key's age, drawn over the falling notes in at most `MOST` quads, nothing kept or allocated from one frame to the next; the choice, kept in the settings and held as a GPUI global |
+| `effects_preview.rs` | The hit effects on fake judgements, without a keyboard: alone with `gamme effects`, which can hold one moment still for a capture |
 | `meter.rs` | What painting the falling notes costs, said every 300 frames with `GAMME_TIMING`, and what drawing a page of pieces does, said each time |
 | `figures.rs` | What the game counts and wins, as it is drawn, in the kit's typeface and icons: the run's figures, its stars, the dots of the warm-up |
 | `falling.rs` | The falling notes over the keyboard, painted every frame in one canvas, in plain rounded shapes, the fingers written on the notes, the judgements flashing on the notes and keys, their words over them; what guides the player there (`Guide`: the keys' names, the bars, the other hand fainter, a bubble at a key) |
