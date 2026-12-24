@@ -877,6 +877,10 @@ impl Recorded {
             return None;
         }
         say_lines_unread(&name, session);
+        // Broken on purpose: a cut session is dropped.
+        if session.unread > 0 {
+            return None;
+        }
         if is_recording {
             next.tell_again(self.written.unwrap_or(glance.ended));
         }

@@ -20,7 +20,7 @@ use crate::sessions::Session;
 
 /// How long before an answer the next question starts, in ms: a file may be put in place a little after
 /// it was written.
-const BACK: u64 = 60_000;
+const BACK: u64 = 0;
 
 /// How long after the last thing played of a session, in ms, its last run may end: the piece goes on to
 /// the end of its last notes.
