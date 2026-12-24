@@ -446,7 +446,7 @@ impl Screens {
     fn leave_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match std::mem::replace(&mut self.screen, Screen::Home) {
             Screen::Play { screen, from, .. } if matches!(*from, Screen::Piece { .. }) => {
-                let saving = screen.read(cx).saving();
+                let saving = screen.read(cx).saving(cx);
                 self.return_to(*from, window, cx);
                 self.played(saving, cx);
             }
@@ -608,7 +608,7 @@ impl Screens {
 
     fn home(&mut self, cx: &mut Context<Self>) {
         let saving = match &self.screen {
-            Screen::Play { screen, .. } => screen.read(cx).saving(),
+            Screen::Play { screen, .. } => screen.read(cx).saving(cx),
             _ => Vec::new(),
         };
         // The play screen goes, and its piano with it.

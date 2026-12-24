@@ -757,8 +757,6 @@ pub struct PlayScreen {
     /// The highest number heard of each kind of save. Shared with those on their way, which may end
     /// once the screen is gone.
     heard: Rc<Cell<[u64; Unsaved::COUNT]>>,
-    /// See [`PlayScreen::saving`]; those written since are still there.
-    saving: Vec<async_channel::Receiver<()>>,
     /// Where the piece's progress is kept; none without a home.
     store: Option<Store>,
     /// Where what is played of it is recorded; none without a home.
@@ -833,10 +831,10 @@ impl Kept<u64> {
     }
 }
 
-/// The saves on their way to the progress of the pieces, each with its piece's id: they outlive the
-/// screen that asked for them, and a piece opened again meanwhile waits for its own.
+/// The saves on their way, each with its piece's id, closed once written, whatever came of it: they
+/// outlive the screen that asked for them, and the piece opened again meanwhile has them for its own.
 #[derive(Default)]
-struct OnTheirWay(Vec<(String, async_channel::Receiver<()>)>);
+struct OnTheirWay(Vec<(String, Unsaved, async_channel::Receiver<()>)>);
 
 impl Global for OnTheirWay {}
 
@@ -848,12 +846,14 @@ fn kept_progress(store: Option<Store>, id: Option<String>, cx: &mut App) -> Task
     };
     let saves = cx.default_global::<OnTheirWay>().0.iter();
     let before: Vec<_> = saves
-        .filter(|(of, _)| *of == id)
-        .map(|(_, over)| over.clone())
+        // The others go to the piece's metadata.
+        .filter(|(of, what, _)| {
+            *of == id && matches!(what, Unsaved::Run | Unsaved::Step | Unsaved::WarmUp)
+        })
+        .map(|(_, _, over)| over.clone())
         .collect();
     cx.background_executor().spawn(async move {
         for over in before {
-            // It closes once written, whatever came of it.
             over.recv().await.ok();
         }
         store.load(&id)
@@ -897,20 +897,21 @@ impl PlayScreen {
         cx.on_release(move |_, _| leaving.leave()).detach();
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
-            // The kept settings and the piano's file are a read: with the piece, off the main
-            // thread.
-            let (loaded, practice, (settings, unreadable), installed) = cx
+            let (loaded, practice) = cx
                 .background_executor()
                 .spawn(async move {
                     let loaded = load(&piece, engraved, opened.hands().as_deref(), &left);
-                    let practice = opened.practice();
-                    let (settings, unreadable) = config::load();
-                    let font = asked.unwrap_or_else(|| settings.font());
-                    let installed = paths::data().is_some_and(|data| font.installed(&data));
-                    (loaded, practice, (settings, unreadable), installed)
+                    (loaded, opened.practice())
                 })
                 .await;
             let progress = progress.await;
+            // Last, as they may be changed while the piece is read.
+            let (settings, unreadable) = cx.update(settings::kept).await;
+            let font = asked.unwrap_or_else(|| settings.font());
+            let installed = cx
+                .background_executor()
+                .spawn(async move { paths::data().is_some_and(|data| font.installed(&data)) })
+                .await;
             this.update(cx, |this, cx| {
                 this.settings = settings;
                 if let (Some((_, piece)), Some(_)) = (&mut this.opening.library, practice) {
@@ -1012,7 +1013,6 @@ impl PlayScreen {
             hands_kept: Arc::default(),
             asked: Rc::default(),
             heard: Rc::default(),
-            saving: Vec::new(),
             store,
             sessions: None,
             progress: Progress::default(),
@@ -1953,12 +1953,10 @@ impl PlayScreen {
         let from = library.cloned();
         // Closed once written, whatever came of it.
         let (writing, over) = async_channel::bounded::<()>(1);
-        self.saving.retain(|over| !over.is_closed());
-        self.saving.push(over.clone());
-        if let (Some((_, piece)), Unsaved::Run | Unsaved::Step | Unsaved::WarmUp) = (&from, what) {
+        if let Some((_, piece)) = &from {
             let saves = &mut cx.default_global::<OnTheirWay>().0;
-            saves.retain(|(_, over)| !over.is_closed());
-            saves.push((piece.id.clone(), over.clone()));
+            saves.retain(|(_, _, over)| !over.is_closed());
+            saves.push((piece.id.clone(), what, over.clone()));
         }
         let quit = App::on_app_quit(cx, move |_| {
             let over = over.clone();
@@ -2270,10 +2268,18 @@ impl PlayScreen {
         self.tell_rail(cx);
     }
 
-    /// The saves not written yet: each closes once it is, whatever came of it.
-    pub fn saving(&self) -> Vec<async_channel::Receiver<()>> {
-        let on_their_way = self.saving.iter().filter(|over| !over.is_closed());
-        on_their_way.cloned().collect()
+    /// The saves of this piece not written yet, those of a screen it was open on before too: each closes
+    /// once it is, whatever came of it. A file out of the library has none.
+    pub fn saving(&self, cx: &App) -> Vec<async_channel::Receiver<()>> {
+        let (Some((_, piece)), Some(saves)) =
+            (&self.opening.library, cx.try_global::<OnTheirWay>())
+        else {
+            return Vec::new();
+        };
+        let own = saves.0.iter().filter(|(of, _, _)| *of == piece.id);
+        own.map(|(_, _, over)| over.clone())
+            .filter(|over| !over.is_closed())
+            .collect()
     }
 
     /// Asks for the way back, what just ended kept first: the window drops this screen as it
@@ -2290,12 +2296,13 @@ impl PlayScreen {
         cx.emit(page);
     }
 
-    /// Back from that page, which may have changed the settings.
+    /// Back from that page, which may have changed the settings: what it changed last may not be written
+    /// yet. The piece is there meanwhile.
     pub fn come_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resume(window, cx);
+        let kept = settings::kept(cx);
         cx.spawn(async move |this, cx| {
-            let kept = cx.background_executor().spawn(async { config::load().0 });
-            let kept = kept.await;
+            let (kept, _) = kept.await;
             this.update(cx, |this, cx| this.take_settings(kept, cx))
                 .ok();
         })
@@ -3718,7 +3725,6 @@ mod tests {
     use crate::screens::Screens;
     use crate::screens::testing::at_home;
     use crate::sessions;
-    use crate::settings;
     use crate::shelf::{Play, Shelf};
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::spelling::{self, NoteNames};
@@ -9181,7 +9187,6 @@ mod tests {
     /// The switch of the settings, over the piece: used at once, the other settings left as they are.
     #[gpui_kit::test]
     fn light_and_sparks_are_turned_on_and_off_over_the_piece(cx: &mut TestAppContext) {
-        let _saves = settings::testing::SAVES.lock();
         let mut table = Table::open(cx, &[], true);
         let folder = table.home.path().join("config");
         let mut settings = Settings::default();

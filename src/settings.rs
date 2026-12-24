@@ -17,8 +17,7 @@
 //! system, so it is done off the main thread, when the page opens, when a piano comes or goes, and on
 //! "Look again".
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -53,19 +52,64 @@ const LIGHTING: Duration = Duration::from_millis(200);
 const SHORT: Pixels = px(160.);
 const LONG: Pixels = px(230.);
 
-/// Saves are numbered as they are asked for, so that one that comes late cannot be written
-/// over a newer one.
-static ASKED: AtomicU64 = AtomicU64::new(0);
-static WRITTEN: Mutex<u64> = Mutex::new(0);
+/// The writes of the settings under way, in the order asked, each closed once it is over, whatever
+/// came of it. They outlive the page that asked for them.
+#[derive(Default)]
+struct Writes(Vec<async_channel::Receiver<()>>);
 
-/// Writes with `write`, unless a save asked for after `turn` was written already. Blocking.
-fn write_in_turn(turn: u64, write: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
-    let mut written = WRITTEN.lock().expect("the saves' lock");
-    if *written > turn {
-        return Ok(());
+impl Global for Writes {}
+
+/// Those under way now.
+fn under_way(cx: &mut App) -> Vec<async_channel::Receiver<()>> {
+    let writes = &mut cx.default_global::<Writes>().0;
+    writes.retain(|over| !over.is_closed());
+    writes.clone()
+}
+
+async fn all_over(writes: Vec<async_channel::Receiver<()>>) {
+    for over in writes {
+        over.recv().await.ok();
     }
-    *written = turn;
-    write()
+}
+
+/// The settings kept, as `config::load` gives them, read off the main thread once the writes under way
+/// are over: what was just chosen is among them.
+pub fn kept(cx: &mut App) -> Task<(Settings, Option<String>)> {
+    let before = under_way(cx);
+    cx.background_executor().spawn(async move {
+        all_over(before).await;
+        config::load()
+    })
+}
+
+/// Writes the settings of `folder` with `write`, off the main thread, once the writes asked for before
+/// are over: it finds there what they kept. A failure is said, whatever page shows by then.
+fn write(
+    folder: PathBuf,
+    write: impl FnOnce(&Path) -> std::io::Result<()> + Send + 'static,
+    cx: &mut App,
+) {
+    let before = under_way(cx);
+    let (writing, over) = async_channel::bounded::<()>(1);
+    cx.default_global::<Writes>().0.push(over);
+    #[cfg(test)]
+    let held = testing::held(cx);
+    cx.spawn(async move |cx| {
+        let saved = cx
+            .background_executor()
+            .spawn(async move {
+                let _writing = writing;
+                all_over(before).await;
+                #[cfg(test)]
+                testing::let_go(held).await;
+                write(&folder)
+            })
+            .await;
+        if let Err(error) = saved {
+            cx.update(|cx| not_kept(&error, cx));
+        }
+    })
+    .detach();
 }
 
 fn nowhere_to_keep(cx: &mut App) {
@@ -93,27 +137,12 @@ pub fn keep_effects(folder: Option<PathBuf>, on: bool, cx: &mut App) {
         nowhere_to_keep(cx);
         return;
     };
-    let turn = ASKED.fetch_add(1, Relaxed) + 1;
-    #[cfg(test)]
-    let held = testing::held(cx);
-    cx.spawn(async move |cx| {
-        let saved = cx
-            .background_executor()
-            .spawn(async move {
-                #[cfg(test)]
-                testing::let_go(held).await;
-                write_in_turn(turn, || {
-                    let mut settings = config::read(&folder).map_err(std::io::Error::other)?;
-                    settings.effects = chosen;
-                    config::save(&folder, &settings)
-                })
-            })
-            .await;
-        if let Err(error) = saved {
-            cx.update(|cx| not_kept(&error, cx));
-        }
-    })
-    .detach();
+    let switch = move |folder: &Path| {
+        let mut settings = config::read(folder).map_err(std::io::Error::other)?;
+        settings.effects = chosen;
+        config::save(folder, &settings)
+    };
+    write(folder, switch, cx);
 }
 
 /// The options of a select of ports, what each stands for, and the one chosen.
@@ -681,23 +710,7 @@ impl SettingsPage {
             return;
         };
         let settings = self.settings.clone();
-        let turn = ASKED.fetch_add(1, Relaxed) + 1;
-        #[cfg(test)]
-        let held = testing::held(cx);
-        cx.spawn(async move |this, cx| {
-            let saved = cx
-                .background_executor()
-                .spawn(async move {
-                    #[cfg(test)]
-                    testing::let_go(held).await;
-                    write_in_turn(turn, || config::save(&folder, &settings))
-                })
-                .await;
-            if let Err(error) = saved {
-                this.update(cx, |_, cx| not_kept(&error, cx)).ok();
-            }
-        })
-        .detach();
+        write(folder, move |folder| config::save(folder, &settings), cx);
     }
 
     /// A choice among ports, `<id>-<n>` each, none of them first.
@@ -999,8 +1012,6 @@ impl Render for SettingsPage {
 
 #[cfg(test)]
 pub mod testing {
-    use std::sync::Mutex;
-
     use gpui_kit::{App, Global};
 
     /// What the writes asked for from now on wait for: its closing.
@@ -1029,10 +1040,6 @@ pub mod testing {
             held.recv().await.ok();
         }
     }
-
-    /// Held by each test that keeps settings: the saves are numbered for the whole process, and one
-    /// that comes after another test's newer one is not written.
-    pub static SAVES: Mutex<()> = Mutex::new(());
 }
 
 #[cfg(test)]
@@ -1050,7 +1057,7 @@ mod tests {
         AppContext as _, Entity, SharedString, TestAppContext, VisualTestContext, px, size,
     };
 
-    use super::testing::{SAVES, hold_no_more, hold_writes};
+    use super::testing::{hold_no_more, hold_writes};
     use super::{
         Back, Folders, LISTEN_EVERY, LIT, OpenAbout, OpenConnect, PortInfo, SettingsPage, delay,
         keep_effects, mib, piano_line, port_choice,
@@ -1172,7 +1179,6 @@ mod tests {
     #[gpui_kit::test]
     fn each_choice_is_changed_kept_and_read_back(cx: &mut TestAppContext) {
         type Is = fn(&Settings) -> bool;
-        let _saves = SAVES.lock();
         let folder = tempfile::tempdir().unwrap();
         let kept = folder.path().join("config");
         let fake = Fake::new("0.3.0", "stable", "main");
@@ -1250,7 +1256,6 @@ mod tests {
     fn a_key_lights_the_piano_s_line_for_a_moment_also_after_a_measure(cx: &mut TestAppContext) {
         const WAITS: &str = "Press a key: this line lights up when Gamme hears it.";
         const HEARD: &str = "Gamme hears your key.";
-        let _saves = SAVES.lock();
         let folder = tempfile::tempdir().unwrap();
         // The clicks go to a port: nothing is downloaded, and no sound is made.
         let mut settings = Settings::default();
@@ -1290,7 +1295,6 @@ mod tests {
 
     #[gpui_kit::test]
     fn without_a_piano_the_page_says_so_and_how_to_connect_one(cx: &mut TestAppContext) {
-        let _saves = SAVES.lock();
         let folder = tempfile::tempdir().unwrap();
         let fake = Fake::new("0.3.0", "stable", "main");
         fake.release("0.3.0", "");
@@ -1353,7 +1357,6 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_effects_chosen_and_the_check_turned_off_are_used_and_kept(cx: &mut TestAppContext) {
-        let _saves = SAVES.lock();
         let folder = tempfile::tempdir().unwrap();
         let kept = folder.path().join("config");
         let fake = Fake::new("0.3.0", "stable", "main");
@@ -1379,7 +1382,6 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_names_on_the_piano_keys_are_hidden_then_shown_and_kept_so(cx: &mut TestAppContext) {
-        let _saves = SAVES.lock();
         let folder = tempfile::tempdir().unwrap();
         let kept = folder.path().join("config");
         let fake = Fake::new("0.3.0", "stable", "main");
@@ -1434,7 +1436,6 @@ mod tests {
     /// What the play screen turned off is off here too, though the file does not say so yet.
     #[gpui_kit::test]
     fn the_switch_shows_what_was_chosen_over_a_piece(cx: &mut TestAppContext) {
-        let _saves = SAVES.lock();
         let folder = tempfile::tempdir().unwrap();
         let fake = Fake::new("0.3.0", "stable", "main");
         fake.release("0.3.0", "");
@@ -1451,7 +1452,6 @@ mod tests {
     /// Turned off over a piece while what was just changed here is still on its way to the file.
     #[gpui_kit::test]
     fn light_and_sparks_switched_as_a_setting_is_written_keep_both(cx: &mut TestAppContext) {
-        let _saves = SAVES.lock();
         let folder = tempfile::tempdir().unwrap();
         let kept = folder.path().join("config");
         let fake = Fake::new("0.3.0", "stable", "main");
@@ -1479,7 +1479,6 @@ mod tests {
 
     #[gpui_kit::test]
     fn settings_that_cannot_be_read_are_left_as_they_are(cx: &mut TestAppContext) {
-        let _saves = SAVES.lock();
         let folder = tempfile::tempdir().unwrap();
         let fake = Fake::new("0.3.0", "stable", "main");
         fake.release("0.3.0", "");
@@ -1563,7 +1562,6 @@ mod tests {
     fn look_again_repairs_a_dead_connection_with_every_port_or_one_and_lets_go_what_was_held(
         cx: &mut TestAppContext,
     ) {
-        let _saves = SAVES.lock();
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
