@@ -63,9 +63,10 @@ pub struct CarryOn(pub Piece);
 pub struct Import(pub Vec<PathBuf>);
 
 /// What there is to do now.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 enum Now {
     /// The library is being read.
+    #[default]
     Unknown,
     /// Gamme's list of pieces is, for the first time.
     Reading,
@@ -77,6 +78,44 @@ enum Now {
     New(Piece),
     /// The piece played last.
     Begun(Piece),
+}
+
+/// What the page takes from the whole of the lists, which may be of thousands of pieces: looked for
+/// when the shelf changes, never as the page is drawn.
+#[derive(Default)]
+struct Seen {
+    now: Now,
+    /// Whether that is the first piece whose file comes with Gamme (`learning.rs`).
+    own_first: bool,
+    /// How many pieces the list of the player's own has.
+    yours: usize,
+    /// How many pieces each level has.
+    levels: [usize; LEVELS as usize],
+}
+
+impl Seen {
+    fn of(shelf: &Shelf) -> Self {
+        let now = now(shelf);
+        let mut levels = [0; LEVELS as usize];
+        for level in shelf.rows().iter().filter_map(|row| row.level) {
+            levels[usize::from(level.clamp(1, LEVELS)) - 1] += 1;
+        }
+        Self {
+            own_first: matches!(&now, Now::First(row) if is_own_first(shelf, row)),
+            now,
+            yours: piece_list::places(shelf).0[YOURS].len(),
+            levels,
+        }
+    }
+}
+
+/// Whether `row` is the piece whose file comes with Gamme.
+fn is_own_first(shelf: &Shelf, row: &Row) -> bool {
+    let (repository, key) = &row.place;
+    shelf.source(repository).is_some_and(|source| {
+        let mut entries = source.entries().iter();
+        entries.any(|entry| entry.key == *key && learning::is_first(&entry.sha256))
+    })
 }
 
 /// What the page says of it.
@@ -93,6 +132,7 @@ struct Said {
 
 pub struct Home {
     shelf: Entity<Shelf>,
+    seen: Seen,
     learning: Entity<Learning>,
     bars: Entity<ExcerptView>,
     /// Whether another page is shown: nothing is read for this one.
@@ -260,6 +300,7 @@ impl Home {
         });
         let mut home = Self {
             shelf,
+            seen: Seen::default(),
             learning,
             bars: cx.new(|_| ExcerptView::default()),
             away: false,
@@ -287,24 +328,28 @@ impl Home {
         cx.notify();
     }
 
-    /// Has the pieces shown read: where the player stands in each.
+    /// Looks at the shelf again, and has the pieces shown read: where the player stands in each.
     fn look(&mut self, cx: &mut Context<Self>) {
         if self.away {
             return;
         }
         let shelf = self.shelf.read(cx);
+        let was = std::mem::replace(&mut self.seen, Seen::of(shelf));
+        if was.yours > 0 {
+            (self.seen.yours, self.seen.levels) = (was.yours, was.levels);
+        }
+        let now = &self.seen.now;
         let library = shelf.library();
         let here = |piece: &Piece, bars| Some(Wanted::piece(library?, piece, bars));
-        let now = now(shelf);
-        let main = match &now {
+        let main = match now {
             Now::Begun(piece) | Now::New(piece) => here(piece, true),
-            Now::First(row) if self.is_own_first(row, cx) => Some(Wanted::first()),
+            Now::First(_) if self.seen.own_first => Some(Wanted::first()),
             _ => None,
         };
         // The others say how far they are, unless their stars do.
         let tells = |piece: &&Piece| {
             let starred = shelf.glances.get(&piece.id).is_some_and(|it| it.stars > 0);
-            let asked = matches!(&now, Now::Begun(main) if main.id == piece.id);
+            let asked = matches!(now, Now::Begun(main) if main.id == piece.id);
             piece.last_played.is_some() && !starred && !asked
         };
         let others = shelf.pieces.iter().take(FEW).filter(tells);
@@ -313,16 +358,6 @@ impl Home {
         let store = shelf.store().cloned();
         self.learning
             .update(cx, |learning, cx| learning.show(wanted, store, cx));
-    }
-
-    /// Whether `row` is the piece whose file comes with Gamme (`learning.rs`).
-    fn is_own_first(&self, row: &Row, cx: &App) -> bool {
-        let (repository, key) = &row.place;
-        let source = self.shelf.read(cx).source(repository);
-        source.is_some_and(|source| {
-            let mut entries = source.entries().iter();
-            entries.any(|entry| entry.key == *key && learning::is_first(&entry.sha256))
-        })
     }
 
     /// The ways to the other pages, and whether a piano is connected.
@@ -546,7 +581,8 @@ impl Home {
         let shown = cells.len();
         let columns = if tight || shown == 1 { 1 } else { 2 };
         // Those of the list it opens: none when every piece is only kept for offline.
-        let yours = piece_list::places(shelf).0[YOURS].len();
+        piece_list::places(shelf);
+        let yours = self.seen.yours;
         if yours > 0 {
             let all = cell(
                 "home-all".to_owned(),
@@ -587,9 +623,8 @@ impl Home {
     /// The levels, each a way to its pieces.
     fn levels(&self, new: bool, tight: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = palette(cx);
-        let shelf = self.shelf.read(cx);
         let counts: Vec<(u8, usize)> = (1..=LEVELS)
-            .map(|level| (level, shelf.level(level).count()))
+            .zip(self.seen.levels)
             .filter(|(_, count)| *count > 0)
             .collect();
         let (_, each) = *counts.first()?;
@@ -760,7 +795,7 @@ impl Home {
             ),
             Now::First(row) => first(
                 row.composer.as_deref(),
-                self.is_own_first(row, cx),
+                self.seen.own_first,
                 row.level,
                 piano,
             ),
@@ -785,7 +820,7 @@ impl Home {
     /// none to show, or none to wait for.
     fn place_bars(&self, now: &Now, window: &Window, cx: &mut Context<Self>) -> Option<(f32, f32)> {
         let id = match now {
-            Now::First(row) if self.is_own_first(row, cx) => FIRST_ID,
+            Now::First(_) if self.seen.own_first => FIRST_ID,
             Now::New(piece) | Now::Begun(piece) if piece.kind.engraved() => piece.id.as_str(),
             _ => return None,
         };
@@ -813,7 +848,7 @@ impl Render for Home {
         let (p, air) = (palette(cx), Air::of(window));
         let narrow = is_narrow(window);
         let tight = window.viewport_size().width < TIGHT;
-        let now = now(self.shelf.read(cx));
+        let now = self.seen.now.clone();
         // Not known yet, one is there: nothing is said of a piano that may be found at once.
         let piano = piano_here::is_here(cx).unwrap_or(true);
         let said = self.said(&now, piano, cx);
@@ -978,9 +1013,10 @@ mod tests {
     use crate::learning::Learning;
     use crate::library::Piece;
     use crate::piano_here::{self, PianoHere};
+    use crate::piece_list::LISTED;
     use crate::progress::Run;
-    use crate::repositories::OWN;
-    use crate::repositories::testing::{World, score};
+    use crate::repositories::testing::{ADDRESS, World, score};
+    use crate::repositories::{Leaving, OWN};
     use crate::repository::{LEVELS, LIST};
     use crate::shelf::{Listen, Play, Shelf};
     use crate::theme;
@@ -1301,6 +1337,115 @@ mod tests {
             .unwrap();
         shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
         assert!(shown.has("home-all") && shown.says("All your pieces, 1"));
+    }
+
+    #[gpui_kit::test]
+    fn the_counts_follow_the_shelf(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        world.publish(ADDRESS, &[("e", &score("e"))]);
+        let found = world.repositories.check(ADDRESS, &Cancel::default());
+        let mut shown = home(&world, true, None, cx);
+        let own = shown
+            .shelf
+            .read_with(shown.cx, |shelf, _| shelf.sources[0].id.clone());
+        let mut seen = Vec::new();
+        let mut look = |shown: &mut Shown, after: &'static str| {
+            let yours = (0..9).find(|yours| shown.says(&format!("All your pieces, {yours}")));
+            let levels = shown.home.read_with(shown.cx, |home, _| home.seen.levels);
+            seen.push((after, yours, levels.iter().sum::<usize>()));
+        };
+        let import = |shown: &mut Shown, name: &str| {
+            let file = world.home.path().join(format!("{name}.musicxml"));
+            std::fs::write(&file, score(name)).unwrap();
+            let piece = world.library().import(&file).unwrap();
+            shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+            piece.id
+        };
+        let remove = |shown: &mut Shown, id: &str| {
+            shown
+                .shelf
+                .update(shown.cx, |shelf, cx| shelf.remove_piece(id, cx));
+        };
+        let titled = |title: &str| {
+            let mut pieces = world.library().list().into_iter();
+            pieces.find(|piece| piece.title == title).unwrap().id
+        };
+        look(&mut shown, "at first");
+
+        let mine = import(&mut shown, "mine");
+        look(&mut shown, "a file added");
+        remove(&mut shown, &mine);
+        look(&mut shown, "it is removed");
+
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.download(&(own, "1".to_owned()), false, cx);
+        });
+        look(&mut shown, "one downloaded");
+        let library = world.library();
+        library.mark_played(&titled("Study 1"), TODAY).unwrap();
+        shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+        look(&mut shown, "it is played");
+
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.add(found.unwrap(), |_, _| {}, cx);
+        });
+        look(&mut shown, "a list added");
+        let added = shown.shelf.read_with(shown.cx, |shelf, _| {
+            let added = shelf.sources.iter().find(|source| !source.own());
+            added.unwrap().id.clone()
+        });
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.download(&(added.clone(), "e".to_owned()), false, cx);
+        });
+        shown.cx.run_until_parked();
+        let begun = titled("Study e");
+        world.store().pass_step(&begun, "1-4", 0).unwrap();
+        remove(&mut shown, &begun);
+        look(&mut shown, "its piece begun, then removed");
+        world.publish(ADDRESS, &[("f", &score("f")), ("g", &score("g"))]);
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.read_list(&added, false, cx);
+        });
+        look(&mut shown, "the list has others instead");
+        shown.shelf.update(shown.cx, |shelf, cx| {
+            shelf.remove_source(&added, Leaving::All, cx);
+        });
+        look(&mut shown, "the list is removed");
+
+        shown.home.update(shown.cx, |home, cx| home.leave(cx));
+        import(&mut shown, "other");
+        shown.cx.run_until_parked();
+        shown.home.update(shown.cx, |home, cx| home.enter(cx));
+        look(&mut shown, "a file added from another page");
+
+        let wanted = [
+            ("at first", Some(1), 60),
+            ("a file added", Some(2), 60),
+            ("it is removed", Some(1), 60),
+            ("one downloaded", Some(1), 60),
+            ("it is played", Some(2), 60),
+            ("a list added", Some(2), 61),
+            ("its piece begun, then removed", Some(3), 61),
+            ("the list has others instead", Some(2), 62),
+            ("the list is removed", Some(2), 60),
+            ("a file added from another page", Some(3), 60),
+        ];
+        assert_eq!(seen, wanted, "a count is out of date");
+    }
+
+    #[gpui_kit::test]
+    fn the_pieces_are_not_listed_again_at_each_draw(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        let mut shown = home(&world, true, None, cx);
+        assert!(shown.says("All your pieces, 1"));
+        LISTED.set(0);
+        // Each turn draws the page.
+        shown.settle();
+        assert_eq!(LISTED.get(), 0, "listed by a draw");
     }
 
     #[gpui_kit::test]

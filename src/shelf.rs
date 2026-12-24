@@ -1932,6 +1932,43 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_changed_piece_removed_then_its_list_are_out_of_the_total(cx: &mut TestAppContext) {
+        let mut world = World::new();
+        own(&world, &["1"]);
+        world.publish(ADDRESS, &[("e", &score("e"))]);
+        let added = world.add();
+        world.all(&added);
+        let piece = world.library().list().remove(0);
+        world.publish(ADDRESS, &[("e", &score("e again"))]);
+        let cancel = Cancel::default();
+        world.repositories.refresh(&added, &cancel).unwrap();
+        // A window reads the lists; the web is slow for the next one.
+        shelf(&world, cx);
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        shelf.update(cx, |shelf, cx| {
+            let places = shelf.rows().iter().map(|row| row.place.clone()).collect();
+            shelf.keep(&places, cx);
+            assert_eq!(shelf.job.as_ref().unwrap().total, 2);
+        });
+        until(cx, |_| slow.waiting.load(Relaxed) == 1);
+        shelf.update(cx, |shelf, cx| shelf.remove_piece(&piece.id, cx));
+        cx.run_until_parked();
+        let total = shelf.update(cx, |shelf, cx| {
+            assert!(shelf.pieces.is_empty());
+            shelf.remove_source(&added.id, Leaving::All, cx);
+            shelf.job.as_ref().unwrap().total
+        });
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        assert_eq!(world.titles(), ["Study 1".to_owned()].into());
+        assert_eq!(total, 1, "the piece removed is still in the total");
+    }
+
+    #[gpui_kit::test]
     fn a_stop_keeps_what_arrived_and_waits_for_nothing(cx: &mut TestAppContext) {
         let world = World::new();
         own(&world, &["1", "2", "3"]);

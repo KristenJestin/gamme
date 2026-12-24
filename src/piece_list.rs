@@ -102,6 +102,12 @@ pub const YOURS: usize = LEVELS as usize;
 /// The pieces of each level, then the player's own.
 pub type Lists = [Vec<Item>; YOURS + 1];
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`places`] listed them in this test.
+    pub static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The pieces listed, and how many they are. A level has those its lists give it, a piece at the
 /// level of its first list, Gamme's own first, else at the one kept with it when it was downloaded.
 /// One that another list has a newer file of, as the list it was downloaded from, is that list's row
@@ -112,6 +118,8 @@ pub type Lists = [Vec<Item>; YOURS + 1];
 /// and removed since. One with no level that is not here and was never begun is on its list's own
 /// page alone (`repositories_page.rs`).
 pub fn places(shelf: &Shelf) -> (Lists, usize) {
+    #[cfg(test)]
+    LISTED.set(LISTED.get() + 1);
     let mut lists = Lists::default();
     let mut away = Vec::new();
     let mut count = 0;
