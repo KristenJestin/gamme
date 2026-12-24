@@ -125,7 +125,7 @@ pub mod testing {
                 cx.update(|window, _| window.find(id).bounds().size.height)
             };
             let main = high(cx, ids[0]);
-            for id in ids {
+            for &id in ids {
                 assert_eq!(high(cx, id), main, "{id} in {width} by {height}");
             }
         }
