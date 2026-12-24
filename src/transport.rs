@@ -399,7 +399,7 @@ impl Transport {
         let changed = rounds != self.rounds;
         self.rounds = rounds;
         let learned = rounds.is_some_and(|rounds| rounds.learned);
-        if learned && self.learned.is_none() && self.practice.exercising() {
+        if learned && self.learned.is_none() {
             self.learned = Some(self.earned());
             self.resting = true;
             self.player.pause();
@@ -681,7 +681,6 @@ impl Transport {
         self.look_if_stopped(cx);
         if self.end_exercise(cx) {
             // The whole piece, though he had repeated bars before the exercise.
-            self.practice.clear_loop(&self.player);
             // A run of its own: nothing of the exercise is in it.
             self.player.clock.seek_ms(0.);
             self.judge_anew(self.new_judge());
@@ -756,7 +755,7 @@ impl Transport {
         self.judge_anew(self.new_judge());
         let run = self.judge.as_ref().map_or(u64::MAX, Live::runs);
         if let Some(end) = &mut self.end {
-            (end.run, end.shown) = (run, true);
+            (end.run, end.shown) = (run, false);
         }
         cx.notify();
     }
