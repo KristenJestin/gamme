@@ -1437,6 +1437,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_first_piece_begun_from_another_list_comes_back_with_what_was_learned(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        world.publish(OWN, &[("1", &score("1"))]);
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        world.all(&world.add());
+        let begun = world.library().list().remove(0).id;
+        world.store().pass_step(&begun, "1-4", 0).unwrap();
+        world.library().remove(&begun).unwrap();
+        let mut shown = home(&world, true, None, cx);
+        shown.click("home-main");
+        assert_eq!(shown.asked(), ["play Study 1"]);
+        let ids: Vec<_> = world.library().list().into_iter().map(|it| it.id).collect();
+        assert_eq!(ids, [begun], "it came without what was learned");
+    }
+
+    #[gpui_kit::test]
+    fn a_file_in_two_lists_is_counted_once(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.publish(OWN, &[("1", &score("1")), ("2", &score("2"))]);
+        world.publish(ADDRESS, &[("1", &score("1")), ("3", &score("3"))]);
+        world.add();
+        let shown = home(&world, true, None, cx);
+        let levels = shown.home.read_with(shown.cx, |home, _| home.seen.levels);
+        assert_eq!(levels, [3, 0, 0, 0, 0], "counted twice");
+    }
+
+    #[gpui_kit::test]
     fn the_pieces_are_not_listed_again_at_each_draw(cx: &mut TestAppContext) {
         let world = World::new();
         publish(&world);
