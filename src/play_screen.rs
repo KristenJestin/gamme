@@ -10397,9 +10397,7 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
-    fn where_the_hand_goes_leaves_the_step_on_its_row(cx: &mut TestAppContext) {
-        let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+    fn leaves_the_step_on_its_row(mut table: Table<'_>) {
         for height in [700., 560.] {
             table.resize(1100., height);
             // One row more takes from the keys what the hand at rest needs.
@@ -10407,6 +10405,53 @@ mod tests {
             assert!(step.left() > said.right(), "{height}: {said:?} {step:?}");
             assert!(step.top() < said.bottom(), "{height}: {said:?} {step:?}");
         }
+    }
+
+    #[gpui_kit::test]
+    fn where_the_hand_goes_leaves_the_step_on_its_row(cx: &mut TestAppContext) {
+        leaves_the_step_on_its_row(Table::open_fixture(cx, "five-fingers.musicxml", &[]));
+    }
+
+    /// `keys`, a beat each, twice.
+    fn a_right_hand_on(keys: [u8; 8]) -> Timeline {
+        let notes = keys.into_iter().cycle().take(16).enumerate();
+        let notes = notes.map(|(beat, key)| Note {
+            key,
+            velocity: 90,
+            on_ms: beat as f64 * 500.,
+            off_ms: beat as f64 * 500. + 500.,
+            hand: Hand::Right,
+            part: 0,
+            measure: 0,
+            element: None,
+        });
+        let bars = (0..4).map(|bar| f64::from(bar) * MEASURE).collect();
+        Timeline::new(notes.collect(), bars, 4. * MEASURE)
+    }
+
+    /// The longest place a white key has, then the rest of the hand.
+    #[gpui_kit::test]
+    fn the_longest_place_of_a_hand_leaves_the_step_on_its_row(cx: &mut TestAppContext) {
+        let low = a_right_hand_on([47, 48, 50, 52, 53, 52, 50, 48]);
+        let mut table = Table::open_on(cx, &[], true, low);
+        assert_eq!(
+            table.label("play-line"),
+            "Second B left of the middle, right of three black keys. \
+             Then one finger on each white key."
+        );
+        leaves_the_step_on_its_row(table);
+    }
+
+    /// From its highest key down to a black one, which has no place to say: the first note is said.
+    #[gpui_kit::test]
+    fn the_longest_first_note_leaves_the_step_on_its_row(cx: &mut TestAppContext) {
+        let high = a_right_hand_on([73, 71, 70, 68, 66, 68, 70, 71]);
+        let mut table = Table::open_on(cx, &[], true, high);
+        let line = table.label("play-line");
+        let said = "Then the others as the hand shows. The first note is C";
+        assert!(line.starts_with(said), "{line}");
+        assert!(line.ends_with(", with your little finger."), "{line}");
+        leaves_the_step_on_its_row(table);
     }
 
     #[gpui_kit::test]
