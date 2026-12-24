@@ -1012,6 +1012,35 @@ fn the_runs_of_a_progress_put_back_after_a_crash_are_in_the_next_answer() {
     assert!(after > saved, "it is no longer waited for");
 }
 
+/// A session's times leave out those the computer slept: what its notes say of a moment is of another.
+#[test]
+fn a_run_of_a_session_the_computer_slept_in_has_no_hands_nor_bars() {
+    let home = Home::new();
+    home.library();
+    let path = home.session(SONG, NEW_YEAR);
+    written(&path, NEW_YEAR + 13_000 + 600_000);
+    let run = run_at(NEW_YEAR + 14_000, 900);
+    runs_kept(&home, SONG, &[run], NEW_YEAR + 15_000);
+    let said = home.json(&["history"]);
+    let run = only(&said, "run");
+    assert_eq!(run["session"], session_name(SONG, NEW_YEAR));
+    assert_eq!((&run["hands"], &run["bars"]), (&Value::Null, &Value::Null));
+}
+
+/// The first run kept that earned them may not be the first that did.
+#[test]
+fn the_stars_are_not_dated_once_runs_may_be_gone() {
+    let home = Home::new();
+    home.library();
+    let runs: Vec<Value> = (0..200)
+        .map(|n| run_at(NEW_YEAR + n * 60_000, 500))
+        .collect();
+    runs_kept(&home, SONG, &runs, NEW_YEAR + 10 * HOUR);
+    let said = home.json(&["history"]);
+    let stars = kinds(&said).into_iter().filter(|kind| *kind == "stars");
+    assert_eq!(stars.count(), 0, "a run is said to have won them");
+}
+
 #[test]
 fn a_run_that_two_sessions_may_have_is_given_to_none() {
     let home = Home::new();
