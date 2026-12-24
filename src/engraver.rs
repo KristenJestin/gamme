@@ -3902,18 +3902,34 @@ mod tests {
         assert_eq!(fingers_of(&bar), NONE);
     }
 
+    /// The end of a fingering and the start of another on the same note.
+    const AND: &str = "</fingering><fingering>";
+
+    #[test]
+    fn two_fingerings_of_a_lone_note_that_may_be_another_voice_s_are_of_none() {
+        let bar = [
+            fingered("G5", "", &format!("3{AND}1")),
+            BACK_A_QUARTER.into(),
+            note("C5", 2, 2, ""),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), NONE);
+    }
+
     /// Neither a note that has its own finger nor the other hand's leaves a doubt.
     #[test]
     fn a_lone_note_keeps_its_change_of_finger_beside_notes_that_ask_for_none() {
-        let bar = [
-            fingered("G5", "", "4\n5"),
-            BACK_A_QUARTER.into(),
-            fingered("C5", "", "1").replace("<voice>1</voice>", "<voice>2</voice>"),
-            BACK_A_QUARTER.into(),
-            note("C3", 2, 5, "<staff>2</staff>"),
-            THREE_QUARTERS.into(),
-        ];
-        assert_eq!(fingers_of(&bar), [(72, 1), (79, 4)]);
+        for change in ["4\n5", &format!("4{AND}5")] {
+            let bar = [
+                fingered("G5", "", change),
+                BACK_A_QUARTER.into(),
+                fingered("C5", "", "1").replace("<voice>1</voice>", "<voice>2</voice>"),
+                BACK_A_QUARTER.into(),
+                note("C3", 2, 5, "<staff>2</staff>"),
+                THREE_QUARTERS.into(),
+            ];
+            assert_eq!(fingers_of(&bar), [(72, 1), (79, 4)], "{change:?}");
+        }
     }
 
     /// The hand strikes three notes, and two fingers are written.
@@ -3957,16 +3973,29 @@ mod tests {
         assert_eq!(fingers_of(&bar), [(72, 1), (76, 3), (79, 4)]);
     }
 
-    /// The note without a finger is of the same chord, not of another voice.
+    /// One of the two lines may be the finger of the chord's note that has none.
     #[test]
-    fn a_change_of_finger_in_a_chord_is_kept_beside_its_note_without_one() {
+    fn fingers_on_two_lines_in_a_chord_that_has_its_own_may_be_of_its_note_without_one() {
         let bar = [
             fingered("C5", "", "1"),
             note("E5", 2, 1, "<chord/>|"),
             fingered("G5", "<chord/>", "4\n5"),
             THREE_QUARTERS.into(),
         ];
-        assert_eq!(fingers_of(&bar), [(72, 1), (79, 4)]);
+        assert_eq!(fingers_of(&bar), [(72, 1)]);
+    }
+
+    /// Every note of the chord has its finger, but not the other voice's.
+    #[test]
+    fn a_change_of_finger_in_a_chord_that_may_be_another_voice_s_is_of_none() {
+        let bar = [
+            fingered("C5", "", "1"),
+            fingered("G5", "<chord/>", "4\n5"),
+            BACK_A_QUARTER.into(),
+            note("E5", 2, 2, ""),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), [(72, 1)]);
     }
 
     /// Verovio does not say which character it is: those of the piece's texts that are neither
@@ -3976,6 +4005,7 @@ mod tests {
         let cache = tempfile::tempdir().unwrap();
         let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
         let mut missing = Vec::new();
+        let mut fingerings = Vec::new();
         let mut count = 0;
         for piece in std::fs::read_dir(scores).unwrap() {
             let piece = piece.unwrap().path();
@@ -3986,6 +4016,16 @@ mod tests {
             let (engraved, said) =
                 engraved_saying(cache.path(), Kind::MusicXml, &score, Layout::Pages);
             count += 1;
+            let mut struck = Vec::new();
+            for event in &engraved.events {
+                for on in &event.on {
+                    if let Some(finger) = engraved.fingers.get(on) {
+                        struck.push((event.qstamp.to_bits(), engraved.written[on].key, *finger));
+                    }
+                }
+            }
+            struck.sort_unstable();
+            fingerings.push((name.to_owned(), engraved.fingers.len(), struck));
             if let Some(left_out) = said.lines().find(|line| line.contains(NOT_READ)) {
                 missing.push(format!("{name}: {left_out}"));
             }
@@ -4001,6 +4041,13 @@ mod tests {
         assert!(count > 0, "no piece");
         missing.sort();
         assert!(missing.is_empty(), "{missing:#?}");
+        fingerings.sort();
+        let all: usize = fingerings.iter().map(|it| it.1).sum();
+        let on = fingerings.iter().filter(|it| it.1 > 0).count();
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&fingerings, &mut hasher);
+        let digest = std::hash::Hasher::finish(&hasher);
+        assert_eq!((count, all, on, digest), (63, 1418, 21, 0));
     }
 
     #[test]
