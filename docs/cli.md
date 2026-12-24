@@ -34,7 +34,9 @@ asked of the network. They can run while Gamme is open, and it never waits for t
 cannot be read), 2 wrong use.
 
 **What cannot be read**, damaged or written by a newer Gamme, is said on the error output. The rest is
-given, and the code is 0.
+given, and the code is 0. A detail of a piece that is damaged (its composer, when it was last played, the
+hands of its parts, how it is practised) is said there by `gamme pieces`, `gamme pieces show` and
+`gamme progress show`, and is given as if the piece had none.
 
 ## Catching up
 
@@ -161,7 +163,7 @@ none of this.
 | `session` | What the commands name it by: `<piece>/<file>`, the file as [`sessions.md`](sessions.md) names it, without its `.jsonl` |
 | `piece`, `title` | The piece's id, and its title when it is in the library |
 | `started`, `ended` | `ended` is when its last line was told, the time the computer slept left out. One being recorded is given as far as it is written, at most a few seconds late, and its `ended` moves on |
-| `recording` | Whether it is being recorded; `null` when the system does not say (in a container). `false` for one that ended, and for one a crash cut: they are not told apart |
+| `recording` | Whether it is being recorded; `null` when that cannot be known: the system does not say (in a container), or Gamme has its file open and not locked (it is just beginning or ending, or files cannot be locked there). `false` for one that ended, and for one a crash cut: they are not told apart |
 | `played_ms` | The time played, long waits left out |
 | `hands`, `speeds`, `bars` | Those it went through, each once |
 | `judged` | Whether the game judged anything |

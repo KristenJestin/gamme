@@ -492,6 +492,46 @@ fn listed(shelf: &Shelf) -> Vec<Listed<'_>> {
     all
 }
 
+/// What a piece does without: damaged, the library leaves it out and lists the piece all the same.
+const DETAILS: [(&str, &str); 4] = [
+    ("composer", "its composer"),
+    ("last_played", "when it was last played"),
+    ("hands", "the hands of its parts"),
+    ("practice", "how it is practised"),
+];
+
+/// Those of `file`, a piece's metadata, that cannot be read: it is no piece's with one of them alone.
+fn details_unread(file: &serde_json::Map<String, Value>) -> Vec<&'static str> {
+    let is_unread = |kept: &str| {
+        let mut file = file.clone();
+        file.retain(|key, _| key == kept || DETAILS.iter().all(|(detail, _)| key != detail));
+        serde_json::from_value::<Piece>(Value::Object(file)).is_err()
+    };
+    let unread = DETAILS.iter().filter(|(detail, _)| is_unread(detail));
+    unread.map(|(_, words)| *words).collect()
+}
+
+/// Says which details of a piece of the library are damaged.
+fn say_details_unread(shelf: &Shelf, piece: &Piece) {
+    let Some(library) = shelf.library() else {
+        return;
+    };
+    let file = library.file(piece).with_file_name("piece.json");
+    // Gone or no piece's since it was listed: there is nothing to say of its details.
+    let file = std::fs::read(file).ok();
+    let Some(file) = file.and_then(|file| serde_json::from_slice(&file).ok()) else {
+        return;
+    };
+    let unread = details_unread(&file);
+    if !unread.is_empty() {
+        warn(format!(
+            "the piece {} is damaged: {} cannot be read, the rest is given",
+            piece.id,
+            unread.join(", ")
+        ));
+    }
+}
+
 /// Says that not all of a progress could be read.
 fn say_trouble(name: &str, progress: &Progress) {
     if let Some(trouble) = progress.trouble() {
@@ -506,6 +546,9 @@ fn pieces() -> Result<Told, Fail> {
     let listed = listed(&shelf);
     let mut text = Text::default();
     for piece in &listed {
+        if let Some(piece) = piece.piece {
+            say_details_unread(&shelf, piece);
+        }
         if let Some((id, store)) = piece.id.as_ref().zip(shelf.store()) {
             say_trouble(&piece.name(), &store.load(id));
         }
@@ -543,6 +586,9 @@ fn piece_told(name: &str) -> Result<Told, Fail> {
     let shelf = shelf()?;
     let listed = listed(&shelf);
     let piece = find(&listed, name).ok_or_else(|| no_piece(name))?;
+    if let Some(piece) = piece.piece {
+        say_details_unread(&shelf, piece);
+    }
     let file = shelf.library().zip(piece.piece);
     let file = file.map(|(library, piece)| library.file(piece));
     let source = match (piece.piece, piece.rows.first()) {
@@ -677,6 +723,9 @@ fn progress(name: &str) -> Result<Told, Fail> {
     let kept = player.id.as_ref().zip(shelf.store());
     let progress = kept.map(|(id, store)| store.load(id)).unwrap_or_default();
     say_trouble(name, &progress);
+    if let Some(piece) = player.piece {
+        say_details_unread(&shelf, piece);
+    }
     let parts = shelf.library().zip(player.piece).and_then(|(library, it)| {
         learning::standing_in(library, it, &progress.ladder).unwrap_or_else(|why| {
             warn(format!("the parts learned of {name} cannot be told: {why}"));
