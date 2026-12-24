@@ -3971,7 +3971,8 @@ mod tests {
         );
         let slower = r##"<tempo staff="1" startid="#g" midi.bpm="30">x</tempo>"##;
         let score = played_mei(paced(&[voice], slower, "120"));
-        assert_struck(&score, &[(74, 971., 1000.), (71, 3000., 5000.)]);
+        // A key is let go a tick early, 17 ms at this tempo.
+        assert_struck(&score, &[(74, 971., 1000.), (71, 3000., 4983.)]);
     }
 
     #[test]
@@ -4063,51 +4064,6 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
-    }
-
-    /// For this change only: what the published pieces are, to be read from two runs and compared.
-    #[test]
-    fn the_published_pieces_are_said() {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        use std::io::Write;
-        fn digest(what: impl std::fmt::Debug) -> u64 {
-            let mut hasher = DefaultHasher::new();
-            format!("{what:?}").hash(&mut hasher);
-            hasher.finish()
-        }
-        fn sorted<K: Ord, V>(of: &HashMap<K, V>) -> std::collections::BTreeMap<&K, &V> {
-            of.iter().collect()
-        }
-        let cache = tempfile::tempdir().unwrap();
-        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
-        let mut said = Vec::new();
-        for piece in std::fs::read_dir(scores).unwrap() {
-            let piece = piece.unwrap().path();
-            let name = piece.file_name().unwrap().to_str().unwrap();
-            let bytes = std::fs::read(&piece).unwrap();
-            let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
-            let score = String::from_utf8(score).unwrap();
-            let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
-            // The names of what is engraved are the same each time.
-            ffi::reset_xml_id_seed(toolkit.0.pin_mut(), 7);
-            let it = toolkit.engrave(Kind::MusicXml, &score).unwrap();
-            let timeline = Timeline::from_engraved(&it.midi, &it.events, &it.written).unwrap();
-            said.push(format!(
-                "PIECE {name} pages {:x} notes {} {:x} times {:x} midi {:x} staves {:x} fingers {:x}\n",
-                digest(&it.pages),
-                timeline.notes().len(),
-                digest(timeline.notes()),
-                digest(&it.events),
-                digest(&it.midi),
-                digest(sorted(&it.written)),
-                digest(sorted(&it.fingers)),
-            ));
-        }
-        said.sort();
-        // Past what the tests keep of a one that passes.
-        std::io::stderr()
-            .write_all(said.concat().as_bytes())
-            .unwrap();
     }
 
     /// A process ended as it unpacked: what it left goes, and what another unpacks now stays.
