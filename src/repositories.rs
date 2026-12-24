@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::library::{self, Library, Piece, Source, Spot};
@@ -66,15 +67,25 @@ struct About {
     )]
     replaced: BTreeMap<String, String>,
     /// [`Repository::earlier`], apart: a Gamme that knows `replaced` alone still reads it.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "or_none",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     earlier: BTreeMap<String, Vec<String>>,
     /// [`Repository::updated`].
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "or_none",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     updated: BTreeMap<String, String>,
 }
 
 /// A map that cannot be read is lost alone: the repository is still there.
-fn or_none<'de, D: Deserializer<'de>>(map: D) -> Result<BTreeMap<String, String>, D::Error> {
+fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
+    map: D,
+) -> Result<T, D::Error> {
     let map = serde_json::Value::deserialize(map)?;
     Ok(serde_json::from_value(map).unwrap_or_default())
 }
