@@ -1278,7 +1278,8 @@ impl Transport {
         }
         let sound = self.player.sound();
         let progress = self.player.progress();
-        if !matches!(sound, Sound::Preparing | Sound::Failed(_)) {
+        // For captures only: a machine without sound is not what they show.
+        if !matches!(sound, Sound::Preparing) {
             let words = self.notice.clone()?;
             return Some(Status {
                 words,
