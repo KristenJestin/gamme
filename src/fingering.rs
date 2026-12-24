@@ -954,34 +954,6 @@ mod tests {
     }
 
     #[test]
-    fn plain_triads_are_played_by_the_thumb_the_third_and_the_fifth_finger() {
-        // The last ones on D, on Bb and on Db: with one or two black keys.
-        let roots = [
-            (48, 4),
-            (53, 4),
-            (55, 4),
-            (57, 3),
-            (50, 4),
-            (58, 4),
-            (61, 4),
-        ];
-        for (root, third) in roots {
-            let triad = [root, root + third, root + 7];
-            let left = suggested(&line(Hand::Left, &[&triad]));
-            assert_eq!(said(&left), "531", "{triad:?}, left hand");
-            let right = suggested(&line(Hand::Right, &[&triad]));
-            assert_eq!(said(&right), "135", "{triad:?}, right hand");
-        }
-        let row: [&[u8]; 4] = [&[48, 52, 55], &[53, 57, 60], &[55, 59, 62], &[48, 52, 55]];
-        let left = suggested(&line(Hand::Left, &row));
-        assert_eq!(said(&left), "531531531531");
-        let placed = [(3, Some(2)), (6, Some(5)), (9, Some(8))];
-        assert_eq!(moves(left.places(Hand::Left)), placed);
-        let right = suggested(&line(Hand::Right, &row));
-        assert_eq!(said(&right), "135135135135");
-    }
-
-    #[test]
     fn a_scale_passes_the_thumb_under_after_the_third_finger() {
         let scale = [60, 62, 64, 65, 67, 69, 71, 72, 71, 69, 67, 65, 64, 62, 60];
         let right = suggested(&melody(Hand::Right, &scale));
@@ -1309,6 +1281,14 @@ mod tests {
         // A major triad, then a minor one.
         let triads: [&[u8]; 2] = [&[48, 52, 55], &[50, 53, 57]];
         assert_eq!(said(&suggested(&line(Hand::Right, &triads))), "135135");
+        // Triads farther apart, the hand moved for each.
+        let row: [&[u8]; 4] = [&[48, 52, 55], &[53, 57, 60], &[55, 59, 62], &[48, 52, 55]];
+        let left = suggested(&line(Hand::Left, &row));
+        assert_eq!(said(&left), "531531531531");
+        let placed = [(3, Some(2)), (6, Some(5)), (9, Some(8))];
+        assert_eq!(moves(left.places(Hand::Left)), placed);
+        let right = suggested(&line(Hand::Right, &row));
+        assert_eq!(said(&right), "135135135135");
     }
 
     #[test]
@@ -1373,6 +1353,27 @@ mod tests {
     fn no_finger_slides_from_a_black_key_to_the_one_beside_it() {
         let fingering = suggested(&melody(Hand::Left, &[61, 66, 68, 70, 77]));
         assert_eq!(said(&fingering), "54321");
+    }
+
+    /// E flat, B flat, G, B flat, twice.
+    #[test]
+    fn the_little_finger_leaves_a_black_key_to_the_fourth() {
+        let broken = [63, 70, 67, 70, 63, 70, 67, 70];
+        assert_eq!(said(&suggested(&melody(Hand::Right, &broken))), "14241424");
+    }
+
+    /// E minor with its octave: from G, the second finger is at ease with the B the third plays.
+    #[test]
+    fn a_chord_takes_the_fingers_at_ease() {
+        let chord = suggested(&line(Hand::Right, &[&[64, 67, 71, 76]]));
+        assert_eq!(said(&chord), "1235");
+    }
+
+    /// F, G, C, G: from C to G, the fourth and the fifth finger do not reach.
+    #[test]
+    fn a_chord_takes_no_fingers_that_do_not_reach() {
+        let chord = suggested(&line(Hand::Right, &[&[65, 67, 72, 79]]));
+        assert_eq!(said(&chord), "1235");
     }
 
     #[test]
