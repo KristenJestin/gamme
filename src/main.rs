@@ -28,6 +28,11 @@ mod flash;
 mod glow;
 mod goal_card;
 mod goal_page;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the screens that show the hands paint it (#311)")
+)]
+mod hand;
 mod help;
 mod history;
 mod home;

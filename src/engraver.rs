@@ -439,14 +439,23 @@ impl Toolkit {
         let mei = document(&mei)?;
         let mut tempi = tempi(&mei);
         for of_measure in tempi.of_measure.values_mut() {
-            of_measure.retain_mut(|(place, _)| {
-                if let Place::On(tempo) = place {
-                    let after = ffi::get_place_of_tempo(tempo);
-                    *place = Place::After(after);
-                    // One of a reading left aside is not played.
-                    return !after.is_nan();
+            of_measure.retain_mut(|said| {
+                let Some(id) = said.id else {
+                    return true;
+                };
+                let mut after = ffi::get_place_of_tempo(id);
+                if after.is_nan() {
+                    // Of a section played by its copies alone, those have it, each under its name.
+                    let copies = ffi::get_expansion_ids_for_element(tk.pin_mut(), id);
+                    let copies: Vec<String> = serde_json::from_str(&copies).unwrap_or_default();
+                    let mut places = copies.iter().map(|copy| ffi::get_place_of_tempo(copy));
+                    after = places.find(|place| !place.is_nan()).unwrap_or(after);
                 }
-                true
+                if matches!(said.place, Place::On) {
+                    said.place = Place::After(after);
+                }
+                // One of a reading left aside is not played.
+                !after.is_nan()
             });
         }
         let midi = follow_tempi(&mut events, midi, &tempi)?;
@@ -855,16 +864,24 @@ struct Tempi<'a> {
     /// The one said before any measure.
     first: Option<f64>,
     /// Those of each measure, by its id, in the document's order.
-    of_measure: HashMap<&'a str, Vec<(Place<'a>, f64)>>,
+    of_measure: HashMap<&'a str, Vec<Said<'a>>>,
+}
+
+/// A tempo of a measure.
+struct Said<'a> {
+    place: Place,
+    bpm: f64,
+    /// The id of its element, by which Verovio knows whether it is played, and where.
+    id: Option<&'a str>,
 }
 
 /// Where a tempo of a measure is.
-enum Place<'a> {
+enum Place {
     /// That many quarter notes after the measure's start.
     After(f64),
-    /// Where what the tempo of this id is written on is: a note, a rest, a space. Verovio knows it,
-    /// a grace note being at the beat it leads to (#219).
-    On(&'a str),
+    /// Where what it is written on is: a note, a rest, a space, a beam. Verovio knows it, a grace note
+    /// being at the beat it leads to (#219).
+    On,
 }
 
 fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
@@ -928,21 +945,25 @@ fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
                 measure = node.attribute((XML, "id"));
                 if let Some((measure, bpm)) = measure.zip(between.take()) {
                     let of_measure = tempi.of_measure.entry(measure).or_default();
-                    of_measure.push((Place::After(0.), bpm));
+                    of_measure.push(Said {
+                        place: Place::After(0.),
+                        bpm,
+                        id: None,
+                    });
                 }
             }
             "tempo" => {
                 let (Some(measure), Some(bpm)) = (measure, said(node)) else {
                     continue;
                 };
-                let on = node.attribute("startid").and(node.attribute((XML, "id")));
-                let place = match (on, number(node, "tstamp")) {
-                    (Some(tempo), _) => Place::On(tempo),
+                let id = node.attribute((XML, "id"));
+                let place = match (node.attribute("startid").and(id), number(node, "tstamp")) {
+                    (Some(_), _) => Place::On,
                     (_, Some(beat)) if unit > 0. => Place::After((beat - 1.) * 4. / unit),
                     _ => Place::After(0.),
                 };
                 let of_measure = tempi.of_measure.entry(measure).or_default();
-                of_measure.push((place, bpm));
+                of_measure.push(Said { place, bpm, id });
             }
             _ => {}
         }
@@ -969,14 +990,14 @@ fn follow_tempi(events: &mut [Event], midi: Vec<u8>, tempi: &Tempi) -> Result<Ve
         let length = next.map_or(end, |next| events[next].qstamp) - start;
         let id = of_measure[0].measure_on.as_deref().unwrap_or_default();
         let mut marks: Vec<(f64, f64)> = Vec::new();
-        for (place, bpm) in tempi.of_measure.get(id).into_iter().flatten() {
-            let after = match place {
-                Place::After(quarters) => *quarters,
+        for said in tempi.of_measure.get(id).into_iter().flatten() {
+            let after = match said.place {
+                Place::After(quarters) => quarters,
                 // Not asked of Verovio.
-                Place::On(_) => 0.,
+                Place::On => 0.,
             };
             // One past the end is the next measure's.
-            marks.push((after.min(length).max(0.), *bpm));
+            marks.push((after.min(length).max(0.), said.bpm));
         }
         marks.sort_by(|a, b| a.0.total_cmp(&b.0));
         measures.push((start, marks));
@@ -3471,12 +3492,10 @@ mod tests {
             );
             let mei = document(&mei).unwrap();
             let found = tempi(&mei);
-            let places = found.of_measure["m"]
-                .iter()
-                .map(|(place, bpm)| match place {
-                    Place::After(after) => (*after, *bpm),
-                    Place::On(_) => unreachable!(),
-                });
+            let places = found.of_measure["m"].iter().map(|said| match said.place {
+                Place::After(after) => (after, said.bpm),
+                Place::On => unreachable!(),
+            });
             places.collect()
         };
         let group = |func: &str, meters: [(u8, u8); 2]| {
@@ -4028,6 +4047,200 @@ mod tests {
         assert_eq!(starts(&score), [0, 500, 1000, 2000]);
     }
 
+    /// Of two readings, the one left aside says another tempo, by its beat too.
+    #[test]
+    fn a_tempo_by_its_beat_in_a_reading_left_aside_is_not_played() {
+        let tempi = r#"<app><lem><tempo staff="1" tstamp="3" midi.bpm="60">x</tempo></lem><rdg><tempo staff="1" tstamp="2" midi.bpm="30">y</tempo></rdg></app>"#;
+        let score = played_mei(paced(&[third_named()], tempi, "120"));
+        assert_eq!(starts(&score), [0, 500, 1000, 2000]);
+    }
+
+    /// Whether it holds its notes or stands for another, and whatever beat the tempo says too.
+    #[test]
+    fn a_tempo_that_names_a_beam_is_played_from_its_first_note() {
+        let named = BEAM.replace("\"o\"", "\"b\"");
+        let tuplet = format!("<tuplet xml:id=\"b\" num=\"2\" numbase=\"2\">{BEAM}</tuplet>");
+        let stands = format!("{BEAM}{QUARTER}<beam xml:id=\"b\" sameas=\"#o\"/>{QUARTER}");
+        let holds = |what: &str| format!("{}{what}{QUARTER}", QUARTER.repeat(2));
+        let written = vec![0, 500, 1000, 1500, 2000];
+        let mut wrong = Vec::new();
+        for (name, voice, beat, wanted) in [
+            ("a beam", holds(&named), "", written.clone()),
+            ("a tuplet", holds(&tuplet), "", written.clone()),
+            ("a beat too", holds(&named), "tstamp=\"2\"", written),
+            (
+                "one that stands for another",
+                stands,
+                "",
+                vec![0, 250, 500, 1000, 1500, 2000],
+            ),
+        ] {
+            let slower =
+                format!("<tempo staff=\"1\" startid=\"#b\" {beat} midi.bpm=\"60\">x</tempo>");
+            let found = starts(&played_mei(paced(&[voice], &slower, "120")));
+            if found != wanted {
+                wrong.push((name, found));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// At another beat of its measure or of the next one, before it or after, for one voice or two.
+    #[test]
+    fn a_beam_stood_for_at_another_beat_is_heard_there_too() {
+        let g = r#"<note pname="g" oct="4" dur="4"/>"#;
+        let tremolo = r#"<fTrem xml:id="o"><note pname="d" oct="4" dur="4"/><note pname="f" oct="4" dur="4"/></fTrem>"#;
+        let graced = BEAM.replacen(
+            "<note",
+            "<note pname=\"b\" oct=\"4\" dur=\"8\" grace=\"unacc\"/><note",
+            1,
+        );
+        let next = format!(
+            "</measure><measure n=\"2\"><staff n=\"1\"><layer n=\"1\">{g}{SAME}</layer></staff></measure>"
+        );
+        let first = vec![(0, 62), (250, 65), (500, 67), (1000, 62), (1250, 65)];
+        let mut wrong = Vec::new();
+        for (name, voices, more, wanted) in [
+            (
+                "after it",
+                vec![format!("{BEAM}{g}{SAME}")],
+                "",
+                first.clone(),
+            ),
+            (
+                "before it",
+                vec![format!("{SAME}{g}{BEAM}")],
+                "",
+                first.clone(),
+            ),
+            (
+                "for two voices",
+                vec![
+                    format!("{BEAM}{g}{SAME}"),
+                    format!("<space dur=\"2\"/>{SAME}"),
+                ],
+                "",
+                first.clone(),
+            ),
+            (
+                "a tremolo",
+                vec![format!("{tremolo}{g}<fTrem sameas=\"#o\"/>")],
+                "",
+                first.clone(),
+            ),
+            // Before the beat, but on the first one of a measure: 29.3 ms, and a note struck between two
+            // ticks of the MIDI, 4.17 ms each, is on the first. The beam in the middle is the one written.
+            (
+                "with a grace note",
+                vec![format!("{SAME}{g}{graced}{g}{SAME}")],
+                "",
+                vec![
+                    (0, 71),
+                    (29, 62),
+                    (250, 65),
+                    (500, 67),
+                    (967, 71),
+                    (1000, 62),
+                    (1250, 65),
+                    (1500, 67),
+                    (1967, 71),
+                    (2000, 62),
+                    (2250, 65),
+                ],
+            ),
+            (
+                "in the next measure",
+                vec![format!("{BEAM}{g}{SAME}{g}")],
+                next.as_str(),
+                [
+                    &first[..],
+                    &[(1500, 67), (2000, 67), (2500, 62), (2750, 65)],
+                ]
+                .concat(),
+            ),
+        ] {
+            let mut score = voiced(&voices);
+            if !more.is_empty() {
+                score = score.replacen("</measure>", more, 1);
+            }
+            let score = played_mei(score);
+            let found = struck(&score);
+            if found != wanted {
+                wrong.push((name, found));
+                continue;
+            }
+            // The cursor is there too, but for the tick (4.17 ms) and the ms a grace note is cut to,
+            // which is more than `starts` lets through.
+            let (engraved, timeline) = &score;
+            for note in timeline.notes() {
+                let id = timeline.element(note).expect("its engraved note is found");
+                let there = engraved.events.iter().any(|event| {
+                    event.on.iter().any(|on| on == id) && (event.tstamp - note.on_ms).abs() < 5.2
+                });
+                assert!(there, "{name}: no cursor at {}", note.on_ms);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A beam left aside holds one that stands for another, which is left aside too or is played.
+    #[test]
+    fn what_a_beam_left_aside_holds_that_stands_for_another_is_heard() {
+        let short = r#"<beam xml:id="z"><note pname="c" oct="5" dur="16"/><note pname="e" oct="5" dur="16"/></beam>"#;
+        let holds =
+            r##"<beam xml:id="x"><beam sameas="#z"/><note pname="g" oct="5" dur="8"/></beam>"##;
+        let app = |aside: &str| {
+            format!(
+                "<app><lem><note pname=\"d\" oct=\"4\" dur=\"4\"/></lem><rdg>{aside}</rdg></app>"
+            )
+        };
+        let stands = r##"<beam sameas="#x"/>"##;
+        let mut wrong = Vec::new();
+        for (name, voices, wanted) in [
+            (
+                "left aside, twice",
+                [
+                    format!("{}{LAST}", app(&format!("{short}{holds}"))),
+                    stands.repeat(2),
+                ],
+                vec![
+                    (0, 62),
+                    (0, 72),
+                    (125, 76),
+                    (250, 79),
+                    (500, 67),
+                    (500, 72),
+                    (625, 76),
+                    (750, 79),
+                ],
+            ),
+            (
+                "played",
+                [
+                    format!("{short}<space dur=\"8\"/>{}", app(holds)),
+                    format!("<space dur=\"4\"/>{stands}"),
+                ],
+                vec![
+                    (0, 72),
+                    (125, 76),
+                    (500, 62),
+                    (500, 72),
+                    (625, 76),
+                    (750, 79),
+                ],
+            ),
+        ] {
+            let score = played_mei(voiced(&voices));
+            let found = struck(&score);
+            if found == wanted {
+                starts(&score);
+            } else {
+                wrong.push((name, found));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// The copies of a section played again have names of their own.
     #[test]
     fn a_tempo_on_a_note_is_on_it_each_time_its_section_is_played() {
@@ -4043,6 +4256,28 @@ mod tests {
         let once = [0, 500, 1000, 2000];
         let twice = [once, once.map(|at| at + 3000)].concat();
         assert_eq!(starts(&played_mei(score)), twice);
+    }
+
+    /// Of a section that expansions inside another play, Verovio keeps its copies alone.
+    #[test]
+    fn a_tempo_of_a_section_whose_copies_alone_are_played_is_played_in_each() {
+        let tempi = [(1, 120), (3, 60)].map(|(beat, bpm)| {
+            format!("<tempo staff=\"1\" tstamp=\"{beat}\" midi.bpm=\"{bpm}\">x</tempo>")
+        });
+        let ends = ["b", "c"].map(|id| {
+            format!(
+                "<section xml:id=\"{id}\"><measure><staff n=\"1\"><layer n=\"1\">{QUARTER}</layer></staff></measure></section>"
+            )
+        });
+        let score = paced(&[QUARTER.repeat(4)], &tempi.concat(), "120")
+            .replacen(
+                "<section>",
+                r##"<section><expansion plist="#e1 #e2"/><expansion xml:id="e1" plist="#a #b"/><expansion xml:id="e2" plist="#a #c"/><section xml:id="a">"##,
+                1,
+            )
+            .replacen("</section>", &format!("</section>{}</section>", ends.concat()), 1);
+        let wanted = [0, 500, 1000, 2000, 3000, 4000, 4500, 5000, 6000, 7000];
+        assert_eq!(starts(&played_mei(score)), wanted);
     }
 
     /// No one hears the one before.
