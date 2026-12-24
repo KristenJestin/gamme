@@ -13,15 +13,18 @@
 //!   while it can and moves whole when it must. How much each weighs ([`price`]) was tuned on a part of
 //!   Gamme's own pieces, and measured on the others.
 //! - **The left hand is the right one in a mirror**: everything is worked out from the thumb outwards.
-//! - **A key still held** keeps its finger while the others play.
-//! - **Nothing rather than something wrong**: more keys than fingers, a chord wider than a hand, or a
-//!   hand with more than [`MOST_NOTES`] notes has no suggestion. The rest of the piece has its own.
+//! - **A key still held** keeps its finger while the others play, as far as the hand can: a key it
+//!   cannot hold while it strikes the next ones, or with the finger written on them, is let go.
+//! - **Nothing rather than something wrong**: more keys than fingers, a chord no hand reaches, the
+//!   notes beside written fingers that are in no order of a hand, or a hand with more than
+//!   [`MOST_NOTES`] notes have no suggestion. The rest of the piece has its own.
 //!
 //! The same notes always give the same fingers: nothing here depends on anything else.
 
 use crate::timeline::{Hand, Note, Timeline};
 
-/// The most notes of one hand that are worked out: some eight times the longest of Gamme's pieces.
+/// The most notes of one hand that are worked out: more than ten times the busiest hand of Gamme's
+/// pieces.
 const MOST_NOTES: usize = 20_000;
 
 /// Notes this near, in ms, are struck together.
@@ -125,10 +128,13 @@ impl Finger {
 pub struct Place {
     /// The first note it plays there, in [`Timeline::notes`].
     pub from: usize,
-    /// The last note the hand strikes before it moves there; none for its first place.
+    /// The last note written for the hand before it moves there, one it cannot play included; none
+    /// when it plays its first note there.
     pub after: Option<usize>,
-    /// The key under each finger, the thumb first: the one the finger plays there, or the one it lies
-    /// on. None where the fingers beside it leave no key between them.
+    /// The key under each finger, the thumb first, in order and each under one finger: the first one
+    /// the finger plays there, or the one it lies on when it plays none, or only keys that another
+    /// finger has or that are past it. None where no key is left for it: between two fingers, or past
+    /// the end of the keys.
     pub keys: [Option<u8>; 5],
 }
 
@@ -259,8 +265,19 @@ fn places(
         }
     }
     for struck in &moments {
-        let moment = keys_of(notes, written, hand, struck, path.last())
-            .and_then(|keys| Moment::after(path.last(), keys, notes[struck[0]].on_ms));
+        let on_ms = notes[struck[0]].on_ms;
+        let keys = struck_keys(notes, written, hand, struck, path.last());
+        let moment = keys.and_then(|keys| {
+            let all = with_held(&keys, path.last(), on_ms);
+            let ways = in_order(&all);
+            Moment::after(path.last(), all, ways, on_ms).or_else(|| {
+                let mut ways = in_order(&keys);
+                if ways.is_empty() {
+                    ways.push(as_written(&keys));
+                }
+                Moment::after(path.last(), keys, ways, on_ms)
+            })
+        });
         match moment {
             Some(moment) => {
                 if path.is_empty() {
@@ -282,9 +299,9 @@ fn places(
     places
 }
 
-/// The keys of a moment, those `struck` and those `before` still holds, from the thumb outwards;
-/// none when no hand can strike them.
-fn keys_of(
+/// The keys of the notes `struck` together, from the thumb outwards; none when no hand can strike
+/// them.
+fn struck_keys(
     notes: &[Note],
     written: &[Option<u8>],
     hand: Hand,
@@ -318,10 +335,19 @@ fn keys_of(
         key.written = key.written.or(written[index]);
         key.notes.push(index);
     }
-    if keys.len() > 5 || width(&keys) > WIDEST {
-        return None;
+    // One voice may strike a key again that another still holds.
+    for held in before.iter().flat_map(|before| &before.keys) {
+        if let Some(key) = keys.iter_mut().find(|key| key.key == held.key) {
+            key.off_ms = key.off_ms.max(held.off_ms);
+        }
     }
-    let on_ms = notes[struck[0]].on_ms;
+    keys.sort_by_key(|key| key.pitch);
+    (keys.len() <= 5 && width(&keys) <= WIDEST).then_some(keys)
+}
+
+/// The keys `struck` and those `before` still holds, from the thumb outwards.
+fn with_held(struck: &[Key], before: Option<&Moment>, on_ms: f64) -> Vec<Key> {
+    let mut keys = struck.to_vec();
     let middle = keys.iter().map(|key| key.at).sum::<f64>() / keys.len() as f64;
     let mut held: Vec<Key> = before
         .iter()
@@ -332,7 +358,7 @@ fn keys_of(
             struck: false,
             written: None,
             notes: Vec::new(),
-            ..key.clone()
+            ..*key
         })
         .collect();
     // The nearest first: what the hand cannot hold any more is let go (the pedal keeps it).
@@ -348,7 +374,7 @@ fn keys_of(
         }
     }
     keys.sort_by_key(|key| key.pitch);
-    Some(keys)
+    keys
 }
 
 /// How far apart the outer ones of `keys` are, in white keys.
@@ -359,29 +385,27 @@ fn width(keys: &[Key]) -> f64 {
     ends.1 - ends.0
 }
 
-/// The ways to put fingers on `keys`: in the order of the hand, those written as they are.
-fn ways(keys: &[Key]) -> Vec<Fingers> {
+/// The ways to put fingers on `keys` in the order of the hand, those written as they are.
+fn in_order(keys: &[Key]) -> Vec<Fingers> {
     let kept = |fingers: &Fingers| {
         keys.iter().zip(fingers).all(|(key, finger)| {
             key.written
                 .is_none_or(|written| *finger == Some(usize::from(written) - 1))
         })
     };
-    let ways: Vec<Fingers> = (0_u8..32)
+    (0_u8..32)
         .filter(|hand| hand.count_ones() as usize == keys.len())
         .map(|hand| (0..5).filter(|f| hand & (1 << f) != 0).map(Some).collect())
         .filter(kept)
-        .collect();
-    match ways.is_empty() {
-        // One finger on two keys, or fingers that cross in a chord: the score's word is taken, and
-        // nothing is added to it.
-        true => vec![
-            keys.iter()
-                .map(|key| key.written.map(|written| usize::from(written) - 1))
-                .collect(),
-        ],
-        false => ways,
-    }
+        .collect()
+}
+
+/// The written fingers of `keys` alone, when they are in no order: one finger on two keys, or fingers
+/// that cross in a chord. The score's word is taken, and nothing is added to it.
+fn as_written(keys: &[Key]) -> Fingers {
+    keys.iter()
+        .map(|key| key.written.map(|written| usize::from(written) - 1))
+        .collect()
 }
 
 /// What two fingers cost, the second `above` the first by that many half steps, at once or in a row.
@@ -422,10 +446,15 @@ fn pair(first: usize, second: usize, above: i32, at_once: bool) -> f64 {
 }
 
 impl Moment {
-    /// The moment of `keys`, struck at `on_ms`, after `before`; none when no hand can play it.
-    fn after(before: Option<&Moment>, keys: Vec<Key>, on_ms: f64) -> Option<Self> {
-        let ways = ways(&keys);
-        // Wherever each finger may reach its key from, the fingers in the order of the hand.
+    /// The moment of `keys` played in one of `ways`, struck at `on_ms`, after `before`; none when no
+    /// hand can.
+    fn after(
+        before: Option<&Moment>,
+        keys: Vec<Key>,
+        ways: Vec<Fingers>,
+        on_ms: f64,
+    ) -> Option<Self> {
+        // Every finger may have its key at rest there, or farther than it plays with ease.
         let lowest = keys.first()?.at.floor() as i32 - 5;
         let highest = keys.last()?.at.ceil() as i32 + 2;
         let places = usize::try_from(highest - lowest + 1).ok()?;
@@ -643,7 +672,8 @@ fn settle(
     let place = |&(moment, at): &(&Moment, usize)| moment.lowest + (at % moment.places) as i32;
     let mut after = after;
     for stay in chosen.chunk_by(|a, b| place(a) == place(b)) {
-        // The key each finger plays first there.
+        // The first key each finger plays there, in order: a finger may play one another has too, or
+        // pass over it.
         let mut keys = [None; 5];
         let mut struck: Vec<usize> = Vec::new();
         for &(moment, at) in stay {
@@ -655,18 +685,32 @@ fn settle(
                 for &note in &key.notes {
                     fingers[note] = Some(Finger::Suggested(finger as u8 + 1));
                 }
-                keys[finger].get_or_insert(key.key);
+                if keys[finger].is_none() && is_free(&keys, finger, key.key, hand) {
+                    keys[finger] = Some(key.key);
+                }
             }
         }
         lie(&mut keys, place(&stay[0]), hand, played);
+        // Every moment strikes a note.
         if let Some(&from) = struck.iter().min() {
             places.push(Place { from, after, keys });
         }
-        after = struck.iter().max().copied().or(after);
+        after = struck.iter().max().copied();
     }
 }
 
-/// Lays the fingers that play nothing on the `keys` of the others, the thumb's rest at `place`: each
+/// Whether `finger` may have `key` in the order of `hand`, the other fingers on theirs.
+fn is_free(keys: &[Option<u8>; 5], finger: usize, key: u8, hand: Hand) -> bool {
+    let past = |a: u8, b: u8| match hand {
+        Hand::Right => a > b,
+        Hand::Left => a < b,
+    };
+    let mut below = keys[..finger].iter().flatten();
+    let mut above = keys[finger + 1..].iter().flatten();
+    below.all(|&other| past(key, other)) && above.all(|&other| past(other, key))
+}
+
+/// Lays the fingers that have no key on the `keys` left by the others, the thumb's rest at `place`: each
 /// on the key nearest to its own rest, the one of the two the hand plays more often in the piece
 /// (`played`, by note of the octave) when a black one is as near as makes no difference.
 fn lie(keys: &mut [Option<u8>; 5], place: i32, hand: Hand, played: &[u32; 12]) {
@@ -679,12 +723,9 @@ fn lie(keys: &mut [Option<u8>; 5], place: i32, hand: Hand, played: &[u32; 12]) {
             continue;
         }
         let rest = f64::from(place) + finger as f64;
-        let below = keys[..finger].iter().rev().flatten().next().copied();
-        let above = keys[finger + 1..].iter().flatten().next().copied();
         let away = |key: u8| (side * across(key) - rest).abs();
         keys[finger] = (0..128_u8)
-            .filter(|&key| below.is_none_or(|below| side * across(key) > side * across(below)))
-            .filter(|&key| above.is_none_or(|above| side * across(key) < side * across(above)))
+            .filter(|&key| is_free(keys, finger, key, hand))
             .filter(|&key| away(key) <= REACH)
             .min_by(|&a, &b| {
                 let near = |key: u8| (away(key) - 0.5).max(0.);
@@ -700,8 +741,9 @@ fn lie(keys: &mut [Option<u8>; 5], place: i32, hand: Hand, played: &[u32; 12]) {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use super::*;
     use crate::engraver::Engraver;
@@ -750,6 +792,19 @@ mod tests {
     fn moves(places: &[Place]) -> Vec<(usize, Option<usize>)> {
         let moves = places.iter().skip(1);
         moves.map(|place| (place.from, place.after)).collect()
+    }
+
+    /// The keys under each hand go up or down with its fingers, none under two.
+    fn assert_in_order(fingering: &Fingering) {
+        for hand in [Hand::Right, Hand::Left] {
+            for place in fingering.places(hand) {
+                let mut keys: Vec<u8> = place.keys.into_iter().flatten().collect();
+                if hand == Hand::Left {
+                    keys.reverse();
+                }
+                assert!(keys.is_sorted_by(|a, b| a < b), "{hand:?}: {place:?}");
+            }
+        }
     }
 
     const UP_AND_DOWN: [u8; 9] = [60, 62, 64, 65, 67, 65, 64, 62, 60];
@@ -836,12 +891,18 @@ mod tests {
     }
 
     #[test]
-    fn a_written_finger_is_kept_and_its_neighbours_follow_it() {
+    fn the_neighbours_of_a_written_finger_follow_it() {
+        let notes = melody(Hand::Right, &UP_AND_DOWN[..5]);
+        let fingering = Fingering::around(&notes, &[None, None, Some(1), None, None]);
+        assert_eq!(said(&fingering), "12123");
+        assert_eq!(fingering.finger(3), Some(Finger::Suggested(2)));
+    }
+
+    #[test]
+    fn a_written_finger_is_never_changed() {
         let notes = melody(Hand::Right, &UP_AND_DOWN[..5]);
         let fingering = Fingering::around(&notes, &[None, None, Some(1), None, None]);
         assert_eq!(fingering.finger(2), Some(Finger::Written(1)));
-        assert_eq!(fingering.finger(3), Some(Finger::Suggested(2)));
-        assert_eq!(said(&fingering), "12123");
 
         // Fingers no hand would choose: they stay, and no other is made up beside them.
         let chord = line(Hand::Right, &[&[60, 64, 67], &[60]]);
@@ -864,6 +925,95 @@ mod tests {
         assert_eq!(held.rfind('1'), Some(0), "{held}");
     }
 
+    /// A key held from one note to another further on, the others each let go as the next is struck.
+    fn holding(keys: &[u8], held: usize, until: usize) -> Vec<Note> {
+        let mut notes = melody(Hand::Right, keys);
+        notes[held].off_ms = until as f64 * 500.;
+        notes
+    }
+
+    #[test]
+    fn a_key_struck_again_by_another_voice_is_held_as_long_as_the_first() {
+        let keys = [60, 60, 62, 64, 65, 67, 69];
+        assert_eq!(said(&suggested(&melody(Hand::Right, &keys))), "1121234");
+        assert_eq!(said(&suggested(&holding(&keys, 0, 8))), "1123455");
+    }
+
+    #[test]
+    fn a_key_the_hand_cannot_hold_any_more_is_let_go() {
+        // From the held C, no hand has its second finger on the D an octave above.
+        let far = holding(&[60, 67, 74, 76], 0, 8);
+        let fingering = Fingering::around(&far, &[None, None, Some(2), None]);
+        assert_eq!(said(&fingering), "1423");
+        assert_eq!(fingering.places(Hand::Right).len(), 2);
+        // The thumb is written on the chord over it.
+        let mut chord = line(Hand::Right, &[&[60], &[62, 65, 69]]);
+        chord[0].off_ms = 4000.;
+        let fingering = Fingering::around(&chord, &[None, Some(1), None, None]);
+        assert_eq!(said(&fingering), "1135");
+    }
+
+    #[test]
+    fn notes_that_overlap_a_little_are_a_line_not_keys_held() {
+        let mut notes = melody(Hand::Right, &[60, 62, 64, 65, 67, 69]);
+        for note in &mut notes {
+            note.off_ms += 30.;
+        }
+        assert_eq!(said(&suggested(&notes)), "121234");
+        for note in &mut notes {
+            note.off_ms += 170.;
+        }
+        assert_eq!(said(&suggested(&notes)), "122345");
+    }
+
+    #[test]
+    fn notes_a_hair_apart_are_a_chord() {
+        // Six keys: one chord too many for a hand, or a line.
+        let apart = |ms: f64| {
+            let mut notes = line(Hand::Right, &[&[60, 62, 64, 65, 67, 69]]);
+            for (index, note) in notes.iter_mut().enumerate() {
+                note.on_ms = index as f64 * ms;
+            }
+            said(&suggested(&notes))
+        };
+        assert_eq!(apart(2.), "------");
+        assert_eq!(apart(20.), "123455");
+    }
+
+    #[test]
+    fn a_chord_is_a_tenth_at_most() {
+        assert_eq!(said(&suggested(&line(Hand::Right, &[&[60, 76]]))), "15");
+        assert_eq!(said(&suggested(&line(Hand::Right, &[&[60, 77]]))), "--");
+    }
+
+    #[test]
+    fn the_same_notes_always_have_the_same_fingers() {
+        let notes = line(
+            Hand::Left,
+            &[&[48], &[52, 55], &[50], &[53, 57], &[47], &[48, 64]],
+        );
+        let first = suggested(&notes);
+        for _ in 0..10 {
+            assert_eq!(suggested(&notes), first);
+        }
+    }
+
+    #[test]
+    fn the_keys_under_the_hand_are_in_its_order() {
+        // Four fingers on one key, then a finger past the next one.
+        let same = melody(Hand::Right, &[64, 64, 64, 64]);
+        assert_in_order(&Fingering::around(
+            &same,
+            &[Some(4), Some(3), Some(2), Some(1)],
+        ));
+        for (hand, keys) in [(Hand::Right, [60, 64, 62]), (Hand::Left, [64, 60, 62])] {
+            let passed = Fingering::around(&melody(hand, &keys), &[Some(1), Some(2), Some(3)]);
+            assert_in_order(&passed);
+            let under = passed.places(hand)[0].keys;
+            assert_eq!(under[..2], [Some(keys[0]), Some(keys[1])]);
+        }
+    }
+
     #[test]
     fn what_no_hand_plays_has_no_finger_and_stops_nothing() {
         let six = [60, 62, 64, 65, 67, 69];
@@ -876,6 +1026,10 @@ mod tests {
         assert_eq!(said(&fingering), "12------1---12");
         let places = fingering.places(Hand::Right);
         assert_eq!(moves(places), [(8, Some(7)), (12, Some(11))]);
+        // Before the first place too.
+        let first = suggested(&line(Hand::Right, &[&wide, &[60], &[62]]));
+        let places = first.places(Hand::Right);
+        assert_eq!((places[0].from, places[0].after), (3, Some(2)));
         // A finger the score writes there is still its own.
         let mut written = vec![None; notes.len()];
         written[2] = Some(1);
@@ -943,103 +1097,115 @@ mod tests {
         }
     }
 
-    /// Notes of a published piece, engraved.
-    fn published(engraver: &Engraver, name: &str) -> Option<Timeline> {
+    /// The published piece that writes the most notes.
+    const HEAVIEST: &str = "scriabin-op-8-12.mxl";
+
+    /// The published pieces with fingers the prices were tuned on, which say less than the others.
+    const TUNED_ON: [&str; 12] = [
+        "beethoven-anh-5-1.mxl",
+        "burgmuller-arabesque.mxl",
+        "czerny-recreation-3.mxl",
+        "diabelli-op-168-1.mxl",
+        "duvernoy-op-176-1.mxl",
+        "five-notes.musicxml",
+        "hands-in-turn.musicxml",
+        "handel-sarabande.mxl",
+        "krieger-menuett-a-minor.mxl",
+        "schumann-little-piece.mxl",
+        "schumann-short-study.mxl",
+        "tchaikovsky-italian-song.mxl",
+    ];
+
+    /// Those with fingers it was only measured on. A piece added since is in neither list, and is not
+    /// counted: the shares say how the computation changes, not the pieces.
+    const KEPT_APART: [&str; 9] = [
+        "brahms-op-39-15.mxl",
+        "czerny-recreation-1.mxl",
+        "duvernoy-op-176-3.mxl",
+        "joplin-magnetic-rag.mxl",
+        "kuhlau-op-55-1.mxl",
+        "lemoine-op-37-4.mxl",
+        "scarlatti-k-32.mxl",
+        "schumann-melody.mxl",
+        "steps-and-chords.musicxml",
+    ];
+
+    /// The notes of a published piece, as Verovio plays them.
+    fn published(engraver: &Engraver, name: &str) -> Timeline {
         let bytes = std::fs::read(here("pieces/scores").join(name)).unwrap();
         let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
         let score = String::from_utf8(score).unwrap();
-        if !score.contains("<fingering") && name != HEAVIEST {
-            return None;
-        }
         let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
         let timeline =
             Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
-        Some(timeline.with_fingers(&engraved.fingers))
+        timeline.with_fingers(&engraved.fingers)
     }
 
-    /// The published piece with the most notes.
-    const HEAVIEST: &str = "scriabin-op-8-12.mxl";
-
-    /// The pieces the prices were not tuned on, by the start of their names. Those with fingers but
-    /// these are the ones they were tuned on: they say less.
-    const KEPT_APART: [&str; 9] = [
-        "brahms",
-        "czerny-recreation-1",
-        "duvernoy-op-176-3",
-        "joplin",
-        "kuhlau",
-        "lemoine",
-        "scarlatti",
-        "schumann-melody",
-        "steps",
-    ];
-
-    /// How many written fingers are found again, and of how many.
-    #[derive(Clone, Copy, Debug, Default)]
-    struct Share {
-        same: u32,
-        all: u32,
-    }
-
-    impl Share {
-        fn percent(self) -> f64 {
-            100. * f64::from(self.same) / f64::from(self.all.max(1))
+    /// How many of the fingers `timeline` writes are found again with none of them told, and of how
+    /// many: of its single notes, then of its chords; once each, however often a repeat plays them.
+    fn found_again(timeline: &Timeline) -> [[u32; 2]; 2] {
+        let notes = timeline.notes();
+        let hidden = suggested(notes);
+        let shown = Fingering::of(timeline);
+        let mut found = [[0; 2]; 2];
+        let mut seen = std::collections::HashSet::new();
+        for (index, note) in notes.iter().enumerate() {
+            let Some(written) = timeline.finger(note) else {
+                continue;
+            };
+            assert_eq!(shown.finger(index), Some(Finger::Written(written)));
+            if !seen.insert(note.element) {
+                continue;
+            }
+            let chord = notes.iter().enumerate().any(|(other, it)| {
+                other != index
+                    && it.hand == note.hand
+                    && (it.on_ms - note.on_ms).abs() <= TOGETHER_MS
+            });
+            let [same, all] = &mut found[usize::from(chord)];
+            *same += u32::from(hidden.finger(index).map(Finger::number) == Some(written));
+            *all += 1;
         }
+        for fingering in [hidden, shown] {
+            assert_in_order(&fingering);
+        }
+        found
     }
 
-    /// The fingers the published pieces write are hidden, computed, and compared: once each, however
-    /// often a repeat plays them.
     #[test]
     fn the_fingers_the_published_pieces_write_are_found_as_often_as_before() {
         let cache = tempfile::tempdir().unwrap();
         let engraver = Engraver::start(Some(cache.path().join("gamme")));
-        let mut names: Vec<String> = std::fs::read_dir(here("pieces/scores"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        // Tuned on, then kept apart; single notes, then chords.
-        let mut shares = [[Share::default(); 2]; 2];
-        let mut heaviest = Duration::ZERO;
-        for name in names {
-            let Some(timeline) = published(&engraver, &name) else {
-                continue;
-            };
-            let notes = timeline.notes();
-            let start = Instant::now();
-            let fingering = suggested(notes);
-            if name == HEAVIEST {
-                heaviest = start.elapsed();
-            }
-            assert_eq!(fingering, suggested(notes), "{name}: twice the same");
-            let with_written = Fingering::of(&timeline);
-            let apart = KEPT_APART.iter().any(|start| name.starts_with(start));
-            let mut seen = std::collections::HashSet::new();
-            for (index, note) in notes.iter().enumerate() {
-                let Some(written) = timeline.finger(note) else {
-                    continue;
-                };
-                assert_eq!(with_written.finger(index), Some(Finger::Written(written)));
-                if !seen.insert(note.element) {
-                    continue;
+        // Said even when all is well: what the test captures is not shown.
+        let mut out = std::io::stderr();
+        let mut percents = Vec::new();
+        for (names, what) in [(&TUNED_ON[..], "tuned on"), (&KEPT_APART[..], "kept apart")] {
+            let mut sum = [[0; 2]; 2];
+            for name in names {
+                let found = found_again(&published(&engraver, name));
+                writeln!(out, "{name}: single notes, chords: {found:?}").unwrap();
+                for (sum, found) in sum.iter_mut().flatten().zip(found.iter().flatten()) {
+                    *sum += found;
                 }
-                let chord = notes.iter().enumerate().any(|(other, it)| {
-                    other != index
-                        && it.hand == note.hand
-                        && (it.on_ms - note.on_ms).abs() <= TOGETHER_MS
-                });
-                let share = &mut shares[usize::from(apart)][usize::from(chord)];
-                share.all += 1;
-                share.same +=
-                    u32::from(fingering.finger(index).map(Finger::number) == Some(written));
             }
+            writeln!(out, "{what}: single notes, chords: {sum:?}").unwrap();
+            percents.extend(sum.map(|[same, all]| 100. * f64::from(same) / f64::from(all)));
         }
-        let least = [[77., 77.], [60., 61.]];
-        let kept = shares.iter().flatten().zip(least.iter().flatten());
+        let heavy = published(&engraver, HEAVIEST);
+        let start = Instant::now();
+        let fingering = Fingering::of(&heavy);
+        let (took, count) = (start.elapsed(), heavy.notes().len());
+        writeln!(out, "{HEAVIEST}: {count} notes in {took:?}").unwrap();
+        assert_in_order(&fingering);
+
+        // Tuned on, then kept apart; single notes, then chords.
+        let least = [77., 77., 60., 61.];
         assert!(
-            kept.clone().all(|(share, least)| share.percent() >= *least),
-            "at least {least:?} %, found {shares:?}; the heaviest piece takes {heaviest:?}"
+            percents
+                .iter()
+                .zip(least)
+                .all(|(found, least)| *found >= least),
+            "at least {least:?} %, found {percents:?}"
         );
-        println!("{shares:?}; the heaviest piece takes {heaviest:?}");
     }
 }

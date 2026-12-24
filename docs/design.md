@@ -226,8 +226,9 @@ The screens do not show it yet: a note without a written finger has none on the 
 - **The place of the hand** is computed with the fingers: the five keys under them, and each time it
   moves, to where and after which note.
 - **A MIDI file** has suggestions too, each part going to the hand it is given.
-- **Nothing rather than something wrong**: a chord of more than five keys or too wide for a hand has no
-  suggestion, nor has a hand of more than 20 000 notes.
+- **Nothing rather than something wrong**: a chord of more than five keys or out of a hand's reach has no
+  suggestion, nor have the notes beside written fingers that are in no order of a hand, nor a hand of
+  more than 20 000 notes.
 - **How good it is** is measured on Gamme's own pieces: the fingers they write are hidden, computed and
   compared, on pieces its settings were not tuned on. About 6 in 10 are the same, in single notes as in
   chords. Another finger is not always a wrong one, as editors differ too, but some are; a test keeps
