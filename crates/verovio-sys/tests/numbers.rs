@@ -9,9 +9,6 @@ use std::time::{Duration, Instant};
 
 use verovio_sys::ffi;
 
-#[allow(clippy::all)]
-mod left;
-
 /// The score [`drawn`] gives the process it starts.
 const SCORE: &str = "VEROVIO_TEST_SCORE";
 
@@ -81,10 +78,6 @@ fn the_score_drawn_apart() {
         toolkit.as_mut(),
         resources.to_str().unwrap()
     ));
-    if std::env::var_os("LEFT").is_some() {
-        let layout = r#"{"pageWidth": 2200, "adjustPageHeight": true, "scale": 50, "breaks": "auto", "footer": "none"}"#;
-        assert!(ffi::set_options(toolkit.as_mut(), layout));
-    }
     let kind = file.extension().unwrap().to_str().unwrap();
     assert!(ffi::set_input_from(toolkit.as_mut(), kind));
     let read = ffi::load_data(toolkit.as_mut(), &score);
@@ -96,10 +89,7 @@ fn the_score_drawn_apart() {
     let pages = ffi::page_count(toolkit.as_mut()).unwrap();
     assert!(pages > 0);
     for page in 1..=pages {
-        let drawn = ffi::render_to_svg(toolkit.as_mut(), page, false).unwrap();
-        if std::env::var_os("LEFT").is_some() {
-            eprintln!("SIZE {}", drawn.len());
-        }
+        ffi::render_to_svg(toolkit.as_mut(), page, false).unwrap();
     }
     // So is what our corrections stop as it is timed (`build.rs`).
     match ffi::render_to_timemap(toolkit.as_mut(), "{}") {
@@ -108,71 +98,6 @@ fn the_score_drawn_apart() {
     };
     ffi::render_to_midi(toolkit.as_mut()).unwrap();
     ffi::get_mei(toolkit.as_mut(), "{}").unwrap();
-}
-
-/// Not a test, and here for a while (#189).
-#[test]
-#[ignore]
-fn what_is_left() {
-    let scores = left::scores();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let work = || {
-        while let Some((name, score)) =
-            scores.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-        {
-            let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("left-{name}"));
-            let _ = std::fs::remove_dir_all(&folder);
-            std::fs::create_dir_all(&folder).unwrap();
-            let file = folder.join("score.mei");
-            std::fs::write(&file, score).unwrap();
-            let said = std::fs::File::create(folder.join("said")).unwrap();
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "the_score_drawn_apart", "--nocapture"])
-                .env(SCORE, &file)
-                .env("LEFT", "1")
-                .stdout(std::process::Stdio::null())
-                .stderr(said)
-                .spawn()
-                .unwrap();
-            let started = Instant::now();
-            let how = loop {
-                match child.try_wait().unwrap() {
-                    Some(ended) if ended.success() => break None,
-                    Some(ended) => break Some(ended.to_string()),
-                    None if started.elapsed().as_secs() > 90 => {
-                        child.kill().unwrap();
-                        child.wait().unwrap();
-                        break Some("it never ended".into());
-                    }
-                    None => std::thread::sleep(Duration::from_millis(20)),
-                }
-            };
-            if name.starts_with('m') {
-                let said = std::fs::read(folder.join("said")).unwrap();
-                let said = String::from_utf8_lossy(&said);
-                let sizes: Vec<_> = said.lines().filter(|line| line.contains("SIZE")).collect();
-                let lasted = started.elapsed().as_secs();
-                println!("LEFT {name}: {sizes:?} {lasted} s");
-            }
-            if let Some(how) = how {
-                let said = std::fs::read(folder.join("said")).unwrap();
-                let said = String::from_utf8_lossy(&said);
-                let summary = said
-                    .lines()
-                    .filter(|line| line.contains("SUMMARY") || line.contains("called `"))
-                    .map(|line| line.chars().take(200).collect::<String>())
-                    .next();
-                println!("LEFT {name}: {how} {}", summary.unwrap_or_default());
-            }
-            let _ = std::fs::remove_dir_all(&folder);
-        }
-    };
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(work);
-        }
-    });
-    println!("LEFT done: {}", scores.len());
 }
 
 const NOTE: &str = "<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>";
@@ -317,10 +242,7 @@ fn a_note_after_a_silence_of_years() {
 /// Verovio counts by the first note then, which may be too short for it.
 #[test]
 fn a_score_that_does_not_say_how_it_counts() {
-    let rest = format!(
-        "<forward><duration>9000</duration></forward>{}{NOTE}",
-        placed(3)
-    );
+    let rest = format!("<forward><duration>9000</duration></forward>{}{NOTE}", placed(3));
     for (name, kind) in [("no-divisions", "quarter"), ("divisions-of-none", "breve")] {
         let score = score("", &rest)
             .replace("<divisions>1</divisions>", "")
@@ -356,10 +278,7 @@ fn a_note_of_too_many_dots() {
 fn parts_that_number_their_measures_apart() {
     let first = score("", &format!("{NOTE}</measure><measure number=\"2\">{NOTE}"));
     let part = first.find("<part id").unwrap()..first.find("</score-partwise>").unwrap();
-    for (name, numbers) in [
-        ("numbers-swapped", ["2", "1"]),
-        ("numbers-other", ["5", "6"]),
-    ] {
+    for (name, numbers) in [("numbers-swapped", ["2", "1"]), ("numbers-other", ["5", "6"])] {
         let clef = "<attributes><clef><sign>F</sign><line>4</line></clef></attributes></measure>";
         let second = first[part.clone()]
             .replace("P1", "P2")
@@ -382,8 +301,7 @@ fn notes_named_as_their_copies() {
     let notes: String = ["a", "a-rend2", "a-rend2"]
         .map(|id| NOTE.replace("<note>", &format!("<note id=\"{id}\">")))
         .concat();
-    let again =
-        "<barline location=\"right\"><repeat direction=\"backward\" times=\"6\"/></barline>";
+    let again = "<barline location=\"right\"><repeat direction=\"backward\" times=\"6\"/></barline>";
     drawn("copies", &score("", &format!("{notes}{again}")));
 }
 
@@ -410,8 +328,7 @@ fn mei(layer: &str, after: &str) -> String {
 }
 
 /// Two notes of an MEI score, named `a` and `b`.
-const PAIR: &str =
-    r#"<note xml:id="a" pname="c" oct="4" dur="4"/><note xml:id="b" pname="e" oct="4" dur="4"/>"#;
+const PAIR: &str = r#"<note xml:id="a" pname="c" oct="4" dur="4"/><note xml:id="b" pname="e" oct="4" dur="4"/>"#;
 
 #[test]
 fn a_staff_that_is_not_defined() {
@@ -469,30 +386,12 @@ fn what_stands_for_another_kind() {
 fn what_stands_for_what_stands_for_another() {
     let beam = r#"<beam xml:id="g"><note pname="c" oct="4" dur="8"/><note pname="d" oct="4" dur="8"/></beam>"#;
     let scores = [
-        (
-            "chain",
-            r##"<beam xml:id="h" sameas="#g"/><beam sameas="#h"/>"##,
-        ),
-        (
-            "chain-forward",
-            r##"<beam sameas="#h"/><beam xml:id="h" sameas="#g"/>"##,
-        ),
-        (
-            "chain-kind",
-            r##"<note xml:id="h" sameas="#g"/><note sameas="#h"/>"##,
-        ),
-        (
-            "chain-kinds",
-            r##"<beam xml:id="h" sameas="#a"/><beam sameas="#h"/>"##,
-        ),
-        (
-            "chain-nowhere",
-            r##"<beam xml:id="h" sameas="#none"/><beam sameas="#h"/>"##,
-        ),
-        (
-            "chain-rest",
-            r##"<rest xml:id="r" dur="4"/><rest xml:id="h" sameas="#r"/><rest sameas="#h"/>"##,
-        ),
+        ("chain", r##"<beam xml:id="h" sameas="#g"/><beam sameas="#h"/>"##),
+        ("chain-forward", r##"<beam sameas="#h"/><beam xml:id="h" sameas="#g"/>"##),
+        ("chain-kind", r##"<note xml:id="h" sameas="#g"/><note sameas="#h"/>"##),
+        ("chain-kinds", r##"<beam xml:id="h" sameas="#a"/><beam sameas="#h"/>"##),
+        ("chain-nowhere", r##"<beam xml:id="h" sameas="#none"/><beam sameas="#h"/>"##),
+        ("chain-rest", r##"<rest xml:id="r" dur="4"/><rest xml:id="h" sameas="#r"/><rest sameas="#h"/>"##),
     ];
     all_drawn(&scores.map(|(name, what)| (name, mei(&format!("{PAIR}{beam}{what}"), ""))));
 }
@@ -503,24 +402,14 @@ fn meters_of_no_unit() {
     let mut scores = Vec::new();
     for func in ["mixed", "interchanging", "alternating"] {
         for (name, meters) in [
-            (
-                "sign",
-                r#"<meterSig count="3" unit="4"/><meterSig sym="cut"/>"#,
-            ),
+            ("sign", r#"<meterSig count="3" unit="4"/><meterSig sym="cut"/>"#),
             ("signs", r#"<meterSig sym="common"/><meterSig sym="cut"/>"#),
-            (
-                "count",
-                r#"<meterSig count="3"/><meterSig count="6" unit="8"/>"#,
-            ),
+            ("count", r#"<meterSig count="3"/><meterSig count="6" unit="8"/>"#),
             ("nothing", "<meterSig/><meterSig/>"),
-            (
-                "zero",
-                r#"<meterSig count="3" unit="0"/><meterSig count="3" unit="4"/>"#,
-            ),
+            ("zero", r#"<meterSig count="3" unit="0"/><meterSig count="3" unit="4"/>"#),
         ] {
             let group = format!("<scoreDef><meterSigGrp func=\"{func}\">{meters}</meterSigGrp>");
-            let score =
-                mei(PAIR, "").replace("<scoreDef meter.count=\"4\" meter.unit=\"4\">", &group);
+            let score = mei(PAIR, "").replace("<scoreDef meter.count=\"4\" meter.unit=\"4\">", &group);
             scores.push((format!("meter-{func}-{name}"), score));
         }
     }
@@ -543,27 +432,12 @@ fn what_is_placed_on_a_group() {
     let mut scores = Vec::new();
     for (group, at) in [("tremolo", "t"), ("graces", "g")] {
         for (name, what) in [
-            (
-                "pedal",
-                format!("<pedal dir=\"down\" staff=\"1\" startid=\"#{at}\"/>"),
-            ),
-            (
-                "harm",
-                format!("<harm staff=\"1\" startid=\"#{at}\">C</harm>"),
-            ),
-            (
-                "dynam",
-                format!("<dynam staff=\"1\" startid=\"#{at}\">p</dynam>"),
-            ),
-            (
-                "fermata",
-                format!("<fermata staff=\"1\" startid=\"#{at}\"/>"),
-            ),
+            ("pedal", format!("<pedal dir=\"down\" staff=\"1\" startid=\"#{at}\"/>")),
+            ("harm", format!("<harm staff=\"1\" startid=\"#{at}\">C</harm>")),
+            ("dynam", format!("<dynam staff=\"1\" startid=\"#{at}\">p</dynam>")),
+            ("fermata", format!("<fermata staff=\"1\" startid=\"#{at}\"/>")),
             ("slur", format!("<slur startid=\"#{at}\" endid=\"#b\"/>")),
-            (
-                "hairpin",
-                format!("<hairpin form=\"cres\" startid=\"#first-a\" endid=\"#{at}\"/>"),
-            ),
+            ("hairpin", format!("<hairpin form=\"cres\" startid=\"#first-a\" endid=\"#{at}\"/>")),
         ] {
             scores.push((format!("{group}-{name}"), mei(&layer, &what)));
         }
@@ -602,11 +476,7 @@ fn a_direction_that_goes_on_to_none() {
 #[test]
 fn a_beam_over_what_has_no_duration() {
     let layer = format!("<clef xml:id=\"c\" shape=\"G\" line=\"2\"/>{PAIR}");
-    let scores = [
-        ("beam-clef", "#c #a #b"),
-        ("beam-measure-of", "#m #a #b"),
-        ("beam-staff", "#a #s #b"),
-    ];
+    let scores = [("beam-clef", "#c #a #b"), ("beam-measure-of", "#m #a #b"), ("beam-staff", "#a #s #b")];
     all_drawn(&scores.map(|(name, plist)| {
         let beam = format!("<beamSpan startid=\"#a\" endid=\"#b\" plist=\"{plist}\"/>");
         let score = mei(&layer, &beam)
@@ -619,9 +489,7 @@ fn a_beam_over_what_has_no_duration() {
 #[test]
 fn a_hairpin_of_no_length() {
     let hairpin = |form: &str| {
-        format!(
-            "<hairpin form=\"{form}\" niente=\"true\" staff=\"1\" startid=\"#a\" endid=\"#a\" startho=\"0\" endho=\"0\"/><hairpin form=\"{form}\" niente=\"true\" staff=\"1\" tstamp=\"2\" tstamp2=\"0m+2\"/>"
-        )
+        format!("<hairpin form=\"{form}\" niente=\"true\" staff=\"1\" startid=\"#a\" endid=\"#a\" startho=\"0\" endho=\"0\"/><hairpin form=\"{form}\" niente=\"true\" staff=\"1\" tstamp=\"2\" tstamp2=\"0m+2\"/>")
     };
     all_drawn(&[
         ("hairpin-opens", mei(PAIR, &hairpin("cres"))),
@@ -632,18 +500,14 @@ fn a_hairpin_of_no_length() {
 /// Placed on what is no place in a measure, or almost where it starts.
 #[test]
 fn what_starts_nowhere_or_ends_at_once() {
-    let whole = |after: &str| mei(PAIR, after).replace("<measure n", "<measure xml:id=\"m\" n");
+    let whole = |after: &str| {
+        mei(PAIR, after).replace("<measure n", "<measure xml:id=\"m\" n")
+    };
     let hairpin = |form: &str| {
         let of = |end: &str| {
-            format!(
-                "<hairpin form=\"{form}\" niente=\"true\" staff=\"1\" tstamp=\"2.5\" tstamp2=\"0m+2.{end}\"/>"
-            )
+            format!("<hairpin form=\"{form}\" niente=\"true\" staff=\"1\" tstamp=\"2.5\" tstamp2=\"0m+2.{end}\"/>")
         };
-        whole(
-            &["5005", "501", "502", "505", "51", "52", "55"]
-                .map(of)
-                .concat(),
-        )
+        whole(&["5005", "501", "502", "505", "51", "52", "55"].map(of).concat())
     };
     all_drawn(&[
         ("reh-measure", whole("<reh startid=\"#m\">A</reh>")),
@@ -672,21 +536,14 @@ fn a_beam_over_nothing_it_can_join() {
 #[test]
 fn an_ossia_of_no_layer() {
     let ossia = "<ossia><oStaff n=\"1\"/></ossia>";
-    let with = format!(
-        "<ossia><oStaff n=\"1\"/><staff n=\"1\"><layer n=\"1\">{PAIR}</layer></staff></ossia>"
-    );
+    let with = format!("<ossia><oStaff n=\"1\"/><staff n=\"1\"><layer n=\"1\">{PAIR}</layer></staff></ossia>");
     let notes = r#"<layer n="1"><note pname="c" oct="4" dur="2"/></layer>"#;
-    let hidden = format!(
-        "<ossia><staff n=\"1\">{notes}</staff><oStaff n=\"1\" visible=\"false\">{notes}</oStaff></ossia>"
-    );
+    let hidden = format!("<ossia><staff n=\"1\">{notes}</staff><oStaff n=\"1\" visible=\"false\">{notes}</oStaff></ossia>");
     all_drawn(&[
         ("ossia-alone", mei(PAIR, ossia)),
         ("ossia-beside", mei(PAIR, &with)),
         ("ossia-hidden", mei(PAIR, &hidden)),
-        (
-            "ossia-shown",
-            mei(PAIR, &hidden.replace(" visible=\"false\"", "")),
-        ),
+        ("ossia-shown", mei(PAIR, &hidden.replace(" visible=\"false\"", ""))),
     ]);
 }
 
