@@ -6048,9 +6048,9 @@ mod tests {
         assert_eq!(about, Some(expected));
     }
 
-    /// A minute of sixty-four notes a second, on both hands.
+    /// Half a minute of sixty-four notes a second, on both hands.
     fn dense() -> Timeline {
-        let notes = (0..480_u32).flat_map(|at| {
+        let notes = (0..240_u32).flat_map(|at| {
             let keys = [(Hand::Right, 72), (Hand::Left, 40)];
             let keys = keys.into_iter().flat_map(move |(hand, key)| {
                 (0..4_u8).map(move |finger| (hand, key + finger * 2 + (at % 2) as u8))
@@ -6066,16 +6066,15 @@ mod tests {
                 element: None,
             })
         });
-        let measures = (0..30).map(|at| f64::from(at) * MEASURE).collect();
-        Timeline::new(notes.collect(), measures, 60_000.)
+        let measures = (0..15).map(|at| f64::from(at) * MEASURE).collect();
+        Timeline::new(notes.collect(), measures, 30_000.)
     }
 
-    /// How long the window takes for each key of [`dense`], its sessions recorded or not, on average
-    /// and at worst.
+    /// How long the window takes for each key of [`dense`], its sessions recorded or not.
     fn keys_of_a_dense_piece(
         cx: &mut TestAppContext,
         recorded: bool,
-    ) -> (Table<'_>, Duration, Duration) {
+    ) -> (Table<'_>, Vec<Duration>) {
         let mut table = Table::open_on(cx, &[], true, dense());
         table.click("rail-leave");
         let transport = table.transport();
@@ -6087,54 +6086,65 @@ mod tests {
         table.press("space");
         table.tick();
         let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
-        let (mut all, mut worst) = (Duration::ZERO, Duration::ZERO);
+        let mut took = Vec::new();
         for (at, chord) in timeline.notes().chunks(8).enumerate() {
             table.go_to(chord[0].on_ms);
             for note in chord {
                 let began = Instant::now();
                 table.strike(note.key);
-                let took = began.elapsed();
-                all += took;
-                worst = worst.max(took);
+                took.push(began.elapsed());
             }
             if at % 16 == 0 {
                 table.tick();
             }
         }
-        let count = timeline.notes().len() as u32;
-        (table, all / count, worst)
+        (table, took)
     }
 
-    #[gpui_kit::test]
-    fn a_dense_piece_is_played_as_fast_while_it_is_recorded_on_a_disk_that_hangs(
-        cx: &mut TestAppContext,
-        other: &mut TestAppContext,
-    ) {
-        let (_, plain, plain_worst) = keys_of_a_dense_piece(cx, false);
-        // Another window that never gives its turn: nothing can be written.
+    /// [`keys_of_a_dense_piece`], recorded on a disk that hangs: another window never gives its turn,
+    /// and nothing can be written before the end. All that was judged is recorded by then.
+    fn keys_recorded(cx: &mut TestAppContext) -> Vec<Duration> {
         let hangs = tempfile::tempdir().unwrap();
         SESSIONS.set(Some(hangs.path().to_owned()));
         let turn = std::fs::File::open(hangs.path()).unwrap();
         turn.lock().unwrap();
-        let (mut table, told, told_worst) = keys_of_a_dense_piece(other, true);
+        let (mut table, took) = keys_of_a_dense_piece(cx, true);
         turn.unlock().unwrap();
         let transport = table.transport();
         let said = transport.read_with(table.cx, |t, _| t.judged().unwrap().1.len());
         let sessions = table.sessions_played();
         SESSIONS.set(None);
         let kept: usize = sessions.iter().map(|it| it.notes.len()).sum();
+        assert_eq!(kept, said);
+        took
+    }
+
+    #[gpui_kit::test]
+    fn a_dense_piece_is_played_as_fast_while_it_is_recorded_on_a_disk_that_hangs(
+        first: &mut TestAppContext,
+        second: &mut TestAppContext,
+        third: &mut TestAppContext,
+        fourth: &mut TestAppContext,
+    ) {
+        // Neither has the best of the order: what the machine does meanwhile is for both.
+        let mut plain = keys_of_a_dense_piece(first, false).1;
+        let mut told = keys_recorded(second);
+        told.extend(keys_recorded(third));
+        plain.extend(keys_of_a_dense_piece(fourth, false).1);
+        // On average, the slowest in a hundred, and at worst.
+        let figures = |took: &mut Vec<Duration>| {
+            took.sort_unstable();
+            let mean = took.iter().sum::<Duration>() / took.len() as u32;
+            (mean, took[took.len() * 99 / 100], took[took.len() - 1])
+        };
+        let (plain, told) = (figures(&mut plain), figures(&mut told));
         // Past the harness, which keeps what a test that passes prints.
         let mut out = std::io::stderr();
         let line = format!(
-            "sessions: a key of a dense piece takes {plain:?} (at worst {plain_worst:?}), \
-             recorded {told:?} ({told_worst:?})\n"
+            "sessions: a key of a dense piece takes (mean, 99 %, worst) {plain:?}, recorded {told:?}\n"
         );
         std::io::Write::write_all(&mut out, line.as_bytes()).unwrap();
-        assert_eq!(kept, said);
-        assert!(
-            told < plain + Duration::from_millis(1),
-            "{told:?}, {plain:?}"
-        );
+        assert!(told.0 < plain.0 + Duration::from_millis(1), "{line}");
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
