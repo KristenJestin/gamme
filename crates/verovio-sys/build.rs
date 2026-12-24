@@ -82,6 +82,8 @@ const CORRECTED: [(&str, &[(&str, &str)]); 21] = [
         "src/view_control.cpp",
         &[
             DRAWN_WITH,
+            HAIRPIN_OPENED,
+            HAIRPIN_CLOSED,
             SLIDE_TO_A_SIGN,
             SLIDE_PAST_A_SIGN,
         ],
@@ -1988,6 +1990,17 @@ const SIGN_OF_A_GROUP: (&str, &str) = (
 const COUNT_OF_NO_UNIT: (&str, &str) = (
     "meterSig, meterSig->GetUnit(), staff, fontName)",
     "meterSig, meterSig->HasUnit() ? meterSig->GetUnit() : 0, staff, fontName)",
+);
+
+/// A hairpin from or to nothing (`@niente`) was divided by its length, which may be none (#189).
+const HAIRPIN_OPENED: (&str, &str) = (
+    "startY = unit * endY / (x2 - x1) / 2;",
+    "startY = unit * endY / ((x2 == x1) ? 1 : x2 - x1) / 2;",
+);
+
+const HAIRPIN_CLOSED: (&str, &str) = (
+    "endY = unit * startY / (x2 - x1) / 2;",
+    "endY = unit * startY / ((x2 == x1) ? 1 : x2 - x1) / 2;",
 );
 
 /// A glissando to a note with an accidental ends before it, then goes on until it is past it: for ever,
