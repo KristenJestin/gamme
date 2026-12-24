@@ -1022,11 +1022,15 @@ mod tests {
         line(Hand::Right, &chords)
     }
 
-    /// Five neighbours, then five an octave higher.
+    /// Five neighbours, then five an octave higher, which their first chord says.
     fn two_places() -> Timeline {
-        tune(&[
-            60, 62, 64, 65, 67, 65, 64, 62, 72, 74, 76, 77, 79, 77, 76, 74,
-        ])
+        let first = [60, 62, 64, 65, 67, 65, 64, 62].map(|key| vec![key]);
+        let then = [74, 76, 77, 79, 77, 76, 74].map(|key| vec![key]);
+        let chord = [vec![72, 76, 79]];
+        let chords = first.into_iter().chain(chord).chain(then);
+        let chords: Vec<Vec<u8>> = chords.collect();
+        let chords: Vec<&[u8]> = chords.iter().map(Vec::as_slice).collect();
+        line(Hand::Right, &chords)
     }
 
     fn asks(at_ms: f64, stretches: &Stretches) -> Asks<'_> {
@@ -1053,11 +1057,11 @@ mod tests {
         hands.frame(asks, timeline).pop().expect("a hand")
     }
 
-    /// Where the middle finger is, which goes with the hand.
+    /// Where the hand is: the middle of its outline.
     fn middle(drawn: &Drawn) -> f32 {
-        let numbers = drawn.frame.numbers.iter();
-        let mut own = numbers.filter(|number| number.finger == 3);
-        own.next().expect("the middle finger").at[0]
+        let line = &drawn.frame.line;
+        assert!(!line.is_empty(), "a hand is drawn");
+        line.iter().map(|point| point[0]).sum::<f32>() / line.len() as f32
     }
 
     #[test]

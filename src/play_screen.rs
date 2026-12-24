@@ -10287,7 +10287,7 @@ mod tests {
         assert_eq!(
             table.label("play-line"),
             "First C right of the middle, left of two black keys. \
-             Then one finger on each white key, up to your little finger on G."
+             Then the others as the hand shows, up to your little finger on G."
         );
         assert_eq!(table.label("play-back"), "Home");
         assert_eq!(table.label("play-step"), "Step 1 of 8");
@@ -10357,7 +10357,7 @@ mod tests {
             let (tips, plates) = hands_written();
             assert_eq!((tips.is_empty(), plates == 0), (!shown, !shown));
             let line = table.label("play-line");
-            assert_eq!(line.contains("one finger on each"), shown, "{line}");
+            assert_eq!(line.contains("as the hand shows"), shown, "{line}");
             assert_eq!(config::read(&config).unwrap().hands, shown);
         }
         assert_eq!(fingers_written(), with_suggestions);
@@ -10425,8 +10425,12 @@ mod tests {
             table.strike(72 + (beat % 4) as u8);
             table.tick();
         }
-        table.go_to(last.on_ms + 100.);
-        table.settle();
+        table.go_to(last.on_ms + 20.);
+        // Its frames alone: more time would take the piece to its end.
+        for _ in 0..3 {
+            table.cx.update(|window, _| window.refresh());
+            table.cx.run_until_parked();
+        }
         assert!(table.playing());
         let played = table.screen.read_with(table.cx, |screen, _| {
             let drawn = &screen.hands_over.as_ref().expect("the hands").drawn[0];
@@ -10616,7 +10620,11 @@ mod tests {
         table.click("hands-both");
         assert_eq!(table.played(), (Playing::Both, 100, None));
         assert_eq!(table.label("play-sentence"), "You play both hands");
+        let line = table.label("play-line");
+        assert!(line.starts_with("Put both hands on their keys."), "{line}");
+        table.show_the_hands(false);
         assert!(table.label("play-line").starts_with("Press Start."));
+        table.show_the_hands(true);
         assert_eq!(table.label("transport-play"), "Start");
         assert_eq!(table.label("play-points"), "0 points");
         assert!(!table.has("play-tries") && !table.has("play-step"));
