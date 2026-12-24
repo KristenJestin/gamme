@@ -77,15 +77,39 @@ impl Locks {
         }
     }
 
-    /// Whether the session in `path` is still recorded: the window that began it, whose process its name
-    /// says, holds it locked. None when that cannot be known.
+    /// Whether the session in `path`, read just before, is still recorded: the window that began it,
+    /// whose process its name says, holds it locked. None when that cannot be known.
     pub fn is_recording(&self, path: &Path) -> Option<bool> {
-        let held = self.held.as_ref()?;
-        let process = path.file_name()?.to_str()?.split('-').nth(1)?;
-        let inode = fs::metadata(path).ok()?.ino();
-        let is_held = held.contains(&(inode, process.parse().ok()?));
-        (is_held || self.all).then_some(is_held)
+        self.is_recording_by(path, Self::now)
     }
+
+    /// The same, `now` looking at the locks again: the session may have begun since these were.
+    fn is_recording_by(&self, path: &Path, now: impl FnOnce() -> Self) -> Option<bool> {
+        let process = path.file_name()?.to_str()?.split('-').nth(1)?;
+        let process: u32 = process.parse().ok()?;
+        let lock = (fs::metadata(path).ok()?.ino(), process);
+        let is_held = |locks: &Self| Some(locks.held.as_ref()?.contains(&lock));
+        if is_held(self) == Some(true) {
+            return Some(true);
+        }
+        // Before the locks: a window locks its file after it opens it, and closes it after it unlocks it.
+        let is_open = is_open(path, process);
+        let now = now();
+        if is_held(&now)? {
+            return Some(true);
+        }
+        (now.all && !is_open).then_some(false)
+    }
+}
+
+/// Whether `process` has the file `path` open, as far as the system lets it be seen.
+fn is_open(path: &Path, process: u32) -> bool {
+    let Ok(path) = path.canonicalize() else {
+        return false;
+    };
+    let open = fs::read_dir(format!("/proc/{process}/fd"));
+    let mut open = open.into_iter().flatten().filter_map(Result::ok);
+    open.any(|file| fs::read_link(file.path()).is_ok_and(|it| it == path))
 }
 
 /// `1: FLOCK  ADVISORY  WRITE 1234 103:02:5678 0 EOF`: the process, then the device and the inode. One
@@ -311,7 +335,11 @@ mod tests {
             (Some(ours.clone()), true, Some(true)),
             (Some(ours), false, Some(true)),
         ] {
-            assert_eq!(Locks { held, all }.is_recording(&path), told);
+            let locks = || Locks {
+                held: held.clone(),
+                all,
+            };
+            assert_eq!(locks().is_recording_by(&path, locks), told);
         }
     }
 
