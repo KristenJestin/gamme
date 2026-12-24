@@ -4046,6 +4046,44 @@ mod tests {
         assert_eq!(starts(&score), [0, 500, 1500, 2500]);
     }
 
+    /// Four quarters, the third one named.
+    fn third_named() -> String {
+        let third = r#"<note xml:id="t" pname="c" oct="4" dur="4"/>"#;
+        format!("{}{third}{QUARTER}", QUARTER.repeat(2))
+    }
+
+    #[test]
+    fn a_tempo_of_a_reading_left_aside_is_not_played() {
+        let tempi = r##"<app><lem><tempo staff="1" startid="#t" midi.bpm="60">x</tempo></lem><rdg><tempo staff="1" startid="#t" midi.bpm="30">y</tempo></rdg></app>"##;
+        let score = played_mei(paced(&[third_named()], tempi, "120"));
+        assert_eq!(starts(&score), [0, 500, 1000, 2000]);
+    }
+
+    /// Verovio looks at the beat only when there is no such note.
+    #[test]
+    fn a_tempo_that_names_a_note_and_a_beat_is_on_the_note() {
+        let tempi = r##"<tempo staff="1" startid="#t" tstamp="2" midi.bpm="60">x</tempo>"##;
+        let score = played_mei(paced(&[third_named()], tempi, "120"));
+        assert_eq!(starts(&score), [0, 500, 1000, 2000]);
+    }
+
+    /// The copies of a section played again have names of their own.
+    #[test]
+    fn a_tempo_on_a_note_is_on_it_each_time_its_section_is_played() {
+        let tempi = r##"<tempo staff="1" startid="#t" midi.bpm="60">x</tempo>"##;
+        let first = r#"<tempo staff="1" tstamp="1" midi.bpm="120">x</tempo>"#;
+        let score = paced(&[third_named()], &format!("{first}{tempi}"), "120")
+            .replacen(
+                "<section>",
+                r##"<section><expansion plist="#s #s"/><section xml:id="s">"##,
+                1,
+            )
+            .replacen("</section>", "</section></section>", 1);
+        let once = [0, 500, 1000, 2000];
+        let twice = [once, once.map(|at| at + 3000)].concat();
+        assert_eq!(starts(&played_mei(score)), twice);
+    }
+
     /// No one hears the one before.
     #[test]
     fn a_tempo_that_cannot_be_played_is_let_through_when_the_first_beat_has_another() {
