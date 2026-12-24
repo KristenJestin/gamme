@@ -5973,24 +5973,65 @@ mod tests {
 
     #[gpui_kit::test]
     fn what_was_just_played_is_written_as_the_app_quits(cx: &mut TestAppContext) {
+        let (folder, turn) = held();
         let mut table = off_the_ladder(cx).recorded();
         table.strike(60);
-        table.cx.simulate_close();
-        table.quit();
-        assert_eq!(soon(&table.sessions(), &table.id), 1);
+        let id = table.id.clone();
+        assert_eq!(kept_at_the_quit(table.cx, &folder, turn, &id), [1]);
+    }
+
+    /// A piece left and the next one, both just played.
+    #[gpui_kit::test]
+    fn two_sessions_not_written_yet_are_as_the_app_quits(cx: &mut TestAppContext) {
+        let (folder, turn) = held();
+        let mut table = off_the_ladder(cx).recorded();
+        table.strike(60);
+        let mut table = table.recorded();
+        table.strike(60);
+        let id = table.id.clone();
+        assert_eq!(kept_at_the_quit(table.cx, &folder, turn, &id), [1, 1]);
+    }
+
+    /// A folder for the sessions, another window having its turn there: what is played from now on
+    /// is not written until it lets go.
+    fn held() -> (tempfile::TempDir, std::fs::File) {
+        let folder = tempfile::tempdir().unwrap();
+        let turn = std::fs::File::open(folder.path()).unwrap();
+        turn.lock().unwrap();
+        SESSIONS.set(Some(folder.path().to_owned()));
+        (folder, turn)
+    }
+
+    /// The app quits, the other window letting go of its turn a moment later: how many notes each
+    /// session of `id` has at once.
+    fn kept_at_the_quit(
+        cx: &mut VisualTestContext,
+        folder: &tempfile::TempDir,
+        turn: std::fs::File,
+        id: &str,
+    ) -> Vec<usize> {
+        SESSIONS.set(None);
+        let store = sessions::Store::at(folder.path().to_owned());
+        assert!(store.past(id, None, |ms| ms).unwrap().sessions.is_empty());
+        let turn = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            turn.unlock().unwrap();
+        });
+        // As [`Table::quit`].
+        cx.executor().set_block_on_ticks(1000..=1000);
+        cx.cx.update(|cx| cx.shutdown());
+        let past = store.past(id, None, |ms| ms).unwrap().sessions;
+        let notes = past.iter().map(|it| store.session(id, &it.name));
+        let notes = notes.map(|it| it.unwrap().notes.len()).collect();
+        turn.join().unwrap();
+        notes
     }
 
     /// The piece goes with the window, before the app quits.
     #[gpui_kit::test]
     fn what_was_just_played_is_written_as_the_window_is_closed(cx: &mut TestAppContext) {
-        // Another window has its turn for a moment: what is written is not at once.
-        let folder = tempfile::tempdir().unwrap();
-        let turn = std::fs::File::open(folder.path()).unwrap();
-        turn.lock().unwrap();
-        SESSIONS.set(Some(folder.path().to_owned()));
+        let (folder, turn) = held();
         let mut table = off_the_ladder(cx).recorded();
-        let store = table.sessions();
-        SESSIONS.set(None);
         table.strike(60);
         table.cx.simulate_close();
         let left = table.transport().downgrade();
@@ -6000,15 +6041,7 @@ mod tests {
         // What was let go is freed as an update ends, not before.
         cx.update(|_, _| {});
         assert!(left.upgrade().is_none(), "the piece is gone");
-        let turn = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            turn.unlock().unwrap();
-        });
-        cx.executor().set_block_on_ticks(1000..=1000);
-        cx.cx.update(|cx| cx.shutdown());
-        let sessions = store.past(&id, None, |ms| ms).unwrap().sessions.len();
-        assert_eq!(sessions, 1, "the app quit before it was written");
-        turn.join().unwrap();
+        assert_eq!(kept_at_the_quit(cx, &folder, turn, &id), [1]);
     }
 
     /// Struck long before the first note, it is no key of the step: it is played all the same.

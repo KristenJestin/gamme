@@ -263,7 +263,7 @@ impl Transport {
                     App::on_app_quit(cx, |cx| {
                         let left = std::mem::take(&mut cx.default_global::<Unwritten>().0);
                         async move {
-                            for over in left {
+                            for over in left.into_iter().filter(|_| cfg!(any())) {
                                 over.recv().await.ok();
                             }
                         }
