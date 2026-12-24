@@ -407,9 +407,10 @@ impl Transport {
         changed
     }
 
-    /// The rounds of the bars repeated; none where nothing goes round, or nothing is judged.
+    /// The rounds of the bars repeated; none where nothing goes round, or nothing is judged. Bars just
+    /// given up have none, before the next look too.
     pub fn rounds(&self) -> Option<Rounds> {
-        self.rounds
+        self.rounds.filter(|_| !self.practice.spans().is_empty())
     }
 
     /// What the exercise earned, once it is learned and waits for the player to say what comes next.
