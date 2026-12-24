@@ -10351,6 +10351,34 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_run_started_in_the_middle_of_the_piece_shows_no_best(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.screen.update(table.cx, |screen, _| {
+            screen.progress.best = [(100, 1)].into();
+        });
+        on_his_own(&mut table, Playing::Both);
+        let best = Some(play_view::Best::Of(1));
+        assert_eq!(best_shown(&mut table), best);
+        // Sent there and back before anything is played, the piece can still be played whole.
+        table.clock().seek_ms(4. * MEASURE);
+        table.tick();
+        table.clock().seek_ms(0.);
+        table.tick();
+        assert_eq!(best_shown(&mut table), best);
+        table.clock().seek_ms(4. * MEASURE);
+        table.press("space");
+        table.tick();
+        assert_eq!(
+            best_shown(&mut table),
+            None,
+            "it cannot be beaten from there"
+        );
+        table.go_to(4. * MEASURE + 500.);
+        table.strike(73);
+        assert_eq!(best_shown(&mut table), None);
+    }
+
+    #[gpui_kit::test]
     fn what_a_step_earned_stays_though_the_piano_is_unplugged(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
         table.pass_the_step();

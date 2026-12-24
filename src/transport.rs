@@ -1156,9 +1156,11 @@ mod tests {
         size,
     };
 
-    use super::{Ended, REFRESH, REWORK_SPEEDS, Sound, Stage, Transport, sound_text};
+    use super::{Counted, Ended, REFRESH, REWORK_SPEEDS, Sound, Stage, Transport, sound_text};
     use crate::clock::Clock;
+    use crate::coach::Drive;
     use crate::judge::Grade;
+    use crate::ladder::Step;
     use crate::midi_in::{MidiIn, Played};
     use crate::midi_out::testing::FakePorts;
     use crate::piano::Hands;
@@ -1166,6 +1168,7 @@ mod tests {
     use crate::practice::{Choice, Playing, Practice};
     use crate::progress::{self, Outcome, Run};
     use crate::run_end::{Faults, Summary, rework};
+    use crate::sessions;
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::timeline::{Hand, Note, PartHand, Timeline};
     use crate::wall_clock::WallClock;
@@ -1284,9 +1287,6 @@ mod tests {
         audio: Arc<dyn Audio>,
         hand: fn(usize) -> Hand,
     ) -> (Entity<Transport>, &mut VisualTestContext) {
-        cx.update(|cx| {
-            gpui_design_system::init(Identity::new("Gamme"), cx);
-        });
         let notes = (0..NOTES)
             .map(|n| Note {
                 key: 60 + n as u8,
@@ -1300,6 +1300,18 @@ mod tests {
             })
             .collect();
         let timeline = Timeline::new(notes, vec![0., 2500.], NOTES as f64 * 500.);
+        transport_playing(cx, audio, timeline)
+    }
+
+    /// [`transport_on`], of another piece.
+    fn transport_playing(
+        cx: &mut TestAppContext,
+        audio: Arc<dyn Audio>,
+        timeline: Timeline,
+    ) -> (Entity<Transport>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_design_system::init(Identity::new("Gamme"), cx);
+        });
         let player = Player::new(
             timeline,
             PathBuf::new(),
@@ -1326,7 +1338,8 @@ mod tests {
         view.update(cx, |t, cx| t.set_speed(75, cx));
     }
 
-    fn struck(key: u8) -> Played {
+    /// `key` struck now, where `clock` stands.
+    fn struck(_: &Clock, key: u8) -> Played {
         Played {
             key,
             velocity: 90,
@@ -1351,7 +1364,7 @@ mod tests {
             wall.tick_at(&clock, start + Duration::from_millis(100));
             assert_eq!(clock.snapshot().position_us, 75_000);
             // The first note, at 0, struck there: 100 ms late, not 75.
-            t.key(struck(60), cx);
+            t.key(struck(&clock, 60), cx);
             let run = t.judge.as_ref().unwrap().run().judgements();
             assert_eq!(run.len(), 1);
             assert_eq!(run[0].note, Some(0));
@@ -1380,7 +1393,7 @@ mod tests {
                 go_to(n * 500);
                 // One note of ten is missed.
                 if n != 5 {
-                    t.key(struck(60 + n as u8), cx);
+                    t.key(struck(&clock, 60 + n as u8), cx);
                 }
             }
             go_to(NOTES * 500);
@@ -1419,7 +1432,7 @@ mod tests {
             let mut midway = Some(midway);
             for n in 0..NOTES {
                 go_to(n * 500);
-                t.key(struck(60 + n as u8), cx);
+                t.key(struck(&clock, 60 + n as u8), cx);
                 if n == NOTES / 2 {
                     midway.take().unwrap()(t, &clock);
                 }
@@ -1464,7 +1477,7 @@ mod tests {
         for n in first..NOTES {
             go_to(&clock, n * 500);
             if n + 1 < NOTES {
-                t.key(struck(60 + n as u8), cx);
+                t.key(struck(&clock, 60 + n as u8), cx);
             }
         }
     }
@@ -1886,9 +1899,10 @@ mod tests {
 
     /// Goes to each of `notes` and strikes it.
     fn play_notes(t: &mut Transport, notes: std::ops::Range<usize>, cx: &mut Context<Transport>) {
+        let clock = t.player.clock.clone();
         for n in notes {
-            go_to(&t.player.clock, n * 500);
-            t.key(struck(60 + n as u8), cx);
+            go_to(&clock, n * 500);
+            t.key(struck(&clock, 60 + n as u8), cx);
         }
     }
 
@@ -1988,6 +2002,189 @@ mod tests {
             assert_a_best(t);
             assert_eq!(t.end().unwrap().0.stars, 3);
         });
+    }
+
+    /// Each key arrives a latency after it was struck: the window of the note at the pause is still
+    /// open, and he strikes it as the music goes on.
+    #[gpui_kit::test]
+    fn the_wait_seen_on_a_pause_alone_costs_nothing_whatever_the_latency(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.latency_ms = 200.;
+            t.judge = t.new_judge();
+            let clock = t.player.clock.clone();
+            clock.play();
+            for n in 0..NOTES {
+                if n == 5 {
+                    go_to(&clock, n * 500 + 400);
+                    clock.pause();
+                    t.set_wait(true, cx);
+                    t.look(cx);
+                    t.set_wait(false, cx);
+                    clock.play();
+                } else {
+                    go_to(&clock, n * 500 + 200);
+                }
+                t.key(struck(&clock, 60 + n as u8), cx);
+            }
+            go_to(&clock, NOTES * 500);
+            t.look(cx);
+            assert_a_best(t);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_wait_on_for_less_than_a_tick_leaves_no_best_score(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            clock.play();
+            play_notes(t, 0..NOTES / 2, cx);
+            go_to(&clock, 2_200);
+            t.set_wait(true, cx);
+            t.set_wait(false, cx);
+            play_out(t, NOTES / 2, cx);
+            assert_no_best(10, t);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_machine_that_stalls_changes_nothing_of_a_run(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            clock.play();
+            for n in 0..3 {
+                go_to(&clock, n * 500);
+                std::thread::sleep(Duration::from_millis(60));
+                t.key(struck(&clock, 60 + n as u8), cx);
+            }
+            let said = t.judge.as_ref().unwrap().run().judgements();
+            let offsets: Vec<_> = said.iter().map(|one| one.offset_ms).collect();
+            assert_eq!(offsets, [Some(0.); 3], "judged by the machine's time");
+        });
+    }
+
+    /// The piece from its start, its first measure looped `loops` times without a fault, two notes
+    /// of the second missed: the accuracy and the stars of the run.
+    fn after_loops(
+        t: &mut Transport,
+        loops: usize,
+        cx: &mut Context<Transport>,
+    ) -> (Option<u32>, u8) {
+        let clock = t.player.clock.clone();
+        clock.seek_ms(0.);
+        t.look(cx);
+        if loops > 0 {
+            t.set_a(cx);
+            t.set_b(cx);
+        }
+        clock.play();
+        t.look(cx);
+        for _ in 0..loops {
+            play_notes(t, 0..NOTES / 2, cx);
+            go_to(&clock, 2_500);
+            assert_eq!(clock.snapshot().position_us, 0, "round again");
+            t.look(cx);
+        }
+        play_notes(t, 0..NOTES / 2, cx);
+        go_to(&clock, 2_200);
+        t.clear_loop(cx);
+        t.look(cx);
+        for n in [5, 7, 9] {
+            play_notes(t, n..n + 1, cx);
+        }
+        go_to(&clock, NOTES * 500);
+        t.look(cx);
+        let summary = t.end().expect("the run has its end").0;
+        assert!(summary.feat.whole);
+        (summary.feat.accuracy, summary.stars)
+    }
+
+    #[gpui_kit::test]
+    fn an_easy_passage_looped_raises_neither_the_accuracy_nor_the_stars(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.set_aid(false);
+            let plain = after_loops(t, 0, cx);
+            assert_eq!(plain, (Some(80), 0));
+            assert_eq!(after_loops(t, 2, cx), plain, "the loop earned it");
+        });
+    }
+
+    /// The id of a piece of the library.
+    const PIECE: &str = "0123456789abcdef01234567";
+
+    /// A step of the guide, its second note of three left out; the falling notes are hidden once its
+    /// time has run out, before a tick sees it, and another step starts. What was counted, and the
+    /// keys recorded as missed.
+    fn missed_as_a_step_starts(cx: &mut TestAppContext) -> (Counted, Vec<u8>) {
+        cx.executor().allow_parking();
+        let home = tempfile::tempdir().unwrap();
+        let store = sessions::Store::at(home.path().join("sessions"));
+        let notes = [(60, 0.), (61, 1_000.), (62, 1_200.)]
+            .map(|(key, on_ms)| Note {
+                key,
+                velocity: 80,
+                on_ms,
+                off_ms: on_ms + 100.,
+                hand: Hand::Right,
+                part: 0,
+                measure: 0,
+                element: None,
+            })
+            .to_vec();
+        let timeline = Timeline::new(notes, vec![0.], 4_000.);
+        let (view, cx) = transport_playing(cx, Arc::new(Nothing), timeline);
+        let counted = view.update(cx, |t, cx| {
+            let about = sessions::About {
+                piece: PIECE.into(),
+                ..Default::default()
+            };
+            t.record(store.clone(), about, cx);
+            let drive = Drive {
+                measures: 0..1,
+                step: Step {
+                    playing: Playing::Right,
+                    speed: 100,
+                    wait: false,
+                },
+            };
+            t.drive(&drive, cx);
+            let clock = t.player.clock.clone();
+            t.key(struck(&clock, 60), cx);
+            go_to(&clock, 1_200);
+            t.key(struck(&clock, 62), cx);
+            t.look(cx);
+            assert_eq!(t.earned().longest, 2, "the note between is not missed yet");
+            go_to(&clock, 1_360);
+            t.set_aid(false);
+            t.drive(&drive, cx);
+            t.stop_recording();
+            t.earned()
+        });
+        let past = store.past(PIECE, None, |ms| ms).unwrap();
+        let missed = past
+            .sessions
+            .iter()
+            .flat_map(|it| store.session(PIECE, &it.name).unwrap().notes)
+            .filter(|note| note.grade == Some(Grade::Missed))
+            .map(|note| note.key)
+            .collect();
+        (counted, missed)
+    }
+
+    #[gpui_kit::test]
+    fn a_note_missed_right_before_a_step_starts_ends_the_row(cx: &mut TestAppContext) {
+        let (counted, _) = missed_as_a_step_starts(cx);
+        assert_eq!(counted.longest, 1, "the miss is not counted");
+        assert_eq!(counted.points, 300, "no point is taken away");
+    }
+
+    #[gpui_kit::test]
+    fn a_note_missed_right_before_a_step_starts_is_recorded(cx: &mut TestAppContext) {
+        let (_, missed) = missed_as_a_step_starts(cx);
+        assert_eq!(missed, [61], "the miss is not recorded");
     }
 
     /// The first measure played twice, looped, then the piece to its end.

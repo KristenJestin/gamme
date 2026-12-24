@@ -201,11 +201,12 @@ pub fn grouped(score: u64) -> String {
 mod tests {
     use super::*;
 
+    /// The note judged is the one at `at_ms`.
     fn judged(grade: Grade, pass: u32, at_ms: f64) -> Judgement {
         Judgement {
             grade,
             key: 60,
-            note: (grade != Grade::Wrong).then_some(0),
+            note: (grade != Grade::Wrong).then_some(at_ms as usize),
             measure: 0,
             pass,
             offset_ms: None,
@@ -369,6 +370,23 @@ mod tests {
         assert_eq!(standing.combo, 1, "the miss of pass 0 comes before pass 1");
         // Held where it was before the miss was said: the strict count is 200.
         assert_eq!(standing.score, 100 + 200);
+    }
+
+    #[test]
+    fn a_note_played_again_is_as_accurate_as_the_first_time() {
+        let made = [
+            judged(Missed, 0, 0.),
+            judged(Perfect, 0, 500.),
+            judged(Perfect, 1, 0.),
+            judged(Missed, 1, 500.),
+            judged(Perfect, 2, 0.),
+            judged(Perfect, 2, 500.),
+        ];
+        let standing = Tally::of(&made).standing();
+        assert_eq!((standing.notes, standing.accurate), (2, 1));
+        assert_eq!(standing.accuracy(), Some(50));
+        // Each time earns its points: 100 and 200, the miss, then 100 and 200.
+        assert_eq!((standing.score, standing.combo), (600, 2));
     }
 
     #[test]
