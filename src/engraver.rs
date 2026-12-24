@@ -3632,30 +3632,157 @@ mod tests {
         assert!(!said.contains(NOT_READ), "{said}");
     }
 
-    /// The rule of docs/design.md, §4.3, whether they are several fingerings or one of several lines.
-    #[test]
-    fn fingers_on_two_lines_are_of_no_note_when_they_may_be_the_chord_s() {
-        let fingers = |lines: &str| {
-            format!("<notations><technical><fingering>{lines}</fingering></technical></notations>")
-        };
-        let bar = [
-            // On one note of a chord, the other having none: nothing says whose each is.
-            note("D5", 2, 1, &fingers("4\n2")),
-            note("F5", 2, 1, "<chord/>|"),
-            // The other has its own: a change of finger, the first strikes. So has a lone note.
-            note("C5", 2, 1, &fingers("1")),
-            note("G5", 2, 1, &format!("<chord/>|{}", fingers("4\n5"))),
-            note("E5", 2, 1, &fingers("3\n2")),
-            note("R", 2, 1, ""),
-        ];
-        let (engraved, _) = played((4, 4), &[bar.concat()]);
+    /// A note fingered by one text, a finger on each of its lines.
+    fn fingered(name: &str, chord: &str, lines: &str) -> String {
+        let fingers = format!(
+            "{chord}|<notations><technical><fingering>{lines}</fingering></technical></notations>"
+        );
+        note(name, 2, 1, &fingers)
+    }
+
+    /// The keys of the notes that have a finger, from the lowest, each with it.
+    fn fingers_by_key(engraved: &Engraved) -> Vec<(u8, u8)> {
         let mut found: Vec<(u8, u8)> = engraved
             .fingers
             .iter()
             .map(|(id, &finger)| (engraved.written[id].key.unwrap(), finger))
             .collect();
         found.sort_unstable();
-        assert_eq!(found, [(72, 1), (76, 3), (79, 4)]);
+        found
+    }
+
+    /// The fingers of a measure of four quarters, on two staves.
+    fn fingers_of(bar: &[String]) -> Vec<(u8, u8)> {
+        let score = measured((4, 4), &[bar.concat()]);
+        let score = score.replacen("</time>", "</time><staves>2</staves>", 1);
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        fingers_by_key(&engraver.engrave_score(Kind::MusicXml, score).unwrap())
+    }
+
+    const THREE_QUARTERS: &str = "<forward><duration>6</duration></forward>";
+    const BACK_A_QUARTER: &str = "<backup><duration>2</duration></backup>";
+    const NONE: [(u8, u8); 0] = [];
+
+    /// The rule of docs/design.md, §4.3, whichever note of the chord holds the text.
+    #[test]
+    fn the_fingers_of_a_chord_on_as_many_lines_are_each_of_its_note() {
+        let bar = [
+            note("C4", 2, 1, ""),
+            fingered("E4", "<chord/>", "3\n1"),
+            fingered("D4", "", "4\n2"),
+            note("F4", 2, 1, "<chord/>|"),
+            // Written from the top, as the left hand has them.
+            note("D5", 2, 1, ""),
+            fingered("B4", "<chord/>", "1\n3\n5"),
+            note("G4", 2, 1, "<chord/>|"),
+            note("R", 2, 1, ""),
+        ];
+        let wanted = [
+            (60, 1),
+            (62, 2),
+            (64, 3),
+            (65, 4),
+            (67, 5),
+            (71, 3),
+            (74, 1),
+        ];
+        assert_eq!(fingers_of(&bar), wanted);
+    }
+
+    /// A chord of an MEI, C and E, with "3" over "1" written on what `on` names.
+    fn fingers_of_an_mei(on: &str) -> Vec<(u8, u8)> {
+        let score = format!(
+            r##"<mei xmlns="http://www.music-encoding.org/ns/mei" meiversion="5.0"><music><body><mdiv><score><scoreDef meter.count="2" meter.unit="4"><staffGrp><staffDef n="1" lines="5" clef.shape="G" clef.line="2"/></staffGrp></scoreDef><section><measure n="1"><staff n="1"><layer n="1"><chord xml:id="c1" dur="2"><note xml:id="n1" pname="c" oct="5"/><note xml:id="n2" pname="e" oct="5"/></chord></layer></staff><fing staff="1" startid="#{on}" place="above">3<lb/>1</fing></measure></section></score></mdiv></body></music></mei>"##
+        );
+        fingers_by_key(&played_mei(score).0)
+    }
+
+    #[test]
+    fn the_fingers_an_mei_writes_on_a_note_of_a_chord_are_each_of_its_note() {
+        assert_eq!(fingers_of_an_mei("n1"), [(72, 1), (76, 3)]);
+    }
+
+    #[test]
+    fn the_fingers_an_mei_writes_on_a_chord_are_each_of_its_note() {
+        assert_eq!(fingers_of_an_mei("c1"), [(72, 1), (76, 3)]);
+    }
+
+    #[test]
+    fn three_notes_with_two_fingers_have_none() {
+        let bar = [
+            note("C5", 2, 1, ""),
+            note("E5", 2, 1, "<chord/>|"),
+            fingered("G5", "<chord/>", "5\n1"),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), NONE);
+    }
+
+    #[test]
+    fn two_notes_with_three_fingers_have_none() {
+        let bar = [
+            note("C5", 2, 1, ""),
+            fingered("E5", "<chord/>", "5\n3\n1"),
+            // A change of finger on a line makes three of two lines.
+            note("D5", 2, 1, ""),
+            fingered("F5", "<chord/>", "4-5\n2"),
+            note("R", 4, 1, ""),
+        ];
+        assert_eq!(fingers_of(&bar), NONE);
+    }
+
+    /// No hand has its middle finger beyond both its thumb and its little finger.
+    #[test]
+    fn fingers_in_no_order_of_a_hand_are_of_no_note() {
+        let bar = [
+            note("C5", 2, 1, ""),
+            note("E5", 2, 1, "<chord/>|"),
+            fingered("G5", "<chord/>", "3\n5\n1"),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), NONE);
+    }
+
+    /// The hand strikes three notes, and two fingers are written.
+    #[test]
+    fn fingers_that_may_be_of_another_voice_s_note_are_of_none() {
+        let bar = [
+            note("E5", 2, 1, ""),
+            fingered("G5", "<chord/>", "5\n1"),
+            BACK_A_QUARTER.into(),
+            note("C5", 2, 2, ""),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), NONE);
+    }
+
+    /// Neither a note that has its own finger nor the other hand's leaves a doubt.
+    #[test]
+    fn the_fingers_of_a_chord_are_its_own_beside_notes_that_ask_for_none() {
+        let bar = [
+            note("E5", 2, 1, ""),
+            fingered("G5", "<chord/>", "5\n3"),
+            BACK_A_QUARTER.into(),
+            fingered("C5", "", "1").replace("<voice>1</voice>", "<voice>2</voice>"),
+            BACK_A_QUARTER.into(),
+            note("C3", 2, 5, "<staff>2</staff>"),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), [(72, 1), (76, 3), (79, 5)]);
+    }
+
+    /// The other note of the chord has its own: a change of finger, the first strikes. So has a lone
+    /// note.
+    #[test]
+    fn fingers_on_two_lines_are_a_change_when_the_chord_has_its_own() {
+        let bar = [
+            fingered("C5", "", "1"),
+            fingered("G5", "<chord/>", "4\n5"),
+            fingered("E5", "", "3\n2"),
+            note("R", 4, 1, ""),
+        ];
+        assert_eq!(fingers_of(&bar), [(72, 1), (76, 3), (79, 4)]);
     }
 
     /// Verovio does not say which character it is: those of the piece's texts that are neither
