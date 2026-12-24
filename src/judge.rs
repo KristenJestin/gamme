@@ -220,6 +220,8 @@ pub struct Judgement {
 pub struct Run {
     judgements: Vec<Judgement>,
     counts: [usize; 5],
+    waited: bool,
+    again: bool,
 }
 
 impl Run {
@@ -236,7 +238,19 @@ impl Run {
         self.judgements.is_empty()
     }
 
+    /// Whether the clock could wait for the player during it, even for a part of it: the music may
+    /// have stood at a chord that was judged once the wait was off.
+    pub fn waited(&self) -> bool {
+        self.waited
+    }
+
+    /// Whether a note was judged more than once: a passage looped, or gone back to.
+    pub fn again(&self) -> bool {
+        self.again
+    }
+
     fn push(&mut self, judgement: Judgement) {
+        self.waited |= !judgement.timed;
         self.counts[judgement.grade.index()] += 1;
         self.judgements.push(judgement);
     }
@@ -298,6 +312,8 @@ pub struct Judge {
     /// The notes struck lately, for a key the wait asks to be struck again.
     struck: VecDeque<Owed>,
     next: Next,
+    /// Whether each of `expected` was judged in this run.
+    said: Vec<bool>,
     run: Run,
     finished: Option<Run>,
     /// How many runs ended: told apart in [`Judge::at`].
@@ -320,6 +336,7 @@ impl Judge {
             measures.insert(0, 0.);
         }
         Self {
+            said: vec![false; expected.len()],
             expected,
             measures,
             end_ms,
@@ -533,6 +550,7 @@ impl Judge {
 
     fn observe(&mut self, moment: &Moment) {
         self.follow(moment);
+        self.run.waited |= moment.wait;
         let line = self.line(moment);
         let grace = if moment.wait {
             0.
@@ -579,7 +597,7 @@ impl Judge {
         };
         if seen == moment.seeks {
             if self.loop_changed {
-                self.restart(moment, 0.);
+                self.go_on(moment);
             }
             return;
         }
@@ -606,6 +624,20 @@ impl Judge {
             return;
         }
         self.restart(moment, SEEK_SLACK_MS * moment.speed);
+    }
+
+    /// The loop changed and the clock went nowhere: a pass from where it stands. The notes ahead of
+    /// it struck early already are not owed again.
+    fn go_on(&mut self, moment: &Moment) {
+        let line = moment.ms + self.shift - CLOCK_ROUNDING_MS;
+        let mut struck = std::mem::take(&mut self.struck);
+        struck.retain(|owed| owed.pass == self.pass && owed.due >= line);
+        self.restart(moment, 0.);
+        for owed in &mut struck {
+            owed.pass = self.pass;
+            owed.due = self.expected[owed.index].on_ms;
+        }
+        self.struck = struck;
     }
 
     fn restart(&mut self, moment: &Moment, slack: f64) {
@@ -666,12 +698,13 @@ impl Judge {
                 if due > until {
                     return;
                 }
-                self.owed.push_back(Owed {
-                    index: self.next.index,
-                    due,
-                    pass: self.next.pass,
-                });
+                let (index, pass) = (self.next.index, self.next.pass);
                 self.next.index += 1;
+                // Only once the loop changed ([`Judge::go_on`]).
+                let struck = |owed: &Owed| owed.index == index && owed.pass == pass;
+                if !self.struck.iter().any(struck) {
+                    self.owed.push_back(Owed { index, due, pass });
+                }
             }
             let Some((span, (start, end), seam)) = self.next.span.and_then(|span| self.after(span))
             else {
@@ -699,6 +732,7 @@ impl Judge {
         moment: &Moment,
     ) -> Judgement {
         let note = self.expected[owed.index];
+        self.run.again |= std::mem::replace(&mut self.said[owed.index], true);
         let judgement = Judgement {
             grade,
             key: note.key,
@@ -789,7 +823,7 @@ impl Live {
             .collect();
         let expected = expected(timeline, playing);
         let mut live = Self {
-            both: true,
+            both: expected.len() == timeline.notes().len(),
             judge: Judge::new(
                 expected,
                 measures,

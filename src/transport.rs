@@ -443,7 +443,8 @@ impl Transport {
             self.aided,
             self.engraved,
             &REWORK_SPEEDS,
-        );
+        )
+        .judged_in(judge.run());
         cx.emit(Ended(summary.clone()));
         self.end = Some(End {
             summary,
@@ -866,16 +867,18 @@ impl Transport {
         }
     }
 
-    /// The speed the run's score is kept under, the slowest it was played at; none once the music
-    /// waited for him, or when he does not play every note: no best score is kept of that.
+    /// The speed the run's score is kept under, the slowest it was played at; none once it was played
+    /// with the wait on or a note came again, or when he does not play every note: no best score is
+    /// kept of that.
     pub fn best_speed(&self) -> Option<u32> {
         let judge = self.judge.as_ref().filter(|judge| judge.both())?;
-        let said = judge.run().judgements();
+        let run = judge.run();
         let waits = self.player.clock.wait() != Wait::Off;
-        if waits || said.iter().any(|one| !one.timed) {
+        if waits || run.waited() || run.again() {
             return None;
         }
         let now = self.player.clock.speed().percent();
+        let said = run.judgements();
         let played = said.iter().map(|one| (one.speed * 100.).round() as u32);
         Some(played.fold(now, u32::min))
     }
