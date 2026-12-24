@@ -84,6 +84,10 @@ pub struct Now {
     pub wrong: Option<String>,
     /// The bars repeated: "bars 6 and 7".
     pub repeating: Option<String>,
+    /// Whether those bars are an exercise he was given: where he missed the most.
+    pub missed_most: bool,
+    /// The last mistake in them, until a time without one: "A missed note in bar 3".
+    pub fault: Option<String>,
     /// Whether the music waits for him, though he is not guided.
     pub waits: bool,
     /// Whether nothing was played yet.
@@ -195,6 +199,15 @@ fn press(before: &str, keys: &[Press]) -> Vec<(String, Ink)> {
     said
 }
 
+/// The bars repeated, and why when he did not choose them.
+fn repeated(now: &Now, bars: &str) -> Vec<(String, Ink)> {
+    let why = match now.missed_most {
+        true => "Where you missed the most:",
+        false => "Repeating",
+    };
+    vec![plain(format!("{why} {bars}"))]
+}
+
 /// What is said of `now`.
 pub fn say(now: &Now) -> Said {
     if !now.piano {
@@ -215,7 +228,7 @@ pub fn say(now: &Now) -> Said {
     }
     if now.alone {
         let title = match &now.repeating {
-            Some(bars) => vec![plain(format!("Repeating {bars}"))],
+            Some(bars) => repeated(now, bars),
             None => {
                 let mut title = vec![plain("Just listen to ")];
                 title.extend(the_hands(now.playing));
@@ -231,7 +244,7 @@ pub fn say(now: &Now) -> Said {
     if now.playing == Playing::Listen {
         return match &now.repeating {
             Some(bars) => said(
-                vec![plain(format!("Repeating {bars}"))],
+                repeated(now, bars),
                 "The computer plays both hands, so nothing is counted.",
             ),
             None => said(
@@ -259,8 +272,14 @@ fn without_a_piano(now: &Now) -> Said {
             (title, line)
         }
         None => {
-            let mut title = vec![plain("Listening to ")];
-            title.extend(the_hands(now.playing));
+            let title = match now.repeating.as_ref().filter(|_| now.missed_most) {
+                Some(bars) => repeated(now, bars),
+                None => {
+                    let mut title = vec![plain("Listening to ")];
+                    title.extend(the_hands(now.playing));
+                    title
+                }
+            };
             let line = "No piano is connected, so nothing is counted. Play along on any piano.";
             (title, line)
         }
@@ -335,7 +354,7 @@ fn said_of_the_guide(now: &Now, guided: &Guided) -> Said {
 /// He chose his hands himself.
 fn chosen(now: &Now) -> Said {
     let title = match (&now.repeating, now.playing) {
-        (Some(bars), _) => vec![plain(format!("Repeating {bars}"))],
+        (Some(bars), _) => repeated(now, bars),
         (None, Playing::Both | Playing::Listen) => vec![plain("You play both hands")],
         (None, playing) => {
             let mut title = vec![plain("You play ")];
@@ -352,11 +371,17 @@ fn chosen(now: &Now) -> Said {
         false => goes_on,
     };
     let line = match (&now.wrong, &now.repeating, now.playing) {
+        (Some(wrong), Some(_), _) => format!(
+            "That was {wrong}: the lit keys are right. Your points stay. The 3 tries start again."
+        ),
         (Some(wrong), ..) => {
             format!("That was {wrong}: the lit keys are right. Your points stay, a new row starts.")
         }
-        (None, Some(_), Playing::Both) => format!("You play both hands. {goes_on}"),
-        (None, Some(_), playing) => format!("You play the {}. {rest}", hands(playing)),
+        (None, Some(_), playing) => match (&now.fault, playing) {
+            (Some(fault), _) => format!("{fault}. Your points stay. The 3 tries start again."),
+            (None, Playing::Both) => format!("You play both hands. {goes_on}"),
+            (None, playing) => format!("You play the {}. {rest}", hands(playing)),
+        },
         (None, None, _) if now.ready => {
             "Press Start. Each right key earns points, and more when you get several in a row."
                 .to_owned()
@@ -420,6 +445,8 @@ mod tests {
             keys: vec![key("C", 72, Hand::Right, Some(1))],
             wrong: None,
             repeating: None,
+            missed_most: false,
+            fault: None,
             waits: true,
             ready: false,
             two_hands: true,
@@ -637,8 +664,34 @@ mod tests {
             said.line,
             "You play the right hand. The computer plays the other hand."
         );
+        now.fault = Some("A missed note in bar 7".to_owned());
+        assert_eq!(
+            say(&now).line,
+            "A missed note in bar 7. Your points stay. The 3 tries start again."
+        );
+        now.wrong = Some("B".to_owned());
+        assert_eq!(
+            say(&now).line,
+            "That was B: the lit keys are right. Your points stay. The 3 tries start again."
+        );
         assert_eq!(bars("3", "3", 1), "bar 3");
         assert_eq!(bars("1", "4", 4), "bars 1 to 4");
+    }
+
+    #[test]
+    fn the_bars_of_an_exercise_say_why_they_are_there() {
+        let mut now = free(Playing::Both);
+        now.repeating = Some("bars 2, 6 and 13".to_owned());
+        now.missed_most = true;
+        let why = "Where you missed the most: bars 2, 6 and 13";
+        assert_eq!(say(&now).sentence(), why);
+        now.playing = Playing::Listen;
+        assert_eq!(say(&now).sentence(), why);
+        now.playing = Playing::Both;
+        now.piano = false;
+        let said = say(&now);
+        assert_eq!(said.sentence(), why);
+        assert!(said.connect);
     }
 
     #[test]

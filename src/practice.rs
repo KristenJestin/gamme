@@ -15,7 +15,9 @@
 //!   position, `piano.rs` lets the piece's notes go at the seam).
 //! - **Rework** (`run_end.rs`): the end of a run loops its measures most missed, apart ones one
 //!   after the other (the clock's spans), slowed. It takes the A–B loop's place; setting A, B or
-//!   clearing the loop ends it.
+//!   clearing the loop ends it. It is an exercise the player was given ([`Practice::exercising`]): once
+//!   it is over, his hands, his wait, his speed and his loop are what they were before it
+//!   ([`Practice::leave_exercise`]), unless he took its bars for his own ([`Practice::take_over`]).
 //! - **The ladder** (`ladder.rs`) leads: its step's hands, wait and speed, and its passage looped,
 //!   take the place of the player's own ([`Practice::lead`]) until he leaves it, and his come back.
 //!
@@ -265,6 +267,24 @@ struct Led {
     own_speed: u32,
 }
 
+/// What the player had chosen before an exercise, for it to be given back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Before {
+    pub choice: Choice,
+    pub heard: Option<Hand>,
+    /// In percent.
+    pub speed: u32,
+    a: Option<usize>,
+    b: Option<usize>,
+}
+
+/// Rework, as it is played.
+struct Rework {
+    plan: Plan,
+    /// None once the player took it for his own.
+    before: Option<Before>,
+}
+
 /// The practice of a piece being played: the choice, the loop, and the judge of the wait.
 pub struct Practice {
     /// The player's own.
@@ -274,7 +294,7 @@ pub struct Practice {
     a: Option<usize>,
     b: Option<usize>,
     /// Rework under way, in the A–B loop's place.
-    rework: Option<Plan>,
+    rework: Option<Rework>,
     /// The hand the computer plays alone while the player only listens ([`Playing::Listen`]), when he
     /// asked to hear it on its own: he has no part, and nothing is ever judged. It goes as he chooses
     /// other hands.
@@ -314,9 +334,10 @@ impl Practice {
 
     /// The parts of `player`'s piece were given to other hands: its chords are others, the choice,
     /// the loop and the keyboard the same. The ladder leads no more, the player's own speed is
-    /// back: it opens again where the player now stands.
+    /// back: it opens again where the player now stands. An exercise is over.
     pub fn hands_given(&mut self, player: &Player) {
         self.hearing = false;
+        self.leave_exercise(player);
         if let Some(led) = self.led.take() {
             player.set_speed(led.own_speed);
         }
@@ -462,14 +483,47 @@ impl Practice {
 
     /// Rework under way.
     pub fn reworking(&self) -> Option<&Plan> {
-        self.rework.as_ref()
+        self.rework.as_ref().map(|rework| &rework.plan)
+    }
+
+    /// What he had chosen before the exercise under way; none out of one.
+    pub fn before(&self) -> Option<Before> {
+        self.rework.as_ref()?.before
+    }
+
+    /// Whether Rework is an exercise he was given, not bars of his own.
+    pub fn exercising(&self) -> bool {
+        self.before().is_some()
+    }
+
+    /// The exercise is over: what he had chosen before it is back. The clock is not moved. False, and
+    /// nothing done, out of one.
+    pub fn leave_exercise(&mut self, player: &Player) -> bool {
+        let Some(before) = self.before() else {
+            return false;
+        };
+        self.rework = None;
+        self.hearing = false;
+        self.choice = before.choice;
+        self.heard = before.heard;
+        (self.a, self.b) = (before.a, before.b);
+        player.set_speed(before.speed);
+        self.apply(player);
+        true
+    }
+
+    /// The bars of the exercise are his from now on, played as they are now. Whether his hands or his
+    /// wait are others than before it.
+    pub fn take_over(&mut self) -> bool {
+        let before = self.rework.as_mut().and_then(|rework| rework.before.take());
+        before.is_some_and(|before| before.choice != self.choice)
     }
 
     /// What the clock loops: the ladder's passage, Rework's spans, or the A–B loop.
     pub fn spans(&self) -> Spans {
         match (&self.led, &self.rework) {
             (Some(led), _) => Spans::of([led.measures]),
-            (None, Some(plan)) => plan.spans,
+            (None, Some(rework)) => rework.plan.spans,
             (None, None) => Spans::of(self.looped()),
         }
     }
@@ -534,13 +588,22 @@ impl Practice {
     }
 
     /// Loops `plan`'s measures at its speed, from the first of them, in the A–B loop's place.
-    /// The speed stays when Rework ends (A, B, Clear, Play again): the player sets it back, as
-    /// any speed he chose.
+    /// Once he took it for his own, the speed stays when it ends (A, B, Clear, Play again).
     pub fn rework(&mut self, plan: Plan, player: &Player) {
+        let before = self.before().unwrap_or(Before {
+            choice: self.choice,
+            heard: self.heard,
+            speed: player.clock.speed().percent(),
+            a: self.a,
+            b: self.b,
+        });
         self.a = None;
         self.b = None;
         player.set_speed(plan.speed);
-        self.rework = Some(plan);
+        self.rework = Some(Rework {
+            plan,
+            before: Some(before),
+        });
         self.loop_changed(player);
     }
 

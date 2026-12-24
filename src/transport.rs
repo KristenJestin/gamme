@@ -26,6 +26,11 @@
 //!
 //! A run the practice ladder leads (`rail.rs`) has no end and earns no star.
 //!
+//! While bars are repeated, the rounds without a mistake are counted (`rounds.rs`). Rework is an exercise
+//! ([`Transport::rework`]): once it is learned it pauses, and leaving it comes back to the end it was
+//! started from ([`Transport::leave_exercise`]), what the player had chosen before it given back. Bars he
+//! chose himself go on until he stops them.
+//!
 //! All of what is played of a piece of the library, and what the judge says of it, is told to its
 //! recorder ([`Transport::record`], `sessions.rs`), which never makes the window wait.
 
@@ -35,7 +40,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
-use crate::clock::{Wait, one_wrap};
+use crate::clock::{Spans, Wait, one_wrap};
 use crate::coach::Drive;
 use crate::daily;
 use crate::flash::{self, Flashes};
@@ -43,6 +48,7 @@ use crate::judge::{Grade, Judgement, Live, PlayedBy};
 use crate::midi_in::{MidiIn, Played};
 use crate::player::{Player, Sound};
 use crate::practice::{self, Choice, Playing, Practice};
+use crate::rounds::Rounds;
 use crate::run_end::{self, Summary};
 use crate::sessions::{self, Recorder};
 use crate::soundfont::Stage;
@@ -115,6 +121,11 @@ pub struct Transport {
     begun: bool,
     aided_run: u64,
     end: Option<End>,
+    /// The rounds of the bars repeated, as last looked at; none where nothing goes round or is judged.
+    rounds: Option<Rounds>,
+    /// What the exercise under way earned, once it is learned: paused, until the player says what comes
+    /// next.
+    learned: Option<Counted>,
     /// The hands the piece was heard with, to its end, with no keyboard: said until it plays again.
     heard: Option<Playing>,
     /// The step the ladder plays, or played last, as it is recorded.
@@ -231,6 +242,8 @@ impl Transport {
             begun: false,
             aided_run: 0,
             end: None,
+            rounds: None,
+            learned: None,
             heard: None,
             step: None,
             stood_ms: None,
@@ -370,10 +383,38 @@ impl Transport {
             judge.tick(&self.player.clock);
         }
         let judged = self.catch_up(None);
+        let counted = self.count_rounds();
         self.tell_setting();
         self.tell_bar();
         self.follow_aid();
-        self.look_for_the_end(cx) || judged || ended || heard
+        self.look_for_the_end(cx) || judged || counted || ended || heard
+    }
+
+    /// Counts the rounds of the bars repeated, out of the ladder, which has its own count. The exercise
+    /// pauses once it is learned. Whether anything changed.
+    fn count_rounds(&mut self) -> bool {
+        let round = self.practice.led().is_none() && !self.practice.spans().is_empty();
+        let judge = self.judge.as_ref().filter(|_| round);
+        let rounds = judge.map(Live::rounds);
+        let changed = rounds != self.rounds;
+        self.rounds = rounds;
+        let learned = rounds.is_some_and(|rounds| rounds.learned);
+        if learned && self.learned.is_none() && self.practice.exercising() {
+            self.learned = Some(self.earned());
+            self.resting = true;
+            self.player.pause();
+        }
+        changed
+    }
+
+    /// The rounds of the bars repeated; none where nothing goes round, or nothing is judged.
+    pub fn rounds(&self) -> Option<Rounds> {
+        self.rounds
+    }
+
+    /// What the exercise earned, once it is learned and waits for the player to say what comes next.
+    pub fn learned(&self) -> Option<Counted> {
+        self.learned
     }
 
     /// A part played for the player stops at its end, or where the piece has ended. Whether it did.
@@ -637,6 +678,11 @@ impl Transport {
     /// The piece again from its start, as it was played: Rework ends.
     pub fn play_again(&mut self, cx: &mut Context<Self>) {
         self.look_if_stopped(cx);
+        if self.end_exercise(cx) {
+            // A run of its own: nothing of the exercise is in it.
+            self.player.clock.seek_ms(0.);
+            self.judge_anew(self.new_judge());
+        }
         self.close_end(cx);
         if self.practice.reworking().is_some() {
             self.practice.clear_loop(&self.player);
@@ -660,16 +706,75 @@ impl Transport {
         self.play_again(cx);
     }
 
-    /// Rework of the run that ended: its measures most missed, looped, slowed, played at once.
+    /// Rework of the run that ended: its measures most missed, looped, slowed, played at once. An
+    /// exercise: neither its hands nor its wait are kept with the piece.
     pub fn rework(&mut self, cx: &mut Context<Self>) {
         let Some(plan) = self.end.as_ref().and_then(|end| end.summary.rework.clone()) else {
             return;
         };
         self.close_end(cx);
         self.practice.rework(plan, &self.player);
+        self.learned = None;
+        self.to_the_first_bar();
         if !self.player.wants_to_play() {
             self.toggle(cx);
         }
+    }
+
+    /// The exercise from its start, as it is played now, its count and its points at 0.
+    pub fn exercise_again(&mut self, cx: &mut Context<Self>) {
+        if !self.practice.exercising() {
+            return;
+        }
+        self.stop(cx);
+        self.learned = None;
+        self.to_the_first_bar();
+        self.judge_anew(self.new_judge());
+        self.toggle(cx);
+    }
+
+    /// To the start of the first of the bars repeated.
+    fn to_the_first_bar(&self) {
+        if let Some(&(first, _)) = self.practice.spans().as_slice().first() {
+            self.player.seek_measure(first);
+        }
+    }
+
+    /// Out of the exercise, learned or stopped: paused at the end of the run it was started from, which is
+    /// shown again with its figures.
+    pub fn leave_exercise(&mut self, cx: &mut Context<Self>) {
+        if !self.end_exercise(cx) {
+            return;
+        }
+        // Where that run left the clock: what plays next is another run.
+        self.player
+            .clock
+            .seek_ms(self.player.timeline.duration_ms());
+        self.judge_anew(self.new_judge());
+        let run = self.judge.as_ref().map_or(u64::MAX, Live::runs);
+        if let Some(end) = &mut self.end {
+            (end.run, end.shown) = (run, true);
+        }
+        cx.notify();
+    }
+
+    /// Pauses, and gives back what the player had chosen before the exercise. False, and nothing done,
+    /// out of one.
+    fn end_exercise(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.practice.exercising() {
+            return false;
+        }
+        self.stop(cx);
+        self.learned = None;
+        self.practice.leave_exercise(&self.player)
+    }
+
+    /// The bars of the exercise are the player's own from now on: they go round until he stops them.
+    pub fn take_over(&mut self, cx: &mut Context<Self>) {
+        if self.practice.take_over() {
+            cx.emit(self.practice.choice());
+        }
+        cx.notify();
     }
 
     /// The judgements, as the views draw them.
@@ -723,6 +828,7 @@ impl Transport {
         let judge = self.judge.as_mut();
         let said = judge.and_then(|judge| judge.key(played, &self.player.clock));
         let judged = self.catch_up(Some(played));
+        self.count_rounds();
         if said.is_none() {
             self.tell_unjudged(played);
         }
@@ -821,7 +927,14 @@ impl Transport {
 
     pub fn set_playing(&mut self, playing: Playing, cx: &mut Context<Self>) {
         self.change_playing(playing, cx);
-        cx.emit(self.practice.choice());
+        self.tell_choice(cx);
+    }
+
+    /// Says the hands and the wait chosen, to be kept with the piece: not those of an exercise.
+    fn tell_choice(&self, cx: &mut Context<Self>) {
+        if !self.practice.exercising() {
+            cx.emit(self.practice.choice());
+        }
     }
 
     /// The same, without saying it: nothing keeps it.
@@ -850,6 +963,7 @@ impl Transport {
         // no end.
         self.look_at_the_end(before, cx);
         self.practice.hands_given(&self.player);
+        self.learned = None;
         self.judge_anew(self.new_judge());
         self.end = None;
         *self.flashes.borrow_mut() = Flashes::default();
@@ -880,6 +994,7 @@ impl Transport {
         self.heard = None;
         self.judges += 1;
         self.tally = Tally::default();
+        self.rounds = None;
         self.aided_run = 0;
         self.aided = false;
         self.begun = false;
@@ -901,7 +1016,7 @@ impl Transport {
         if self.change(cx, |practice, player| practice.set_wait(wait, player)) {
             // On for less than a tick, it counts.
             self.look(cx);
-            cx.emit(self.practice.choice());
+            self.tell_choice(cx);
             cx.notify();
         }
     }
@@ -913,17 +1028,20 @@ impl Transport {
 
     /// `a` and `b`: the loop starts, or ends, with the measure the piece is in.
     pub fn set_a(&mut self, cx: &mut Context<Self>) {
+        self.take_over(cx);
         self.change(cx, |practice, player| practice.set_a(player));
         cx.notify();
     }
 
     pub fn set_b(&mut self, cx: &mut Context<Self>) {
+        self.take_over(cx);
         self.change(cx, |practice, player| practice.set_b(player));
         cx.notify();
     }
 
     /// These measures again and again, the first and the last, from the first of them.
     pub fn repeat(&mut self, (first, last): (usize, usize), cx: &mut Context<Self>) {
+        self.take_over(cx);
         self.change(cx, |practice, player| {
             practice.clear_loop(player);
             player.seek_measure(first);
@@ -935,7 +1053,12 @@ impl Transport {
         cx.notify();
     }
 
+    /// Nothing is repeated any more. An exercise is left, for the end it came from.
     pub fn clear_loop(&mut self, cx: &mut Context<Self>) {
+        if self.practice.exercising() {
+            self.leave_exercise(cx);
+            return;
+        }
         self.change(cx, |practice, player| practice.clear_loop(player));
         cx.notify();
     }
@@ -976,8 +1099,14 @@ impl Transport {
         }
     }
 
+    /// The measures the moves stay in: those of the ladder's passage, or of the exercise; none, all.
+    fn kept_in(&self) -> Option<Spans> {
+        let kept = self.practice.led().is_some() || self.practice.exercising();
+        kept.then(|| self.practice.spans())
+    }
+
     /// Back to the start of the measure, or to the one before when already there; never out of the
-    /// passage the ladder plays.
+    /// passage the ladder plays, nor of the bars of an exercise.
     pub fn previous_measure(&mut self, cx: &mut Context<Self>) {
         self.look_if_stopped(cx);
         let clock = &self.player.clock;
@@ -988,14 +1117,32 @@ impl Transport {
         } else {
             measure.saturating_sub(1)
         };
-        let first = self.practice.led().map_or(0, |(first, _)| first);
-        self.player.seek_measure(target.max(first));
+        let target = match self.kept_in() {
+            None => target,
+            // The nearest of them that is not after it, else the first.
+            Some(spans) => {
+                let spans = spans.as_slice();
+                let before = spans.iter().rfind(|(first, _)| *first <= target);
+                match before {
+                    Some(&(_, last)) => target.min(last),
+                    None => spans.first().map_or(target, |&(first, _)| first),
+                }
+            }
+        };
+        self.player.seek_measure(target);
     }
 
     pub fn next_measure(&mut self, cx: &mut Context<Self>) {
         self.look_if_stopped(cx);
         let next = self.player.clock.measure(&self.player.timeline) + 1;
-        if self.practice.led().is_none_or(|(_, last)| next <= last) {
+        let next = match self.kept_in() {
+            None => Some(next),
+            Some(spans) => {
+                let after = spans.as_slice().iter().find(|(_, last)| next <= *last);
+                after.map(|&(first, _)| next.max(first))
+            }
+        };
+        if let Some(next) = next {
             self.player.seek_measure(next);
         }
     }

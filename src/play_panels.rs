@@ -756,7 +756,8 @@ fn step_line(at: usize, step: StepLine, air: Air, on: &On<OnSteps>, p: &Palette)
     .into_any_element()
 }
 
-/// The pause between two steps: what is learned, what it earned, what comes next.
+/// The pause between two steps, or once an exercise is learned: what is learned, what it earned, what
+/// comes next.
 pub struct Passed {
     /// "Right hand learned".
     pub title: String,
@@ -773,6 +774,8 @@ pub struct Passed {
     pub go_on: &'static str,
     /// "Play the right hand again".
     pub again: String,
+    /// "Stop for today", "Back to your results".
+    pub stop: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -960,10 +963,7 @@ pub fn passed(passed: Passed, on: On<OnPassed>, window: &Window, cx: &App) -> An
                 .child(
                     Button::secondary("passed-again", passed.again).on_click(act(OnPassed::Again)),
                 )
-                .child(
-                    Button::secondary("passed-stop", "Stop for today")
-                        .on_click(act(OnPassed::Stop)),
-                ),
+                .child(Button::secondary("passed-stop", passed.stop).on_click(act(OnPassed::Stop))),
         );
     page("play-passed", content, cx)
 }

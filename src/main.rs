@@ -62,6 +62,7 @@ mod repositories;
 mod repositories_page;
 mod repository;
 mod ring;
+mod rounds;
 mod run_end;
 mod score;
 mod score_process;

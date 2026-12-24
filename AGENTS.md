@@ -144,6 +144,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `daily.rs` | The daily goal and the days played (#28): what counts, when a day ends, the streak, pure; their file, `daily.json` in the progress folder, changed under its lock; `Daily`, one for the window, told of each key struck by the play screen, saves them as they go |
 | `goal_card.rs` | The daily goal as it is seen: the home screen's card (the offer, today and the week), and the settings' select of its length |
 | `goal_page.rs` | The page of the daily goal, over the home screen: how long each day, or no goal |
+| `rounds.rs` | The rounds of bars repeated played without a mistake in a row, pure, from the passes and the judgements of the judge |
 | `run_end.rs` | What a run came to, pure: the measures most missed and Rework's plan; `end_page.rs` shows it |
 | `flash.rs` | The judgements on screen, fading (pure), and every colour and size they are drawn with, from the palette |
 | `effects.rs` | The hit effects of the judgements (#48), "Light and sparks", on until turned off: each a pure function of a flash's or a key's age, drawn over the falling notes in at most `MOST` quads, nothing kept or allocated from one frame to the next; the choice, kept in the settings and held as a GPUI global |

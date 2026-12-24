@@ -254,6 +254,11 @@ Once **I’ll choose** is on, you say what you play:
   sounding let go. They are framed in the music, and named as the score prints them. Measures count
   in the order they are played, so one played again by a repeat is another. Made while the piece is
   outside it, the loop starts at its first measure.
+  Above the keys come only the bars that will be played, in their order, with a line between two passages
+  that names the bar that follows, and says where the repeat starts again. The times without a mistake
+  are counted as on the ladder (“1 of 3 times without a mistake”), a time being all the bars once, from
+  their start; a mistake, other hands, another speed or the wait changed start the count again. The bars you
+  chose go on until you stop them.
 
 What you play and the wait are kept with the piece; the loop is not.
 
@@ -336,8 +341,14 @@ what to do next (`Space`). **Finish**, or `Escape`, leaves the piece. A run that
   them, one that a repeat plays again named once, and drawn where there is a score.
 - **Practise these bars** loops them, slowed (100 % and 75 % to 50 %, 50 % to 25 %): measures 3 and 7
   play 3, 7, 3, 7… with no gap between them, measures side by side as one. It takes the loop's
-  place; **Stop repeating**, or another loop, ends it. Its slower speed stays when it ends, and when you play
-  again: set the speed back yourself. Without a mistake, the large button offers the speed of the next
+  place. It is a guided exercise, whatever you had chosen before: **Guide me** is lit, and the sentence
+  says why these bars (“Where you missed the most”). The steps of the ladder do not move. Three times in
+  a row without a mistake, and it pauses on a page that says they are learned: play the whole piece
+  again (`Space`), practise them once more, or go back. That page, **Stop repeating** and `Escape` come back to
+  the end of the run, with its figures, and your hands, wait and speed are what they were before it.
+  **I’ll choose** keeps the bars and gives you the hand: they go round until you stop them, and the
+  slower speed stays. The hands or the wait changed during the exercise are not kept with the piece.
+  Without a mistake in the run, the large button offers the speed of the next
   star instead. **Play it all again** plays the piece from its start.
 
 ## Install
