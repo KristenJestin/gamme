@@ -1,5 +1,6 @@
-//! The warm-up on a passage's notes (#27, design §4.5), pure: the notes of the passage asked one by
-//! one on the staff, out of order, for the player to strike their keys.
+//! The notes of a passage learnt one by one (#27, #241, design §4.5), pure: each asked on the staff, out
+//! of order, for the player to strike its key. The code calls it the warm-up, and the player never sees
+//! that name.
 //!
 //! - **What is asked**: each note of the hand chosen once, as it is written: the same key on two
 //!   staves, or under two names, is two notes to read. [`SESSION`] at most. Where the passage has a
@@ -132,8 +133,6 @@ pub struct WarmUp {
     asked: Vec<Read>,
     /// How each went; none for those to come.
     marks: Vec<Option<Mark>>,
-    /// The first wrong key struck for each.
-    struck: Vec<Option<u8>>,
     /// The note asked now, by its place in `asked`, and those to come after it.
     now: usize,
     next: VecDeque<usize>,
@@ -191,7 +190,6 @@ impl WarmUp {
         }
         Some(Self {
             marks: vec![None; asked.len()],
-            struck: vec![None; asked.len()],
             now: 0,
             next: (1..asked.len()).collect(),
             asked,
@@ -225,25 +223,18 @@ impl WarmUp {
         &self.marks
     }
 
-    /// The note asked now, by its place in [`WarmUp::marks`].
-    pub fn at(&self) -> usize {
-        self.now
-    }
-
     /// How many notes were asked so far, the one asked now included.
     pub fn count(&self) -> usize {
         let done = self.marks.iter().flatten().count();
         done + usize::from(self.marks[self.now].is_none())
     }
 
-    /// Those that went `mark`, each with the first wrong key struck for it.
-    pub fn went(&self, mark: Mark) -> impl Iterator<Item = (&Read, Option<u8>)> {
-        self.asked
-            .iter()
-            .zip(&self.marks)
-            .zip(&self.struck)
-            .filter(move |((_, went), _)| **went == Some(mark))
-            .map(|((note, _), struck)| (note, *struck))
+    /// Those that went `mark`, in the order they were asked.
+    pub fn went(&self, mark: Mark) -> impl Iterator<Item = &Read> {
+        let asked = self.asked.iter().zip(&self.marks);
+        asked
+            .filter(move |(_, went)| **went == Some(mark))
+            .map(|(note, _)| note)
     }
 
     pub fn outcome(&self) -> Outcome {
@@ -264,7 +255,6 @@ impl WarmUp {
         if key != self.note().key {
             self.status = Status::Wrong(key);
             self.missed = true;
-            self.struck[self.now].get_or_insert(key);
             self.marks[self.now].get_or_insert(Mark::Missed);
             return Some(Grade::Wrong);
         }
@@ -277,10 +267,6 @@ impl WarmUp {
     }
 
     /// Shows the key of the note asked: it is missed, and waits for its key as after a wrong one.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "for the page of `notes_view.rs`")
-    )]
     pub fn show(&mut self) {
         if self.over || self.status != Status::Asked {
             return;
@@ -291,10 +277,6 @@ impl WarmUp {
     }
 
     /// Goes on from a note whose key is shown, without striking it, to the next, asked at `now`.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "for the page of `notes_view.rs`")
-    )]
     pub fn go_on(&mut self, now: Instant) {
         let held = self.held();
         if self.over || self.status == Status::Right || !(held || self.status == Status::Shown) {
@@ -310,10 +292,6 @@ impl WarmUp {
     }
 
     /// Whether every note was asked on a keyboard: its outcome counts.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "for the page of `notes_view.rs`")
-    )]
     pub fn counted(&self) -> bool {
         !self.passed
     }
@@ -359,10 +337,6 @@ impl WarmUp {
 
     /// [`WarmUp::hold`], where the key is shown while no keyboard is there: the note asked as one comes
     /// back is missed, its answer having been read.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "for the page of `notes_view.rs`")
-    )]
     pub fn plug(&mut self, there: bool, now: Instant) {
         if there && self.held() {
             self.show();
@@ -495,10 +469,10 @@ mod tests {
         assert_eq!(after.len(), 6);
         assert_eq!(after[2], missed);
         assert_eq!(after.iter().filter(|&&key| key == missed).count(), 1);
-        // Counted once, by what was struck first.
+        // Counted once.
         assert_eq!(warm.outcome(), Outcome { right: 5, of: 6 });
-        let went: Vec<_> = warm.went(Mark::Missed).map(|(n, s)| (n.key, s)).collect();
-        assert_eq!(went, [(missed, Some(100))]);
+        let went: Vec<_> = warm.went(Mark::Missed).map(|note| note.key).collect();
+        assert_eq!(went, [missed]);
     }
 
     #[test]
@@ -525,7 +499,7 @@ mod tests {
         find(&mut warm, SLOW + Duration::from_millis(1));
         // However long it takes, nothing else happens.
         find(&mut warm, Duration::ZERO);
-        let went: Vec<_> = warm.went(Mark::Slow).map(|(note, _)| note.key).collect();
+        let went: Vec<_> = warm.went(Mark::Slow).map(|note| note.key).collect();
         assert_eq!(went, [slow]);
         assert_eq!(warm.outcome(), Outcome { right: 3, of: 3 });
     }

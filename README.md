@@ -94,7 +94,7 @@ of the lists you add: it takes score files only, each held to the sum its list g
 What a piece's runs earned is kept in `$XDG_STATE_HOME/gamme/progress` (`~/.local/state/gamme/progress`
 by default), one private file per piece, never sent anywhere: the stars (the best a run ever
 earned, never lowered), the best score at each speed, the history of the last 200 runs, the
-steps passed on the practice ladder and the best warm-ups on its passages' notes. A piece removed and imported again gets them all back, as it is
+steps passed on the practice ladder and the best results on its passages' notes. A piece removed and imported again gets them all back, as it is
 the same piece. Two Gamme windows on the same piece both keep what they add, and a file of a format
 this version does not know is shown as far as it can be read, never changed: what is then played on
 that piece is not kept.
@@ -108,7 +108,7 @@ played, and the week from Monday to Sunday, a tick on each day you played (on to
 **Change** opens the goal's page, to pick another length, or **No goal**, which hides the days and keeps them.
 
 - **What counts** is the keys you strike on your MIDI keyboard with a piece open: each keeps the
-  time going for 30 seconds, so the ladder's waits, its warm-up and a short pause count, while
+  time going for 30 seconds, so the ladder's waits, its notes learned one by one and a short pause count, while
   listening, or a piece left open, does not. Nothing is counted while there is no goal.
 - **A day** is in the streak from one minute played, goal reached or not, and ends at 4:00 in the
   morning, local time. It keeps its date if your clock or your time zone changes.
@@ -203,17 +203,19 @@ waiting for you; both hands without the wait; then 60, 75, 90 and 100 %.
 - **I’ll choose** plays freely with your own settings, the falling
   notes whole again; **Guide me** comes back. Stars are earned there, on the whole piece, not on the ladder.
 
-**Learn its notes one by one**, under **More** while you are guided, has you read the passage before you play it: its notes light
-one by one on the score, out of order, sharps and flats included, and you strike their keys. Choose
-the hand, nothing else. There is no clock: a note waits for you. A wrong key says how far off it was
-and shows the right one, and the note comes back a little later. The end names the notes you missed
-and those that took you more than 4 seconds, and your best result is kept for each passage and hand;
-it gives no star and passes no step. A long passage asks twenty notes. **Back to the ladder** (or
-`Escape`) gives the ladder back as it was. The notes are named C D E, or do ré mi if you choose so in
-the settings. A MIDI piece has no score to read, so no warm-up.
+**Learn its notes one by one**, under **More** while you are guided, has you read the passage before you
+play it. It is a page of its own: a note of the hand you practise lights on the score, out of order,
+sharps and flats included, and you find its key. There is no clock: a note waits for you. A wrong key is
+named with the right one, which lights on the keyboard, and the note comes back a little later; **Show
+me** lights it too, and the note comes back as well. With no piano, each key is shown and **Next note**
+goes on: nothing is counted then. The end names the notes that came back and those that took you more
+than 4 seconds, and marks them on their bars. **Now play them** (or `Space`) goes on with the step,
+**Once more** asks them again. Your best result is kept for each passage and hand; it gives no star and
+passes no step. A long passage asks twenty notes. **Back to playing** (or `Escape`) gives everything
+back as it was. The notes are named C D E, or do ré mi if you choose so in the settings. A MIDI piece has
+no score to read, so no notes to learn.
 
-The ladder listens to a MIDI keyboard: with none plugged in, no step can be passed and there is no
-learning of the notes. A file opened
+The ladder listens to a MIDI keyboard: with none plugged in, no step can be passed. A file opened
 without importing it has no ladder, as nothing is kept of it.
 
 ## The help

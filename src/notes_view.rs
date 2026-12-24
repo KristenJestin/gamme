@@ -4,15 +4,8 @@
 //! key is shown and a button goes on; a piano that comes then (`WarmUp::plug`, never `hold` alone) finds
 //! that note missed. The end names the notes that took longer, over their bars.
 //!
-//! The page places the score and the keyboard it is given; what they light is said by
-//! [`marks`] and by `warm_up_view::reading`.
-#![cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "the play screen opens it once its own redesign is in"
-    )
-)]
+//! The page places the score and the keyboard it is given; what they light is said by [`reading`] and
+//! [`marks`].
 
 use std::rc::Rc;
 
@@ -25,12 +18,13 @@ use crate::falling::KeyMark;
 use crate::main_button::MainButton;
 use crate::piano_here;
 use crate::pieces_page::in_words;
+use crate::score::{Cursor, Score};
+use crate::score_view::{Lit, LitInk, Reading};
 use crate::spelling::{NoteNames, fault, place, struck_above};
 use crate::theme;
 use crate::timeline::Hand;
 use crate::top_bar::TopBar;
 use crate::warm_up::{Mark, Read, Status, WarmUp};
-use crate::warm_up_view::listed;
 
 /// Under this width, the page's name has no room between the way back and the piano.
 const NAMED: Pixels = px(720.);
@@ -91,7 +85,7 @@ impl Said {
 
 /// Whether the key of the note asked is shown, and a button goes on: it was asked, or no piano is
 /// there to find it on.
-fn is_shown(now: Now) -> bool {
+pub fn is_shown(now: Now) -> bool {
     match now.warm.status() {
         Status::Shown => true,
         Status::Right => false,
@@ -171,6 +165,30 @@ fn say(now: Now) -> Said {
     }
 }
 
+/// How many of the notes that took longer are named, at most.
+const NAMED_MOST: usize = 12;
+
+/// The notes' names, one each, in the order they were asked: "F♯, B and D".
+fn listed<'a>(notes: impl Iterator<Item = &'a Read>, names: NoteNames) -> Option<String> {
+    let mut said: Vec<String> = Vec::new();
+    for note in notes {
+        let name = note.pitch.name(names);
+        if !said.contains(&name) {
+            said.push(name);
+        }
+    }
+    let more = said.len().saturating_sub(NAMED_MOST);
+    said.truncate(NAMED_MOST);
+    if more > 0 {
+        said.push(format!("{more} more"));
+    }
+    let last = said.pop()?;
+    Some(match said.is_empty() {
+        true => last,
+        false => format!("{} and {last}", said.join(", ")),
+    })
+}
+
 /// What the end says: its sentence and the line under it.
 fn ending(now: Now) -> (&'static str, String) {
     let Now { warm, names, .. } = now;
@@ -190,10 +208,10 @@ fn ending(now: Now) -> (&'static str, String) {
         return ("You saw every note", line);
     }
     let name = |note: &Read| note.pitch.name(names);
-    let missed: Vec<&Read> = warm.went(Mark::Missed).map(|(note, _)| note).collect();
+    let missed: Vec<&Read> = warm.went(Mark::Missed).collect();
     // A name is said once, though two notes have it.
     let said = |note: &&Read| missed.iter().any(|other| name(other) == name(note));
-    let slow = warm.went(Mark::Slow).map(|(note, _)| note);
+    let slow = warm.went(Mark::Slow);
     let slow: Vec<&Read> = slow.filter(|note| !said(note)).collect();
     let mut all: Vec<String> = missed.iter().chain(&slow).map(|note| name(note)).collect();
     all.sort_unstable();
@@ -226,6 +244,37 @@ fn colour(hand: Hand) -> Hsla {
         Hand::Right => theme::ACCENT,
         Hand::Left => theme::SECOND,
     })
+}
+
+/// What the score lights: the note asked, over its column, and the sign of the key signature it was
+/// missed for.
+pub fn reading(warm: &WarmUp, score: &Score) -> Reading {
+    let note = warm.note();
+    let Some(from) = score.head(&note.element) else {
+        return Reading::default();
+    };
+    let ink = match warm.status() {
+        Status::Right => LitInk::Hit,
+        _ => note.hand.into(),
+    };
+    let forgotten =
+        matches!(warm.status(), Status::Wrong(struck) if struck_above(note.pitch, struck) == 0);
+    let written = score.reading(&note.element).filter(|_| forgotten);
+    let sign = written.and_then(|written| written.sign);
+    let at = score.measure_of(from).map(|measure| Cursor {
+        page: from.page,
+        x: from.area.left,
+        top: measure.area.top,
+        bottom: measure.area.bottom,
+    });
+    Reading {
+        lit: [Some(from), sign]
+            .into_iter()
+            .flatten()
+            .map(|from| Lit { from, ink })
+            .collect(),
+        at: at.map(|at| (at, note.hand)),
+    }
 }
 
 /// The keys the keyboard lights: none while the note is asked.
@@ -436,6 +485,7 @@ pub fn end(now: Now, bars: AnyElement, ask: &Ask, window: &Window, cx: &App) -> 
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .test_support()
                 .child(
                     // As high as the room there is, for what it holds to be in the middle of it.
                     div()
@@ -519,7 +569,7 @@ mod tests {
         Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
     };
 
-    use super::{Ask, Now, Want, end, ending, marks, question, say};
+    use super::{Ask, Now, Want, end, ending, listed, marks, question, say};
     use crate::piano_here::{self, PianoHere};
     use crate::practice::Playing;
     use crate::spelling::{Accidental, NoteNames, Pitch};
@@ -782,6 +832,33 @@ mod tests {
             said.line,
             "It was an octave too low. Press the lit key to go on."
         );
+    }
+
+    #[test]
+    fn the_notes_that_took_longer_are_named_once_and_not_without_end() {
+        let few = [
+            read(3, 1, 78, 8),
+            read(3, 1, 66, 1),
+            read(6, 0, 71, 4),
+            read(1, 0, 74, 6),
+        ];
+        let letters = NoteNames::Letters;
+        assert_eq!(listed(few.iter(), letters).unwrap(), "F\u{266f}, B and D");
+        assert_eq!(listed([].iter(), letters), None);
+        let keys = [0, 2, 4, 5, 7, 9, 11];
+        let many: Vec<Read> = (0..14)
+            .map(|at| {
+                let (letter, alter) = (at % 7, at / 7);
+                read(
+                    letter,
+                    alter as i8,
+                    60 + keys[usize::from(letter)] + alter,
+                    0,
+                )
+            })
+            .collect();
+        let said = listed(many.iter(), letters).unwrap();
+        assert!(said.ends_with(" and 2 more"), "{said}");
     }
 
     /// What the end says of `notes`, those of `missed` missed first, the others slow.

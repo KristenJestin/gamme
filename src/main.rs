@@ -81,7 +81,6 @@ mod update_view;
 mod updates;
 mod wall_clock;
 mod warm_up;
-mod warm_up_view;
 mod way;
 mod web;
 mod week;

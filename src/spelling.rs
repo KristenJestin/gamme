@@ -1,5 +1,5 @@
 //! How a written note is said, pure: its name ("F♯", or "fa♯"), its place on the staff ("on the top
-//! line"), and how far the key struck for it was from its own. For the warm-up (`warm_up.rs`).
+//! line"), and how far the key struck for it was from its own. For `notes_view.rs`.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

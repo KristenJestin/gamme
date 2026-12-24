@@ -118,8 +118,6 @@ pub struct Reading {
     /// How many steps it is above the bottom line of its staff; none when that has not five lines,
     /// or the note is drawn on another.
     pub place: Option<i16>,
-    /// How far a step is, up or down the page.
-    pub step: f32,
     /// The key signature's sign it takes its accidental from.
     pub sign: Option<Placed>,
 }
@@ -651,7 +649,6 @@ impl Parts {
                 alter: spelled.alter,
                 accidental,
                 place,
-                step,
                 sign: sign.filter(|_| accidental == Accidental::Signature),
             };
             Some((id.clone(), reading))

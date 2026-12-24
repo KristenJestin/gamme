@@ -36,7 +36,7 @@ pub struct Excerpt {
     /// Which page of the score it is.
     at: usize,
     /// The heads of the notes marked, on that page.
-    marks: Vec<Area>,
+    pub marks: Vec<Area>,
     /// Left, top, width and height of each strip, side by side, all as high.
     strips: Vec<[f32; 4]>,
 }
@@ -96,14 +96,41 @@ impl Excerpt {
 
     /// The lines of the bars `measures` of `score` that have one of `heads`, each once, with those
     /// marked; the first line when there is none.
-    #[cfg_attr(not(test), allow(dead_code, reason = "for the end of the notes' page"))]
     pub fn lines(
         piece: &str,
         score: &Score,
         measures: Range<usize>,
-        _heads: &[Placed],
+        heads: &[Placed],
     ) -> Vec<Self> {
-        Self::of(piece, score, measures).into_iter().collect()
+        let mut left = heads.to_vec();
+        let mut lines = Vec::new();
+        let mut from = measures.start;
+        while !left.is_empty()
+            && let Some(mut line) = Self::of(piece, score, from..measures.end)
+        {
+            from = line.measures.end;
+            let (here, after): (Vec<_>, Vec<_>) =
+                left.into_iter().partition(|head| line.holds(head));
+            left = after;
+            line.marks = here.iter().map(|head| head.area).collect();
+            if !line.marks.is_empty() {
+                lines.push(line);
+            }
+        }
+        if lines.is_empty() {
+            lines.extend(Self::of(piece, score, measures));
+        }
+        lines
+    }
+
+    /// Whether `head` is on what it shows.
+    fn holds(&self, head: &Placed) -> bool {
+        let area = head.area;
+        let (x, y) = ((area.left + area.right) / 2., (area.top + area.bottom) / 2.);
+        head.page == self.at
+            && self.strips.iter().any(|&[left, top, wide, high]| {
+                (left..=left + wide).contains(&x) && (top..=top + high).contains(&y)
+            })
     }
 
     /// The bars from the one played `from`th on, `engraved` apart
@@ -156,6 +183,8 @@ impl PartialEq for Excerpt {
 /// The bars shown, drawn off the main thread: those before stay until the next ones are there.
 #[derive(Default)]
 pub struct ExcerptView {
+    /// What it is called, when it is not what comes next.
+    name: Option<&'static str>,
     of: Option<Arc<Excerpt>>,
     room: (f32, f32),
     asked: Option<Drawn>,
@@ -163,6 +192,13 @@ pub struct ExcerptView {
 }
 
 impl ExcerptView {
+    pub fn named(name: &'static str) -> Self {
+        Self {
+            name: Some(name),
+            ..Self::default()
+        }
+    }
+
     /// The bars to show, whole in `room` (its width and height, in pixels); none leaves the room
     /// empty.
     pub fn show(&mut self, of: Option<Arc<Excerpt>>, room: (f32, f32)) {
@@ -229,7 +265,7 @@ impl Render for ExcerptView {
         let shown = fade("excerpt", image.is_some(), PANEL, window, cx);
         div()
             .id("excerpt")
-            .aria_label("The music of what comes next")
+            .aria_label(self.name.unwrap_or("The music of what comes next"))
             .w_full()
             .h(px(self.room.1))
             .flex()

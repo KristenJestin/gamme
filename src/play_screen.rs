@@ -35,7 +35,7 @@
 //!   stars, the best scores, the history), and the end says when the run beat what was kept, by
 //!   this window or another.
 //! - A run, a step, hands or a practice choice that could not be saved are said under the sentence
-//!   (`Unsaved`), at the foot of the pause between two steps, or beside the way back in the warm-up:
+//!   (`Unsaved`), or at the foot of the pause between two steps:
 //!   nothing stops for it, and it stays until the next one is saved. Once the piece is left, a toast
 //!   says it.
 //! - Each key struck counts for the daily goal (`daily.rs`). Only the end of a run says so.
@@ -51,10 +51,10 @@
 //!   whole again, until it is turned off or the piece is left; it is offered where they are weaker than
 //!   whole, and not while the parts' hands hide them in a low window. Alone, with no score to read,
 //!   they never fade.
-//! - The warm-up on the notes of the part practised (`warm_up.rs`, `warm_up_view.rs`), "Learn its
-//!   notes one by one", takes the place of all of it but the score, the piece paused: the keys struck
-//!   go to it, not to the judge, and leaving it gives everything back as it was. Its best result is
-//!   kept in the piece's progress. Escape leaves it, Space takes what its end offers first, and of the
+//! - "Learn its notes one by one" (`warm_up.rs`, `notes_view.rs`), on the part practised, is a page in
+//!   the place of all of it, on the same score, the piece paused: the keys struck go to it, not to the
+//!   judge, and leaving it gives everything back as it was. Without a piano each key is shown. Its best
+//!   result is kept in the piece's progress. Escape leaves it, Space takes its main button, and of the
 //!   other keys only those that zoom do something.
 //!
 //! Keys: Space plays and pauses, `v` changes the view, Left and Right move by measure, `+`, `-`
@@ -68,6 +68,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -87,16 +88,16 @@ use crate::config::{self, Settings};
 use crate::daily;
 use crate::engraver::{self, Engraved};
 use crate::excerpt::{Excerpt, ExcerptView};
-use crate::falling::{Bubble, Guide, Said as Of, faded};
-use crate::flash::Flashes;
+use crate::falling::{self, Bubble, Guide, Said as Of, faded};
 use crate::icons;
 use crate::instruction::{self, Guided, Now, Press};
-use crate::judge::{Grade, Judgement};
+use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights};
 use crate::ladder::{Ladder, STEPS};
 use crate::library::{self, Library, Piece};
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{PortInfo, Ports};
+use crate::notes_view::{self, Want};
 use crate::passages::{self, Passage};
 use crate::paths;
 use crate::piece_file::Kind;
@@ -104,8 +105,8 @@ use crate::play_panels::{self, More, Offers, OnPassed, OnSteps, Repeat};
 use crate::play_view::{self, Act, Figures, OnAct, Panel};
 use crate::player::{self, Player};
 use crate::practice::{Choice, EARLY_MS, Playing, Practice};
-use crate::progress::{self, Best, BestKept, Outcome, Progress, Readings, Run, Store};
-use crate::rail::{self, Ask, Rail};
+use crate::progress::{self, Best, Outcome, Progress, Readings, Run, Store};
+use crate::rail::{Ask, Rail};
 use crate::repositories::{self, Needs};
 use crate::run_end::{self, Summary};
 use crate::score::Score;
@@ -115,7 +116,6 @@ use crate::spelling::{self, Pitch};
 use crate::timeline::{Hand, PartHand, Timeline};
 use crate::transport::{Ended, Transport};
 use crate::warm_up::{self, FOUND, Mark, Read, Status, WarmUp};
-use crate::warm_up_view::{self, Do};
 use crate::way::{Free, Start, Way};
 
 /// What the play screen shows of a piece.
@@ -278,6 +278,9 @@ const WRONG_SHOWN: Duration = Duration::from_millis(1_600);
 /// The room of the music of the next step, on the pause between two.
 const NEXT_MUSIC: [(f32, f32); 4] = [(620., 90.), (620., 104.), (700., 130.), (960., 170.)];
 
+/// How high the keyboard under the notes asked one by one is.
+const NOTES_KEYS: [f32; 4] = [78., 96., 112., 132.];
+
 /// The most of the window's height the parts' hands take, before they scroll.
 const HANDS_SHARE: f32 = 0.2;
 
@@ -302,7 +305,7 @@ enum Unsaved {
     Practice,
     /// When the piece was last played.
     Played,
-    /// The best warm-up.
+    /// The best result on the notes learned one by one.
     WarmUp,
 }
 
@@ -321,7 +324,7 @@ impl Unsaved {
             Unsaved::Practice => ("This practice choice was not saved", "choose again"),
             Unsaved::Played => ("The last time played was not saved", "play it again"),
             // As a step: with the next one.
-            Unsaved::WarmUp => ("This warm-up is not saved yet", "warm up again"),
+            Unsaved::WarmUp => ("The notes you found are not saved yet", "learn them again"),
         };
         self.sentence(what, again, error, anew)
     }
@@ -331,7 +334,8 @@ impl Unsaved {
         match self {
             Unsaved::Step => self.sentence("This step was not saved", "play it again", error, anew),
             Unsaved::WarmUp => {
-                self.sentence("This warm-up was not saved", "warm up again", error, anew)
+                let what = "The notes you found were not saved";
+                self.sentence(what, "learn them again", error, anew)
             }
             _ => self.said(error, anew),
         }
@@ -519,30 +523,26 @@ impl midi_in::Keys for Struck {
     }
 }
 
-/// The warm-up under way, and what it is on.
+/// The notes being learned one by one, and what they are of.
 struct Warming {
     warm: WarmUp,
     /// The notes of the passage, whatever the hand.
     notes: Vec<Read>,
-    /// The passage's id, and as it is said.
+    /// The passage: its measures, in the order of play, and its id.
+    measures: Range<usize>,
     passage: String,
-    title: String,
     playing: Playing,
-    /// Whether it is on the notes missed only: its result is not the passage's.
-    part: bool,
-    /// Its own judgements, one at a time: they are no run's.
-    flashes: Flashes,
-    /// The best before it, or once it is over what it did to it, when that is kept.
-    best: Option<BestKept>,
-    /// The number of this warm-up: what was asked for another does nothing to it.
+    /// The number of this one: what was asked for another does nothing to it.
     turn: u64,
     /// The score's zoom before the first of them, given back as they are left.
     zoom: f32,
+    /// Once they are over, the bars of those that took longer.
+    bars: Vec<(Arc<Excerpt>, Entity<ExcerptView>)>,
     /// What gives way to the next note.
     _next: Option<Task<()>>,
 }
 
-/// What the progress keeps a hand's warm-ups under.
+/// What the progress keeps the result of a hand's notes under.
 fn hand_id(playing: Playing) -> &'static str {
     match playing {
         Playing::Right => "right",
@@ -551,7 +551,7 @@ fn hand_id(playing: Playing) -> &'static str {
     }
 }
 
-/// The hands a warm-up can read, as its control lists them.
+/// The hands whose notes are asked, when the step's own has none.
 const READ_BY: [Playing; 3] = [Playing::Right, Playing::Left, Playing::Both];
 
 /// The clock as the score's playhead.
@@ -750,11 +750,11 @@ pub struct PlayScreen {
     outcome: Option<Outcome>,
     /// The steps passed and not saved yet: written again with the next.
     steps: BTreeSet<(String, u32)>,
-    /// The warm-up under way, over the piece paused.
+    /// The notes learned one by one, over the piece paused.
     warming: Option<Warming>,
-    /// How many warm-ups were started.
+    /// How many times notes were asked.
     warmed: u64,
-    /// The warm-ups not saved yet, as `steps`.
+    /// The results on the notes not saved yet, as `steps`.
     readings: Readings,
     /// What could not be saved, one of each kind, the latest last, and what the header says of it:
     /// it says the latest.
@@ -1042,8 +1042,8 @@ impl PlayScreen {
             self.played.pop_front();
         }
         self.played.push_back(played);
-        // A key let go is told to the transport in any case: it may have been held as the warm-up
-        // started.
+        // A key let go is told to the transport in any case: it may have been held as the
+        // notes were asked.
         if self.warming.is_some() && played.velocity > 0 {
             self.read_key(played, cx);
         } else if played.velocity > 0 && self.waits_to_start(cx) {
@@ -1480,6 +1480,10 @@ impl PlayScreen {
 
     /// The score hears which hand is quiet, whether it sounds, and which bars are repeated, when that changed.
     fn tell_music(&mut self, cx: &mut Context<Self>) {
+        if self.warming.is_some() {
+            // The notes asked say which hand is quiet; the piece's is told as they are left.
+            return;
+        }
         let State::Ready(ready) = &self.state else {
             return;
         };
@@ -1509,13 +1513,13 @@ impl PlayScreen {
         }
     }
 
-    /// The warm-up under way hears whether a keyboard is there.
+    /// The notes asked hear whether a keyboard is there: the key of the one asked is shown without.
     fn tell_keyboard(&mut self, cx: &mut Context<Self>) {
         let keyboard = self.keyboard(cx);
         if let Some(warming) = &mut self.warming
             && warming.warm.held() == keyboard
         {
-            warming.warm.hold(keyboard, Instant::now());
+            warming.warm.plug(keyboard, Instant::now());
         }
     }
 
@@ -1531,9 +1535,9 @@ impl PlayScreen {
         })
     }
 
-    /// Starts a warm-up on the passage practised, the piece paused where it is: with the hand of the
-    /// ladder's step, or the other when that one has no note.
-    fn start_warm_up(&mut self, cx: &mut Context<Self>) {
+    /// Asks the notes of the passage practised one by one, the piece paused where it is: those of the hand
+    /// of the ladder's step, or of the other when that one has none.
+    fn learn_notes(&mut self, cx: &mut Context<Self>) {
         let State::Ready(ready) = &self.state else {
             return;
         };
@@ -1542,49 +1546,52 @@ impl PlayScreen {
         };
         let notes: Vec<Read> = self.to_read(ready, cx).collect();
         let has = |playing| notes.iter().any(|note| warm_up::plays(playing, note.hand));
-        let (passage, title) = rail.read(cx).practised();
         let ladder = rail.read(cx).coach().ladder();
-        let step = STEPS[ladder.practised().1].playing;
+        let (passage, step) = ladder.practised();
+        let step = STEPS[step].playing;
         let one = READ_BY.into_iter().find(|playing| has(*playing));
         let Some(playing) = Some(step).filter(|step| has(*step)).or(one) else {
             return;
         };
-        let passage = ladder.climbs()[passage].id.clone();
+        let passage = &ladder.climbs()[passage];
+        let of = (passage.id.clone(), passage.measures.clone());
         let transport = ready.transport.clone();
-        if let Some(score) = &ready.score {
-            // A whole system is seen, however low what is left to it.
+        transport.update(cx, Transport::pause);
+        self.ask_notes(notes, of, playing, cx);
+        if let State::Ready(Ready {
+            score: Some(score), ..
+        }) = &self.state
+        {
+            let quiet = match playing {
+                Playing::Right => Some(Hand::Left),
+                Playing::Left => Some(Hand::Right),
+                Playing::Both | Playing::Listen => None,
+            };
             score.update(cx, |score, cx| {
-                score.set_whole_under(Some(LOW), cx);
-                score.set_strip(false, cx);
-                score.set_quiet(None, cx);
-                score.set_beside(rail::WIDTH, cx);
+                score.set_strip(true, cx);
+                score.set_quiet(quiet, cx);
+                score.reveal(cx);
             });
         }
-        transport.update(cx, Transport::pause);
-        self.warm_up_on(notes, (passage, title), playing, None, cx);
     }
 
-    /// Reads `notes` with `playing`, or `only` some of them.
-    fn warm_up_on(
+    /// Asks `notes`, those that `playing` plays.
+    fn ask_notes(
         &mut self,
         notes: Vec<Read>,
-        (passage, title): (String, String),
+        (passage, measures): (String, Range<usize>),
         playing: Playing,
-        only: Option<&[Read]>,
         cx: &mut Context<Self>,
     ) {
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos() as u64);
-        let asked = only.unwrap_or(&notes);
-        let Some(mut warm) = WarmUp::new(asked, playing, seed, Instant::now()) else {
+        let Some(mut warm) = WarmUp::new(&notes, playing, seed, Instant::now()) else {
             return;
         };
         if !self.keyboard(cx) {
             warm.hold(false, Instant::now());
         }
-        let kept = self.progress.reading.get(&passage);
-        let kept = kept.and_then(|hands| hands.get(hand_id(playing)));
         self.warmed += 1;
         let zoom = match (&self.warming, &self.state) {
             (Some(before), _) => before.zoom,
@@ -1596,61 +1603,41 @@ impl PlayScreen {
         };
         self.warming = Some(Warming {
             warm,
-            part: only.is_some(),
             notes,
+            measures,
             passage,
-            title,
             playing,
-            flashes: Flashes::default(),
-            best: kept.map(|best| BestKept {
-                new_best: false,
-                best: *best,
-            }),
             turn: self.warmed,
             zoom,
+            bars: Vec::new(),
             _next: None,
         });
         self.show_reading(cx);
     }
 
-    /// The score lights what the warm-up asks; played again once there is none.
+    /// The score lights the note asked; it is played again once there is none.
     fn show_reading(&self, cx: &mut Context<Self>) {
         if let State::Ready(Ready {
             score: Some(score), ..
         }) = &self.state
         {
-            let names = self.settings.note_names;
             let warm = self.warming.as_ref().map(|warming| &warming.warm);
             score.update(cx, |score, cx| {
-                let reading = warm.map(|warm| warm_up_view::reading(warm, names, score.score()));
+                let reading = warm.map(|warm| notes_view::reading(warm, score.score()));
                 score.set_reading(reading, cx);
             });
         }
         cx.notify();
     }
 
-    /// A key struck during the warm-up.
+    /// A key struck while the notes are asked.
     fn read_key(&mut self, played: Played, cx: &mut Context<Self>) {
         let Some(warming) = &mut self.warming else {
             return;
         };
-        let Some(grade) = warming.warm.strike(played.key, played.at) else {
+        if warming.warm.strike(played.key, played.at).is_none() {
             return;
-        };
-        // One at a time, so that no combo is counted.
-        warming.flashes = Flashes::default();
-        let judgement = Judgement {
-            grade,
-            key: played.key,
-            note: None,
-            measure: 0,
-            pass: 0,
-            offset_ms: None,
-            timed: false,
-            speed: 1.,
-            at_ms: 0.,
-        };
-        warming.flashes.add(&judgement, Instant::now());
+        }
         if warming.warm.status() == Status::Right {
             let turn = warming.turn;
             warming._next = Some(cx.spawn(async move |this, cx| {
@@ -1661,33 +1648,71 @@ impl PlayScreen {
         self.show_reading(cx);
     }
 
-    /// The note found gives way to the next one, or to the end, whose result is kept.
+    /// The note found gives way to the next one, or to the end.
     fn next_note(&mut self, turn: u64, cx: &mut Context<Self>) {
-        let keyboard = self.keyboard(cx);
         let Some(warming) = self.warming.as_mut().filter(|on| on.turn == turn) else {
             return;
         };
         warming.warm.advance(Instant::now());
+        self.note_left(cx);
+    }
+
+    /// A note gave way: the next one is asked, or they are over. The result is kept then, if each was
+    /// asked on a keyboard, and the bars of those that took longer are shown.
+    fn note_left(&mut self, cx: &mut Context<Self>) {
+        let keyboard = self.keyboard(cx);
+        let Some(warming) = &mut self.warming else {
+            return;
+        };
         if !keyboard {
             warming.warm.hold(false, Instant::now());
         }
         if warming.warm.over() {
-            warming.best = None;
-            if !warming.part {
-                let outcome = warming.warm.outcome();
+            let counted = warming.warm.counted();
+            let outcome = warming.warm.outcome();
+            let of = (warming.passage.clone(), hand_id(warming.playing));
+            self.show_bars_read(counted, cx);
+            if counted {
                 let best = Best {
                     right: outcome.right,
                     of: outcome.of,
                 };
-                let of = (warming.passage.clone(), hand_id(warming.playing));
                 self.keep_reading(of, best, cx);
             }
         }
         self.show_reading(cx);
     }
 
-    /// The warm-up is about to be left: one whose last note is found is over, and kept, without
-    /// waiting for that note to give way.
+    /// The bars of the notes just read, those that took longer marked when they `counted`.
+    fn show_bars_read(&mut self, counted: bool, cx: &mut Context<Self>) {
+        let (
+            Some(warming),
+            State::Ready(Ready {
+                score: Some(score), ..
+            }),
+        ) = (&mut self.warming, &self.state)
+        else {
+            return;
+        };
+        let score = score.read(cx).score().clone();
+        let went = |mark| warming.warm.went(mark);
+        let longer = went(Mark::Missed).chain(went(Mark::Slow));
+        let longer = longer.filter(|_| counted);
+        let heads: Vec<_> = longer
+            .filter_map(|note| score.head(&note.element))
+            .collect();
+        let lines = Excerpt::lines("notes", &score, warming.measures.clone(), &heads);
+        warming.bars = lines
+            .into_iter()
+            .map(|line| {
+                let view = cx.new(|_| ExcerptView::named("The bars of the notes you read"));
+                (Arc::new(line), view)
+            })
+            .collect();
+    }
+
+    /// The notes are about to be left: once the last is found they are over, and kept, without waiting
+    /// for it to give way.
     fn end_if_all_found(&mut self, cx: &mut Context<Self>) {
         if let Some(warming) = &self.warming
             && warming.warm.all_found()
@@ -1696,8 +1721,8 @@ impl PlayScreen {
         }
     }
 
-    /// A warm-up is over: kept off the main thread, with those that failed before. It is in the
-    /// piece's progress once it is saved: until then it is not said to be the best.
+    /// A result on the notes of a passage: kept off the main thread, with those that failed before. It is
+    /// in the piece's progress once it is saved.
     fn keep_reading(&mut self, of: (String, &'static str), best: Best, cx: &mut Context<Self>) {
         let waiting = self.readings.entry(of.clone()).or_insert(best);
         if best.beats(*waiting) {
@@ -1707,7 +1732,7 @@ impl PlayScreen {
             self.progress.read(&of.0, of.1, best);
             return;
         };
-        let (id, readings, turn) = (piece.id.clone(), self.readings.clone(), self.warmed);
+        let (id, readings) = (piece.id.clone(), self.readings.clone());
         let number = self.next_save(Unsaved::WarmUp);
         self.save(
             Unsaved::WarmUp,
@@ -1726,70 +1751,47 @@ impl PlayScreen {
                 for ((passage, hand), kept) in kept {
                     // Another window may have read better.
                     this.progress.read(&passage, hand, kept.best);
-                    let same =
-                        |on: &&mut Warming| (&on.passage, hand_id(on.playing)) == (&passage, hand);
-                    let Some(warming) = this.warming.as_mut().filter(same) else {
-                        continue;
-                    };
-                    // One that failed to be saved before may be the best written now.
-                    let new_best = kept.new_best && kept.best == best;
-                    match warming.warm.over() {
-                        true if warming.turn == turn => {
-                            warming.best = Some(BestKept { new_best, ..kept });
-                        }
-                        true => {}
-                        // Started again while this was written: it is the best before it.
-                        false => {
-                            warming.best = Some(BestKept {
-                                new_best: false,
-                                ..kept
-                            });
-                        }
-                    }
                 }
             },
             cx,
         );
     }
 
-    /// What a button of the warm-up asks.
-    fn on_warm_up(&mut self, what: Do, cx: &mut Context<Self>) {
-        match what {
-            Do::Ladder => self.stop_warm_up(cx),
-            Do::Start => {
-                self.stop_warm_up(cx);
+    /// What the page of the notes asks.
+    fn on_notes(&mut self, want: Want, cx: &mut Context<Self>) {
+        let Some(warming) = &mut self.warming else {
+            return;
+        };
+        match want {
+            Want::Back => self.leave_notes(cx),
+            Want::Connect => self.go_to(Open::Piano, cx),
+            Want::Show => {
+                warming.warm.show();
+                self.show_reading(cx);
+            }
+            Want::Next if warming.warm.over() => {}
+            Want::Next => {
+                warming.warm.go_on(Instant::now());
+                self.note_left(cx);
+            }
+            Want::Play => {
+                self.leave_notes(cx);
                 self.play_or_pause(cx);
             }
-            Do::Missed => {
-                let Some(warming) = &self.warming else {
-                    return;
-                };
-                let went = |mark| warming.warm.went(mark).map(|(note, _)| note.clone());
-                let again: Vec<Read> = went(Mark::Missed).chain(went(Mark::Slow)).collect();
-                let playing = warming.playing;
-                self.warm_up_again(playing, Some(&again), cx);
+            Want::Again => {
+                let of = (warming.passage.clone(), warming.measures.clone());
+                let (notes, playing) = (warming.notes.clone(), warming.playing);
+                self.ask_notes(notes, of, playing, cx);
             }
-            Do::Other(playing) => self.warm_up_again(playing, None, cx),
         }
     }
 
-    /// Another warm-up on the same passage; nothing changes when there is nothing to read.
-    fn warm_up_again(&mut self, playing: Playing, only: Option<&[Read]>, cx: &mut Context<Self>) {
-        self.end_if_all_found(cx);
-        let Some(warming) = &self.warming else {
-            return;
-        };
-        let of = (warming.passage.clone(), warming.title.clone());
-        self.warm_up_on(warming.notes.clone(), of, playing, only, cx);
-    }
-
     /// Back to the piece and its ladder as they were.
-    fn stop_warm_up(&mut self, cx: &mut Context<Self>) {
+    fn leave_notes(&mut self, cx: &mut Context<Self>) {
         self.end_if_all_found(cx);
         let Some(warming) = self.warming.take() else {
             return;
         };
-        let whole_under = self.hands_open.then_some(LOW);
         let (strip, quiet) = (self.view == View::Both, self.music.0);
         if let State::Ready(Ready {
             score: Some(score), ..
@@ -1797,74 +1799,22 @@ impl PlayScreen {
         {
             score.update(cx, |score, cx| {
                 score.set_zoom(warming.zoom, cx);
-                score.set_whole_under(whole_under, cx);
                 score.set_strip(strip, cx);
                 score.set_quiet(quiet, cx);
-                score.set_beside(px(0.), cx);
+                score.reveal(cx);
             });
         }
+        self.tell_music(cx);
         self.show_reading(cx);
     }
 
-    /// The warm-up as it is shown.
-    fn warm_up_shown<'a>(&self, warming: &'a Warming, cx: &App) -> warm_up_view::Shown<'a> {
-        let has = |playing| {
-            let mut notes = warming.notes.iter();
-            notes.any(|note| warm_up::plays(playing, note.hand))
-        };
-        let other = match warming.playing {
-            Playing::Right => Some(Playing::Left),
-            Playing::Left => Some(Playing::Right),
-            Playing::Both | Playing::Listen => None,
-        };
-        // The step waits to be started; one under way goes on from where it was paused.
-        let start = match &self.state {
-            State::Ready(Ready {
-                rail: Some(rail), ..
-            }) => {
-                let coach = rail.read(cx).coach();
-                let waits = coach.mode() == Mode::Opening && !coach.ladder().learnt();
-                waits.then(|| coach.ladder().practised().1 + 1)
-            }
-            _ => None,
-        };
-        warm_up_view::Shown {
+    /// What the page of the notes is on.
+    fn notes_now<'a>(&self, warming: &'a Warming, cx: &App) -> notes_view::Now<'a> {
+        notes_view::Now {
             warm: &warming.warm,
-            title: &warming.title,
-            playing: warming.playing,
+            piano: self.keyboard(cx),
             names: self.settings.note_names,
-            keyboard: self.keyboard(cx),
-            part: warming.part,
-            start,
-            other: other.filter(|other| has(*other)),
-            best: warming.best,
         }
-    }
-
-    /// The hands the warm-up can read, in the place of the views.
-    fn read_by(&self, warming: &Warming, cx: &mut Context<Self>) -> Segmented {
-        let this = cx.entity().downgrade();
-        let chosen = READ_BY.iter().position(|by| *by == warming.playing);
-        let none = READ_BY.iter().position(|by| {
-            let mut notes = warming.notes.iter();
-            !notes.any(|note| warm_up::plays(*by, note.hand))
-        });
-        let hands = [
-            ("right", "Right hand"),
-            ("left", "Left hand"),
-            ("both", "Both"),
-        ];
-        let control = Segmented::new("warm-hand", "Hand read", hands, chosen.unwrap_or(0));
-        let control = match none {
-            Some(none) => control.unavailable(none),
-            None => control,
-        };
-        control.on_choose(move |index, _, cx| {
-            this.update(cx, |screen, cx| {
-                screen.warm_up_again(READ_BY[index], None, cx)
-            })
-            .ok();
-        })
     }
 
     /// What the judge said so far, to the rail: it hears what is new.
@@ -2249,8 +2199,8 @@ impl PlayScreen {
         );
     }
 
-    /// Keeps the run that ended or the step passed since the transport's last tick, or the warm-up
-    /// whose last note was just found, before this screen goes.
+    /// Keeps the run that ended or the step passed since the transport's last tick, or the notes
+    /// whose last was just found, before this screen goes.
     fn look_at_the_end(&mut self, cx: &mut Context<Self>) {
         self.end_if_all_found(cx);
         if let State::Ready(ready) = &self.state {
@@ -2362,7 +2312,7 @@ impl PlayScreen {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
             match () {
-                () if self.warming.is_some() => self.stop_warm_up(cx),
+                () if self.warming.is_some() => self.leave_notes(cx),
                 () if self.panel.is_some() || self.choosing || self.hands_open => self.close(cx),
                 () => self.leave(cx),
             }
@@ -2384,9 +2334,13 @@ impl PlayScreen {
                 if let Some(score) = score {
                     score.update(cx, |score, cx| score.zoom_key(key, cx));
                 }
-            } else if warming.warm.over() {
-                let start = self.warm_up_shown(warming, cx).start.is_some();
-                self.on_warm_up(if start { Do::Start } else { Do::Ladder }, cx);
+            } else if !event.is_held {
+                // The main button, where there is one: held down, it would go through the notes.
+                if warming.warm.over() {
+                    self.on_notes(Want::Play, cx);
+                } else if notes_view::is_shown(self.notes_now(warming, cx)) {
+                    self.on_notes(Want::Next, cx);
+                }
             }
             return;
         }
@@ -2638,7 +2592,7 @@ impl PlayScreen {
             More::Repeat(Repeat::From) => self.with_transport(Transport::set_a, cx),
             More::Repeat(Repeat::To) => self.with_transport(Transport::set_b, cx),
             More::Rework => self.with_transport(Transport::rework, cx),
-            More::LearnNotes => self.start_warm_up(cx),
+            More::LearnNotes => self.learn_notes(cx),
             More::BringBack => self.bring_back(window, cx),
             More::MixedUp => self.show_hands(true, cx),
             More::Help => self.go_to(Open::Help, cx),
@@ -3005,7 +2959,7 @@ impl PlayScreen {
             (None, None) => Repeat::From,
             (None, Some(_)) => Repeat::To,
         };
-        let reads = guided && practice.keyboard() && self.to_read(ready, cx).next().is_some();
+        let reads = guided && self.to_read(ready, cx).next().is_some();
         Offers {
             wait: (!guided && practice.can_wait()).then(|| practice.choice().wait),
             repeat: (!guided).then_some(repeat),
@@ -3242,122 +3196,94 @@ impl PlayScreen {
             .into_any_element()
     }
 
-    /// The header of the screen while its piece is opened, and of the warm-up.
+    /// The header of the screen while its piece is opened, or could not be.
     fn header(&self, cx: &mut Context<Self>) -> PageHeader {
         let p = palette(cx);
         let this = cx.entity().downgrade();
-        let back = {
-            let this = this.clone();
-            let (label, whole) = self.back_words();
-            Button::quiet("play-back", label)
-                .leading(Icon::Previous)
-                .tooltip(match self.warming.is_some() {
-                    true => whole.to_owned(),
-                    false => format!("{whole} (Escape)"),
-                })
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.leave(cx)).ok();
-                })
-        };
+        let (label, whole) = self.back_words();
+        let back = Button::quiet("play-back", label)
+            .leading(Icon::Previous)
+            .tooltip(format!("{whole} (Escape)"))
+            .on_click(move |_, _, cx| {
+                this.update(cx, |this, cx| this.leave(cx)).ok();
+            });
         let file = self
             .opening
             .piece
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // Beside the way back, or in the place of the status when there is no score: the piece keeps
-        // its room. A window too narrow for it cuts it.
-        // What is not saved of the piece goes before the day's minutes, which are tried again.
-        let minutes = daily::current(cx).and_then(|daily| daily.read(cx).unsaved().cloned());
-        let said = self.unsaved.last().map(|(_, said)| said.clone());
-        let said = said.or(minutes);
-        // An address in it, one long word, is said whole however many lines that takes: the piece
-        // gives way.
-        let whole = said.as_ref().is_some_and(|said| {
-            said.split(' ')
-                .any(|word| word.chars().count() > Anew::NAME)
-        });
-        let unsaved = |lines: usize, line: DefiniteLength, over: Pixels| {
-            said.as_ref().map(|said| {
+        let status = match &self.state {
+            State::Loading if self.opening.engraved() => "Engraving…",
+            State::Loading => "Reading…",
+            State::Failed(_) | State::Ready(_) => "Not opened",
+        };
+        // What is not saved takes the place of the status, which gives way to a second line of it.
+        let below = match self.unsaved_words(cx) {
+            Some((said, whole)) => div().w_full().child(
                 div()
                     .id("play-unsaved")
                     .aria_label(said.clone())
                     .ui_text()
-                    .pt(over)
-                    .line_height(line)
-                    .when(!whole, |line| line.line_clamp(lines).text_ellipsis())
+                    .line_height(relative(1.5))
+                    .when(!whole, |line| line.line_clamp(2).text_ellipsis())
                     .text_color(p.text)
-                    .child(said.clone())
-                    .test_support()
-            })
+                    .child(said)
+                    .test_support(),
+            ),
+            None => div().ui_text().text_color(p.mute).child(status),
         };
-        let scored = matches!(&self.state, State::Ready(ready) if ready.score.is_some());
-        // Not beside the views: the switch that comes there leaves it no room to be read. Two lines of
-        // it are no higher than the button, but the accent of a capital is over such a line, where it
-        // would be cut: its room is taken from what is over the row.
-        let accent = px(3.);
-        let above = scored.then(|| unsaved(2, px(15.).into(), accent)).flatten();
-        // In a row of its own, the button keeps its size rather than the header's width.
-        let crumb = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(space::LG)
-            .child(back)
-            .children(above.map(|unsaved| div().flex_1().min_w_0().mt(-accent).child(unsaved)));
-        let mut header = PageHeader::new("play-header", self.title.clone())
-            .crumb(crumb)
-            .path(file);
-        let status = match &self.state {
-            State::Loading if self.opening.engraved() => "Engraving…",
-            State::Loading => "Reading…",
-            State::Failed(_) => "Not opened",
-            State::Ready(_) => "",
-        };
-        if !status.is_empty() {
-            // One line is as high as the status, and a piece with no score to keep in place gives
-            // way to a second.
-            header = match unsaved(2, relative(1.5), px(0.)) {
-                Some(unsaved) => header.below(div().w_full().child(unsaved)),
-                None => header.below(div().ui_text().text_color(p.mute).child(status)),
-            };
-        }
-        if let Some(warming) = &self.warming {
-            let hands = self.read_by(warming, cx);
-            return header.below(div().flex().items_center().min_h(px(32.)).child(hands));
-        }
-        header
+        PageHeader::new("play-header", self.title.clone())
+            // In a row of its own, the button keeps its size rather than the header's width.
+            .crumb(div().w_full().flex().items_center().child(back))
+            .path(file)
+            .below(below)
     }
 
-    /// The warm-up's side of the window: the score, what is said, and the keyboard.
-    fn warm_up_body(
+    /// The page of the notes: the one asked, on the score over the keyboard, then their end.
+    fn notes_shown(
         &self,
         ready: &Ready,
         warming: &Warming,
-        low: bool,
         now: Instant,
-        cx: &App,
+        window: &Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let ask: notes_view::Ask = Rc::new(move |want, _, cx| {
+            this.update(cx, |this, cx| this.on_notes(want, cx)).ok();
+        });
+        let on = self.notes_now(warming, cx);
+        let air = crate::display::Air::of(window);
+        if warming.warm.over() {
+            let room = air.pick(NEXT_MUSIC);
+            let bars = warming.bars.iter().map(|(line, view)| {
+                view.update(cx, |view, _| view.show(Some(line.clone()), room));
+                view.clone()
+            });
+            let bars: Vec<_> = bars.collect();
+            let bars = div().flex().flex_col().gap(space::LG).children(bars);
+            return notes_view::end(on, bars.into_any_element(), &ask, window, cx);
+        }
         let p = palette(cx);
-        let shown = self.warm_up_shown(warming, cx);
-        let (lights, flashes) = (self.lights.clone(), warming.flashes.clone());
-        let keys = warm_up_view::keys(&shown, ready.keyboard, lights, flashes, now, &p);
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().children(ready.score.clone()))
-            .child(warm_up_view::saying(&shown, &p))
-            .child(
-                div()
-                    .id("warm-keys")
-                    .flex_none()
-                    .h(px(if low { 112. } else { 136. }))
-                    .child(keys)
-                    .test_support(),
-            )
-            .into_any_element()
+        let marks = notes_view::marks(on, &p);
+        let keys = falling::keys(
+            ready.keyboard,
+            marks,
+            self.lights.clone(),
+            on.names,
+            now,
+            &p,
+        );
+        let keys = div()
+            .id("notes-keys")
+            .flex_none()
+            .h(px(air.pick(NOTES_KEYS)))
+            .child(keys)
+            .test_support();
+        let sheet = div().size_full().children(ready.score.clone());
+        let (sheet, keys) = (sheet.into_any_element(), keys.into_any_element());
+        notes_view::question(on, sheet, keys, &ask, window, cx)
     }
 
     /// One line per part (a staff, a MIDI file's track): its name, and the hand that plays it. For a
@@ -3474,9 +3400,7 @@ impl Render for PlayScreen {
         if let State::Ready(ready) = &self.state {
             let playing = ready.clock.playing();
             // The judgements fade out on a piece paused too.
-            let warmed = |warming: &Warming| warming.flashes.any(now);
-            let fading = ready.transport.read(cx).flashes().borrow().any(now)
-                || self.warming.as_ref().is_some_and(warmed);
+            let fading = ready.transport.read(cx).flashes().borrow().any(now);
             if playing || fading {
                 window.request_animation_frame();
             }
@@ -3524,12 +3448,13 @@ impl Render for PlayScreen {
                 .children(unsaved)
                 .children(end);
         }
-        // The piece is being opened, could not be, or gives way to the warm-up.
+        if let (State::Ready(ready), Some(warming)) = (&self.state, &self.warming) {
+            return screen.child(self.notes_shown(ready, warming, now, window, cx));
+        }
+        // The piece is being opened, or could not be.
         let header = self.header(cx);
-        let low = matches!(&self.state, State::Ready(ready) if Self::low(ready, window));
-        let body = match (&self.state, &self.warming) {
-            (State::Ready(ready), Some(warming)) => self.warm_up_body(ready, warming, low, now, cx),
-            (State::Failed(error), _) => div()
+        let body = match &self.state {
+            State::Failed(error) => div()
                 .flex_1()
                 .p(space::XXL)
                 .child(EmptyLine::new("play-failed", icons::MUSIC, error.clone()))
@@ -3540,40 +3465,18 @@ impl Render for PlayScreen {
                 .child(Skeleton::new("play-skeleton").w(px(640.)).h(px(320.)))
                 .into_any_element(),
         };
-        let column = self.warming.as_ref().map(|warming| {
-            let this = cx.entity().downgrade();
-            let act: warm_up_view::Act = Rc::new(move |what, cx| {
-                this.update(cx, |this, cx| this.on_warm_up(what, cx)).ok();
-            });
-            warm_up_view::column(&self.warm_up_shown(warming, cx), &act, cx)
-        });
         screen
             .child(
                 div()
                     .flex_none()
                     .px(space::XXL)
-                    .pt(if low { space::SM } else { space::XL })
-                    .pb(if low { space::SM } else { space::LG })
+                    .pt(space::XL)
+                    .pb(space::LG)
                     .border_b_1()
                     .border_color(p.line)
                     .child(header),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(body),
-                    )
-                    .children(column),
-            )
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
     }
 }
 
@@ -3644,7 +3547,7 @@ mod tests {
     use crate::player::{Audio, Player, Sound};
     use crate::practice::{Choice, Playing};
     use crate::progress::{Best, Run, Store};
-    use crate::rail::{self, Rail};
+    use crate::rail::Rail;
     use crate::repositories::Needs;
     use crate::score::Score;
     use crate::score_view::{LitInk, Playhead as _, ScoreView};
@@ -4130,7 +4033,7 @@ mod tests {
             self.in_more(|table| table.has(line))
         }
 
-        /// The warm-up is asked for.
+        /// The notes are asked for, one by one.
         fn learn_notes(&mut self) {
             self.more("more-learn-notes");
         }
@@ -4385,11 +4288,11 @@ mod tests {
             self.tick();
         }
 
-        /// The warm-up under way.
+        /// The notes under way.
         fn warm(&mut self) -> WarmUp {
             self.screen.read_with(self.cx, |screen, _| {
                 let warming = screen.warming.as_ref();
-                warming.expect("a warm-up is under way").warm.clone()
+                warming.expect("the notes are asked").warm.clone()
             })
         }
 
@@ -4407,7 +4310,7 @@ mod tests {
             self.cx.run_until_parked();
         }
 
-        /// The warm-up to its end, a wrong key first on each note `missed` says, once.
+        /// The notes to their end, a wrong key first on each note `missed` says, once.
         fn read(&mut self, missed: impl Fn(&Read) -> bool) {
             while !self.warm().over() {
                 let warm = self.warm();
@@ -4579,8 +4482,8 @@ mod tests {
         }
     }
 
-    /// Guided or not, the pages are whole and as wide as the window lets them; beside the warm-up they
-    /// leave its column its room. The cursor stays on its notes through all of it, on a piece that was
+    /// Guided or not, the pages are whole and as wide as the window lets them, as they are while the notes
+    /// are learned one by one. The cursor stays on its notes through all of it, on a piece that was
     /// playing too.
     #[gpui_kit::test]
     fn the_score_takes_the_width_the_window_leaves(cx: &mut TestAppContext) {
@@ -4610,11 +4513,9 @@ mod tests {
 
             table.learn_notes();
             table.settle();
-            let room = width - f32::from(rail::WIDTH);
-            assert_eq!(f32::from(table.bounds("warm-up").left()), room);
             let page = table.bounds(("score-page", 0_usize));
             assert!(
-                page.left() >= px(0.) && page.right() <= px(room),
+                page.left() >= px(0.) && page.right() <= px(width),
                 "{page:?}"
             );
             table.press("escape");
@@ -6377,26 +6278,6 @@ mod tests {
         assert!(transport.bottom() <= px(560.), "{transport:?}");
     }
 
-    /// Over the warm-up, whose header has lines close together. The room over the first line, where the
-    /// accent of a capital goes, and not the accent itself: the tests' text system draws no glyph. In the window's face, at this size and in lines this
-    /// high, “Ê” ends 0.01 px over its line and “Å” 0.4 px, on pixels that are whole.
-    #[gpui_kit::test]
-    fn what_is_not_saved_has_room_for_the_accents_of_its_first_line(cx: &mut TestAppContext) {
-        let mut table = at_the_last_step(cx);
-        table.resize(900., 560.);
-        table.learn_notes();
-        for said in [longest().into(), at_a_long_address()] {
-            table.screen.update(table.cx, |screen, cx| {
-                screen.unsaved = vec![(Unsaved::Practice, said)];
-                cx.notify();
-            });
-            table.settle();
-            // Its lines are at its bottom, each 15 px high.
-            let height = f32::from(table.bounds("play-unsaved").size.height);
-            assert!(height % 15. >= 1., "{height}: no room over the lines");
-        }
-    }
-
     /// A repository whose list takes Gamme's name is named by its address, which is all there is to
     /// add it back with.
     #[test]
@@ -7884,7 +7765,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_warm_up_left_midway_gives_the_ladder_back_as_it_was(cx: &mut TestAppContext) {
+    fn the_notes_left_midway_give_the_guide_back_as_it_was(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[("1-4", &[0])]);
         // Playing its second step, then looking at the hands' panel.
         table.press("space");
@@ -7895,35 +7776,32 @@ mod tests {
         let before = table.stands();
         assert_eq!(table.played().0, Playing::Left);
 
-        for leave in ["escape", "warm-ladder"] {
+        for leave in ["escape", "notes-back"] {
             table.learn_notes();
-            assert!(table.has("warm-up"));
+            assert!(table.has("notes-page"));
             for gone in ["play-top", "play-coach", "transport", "play-hand-rows"] {
                 assert!(!table.has(gone), "{gone}");
             }
-            assert!(
-                table.says("Measures 1\u{2013}4, left hand"),
-                "the step's hand"
-            );
+            assert_eq!(table.warm().note().hand, Hand::Left, "the step's hand");
             table.strike(127);
             table.find(Duration::ZERO);
             // The keys of the piece do nothing here.
             for key in ["v", "space", "h", "w", "n", "left"] {
                 table.press(key);
             }
-            // The score zooms, for the warm-up alone.
+            // The score zooms, for the notes alone.
             let zoom = |table: &mut Table<'_>| {
                 let score = table.score_view();
                 score.read_with(table.cx, |score, _| score.zoom())
             };
             table.press("-");
             assert!(zoom(&mut table) < 1.);
-            assert!(!table.playing() && table.has("warm-up"));
+            assert!(!table.playing() && table.has("notes-page"));
             match leave {
                 "escape" => table.press(leave),
                 _ => table.click(leave),
             }
-            assert!(!table.has("warm-up") && table.has("play-coach") && table.has("transport"));
+            assert!(!table.has("notes-page") && table.has("play-coach") && table.has("transport"));
             assert!(table.has("play-hand-rows"), "the panel too");
             assert_eq!(table.stands(), before, "{leave}");
             assert_eq!(zoom(&mut table), 1., "{leave}");
@@ -7936,7 +7814,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_warm_up_started_as_the_piece_plays_pauses_it_and_judges_nothing(cx: &mut TestAppContext) {
+    fn the_notes_asked_as_the_piece_plays_pause_it_and_judge_nothing(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[]);
         table.press("space");
         table.tick();
@@ -7960,7 +7838,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_keys_of_a_warm_up_count_for_the_goal_and_never_reach_the_judge(cx: &mut TestAppContext) {
+    fn the_keys_of_the_notes_count_for_the_goal_and_never_reach_the_judge(cx: &mut TestAppContext) {
         let home = tempfile::tempdir().unwrap();
         let (daily, clock) = days(home.path(), 1, cx);
         let mut table = to_read(cx, &[]);
@@ -7970,7 +7848,7 @@ mod tests {
         table.learn_notes();
         // With the clock going, only where the keys are sent keeps them from the judge.
         table.clock().play();
-        // Right or wrong, each goes to the warm-up.
+        // Right or wrong, each goes to the notes.
         for _ in 0..3 {
             table.strike(127);
             assert_eq!(table.warm().status(), Status::Wrong(127));
@@ -7992,9 +7870,9 @@ mod tests {
         assert_eq!(judged(&mut table), 1, "it hears again");
     }
 
-    /// The last note of a warm-up without a fault is found, then `leave` before it gives way: the
-    /// result is kept.
-    fn warm_up_kept_once_left(cx: &mut TestAppContext, leave: impl FnOnce(&mut Table<'_>)) {
+    /// The last note is found, each without a fault, then `leave` before it gives way: the result is
+    /// kept.
+    fn notes_kept_once_left(cx: &mut TestAppContext, leave: impl FnOnce(&mut Table<'_>)) {
         let mut table = to_read(cx, &[]);
         table.learn_notes();
         while table.warm().count() < 8 {
@@ -8010,37 +7888,29 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn escape_as_the_last_note_is_found_keeps_the_warm_up(cx: &mut TestAppContext) {
-        warm_up_kept_once_left(cx, |table| {
+    fn escape_as_the_last_note_is_found_keeps_the_notes(cx: &mut TestAppContext) {
+        notes_kept_once_left(cx, |table| {
             table.press("escape");
-            assert!(!table.has("warm-up"));
+            assert!(!table.has("notes-page"));
         });
     }
 
     #[gpui_kit::test]
-    fn the_hand_changed_as_the_last_note_is_found_keeps_the_warm_up(cx: &mut TestAppContext) {
-        warm_up_kept_once_left(cx, |table| {
-            table.click("warm-hand-left");
-            assert!(table.says("1 of 5"));
-        });
+    fn the_way_back_as_the_last_note_is_found_keeps_the_notes(cx: &mut TestAppContext) {
+        notes_kept_once_left(cx, |table| table.click("notes-back"));
     }
 
     #[gpui_kit::test]
-    fn the_way_back_as_the_last_note_is_found_keeps_the_warm_up(cx: &mut TestAppContext) {
-        warm_up_kept_once_left(cx, |table| table.click("play-back"));
-    }
-
-    #[gpui_kit::test]
-    fn the_window_closed_as_the_last_note_is_found_keeps_the_warm_up(cx: &mut TestAppContext) {
-        warm_up_kept_once_left(cx, |table| {
+    fn the_window_closed_as_the_last_note_is_found_keeps_the_notes(cx: &mut TestAppContext) {
+        notes_kept_once_left(cx, |table| {
             table.cx.simulate_close();
             table.quit();
         });
     }
 
-    /// The best was not saved, and is with the next warm-up, which is not as good.
+    /// The best was not saved, and is with the next result, which is not as good.
     #[gpui_kit::test]
-    fn a_warm_up_that_saves_a_better_one_is_not_said_the_best(cx: &mut TestAppContext) {
+    fn a_result_not_saved_is_saved_with_the_next_which_is_not_as_good(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[]);
         let right = |table: &Table<'_>| table.store.load(&table.id).reading["1-4"]["right"];
         table.learn_notes();
@@ -8053,79 +7923,46 @@ mod tests {
         std::fs::write(&file, NEWER).unwrap();
         table.learn_notes();
         table.read(|_| false);
-        assert!(table.has("play-unsaved"));
         table.press("escape");
+        assert!(table.has("play-unsaved"));
 
         std::fs::write(&file, before).unwrap();
         table.learn_notes();
         table.read(|note| note.key > 75);
-        assert!(table.says("5 of 8"));
         assert_eq!(right(&table), Best { right: 8, of: 8 });
-        assert!(!table.says("Your new best!"));
-        assert!(table.says("Your best: 8 of 8."));
-    }
-
-    #[gpui_kit::test]
-    fn a_warm_up_not_saved_is_not_the_best_of_the_next(cx: &mut TestAppContext) {
-        let mut table = to_read(cx, &[("1-4", &[0])]);
-        std::fs::write(table.progress_file(), NEWER).unwrap();
-        for again in [false, true] {
-            table.learn_notes();
-            table.click("warm-hand-right");
-            assert!(!table.has("warm-best"), "said the best, again: {again}");
-            table.read(|_| false);
-            assert!(table.has("play-unsaved"));
-            table.press("escape");
-        }
-    }
-
-    #[gpui_kit::test]
-    fn a_warm_up_saved_once_the_next_is_started_is_the_best_before_it(cx: &mut TestAppContext) {
-        let mut table = to_read(cx, &[("1-4", &[0])]);
-        let hold = table.hold_saves();
-        table.learn_notes();
-        table.click("warm-hand-right");
-        table.read(|_| false);
-        table.press("escape");
-        table.learn_notes();
-        table.click("warm-hand-right");
-        assert!(!table.has("warm-best"), "not saved yet");
-        drop(hold);
-        table.cx.run_until_parked();
-        assert!(!table.warm().over());
-        assert!(table.says("Your best: 8 of 8."), "the best is not said");
     }
 
     /// One that failed before is saved with it, and takes nothing from what is said of it.
     #[gpui_kit::test]
-    fn a_warm_up_refused_beside_one_that_is_kept_is_said(cx: &mut TestAppContext) {
+    fn a_result_refused_beside_one_that_is_kept_is_said(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[("1-4", &[0])]);
         let file = table.progress_file();
         std::fs::write(&file, NEWER).unwrap();
         table.learn_notes();
-        table.click("warm-hand-left");
+        assert_eq!(table.warm().note().hand, Hand::Left);
         table.read(|_| false);
+        table.press("escape");
         assert!(table.has("play-unsaved"));
 
         // The right hand's is of a shape not known here.
         let other = r#"{"version":1,"reading":{"1-4":{"right":"well"}}}"#;
         std::fs::write(&file, other).unwrap();
-        table.click("warm-hand-right");
+        table.play_step(1);
+        table.learn_notes();
+        assert_eq!(table.warm().note().hand, Hand::Right);
         table.read(|_| false);
         let kept = table.store.load(&table.id).reading;
         assert_eq!(kept["1-4"]["left"], Best { right: 5, of: 5 });
         assert!(std::fs::read_to_string(&file).unwrap().contains("well"));
-        assert!(
-            table.says("This warm-up is not saved yet: update Gamme, then warm up again."),
-            "the one refused is not said"
-        );
+        table.press("escape");
+        let said = "The notes you found are not saved yet: update Gamme, then learn them again.";
+        assert!(table.says(said), "the one refused is not said");
     }
 
     #[gpui_kit::test]
     fn each_note_asked_is_lit_on_the_score_and_the_others_are_not(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[]);
         table.learn_notes();
-        assert!(table.says("1 of 8"));
         let score = table.score_view();
         let mut keys = Vec::new();
         while !table.warm().over() {
@@ -8135,62 +7972,66 @@ mod tests {
                 let head = view.score().head(&note.element).unwrap();
                 (view.reading().unwrap().clone(), head)
             });
-            assert!(reading.dim);
             assert_eq!(reading.lit.len(), 1);
             assert_eq!(reading.lit[0].from, head);
             assert_eq!(reading.lit[0].ink, LitInk::Right);
-            // What the system starts with stays clear, and stops before the first note.
-            let clear = reading.clear.unwrap();
-            assert!(clear.area.right <= head.area.left && clear.area.right > 0.);
+            // Its column goes across the two staves.
+            let (column, hand) = reading.at.unwrap();
+            assert_eq!((column.x, hand), (head.area.left, Hand::Right));
+            assert!(column.top < head.area.top && column.bottom > head.area.bottom);
             table.find(Duration::ZERO);
         }
         keys.sort_unstable();
         assert_eq!(keys, [67, 69, 71, 72, 74, 76, 78, 79]);
-        assert!(table.says("You read every note at once."));
+        assert!(table.says("Eight notes. You knew each one at once."));
     }
 
     #[gpui_kit::test]
-    fn a_wrong_key_says_how_far_it_was_and_shows_the_right_one(cx: &mut TestAppContext) {
+    fn a_sharp_forgotten_lights_its_sign_and_the_note_is_marked_at_the_end(
+        cx: &mut TestAppContext,
+    ) {
         let mut table = to_read(cx, &[]);
         table.learn_notes();
         while table.warm().note().key != 78 {
             table.find(Duration::ZERO);
         }
-        let score = table.score_view();
-        let lit = |table: &mut Table<'_>| {
-            score.read_with(table.cx, |view, _| view.reading().unwrap().lit.clone())
+        let head = {
+            let element = table.warm().note().element.clone();
+            let score = table.score_view();
+            score.read_with(table.cx, |view, _| view.score().head(&element).unwrap())
+        };
+        let lit = |table: &mut Table<'_>| -> Vec<_> {
+            let score = table.score_view();
+            score.read_with(table.cx, |view, _| {
+                let lit = view.reading().unwrap().lit.iter();
+                lit.map(|lit| lit.from).collect()
+            })
         };
         // The F without its sharp: the key signature's sign lights with the note.
         table.strike(77);
-        table.cx.run_until_parked();
-        assert!(table.says("That was F. The key signature has F\u{266f}."));
-        assert!(table.says("This is F\u{266f}, on the top line. Strike it to go on."));
+        assert!(table.says("That was F. This note is F\u{266f}"));
+        assert!(table.says("The key signature has F\u{266f}. Press the lit key to go on."));
         let now = lit(&mut table);
-        let [sign, note] = &now[..] else {
-            panic!("the sign and the note");
+        let [note, sign] = now[..] else {
+            panic!("the note and the sign");
         };
-        assert!(sign.from.area.right < note.from.area.left);
-        // Another: what was struck is drawn beside the note, a step lower.
+        assert!(note == head && sign.area.right < note.area.left);
+        // Another: the note alone.
         table.strike(76);
-        table.cx.run_until_parked();
-        assert!(table.says("That was E, one step too low."));
-        let now = lit(&mut table);
-        let [struck, note] = &now[..] else {
-            panic!("the key struck and the note");
-        };
-        assert_eq!((struck.ink, note.ink), (LitInk::Fail, LitInk::Right));
-        let step = note.from.area.height() / 2.;
-        assert!((struck.moved.1 - step).abs() < step / 4., "{struck:?}");
+        assert!(table.says("That was E. This note is F\u{266f}"));
+        assert_eq!(lit(&mut table), [head]);
         table.read(|_| false);
-        assert!(table.says("7 of 8"));
-        assert!(table.says("To see again: F\u{266f}."));
-        assert_eq!(lit(&mut table)[0].name.as_deref(), Some("F\u{266f}"));
+        assert!(table.says("Eight notes. F\u{266f} came back: it is marked below."));
+        let marked: Vec<_> = table.screen.read_with(table.cx, |screen, _| {
+            let bars = &screen.warming.as_ref().unwrap().bars;
+            bars.iter().map(|(line, _)| line.marks.clone()).collect()
+        });
+        assert_eq!(marked, [[head.area]]);
     }
 
-    /// The keys of a wrong note are lit, the struck one and its own, and each note leaves a round
-    /// dot in the colour of how it went.
+    /// The keys of a wrong note are lit, the struck one and its own.
     #[gpui_kit::test]
-    fn a_warm_up_lights_its_keys_and_draws_a_dot_for_each_note(cx: &mut TestAppContext) {
+    fn a_wrong_key_and_the_note_s_own_are_lit_on_the_keyboard(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[]);
         table.learn_notes();
         while table.warm().note().key != 78 {
@@ -8198,36 +8039,16 @@ mod tests {
         }
         table.strike(76);
         table.settle();
-        let (ok, fail) = table.cx.update(|_, cx| {
-            let p = palette(cx);
-            (p.ok, p.fail)
-        });
+        let fail = table.cx.update(|_, cx| palette(cx).fail);
         let quads = table.cx.update(|window, _| window.painted_quads());
         for color in [fail, hex(theme::ACCENT)] {
             let lit = quads.iter().filter(|q| q.background == key_fill(color));
             assert_eq!(lit.count(), 1, "{color:?}");
         }
-
-        table.read(|_| false);
-        table.settle();
-        let mut dots = |color| {
-            table.cx.update(|window, _| {
-                let k = window.scale_factor();
-                let (wide, round) = (px(12.).scale(k), px(6.).scale(k));
-                let quads = window.painted_quads();
-                let dots = quads.iter().filter(|q| {
-                    q.background.as_solid() == Some(color)
-                        && q.bounds.size == size(wide, wide)
-                        && q.corner_radii.top_left == round
-                });
-                dots.count()
-            })
-        };
-        assert_eq!((dots(ok), dots(fail)), (7, 1));
     }
 
     #[gpui_kit::test]
-    fn the_notes_are_named_as_the_settings_say_and_the_slow_ones_at_the_end(
+    fn the_notes_are_named_as_the_settings_say_and_slow_is_right_all_the_same(
         cx: &mut TestAppContext,
     ) {
         let mut table = to_read(cx, &[]);
@@ -8239,81 +8060,57 @@ mod tests {
             let slow = table.warm().note().key == 78;
             table.find(Duration::from_secs(if slow { 6 } else { 0 }));
         }
-        assert!(table.says("8 of 8"), "slow is right all the same");
-        assert!(table.says("Slow to find: fa\u{266f}."));
-        assert!(!table.has("warm-again"));
+        let line = "Eight notes. Fa\u{266f} took you a little longer: it is marked below.";
+        assert!(table.says(line));
+        let kept = table.store.load(&table.id).reading;
+        assert_eq!(kept["1-4"]["right"], Best { right: 8, of: 8 });
     }
 
     #[gpui_kit::test]
-    fn the_best_warm_up_is_kept_and_is_no_run_nor_step(cx: &mut TestAppContext) {
-        let mut table = to_read(cx, &[("1-4", &[0, 1])]);
+    fn the_best_result_is_kept_and_is_no_run_nor_step(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[]);
         table.learn_notes();
-        table.click("warm-hand-right");
         table.read(|note| note.key == 78);
         let right = |table: &Table<'_>| table.store.load(&table.id).reading["1-4"]["right"];
         assert_eq!(right(&table), Best { right: 7, of: 8 });
-        assert!(table.says("Your best: 7 of 8."), "the first beats nothing");
-        // Only what was missed: not the passage's result.
-        table.click("warm-missed");
-        assert!(table.says("1 of 1"));
-        table.read(|_| false);
-        assert!(table.says("You found them all.") && !table.has("warm-best"));
-        assert_eq!(right(&table), Best { right: 7, of: 8 });
-        table.press("escape");
-
-        table.learn_notes();
-        table.click("warm-hand-right");
-        assert!(table.says("Your best: 7 of 8."));
-        table.read(|_| false);
-        assert!(table.says("Your new best!"));
+        for (missed, best) in [(76, 7), (0, 8), (76, 8)] {
+            table.click("notes-again");
+            assert_eq!(table.warm().count(), 1);
+            // Some are missed, or none.
+            table.read(|note| missed > 0 && note.key >= missed);
+            assert_eq!(right(&table), Best { right: best, of: 8 });
+        }
         let kept = table.store.load(&table.id);
-        assert_eq!(kept.reading["1-4"]["right"], Best { right: 8, of: 8 });
         assert_eq!((kept.stars, kept.history.len()), (0, 0));
-        assert_eq!(kept.ladder["1-4"].len(), 2);
-        // Its end starts the step the ladder waits at.
-        table.press("space");
+        assert!(kept.ladder.is_empty());
+        // Its end starts the step the guide waits at.
+        table.click("notes-play");
         assert!(table.playing() && table.has("play-step"));
-        assert_eq!(table.played(), (Playing::Both, 50, Some((0, 3))));
+        assert_eq!(table.played(), (Playing::Right, 50, Some((0, 3))));
     }
 
     #[gpui_kit::test]
-    fn a_warm_up_not_saved_is_said_and_saved_with_the_next(cx: &mut TestAppContext) {
+    fn a_result_not_saved_is_said_and_saved_with_the_next(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[("1-4", &[0])]);
         let file = table.progress_file();
         let before = std::fs::read(&file).unwrap();
         std::fs::write(&file, NEWER).unwrap();
         table.learn_notes();
         table.read(|_| false);
-        assert!(table.says("This warm-up is not saved yet: update Gamme, then warm up again."));
-        assert!(
-            !table.has("warm-best"),
-            "nothing is said of what was not saved"
-        );
+        table.press("escape");
+        let said = "The notes you found are not saved yet: update Gamme, then learn them again.";
+        assert!(table.says(said));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), NEWER);
 
         std::fs::write(&file, before).unwrap();
-        table.click("warm-other");
+        table.play_step(1);
+        table.learn_notes();
         table.read(|_| true);
+        table.press("escape");
         assert!(!table.has("play-unsaved"));
         let kept = table.store.load(&table.id).reading;
         assert_eq!(kept["1-4"]["left"], Best { right: 5, of: 5 });
         assert_eq!(kept["1-4"]["right"], Best { right: 0, of: 8 });
-    }
-
-    #[gpui_kit::test]
-    fn without_a_keyboard_there_is_no_warm_up_and_one_unplugged_waits(cx: &mut TestAppContext) {
-        let mut table = Table::open_fixture(cx, TO_READ, &[]);
-        table.plug(false);
-        assert!(!table.offers("more-learn-notes"));
-        table.plug(true);
-        table.learn_notes();
-        assert!(table.says("Strike the key of the lit note."));
-        table.plug(false);
-        assert!(table.warm().held());
-        assert!(table.says("Plug in a MIDI keyboard: the warm-up listens to it."));
-        table.plug(true);
-        assert!(!table.warm().held());
-        assert!(table.says("Strike the key of the lit note."));
     }
 
     /// Out of the guide, `playing` chosen, the piece at its start.
@@ -8484,13 +8281,10 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_hand_with_no_note_in_the_passage_cannot_be_read(cx: &mut TestAppContext) {
+    fn the_notes_of_a_chord_are_asked_one_by_one(cx: &mut TestAppContext) {
         let mut table = to_read(cx, &[("1-4", &[0, 1, 2, 3, 4, 5, 6, 7])]);
         table.learn_notes();
-        assert!(table.says("Measures 5\u{2013}8, right hand"));
-        table.click("warm-hand-left");
-        assert!(table.says("Measures 5\u{2013}8, right hand"), "it is off");
-        // The chords, note by note, each on a head of its own.
+        // Each on a head of its own.
         let mut heads = Vec::new();
         let score = table.score_view();
         while !table.warm().over() {
@@ -8501,59 +8295,22 @@ mod tests {
             table.find(Duration::ZERO);
         }
         assert_eq!(heads.len(), 8);
-        assert!(!table.has("warm-other"));
+    }
+
+    /// The second passage has no note for the left hand, whose step it is.
+    #[gpui_kit::test]
+    fn a_step_whose_hand_has_no_note_asks_the_other_s(cx: &mut TestAppContext) {
+        let mut table = to_read(cx, &[("1-4", &[0, 1, 2, 3, 4, 5, 6, 7]), ("5-8", &[0])]);
+        table.learn_notes();
+        assert_eq!(table.warm().note().hand, Hand::Right);
+        assert_eq!(table.warm().marks().len(), 8);
     }
 
     #[gpui_kit::test]
-    fn a_piece_with_no_score_has_no_warm_up(cx: &mut TestAppContext) {
+    fn a_piece_with_no_score_has_no_notes_to_learn(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
         table.plug(true);
         assert!(table.has("play-step") && !table.offers("more-learn-notes"));
-    }
-
-    /// At the three sizes: its line in "More" and the way out of the guide, each note asked in what is seen
-    /// of the score, and the last control of the longest end, scrolled to and clicked.
-    #[gpui_kit::test]
-    fn all_of_the_warm_up_is_in_reach_at_every_size(cx: &mut TestAppContext) {
-        let mut table = to_read(cx, &[]);
-        for (width, height) in [(1100., 700.), (1100., 560.), (900., 560.)] {
-            table.resize(width, height);
-            table.in_more(|table| table.in_reach("more-learn-notes", Some("play-more-list")));
-            table.in_reach("rail-leave", None);
-            table.learn_notes();
-            table.click("warm-hand-both");
-            table.click("warm-hand-right");
-            let back = table.bounds("warm-ladder");
-            assert!(back.bottom() <= px(height), "{height}: {back:?}");
-            let mut seen = 0;
-            while !table.warm().over() {
-                if !table.warm().again() {
-                    if seen < 3 {
-                        table.settle();
-                        let view = table.bounds("score-scroll");
-                        let lit = table.bounds(("score-lit", 0_usize));
-                        let inside = lit.top() >= view.top() && lit.bottom() <= view.bottom();
-                        assert!(inside, "{width} by {height}: {lit:?} in {view:?}");
-                        seen += 1;
-                    }
-                    table.strike(127);
-                }
-                table.find(Duration::ZERO);
-            }
-            let keys = table.bounds("warm-keys");
-            assert!(keys.bottom() <= px(height), "{height}: {keys:?}");
-            table.cx.simulate_event(ScrollWheelEvent {
-                position: point(px(width - 100.), px(300.)),
-                delta: ScrollDelta::Pixels(point(px(0.), px(-10_000.))),
-                ..Default::default()
-            });
-            table.cx.run_until_parked();
-            let last = table.bounds("warm-other");
-            assert!(last.bottom() <= px(height), "{width} by {height}: {last:?}");
-            table.click("warm-other");
-            assert!(table.says("Measures 1\u{2013}4, left hand"));
-            table.press("escape");
-        }
     }
 
     /// What the screen asks the window to open from now on.
