@@ -13,9 +13,15 @@ use gpui_kit::*;
 use resvg::usvg;
 
 use crate::display::surface;
-use crate::engraver::Engraved;
+use crate::engraver::{Engraved, Source};
 use crate::raster;
 use crate::score::{Area, Measure, Placed, Score};
+#[cfg(test)]
+use crate::score_process::Left;
+
+/// How long a room keeps its size before the bars are engraved again for it.
+#[cfg(test)]
+pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// How far before its first bar a line starts, in the page's units: the brace of its staves.
 const BRACE: f32 = 14.;
@@ -25,6 +31,22 @@ const MARGIN: f32 = 3.;
 
 /// How far past the end of a bar its line is drawn, in the same units.
 const BAR_LINE: f32 = 0.5;
+
+/// The tests' engraver, whose resources are in a temporary folder.
+#[cfg(test)]
+fn engraver() -> &'static crate::engraver::Engraver {
+    use std::sync::OnceLock;
+
+    use crate::engraver::Engraver;
+
+    static APART: OnceLock<(tempfile::TempDir, Engraver)> = OnceLock::new();
+    let (_, engraver) = APART.get_or_init(|| {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        (cache, engraver)
+    });
+    engraver
+}
 
 /// A few bars, and the page they are on.
 pub struct Excerpt {
@@ -41,6 +63,9 @@ pub struct Excerpt {
     strips: Vec<[f32; 4]>,
     /// Where the bars marked are across the strips put side by side: their left and their width.
     marked: Vec<[f32; 2]>,
+    /// The score they are engraved again from.
+    #[allow(dead_code)]
+    source: Option<Source>,
 }
 
 /// The bars drawn around one that is marked.
@@ -90,6 +115,7 @@ impl Excerpt {
             marks: marks.iter().map(|head| head.area).collect(),
             strips: cut.strips,
             marked: Vec::new(),
+            source: None,
         }
     }
 
@@ -249,6 +275,22 @@ impl Excerpt {
         let (wide, high) = self.size();
         (room.0 / wide).min(room.1 / high)
     }
+
+    /// Whether they go from one side of `room` to the other.
+    #[cfg(test)]
+    fn fills(&self, room: (f32, f32)) -> bool {
+        self.size().0 * self.scale(room) >= 0.98 * room.0
+    }
+
+    #[cfg(test)]
+    fn fitted(&self, _room: (f32, f32), _left: &Left) -> Option<Self> {
+        None
+    }
+
+    #[cfg(test)]
+    fn again(&self, _engraved: Engraved) -> Option<Self> {
+        None
+    }
 }
 
 /// What an image was drawn for.
@@ -304,6 +346,22 @@ impl ExcerptView {
     pub fn show(&mut self, of: Option<Arc<Excerpt>>, room: (f32, f32)) {
         self.of = of;
         self.room = room;
+    }
+
+    /// The bars `of`, as wide as `room`.
+    pub fn fill(&mut self, of: Arc<Excerpt>, room: (f32, f32), _cx: &mut Context<Self>) {
+        self.show(Some(of), room);
+    }
+
+    #[cfg(test)]
+    fn put(
+        &mut self,
+        _of: &Arc<Excerpt>,
+        _room: (f32, f32),
+        made: Option<Excerpt>,
+        _cx: &mut Context<Self>,
+    ) {
+        self.of = made.map(Arc::new);
     }
 
     fn draw(&mut self, wanted: Drawn, cx: &mut Context<Self>) {
@@ -419,13 +477,221 @@ impl Render for ExcerptView {
     }
 }
 
+/// A score for the tests of this module and of the page of the end.
+#[cfg(test)]
+pub mod testing {
+    use crate::piece_file::Kind;
+    use crate::score::Score;
+
+    /// Twenty-four bars on two staves, a rest in each but the `full` ones, of four chords.
+    pub fn bars(full: &[usize]) -> String {
+        let chord = |octave: usize, staff: usize| -> String {
+            ["C", "E", "G"]
+                .iter()
+                .enumerate()
+                .map(|(at, step)| {
+                    let with = if at > 0 { "<chord/>" } else { "" };
+                    format!(
+                        "<note>{with}<pitch><step>{step}</step><octave>{octave}</octave></pitch>\
+                         <duration>1</duration><voice>{staff}</voice><type>quarter</type>\
+                         <staff>{staff}</staff></note>"
+                    )
+                })
+                .collect()
+        };
+        let hand = |bar: usize, octave: usize, staff: usize| match full.contains(&bar) {
+            true => chord(octave, staff).repeat(4),
+            false => format!(
+                "<note><rest measure=\"yes\"/><duration>4</duration><voice>{staff}</voice>\
+                 <staff>{staff}</staff></note>"
+            ),
+        };
+        let bar = |bar: usize| {
+            let start = match bar {
+                0 => {
+                    "<attributes><divisions>1</divisions><time><beats>4</beats>\
+                     <beat-type>4</beat-type></time><staves>2</staves><clef number=\"1\">\
+                     <sign>G</sign><line>2</line></clef><clef number=\"2\"><sign>F</sign>\
+                     <line>4</line></clef></attributes>"
+                }
+                _ => "",
+            };
+            format!(
+                "<measure number=\"{}\">{start}{}<backup><duration>4</duration></backup>{}</measure>",
+                bar + 1,
+                hand(bar, 5, 1),
+                hand(bar, 3, 2),
+            )
+        };
+        let bars: String = (0..24).map(bar).collect();
+        format!(
+            "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name/>\
+             </score-part></part-list><part id=\"P1\">{bars}</part></score-partwise>"
+        )
+    }
+
+    /// [`bars`], engraved as a piece is.
+    pub fn score(full: &[usize]) -> Score {
+        let engraved = super::engraver().engrave_score(Kind::MusicXml, bars(full));
+        Score::place(engraved.unwrap()).unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
 
-    use super::Excerpt;
-    use crate::engraver::Engraver;
+    use gpui_kit::{AppContext as _, Rgba, TestAppContext};
+
+    use super::{Excerpt, ExcerptView, SETTLE, engraver, testing};
+    use crate::engraver::{Engraver, Layout};
+    use crate::piece_file::Kind;
+    use crate::raster;
     use crate::score::{Placed, Score};
+    use crate::score_process::Left;
+
+    /// How much ink there is in a pixel's width of `of`, from one place across it to another.
+    fn ink(of: &Excerpt, from: f32, to: f32) -> f32 {
+        let black = Rgba {
+            a: 1.,
+            ..Rgba::default()
+        };
+        let image = raster::strips(&of.page, &of.strips, 1., black, (&[], black)).unwrap();
+        let wide = image.size(0).width.0 as usize;
+        let (from, to) = (from as usize, (to as usize).min(wide));
+        let pixels = image.as_bytes(0).unwrap().chunks_exact(4).enumerate();
+        let there = pixels.filter(|(at, _)| (from..to).contains(&(at % wide)));
+        let ink: f32 = there.map(|(_, pixel)| f32::from(pixel[3]) / 255.).sum();
+        ink / (to - from) as f32
+    }
+
+    /// The bars `hard`, the only ones with notes, as they are in the pages of their piece.
+    fn cut(hard: &[usize]) -> Vec<Excerpt> {
+        Excerpt::around("a", &testing::score(hard), hard)
+    }
+
+    #[test]
+    fn bars_engraved_for_their_room_fill_it_with_the_same_ones_marked() {
+        // The rooms of the end of a piece: a group alone, in each window, and one of two.
+        for (hard, room) in [
+            (&[5, 6][..], (620., 104.)),
+            (&[5, 6][..], (966., 168.)),
+            (&[5, 9][..], (302., 104.)),
+        ] {
+            for of in cut(hard) {
+                assert!(
+                    !of.fills(room),
+                    "{hard:?} in {room:?}: there is nothing to do"
+                );
+                let made = of.fitted(room, &Left::default());
+                let made = made.unwrap_or_else(|| panic!("{hard:?} are not made for {room:?}"));
+                assert!(made.fills(room), "{hard:?} in {room:?}: {:?}", made.size());
+                // Wider, not smaller.
+                assert!(
+                    made.scale(room) > 0.8 * of.scale(room),
+                    "{hard:?} in {room:?}"
+                );
+                assert_eq!(made.measures, of.measures);
+                assert_eq!(made.marked.len(), of.marked.len());
+                for &[left, wide] in &made.marked {
+                    let there = ink(&made, left + 2., left + wide - 2.);
+                    if made.measures.len() > made.marked.len() {
+                        let [last, its] = *made.marked.last().unwrap();
+                        let after = ink(&made, last + its + 4., made.size().0 - 6.);
+                        assert!(there > 1.2 * after, "{there} in the mark, {after} after");
+                    }
+                    assert!(left > 0. && left + wide <= made.size().0 + 1.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_engraving_that_leaves_a_bar_out_is_not_shown() {
+        let of = cut(&[5, 6]).remove(0);
+        let source = testing::bars(&[5, 6]);
+        let engraved = |bars| {
+            let layout = Layout::Bars(bars);
+            let left = Left::default();
+            let engraved = engraver().draw_as(Kind::MusicXml, &source, layout, &left);
+            engraved.unwrap().unwrap()
+        };
+        let bars = of.measures.clone();
+        let whole = of.again(engraved(bars.clone()));
+        assert!(whole.is_some_and(|it| it.measures == bars), "all are there");
+        assert!(of.again(engraved(bars.start..bars.end - 1)).is_none());
+    }
+
+    /// What the view shows.
+    fn shown(view: &gpui_kit::Entity<ExcerptView>, cx: &TestAppContext) -> Arc<Excerpt> {
+        view.read_with(cx, |view, _| view.of.clone().unwrap())
+    }
+
+    #[gpui_kit::test]
+    fn the_bars_are_engraved_again_once_the_room_keeps_its_size(cx: &mut TestAppContext) {
+        let of = Arc::new(cut(&[5, 6]).remove(0));
+        let view = cx.new(|_| ExcerptView::default());
+        let fill = |room, cx: &mut TestAppContext| {
+            view.update(cx, |view, cx| view.fill(of.clone(), room, cx));
+        };
+        let (first, between, last) = ((620., 104.), (700., 104.), (966., 168.));
+        fill(first, cx);
+        assert!(
+            Arc::ptr_eq(&shown(&view, cx), &of),
+            "those there are at once"
+        );
+        cx.run_until_parked();
+        let made = shown(&view, cx);
+        assert!(made.fills(first), "nothing is waited for at first");
+
+        fill(between, cx);
+        cx.executor().advance_clock(SETTLE / 2);
+        fill(last, cx);
+        cx.executor().advance_clock(SETTLE * 3 / 4);
+        cx.run_until_parked();
+        assert!(Arc::ptr_eq(&shown(&view, cx), &made), "it still changes");
+        cx.executor().advance_clock(SETTLE);
+        cx.run_until_parked();
+        let settled = shown(&view, cx);
+        assert!(!Arc::ptr_eq(&settled, &made) && settled.fills(last));
+    }
+
+    #[gpui_kit::test]
+    fn bars_made_for_a_room_that_changed_since_are_dropped(cx: &mut TestAppContext) {
+        let of = Arc::new(cut(&[5, 6]).remove(0));
+        let view = cx.new(|_| ExcerptView::default());
+        let (before, now) = ((620., 104.), (966., 168.));
+        view.update(cx, |view, cx| {
+            view.fill(of.clone(), before, cx);
+            view.fill(of.clone(), now, cx);
+            view.put(&of, before, Some(cut(&[5, 6]).remove(0)), cx);
+        });
+        assert!(Arc::ptr_eq(&shown(&view, cx), &of), "made for another size");
+        let late = cut(&[5, 6]).remove(0);
+        view.update(cx, |view, cx| view.put(&of, now, Some(late), cx));
+        assert!(!Arc::ptr_eq(&shown(&view, cx), &of));
+    }
+
+    #[gpui_kit::test]
+    fn bars_that_cannot_be_engraved_again_stay_as_they_are(cx: &mut TestAppContext) {
+        let room = (620., 104.);
+        let filled = |of: Excerpt, cx: &mut TestAppContext| {
+            let of = Arc::new(of);
+            let view = cx.new(|_| ExcerptView::default());
+            view.update(cx, |view, cx| view.fill(of.clone(), room, cx));
+            cx.run_until_parked();
+            (of, shown(&view, cx))
+        };
+        let (of, shown) = filled(cut(&[5, 6]).remove(0), cx);
+        assert!(!Arc::ptr_eq(&of, &shown), "a good score is engraved again");
+        for broken in ["<score-partwise/>", ""] {
+            let mut of = cut(&[5, 6]).remove(0);
+            of.source = Some(Arc::new((Kind::MusicXml, broken.to_owned())));
+            let (of, shown) = filled(of, cx);
+            assert!(Arc::ptr_eq(&of, &shown), "{broken:?}");
+        }
+    }
 
     #[test]
     fn a_few_bars_are_cut_after_the_clefs_of_their_line() {

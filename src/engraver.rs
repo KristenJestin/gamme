@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use base64::Engine as _;
 use midly::num::{u24, u28};
@@ -47,7 +47,12 @@ pub enum Layout {
     /// it holds, evenly wide. A bar that is not written after the one before it, and those that follow,
     /// are left out.
     Bars(Range<usize>),
+    /// The same on a page this wide, in Verovio's units (twice those of the page drawn).
+    Wide { bars: Range<usize>, width: u32 },
 }
+
+/// The text a score was engraved from, and what it is.
+pub type Source = Arc<(Kind, String)>;
 
 /// Written last in a resource folder: a folder without it was never finished.
 const UNPACKED: &str = ".unpacked";
@@ -226,7 +231,9 @@ pub fn engrave_here(
     let mut toolkit = Toolkit::new(cache)?;
     match layout {
         Layout::Pages => toolkit.engrave(kind, score),
-        Layout::Bars(bars) => toolkit.engrave_bars(kind, score, bars.clone()),
+        Layout::Bars(bars) | Layout::Wide { bars, .. } => {
+            toolkit.engrave_bars(kind, score, bars.clone())
+        }
     }
 }
 
@@ -3647,6 +3654,22 @@ mod tests {
         let bars = drawn(bars.unwrap().unwrap());
         assert!(before == whole(), "the pages changed");
         assert!(before != bars, "the bars are not drawn apart");
+    }
+
+    #[test]
+    fn bars_are_laid_out_from_one_side_to_the_other_of_a_page_as_wide_as_asked() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let score = include_str!("../tests/fixtures/five-fingers.musicxml");
+        for width in [1_200, 1_800, 3_000] {
+            let layout = Layout::Wide { bars: 0..2, width };
+            let bars = engraver.draw_as(Kind::MusicXml, score, layout, &Left::default());
+            let score = crate::score::Score::place(bars.unwrap().unwrap()).unwrap();
+            let page = width as f32 / 2.;
+            assert_eq!(score.page_size(0).0, page);
+            let right = score.measures()[1].area.right;
+            assert!((page - 40.0..=page).contains(&right), "{right} of {page}");
+        }
     }
 
     /// What Verovio says of a character that no font it has draws.
