@@ -1152,6 +1152,23 @@ mod tests {
     }
 
     #[test]
+    fn the_hand_moves_at_ease_over_a_rest() {
+        let mut notes = melody(Hand::Right, &[60, 64, 67, 67, 71, 74]);
+        assert_eq!(said(&suggested(&notes)), "124135", "no rest");
+        notes[2].off_ms -= 250.;
+        assert_eq!(said(&suggested(&notes)), "135135", "a rest");
+    }
+
+    #[test]
+    fn a_grace_note_is_not_struck_over_the_note_it_follows() {
+        let mut notes = melody(Hand::Right, &[72, 71, 69, 67]);
+        // As Verovio plays it: near the end of the B, let go with it.
+        (notes[2].on_ms, notes[2].off_ms) = (971., 996.);
+        (notes[1].off_ms, notes[3].on_ms, notes[3].off_ms) = (996., 1000., 1500.);
+        assert_eq!(said(&suggested(&notes)), "4321");
+    }
+
+    #[test]
     fn a_chord_moved_whole_keeps_its_fingers() {
         let fifths: [&[u8]; 3] = [&[60, 67], &[62, 69], &[64, 71]];
         assert_eq!(said(&suggested(&line(Hand::Right, &fifths))), "151515");
