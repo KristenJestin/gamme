@@ -552,7 +552,6 @@ pub struct Asks<'a> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ahead {
     pub finger: u8,
-    pub key: u8,
     /// Where that finger is now, and where it will be.
     pub from: [f32; 2],
     pub at: [f32; 2],
@@ -905,9 +904,397 @@ impl Hands {
         };
         Some(Ahead {
             finger: by.finger,
-            key: by.key,
             from: of(frame)?,
             at: of(&there)?,
         })
+    }
+}
+
+/// The hands as they are drawn once their poses are there, for the tests of what paints them.
+#[cfg(test)]
+pub mod testing {
+    use super::*;
+
+    /// Works out all that `asks` wants.
+    pub fn prepare(hands: &mut Hands, asks: &Asks) {
+        while let Some((store, plan, board, missing)) = hands.missing(asks) {
+            assert!(missing.len() <= BATCH, "a batch is short");
+            hands.laid(work(store, &plan, &board, &missing), &plan, board);
+        }
+    }
+
+    /// `timeline`'s hands on `board`, at `at_ms`, the music waiting there, or nothing played yet.
+    pub fn at(
+        timeline: &Timeline,
+        board: Board,
+        playing: Playing,
+        at_ms: f64,
+        placed: bool,
+    ) -> (Arc<Plan>, Vec<Drawn>) {
+        let plan = Arc::new(Plan::of(timeline));
+        let mut hands = Hands::default();
+        hands.set_plan(Some(plan.clone()));
+        hands.set_board(board);
+        let asks = Asks {
+            playing,
+            at_ms,
+            placed,
+            goes_on: false,
+            stretches: &[],
+            still: false,
+            now: Instant::now(),
+        };
+        prepare(&mut hands, &asks);
+        (plan, hands.frame(&asks, timeline))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::prepare;
+    use super::*;
+    use crate::keyboard::Keyboard;
+    use crate::timeline::Note;
+
+    const BEAT: f64 = 500.;
+
+    fn board() -> Board {
+        Board {
+            keyboard: Keyboard::fit(36, 96),
+            left: 0.,
+            white: 36.,
+            tall: 124.,
+            black_tall: 77.,
+        }
+    }
+
+    /// One chord a beat, each held to the next, in bars of four.
+    fn line(hand: Hand, chords: &[&[u8]]) -> Timeline {
+        let notes = chords.iter().enumerate().flat_map(|(beat, chord)| {
+            chord.iter().map(move |&key| Note {
+                key,
+                velocity: 80,
+                on_ms: beat as f64 * BEAT,
+                off_ms: (beat + 1) as f64 * BEAT,
+                hand,
+                part: 0,
+                measure: beat as u32 / 4,
+                element: None,
+            })
+        });
+        let bars = (0..chords.len().div_ceil(4)).map(|bar| bar as f64 * 4. * BEAT);
+        Timeline::new(notes.collect(), bars.collect(), chords.len() as f64 * BEAT)
+    }
+
+    fn tune(keys: &[u8]) -> Timeline {
+        let chords: Vec<&[u8]> = keys.chunks(1).collect();
+        line(Hand::Right, &chords)
+    }
+
+    /// Five neighbours, then five an octave higher.
+    fn two_places() -> Timeline {
+        tune(&[
+            60, 62, 64, 65, 67, 65, 64, 62, 72, 74, 76, 77, 79, 77, 76, 74,
+        ])
+    }
+
+    fn asks(at_ms: f64, stretches: &Stretches) -> Asks<'_> {
+        Asks {
+            playing: Playing::Right,
+            at_ms,
+            placed: false,
+            goes_on: true,
+            stretches,
+            still: false,
+            now: Instant::now(),
+        }
+    }
+
+    fn hands_of(timeline: &Timeline) -> Hands {
+        let mut hands = Hands::default();
+        hands.set_plan(Some(Arc::new(Plan::of(timeline))));
+        hands.set_board(board());
+        hands
+    }
+
+    fn shown(hands: &mut Hands, timeline: &Timeline, asks: &Asks) -> Drawn {
+        prepare(hands, asks);
+        hands.frame(asks, timeline).pop().expect("a hand")
+    }
+
+    /// Where the middle finger is, which goes with the hand.
+    fn middle(drawn: &Drawn) -> f32 {
+        let numbers = drawn.frame.numbers.iter();
+        let mut own = numbers.filter(|number| number.finger == 3);
+        own.next().expect("the middle finger").at[0]
+    }
+
+    #[test]
+    fn before_playing_the_hand_lies_where_it_starts_with_no_finger_playing() {
+        let piece = two_places();
+        let mut hands = hands_of(&piece);
+        let placed = Asks {
+            placed: true,
+            goes_on: false,
+            ..asks(0., &[])
+        };
+        let drawn = shown(&mut hands, &piece, &placed);
+        assert_eq!(drawn.keys, [60, 62, 64, 65, 67].map(Some));
+        assert_eq!(drawn.plays, [false; 5]);
+        assert_eq!(drawn.frame.numbers.len(), 5);
+        assert_eq!(drawn.frame.hand, 1.);
+        let laid = hands.plan().unwrap().placed(Hand::Right, 0., &[]).unwrap();
+        assert_eq!((laid.low, laid.high), ((1, 60), (5, 67)));
+        assert!(laid.neighbours);
+    }
+
+    #[test]
+    fn the_finger_of_the_note_plays_until_the_note_ends_or_while_it_is_waited_for() {
+        let mut piece = two_places();
+        let short = piece.notes().iter().map(|note| Note {
+            off_ms: note.on_ms + 200.,
+            ..*note
+        });
+        piece = Timeline::new(short.collect(), vec![0.], piece.duration_ms());
+        let mut hands = hands_of(&piece);
+        let plays = |hands: &mut Hands, asks: &Asks| shown(hands, &piece, asks).plays;
+        let index = [false, true, false, false, false];
+        assert_eq!(plays(&mut hands, &asks(550., &[])), index);
+        assert_eq!(plays(&mut hands, &asks(750., &[])), [false; 5]);
+        let waits = Asks {
+            goes_on: false,
+            ..asks(500., &[])
+        };
+        assert_eq!(plays(&mut hands, &waits), index);
+    }
+
+    #[test]
+    fn a_move_is_said_three_beats_ahead_and_no_sooner() {
+        let piece = two_places();
+        let plan = Plan::of(&piece);
+        let to_come = |beat: f64| {
+            let at = beat * BEAT;
+            plan.to_come(Hand::Right, at, said_ahead(&piece, at), &[])
+        };
+        assert_eq!(to_come(4.), None);
+        let (by, last) = to_come(5.).expect("three beats ahead");
+        assert!(by.higher && by.pass.is_none());
+        assert_eq!((by.key, last), (72, 62));
+        assert!(to_come(7.).is_some());
+        assert_eq!(plan.came(Hand::Right, 7. * BEAT, &[]), None);
+        assert_eq!(plan.came(Hand::Right, 8. * BEAT, &[]), Some(by));
+    }
+
+    #[test]
+    fn the_hand_slides_and_is_there_as_its_note_is_due() {
+        let piece = two_places();
+        let mut hands = hands_of(&piece);
+        let due = 8. * BEAT;
+        let mut at = |ms: f64| middle(&shown(&mut hands, &piece, &asks(ms, &[])));
+        let (before, moving) = (at(due - 400.), at(due - 150.));
+        let (nearly, there) = (at(due - 1.5), at(due));
+        assert!(moving > before + 20., "{before} then {moving}");
+        assert!((there - nearly).abs() < 1., "{nearly} then {there}");
+        assert!(there > before + 200.);
+    }
+
+    #[test]
+    fn with_reduced_motion_the_hand_is_at_its_place_or_the_next_never_between() {
+        let piece = two_places();
+        let mut hands = hands_of(&piece);
+        let due = 8. * BEAT;
+        let mut at = |ms: f64| {
+            let still = Asks {
+                still: true,
+                ..asks(ms, &[])
+            };
+            middle(&shown(&mut hands, &piece, &still))
+        };
+        let (before, just_before, there) = (at(due - 400.), at(due - 2.), at(due));
+        assert_eq!(before, just_before);
+        assert!(there > before + 200.);
+        assert!(!hands.moving(Instant::now()));
+    }
+
+    #[test]
+    fn where_the_music_waits_the_hand_goes_to_the_next_key_in_its_own_time() {
+        let piece = two_places();
+        let mut hands = hands_of(&piece);
+        let start = Instant::now();
+        let mut at = |beat: f64, ms: u64| {
+            let waits = Asks {
+                goes_on: false,
+                now: start + Duration::from_millis(ms),
+                ..asks(beat * BEAT, &[])
+            };
+            middle(&shown(&mut hands, &piece, &waits))
+        };
+        let before = at(7., 0);
+        let sent = at(8., 1_000);
+        let half = at(8., 1_200);
+        let there = at(8., 1_500);
+        assert!((sent - before).abs() < 1.);
+        assert!(half > before + 20. && half < there);
+        assert!(there > before + 200.);
+    }
+
+    #[test]
+    fn while_the_music_waits_the_next_place_is_shown_ahead() {
+        let piece = two_places();
+        let mut hands = hands_of(&piece);
+        let mut ahead = |beat: f64| {
+            let waits = Asks {
+                goes_on: false,
+                ..asks(beat * BEAT, &[])
+            };
+            shown(&mut hands, &piece, &waits).ahead
+        };
+        assert_eq!(ahead(4.), None);
+        let next = ahead(6.).expect("the place it goes to");
+        assert!(next.at[0] > next.from[0] + 200.);
+    }
+
+    #[test]
+    fn a_scale_has_the_thumb_pass_under_and_a_finger_over_it() {
+        let up = tune(&[60, 62, 64, 65, 67, 69, 71, 72]);
+        let plan = Plan::of(&up);
+        let (by, last) = plan.to_come(Hand::Right, 0., 1_500., &[]).unwrap();
+        assert_eq!((by.pass, by.key, last), (Some(Pass::Under(3)), 65, 64));
+        let down = tune(&[72, 71, 69, 67, 65, 64, 62, 60]);
+        let plan = Plan::of(&down);
+        let (by, _) = plan.to_come(Hand::Right, 0., 4_000., &[]).unwrap();
+        assert_eq!((by.pass, by.key), (Some(Pass::Over(3)), 64));
+    }
+
+    #[test]
+    fn bars_repeated_from_the_middle_show_the_place_they_start_at_again() {
+        let piece = two_places();
+        // The third and the fourth bar: the second place alone.
+        let bars = [(4_000., 8_000.)];
+        let plan = Plan::of(&piece);
+        let place = plan.target(Hand::Right, 4_000., true, &bars).unwrap();
+        assert_eq!(
+            plan.keys(Hand::Right, place),
+            Some([72, 74, 76, 77, 79].map(Some))
+        );
+        // From a bar that ends elsewhere, the hand comes back in time for the first note.
+        let bars = [(2_000., 6_000.)];
+        let mut hands = hands_of(&piece);
+        let mut at = |ms: f64| middle(&shown(&mut hands, &piece, &asks(ms, &bars)));
+        let start = at(2_000.);
+        let (last, nearly) = (at(5_500.), at(5_998.5));
+        assert!(last > start + 200.);
+        assert!((nearly - start).abs() < 3., "{nearly}, {start}");
+        assert_eq!(gone_round(6_000., &bars), 2_000.);
+    }
+
+    #[test]
+    fn a_hand_whose_pose_is_not_ready_is_not_drawn_and_nothing_waits_for_it() {
+        let piece = two_places();
+        let mut hands = hands_of(&piece);
+        let asks = asks(0., &[]);
+        assert!(hands.frame(&asks, &piece).is_empty());
+        let (store, plan, board, missing) = hands.missing(&asks).unwrap();
+        assert_eq!(
+            missing[0],
+            (Hand::Right, Target::Step(0)),
+            "the nearest first"
+        );
+        assert!(hands.missing(&asks).is_none(), "one batch at a time");
+        assert!(hands.frame(&asks, &piece).is_empty());
+        hands.laid(work(store, &plan, &board, &missing), &plan, board);
+        assert_eq!(hands.frame(&asks, &piece).len(), 1);
+    }
+
+    #[test]
+    fn poses_of_another_keyboard_or_of_other_hands_are_not_used() {
+        let piece = two_places();
+        let asks = asks(0., &[]);
+        let mut hands = hands_of(&piece);
+        let (store, plan, before, missing) = hands.missing(&asks).unwrap();
+        let narrower = Board {
+            white: 24.,
+            ..board()
+        };
+        assert!(hands.set_board(narrower) && !hands.set_board(narrower));
+        hands.laid(work(store, &plan, &before, &missing), &plan, before);
+        assert!(hands.frame(&asks, &piece).is_empty());
+        prepare(&mut hands, &asks);
+        assert_eq!(hands.frame(&asks, &piece).len(), 1);
+        hands.set_plan(Some(Arc::new(Plan::of(&piece))));
+        assert!(hands.frame(&asks, &piece).is_empty());
+    }
+
+    #[test]
+    fn the_poses_kept_ready_are_those_near_however_long_the_piece() {
+        let keys: Vec<u8> = (0..2_000).map(|at| 60 + (at * 7 % 25) as u8).collect();
+        let piece = tune(&keys);
+        let mut hands = hands_of(&piece);
+        for beat in [0., 500., 1_900., 20.] {
+            prepare(&mut hands, &asks(beat * BEAT, &[]));
+            assert!(hands.ready.len() <= AHEAD + 2, "{}", hands.ready.len());
+        }
+    }
+
+    #[test]
+    fn only_the_hands_played_are_given() {
+        let right = two_places();
+        let left = right.notes().iter().map(|note| Note {
+            key: note.key - 24,
+            hand: Hand::Left,
+            ..*note
+        });
+        let notes = left.chain(right.notes().iter().copied()).collect();
+        let piece = Timeline::new(notes, vec![0.], right.duration_ms());
+        for (playing, wanted) in [
+            (Playing::Right, vec![Hand::Right]),
+            (Playing::Left, vec![Hand::Left]),
+            (Playing::Both, vec![Hand::Left, Hand::Right]),
+            (Playing::Listen, vec![]),
+        ] {
+            let mut hands = hands_of(&piece);
+            let asks = Asks {
+                playing,
+                ..asks(0., &[])
+            };
+            prepare(&mut hands, &asks);
+            let given = hands.frame(&asks, &piece);
+            let given: Vec<Hand> = given.iter().map(|drawn| drawn.hand).collect();
+            assert_eq!(given, wanted, "{playing:?}");
+        }
+    }
+
+    #[test]
+    fn an_octave_keeps_its_hand_and_wider_has_its_numbers_alone() {
+        let octave = line(Hand::Left, &[&[48, 60], &[48, 60]]);
+        let wide = line(Hand::Left, &[&[43, 59], &[43, 59]]);
+        let left = Asks {
+            playing: Playing::Left,
+            ..asks(0., &[])
+        };
+        let drawn = shown(&mut hands_of(&octave), &octave, &left);
+        assert_eq!((drawn.frame.hand, drawn.frame.alone), (1., 0.));
+        let drawn = shown(&mut hands_of(&wide), &wide, &left);
+        assert_eq!((drawn.frame.hand, drawn.frame.alone), (0., 1.));
+        let numbers: Vec<u8> = drawn.frame.numbers.iter().map(|it| it.finger).collect();
+        assert_eq!(numbers, [1, 5]);
+    }
+
+    #[test]
+    fn what_no_hand_can_play_has_no_hand_and_no_words_and_stops_nothing() {
+        let six: &[u8] = &[60, 62, 64, 65, 67, 69];
+        let piece = line(Hand::Right, &[six, six, &[60], &[62], &[64], &[65]]);
+        let mut hands = hands_of(&piece);
+        for beat in 0..6 {
+            let asks = asks(f64::from(beat) * BEAT, &[]);
+            prepare(&mut hands, &asks);
+            let drawn = hands.frame(&asks, &piece);
+            assert_eq!(drawn.len(), usize::from(beat >= 2), "beat {beat}");
+        }
+        let nothing = line(Hand::Right, &[six, six]);
+        let plan = Plan::of(&nothing);
+        assert!(!plan.lays(Playing::Right));
+        assert_eq!(plan.placed(Hand::Right, 0., &[]), None);
+        assert_eq!(plan.to_come(Hand::Right, 0., 9_000., &[]), None);
     }
 }

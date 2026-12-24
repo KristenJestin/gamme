@@ -2490,6 +2490,24 @@ fn turn_said(by: Move) -> SharedString {
     })
 }
 
+/// How a hand is filled: whole where two fingers overlap.
+fn hand_fill() -> PathBuilder {
+    PathBuilder::fill().with_style(PathStyle::Fill(FillOptions::non_zero()))
+}
+
+/// The numbers of the hands the last frame painted, and how many plates of written fingers.
+#[cfg(test)]
+pub fn hands_written() -> (Vec<(Hand, u8)>, usize) {
+    let tips = TIPS.with_borrow(|tips| tips.iter().map(|tip| (tip.hand, tip.finger)).collect());
+    (tips, PLATED.with_borrow(Vec::len))
+}
+
+/// The fingers the last frame wrote on the notes.
+#[cfg(test)]
+pub fn fingers_written() -> usize {
+    WRITTEN.with_borrow(Vec::len)
+}
+
 /// The hand itself, over the keys and fading out under them.
 fn hand_shape(hand: &Drawn, layout: &Layout, origin: Point<Pixels>, window: &mut Window) {
     let frame = &hand.frame;
@@ -2501,8 +2519,7 @@ fn hand_shape(hand: &Drawn, layout: &Layout, origin: Point<Pixels>, window: &mut
         .iter()
         .map(|&[x, y]| [x, layout.area + y])
         .collect();
-    let fill = PathStyle::Fill(FillOptions::non_zero());
-    let Some(path) = outline(&line, origin, PathBuilder::fill().with_style(fill)) else {
+    let Some(path) = outline(&line, origin, hand_fill()) else {
         return;
     };
     let unit = layout.white / WHITE_MOST;
@@ -2877,22 +2894,24 @@ mod tests {
     use gpui_design_system::{Identity, Theme, palette};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Background, Bounds, Context, Hsla, IntoElement, ParentElement as _, Render, ScaledPixels,
-        Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
+        Background, Bounds, Context, Hsla, IntoElement, ParentElement as _, PathBuilder, Render,
+        ScaledPixels, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
     };
 
     use super::{
-        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Guide, KEY_CONTRAST, LABEL_LEFT,
-        LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT, NAME_TEXT, PASSAGE_ROOM, PLATES,
-        QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST, Said, Seam, Stretch, WRITTEN, Written, bars_on,
-        beam_fill, faded, falling, judged, key_fill, lit_from_above, note_fill, notes_on,
-        quiet_fill, unrolled, word_place, word_tall, word_under,
+        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Guide, HandsOver, KEY_CONTRAST,
+        LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT, NAME_TEXT,
+        PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST, Said, Seam, Stretch,
+        TIPS, WRITTEN, Written, bars_on, beam_fill, faded, falling, hand_fill, judged, key_fill,
+        lit_from_above, note_fill, notes_on, outline, quiet_fill, unrolled, word_place, word_tall,
+        word_under,
     };
     use crate::aid;
     use crate::clock::{Clock, Spans};
     use crate::effects::{Effects, Strength};
     use crate::engraver::Engraver;
     use crate::flash::{self, FLASH, Flashes};
+    use crate::hand_view;
     use crate::judge::{Grade, Judgement, Live};
     use crate::keyboard::{Keyboard, Lights, is_black};
     use crate::midi_in::{MidiIn, Played};
@@ -3619,6 +3638,203 @@ mod tests {
                 texts: LETTERED.with_borrow(Vec::clone),
             }
         })
+    }
+
+    /// Five neighbours of the right hand, then five an octave higher, a beat of 500 ms each; the left hand
+    /// holds a chord a bar under the first.
+    fn two_places() -> Timeline {
+        let keys = [60, 62, 64, 65, 67, 65, 64, 62, 72, 74, 76, 77];
+        let right = (0_u8..).zip(keys).map(|(beat, key)| {
+            let on_ms = f64::from(beat) * 500.;
+            note(key, on_ms, on_ms + 480.)
+        });
+        let left = [0., 2_000., 4_000.].into_iter().flat_map(|on_ms| {
+            [48, 52, 55].map(|key| Note {
+                hand: Hand::Left,
+                ..note(key, on_ms, on_ms + 1_900.)
+            })
+        });
+        let bars = vec![0., 2_000., 4_000.];
+        Timeline::new(left.chain(right).collect(), bars, 6_000.)
+    }
+
+    /// What the play screen asks for with the hands of `playing`, in a canvas of that size.
+    fn with_hands(
+        piece: &Timeline,
+        own: Keyboard,
+        (wide, tall): (f32, f32),
+        playing: Playing,
+        at_ms: f64,
+        placed: bool,
+    ) -> Guide {
+        let board = Layout::new(own, wide, tall).with_hands().board();
+        let (plan, drawn) = hand_view::testing::at(piece, board, playing, at_ms, placed);
+        assert!(!drawn.is_empty());
+        Guide {
+            names: Some(NoteNames::Letters),
+            bars: Some(Arc::default()),
+            hands: Some(HandsOver {
+                plan: Some(plan),
+                playing,
+                drawn,
+                laid: Vec::new(),
+                wrong: None,
+                on_board: std::rc::Rc::new(|_, _, _| {}),
+            }),
+            ..Guide::default()
+        }
+    }
+
+    /// The sizes of the falling notes in the windows of the captures.
+    const CANVASES: [(f32, f32); 4] =
+        [(1_920., 590.), (1_100., 386.), (1_100., 306.), (900., 250.)];
+
+    #[test]
+    fn a_lower_window_has_less_of_the_palm_and_keeps_the_keys() {
+        let own = Keyboard::fit(48, 83);
+        let layouts = CANVASES.map(|(w, h)| Layout::new(own, w, h).with_hands());
+        assert_eq!(layouts.map(|it| it.keys), [126., 125., 99., 81.]);
+        assert_eq!(layouts.map(|it| it.strip), [128., 86., 52., 28.]);
+        for (layout, (_, tall)) in layouts.iter().zip(CANVASES) {
+            assert_eq!(layout.area + layout.keys + layout.strip, tall);
+            assert!(layout.area > tall * 0.4);
+        }
+        // Nothing is moved where the hands are hidden.
+        let hidden = Layout::new(own, 1_100., 386.);
+        assert_eq!((hidden.strip, hidden.hands), (0., false));
+    }
+
+    #[gpui_kit::test]
+    fn the_numbers_of_the_hands_hide_no_name_and_no_note(cx: &mut TestAppContext) {
+        let own = Keyboard::fit(48, 83);
+        for size in CANVASES {
+            for (at_ms, placed) in [(0., true), (0., false), (1_000., false), (4_000., false)] {
+                let piece = two_places();
+                let guide = with_hands(&piece, own, size, Playing::Both, at_ms, placed);
+                let [drawn] = guided(cx, (piece, own, at_ms), None, size, [guide]);
+                let layout = Layout::new(own, size.0, size.1).with_hands();
+                let tips = TIPS.with_borrow(Vec::clone);
+                assert!(tips.len() >= 6, "{size:?}: {tips:?}");
+                for tip in &tips {
+                    // Below the notes and the bubbles, which stay over the keys.
+                    assert!(tip.at.y >= layout.area, "{size:?}: {tip:?}");
+                }
+                let on_keys = drawn.texts.iter().filter(|text| text.at.y >= layout.area);
+                let names: Vec<_> = on_keys.collect();
+                assert!(names.len() >= 14, "{}", names.len());
+                for name in names {
+                    let hidden = tips.iter().find(|tip| tip.at.touches(&name.at));
+                    assert_eq!(hidden, None, "{size:?}: over {}", name.text);
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_finger_that_plays_is_told_from_those_that_rest(cx: &mut TestAppContext) {
+        let (own, size) = (Keyboard::fit(48, 83), (1_100., 386.));
+        let piece = two_places();
+        let guide = with_hands(&piece, own, size, Playing::Right, 1_000., false);
+        guided(cx, (piece, own, 1_000.), None, size, [guide]);
+        let tips = TIPS.with_borrow(Vec::clone);
+        let playing: Vec<_> = tips.iter().filter(|tip| tip.plays).collect();
+        assert_eq!((playing.len(), playing[0].finger), (1, 3));
+        let resting = tips.iter().find(|tip| !tip.plays).unwrap();
+        assert!(playing[0].at.w > resting.at.w);
+        assert!(tips.iter().all(|tip| tip.hand == Hand::Right));
+    }
+
+    #[gpui_kit::test]
+    fn the_names_of_the_fingers_and_a_move_said_hide_no_note(cx: &mut TestAppContext) {
+        let own = Keyboard::fit(48, 83);
+        const WORDS: [&str; 6] = [
+            "thumb",
+            "index",
+            "middle",
+            "ring",
+            "little",
+            "right hand slides right →",
+        ];
+        let (mut fingers, mut moves) = (0, 0);
+        for size in CANVASES {
+            for (at_ms, placed) in [(0., true), (2_500., false), (3_000., false)] {
+                let piece = two_places();
+                let guide = with_hands(&piece, own, size, Playing::Right, at_ms, placed);
+                let [drawn] = guided(cx, (piece, own, at_ms), None, size, [guide]);
+                let notes = [Hand::Right, Hand::Left].map(|hand| Look::hand(hand, false));
+                let notes = notes.map(|color| drawn.rects(note_fill(color))).concat();
+                assert!(!notes.is_empty());
+                for text in &drawn.texts {
+                    let Some(word) = WORDS.iter().position(|word| *word == &*text.text) else {
+                        continue;
+                    };
+                    match word {
+                        5 => moves += 1,
+                        _ => fingers += 1,
+                    }
+                    let hidden = notes.iter().find(|note| note.touches(&text.at));
+                    assert_eq!(hidden, None, "{size:?}, {at_ms}: {}", text.text);
+                }
+            }
+        }
+        assert!(fingers >= 8 && moves >= 2, "{fingers}, {moves}");
+    }
+
+    #[gpui_kit::test]
+    fn a_hand_too_wide_says_why_under_its_keys(cx: &mut TestAppContext) {
+        let own = Keyboard::fit(36, 83);
+        for (size, lines) in CANVASES.into_iter().zip([2, 2, 1, 1]) {
+            let tenth = [43, 59].map(|key| Note {
+                hand: Hand::Left,
+                ..note(key, 0., 1_900.)
+            });
+            let piece = Timeline::new(tenth.to_vec(), vec![0.], 2_000.);
+            let guide = with_hands(&piece, own, size, Playing::Left, 0., false);
+            let [drawn] = guided(cx, (piece, own, 0.), None, size, [guide]);
+            let layout = Layout::new(own, size.0, size.1).with_hands();
+            let under = layout.area + layout.keys;
+            let said: Vec<_> = drawn.texts.iter().filter(|it| it.at.y >= under).collect();
+            assert_eq!(said.len(), lines, "{size:?}");
+            assert!(said[0].text.starts_with("Left hand: very wide"));
+            for line in said {
+                assert!(
+                    line.at.y + line.at.h <= size.1 && line.at.x >= 0.,
+                    "{line:?}"
+                );
+            }
+            let tips =
+                TIPS.with_borrow(|tips| tips.iter().map(|tip| tip.finger).collect::<Vec<_>>());
+            assert_eq!(tips, [1, 5], "its numbers stay");
+        }
+    }
+
+    #[test]
+    fn the_hand_is_filled_where_its_fingers_overlap() {
+        // Two squares that overlap, drawn in one line: even-odd leaves a hole where they do.
+        let line = [
+            [0., 0.],
+            [20., 0.],
+            [20., 20.],
+            [0., 20.],
+            [0., 0.],
+            [10., 0.],
+            [30., 0.],
+            [30., 20.],
+            [10., 20.],
+            [10., 0.],
+        ];
+        let area = |fill: PathBuilder| {
+            let path = outline(&line, point(px(0.), px(0.)), fill).unwrap();
+            let corners = path.vertices.chunks(3).map(|corners| {
+                let [a, b, c] = [0, 1, 2].map(|at| corners[at].xy_position);
+                let across = f32::from(b.x - a.x) * f32::from(c.y - a.y);
+                let along = f32::from(c.x - a.x) * f32::from(b.y - a.y);
+                (across - along).abs() / 2.
+            });
+            corners.sum::<f32>()
+        };
+        assert!((area(hand_fill()) - 600.).abs() < 1.);
+        assert!(area(PathBuilder::fill()) < 500.);
     }
 
     /// Two octaves with one note in each hand, both sounding at 500 ms, the second bar at 2 s.

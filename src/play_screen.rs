@@ -4396,7 +4396,9 @@ mod tests {
     use crate::effects;
     use crate::end_page::Do;
     use crate::engraver::{Engraved, Engraver};
-    use crate::falling::{PASSAGE_ROOM, key_fill, key_names_written, note_fill};
+    use crate::falling::{
+        PASSAGE_ROOM, fingers_written, hands_written, key_fill, key_names_written, note_fill,
+    };
     use crate::instruction::Press;
     use crate::judge::Grade;
     use crate::library::{self, Library};
@@ -10322,6 +10324,81 @@ mod tests {
             assert_eq!(said.len(), 1);
             assert_ne!(said[0].grade, Grade::Wrong);
         });
+    }
+
+    #[gpui_kit::test]
+    fn hands_and_fingers_in_more_hides_all_of_it_and_is_kept(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        let config = table.home.path().join("config");
+        let folder = config.clone();
+        table
+            .screen
+            .update(table.cx, |screen, _| screen.config = Some(folder));
+        table.settle();
+        let (tips, plates) = hands_written();
+        assert_eq!(tips.len(), 5, "the hand is there: {tips:?}");
+        let with_suggestions = fingers_written();
+        assert!(plates > 0, "the score writes some");
+        for shown in [false, true] {
+            table.in_more(|table| {
+                table.click("more-hands");
+                assert!(table.has("play-more-list"), "it stays open");
+                assert_eq!(table.has("more-whose-fingers"), shown);
+            });
+            table.settle();
+            let (tips, plates) = hands_written();
+            assert_eq!((tips.is_empty(), plates == 0), (!shown, !shown));
+            let line = table.label("play-line");
+            assert_eq!(line.contains("one finger on each"), shown, "{line}");
+            assert_eq!(config::read(&config).unwrap().hands, shown);
+        }
+        assert_eq!(fingers_written(), with_suggestions);
+    }
+
+    #[gpui_kit::test]
+    fn a_note_the_score_gives_no_finger_has_one_suggested_without_a_plate(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.settle();
+        let (tips, plates) = hands_written();
+        assert!(!tips.is_empty());
+        assert_eq!(plates, 0, "nothing is written in this piece");
+        assert!(fingers_written() > 0);
+        table.show_the_hands(false);
+        assert_eq!(fingers_written(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn only_the_hands_he_plays_are_on_the_keys(cx: &mut TestAppContext) {
+        let mut table = Table::open_on(cx, &[], true, piece_in_parts(4));
+        table.click("rail-leave");
+        for (id, right, left) in [
+            ("transport-hands-right", true, false),
+            ("transport-hands-left", false, true),
+            ("transport-hands-both", true, true),
+            ("transport-hands-listen", false, false),
+        ] {
+            table.click(id);
+            table.settle();
+            let (tips, _) = hands_written();
+            let has = |hand| tips.iter().any(|(of, _)| *of == hand);
+            assert_eq!((has(Hand::Right), has(Hand::Left)), (right, left), "{id}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn more_is_scrolled_to_its_last_line_and_clicked_at_every_size(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        let asked = asked_to_open(&mut table);
+        for (at, (width, height)) in SIZES.into_iter().enumerate() {
+            table.resize(width, height);
+            table.in_more(|table| {
+                table.in_reach("more-hands", Some("play-more-list"));
+                table.in_reach("more-help", Some("play-more-list"));
+                table.click("more-help");
+            });
+            assert_eq!(asked.borrow().len(), at + 1, "{width}x{height}");
+            table.come_back();
+        }
     }
 
     /// A key as the screen names it, on a piece with no score.
