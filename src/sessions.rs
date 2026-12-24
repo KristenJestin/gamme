@@ -62,6 +62,10 @@ const MISS_SAID: Duration = Duration::from_millis(400);
 const LAST_TRY: Duration = Duration::from_secs(5);
 const TRY_AGAIN: Duration = Duration::from_millis(100);
 
+/// How long a window waits for another that begins a file or erases, and how often it looks.
+const WAIT: Duration = Duration::from_secs(5);
+const LOOK: Duration = Duration::from_millis(2);
+
 /// The most a wait between two lines counts as time played, in ms: as for the daily goal.
 const KEEPS_GOING: u64 = 30_000;
 
@@ -77,6 +81,9 @@ pub struct About {
     /// The bars as the score prints them, in the order of play; empty when it prints none, and they
     /// are counted from 1.
     pub bars: Vec<String>,
+    /// The bar of the written score each of them is, from 0: the same one each time it is repeated,
+    /// and another when a number is printed twice. Empty when nothing is repeated.
+    pub written: Vec<u32>,
 }
 
 /// A step of the practice ladder: its passage (`passages::Passage::id`) and its place, from 0.
@@ -160,6 +167,8 @@ struct Head {
     started: u64,
     #[serde(default)]
     bars: Vec<String>,
+    #[serde(default)]
+    written: Vec<u32>,
 }
 
 /// A line of a file.
@@ -190,21 +199,36 @@ enum What {
 }
 
 /// When something is told: by a clock nobody sets, and by the computer's (ms since the epoch), which
-/// alone goes on while it sleeps.
+/// goes on while it sleeps; and in ms since the computer started, the same for every window.
 #[derive(Clone, Copy, Debug)]
 struct Stamp {
     at: Instant,
     epoch: u64,
+    up: u64,
+}
+
+/// The time since the computer started, its sleep included, in ms.
+fn up() -> u64 {
+    let mut up = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: it writes the `timespec` it is given. Every Linux since 2.6.39 has this clock.
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut up) };
+    up.tv_sec as u64 * 1_000 + up.tv_nsec as u64 / 1_000_000
 }
 
 impl Stamp {
     /// `at`, a moment before now.
     fn of(at: Instant) -> Self {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let since = now.unwrap_or_default().saturating_sub(at.elapsed());
+        let ago = at.elapsed();
+        let since = now.unwrap_or_default().saturating_sub(ago);
         Self {
             at,
             epoch: since.as_millis() as u64,
+            // Never later than it was: what was played before an erase must not seem of after.
+            up: up().saturating_sub(ago.as_millis() as u64 + 1),
         }
     }
 
@@ -590,8 +614,10 @@ impl Counts {
 /// What was said of a bar, by hand.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bar {
-    /// As the player sees it.
+    /// As the player sees it. Two bars may have the same.
     pub name: String,
+    /// The first measure it is, in the order of play from 0: what tells it from the others.
+    pub first: u32,
     pub right: Counts,
     pub left: Counts,
     /// The wrong keys struck while both hands play: the game does not tell which struck them.
@@ -709,6 +735,7 @@ impl Session {
             let first = firsts.get(&name).copied().unwrap_or(note.measure);
             let bar = bars.entry(first).or_insert_with(|| Bar {
                 name,
+                first,
                 ..Bar::default()
             });
             let counts = match note.hand {
@@ -773,6 +800,7 @@ fn read(path: &Path) -> Result<Session, Unread> {
             piece: head.piece,
             file: head.file,
             bars: head.bars,
+            written: head.written,
         },
         started: head.started,
         ..Session::default()
@@ -797,6 +825,18 @@ pub struct Store {
     root: PathBuf,
     /// [`MOST`], but in the tests.
     most: u64,
+    /// [`WAIT`], but in the tests.
+    wait: Duration,
+}
+
+/// The turn to begin a file or to erase, over when it goes.
+struct Turn(fs::File);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // Not only closed: a program spawned meanwhile holds a copy of it until it starts.
+        self.0.unlock().ok();
+    }
 }
 
 /// A session's file, without what it holds.
@@ -814,7 +854,31 @@ impl Store {
     }
 
     pub fn at(root: PathBuf) -> Self {
-        Self { root, most: MOST }
+        Self {
+            root,
+            most: MOST,
+            wait: WAIT,
+        }
+    }
+
+    /// Waits until no window begins a file nor erases, for [`WAIT`] at most.
+    fn turn(&self) -> io::Result<Turn> {
+        let until = Instant::now() + self.wait;
+        loop {
+            config::private_folder(&self.root)?;
+            let folder = fs::File::open(&self.root)?;
+            // Where folders cannot be locked, each goes on: the two at once are rare.
+            if !matches!(folder.try_lock(), Err(fs::TryLockError::WouldBlock)) {
+                return Ok(Turn(folder));
+            }
+            if Instant::now() >= until {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another Gamme does not finish with the sessions",
+                ));
+            }
+            std::thread::sleep(LOOK);
+        }
     }
 
     fn folder(&self, piece: &str) -> io::Result<PathBuf> {
@@ -864,6 +928,7 @@ impl Store {
             file: about.file.clone(),
             started: began.epoch,
             bars: about.bars.clone(),
+            written: about.written.clone(),
         });
         add_line(&mut lines, &head)?;
         let setting = setting.clone();
@@ -1079,6 +1144,7 @@ mod tests {
             piece: piece.into(),
             file: "aa".into(),
             bars: ["1", "2", "1", "2", "3"].map(String::from).into(),
+            written: vec![0, 1, 0, 1, 2],
         }
     }
 
@@ -1113,6 +1179,7 @@ mod tests {
         writer: Writer,
         opened: Instant,
         epoch: u64,
+        up: u64,
     }
 
     impl Told {
@@ -1121,6 +1188,7 @@ mod tests {
                 writer: Writer::new(store.clone(), about(piece), both()).unwrap(),
                 opened: Instant::now(),
                 epoch,
+                up: up(),
             }
         }
 
@@ -1128,6 +1196,7 @@ mod tests {
             let stamp = Stamp {
                 at: self.opened + Duration::from_millis(ms),
                 epoch: self.epoch + ms,
+                up: self.up + ms,
             };
             self.writer.said.push(Said { stamp, what });
         }
@@ -1346,9 +1415,11 @@ mod tests {
                 wrong: 1,
                 ..Counts::default()
             },
+            ..Bar::default()
         };
         let last = Bar {
             name: "3".into(),
+            first: 4,
             left: Counts {
                 missed: 1,
                 ..Counts::default()
@@ -1379,6 +1450,7 @@ mod tests {
         let (_home, store) = store();
         let about = About {
             bars: Vec::new(),
+            written: Vec::new(),
             ..about(ID)
         };
         let mut told = Told::to(&store, ID, HOUR);
@@ -1388,6 +1460,133 @@ mod tests {
         let past = past(&store, ID);
         assert_eq!(past.sessions[0].bars, ["7"]);
         assert_eq!(past.days[&0][0].name, "7");
+    }
+
+    #[test]
+    fn two_bars_of_the_same_number_are_not_one() {
+        let (_home, store) = store();
+        // The numbers start again at the second part, whose first bar is repeated.
+        let about = About {
+            bars: ["1", "2", "1", "1"].map(String::from).into(),
+            written: vec![0, 1, 2, 2],
+            ..about(ID)
+        };
+        let mut told = Told::to(&store, ID, HOUR);
+        told.writer = Writer::new(store.clone(), about, both()).unwrap();
+        let right = Some(Hand::Right);
+        told.note(0, note(60, 0, right, Some(Grade::Perfect)));
+        told.note(1, note(60, 2, right, Some(Grade::Late)));
+        told.note(2, note(60, 3, right, Some(Grade::Missed)));
+        told.save();
+        let past = past(&store, ID);
+        let bars = past.days[&0].iter();
+        let bars: Vec<_> = bars
+            .map(|it| {
+                (
+                    &*it.name,
+                    it.first,
+                    it.right.right,
+                    it.right.late,
+                    it.right.missed,
+                )
+            })
+            .collect();
+        assert_eq!(bars, [("1", 0, 1, 0, 0), ("1", 2, 0, 1, 1)]);
+        assert_eq!(past.sessions[0].bars, ["1", "1"]);
+    }
+
+    /// What was played before `erase`, written or not, and what is played after.
+    fn erased_while_playing(erase: impl FnOnce(&Store), written: bool) {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let right = |key| note(key, 0, Some(Hand::Right), Some(Grade::Perfect));
+        told.note(0, right(60));
+        if written {
+            told.save();
+            told.note(0, right(61));
+        }
+        let slow = Setting {
+            speed: 25,
+            ..both()
+        };
+        told.say(0, What::Setting(slow.clone()));
+        erase(&store);
+        // Said after, of a note due before.
+        told.note(200, note(62, 0, Some(Hand::Right), Some(Grade::Missed)));
+        told.save();
+        assert_eq!(past(&store, ID).sessions.len(), 0);
+        told.note(60_000, right(63));
+        told.save();
+        let read = only(&store, ID);
+        let keys: Vec<_> = read.notes.iter().map(|it| it.key).collect();
+        assert_eq!(keys, [63]);
+        assert_eq!(read.settings, [(0, slow)]);
+    }
+
+    #[test]
+    fn what_was_played_and_not_written_when_the_piece_is_erased_never_comes_back() {
+        erased_while_playing(|store| store.erase(ID).unwrap(), false);
+    }
+
+    #[test]
+    fn what_was_played_since_the_last_save_when_all_is_erased_never_comes_back() {
+        erased_while_playing(|store| store.erase_all().unwrap(), true);
+    }
+
+    #[test]
+    fn what_a_recorder_was_told_before_an_erase_never_comes_back() {
+        let (_home, store) = store();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        let struck = |at| Some((64, at));
+        let right = Judgement {
+            grade: Grade::Perfect,
+            ..missed()
+        };
+        recorder.judged(&right, 0, Some(Hand::Right), struck(Instant::now()));
+        let before = Instant::now();
+        store.erase(ID).unwrap();
+        // Struck before, told after.
+        recorder.judged(&right, 0, Some(Hand::Right), struck(before));
+        std::thread::sleep(Duration::from_millis(20));
+        let after = Judgement { key: 72, ..right };
+        recorder.judged(&after, 0, Some(Hand::Right), struck(Instant::now()));
+        recorder.close().recv_blocking().unwrap_err();
+        let keys: Vec<_> = only(&store, ID).notes.iter().map(|it| it.key).collect();
+        assert_eq!(keys, [72]);
+    }
+
+    #[test]
+    fn erasing_a_piece_takes_nothing_of_another_nor_of_what_comes_once_the_clock_is_set_back() {
+        let (_home, store) = store();
+        let right = |key| note(key, 0, Some(Hand::Right), Some(Grade::Perfect));
+        let mut told = Told::to(&store, ID, 5 * HOUR);
+        let mut other = Told::to(&store, OTHER, 5 * HOUR);
+        told.note(0, right(60));
+        other.note(0, right(61));
+        store.erase(ID).unwrap();
+        told.epoch = HOUR;
+        told.note(60_000, right(62));
+        told.save();
+        other.save();
+        let keys = |piece| -> Vec<u8> {
+            let read = only(&store, piece);
+            read.notes.iter().map(|it| it.key).collect()
+        };
+        assert_eq!((keys(ID), keys(OTHER)), (vec![62], vec![61]));
+    }
+
+    #[test]
+    fn an_erase_that_cannot_have_its_turn_says_so_and_erases_nothing() {
+        let (_home, mut store) = store();
+        session(&store, ID, HOUR, 2);
+        store.wait = Duration::from_millis(20);
+        let turn = store.turn().unwrap();
+        let refused = store.erase(ID).map_err(|error| error.kind());
+        assert_eq!(refused, Err(io::ErrorKind::TimedOut));
+        assert_eq!(past(&store, ID).sessions.len(), 1);
+        drop(turn);
+        store.erase(ID).unwrap();
+        assert_eq!(past(&store, ID).sessions.len(), 0);
     }
 
     /// A judgement as the game makes it of a note never struck.
@@ -1683,7 +1882,7 @@ mod tests {
         session(&store, OTHER, HOUR, 3);
         assert_eq!(files(&store, OTHER).len(), 1);
         store.erase_all().unwrap();
-        assert_eq!(fs::read_dir(&store.root).unwrap().count(), 0);
+        assert!(store.pieces().unwrap().is_empty());
         assert!(progress.has(ID));
     }
 
