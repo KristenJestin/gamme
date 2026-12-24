@@ -1070,6 +1070,114 @@ mod tests {
         assert!(keys.is_sorted_by(|a, b| a > b), "{keys:?}");
     }
 
+    /// The same notes, `times` as slow.
+    fn slower(notes: &[Note], times: f64) -> Vec<Note> {
+        let slower = |note: &Note| Note {
+            on_ms: note.on_ms * times,
+            off_ms: note.off_ms * times,
+            ..*note
+        };
+        notes.iter().map(slower).collect()
+    }
+
+    #[test]
+    fn notes_that_overlap_a_little_are_a_line_at_any_tempo() {
+        let mut notes = melody(Hand::Right, &[60, 62, 64, 65, 67, 69]);
+        for note in &mut notes {
+            note.off_ms += 30.;
+        }
+        for times in [0.5, 1., 2., 4.] {
+            let fingers = said(&suggested(&slower(&notes, times)));
+            assert_eq!(fingers, "121234", "{times} as slow");
+        }
+    }
+
+    /// Three notes, a rest of `share` of the last one's time, then three far above.
+    fn with_a_rest(share: f64) -> Vec<Note> {
+        let mut notes = melody(Hand::Right, &[60, 62, 64, 72, 74, 76]);
+        notes[2].off_ms -= share * 500.;
+        notes
+    }
+
+    #[test]
+    fn a_rest_lets_the_hand_start_afresh_at_any_tempo() {
+        for times in [0.25, 0.5, 1., 2., 4.] {
+            let after = |share: f64| said(&suggested(&slower(&with_a_rest(share), times)));
+            assert_eq!(after(0.), "121345", "no rest, {times} as slow");
+            // Let go early, as a note played short is.
+            assert_eq!(after(0.2), "121345", "a short note, {times} as slow");
+            assert_eq!(after(0.4), "123123", "a rest, {times} as slow");
+            assert_eq!(after(0.75), "123123", "a long rest, {times} as slow");
+        }
+    }
+
+    #[test]
+    fn a_chord_moved_whole_keeps_its_fingers() {
+        let fifths: [&[u8]; 3] = [&[60, 67], &[62, 69], &[64, 71]];
+        assert_eq!(said(&suggested(&line(Hand::Right, &fifths))), "151515");
+        let fifths: [&[u8]; 2] = [&[48, 55], &[50, 57]];
+        assert_eq!(said(&suggested(&line(Hand::Left, &fifths))), "5151");
+    }
+
+    /// Those every method teaches, on each of the twelve keys, major then minor: the right hand's and
+    /// the left hand's, from the lowest key up.
+    #[test]
+    fn plain_chords_have_the_fingers_the_methods_teach() {
+        let chords: [(&[u8], &str, &str); 9] = [
+            (&[0, 4, 7], "135", "531"),
+            (&[0, 3, 7], "135", "531"),
+            (&[4, 7, 12], "125", "531"),
+            (&[3, 7, 12], "125", "531"),
+            (&[7, 12, 16], "135", "521"),
+            (&[7, 12, 15], "135", "521"),
+            (&[4, 7, 12, 16], "1245", "5421"),
+            (&[3, 7, 12, 15], "1245", "5421"),
+            (&[0, 12], "15", "51"),
+        ];
+        for (steps, right, left) in chords {
+            for root in 48..60 {
+                let keys: Vec<u8> = steps.iter().map(|step| root + step).collect();
+                for (hand, taught) in [(Hand::Right, right), (Hand::Left, left)] {
+                    let fingers = said(&suggested(&line(hand, &[&keys])));
+                    assert_eq!(fingers, taught, "{keys:?}, {hand:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_thumb_keeps_off_the_black_keys() {
+        assert_eq!(said(&suggested(&melody(Hand::Right, &[61, 63, 65]))), "234");
+        // In a chord too.
+        let chord = suggested(&line(Hand::Right, &[&[61, 63]]));
+        assert_eq!(said(&chord), "23", "two black keys at once");
+    }
+
+    #[test]
+    fn a_key_struck_again_keeps_its_finger() {
+        assert_eq!(said(&suggested(&melody(Hand::Right, &[60, 61, 61]))), "122");
+    }
+
+    #[test]
+    fn the_little_finger_is_at_ease_in_a_chord_only() {
+        assert_eq!(said(&suggested(&melody(Hand::Right, &[60, 65]))), "14");
+        let chord = suggested(&line(Hand::Right, &[&[60, 65]]));
+        assert_eq!(said(&chord), "25", "the same keys at once");
+    }
+
+    #[test]
+    fn a_note_after_a_chord_has_a_finger_of_its_own() {
+        let fingering = suggested(&line(Hand::Right, &[&[60, 62], &[63]]));
+        assert_eq!(said(&fingering), "123");
+    }
+
+    #[test]
+    fn a_key_held_gives_its_finger_to_no_other() {
+        // The thumb is left to the lowest key, struck last, while the first is held.
+        let fingering = suggested(&holding(&[62, 69, 60], 0, 4));
+        assert_eq!(said(&fingering), "251");
+    }
+
     fn here(path: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
     }
@@ -1116,8 +1224,8 @@ mod tests {
         "tchaikovsky-italian-song.mxl",
     ];
 
-    /// Those with fingers it was only measured on. A piece added since is in neither list, and is not
-    /// counted: the shares say how the computation changes, not the pieces.
+    /// Those with fingers it was only measured on. A piece added since goes here, whose shares then say
+    /// the change of the pieces too: never tune on it.
     const KEPT_APART: [&str; 9] = [
         "brahms-op-39-15.mxl",
         "czerny-recreation-1.mxl",
@@ -1130,11 +1238,19 @@ mod tests {
         "steps-and-chords.musicxml",
     ];
 
-    /// The notes of a published piece, as Verovio plays them.
-    fn published(engraver: &Engraver, name: &str) -> Timeline {
+    /// The score of a published piece, as text.
+    fn published_score(name: &str) -> String {
         let bytes = std::fs::read(here("pieces/scores").join(name)).unwrap();
         let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
-        let score = String::from_utf8(score).unwrap();
+        String::from_utf8(score).unwrap()
+    }
+
+    /// The notes of a published piece, as Verovio plays them.
+    fn published(engraver: &Engraver, name: &str) -> Timeline {
+        played(engraver, published_score(name))
+    }
+
+    fn played(engraver: &Engraver, score: String) -> Timeline {
         let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
         let timeline =
             Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
@@ -1173,6 +1289,84 @@ mod tests {
     }
 
     #[test]
+    fn every_published_piece_with_fingers_is_measured() {
+        let mut missing = Vec::new();
+        for entry in std::fs::read_dir(here("pieces/scores")).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let measured = TUNED_ON.contains(&&*name) || KEPT_APART.contains(&&*name);
+            // `<fingering>` in MusicXML, `<fing>` in MEI.
+            if !measured && published_score(&name).contains("<fing") {
+                missing.push(name);
+            }
+        }
+        assert!(missing.is_empty(), "to add to KEPT_APART: {missing:?}");
+    }
+
+    /// `score` with every tempo it says `times` as fast.
+    fn at_tempo(score: &str, times: f64) -> String {
+        let mut parts = score.split("tempo=\"");
+        let mut faster = parts.next().unwrap().to_owned();
+        assert!(score.contains("tempo=\""), "the score says no tempo");
+        for part in parts {
+            let (tempo, rest) = part.split_once('"').unwrap();
+            let tempo = tempo.parse::<f64>().unwrap() * times;
+            faster += &format!("tempo=\"{tempo}\"{rest}");
+        }
+        faster
+    }
+
+    /// The player's speed changes no time of the piece (`timeline.rs`); the tempo its score says does.
+    /// Its grace notes and its rolled chords are as quick at any.
+    #[test]
+    fn a_piece_has_the_same_fingers_at_any_tempo() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let mut changed = Vec::new();
+        for name in [
+            "beethoven-anh-5-1.mxl",
+            "burgmuller-arabesque.mxl",
+            "diabelli-op-168-1.mxl",
+            "handel-sarabande.mxl",
+            "schumann-short-study.mxl",
+            "tchaikovsky-italian-song.mxl",
+        ] {
+            let score = published_score(name);
+            let own = played(&engraver, score.clone());
+            // As its score is, then let go a little earlier, and with none of its fingers told.
+            let fingers = |notes: &[Note]| suggested(notes).fingers;
+            let wanted = fingers(own.notes());
+            for times in [0.5, 0.8, 1.5, 2.] {
+                let other = played(&engraver, at_tempo(&score, times));
+                let last = |timeline: &Timeline| timeline.notes().last().unwrap().on_ms;
+                let slower = last(&own) / last(&other);
+                assert!(
+                    (slower - times).abs() < 0.01,
+                    "{name}: {slower}, not {times}"
+                );
+                let keys = |timeline: &Timeline| -> Vec<u8> {
+                    timeline.notes().iter().map(|note| note.key).collect()
+                };
+                assert_eq!(keys(&own), keys(&other), "{name}, {times} as fast");
+                let found = fingers(other.notes());
+                let count = found.iter().zip(&wanted).filter(|(a, b)| a != b).count();
+                if count > 0 {
+                    changed.push(format!("{name}, {times} as fast: {count}"));
+                }
+            }
+            let mut shorter = own.notes().to_vec();
+            for note in &mut shorter {
+                note.off_ms -= 0.05 * (note.off_ms - note.on_ms);
+            }
+            let found = fingers(&shorter);
+            let count = found.iter().zip(&wanted).filter(|(a, b)| a != b).count();
+            if count > 0 {
+                changed.push(format!("{name}, let go early: {count}"));
+            }
+        }
+        assert!(changed.is_empty(), "fingers changed: {changed:#?}");
+    }
+
+    #[test]
     fn the_fingers_the_published_pieces_write_are_found_as_often_as_before() {
         let cache = tempfile::tempdir().unwrap();
         let engraver = Engraver::start(Some(cache.path().join("gamme")));
@@ -1199,7 +1393,7 @@ mod tests {
         assert_in_order(&fingering);
 
         // Tuned on, then kept apart; single notes, then chords.
-        let least = [72., 80., 59.8, 64.8];
+        let least = [73.3, 83., 59.8, 68.];
         assert!(
             percents
                 .iter()
