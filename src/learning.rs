@@ -338,8 +338,7 @@ pub fn standing_in(
     // What the file is, whatever the library says it is: only a score is engraved.
     let score = library::open_score(&library.file(piece)).map_err(|error| error.to_string())?;
     let is_unpacked = || crate::paths::cache().is_some_and(|it| crate::engraver::is_unpacked(&it));
-    // Broken on purpose: what the library says is believed.
-    if piece.kind.engraved() && !is_unpacked() {
+    if score.0.engraved() && !is_unpacked() {
         return Err("open a piece in the window once first".to_owned());
     }
     let left = Left::default();

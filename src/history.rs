@@ -228,8 +228,7 @@ pub fn won(progress: &Progress) -> Vec<(usize, Won)> {
             *before = None;
             now == Some(&*score)
         }
-        // Broken on purpose: dated though runs may be gone.
-        Won::Stars { stars, .. } => *stars == progress.stars,
+        Won::Stars { .. } => all && again.stars == progress.stars,
     });
     won
 }

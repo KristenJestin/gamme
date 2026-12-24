@@ -1002,8 +1002,7 @@ fn progressed(store: &progress::Store, next: &mut Next) -> Result<Vec<String>, F
             let written = |name: &str| history::written(&store.folder().join(name));
             // It may be put back, or gone for good, just now.
             if let Some(at) = written(&name).or_else(|| written(was)) {
-                // Broken on purpose: it is not waited for.
-                next.tell_again(at.saturating_add(u64::MAX));
+                next.tell_again(at);
             }
         } else if let Some(id) = name.strip_suffix(".json").filter(|id| library::is_id(id)) {
             ids.push(id.to_owned());
@@ -1029,12 +1028,7 @@ fn runs_told(
     for (n, run) in progress.history.iter().enumerate() {
         let session = history::session_of(&spans, run.at).map(|it| it.name.as_str());
         let file = recorded.iter().find(|it| Some(it.file.as_str()) == session);
-        let way = file.and_then(|it| {
-            // Broken on purpose: the time slept is not seen.
-            let session = it.session.as_ref().ok()?;
-            let last = session.started.saturating_add(session.length);
-            history::way(session, Some(last), run.at)
-        });
+        let way = file.and_then(|it| history::way(it.session.as_ref().ok()?, it.written, run.at));
         // Two runs are not the same one of a session.
         let one = way.as_ref().map(|way| (session, way.run));
         let way = way.filter(|_| one != before);
@@ -1410,8 +1404,7 @@ fn kept_settings() -> Settings {
 
 fn settings() -> Told {
     let settings = kept_settings();
-    for (key, read_as) in settings.read_otherwise().into_iter().take(0) {
-        // Broken on purpose: nothing is said.
+    for (key, read_as) in settings.read_otherwise() {
         warn(format!("settings.json: {key} is read as {read_as}"));
     }
     let colours = paths::state().map(|state| appearance::read(&state));
