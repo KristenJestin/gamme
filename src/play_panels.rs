@@ -185,7 +185,7 @@ fn list(
         .flex_none()
         .w(px(wide))
         .max_h(window.viewport_size().height - px(130.))
-        .overflow_hidden()
+        .overflow_y_scroll()
         .p(px(8.))
         .rounded(px(16.))
         .bg(surface(&p))
