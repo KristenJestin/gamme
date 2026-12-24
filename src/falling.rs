@@ -3505,6 +3505,10 @@ mod tests {
         const INSIDE: &str = "GAMME_TEST_OPENS_A_SCORE";
         if std::env::var_os(INSIDE).is_none() {
             let home = tempfile::tempdir().unwrap();
+            // The score's own fingers alone: those suggested go with the hand, which changes here.
+            let config = home.path().join("config/gamme");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(config.join("settings.json"), r#"{"hands": false}"#).unwrap();
             let name = "falling::tests::a_score_opened_has_its_fingers_on_its_falling_notes";
             let mut test = std::process::Command::new(std::env::current_exe().unwrap());
             test.args(["--exact", name]).env(INSIDE, "1");

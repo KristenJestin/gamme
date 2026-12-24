@@ -1207,7 +1207,7 @@ mod tests {
         let (nearly, there) = (at(due - 1.5), at(due));
         assert!(moving > before + 20., "{before} then {moving}");
         assert!((there - nearly).abs() < 1., "{nearly} then {there}");
-        assert!(there > before + 200.);
+        assert!(there > before + FAR, "{before} then {there}");
     }
 
     #[test]
@@ -1224,7 +1224,7 @@ mod tests {
         };
         let (before, just_before, there) = (at(due - 400.), at(due - 2.), at(due));
         assert_eq!(before, just_before);
-        assert!(there > before + 200.);
+        assert!(there > before + FAR, "{before} then {there}");
         // Nor where the music waits, which gives the hand a time of its own to go.
         let mut hands = hands_of(&piece);
         let now = Instant::now();
@@ -1238,7 +1238,7 @@ mod tests {
             middle(&shown(&mut hands, &piece, &still))
         };
         let (before, sent) = (at(7.), at(8.));
-        assert!(sent > before + 200., "{before} then {sent}");
+        assert!(sent > before + FAR, "{before} then {sent}");
         assert!(!hands.moving(now));
     }
 
@@ -1261,7 +1261,7 @@ mod tests {
         let there = at(8., 1_500);
         assert!((sent - before).abs() < 1.);
         assert!(half > before + 20. && half < there);
-        assert!(there > before + 200.);
+        assert!(there > before + FAR, "{before} then {there}");
     }
 
     #[test]
@@ -1309,7 +1309,7 @@ mod tests {
         let mut at = |ms: f64| middle(&shown(&mut hands, &piece, &asks(ms, &bars)));
         let start = at(2_000.);
         let (last, nearly) = (at(5_500.), at(5_998.5));
-        assert!(last > start + 200.);
+        assert!(last > start + FAR, "{start} then {last}");
         assert!((nearly - start).abs() < 3., "{nearly}, {start}");
         assert_eq!(gone_round(6_000., &bars), 2_000.);
     }
