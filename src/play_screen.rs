@@ -197,7 +197,7 @@ impl Opening {
         Self {
             piece: piece.into(),
             library: None,
-            at: 0.,
+            at: shot().map_or(0., |shot| shot.0),
             play: false,
             view: View::Both,
             font: None,
@@ -608,6 +608,13 @@ const READ_BY: [Playing; 3] = [Playing::Right, Playing::Left, Playing::Both];
 /// The clock and the notes round apart; and a chord is not written to the millisecond.
 const SLACK_MS: f64 = 1.;
 const TOGETHER_MS: f64 = 30.;
+
+/// For captures alone: `GAMME_SHOT=<ms>[:<wrong key>]` holds the piece there, right hand, a piano invented.
+fn shot() -> Option<(f64, Option<u8>)> {
+    let shot = std::env::var("GAMME_SHOT").ok()?;
+    let (ms, wrong) = shot.split_once(':').unwrap_or((&shot, ""));
+    Some((ms.parse().ok()?, wrong.parse().ok()))
+}
 
 /// How many of a hand's last chords or notes say where it is.
 const LAST_STRUCK: usize = 4;
@@ -1661,6 +1668,9 @@ impl PlayScreen {
     /// The hands of his part: the guide's step's, before it is played too, but one that has no note in
     /// it.
     fn hands_now(&self, ready: &Ready, cx: &App) -> Playing {
+        if shot().is_some() {
+            return Playing::Right;
+        }
         let rail = ready.rail.as_ref().map(|rail| rail.read(cx));
         let Some(rail) = rail.filter(|rail| rail.shown()) else {
             return ready.transport.read(cx).practice().followed();
@@ -1676,6 +1686,9 @@ impl PlayScreen {
 
     /// Whether the hand that is quiet does not sound: the other one alone is played for him.
     fn silent(ready: &Ready, cx: &App) -> bool {
+        if shot().is_some() {
+            return false;
+        }
         let practice = ready.transport.read(cx).practice();
         practice.played_for_him() || practice.heard().is_some()
     }
@@ -3092,6 +3105,9 @@ impl PlayScreen {
     /// The keys to press now, and when they are in the piece: the chord the clock owes, or the first
     /// of the step that waits to start.
     fn keys_now(&self, ready: &Ready, cx: &App) -> (f64, Vec<Press>) {
+        if let Some((at, _)) = shot() {
+            return self.asked_from(ready, Playing::Right, at, cx);
+        }
         let player = ready.transport.read(cx).player();
         let playing = self.hands_now(ready, cx);
         // Before a step starts, what the clock waits for is his own choice, not the guide's.
@@ -3127,7 +3143,7 @@ impl PlayScreen {
             Some(step) => STEPS[step].wait,
             None => practice.choice().wait && practice.can_wait(),
         };
-        let asks = waits && !practice.played_for_him();
+        let asks = shot().is_some() || (waits && !practice.played_for_him());
         let (at, keys) = match asks {
             true => self.keys_now(ready, cx),
             false => (0., Vec::new()),
@@ -3137,7 +3153,8 @@ impl PlayScreen {
             true => said
                 .last()
                 .filter(|last| last.grade == Grade::Wrong)
-                .map(|last| last.key),
+                .map(|last| last.key)
+                .or_else(|| shot()?.1),
             false => self
                 .wrong
                 .filter(|(_, since)| since.elapsed() < WRONG_SHOWN)
@@ -3163,7 +3180,7 @@ impl PlayScreen {
         let plays = transport.player().wants_to_play();
         let has = |hand| ready.timeline.notes().iter().any(|note| note.hand == hand);
         let now = Now {
-            piano: practice.keyboard(),
+            piano: shot().is_some() || practice.keyboard(),
             playing: self.hands_now(ready, cx),
             guided,
             plays,
