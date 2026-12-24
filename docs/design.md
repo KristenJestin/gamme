@@ -205,6 +205,9 @@ so that the hand learns them from the start.
   on. The falling notes say none of them when the order is in doubt: fingers that go neither up nor
   down the hand ("3", "5", "1"), two notes on one key, or another voice of the same staff that strikes
   a note without a finger at the same moment, as one of the lines may be its own.
+- **One text of several lines on a single note** is a change of finger: the first is kept. The falling
+  notes say none in that last case, another voice of the same staff that strikes a note without a finger
+  at the same moment. The score has them all.
 - **Several fingerings on one note of a chord**, or one text with more or fewer fingers than the chord
   has notes, are a change of finger when another note of the chord has
   its own: the first is kept. When the others have none, they may as well be the whole chord's, stacked
@@ -270,8 +273,9 @@ Accuracy is the share of notes judged perfect or good; those played with wait on
 
 ### 5.3 The end of a run
 
-Score, accuracy, the stars earned, and **the measures most missed**, with "Rework": a loop on those
-measures, slowed. Stars per piece: one at 50 % speed, two at 75 %, three at 100 % with the aid
+A page in the place of the piece: the points beside the best score, the stars, and **the measures most
+missed**, with a loop on them, slowed, as the thing to do next. Heard without a piano, it says why nothing
+was counted. Stars per piece: one at 50 % speed, two at 75 %, three at 100 % with the aid
 gone; each needs at least 90 % accuracy with wait off.
 
 ### 5.4 Progress

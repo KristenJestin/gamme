@@ -35,6 +35,12 @@ const CORNER: Light = Light {
     gone: 0.65,
 };
 
+const AROUND: Light = Light {
+    reach: (1., 1.),
+    middle: (0.5, 0.5),
+    gone: 0.5,
+};
+
 /// How strong the light is at a place of the card, across and down from 0 to 1.
 fn strength(light: Light, x: f32, y: f32) -> f32 {
     let (dx, dy) = (
@@ -82,6 +88,11 @@ pub fn corner_glow(
     lit(CORNER, id, corner, window, cx)
 }
 
+/// The same, round its middle and gone before its sides.
+pub fn round_glow(id: &'static str, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+    lit(AROUND, id, px(0.), window, cx)
+}
+
 fn lit(
     light: Light,
     id: &'static str,
@@ -115,7 +126,7 @@ fn lit(
 
 #[cfg(test)]
 mod tests {
-    use super::{ABOVE, CORNER, strength};
+    use super::{ABOVE, AROUND, CORNER, strength};
 
     #[test]
     fn the_light_comes_from_above_and_is_gone_before_the_bottom() {
@@ -131,5 +142,13 @@ mod tests {
         let at = |x, y| strength(CORNER, x, y);
         assert!(at(0., 0.) > at(0.3, 0.) && at(0., 0.) > at(0., 0.3));
         assert_eq!((at(0.9, 0.), at(0., 0.8)), (0., 0.));
+    }
+
+    #[test]
+    fn the_light_round_a_star_is_gone_at_its_sides() {
+        let at = |x, y| strength(AROUND, x, y);
+        assert_eq!(at(0.5, 0.5), 1.);
+        assert!(at(0.5, 0.25) > 0.4 && at(0.25, 0.5) > 0.4);
+        assert_eq!((at(0., 0.5), at(0.5, 1.), at(0., 0.)), (0., 0., 0.));
     }
 }

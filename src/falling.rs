@@ -19,7 +19,7 @@
 //! ([`Layout::finger`]).
 //!
 //! A judgement (`flash.rs`) flashes in its grade's colour on the note it judged, while that note
-//! is near the keys, and on its key, and its word rises over the key and fades: one word for the
+//! is near the keys, and on its key, and its word is on the key and fades: one word for the
 //! notes of a chord judged alike.
 //!
 //! The notes may be weaker than whole ([`faded`], from the ladder's step: `aid.rs`), down to none:
@@ -28,8 +28,8 @@
 //! whole again as its judgement flashes. The rest is as it is with whole notes: the keyboard, the keys that
 //! sound, the lines of the measures, the judgements.
 //!
-//! The hit effects (`effects.rs`) are drawn over them when they are chosen; off, as they are by
-//! default, nothing here changes.
+//! The hit effects (`effects.rs`) are drawn over them while they are on; off, nothing here
+//! changes.
 //!
 //! What leads the player is asked for with a [`Guide`], and drawn only then: the hand the computer
 //! plays kept quiet, the names on the white keys, the bars named at the left of their lines, a beam
@@ -108,6 +108,11 @@ const NAME_TEXT: f32 = 12.;
 const NAME_LIT: f32 = 14.;
 const NAME_TALL: f32 = 14.;
 const NAME_UP: f32 = 9.;
+
+/// Where the word of a judgement is: how far under the edge of the keys, for no falling note to be
+/// behind it, and how far it rises from there, in pixels.
+const WORD_DOWN: f32 = 8.;
+const WORD_RISE: f32 = 4.;
 
 /// The narrowest white key that is named. The syllables are wider: on keys narrower than the second,
 /// only the Cs have theirs, and a lit key's is larger only from the third on.
@@ -576,14 +581,6 @@ impl Layout {
         ((middle - wide / 2.).round(), wide)
     }
 
-    /// The left edge of a key `w` wide at `x` shaken `aside`, kept in the canvas.
-    fn shaken(&self, x: f32, w: f32, aside: f32) -> f32 {
-        if aside == 0. {
-            return x;
-        }
-        (x + aside).min(self.wide - w).max(0.)
-    }
-
     /// The height of `ms` of the piece in the falling area.
     fn per_ms(&self) -> f32 {
         self.area / self.ahead_ms as f32
@@ -834,14 +831,36 @@ fn word_tall() -> f32 {
     (flash::WORD_SIZE * 1.4).round()
 }
 
-/// Where a word `text` pixels wide goes over the keys whose middle is at `middle`, risen by `rise`
-/// (0 to 1) from the bottom of an area `area` high, in a canvas `width` wide: on whole pixels.
+/// Where a word `tall` goes that would be at `over`: there, or a line at a time under the words `said`
+/// it would cross, further down the keys and never up over the notes; none past `foot`, where the
+/// colour of its key alone says it.
+fn word_under(
+    said: &[flash::Place],
+    over: flash::Place,
+    tall: f32,
+    foot: f32,
+) -> Option<flash::Place> {
+    let mut top = over.top;
+    let under = |other: &flash::Place, top: f32| {
+        let aside = over.left >= other.left + other.wide || other.left >= over.left + over.wide;
+        let apart = top >= other.top + tall || other.top >= top + tall;
+        (!aside && !apart).then_some(other.top + tall)
+    };
+    while let Some(next) = said.iter().find_map(|other| under(other, top)) {
+        top = next;
+    }
+    (top == over.top || top + tall <= foot).then_some(flash::Place { top, ..over })
+}
+
+/// Where a word `text` pixels wide goes on the keys whose middle is at `middle`, risen by `rise`
+/// (0 to 1, more for what pops), under an area `area` high, in a canvas `width` wide: on whole
+/// pixels.
 fn word_place(middle: f32, text: f32, rise: f32, area: f32, width: f32) -> flash::Place {
     let wide = (text + 2. * flash::WORD_SIDE).ceil();
     let most = (width - wide).floor().max(0.);
     flash::Place {
         left: (middle - wide / 2.).round().clamp(0., most),
-        top: (area - APART - word_tall() - flash::RISE * rise).round(),
+        top: (area + WORD_DOWN - WORD_RISE * rise).round(),
         wide,
     }
 }
@@ -991,7 +1010,7 @@ pub fn faded(
                 lights: &lights,
                 flashes: &flashes,
                 now,
-                effects: effects::current(cx),
+                effects: effects::shown(cx),
                 marks: &[],
                 guide: &guide,
                 alone: false,
@@ -1051,7 +1070,7 @@ pub fn keys(
                 lights: &lights,
                 flashes: &flashes,
                 now,
-                effects: effects::current(cx),
+                effects: effects::shown(cx),
                 marks: &marks,
                 guide: &guide,
                 alone: true,
@@ -1315,34 +1334,33 @@ fn paint(
 
     // The keys: a key struck by the player is the hit colour, one the piece plays its hand's;
     // either is pressed. A key judged takes its grade's colour, fading. With each, how much
-    // of its front edge shows (none pressed, but as it bounces), and how far aside it shakes.
+    // of its front edge shows (none pressed, but as it bounces).
     let pose = |key: u8, idle: Hsla| {
         if let Some(mark) = shown.marks.iter().find(|mark| mark.key == key) {
-            return (mark.ink, if mark.down { 0. } else { LIP }, 0.);
+            return (mark.ink, if mark.down { 0. } else { LIP });
         }
         let (color, down) = match (shown.lights.lit(key), sounding[usize::from(key)]) {
             (true, _) => (hex(theme::HIT), true),
             (false, Some(hand)) => (Look::hand(hand, is_black(key)), true),
             (false, None) => (idle, false),
         };
-        let (color, aside) = match shown.flashes.on_key(key, now) {
+        let color = match shown.flashes.on_key(key, now) {
             Some(f) => {
                 let color = mix(color, look.inks.get(f.grade), flash::TINT * f.strength(now));
                 let heat = effects.heat(&f, now);
-                let color = match heat > 0. {
+                match heat > 0. {
                     true => mix(color, hex(0xFFFFFF), heat),
                     false => color,
-                };
-                (color, effects.shake(&f, now))
+                }
             }
-            None => (color, 0.),
+            None => color,
         };
         let lip = match down {
             true if shown.lights.lit(key) => effects.bounce(shown.lights.struck_ms(key, now)),
             true => 0.,
             false => LIP,
         };
-        (color, lip, aside)
+        (color, lip)
     };
     let (top, keys) = (layout.area, layout.keys);
     let (night, paper) = (hex(theme::NIGHT), hex(theme::PAPER));
@@ -1354,8 +1372,7 @@ fn paint(
     let mut resting: Vec<(u8, Lettering)> = Vec::new();
     for key in keyboard.keys().filter(|&key| !is_black(key)) {
         let (x, w) = layout.key(key);
-        let (color, lip, aside) = pose(key, look.white);
-        let x = layout.shaken(x, w, aside);
+        let (color, lip) = pose(key, look.white);
         let whole = Rect::new(x + 1., top, w - 1., keys - 1.);
         if lip > 0. {
             let edge = mix(color, night, 0.2);
@@ -1394,8 +1411,7 @@ fn paint(
     let black_height = layout.black_tall();
     for key in keyboard.keys().filter(|&key| is_black(key)) {
         let (x, w) = layout.key(key);
-        let (color, lip, aside) = pose(key, look.black);
-        let x = layout.shaken(x, w, aside);
+        let (color, lip) = pose(key, look.black);
         put(
             Shape::key(Rect::new(x, top, w, black_height), look.rim),
             window,
@@ -1423,8 +1439,9 @@ fn paint(
         |shape| put(shape, window),
     );
 
-    // The words, over the keys they say, rising as they fade; the newest nearest the keys, an
-    // older one in its way lifted over it.
+    // The words, on the keys they say, rising as they fade; the newest at their edge, an older one
+    // in its way under it.
+    let foot = layout.names_top().unwrap_or(layout.area + layout.keys);
     let font_size = px(flash::WORD_SIZE);
     let tall = word_tall();
     let mut said: Vec<flash::Place> = Vec::new();
@@ -1435,7 +1452,14 @@ fn paint(
         let (low, _) = layout.key(word.low);
         let (high, high_width) = layout.key(word.high);
         let middle = (low + high + high_width) / 2.;
-        let text = SharedString::from(word.grade.word());
+        // Said better beside the key.
+        let of_a_bubble = |bubble: &Bubble| {
+            bubble.of == Said::Wrong && (word.low..=word.high).contains(&bubble.key)
+        };
+        if word.grade == Grade::Wrong && guide.bubbles.iter().any(of_a_bubble) {
+            continue;
+        }
+        let text = SharedString::from(word.flash.says());
         let strength = word.flash.strength(now);
         let ink = readable(look.inks.get(word.grade), look.ground, TEXT_CONTRAST);
         let run = TextRun {
@@ -1448,10 +1472,12 @@ fn paint(
         let wide = f32::from(line.width());
         let rise = effects.rise(&word.flash, now);
         let over = word_place(middle, wide, rise, layout.area, width);
-        let place = flash::lift(&said, over.left, over.wide, over.top, tall);
+        let Some(place) = word_under(&said, over, tall, foot) else {
+            continue;
+        };
         said.push(place);
-        // On the ground's colour: a word over the note it judged, tinted alike, still reads.
-        let ground = look.ground.opacity(flash::WORD_GROUND * strength);
+        // On the ground's colour: a word over its key, tinted alike, still reads.
+        let ground = look.ground.opacity(strength);
         let chip = Rect::new(place.left, place.top.max(0.), place.wide, tall);
         put(Shape::round(chip, tall / 2., ground), window);
         let aside = ((chip.w - wide) / 2.).round();
@@ -1460,32 +1486,6 @@ fn paint(
         let _ = line.paint(at, px(tall), TextAlign::Left, None, window, cx);
     }
 
-    // A step of the combo, from the edge of the keys, over their middle and over the words said
-    // there: on the ground's colour as they are.
-    if let Some(counter) = effects.counter(shown.flashes, now) {
-        let text = SharedString::from(counter.text);
-        let ink = readable(hex(theme::ACCENT), look.ground, TEXT_CONTRAST);
-        let run = TextRun {
-            color: ink.opacity(counter.opacity),
-            ..style.to_run(text.len())
-        };
-        let line = window
-            .text_system()
-            .shape_line(text, px(counter.size), &[run], None);
-        let tall = (counter.size * 1.4).round();
-        let wide = (f32::from(line.width()) + 2. * flash::WORD_SIDE).ceil();
-        let left = (layout.left + (layout.across() - wide) / 2.).round();
-        let top = layout.area - APART - tall - counter.rise;
-        let place = flash::lift(&said, left.max(0.), wide, top, tall);
-        let chip = Rect::new(place.left, place.top.max(0.), place.wide, tall);
-        let ground = look.ground.opacity(flash::WORD_GROUND * counter.opacity);
-        put(Shape::round(chip, tall / 2., ground), window);
-        let at = point(
-            origin.x + px(chip.x + flash::WORD_SIDE),
-            origin.y + px(chip.y),
-        );
-        let _ = line.paint(at, px(tall), TextAlign::Left, None, window, cx);
-    }
     if !guide.bubbles.is_empty() {
         bubbles(&guide.bubbles, &layout, &look, &style, origin, window, cx);
     }
@@ -1575,7 +1575,7 @@ mod tests {
         APART, BUBBLE_UP, Bubble, Guide, KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout,
         Lettered, Look, NAME_LIT, NAME_TEXT, PLATES, QUIET, Rect, Said, WRITTEN, Written,
         beam_fill, faded, falling, key_fill, lit_from_above, note_fill, quiet_fill, word_place,
-        word_tall,
+        word_tall, word_under,
     };
     use crate::aid;
     use crate::clock::Clock;
@@ -1742,10 +1742,29 @@ mod tests {
                 assert!(place.wide >= 47.3 + 2. * flash::WORD_SIDE);
             }
         }
-        // It starts just over the keys, and rises.
+        // It is on its key, under the notes, however high the strongest effect has it pop.
         let top = |rise| word_place(91., 47., rise, 400., width).top;
-        assert_eq!(top(0.) + word_tall() + APART, 400.);
-        assert_eq!(top(0.) - top(1.), flash::RISE);
+        assert!(top(0.) > 400. && top(2.) >= 400., "no note is behind it");
+        assert!(top(1.) < top(0.));
+    }
+
+    #[test]
+    fn a_word_in_the_way_of_another_goes_down_the_keys_never_up_over_the_notes() {
+        let (area, tall, foot) = (400., 21., 480.);
+        let mut said = Vec::new();
+        for n in 0..3 {
+            let over = word_place(91. + n as f32 * 10., 47., 0., area, 290.);
+            let place = word_under(&said, over, tall, foot).unwrap();
+            assert!(place.top >= area, "a note is behind it: {place:?}");
+            assert_eq!(place.top, over.top + n as f32 * tall);
+            said.push(place);
+        }
+        // No room is left on the keys; beside them there is.
+        let over = |middle| word_place(middle, 47., 0., area, 290.);
+        assert_eq!(word_under(&said, over(100.), tall, foot), None);
+        assert_eq!(word_under(&said, over(240.), tall, foot), Some(over(240.)));
+        // The newest is said however short the keys are.
+        assert!(word_under(&[], over(100.), tall, area + 10.).is_some());
     }
 
     #[test]
@@ -2845,10 +2864,10 @@ mod tests {
             painted(cx)
         };
         let over = FLASH.as_millis() as u64;
-        // Never chosen, then off: the same quads, at the start and once all is over.
+        // Not known yet, then off: the same quads, at the start and once all is over.
         let moments = [0, 50, 100, 200, over];
         let plain = moments.map(|ms| at(cx, None, ms));
-        let off = Some(Effects::default());
+        let off = Some(Effects::new(Strength::Off));
         assert!(moments.map(|ms| at(cx, off, ms)) == plain);
         for strength in [Strength::Light, Strength::Medium, Strength::Strong] {
             let on = Some(Effects::new(strength));

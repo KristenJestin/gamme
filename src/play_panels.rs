@@ -40,6 +40,8 @@ pub enum More {
     BringBack,
     /// Which hand plays each line of the music.
     MixedUp,
+    /// The light and sparks of the keys, on or off.
+    Effects,
     Help,
     /// What is shown, by its place among the views.
     Show(usize),
@@ -68,6 +70,8 @@ pub struct Offers {
     /// The view chosen, by its place; none for a piece with no score.
     pub show: Option<usize>,
     pub mixed_up: bool,
+    /// Whether the light and sparks are on; none where he presses no key.
+    pub effects: Option<bool>,
 }
 
 type OnClick = Box<dyn Fn(&mut Window, &mut App)>;
@@ -367,6 +371,16 @@ pub fn more(
             "Say which hand plays each line of the music.",
             Some(next()),
             More::MixedUp,
+        ));
+    }
+    if let Some(on) = offers.effects {
+        lines.push(item(
+            "more-effects",
+            icons::SPARKS,
+            "Light and sparks",
+            "When you press a right key.",
+            Some(switch(on, &p)),
+            More::Effects,
         ));
     }
     lines.push(item(

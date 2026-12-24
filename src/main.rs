@@ -13,6 +13,7 @@ mod display;
 mod doc_page;
 mod effects;
 mod effects_preview;
+mod end_page;
 mod engraver;
 mod excerpt;
 mod falling;
@@ -101,7 +102,7 @@ falling notes, or the view --view names, at --at, playing with --play.
 time (`--piano grand` is the concert grand, 296 MiB; the default is the settings' choice, a small
 upright of 6 MiB at first). Either way the piece sounds on the MIDI output the settings choose,
 if they choose one.
-`gamme effects` shows the hit effects, a prototype, on fake judgements: perfect, good, late, missed,
+`gamme effects` shows the light and sparks of the keys on fake judgements: perfect, good, late, missed,
 wrong, combo, key or run, at a strength (the settings' choice), one effect only or all of them, one
 moment held still with --at.
 `gamme update` replaces this binary with the channel's latest build (`gamme update --help`).";

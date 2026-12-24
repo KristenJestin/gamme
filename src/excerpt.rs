@@ -39,7 +39,12 @@ pub struct Excerpt {
     pub marks: Vec<Area>,
     /// Left, top, width and height of each strip, side by side, all as high.
     strips: Vec<[f32; 4]>,
+    /// Where the bars marked are across the strips put side by side: their left and their width.
+    marked: Vec<[f32; 2]>,
 }
+
+/// The bars drawn around one that is marked.
+const AROUND: usize = 4;
 
 /// Bars side by side on a line, by their places in the order of play.
 struct Cut {
@@ -84,6 +89,7 @@ impl Excerpt {
             at: cut.page,
             marks: marks.iter().map(|head| head.area).collect(),
             strips: cut.strips,
+            marked: Vec::new(),
         }
     }
 
@@ -127,6 +133,69 @@ impl Excerpt {
             page: line.page,
             strips,
         })
+    }
+
+    /// The bars `marked` of `score`, that of `piece`, in the order of play, each marked and each drawn:
+    /// those that follow one another on a line together, the others apart. One excerpt alone has the
+    /// bars around them too. A bar a repeat plays again is drawn once.
+    pub fn around(piece: &str, score: &Score, marked: &[usize]) -> Vec<Self> {
+        let all = score.measures();
+        let same = |one: usize, other: usize| {
+            (all[one].page, all[one].area) == (all[other].page, all[other].area)
+        };
+        let mut printed: Vec<usize> = Vec::new();
+        for &bar in marked.iter().filter(|&&bar| bar < all.len()) {
+            if !printed.iter().any(|&known| same(known, bar)) {
+                printed.push(bar);
+            }
+        }
+        let mut groups: Vec<Range<usize>> = Vec::new();
+        for &bar in &printed {
+            match groups.last_mut() {
+                Some(group) if group.end == bar => group.end += 1,
+                _ => groups.push(bar..bar + 1),
+            }
+        }
+        let mut drawn = Vec::new();
+        for group in groups {
+            let mut from = group.start;
+            // A line holds only the first ones of them: the others are on the next.
+            while from < group.end {
+                let Some(part) = Self::of(piece, score, from..group.end) else {
+                    break;
+                };
+                from = part.measures.end;
+                drawn.push(part);
+            }
+        }
+        if let [one] = &mut drawn[..] {
+            let asked = one.measures.clone();
+            let to = |from: usize| from..(from + AROUND).max(asked.end).min(all.len());
+            let wider = [asked.start.saturating_sub(1), asked.start]
+                .into_iter()
+                .filter_map(|from| Self::of(piece, score, to(from)))
+                .find(|it| it.measures.start <= asked.start && it.measures.end >= asked.end);
+            if let Some(wider) = wider {
+                *one = wider;
+            }
+        }
+        for part in &mut drawn {
+            let bars = part.measures.clone();
+            part.marked = printed
+                .iter()
+                .filter(|bar| bars.contains(bar))
+                .map(|&bar| part.place(&all[bar]))
+                .collect();
+        }
+        drawn
+    }
+
+    /// Where `bar`, one of those drawn, is across the strips put side by side.
+    fn place(&self, bar: &Measure) -> [f32; 2] {
+        // The bars are in the last strip, what their line starts with before them.
+        let (last, before) = self.strips.split_last().expect("bars are drawn");
+        let before: f32 = before.iter().map(|[_, _, wide, _]| wide).sum();
+        [before + bar.area.left - last[0], bar.area.width()]
     }
 
     /// The lines of the bars `measures` of `score` that have one of `heads`, each once, with those
@@ -303,9 +372,30 @@ impl Render for ExcerptView {
         }
         let image = self.image.as_ref().filter(|_| self.of.is_some());
         let shown = fade("excerpt", image.is_some(), PANEL, window, cx);
+        let p = palette(cx);
+        let marks = image.map(|(drawn, _)| {
+            let (of, k) = (&drawn.of, drawn.scale / device);
+            let high = of.size().1 * k;
+            let ground = p.fail.opacity(0.2);
+            of.marked.iter().map(move |&[left, wide]| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(left * k + 1.))
+                    .w(px((wide * k - 2.).max(1.)))
+                    .h(px(high))
+                    .rounded(px(9.))
+                    .bg(ground)
+            })
+        });
+        let marks: Vec<Div> = marks.into_iter().flatten().collect();
+        let marked = self.of.as_ref().is_some_and(|of| !of.marked.is_empty());
         div()
             .id("excerpt")
-            .aria_label(self.name.unwrap_or("The music of what comes next"))
+            .aria_label(self.name.unwrap_or(match marked {
+                true => "The music of the hardest bars",
+                false => "The music of what comes next",
+            }))
             .w_full()
             .h(px(self.room.1))
             .flex()
@@ -316,10 +406,12 @@ impl Render for ExcerptView {
                 // Drawn for the pixels of the screen: any other size would blur it.
                 div()
                     .id("excerpt-bars")
+                    .relative()
                     .flex_none()
                     .w(px(size.width.0 as f32 / device))
                     .h(px(size.height.0 as f32 / device))
                     .opacity(shown)
+                    .children(marks)
                     .child(img(image.clone()).size_full())
                     .test_support()
             }))
@@ -373,6 +465,38 @@ mod tests {
         assert_eq!(cut.scale((wide * 3., high * 2.)), 2.);
         let past = score.measures().len();
         assert!(Excerpt::of("a", &score, past..past + 1).is_none());
+    }
+
+    #[test]
+    fn every_bar_marked_is_drawn_once_and_where_it_is() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exercise-in-c.musicxml");
+        let score = Score::place(engraver.engrave(&file).unwrap()).unwrap();
+        let all = score.measures();
+        let line = all.iter().take_while(|it| it.area.top == all[0].area.top);
+        let on_line = line.count();
+        assert!(on_line >= 2 && all.len() > on_line, "two lines");
+
+        // Alone, it has bars around it.
+        let one = Excerpt::around("a", &score, &[1]);
+        assert_eq!(one.len(), 1);
+        assert!(one[0].measures.start == 0 && one[0].measures.len() > 1);
+        assert_eq!(one[0].marked.len(), 1);
+        let [left, wide] = one[0].marked[0];
+        assert_eq!(wide, all[1].area.width());
+        assert_eq!(left, all[1].area.left - one[0].strips[0][0]);
+
+        // Two that follow each other over the end of a line: each on its own.
+        let two = Excerpt::around("a", &score, &[on_line - 1, on_line]);
+        let drawn: Vec<_> = two.iter().map(|it| it.measures.clone()).collect();
+        assert_eq!(drawn, [on_line - 1..on_line, on_line..on_line + 1]);
+        assert!(two.iter().all(|it| it.marked.len() == 1));
+
+        // The same again, and one the piece has not.
+        assert_eq!(Excerpt::around("a", &score, &[1, 1, all.len()]).len(), 1);
+        assert!(Excerpt::around("a", &score, &[]).is_empty());
     }
 
     #[test]
