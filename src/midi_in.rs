@@ -83,8 +83,8 @@ pub struct Pedal {
 
 /// Where the keys go: what shows the keyboard.
 pub trait Keys: Send + Sync {
-    /// A key played on the input port `from`. Called on MIDI's threads, never the window's, one
-    /// at a time: it must not wait for the window.
+    /// A key played on the input port `from`. Called one at a time, on MIDI's threads, or on the
+    /// window's as the keys go elsewhere: it must neither wait for the window nor call MIDI in.
     fn played(&self, played: Played, from: &PortInfo);
     /// The pedal moved, or is held by another port than it was: `from` is the port that holds it,
     /// or the last one to let it up; as [`Keys::played`].
@@ -260,21 +260,20 @@ impl Hub {
     }
 
     /// The keys are about to go elsewhere: what is held is let go for what had them. The connections keep
-    /// their pedal, for what comes next to be told of it.
+    /// their pedal, for what comes next to be told of it. A key is let go on each keyboard that holds it:
+    /// MIDI out does not send a piano its own, and would keep the other's.
     fn hand_over(&mut self, at: Instant) {
         let had = self.keys.take().map(|(_, keys)| keys);
         for key in 0..128u8 {
             let at_key = usize::from(key);
             self.count[at_key] = 0;
-            let mut from = None;
             for connection in &mut self.connections {
-                if std::mem::take(&mut connection.held[at_key]) {
-                    from = Some(&connection.port);
+                if std::mem::take(&mut connection.held[at_key])
+                    && let Some(keys) = &had
+                {
+                    let velocity = 0;
+                    keys.played(Played { key, velocity, at }, &connection.port);
                 }
-            }
-            if let (Some(keys), Some(from)) = (&had, from) {
-                let velocity = 0;
-                keys.played(Played { key, velocity, at }, from);
             }
         }
         if let (Some(keys), Some(from)) = (&had, holding(&self.connections, self.holder)) {
@@ -401,7 +400,11 @@ impl MidiIn {
     pub fn attach(&self, keys: Arc<dyn Keys>) -> Attached {
         let id = self.0.attachments.fetch_add(1, Relaxed) + 1;
         let mut hub = lock(&self.0.hub);
-        hub.hand_over(Instant::now());
+        // The one that has them already goes on with what it holds.
+        let same = |(_, had): &(u64, Arc<dyn Keys>)| Arc::ptr_eq(had, &keys);
+        if !hub.keys.as_ref().is_some_and(same) {
+            hub.hand_over(Instant::now());
+        }
         // A pedal held already is told, from the keyboard that holds it.
         if let Some(from) = holding(&hub.connections, hub.holder) {
             let pedal = Pedal {
@@ -1235,6 +1238,40 @@ mod tests {
         let _back = midi.attach(piece.clone());
         assert_eq!(piece.pedals(), [127, 0]);
         assert_eq!(piece.keys(), [(60, 100), (60, 0)]);
+    }
+
+    /// The help covers the piece without taking its keys.
+    #[test]
+    fn what_is_attached_again_keeps_the_keys_it_holds() {
+        let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
+        let midi = start(&ports, None);
+        listening(&midi, &[KEYSTATION]);
+        let piece = Arc::new(Recorder::default());
+        let _piece = midi.attach(piece.clone());
+        ports.send_from(KEYSTATION, &[0xB0, 64, 127]);
+        ports.send_from(KEYSTATION, &[0x90, 60, 100]);
+        let _back = midi.attach(piece.clone());
+        assert_eq!(piece.keys(), [(60, 100)]);
+        assert!(!piece.pedals().contains(&0));
+        ports.send_from(KEYSTATION, &[0x80, 60, 0]);
+        assert_eq!(piece.keys(), [(60, 100), (60, 0)]);
+    }
+
+    #[test]
+    fn a_key_held_on_two_keyboards_is_let_go_on_each_as_the_keys_go_elsewhere() {
+        let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION, VMPK]));
+        let midi = start(&ports, None);
+        listening(&midi, &[KEYSTATION, VMPK]);
+        let piece = Arc::new(Recorder::default());
+        let _piece = midi.attach(piece.clone());
+        ports.send_from(KEYSTATION, &[0x90, 60, 100]);
+        ports.send_from(VMPK, &[0x90, 60, 80]);
+        let _other = midi.attach(Arc::new(Recorder::default()));
+        let played = piece.0.lock().unwrap();
+        let let_go = played.iter().filter(|(played, _)| played.velocity == 0);
+        let mut from: Vec<_> = let_go.map(|(_, from)| from.as_str()).collect();
+        from.sort_unstable();
+        assert_eq!(from, [KEYSTATION, VMPK]);
     }
 
     #[test]

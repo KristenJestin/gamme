@@ -78,7 +78,8 @@ pub trait Audio: Send + Sync {
     }
 
     /// A key the player strikes (`velocity` above 0) or lets go, on the input port `from` (its
-    /// id), sounded on the output open now; nothing when none is. Called on MIDI's threads.
+    /// id), sounded on the output open now; nothing when none is. Called on MIDI's threads, or on the
+    /// window's as the keys go to another page (`MidiIn::attach`).
     fn live(&self, _key: u8, _velocity: u8, _from: &str) {}
 
     /// The player's sustain pedal (its value, 64 and above down), as [`Audio::live`]. An output that
