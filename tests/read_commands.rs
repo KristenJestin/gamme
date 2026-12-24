@@ -463,6 +463,80 @@ fn the_progress_of_a_piece_is_what_the_window_shows() {
     }
 }
 
+/// `count` bars for two hands, each of 32 notes a hand: too many for four of them to be on a line.
+fn dense_score(count: usize) -> String {
+    let hand = |staff: usize| {
+        let note = |at: usize| {
+            let step = ["C", "D", "E", "F"][at % 4];
+            format!(
+                "<note><pitch><step>{step}</step><octave>{}</octave></pitch><duration>1</duration>\
+                 <voice>{staff}</voice><type>32nd</type><staff>{staff}</staff></note>",
+                6 - staff,
+            )
+        };
+        (0..32).map(note).collect::<String>()
+    };
+    let bar = |number: usize| {
+        let start = "<attributes><divisions>8</divisions><time><beats>4</beats>\
+                     <beat-type>4</beat-type></time><staves>2</staves></attributes>";
+        let start = if number == 1 { start } else { "" };
+        format!(
+            "<measure number=\"{number}\">{start}{}<backup><duration>32</duration></backup>{}\
+             </measure>",
+            hand(1),
+            hand(2),
+        )
+    };
+    let bars: String = (1..=count).map(bar).collect();
+    format!(
+        "<score-partwise version=\"4.0\"><part-list><score-part id=\"P1\"><part-name/>\
+         </score-part></part-list><part id=\"P1\">{bars}</part></score-partwise>"
+    )
+}
+
+/// `src/learning.rs` tests that the window names the bars it draws, on the same four bars.
+#[test]
+fn what_comes_next_names_only_the_bars_the_window_draws() {
+    let home = Home::new();
+    home.piece(SONG, json!({}));
+    let score = format!("data/gamme/library/{SONG}/score.musicxml");
+    home.write(&score, dense_score(4));
+    home.engraved_once();
+    let said = home.json(&["progress", "show", SONG]);
+    let next = &said["progress"]["parts"]["next"];
+    assert_eq!(next["hands"], "the right hand");
+    assert_eq!(next["bars"], "bars 1 to 2", "the part has four");
+}
+
+#[test]
+fn a_damaged_detail_of_a_piece_is_said_and_the_rest_is_given() {
+    let home = Home::new();
+    home.library();
+    let damaged = "00000000000000000000000a";
+    let details = json!({"title": "Torn Song", "composer": 7, "hands": ["feet"]});
+    home.piece(damaged, details);
+    let commands: [(&[&str], &str); 3] = [
+        (&["pieces"], "pieces"),
+        (&["pieces", "show", damaged], "piece"),
+        (&["progress", "show", damaged], "progress"),
+    ];
+    for (command, key) in commands {
+        let said = home.run(&[command, &["--json"]].concat(), 0);
+        let line = said.err.lines().find(|line| line.contains("composer"));
+        let line = line.unwrap_or_else(|| panic!("{command:?} says nothing: {}", said.err));
+        assert!(line.contains(damaged) && line.contains("hands"), "{line}");
+        assert!(!line.contains("last played"), "{line}");
+        assert!(!said.err.contains(SONG), "{}", said.err);
+        let told = read(&said.out);
+        let told = match &told[key] {
+            Value::Array(all) => all.iter().find(|it| it["piece"] == damaged).unwrap(),
+            one => one,
+        };
+        assert_eq!(told["title"], "Torn Song");
+        assert_eq!(told.get("composer").unwrap_or(&Value::Null), &Value::Null);
+    }
+}
+
 #[test]
 fn the_parts_are_not_told_when_that_would_write_in_the_cache() {
     let home = Home::new();

@@ -838,9 +838,6 @@ fn say_lines_unread(name: &str, session: &Session) {
 /// The titles of the pieces of the library, by their ids. One that cannot be read costs only them.
 fn titles() -> Result<HashMap<String, String>, Fail> {
     let library = Library::open().ok_or_else(homeless)?;
-    if let Some(why) = library_unread() {
-        warn(format!("{why}: no title is known"));
-    }
     let pieces = library.list().into_iter();
     let titles = pieces.map(|piece| (piece.id.clone(), piece.shown_title()));
     Ok(titles.collect())
