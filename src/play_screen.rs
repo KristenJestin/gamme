@@ -3370,7 +3370,7 @@ impl PlayScreen {
                 spelling::key_name(placed.low.1, names),
                 placed.low.1,
             ),
-            high: (placed.high.0, spelling::key_name(placed.high.1, names)),
+            high: spelling::key_name(placed.high.1, names),
             neighbours: placed.neighbours,
         });
         put.collect()
@@ -10287,7 +10287,7 @@ mod tests {
         assert_eq!(
             table.label("play-line"),
             "First C right of the middle, left of two black keys. \
-             Then the others as the hand shows, up to your little finger on G."
+             Then the others as the hand shows."
         );
         assert_eq!(table.label("play-back"), "Home");
         assert_eq!(table.label("play-step"), "Step 1 of 8");
@@ -10394,6 +10394,18 @@ mod tests {
             let (tips, _) = hands_written();
             let has = |hand| tips.iter().any(|(of, _)| *of == hand);
             assert_eq!((has(Hand::Right), has(Hand::Left)), (right, left), "{id}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn where_the_hand_goes_leaves_the_step_on_its_row(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        for height in [700., 560.] {
+            table.resize(1100., height);
+            // One row more takes from the keys what the hand at rest needs.
+            let (said, step) = (table.bounds("play-line"), table.bounds("play-step"));
+            assert!(step.left() > said.right(), "{height}: {said:?} {step:?}");
+            assert!(step.top() < said.bottom(), "{height}: {said:?} {step:?}");
         }
     }
 
