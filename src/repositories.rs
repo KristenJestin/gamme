@@ -47,9 +47,9 @@ const ABOUT: &str = "about.json";
 const KEPT_LIST: &str = "list.json";
 
 /// An older Gamme that writes it again drops the maps it does not know: a piece begun as a file its
-/// list has replaced is then a new one there, its progress still kept, and is found again only if the
-/// list has that file again. A file of their own would not keep them all: that Gamme replaces the list
-/// too, and notes nothing of what it replaces.
+/// list has replaced may then come as a new one, its progress still kept, and found again if the list
+/// has that file again. A file of their own would not keep them all: that Gamme replaces the list too,
+/// and notes nothing of what a map it does not know would say.
 #[derive(Serialize, Deserialize)]
 struct About {
     address: String,
@@ -606,6 +606,7 @@ impl Repositories {
                 let mut links = kept.clone();
                 links.replaced.extend(repository.replaced.clone());
                 links.earlier.extend(repository.earlier.clone());
+                links.updated.extend(repository.updated.clone());
                 if links != kept {
                     self.write_about(&links).map_err(disk)?;
                 }
@@ -627,6 +628,12 @@ impl Repositories {
         let listed = |key: &String| files.contains_key(key.as_str());
         linked.replaced.retain(|key, _| listed(key));
         linked.earlier.retain(|key, _| listed(key));
+        // Those here that an older Gamme got, which did not note it.
+        for piece in self.library.list() {
+            if let Some(key) = updated_as(kept, &piece) {
+                linked.updated.insert(key.to_owned(), piece.id.clone());
+            }
+        }
         linked.updated.retain(|key, _| listed(key));
         let Some(store) = &self.store else {
             return linked;
@@ -806,7 +813,8 @@ impl Repositories {
         let spot = match of {
             Some(id) => Spot::Of(id),
             None => {
-                made = self.id_for(repository, entry);
+                // Its links as they are now: another window may have changed them.
+                made = self.id_for(kept.as_ref().unwrap_or(repository), entry);
                 Spot::At(&made, gone)
             }
         };
@@ -828,19 +836,17 @@ impl Repositories {
                 _ => PieceError::Disk(error.to_string()),
             })?;
         if let Some(kept) = kept {
-            self.note_updated(kept, entry, &piece);
+            self.note_updated(kept, &piece);
         }
         Ok(piece)
     }
 
-    /// Keeps that `piece`, just downloaded as `entry`, has the id of another file
-    /// ([`Repository::updated`]). Best effort: the piece is here all the same.
-    fn note_updated(&self, mut kept: Repository, entry: &Entry, piece: &Piece) {
-        let source = piece.source.as_ref();
-        let its = source.is_some_and(|it| it.repository == kept.id && it.key == entry.key);
-        let another = piece.id != named(&kept, entry) && piece.id != library::id_of(&entry.sha256);
-        if its && another && kept.updated.get(&entry.key) != Some(&piece.id) {
-            kept.updated.insert(entry.key.clone(), piece.id.clone());
+    /// Keeps that `piece`, just downloaded, has the id of another file ([`Repository::updated`]). Best
+    /// effort: the piece is here all the same, and it is noted when its list is read again.
+    fn note_updated(&self, mut kept: Repository, piece: &Piece) {
+        let key = updated_as(&kept, piece).map(str::to_owned);
+        if let Some(key) = key.filter(|key| kept.updated.get(key) != Some(&piece.id)) {
+            kept.updated.insert(key, piece.id.clone());
             self.write_about(&kept).ok();
         }
     }
@@ -870,10 +876,10 @@ impl Repositories {
             return piece.id;
         }
         let begun = self.store.as_ref().and_then(|store| {
-            let taken = |id: &str| self.library.piece(id).is_some();
-            begun_as(store, &self.list(), repository, entry, taken)
+            let pieces = self.library.list();
+            begun_as(store, &self.list(), repository, entry, &pieces)
         });
-        begun.unwrap_or_else(|| named(repository, entry))
+        begun.unwrap_or_else(|| named(repository, &entry.key))
     }
 
     /// Downloads those of `wanted` that are missing or changed, one after the other, and says each
@@ -942,46 +948,66 @@ impl Repositories {
 }
 
 /// The id made of a piece's repository and its name in it.
-fn named(repository: &Repository, entry: &Entry) -> String {
-    let named = format!("{}\n{}", repository.id, entry.key);
+fn named(repository: &Repository, key: &str) -> String {
+    let named = format!("{}\n{key}", repository.id);
     library::id_of(&library::sum(named.as_bytes()))
+}
+
+/// The name in `repository` of a piece of the library that came from it and kept the id of another
+/// file ([`Repository::updated`]).
+fn updated_as<'a>(repository: &Repository, piece: &'a Piece) -> Option<&'a str> {
+    let source = piece.source.as_ref()?;
+    let kept = source.repository == repository.id
+        && piece.id != library::id_of(&source.sha256)
+        && piece.id != named(repository, &source.key);
+    kept.then_some(source.key.as_str())
 }
 
 /// The id a piece of `repository` has a progress kept under, none for one never begun: the one a
 /// download gives it, else that of its file imported by the player, or of one it had before
-/// ([`Repository::updated`], [`Repository::replaced`], [`Repository::earlier`]), unless that id is
-/// `taken`, by a piece of the library. What was learned is of one piece among `all` the repositories:
-/// of the one that kept its id with a new file, else of those that have the file played.
+/// ([`Repository::updated`], [`Repository::replaced`], [`Repository::earlier`]), unless one of
+/// `pieces`, those of the library, has that id. What was learned is of one piece among those of `all`
+/// the repositories that would come back with it: the one that kept its id with a new file, else those
+/// that have the file played.
 pub fn begun_as(
     store: &Store,
     all: &[Repository],
     repository: &Repository,
     entry: &Entry,
-    taken: impl Fn(&str) -> bool,
+    pieces: &[Piece],
 ) -> Option<String> {
-    let named = named(repository, entry);
+    let named = named(repository, &entry.key);
     if store.has(&named) {
         return Some(named);
     }
-    let free = |id: &str| !taken(id) && store.has(id);
-    let has_file = |entry: &Entry, id: &str| library::id_of(&entry.sha256) == id;
+    let free = |id: &str| store.has(id) && !pieces.iter().any(|piece| piece.id == id);
+    let has_file = |entry: &Entry, id: &str| entry.sha256.starts_with(id);
+    let here = |of: &Repository, entry: &Entry| {
+        pieces.iter().any(|piece| {
+            let source = piece.source.as_ref();
+            source.is_some_and(|it| it.repository == of.id && it.key == entry.key)
+                || piece.has_file(&entry.sha256)
+        })
+    };
     let updated = |of: &Repository, entry: &Entry, id: &str| {
         of.updated.get(&entry.key).is_some_and(|it| it == id) && !has_file(entry, id)
     };
-    // Another piece that is so, neither here nor begun under the id a download gives it.
-    let another = |is_so: &dyn Fn(&Repository, &Entry) -> bool| {
+    // Another piece that is so, and that a download would bring back as `id`: it is not here, whatever
+    // its id, and none that goes before has a progress.
+    let another = |id: &str, is_so: &dyn Fn(&Repository, &Entry) -> bool| {
         let mut others = all
             .iter()
             .flat_map(|of| of.entries().iter().map(move |entry| (of, entry)));
         others.any(|(of, other)| {
             (&of.id, &other.key) != (&repository.id, &entry.key) && is_so(of, other) && {
-                let named = self::named(of, other);
-                !taken(&named) && !store.has(&named)
+                !here(of, other)
+                    && !store.has(&self::named(of, &other.key))
+                    && (has_file(other, id) || !free(&library::id_of(&other.sha256)))
             }
         })
     };
     let imported = library::id_of(&entry.sha256);
-    if free(&imported) && !another(&|of, it| updated(of, it, &imported)) {
+    if free(&imported) && !another(&imported, &|of, it| updated(of, it, &imported)) {
         return Some(imported);
     }
     if let Some(id) = repository.updated.get(&entry.key).filter(|id| free(id)) {
@@ -993,7 +1019,7 @@ pub fn begun_as(
         .get(&entry.key)
         .into_iter()
         .chain(earlier);
-    let played = |id: &str| another(&|of, it| has_file(it, id) || updated(of, it, id));
+    let played = |id: &str| another(id, &|of, it| has_file(it, id) || updated(of, it, id));
     before.find(|id| free(id) && !played(id)).cloned()
 }
 
@@ -1466,7 +1492,7 @@ mod tests {
         let ids: Vec<_> = entries
             .map(|entry| {
                 let all = std::slice::from_ref(&read);
-                begun_as(world.store(), all, &read, entry, |_| false)
+                begun_as(world.store(), all, &read, entry, &[])
             })
             .collect();
         assert_eq!(ids, [None, Some(begun)], "another piece takes its progress");

@@ -140,12 +140,9 @@ struct Read {
 /// The pieces of the lists that have a progress kept, here or removed since ([`begun_as`]), unless it
 /// is that of another of `pieces`, those of the library: that one is begun, whatever its file is now.
 fn begun(store: &Store, repositories: &[Repository], pieces: &[Piece]) -> HashSet<Place> {
-    let taken: HashSet<&str> = pieces.iter().map(|piece| piece.id.as_str()).collect();
     let places = repositories.iter().flat_map(|repository| {
         repository.entries().iter().filter_map(|entry| {
-            begun_as(store, repositories, repository, entry, |id| {
-                taken.contains(id)
-            })?;
+            begun_as(store, repositories, repository, entry, pieces)?;
             Some((repository.id.clone(), entry.key.clone()))
         })
     });
