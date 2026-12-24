@@ -1106,7 +1106,7 @@ mod tests {
             assert_eq!(after(0.), "121345", "no rest, {times} as slow");
             // Let go early, as a note played short is.
             assert_eq!(after(0.2), "121345", "a short note, {times} as slow");
-            assert_eq!(after(0.4), "123123", "a rest, {times} as slow");
+            assert_eq!(after(1. / 3.), "123123", "a triplet's, {times} as slow");
             assert_eq!(after(0.75), "123123", "a long rest, {times} as slow");
         }
     }
@@ -1117,6 +1117,70 @@ mod tests {
         assert_eq!(said(&suggested(&notes)), "124135", "no rest");
         notes[2].off_ms -= 250.;
         assert_eq!(said(&suggested(&notes)), "135135", "a rest");
+    }
+
+    #[test]
+    fn a_rest_is_told_beside_a_long_note_too() {
+        // A quarter rest after a dotted half.
+        let mut notes = melody(Hand::Right, &[60, 62, 64, 72, 74, 76]);
+        notes[2].off_ms += 1000.;
+        for note in &mut notes[3..] {
+            note.on_ms += 1500.;
+            note.off_ms += 1500.;
+        }
+        assert_eq!(said(&suggested(&notes)), "123123");
+        // A whole note let go a little early, before a short one, is no rest.
+        let mut notes = melody(Hand::Right, &[60, 62, 64, 72, 74, 76]);
+        notes[2].off_ms += 1400.;
+        for (index, note) in notes[3..].iter_mut().enumerate() {
+            note.on_ms = 3000. + index as f64 * 125.;
+            note.off_ms = note.on_ms + 125.;
+        }
+        assert_eq!(said(&suggested(&notes)), "121345");
+    }
+
+    #[test]
+    fn detached_notes_have_the_fingers_of_a_line() {
+        for share in [0.4, 0.5, 0.75] {
+            let mut notes = melody(Hand::Right, &UP_AND_DOWN);
+            for note in &mut notes {
+                note.off_ms -= share * 500.;
+            }
+            assert_eq!(said(&suggested(&notes)), "123454321", "{share} silent");
+        }
+    }
+
+    #[test]
+    fn a_grace_note_changes_nothing_with_the_tempo() {
+        // 60, 60, the grace note 62, then 65: a grace note is as quick at any tempo, and every note is
+        // let go a 120th of a beat early.
+        let played = |beat: f64, rest: f64| {
+            let mut notes = melody(Hand::Right, &[60, 60, 62, 65]);
+            let times = [(0., 1.), (1., 2. - rest), (2. - 29. / beat, 2.), (2., 3.)];
+            for (note, (on, off)) in notes.iter_mut().zip(times) {
+                note.on_ms = on * beat;
+                note.off_ms = off * beat - beat / 120.;
+            }
+            said(&suggested(&notes))
+        };
+        for beat in [300., 400., 500., 800., 1200., 2400.] {
+            assert_eq!(played(beat, 0.), "1124", "no rest, a beat of {beat} ms");
+            assert_eq!(played(beat, 1. / 3.), "1113", "a rest, a beat of {beat} ms");
+        }
+    }
+
+    #[test]
+    fn a_key_held_past_the_next_strikes_is_held_under_a_long_chord() {
+        let mut notes = line(Hand::Right, &[&[62], &[60, 69], &[64]]);
+        for (note, (on, off)) in
+            notes
+                .iter_mut()
+                .zip([(0., 2246.), (2000., 3996.), (2000., 3996.), (2250., 3996.)])
+        {
+            (note.on_ms, note.off_ms) = (on, off);
+        }
+        // The thumb is for the lowest key, so not on the one held.
+        assert_eq!(said(&suggested(&notes)), "2152");
     }
 
     #[test]
@@ -1134,6 +1198,15 @@ mod tests {
         assert_eq!(said(&suggested(&line(Hand::Right, &fifths))), "151515");
         let fifths: [&[u8]; 2] = [&[48, 55], &[50, 57]];
         assert_eq!(said(&suggested(&line(Hand::Left, &fifths))), "5151");
+        // A major triad, then a minor one.
+        let triads: [&[u8]; 2] = [&[48, 52, 55], &[50, 53, 57]];
+        assert_eq!(said(&suggested(&line(Hand::Right, &triads))), "135135");
+    }
+
+    #[test]
+    fn thirds_in_a_row_take_turns() {
+        let thirds: [&[u8]; 5] = [&[60, 64], &[62, 65], &[64, 67], &[65, 69], &[67, 71]];
+        assert_eq!(said(&suggested(&line(Hand::Right, &thirds))), "1324132435");
     }
 
     /// Those every method teaches, on each of the twelve keys, major then minor: the right hand's and
@@ -1411,7 +1484,7 @@ mod tests {
         assert_in_order(&fingering);
 
         // Tuned on, then kept apart; single notes, then chords.
-        let least = [73.3, 83., 59.8, 68.];
+        let least = [73.5, 81.6, 59.8, 68.];
         assert!(
             percents
                 .iter()

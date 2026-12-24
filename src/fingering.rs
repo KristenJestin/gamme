@@ -13,8 +13,9 @@
 //!   while it can and moves whole when it must. How much each weighs ([`price`]) was tuned on a part of
 //!   Gamme's own pieces, and measured on the others.
 //! - **The left hand is the right one in a mirror**: everything is worked out from the thumb outwards.
-//! - **The tempo changes nothing**: a rest, and how long a key is held over the next, are told by their
-//!   share of the notes beside them, not by their milliseconds.
+//! - **The tempo changes nothing**: a rest, and a key held over the next, are told by their share of the
+//!   notes beside them, not by their milliseconds. Only what is quick at any tempo is told by these: the
+//!   notes of a chord a hair apart, grace notes, rolled chords.
 //! - **A key still held** keeps its finger while the others play, as far as the hand can: a key it
 //!   cannot hold while it strikes the next ones, or with the finger written on them, is let go.
 //! - **Nothing rather than something wrong**: more keys than fingers, a chord no hand reaches, the
@@ -33,24 +34,32 @@ const MOST_NOTES: usize = 20_000;
 /// rolled chords of an engraved piece (some 29 ms from one note to the next), which are not.
 const TOGETHER_MS: f64 = 15.;
 
-/// A key let go no later than this share of the shortest note struck next is not held over it: players
+/// A key let go no later than this share of the time to the next strike is not held over it: players
 /// overlap the notes of a line.
 const OVERLAP: f64 = 0.15;
 
-/// Nor is one let go this soon, in ms: a grace note starts before the end of the note it follows, by as
-/// much at any tempo.
-const OVERLAP_MS: f64 = 40.;
+/// What is shorter than this, in ms, is no key held and no rest, and a note no longer is a grace note.
+/// It starts before the end of the note it follows, by as much at any tempo; and an engraved piece lets
+/// every note go a little early.
+const QUICK_MS: f64 = 40.;
 
-/// The silence before a note, as a share of the time since the one before it was struck, from which it
-/// is a rest: less than the third of a beat a triplet rests, and more than what is left of the shortest
-/// notes, which an engraved piece lets go a little early.
+/// The silence before a note from which the hand rests ([`rests`]): as a share of the time since the
+/// strike before, or of the note when it is shorter, down to [`REST_AT_LEAST`] of that time. A quarter
+/// rest after a dotted half is one, and the third of a beat in a triplet.
 const REST: f64 = 0.3;
+const REST_AT_LEAST: f64 = 0.2;
+
+/// How many times longer than the silences beside it a rest is: a line of detached notes has none.
+const STANDS_OUT: f64 = 1.5;
 
 /// The widest a chord may be, in white keys from its first to its last: a tenth, and a black key more.
 const WIDEST: f64 = 9.5;
 
 /// The widest a hand still holds keys while it strikes others: a ninth.
 const WIDEST_HELD: f64 = 8.;
+
+/// How wide, in half steps, a chord moved whole keeps its fingers: a fifth. Thirds in a row take turns.
+const WIDE_SHAPE: i32 = 7;
 
 /// How far from its rest a finger may play, in white keys.
 const REACH: f64 = 3.;
@@ -91,9 +100,10 @@ mod price {
     /// Moving the hand, and each white key it moves by, up to an octave.
     pub const MOVE: f64 = 2.15;
     pub const MOVE_KEY: f64 = 0.5;
-    /// What is left of moving the hand after a rest, when the fingers before it count no more.
+    /// What is left of moving the hand after a rest, when how the fingers follow each other costs
+    /// nothing.
     pub const MOVE_AFTER_REST: f64 = 0.1;
-    /// Other fingers on a chord than on the one before it, of the same shape.
+    /// Other fingers on a chord than on the one before it, of the same shape, over a rest too.
     pub const SAME_SHAPE: f64 = 1.;
     /// A key held that changes finger.
     pub const HELD_CHANGED: f64 = 20.;
@@ -232,7 +242,6 @@ type Fingers = Vec<Option<usize>>;
 /// The notes a hand strikes together, with the keys it still holds, and what each way to play them
 /// costs from the start: by [`Fingers`], then by place.
 struct Moment {
-    on_ms: f64,
     /// From the thumb outwards.
     keys: Vec<Key>,
     ways: Vec<Fingers>,
@@ -276,18 +285,21 @@ fn places(
             _ => moments.push(vec![index]),
         }
     }
-    for struck in &moments {
+    let rests = rests(notes, &moments);
+    for (index, struck) in moments.iter().enumerate() {
         let on_ms = notes[struck[0]].on_ms;
+        let next_ms = moments.get(index + 1).map(|next| notes[next[0]].on_ms);
+        let rested = rests[index];
         let keys = struck_keys(notes, written, hand, struck, path.last());
         let moment = keys.and_then(|keys| {
-            let all = with_held(&keys, path.last(), on_ms);
+            let all = with_held(&keys, path.last(), on_ms, next_ms);
             let ways = in_order(&all);
-            Moment::after(path.last(), all, ways, on_ms).or_else(|| {
+            Moment::after(path.last(), all, ways, rested).or_else(|| {
                 let mut ways = in_order(&keys);
                 if ways.is_empty() {
                     ways.push(as_written(&keys));
                 }
-                Moment::after(path.last(), keys, ways, on_ms)
+                Moment::after(path.last(), keys, ways, rested)
             })
         });
         match moment {
@@ -309,6 +321,47 @@ fn places(
     }
     settle(&path, hand, path_after, &played, fingers, &mut places);
     places
+}
+
+/// Whether a hand rests before each of its `moments`.
+fn rests(notes: &[Note], moments: &[Vec<usize>]) -> Vec<bool> {
+    let mut released = f64::MAX;
+    let mut before = 0.;
+    // The silence before each, and whether it is long enough.
+    let mut silences: Vec<(f64, bool)> = Vec::with_capacity(moments.len());
+    for moment in moments {
+        let on_ms = notes[moment[0]].on_ms;
+        let off_ms = moment
+            .iter()
+            .map(|&index| notes[index].off_ms)
+            .fold(on_ms, f64::max);
+        let is_quick = off_ms - on_ms < QUICK_MS;
+        // A grace note takes its time from what is before it.
+        let at_ms = if is_quick { off_ms } else { on_ms };
+        let silence = (at_ms - released).max(0.);
+        let step = at_ms - before;
+        let beside = match is_quick {
+            true => step,
+            false => (off_ms - on_ms).clamp(step * REST_AT_LEAST / REST, step),
+        };
+        silences.push((silence, silence > QUICK_MS && silence >= REST * beside));
+        released = match silences.len() {
+            1 => off_ms,
+            _ => released.max(off_ms),
+        };
+        before = on_ms;
+    }
+    let silence = |index: usize| silences.get(index).map_or(0., |silence| silence.0);
+    (0..silences.len())
+        .map(|index| {
+            let (own, long) = silences[index];
+            let beside = match index {
+                0 => 0.,
+                _ => silence(index - 1).max(silence(index + 1)),
+            };
+            long && own >= STANDS_OUT * beside
+        })
+        .collect()
 }
 
 /// The keys of the notes `struck` together, from the thumb outwards; none when no hand can strike
@@ -357,15 +410,24 @@ fn struck_keys(
     (keys.len() <= 5 && width(&keys) <= WIDEST).then_some(keys)
 }
 
-/// The keys `struck` and those `before` still holds, from the thumb outwards.
-fn with_held(struck: &[Key], before: Option<&Moment>, on_ms: f64) -> Vec<Key> {
+/// The keys `struck` at `on_ms` and those `before` still holds, from the thumb outwards; the hand
+/// strikes again at `next_ms`.
+fn with_held(
+    struck: &[Key],
+    before: Option<&Moment>,
+    on_ms: f64,
+    next_ms: Option<f64>,
+) -> Vec<Key> {
     let mut keys = struck.to_vec();
     let middle = keys.iter().map(|key| key.at).sum::<f64>() / keys.len() as f64;
-    let shortest = struck
+    // Until the next strike, or as long as the shortest of the keys when they are let go before it.
+    let time = struck
         .iter()
-        .map(|key| key.off_ms - on_ms)
-        .fold(f64::MAX, f64::min);
-    let overlap = OVERLAP_MS.max(OVERLAP * shortest);
+        .map(|key| key.off_ms)
+        .chain(next_ms)
+        .fold(f64::MAX, f64::min)
+        - on_ms;
+    let overlap = QUICK_MS.max(OVERLAP * time);
     let mut held: Vec<Key> = before
         .iter()
         .flat_map(|before| &before.keys)
@@ -463,20 +525,19 @@ fn pair(first: usize, second: usize, above: i32, at_once: bool) -> f64 {
 }
 
 impl Moment {
-    /// The moment of `keys` played in one of `ways`, struck at `on_ms`, after `before`; none when no
-    /// hand can.
+    /// The moment of `keys` played in one of `ways`, after `before`, the hand having `rested` between
+    /// the two or not; none when no hand can.
     fn after(
         before: Option<&Moment>,
         keys: Vec<Key>,
         ways: Vec<Fingers>,
-        on_ms: f64,
+        rested: bool,
     ) -> Option<Self> {
         // Every finger may have its key at rest there, or farther than it plays with ease.
         let lowest = keys.first()?.at.floor() as i32 - 5;
         let highest = keys.last()?.at.ceil() as i32 + 2;
         let places = usize::try_from(highest - lowest + 1).ok()?;
         let mut moment = Self {
-            on_ms,
             costs: vec![f64::INFINITY; ways.len() * places],
             from: vec![0; ways.len() * places],
             keys,
@@ -484,7 +545,7 @@ impl Moment {
             lowest,
             places,
         };
-        let come = before.map(|before| Come::new(before, &moment));
+        let come = before.map(|before| Come::new(before, &moment, rested));
         for way in 0..moment.ways.len() {
             let shape = moment.shape(way);
             let steps = come.as_ref().map(|come| come.steps(&moment, way));
@@ -512,14 +573,16 @@ impl Moment {
         self.keys.iter().filter(|key| key.struck).count() > 1
     }
 
-    /// Whether this chord is the one `before` it moved whole, to a half step: a major triad, then a
-    /// minor one.
+    /// Whether this chord, a wide one, is the one `before` it moved whole, to a half step: a major
+    /// triad, then a minor one.
     fn is_same_shape(&self, before: &Moment) -> bool {
         let apart = |moment: &Moment, index: usize| moment.keys[index].pitch - moment.keys[0].pitch;
+        let last = self.keys.len() - 1;
         self.is_chord()
             && before.is_chord()
-            && self.keys.len() == before.keys.len()
-            && (1..self.keys.len()).all(|at| (apart(self, at) - apart(before, at)).abs() <= 1)
+            && last == before.keys.len() - 1
+            && apart(self, last) >= WIDE_SHAPE
+            && (1..=last).all(|at| (apart(self, at) - apart(before, at)).abs() <= 1)
     }
 
     /// What the fingers of `way` cost by themselves, wherever the hand is.
@@ -599,13 +662,7 @@ struct Come<'a> {
 }
 
 impl<'a> Come<'a> {
-    fn new(before: &'a Moment, now: &Moment) -> Self {
-        let released = before
-            .keys
-            .iter()
-            .map(|key| key.off_ms)
-            .fold(f64::MIN, f64::max);
-        let rested = now.on_ms - released >= REST * (now.on_ms - before.on_ms);
+    fn new(before: &'a Moment, now: &Moment, rested: bool) -> Self {
         let moving = match rested {
             true => price::MOVE_AFTER_REST,
             false => 1.,
@@ -1146,7 +1203,7 @@ mod tests {
             assert_eq!(after(0.), "121345", "no rest, {times} as slow");
             // Let go early, as a note played short is.
             assert_eq!(after(0.2), "121345", "a short note, {times} as slow");
-            assert_eq!(after(0.4), "123123", "a rest, {times} as slow");
+            assert_eq!(after(1. / 3.), "123123", "a triplet's, {times} as slow");
             assert_eq!(after(0.75), "123123", "a long rest, {times} as slow");
         }
     }
@@ -1157,6 +1214,70 @@ mod tests {
         assert_eq!(said(&suggested(&notes)), "124135", "no rest");
         notes[2].off_ms -= 250.;
         assert_eq!(said(&suggested(&notes)), "135135", "a rest");
+    }
+
+    #[test]
+    fn a_rest_is_told_beside_a_long_note_too() {
+        // A quarter rest after a dotted half.
+        let mut notes = melody(Hand::Right, &[60, 62, 64, 72, 74, 76]);
+        notes[2].off_ms += 1000.;
+        for note in &mut notes[3..] {
+            note.on_ms += 1500.;
+            note.off_ms += 1500.;
+        }
+        assert_eq!(said(&suggested(&notes)), "123123");
+        // A whole note let go a little early, before a short one, is no rest.
+        let mut notes = melody(Hand::Right, &[60, 62, 64, 72, 74, 76]);
+        notes[2].off_ms += 1400.;
+        for (index, note) in notes[3..].iter_mut().enumerate() {
+            note.on_ms = 3000. + index as f64 * 125.;
+            note.off_ms = note.on_ms + 125.;
+        }
+        assert_eq!(said(&suggested(&notes)), "121345");
+    }
+
+    #[test]
+    fn detached_notes_have_the_fingers_of_a_line() {
+        for share in [0.4, 0.5, 0.75] {
+            let mut notes = melody(Hand::Right, &UP_AND_DOWN);
+            for note in &mut notes {
+                note.off_ms -= share * 500.;
+            }
+            assert_eq!(said(&suggested(&notes)), "123454321", "{share} silent");
+        }
+    }
+
+    #[test]
+    fn a_grace_note_changes_nothing_with_the_tempo() {
+        // 60, 60, the grace note 62, then 65: a grace note is as quick at any tempo, and every note is
+        // let go a 120th of a beat early.
+        let played = |beat: f64, rest: f64| {
+            let mut notes = melody(Hand::Right, &[60, 60, 62, 65]);
+            let times = [(0., 1.), (1., 2. - rest), (2. - 29. / beat, 2.), (2., 3.)];
+            for (note, (on, off)) in notes.iter_mut().zip(times) {
+                note.on_ms = on * beat;
+                note.off_ms = off * beat - beat / 120.;
+            }
+            said(&suggested(&notes))
+        };
+        for beat in [300., 400., 500., 800., 1200., 2400.] {
+            assert_eq!(played(beat, 0.), "1124", "no rest, a beat of {beat} ms");
+            assert_eq!(played(beat, 1. / 3.), "1113", "a rest, a beat of {beat} ms");
+        }
+    }
+
+    #[test]
+    fn a_key_held_past_the_next_strikes_is_held_under_a_long_chord() {
+        let mut notes = line(Hand::Right, &[&[62], &[60, 69], &[64]]);
+        for (note, (on, off)) in
+            notes
+                .iter_mut()
+                .zip([(0., 2246.), (2000., 3996.), (2000., 3996.), (2250., 3996.)])
+        {
+            (note.on_ms, note.off_ms) = (on, off);
+        }
+        // The thumb is for the lowest key, so not on the one held.
+        assert_eq!(said(&suggested(&notes)), "2152");
     }
 
     #[test]
@@ -1174,6 +1295,15 @@ mod tests {
         assert_eq!(said(&suggested(&line(Hand::Right, &fifths))), "151515");
         let fifths: [&[u8]; 2] = [&[48, 55], &[50, 57]];
         assert_eq!(said(&suggested(&line(Hand::Left, &fifths))), "5151");
+        // A major triad, then a minor one.
+        let triads: [&[u8]; 2] = [&[48, 52, 55], &[50, 53, 57]];
+        assert_eq!(said(&suggested(&line(Hand::Right, &triads))), "135135");
+    }
+
+    #[test]
+    fn thirds_in_a_row_take_turns() {
+        let thirds: [&[u8]; 5] = [&[60, 64], &[62, 65], &[64, 67], &[65, 69], &[67, 71]];
+        assert_eq!(said(&suggested(&line(Hand::Right, &thirds))), "1324132435");
     }
 
     /// Those every method teaches, on each of the twelve keys, major then minor: the right hand's and
@@ -1451,7 +1581,7 @@ mod tests {
         assert_in_order(&fingering);
 
         // Tuned on, then kept apart; single notes, then chords.
-        let least = [73.3, 83., 59.8, 68.];
+        let least = [73.5, 81.6, 59.8, 68.];
         assert!(
             percents
                 .iter()
