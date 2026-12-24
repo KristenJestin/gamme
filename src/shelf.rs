@@ -15,11 +15,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, EventEmitter};
 
-use crate::library::{self, Library, Piece};
+use crate::library::{Library, Piece};
 use crate::piece_file;
 use crate::progress::{Glance, Store};
 use crate::repositories::{
-    Found, Leaving, ListError, PieceError, Repositories, Repository, Standing, Step,
+    Found, Leaving, ListError, PieceError, Repositories, Repository, Standing, Step, begun_as,
 };
 use crate::repository::LEVELS;
 use crate::web::{self, Cancel};
@@ -137,18 +137,14 @@ struct Read {
     repositories: Vec<Repository>,
 }
 
-/// The pieces of the lists that have a progress kept, here or removed since: under the id a download
-/// gives them, or that of their file imported ([`Repositories`] chooses between the two), unless one
-/// of `pieces`, those of the library, has it: that one is begun, whatever its file is now.
+/// The pieces of the lists that have a progress kept, here or removed since ([`begun_as`]), unless it
+/// is that of another of `pieces`, those of the library: that one is begun, whatever its file is now.
 fn begun(store: &Store, repositories: &[Repository], pieces: &[Piece]) -> HashSet<Place> {
     let taken: HashSet<&str> = pieces.iter().map(|piece| piece.id.as_str()).collect();
     let places = repositories.iter().flat_map(|repository| {
         repository.entries().iter().filter_map(|entry| {
-            let named = library::sum(format!("{}\n{}", repository.id, entry.key).as_bytes());
-            let imported = library::id_of(&entry.sha256);
-            let begun = store.has(&library::id_of(&named))
-                || (!taken.contains(imported.as_str()) && store.has(&imported));
-            begun.then(|| (repository.id.clone(), entry.key.clone()))
+            begun_as(store, repository, entry, |id| taken.contains(id))?;
+            Some((repository.id.clone(), entry.key.clone()))
         })
     });
     places.collect()
@@ -458,6 +454,20 @@ impl Shelf {
     /// The first piece of the lowest level, for a player who has none.
     pub fn first(&self) -> Option<&Row> {
         (1..=LEVELS).find_map(|level| self.level(level).next())
+    }
+
+    /// [`Shelf::first`], from the list that keeps it the piece it was ([`Shelf::preferred`]).
+    pub fn first_to_open(&self) -> Option<Row> {
+        let first = self.first()?;
+        let mut from = first;
+        if first.stand == Stand::Missing {
+            let (_, file) = self.files().find(|(row, _)| row.place == first.place)?;
+            from = self.preferred().get(file).copied().unwrap_or(first);
+        }
+        Some(Row {
+            level: first.level,
+            ..from.clone()
+        })
     }
 
     pub fn source(&self, id: &str) -> Option<&Repository> {

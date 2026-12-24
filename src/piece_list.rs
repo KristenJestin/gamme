@@ -109,7 +109,8 @@ thread_local! {
 }
 
 /// The pieces listed, and how many they are. A level has those its lists give it, a piece at the
-/// level of its first list, Gamme's own first, else at the one kept with it when it was downloaded.
+/// level of the first list that gives it one, Gamme's own first, else at the one kept with it when it
+/// was downloaded.
 /// One that another list has a newer file of, as the list it was downloaded from, is that list's row
 /// there: it says so, and gets it. So is one that is not here and was begun from another list: from
 /// that one, it comes back with what was learned of it ([`Shelf::preferred`]).
@@ -133,16 +134,26 @@ pub fn places(shelf: &Shelf) -> (Lists, usize) {
     let begun = shelf.rows().iter().filter(|row| shelf.is_begun(&row.place));
     let begun: HashSet<&str> = begun.filter_map(|row| row.stand.piece()).collect();
     let preferred = shelf.preferred();
-    // The row of each piece of the library that a list has.
-    let mut pieces: HashMap<&str, Row> = HashMap::new();
-    let mut files = HashSet::new();
+    // The same file in two lists is one piece, here or not: named by its id in the library, else by
+    // its file.
+    let mut rows = Vec::new();
+    let mut levels: HashMap<&str, u8> = HashMap::new();
     for (row, file) in shelf.files() {
-        // The same file in two lists is one piece, here or not. One left out here is still listed
-        // below, if it is in the library.
         let from = match row.stand {
             Stand::Missing => preferred.get(file).copied().unwrap_or(row),
             _ => row,
         };
+        let name = from.stand.piece().unwrap_or(file);
+        if let Some(level) = row.level {
+            levels.entry(name).or_insert(level);
+        }
+        rows.push((from, file, name));
+    }
+    // The row of each piece of the library that a list has.
+    let mut pieces: HashMap<&str, Row> = HashMap::new();
+    let mut files = HashSet::new();
+    for (from, file, name) in rows {
+        // One left out here is still listed below, if it is in the library.
         let here = from.stand.piece();
         if here.is_some_and(|id| pieces.contains_key(id)) || !files.insert(file) {
             continue;
@@ -150,7 +161,7 @@ pub fn places(shelf: &Shelf) -> (Lists, usize) {
         let from = here.and_then(|id| newer.get(id).copied()).unwrap_or(from);
         let begun = here.is_none() && shelf.is_begun(&from.place);
         let row = Row {
-            level: row.level,
+            level: levels.get(name).copied(),
             ..from.clone()
         };
         pieces.extend(here.map(|id| (id, row.clone())));
