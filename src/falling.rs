@@ -555,13 +555,11 @@ impl Layout {
         }
     }
 
-    /// The same with `area` pixels over the keys, which take the rest.
-    fn with_area(self, area: f32) -> Self {
-        let height = self.area + self.keys;
-        let area = area.min(height);
+    /// The same with nothing over the keys, which take it all.
+    fn alone(self) -> Self {
         Self {
-            area,
-            keys: height - area,
+            area: 0.,
+            keys: self.area + self.keys,
             ..self
         }
     }
@@ -1018,9 +1016,6 @@ fn written_in(canvas: impl IntoElement) -> impl IntoElement {
     div().size_full().ui_text().semibold().child(canvas)
 }
 
-/// How many pixels are over the keys drawn alone: the room of a word that rises.
-const OVER_KEYS: f32 = 40.;
-
 /// A key coloured whatever else it does, and whether it is down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KeyMark {
@@ -1029,19 +1024,23 @@ pub struct KeyMark {
     pub down: bool,
 }
 
-/// The keyboard alone, no note falling, filling its parent: for the warm-up. The keys struck and
-/// judged show as under the notes, but those of `marks`.
+/// The keyboard alone, no note falling, filling its parent: to learn the notes one by one. The keys
+/// struck show as under the notes, but those of `marks`; nothing is judged.
 pub fn keys(
     keyboard: Keyboard,
     marks: Vec<KeyMark>,
     lights: Lights,
-    flashes: Flashes,
+    names: NoteNames,
     now: Instant,
     p: &Palette,
 ) -> impl IntoElement {
     let look = Look::of(p);
     let nothing = Timeline::new(Vec::new(), Vec::new(), 0.);
-    let guide = Guide::default();
+    let flashes = Flashes::default();
+    let guide = Guide {
+        names: Some(names),
+        ..Guide::default()
+    };
     let keys = canvas(
         |_, _, _| {},
         move |bounds, (), window, cx| {
@@ -1099,7 +1098,7 @@ fn paint(
     let width = f32::from(bounds.size.width);
     let height = f32::from(bounds.size.height);
     let layout = match shown.alone {
-        true => Layout::new(keyboard, width, height).with_area(OVER_KEYS),
+        true => Layout::new(keyboard, width, height).alone(),
         false => Layout::new(keyboard, width, height),
     };
     let (keyboard, ahead_ms) = (layout.keyboard, layout.ahead_ms);
@@ -1308,7 +1307,9 @@ fn paint(
     }
     // Now: a line across, where the notes meet the keys.
     let now_line = Rect::new(0., layout.area - 2., width.ceil(), 2.);
-    put(Shape::plain(now_line, look.now), window);
+    if !shown.alone {
+        put(Shape::plain(now_line, look.now), window);
+    }
 
     // The keys: a key struck by the player is the hit colour, one the piece plays its hand's;
     // either is pressed. A key judged takes its grade's colour, fading. With each, how much

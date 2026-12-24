@@ -204,46 +204,71 @@ fn draw_path(path: &usvg::Path, place: tiny_skia::Transform, on: &mut tiny_skia:
     }
 }
 
+/// `ink` as an image has it: GPUI's are BGRA, not premultiplied.
+fn bgr(ink: Rgba) -> [u8; 3] {
+    [ink.b, ink.g, ink.r].map(|c| (c.clamp(0., 1.) * 255.).round() as u8)
+}
+
 /// What `pixmap` covers, in `ink`.
 fn inked(pixmap: tiny_skia::Pixmap, ink: Rgba) -> RenderImage {
+    RenderImage::new(vec![image::Frame::new(coloured(pixmap, ink))])
+}
+
+fn coloured(pixmap: tiny_skia::Pixmap, ink: Rgba) -> image::RgbaImage {
     let (width, height) = (pixmap.width(), pixmap.height());
-    // Verovio draws in one colour: what it covered is the ink, at that coverage. GPUI's images
-    // are BGRA, not premultiplied.
-    let [b, g, r] = [ink.b, ink.g, ink.r].map(|c| (c.clamp(0., 1.) * 255.).round() as u8);
+    // Verovio draws in one colour: what it covered is the ink, at that coverage.
+    let [b, g, r] = bgr(ink);
     let mut data = pixmap.take();
     for pixel in data.as_chunks_mut::<4>().0 {
         let coverage = f32::from(pixel[3]) * ink.a.clamp(0., 1.);
         *pixel = [b, g, r, coverage.round() as u8];
     }
-    let buffer = image::RgbaImage::from_raw(width, height, data).expect("the pixmap fits");
-    RenderImage::new(vec![image::Frame::new(buffer)])
+    image::RgbaImage::from_raw(width, height, data).expect("the pixmap fits")
 }
 
 /// `strips` of a page, areas as high as each other in its units (left, top, width, height), put side
-/// by side in one image, `scale` device pixels for a unit. None when there is nothing to draw.
+/// by side in one image, `scale` device pixels for a unit. What is in `marks`, areas of the page too,
+/// takes the ink given with them. None when there is nothing to draw.
 pub fn strips(
     tree: &usvg::Tree,
     strips: &[[f32; 4]],
     scale: f32,
     ink: Rgba,
+    marks: (&[[f32; 4]], Rgba),
 ) -> Option<RenderImage> {
     let device = |units: f32| ((units * scale).round() as u32).min(HIGHEST as u32);
     let wide: u32 = strips.iter().map(|[_, _, wide, _]| device(*wide)).sum();
     let high = device(strips.first()?[3]);
     let mut whole = tiny_skia::Pixmap::new(wide, high)?;
     let mut from = 0;
+    let mut marked = Vec::new();
     for [left, top, wide, _] in strips {
         // Drawn apart, for nothing beside it to come with it.
         let mut strip = tiny_skia::Pixmap::new(device(*wide), high)?;
-        let place = tiny_skia::Transform::from_scale(scale, scale)
-            .post_translate((-left * scale).round(), (-top * scale).round());
+        let corner = ((-left * scale).round(), (-top * scale).round());
+        let place =
+            tiny_skia::Transform::from_scale(scale, scale).post_translate(corner.0, corner.1);
         resvg::render(tree, place, &mut strip.as_mut());
+        for [x, y, w, h] in marks.0 {
+            let across = |at: f32| (at * scale + corner.0).clamp(0., strip.width() as f32);
+            let down = |at: f32| (at * scale + corner.1).clamp(0., high as f32);
+            let columns = across(*x).floor() as u32..across(x + w).ceil() as u32;
+            let rows = down(*y).floor() as u32..down(y + h).ceil() as u32;
+            marked.push((from + columns.start..from + columns.end, rows));
+        }
         let paint = tiny_skia::PixmapPaint::default();
         let still = tiny_skia::Transform::identity();
         whole.draw_pixmap(from as i32, 0, strip.as_ref(), &paint, still, None);
         from += strip.width();
     }
-    Some(inked(whole, ink))
+    let mut image = coloured(whole, ink);
+    let own = bgr(marks.1);
+    for (columns, rows) in marked {
+        for (x, y) in rows.flat_map(|y| columns.clone().map(move |x| (x, y))) {
+            image.get_pixel_mut(x, y).0[..3].copy_from_slice(&own);
+        }
+    }
+    Some(RenderImage::new(vec![image::Frame::new(image)]))
 }
 
 /// The part of `page` (an image of [`page`]) that `area` covers, in its pixels: left, top, width and
@@ -266,7 +291,7 @@ pub fn part(
         return None;
     }
     let bytes = page.as_bytes(0)?;
-    let [b, g, r] = [ink.b, ink.g, ink.r].map(|c| (c.clamp(0., 1.) * 255.).round() as u8);
+    let [b, g, r] = bgr(ink);
     let data: Vec<u8> = (top..bottom)
         .flat_map(|y| (left..right).map(move |x| (y * wide + x) * 4 + 3))
         .flat_map(|alpha| {
@@ -316,7 +341,7 @@ mod tests {
         };
         // The rectangle is the left half of the page: a bit of nothing, then its edge.
         let of = [[6., 4., 2., 5.], [4., 4., 2., 5.]];
-        let image = strips(&tree, &of, 2., ink).unwrap();
+        let image = strips(&tree, &of, 2., ink, (&[], ink)).unwrap();
         let size = image.size(0);
         assert_eq!((size.width.0, size.height.0), (8, 10));
         let row: Vec<u8> = image.as_bytes(0).unwrap()[..8 * 4]
@@ -326,7 +351,27 @@ mod tests {
             .copied()
             .collect();
         assert_eq!(row, [0, 0, 0, 0, 255, 255, 0, 0]);
-        assert!(strips(&tree, &[], 2., ink).is_none());
+        assert!(strips(&tree, &[], 2., ink, (&[], ink)).is_none());
+    }
+
+    #[test]
+    fn what_is_marked_on_a_strip_has_an_ink_of_its_own() {
+        let tree = usvg::Tree::from_str(SQUARE, &usvg::Options::default()).unwrap();
+        let ink = Rgba {
+            a: 1.,
+            ..Rgba::default()
+        };
+        let mark = Rgba { r: 1., ..ink };
+        // The edge of the rectangle, and one unit of it marked, two down.
+        let of = [[6., 4., 2., 5.], [4., 4., 2., 5.]];
+        let image = strips(&tree, &of, 2., ink, (&[[4., 6., 1., 1.]], mark)).unwrap();
+        let bytes = image.as_bytes(0).unwrap();
+        let at = |x: usize, y: usize| &bytes[(y * 8 + x) * 4..][..4];
+        assert_eq!(at(4, 4), [0, 0, 255, 255], "marked");
+        assert_eq!(at(5, 5), [0, 0, 255, 255], "marked");
+        assert_eq!(at(4, 3), [0, 0, 0, 255], "over it");
+        assert_eq!(at(4, 6), [0, 0, 0, 255], "under it");
+        assert_eq!(at(7, 4)[3], 0, "nothing is there");
     }
 
     #[test]
