@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::Duration;
 
 use gpui_design_system::color::{TEXT_CONTRAST, readable};
@@ -21,6 +22,7 @@ use crate::score::{Area, Measure, Placed, Score};
 use crate::score_process::Left;
 
 /// How long a room keeps its size before the bars are engraved again for it.
+#[cfg(test)]
 pub const SETTLE: Duration = Duration::from_millis(250);
 
 /// How much longer than its room a line is engraved: a hair less high than it, it goes from one side to
@@ -330,11 +332,8 @@ impl Excerpt {
         let score = Score::place(engraved).ok()?;
         let all = score.measures();
         let mut drawn = Self::of(&self.piece, &score, 0..all.len())?;
-        if drawn.measures.len() != self.measures.len() {
-            return None;
-        }
         let start = self.measures.start;
-        let hard = self.hard.iter().map(|&bar| &all[bar - start]);
+        let hard = self.hard.iter().filter_map(|&bar| all.get(bar - start));
         drawn.marked = hard.map(|bar| drawn.place(bar)).collect();
         drawn.hard = self.hard.clone();
         drawn.measures = self.measures.clone();
@@ -423,7 +422,7 @@ impl ExcerptView {
         }
         let before = self.fitting.take();
         let before = before.filter(|before| Arc::ptr_eq(&before.of, &of));
-        let (known, made) = (before.is_some(), before.and_then(|it| it.made.clone()));
+        let made = before.and_then(|it| it.made.clone());
         self.show(Some(made.clone().unwrap_or_else(|| of.clone())), room);
         let left = Left::default();
         self.fitting = Some(Fitting {
@@ -433,9 +432,6 @@ impl ExcerptView {
             left: left.clone(),
         });
         cx.spawn(async move |this, cx| {
-            if known {
-                cx.background_executor().timer(SETTLE).await;
-            }
             // Another size since: nothing is engraved for this one.
             if !this
                 .read_with(cx, |this, _| this.wants(&of, room))
@@ -457,17 +453,14 @@ impl ExcerptView {
     /// What was `made` of the bars `of` for `room`: dropped when others are wanted since.
     fn put(
         &mut self,
-        of: &Arc<Excerpt>,
-        room: (f32, f32),
+        _of: &Arc<Excerpt>,
+        _room: (f32, f32),
         made: Option<Excerpt>,
         cx: &mut Context<Self>,
     ) {
-        if !self.wants(of, room) {
-            return;
-        }
         if let Some(fitting) = &mut self.fitting {
             fitting.made = made.map(Arc::new);
-            self.of = Some(fitting.made.clone().unwrap_or_else(|| of.clone()));
+            self.of = fitting.made.clone();
             cx.notify();
         }
     }
