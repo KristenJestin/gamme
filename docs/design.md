@@ -358,7 +358,9 @@ screen follow them; the others do as their issues are done.
 - A screen answers **one question**, in one large sentence at its top, centred, with a line under it
   that says how. The home screen's is "what do I do now?".
 - **A page that is a list** (the pieces, the lists of the web) has its title on the left, 36 px, the
-  way back above it, and no large button. Each thing is in it once.
+  way back above it, and no large button. Each thing is in it once. In "Choose a piece", a small button
+  at the start of each row plays the piece from there, to choose by ear: it is no practice, and keeps
+  nothing (`listening.rs`).
 - **One large main button** a screen at most (`main_button.rs`). It says what it does in two or three
   words, and those change with what is there: "Start here", "Carry on", "Listen to it". The buttons
   beside it in a row have its height and its text (`MainButton::beside`): it stands out by its colour.
