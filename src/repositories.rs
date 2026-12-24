@@ -45,6 +45,10 @@ const GIVE_UP: usize = 3;
 const ABOUT: &str = "about.json";
 const KEPT_LIST: &str = "list.json";
 
+/// An older Gamme that writes it again drops the maps it does not know: a piece begun as a file its
+/// list has replaced is then a new one there, its progress still kept, and is found again only if the
+/// list has that file again. A file of their own would not keep them all: that Gamme replaces the list
+/// too, and notes nothing of what it replaces.
 #[derive(Serialize, Deserialize)]
 struct About {
     address: String,
@@ -61,6 +65,12 @@ struct About {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     replaced: BTreeMap<String, String>,
+    /// [`Repository::earlier`], apart: a Gamme that knows `replaced` alone still reads it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    earlier: BTreeMap<String, Vec<String>>,
+    /// [`Repository::updated`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    updated: BTreeMap<String, String>,
 }
 
 /// A map that cannot be read is lost alone: the repository is still there.
@@ -85,6 +95,11 @@ pub struct Repository {
     /// their name in the list, the id of that file, which their progress is kept under and nothing else
     /// tells once they are removed.
     pub replaced: BTreeMap<String, String>,
+    /// The files `replaced` had for them before, the latest first: one begun later does not lose them.
+    pub earlier: BTreeMap<String, Vec<String>>,
+    /// The pieces that kept the id of another file as they got theirs from its list: what was learned
+    /// is theirs, whoever still has that file.
+    pub updated: BTreeMap<String, String>,
 }
 
 impl Repository {
@@ -97,6 +112,18 @@ impl Repository {
             read_at: None,
             failed_at: None,
             replaced: BTreeMap::new(),
+            earlier: BTreeMap::new(),
+            updated: BTreeMap::new(),
+        }
+    }
+
+    /// Itself, with the links to the begun pieces that `other` has.
+    fn linked_as(self, other: &Self) -> Self {
+        Self {
+            replaced: other.replaced.clone(),
+            earlier: other.earlier.clone(),
+            updated: other.updated.clone(),
+            ..self
         }
     }
 
@@ -236,12 +263,6 @@ pub fn needs(library: &Library, source: &Source) -> Needs {
 /// The changes of the repositories' files take turns: a list read again while its repository is
 /// removed does not bring it back.
 static CHANGES: Mutex<()> = Mutex::new(());
-
-fn turn() -> MutexGuard<'static, ()> {
-    CHANGES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 fn own_id() -> String {
     library::id_of(&library::sum(OWN_NAME.as_bytes()))
@@ -430,6 +451,8 @@ impl Repositories {
             read_at: about.read_at,
             failed_at: about.failed_at,
             replaced: about.replaced,
+            earlier: about.earlier,
+            updated: about.updated,
         };
         // Gamme's own may have moved since: its folder says where it was.
         if id == own_id() {
@@ -442,6 +465,16 @@ impl Repositories {
         (repository.id == id).then_some(repository)
     }
 
+    /// The turn of one change of the repositories' files: in this process ([`CHANGES`]), then among
+    /// all the Gammes open, for none to write over what another has just kept ([`Library::held`]).
+    /// The library's own turn is taken after this one, never before.
+    fn turn(&self) -> io::Result<(MutexGuard<'static, ()>, Option<fs::File>)> {
+        let here = CHANGES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Ok((here, self.library.held(&self.root)?))
+    }
+
     fn write_about(&self, repository: &Repository) -> io::Result<()> {
         let about = About {
             address: repository.address.as_str().to_owned(),
@@ -449,6 +482,8 @@ impl Repositories {
             read_at: repository.read_at,
             failed_at: repository.failed_at,
             replaced: repository.replaced.clone(),
+            earlier: repository.earlier.clone(),
+            updated: repository.updated.clone(),
         };
         let json = serde_json::to_vec_pretty(&about).map_err(io::Error::other)?;
         config::private_folder(&self.root)?;
@@ -489,7 +524,10 @@ impl Repositories {
 
     /// Adds what [`check`](Self::check) found. None of its pieces is downloaded.
     pub fn add(&self, found: &Found) -> Result<Repository, ListError> {
-        let _turn = turn();
+        let disk = |error: io::Error| ListError::Disk(error.to_string());
+        // There before the turn, which is a lock on it.
+        config::private_folder(&self.root).map_err(disk)?;
+        let _turn = self.turn().map_err(disk)?;
         self.room_for(&found.address)?;
         let repository = Repository {
             added_at: now(),
@@ -501,7 +539,6 @@ impl Repositories {
     /// Keeps a list just read. The list first: a folder with no `about.json` is no repository.
     fn keep(&self, repository: Repository, found: &Found) -> Result<Repository, ListError> {
         let disk = |error: io::Error| ListError::Disk(error.to_string());
-        config::private_folder(&self.root).map_err(disk)?;
         config::write_private(&self.root.join(&repository.id), KEPT_LIST, &found.bytes)
             .map_err(disk)?;
         let repository = Repository {
@@ -520,29 +557,31 @@ impl Repositories {
         repository: &Repository,
         cancel: &Cancel,
     ) -> Result<Repository, ListError> {
+        let disk = |error: io::Error| ListError::Disk(error.to_string());
         let found = match self.fetch_list(&repository.address, cancel) {
             Ok(found) => found,
             Err(ListError::Web(web::Error::Cancelled)) => {
                 return Err(ListError::Web(web::Error::Cancelled));
             }
             Err(error) => {
-                let _turn = turn();
-                let kept = self.read(&repository.id);
-                let failed = Repository {
-                    failed_at: Some(now()),
-                    replaced: kept.map(|kept| kept.replaced).unwrap_or_default(),
-                    ..repository.clone()
-                };
                 // Removed meanwhile, it does not come back; Gamme's own has no folder before its
                 // first list, and needs none to have failed. The note itself is best effort.
-                if self.root.join(&repository.id).join(ABOUT).is_file() {
+                if let Ok(_turn) = self.turn()
+                    && let Some(kept) = self.read(&repository.id)
+                {
+                    let failed = Repository {
+                        failed_at: Some(now()),
+                        ..repository.clone().linked_as(&kept)
+                    };
                     self.write_about(&failed).ok();
                 }
                 return Err(error);
             }
         };
         let repository = {
-            let _turn = turn();
+            // There before the turn, which is a lock on it.
+            config::private_folder(&self.root).map_err(disk)?;
+            let _turn = self.turn().map_err(disk)?;
             // As it is now: another window may have read its list since.
             let kept = self.read(&repository.id);
             if !repository.own() && kept.is_none() {
@@ -550,7 +589,15 @@ impl Repositories {
             }
             let mut repository = repository.clone();
             if let Some(kept) = kept {
-                repository.replaced = self.replaced(&kept, &found.list);
+                repository = self.relinked(repository, &kept, &found.list);
+                // Before the list, which tells them no more once it is replaced; those it has no more
+                // go after it.
+                let mut links = kept.clone();
+                links.replaced.extend(repository.replaced.clone());
+                links.earlier.extend(repository.earlier.clone());
+                if links != kept {
+                    self.write_about(&links).map_err(disk)?;
+                }
             }
             self.keep(repository, &found)?
         };
@@ -558,16 +605,20 @@ impl Repositories {
         Ok(repository)
     }
 
-    /// [`Repository::replaced`], once `list` takes the place of the one of `kept`.
-    fn replaced(&self, kept: &Repository, list: &List) -> BTreeMap<String, String> {
+    /// `repository` with its links to the begun pieces, once `list` takes the place of the one of
+    /// `kept`.
+    fn relinked(&self, repository: Repository, kept: &Repository, list: &List) -> Repository {
         let files = list.pieces.iter();
         let files: HashMap<&str, &str> = files
             .map(|entry| (entry.key.as_str(), entry.sha256.as_str()))
             .collect();
-        let mut replaced = kept.replaced.clone();
-        replaced.retain(|key, _| files.contains_key(key.as_str()));
+        let mut linked = repository.linked_as(kept);
+        let listed = |key: &String| files.contains_key(key.as_str());
+        linked.replaced.retain(|key, _| listed(key));
+        linked.earlier.retain(|key, _| listed(key));
+        linked.updated.retain(|key, _| listed(key));
         let Some(store) = &self.store else {
-            return replaced;
+            return linked;
         };
         for entry in kept.entries() {
             let new = files.get(entry.key.as_str());
@@ -575,10 +626,15 @@ impl Repositories {
             // One still here may be begun later.
             let known = || store.has(&imported) || self.library.piece(&imported).is_some();
             if new.is_some_and(|new| *new != entry.sha256) && known() {
-                replaced.insert(entry.key.clone(), imported);
+                let before = linked.replaced.insert(entry.key.clone(), imported.clone());
+                if let Some(before) = before.filter(|before| *before != imported) {
+                    let earlier = linked.earlier.entry(entry.key.clone()).or_default();
+                    earlier.retain(|id| *id != imported && *id != before);
+                    earlier.insert(0, before);
+                }
             }
         }
-        replaced
+        linked
     }
 
     /// The pieces downloaded from a repository say what its list now says of them. Best effort:
@@ -623,7 +679,7 @@ impl Repositories {
             return Err(io::Error::other("Gamme's own repository stays"));
         }
         // From here on, a download that ends keeps nothing.
-        let _turn = turn();
+        let _turn = self.turn()?;
         // Dropped before they are done, they put back all they took.
         let (mut pieces, mut progress) = (None, None);
         let (mut sessions, mut ids) = (None, Vec::new());
@@ -722,9 +778,11 @@ impl Repositories {
         }
         let (found, score) = piece_file::read_untrusted(&entry.file, &bytes)
             .map_err(|why| PieceError::NotAScore(message(&why)))?;
-        let _turn = turn();
+        let turn = self.turn();
+        let _turn = turn.map_err(|error| PieceError::Disk(error.to_string()))?;
         // Its repository removed meanwhile, the piece does not come after it.
-        let orphan = !repository.own() && self.read(&repository.id).is_none();
+        let kept = self.read(&repository.id);
+        let orphan = !repository.own() && kept.is_none();
         if orphan || cancel.cancelled() {
             return Err(PieceError::Web(web::Error::Cancelled));
         }
@@ -741,7 +799,8 @@ impl Repositories {
                 Spot::At(&made, gone)
             }
         };
-        self.library
+        let piece = self
+            .library
             .place(
                 spot,
                 &entry.title,
@@ -756,7 +815,23 @@ impl Repositories {
                 }
                 (Spot::At(_, gone), io::ErrorKind::NotFound) if gone() => PieceError::Removed,
                 _ => PieceError::Disk(error.to_string()),
-            })
+            })?;
+        if let Some(kept) = kept {
+            self.note_updated(kept, entry, &piece);
+        }
+        Ok(piece)
+    }
+
+    /// Keeps that `piece`, just downloaded as `entry`, has the id of another file
+    /// ([`Repository::updated`]). Best effort: the piece is here all the same.
+    fn note_updated(&self, mut kept: Repository, entry: &Entry, piece: &Piece) {
+        let source = piece.source.as_ref();
+        let its = source.is_some_and(|it| it.repository == kept.id && it.key == entry.key);
+        let another = piece.id != named(&kept, entry) && piece.id != library::id_of(&entry.sha256);
+        if its && another && kept.updated.get(&entry.key) != Some(&piece.id) {
+            kept.updated.insert(entry.key.clone(), piece.id.clone());
+            self.write_about(&kept).ok();
+        }
     }
 
     /// The piece of the library that was downloaded as this one of its repository.
@@ -785,7 +860,7 @@ impl Repositories {
         }
         let begun = self.store.as_ref().and_then(|store| {
             let taken = |id: &str| self.library.piece(id).is_some();
-            begun_as(store, repository, entry, taken)
+            begun_as(store, &self.list(), repository, entry, taken)
         });
         begun.unwrap_or_else(|| named(repository, entry))
     }
@@ -862,11 +937,13 @@ fn named(repository: &Repository, entry: &Entry) -> String {
 }
 
 /// The id a piece of `repository` has a progress kept under, none for one never begun: the one a
-/// download gives it, else that of its file imported by the player, or of the one it had before
-/// ([`Repository::replaced`]) and no other piece of its list has now, unless that id is `taken`, by a
-/// piece of the library.
+/// download gives it, else that of its file imported by the player, or of one it had before
+/// ([`Repository::updated`], [`Repository::replaced`], [`Repository::earlier`]), unless that id is
+/// `taken`, by a piece of the library. What was learned is of one piece among `all` the repositories:
+/// of the one that kept its id with a new file, else of those that have the file played.
 pub fn begun_as(
     store: &Store,
+    all: &[Repository],
     repository: &Repository,
     entry: &Entry,
     taken: impl Fn(&str) -> bool,
@@ -875,15 +952,38 @@ pub fn begun_as(
     if store.has(&named) {
         return Some(named);
     }
-    let imported = library::id_of(&entry.sha256);
-    let listed = |id: &str| {
-        let mut entries = repository.entries().iter();
-        entries.any(|entry| library::id_of(&entry.sha256) == id)
+    let free = |id: &str| !taken(id) && store.has(id);
+    let has_file = |entry: &Entry, id: &str| library::id_of(&entry.sha256) == id;
+    let updated = |of: &Repository, entry: &Entry, id: &str| {
+        of.updated.get(&entry.key).is_some_and(|it| it == id) && !has_file(entry, id)
     };
-    let before = repository.replaced.get(&entry.key);
-    let before = before.filter(|id| !listed(id)).cloned();
-    let mut ids = [Some(imported), before].into_iter().flatten();
-    ids.find(|id| !taken(id) && store.has(id))
+    // Another piece that is so, neither here nor begun under the id a download gives it.
+    let another = |is_so: &dyn Fn(&Repository, &Entry) -> bool| {
+        let mut others = all
+            .iter()
+            .flat_map(|of| of.entries().iter().map(move |entry| (of, entry)));
+        others.any(|(of, other)| {
+            (&of.id, &other.key) != (&repository.id, &entry.key) && is_so(of, other) && {
+                let named = self::named(of, other);
+                !taken(&named) && !store.has(&named)
+            }
+        })
+    };
+    let imported = library::id_of(&entry.sha256);
+    if free(&imported) && !another(&|of, it| updated(of, it, &imported)) {
+        return Some(imported);
+    }
+    if let Some(id) = repository.updated.get(&entry.key).filter(|id| free(id)) {
+        return Some(id.clone());
+    }
+    let earlier = repository.earlier.get(&entry.key).into_iter().flatten();
+    let mut before = repository
+        .replaced
+        .get(&entry.key)
+        .into_iter()
+        .chain(earlier);
+    let played = |id: &str| another(&|of, it| has_file(it, id) || updated(of, it, id));
+    before.find(|id| free(id) && !played(id)).cloned()
 }
 
 /// What is kept with a piece of where it came from.
@@ -1296,6 +1396,28 @@ mod tests {
         }
     }
 
+    /// The other maps too, each alone, as those of a later Gamme.
+    #[test]
+    fn a_damaged_link_loses_no_other() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("One"))]);
+        let repository = world.add();
+        let about = world.repositories.root.join(&repository.id).join(ABOUT);
+        let link = BTreeMap::from([("1".to_owned(), "a".repeat(24))]);
+        for damaged in ["earlier", "updated"] {
+            for value in [json!(3), json!(null), json!(["1"]), json!({"1": 4})] {
+                let mut json = json!({
+                    "address": ADDRESS, "added_at": 1, "read_at": 2, "replaced": link,
+                });
+                json[damaged] = value;
+                fs::write(&about, json.to_string()).unwrap();
+                let kept = world.repositories.list().into_iter().nth(1);
+                let kept = kept.map(|kept| kept.replaced);
+                assert_eq!(kept.as_ref(), Some(&link), "more is lost: {json}");
+            }
+        }
+    }
+
     #[test]
     fn what_is_kept_of_a_replaced_piece_goes_with_it() {
         let world = World::new();
@@ -1331,7 +1453,10 @@ mod tests {
         let read = world.repositories.refresh(&repository, &cancel).unwrap();
         let entries = read.entries().iter();
         let ids: Vec<_> = entries
-            .map(|entry| begun_as(world.store(), &read, entry, |_| false))
+            .map(|entry| {
+                let all = std::slice::from_ref(&read);
+                begun_as(world.store(), all, &read, entry, |_| false)
+            })
             .collect();
         assert_eq!(ids, [None, Some(begun)], "another piece takes its progress");
     }

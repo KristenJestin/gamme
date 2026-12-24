@@ -143,7 +143,9 @@ fn begun(store: &Store, repositories: &[Repository], pieces: &[Piece]) -> HashSe
     let taken: HashSet<&str> = pieces.iter().map(|piece| piece.id.as_str()).collect();
     let places = repositories.iter().flat_map(|repository| {
         repository.entries().iter().filter_map(|entry| {
-            begun_as(store, repository, entry, |id| taken.contains(id))?;
+            begun_as(store, repositories, repository, entry, |id| {
+                taken.contains(id)
+            })?;
             Some((repository.id.clone(), entry.key.clone()))
         })
     });
