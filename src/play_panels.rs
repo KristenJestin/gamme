@@ -963,9 +963,7 @@ pub fn passed(passed: Passed, on: On<OnPassed>, window: &Window, cx: &App) -> An
                 .child(
                     MainButton::beside("passed-again", passed.again).on_click(act(OnPassed::Again)),
                 )
-                .child(
-                    MainButton::beside("passed-stop", passed.stop).on_click(act(OnPassed::Stop)),
-                ),
+                .child(Button::secondary("passed-stop", passed.stop).on_click(act(OnPassed::Stop))),
         );
     page("play-passed", content, cx)
 }
