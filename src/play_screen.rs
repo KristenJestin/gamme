@@ -1247,6 +1247,8 @@ impl PlayScreen {
             this.tell_music(cx);
             if this.end_main(cx).is_some() {
                 // What was open over the piece as it ended is not there under the page of the end.
+                this.panel = None;
+                this.show_hands(false, cx);
                 this.choose_bars(false, cx);
             }
             if let State::Ready(Ready {
@@ -2039,9 +2041,11 @@ impl PlayScreen {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());
         let run = Run::of(summary, at);
-        let here = self.progress.add(run.clone());
+        self.progress.add(run.clone());
         let Some(store) = self.store.clone() else {
-            self.outcome = Some(here);
+            self.saved(Unsaved::Run);
+            let said = "This run was not saved: Gamme found no home folder to keep it in.";
+            self.unsaved.push((Unsaved::Run, said.into()));
             return;
         };
         let ended = self.runs;
@@ -2871,8 +2875,23 @@ impl PlayScreen {
 
     /// What could not be saved, on the page of `end`: the run before anything else, for the page is
     /// about it. A piece heard has no run, and one out of the library keeps none.
-    fn unsaved_at(&self, _: &End, cx: &App) -> Option<AnyElement> {
-        self.unsaved_line(cx)
+    fn unsaved_at(&self, end: &End, cx: &App) -> Option<AnyElement> {
+        let of_a_run = |(what, _): &&(Unsaved, SharedString)| *what == Unsaved::Run;
+        let said = match end {
+            End::Played(_) if self.opening.library.is_none() => {
+                Some("This piece is not in your library: nothing is kept of it.".into())
+            }
+            End::Played(_) => {
+                let run = self.unsaved.iter().find(of_a_run);
+                run.or(self.unsaved.last()).map(|(_, said)| said.clone())
+            }
+            End::Heard { .. } => {
+                let other = self.unsaved.iter().rfind(|said| !of_a_run(said));
+                other.map(|(_, said)| said.clone())
+            }
+        };
+        let (said, whole) = Self::whole_or_not(said, cx)?;
+        Some(Self::unsaved_shown(said, whole, cx))
     }
 
     fn unsaved_shown(said: SharedString, whole: bool, cx: &App) -> AnyElement {
@@ -3038,8 +3057,7 @@ impl PlayScreen {
             // A score without a note has no part to give.
             mixed_up: !ready.timeline.parts().is_empty(),
             // They are of the keys he presses.
-            effects: (practice.keyboard() && practice.playing() != Playing::Listen)
-                .then(|| effects::current(cx).on()),
+            effects: Some(effects::current(cx).on()),
         }
     }
 
@@ -3550,7 +3568,7 @@ impl PlayScreen {
         let State::Ready(ready) = &self.state else {
             return None;
         };
-        if self.warming.is_some() || self.laddered(cx) {
+        if self.warming.is_some() || self.laddered(cx) || matches!(self.state, State::Ready(_)) {
             return None;
         }
         let transport = ready.transport.read(cx);

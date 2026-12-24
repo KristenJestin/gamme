@@ -99,7 +99,8 @@ pub fn keep_effects(folder: Option<PathBuf>, on: bool, cx: &mut App) {
             .background_executor()
             .spawn(async move {
                 write_in_turn(turn, || {
-                    let settings = config::read(&folder).map_err(std::io::Error::other)?;
+                    let mut settings = config::read(&folder).map_err(std::io::Error::other)?;
+                    settings.effects = chosen;
                     config::save(&folder, &settings)
                 })
             })

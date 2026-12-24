@@ -317,7 +317,10 @@ impl<'de> Deserialize<'de> for Effects {
 /// The effects the falling notes are drawn with: those chosen, but none where motion is reduced. The
 /// words and the points stay, and the choice too.
 pub fn shown(cx: &App) -> Effects {
-    current(cx)
+    match cx.reduce_motion() {
+        true => Effects::new(Strength::Off),
+        false => current(cx),
+    }
 }
 
 /// The effects chosen: none until the settings are read.

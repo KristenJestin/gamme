@@ -232,7 +232,7 @@ impl Played {
         today: Option<(String, bool)>,
     ) -> Self {
         let (score, feat) = (summary.standing.score, &summary.feat);
-        let (stars, _) = (summary.stars, known);
+        let stars = summary.stars.max(known);
         let stars = stars.max(kept.map_or(0, |kept| kept.stars));
         let (struck, owed) = summary.struck;
         let longest = summary.standing.best_combo;

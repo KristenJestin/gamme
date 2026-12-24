@@ -247,7 +247,7 @@ impl Transport {
                 if self.practice.hearing() {
                     self.stop_hearing();
                 }
-                self.heard = Some(self.practice.playing());
+                self.heard = Some(self.practice.followed());
                 return true;
             }
             // The piece came to its end by itself.
@@ -513,7 +513,7 @@ impl Transport {
     /// The piece again from its start, these hands heard. The hands kept with the piece, those he
     /// chose to play, stay.
     pub fn play_again_with(&mut self, playing: Playing, cx: &mut Context<Self>) {
-        self.set_playing(playing, cx);
+        self.change_playing(playing, cx);
         self.play_again(cx);
     }
 

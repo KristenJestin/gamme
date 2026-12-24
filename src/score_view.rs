@@ -1264,6 +1264,9 @@ impl ScoreView {
                             .border_color(ink.opacity(strength))
                             .bg(ink.opacity(0.25 * strength)),
                     );
+                    if self.strip && !self.low(window) {
+                        continue;
+                    }
                     let word = ("score-word", said.len());
                     let size = flash::SCORE_WORD_SIZE;
                     let text = SharedString::from(flash.says());

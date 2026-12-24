@@ -200,8 +200,8 @@ fn best_words(figures: &Figures, wide: bool) -> Option<(String, bool)> {
         Best::Of(best) => {
             let best = grouped(best);
             let words = match wide {
-                false => format!("Best {}: {best}", at_speed(figures.speed)),
-                true => format!("Best: {best}"),
+                true => format!("Best {}: {best}", at_speed(figures.speed)),
+                false => format!("Best: {best}"),
             };
             Some((words, false))
         }

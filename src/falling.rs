@@ -844,7 +844,7 @@ fn word_under(
     let under = |other: &flash::Place, top: f32| {
         let aside = over.left >= other.left + other.wide || other.left >= over.left + over.wide;
         let apart = top >= other.top + tall || other.top >= top + tall;
-        (!aside && !apart).then_some(other.top - tall)
+        (!aside && !apart).then_some(other.top + tall)
     };
     while let Some(next) = said.iter().find_map(|other| under(other, top)) {
         top = next;
