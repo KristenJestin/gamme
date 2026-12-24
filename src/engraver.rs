@@ -1803,6 +1803,124 @@ mod tests {
         assert_eq!(engraved_apart("a.mei", &blank), Ok(Ok(keys.into())));
     }
 
+    /// The notes of a measure in place of those of the dance, and what is written after its staff.
+    fn danced(layer: &str, after: &str) -> String {
+        let dance = dance("</staff>", &format!("</staff>{after}"));
+        let start = dance.find("<layer n=\"1\">").unwrap() + "<layer n=\"1\">".len();
+        let end = dance.find("</layer>").unwrap();
+        format!("{}{layer}{}", &dance[..start], &dance[end..])
+    }
+
+    /// The score is drawn, not refused, for each of these.
+    fn assert_drawn(scores: &[(&str, String)]) {
+        let mut wrong = Vec::new();
+        for (name, score) in scores {
+            let engraved = engraved_apart("a.mei", score);
+            if !matches!(engraved, Ok(Ok(_))) {
+                wrong.push((name, engraved));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_glissando_of_an_mei_to_a_note_with_a_sign_is_drawn() {
+        let slide = |from: &str, count: usize, to: &str, sign: &str| {
+            let layer = format!(
+                r#"<note xml:id="a" pname="{from}" oct="4" dur="16"/>{}<note xml:id="b" pname="{to}" oct="4" dur="16"><accid accid="s" {sign}/></note>"#,
+                r#"<note pname="c" oct="4" dur="16"/>"#.repeat(count)
+            );
+            danced(&layer, r##"<gliss staff="1" startid="#a" endid="#b"/>"##)
+        };
+        let edited = r#"func="edit""#;
+        assert_drawn(&[
+            ("up, beside it", slide("c", 1, "d", "")),
+            ("down, beside it", slide("d", 1, "c", "")),
+            ("up, over the staff", slide("c", 1, "d", edited)),
+            ("up, from far away", slide("c", 80, "d", edited)),
+            ("down, from far away", slide("d", 80, "c", edited)),
+        ]);
+    }
+
+    #[test]
+    fn hairpins_of_an_mei_as_short_as_can_be_are_drawn() {
+        let short = |form: &str| {
+            let lines: String = (1..400)
+                .map(|n| {
+                    let end = 1.0 + 0.01 * f64::from(n);
+                    format!(
+                        r#"<hairpin staff="1" form="{form}" niente="true" tstamp="1" tstamp2="0m+{end:.2}"/>"#
+                    )
+                })
+                .collect();
+            dance("</staff>", &format!("</staff>{lines}"))
+        };
+        assert_drawn(&[("opening", short("cres")), ("closing", short("dim"))]);
+    }
+
+    #[test]
+    fn a_duration_left_empty_in_an_old_mei_is_none() {
+        let old = |version: &str| {
+            dance("dur=\"4\"", "dur=\"4\" dur.ges=\"\"").replacen(
+                "meiversion=\"5.0\"",
+                &format!("meiversion=\"{version}\""),
+                1,
+            )
+        };
+        assert_drawn(&[("2013", old("2013")), ("3.0.0", old("3.0.0"))]);
+    }
+
+    /// A tremolo as long as its tuplet says: refused by the limit a MusicXML score has too.
+    #[test]
+    fn a_tremolo_of_an_mei_without_end_is_refused() {
+        let note = r#"<note pname="c" oct="4" dur="2" stem.mod="3slash"/>"#;
+        let tremolo = |num: u32| {
+            format!("<tuplet num=\"{num}\" numbase=\"2\"><bTrem>{note}</bTrem></tuplet>")
+        };
+        assert_drawn(&[("as a score has", danced(&tremolo(3), ""))]);
+        let engraved = engraved_apart("a.mei", &danced(&tremolo(2_000_000_000), ""));
+        assert!(
+            matches!(&engraved, Ok(Err(why)) if why.contains("its tremolos never end")),
+            "{engraved:?}"
+        );
+    }
+
+    /// The beat before is repeated, as long as the meter it is in says.
+    #[test]
+    fn beats_of_an_mei_are_repeated_by_the_meter_they_are_in() {
+        let notes = r#"<note pname="c" oct="4" dur="8"/><note pname="e" oct="4" dur="8"/>"#;
+        let layer = format!(
+            "{notes}<meterSig count=\"4\" unit=\"8\"/>{}",
+            "<beatRpt/>".repeat(6)
+        );
+        let found = struck(&played_mei(danced(&layer, "")));
+        let wanted = [60, 64, 64, 64, 64, 64, 64, 64];
+        let wanted: Vec<_> = (0..).step_by(250).zip(wanted).collect();
+        assert_eq!(found, wanted);
+    }
+
+    #[test]
+    fn many_beats_of_an_mei_are_repeated_without_doubling() {
+        let notes = r#"<note pname="c" oct="4" dur="8"/><note pname="e" oct="4" dur="8"/>"#;
+        let meter = "<meterSig count=\"4\" unit=\"8\"/>";
+        let repeats = "<beatRpt/>".repeat(400);
+        assert_drawn(&[
+            (
+                "after a meter",
+                danced(&format!("{notes}{meter}{repeats}"), ""),
+            ),
+            ("after two", danced(&format!("{meter}{notes}{repeats}"), "")),
+        ]);
+        let engraved = engraved_apart(
+            "a.mei",
+            &danced(&format!("{notes}{}", "<beatRpt/>".repeat(60_000)), ""),
+        );
+        assert!(
+            matches!(&engraved, Ok(Err(why)) if why.contains("no score has")),
+            "{engraved:?}"
+        );
+    }
+
     /// A score imported into a library, then opened from its file as `gamme <file>` and
     /// `gamme play <file>` open it: when each note starts, its key and its hand, and the pages.
     #[allow(clippy::type_complexity)]

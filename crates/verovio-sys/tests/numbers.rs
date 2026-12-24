@@ -96,7 +96,10 @@ fn the_score_drawn_apart() {
     let pages = ffi::page_count(toolkit.as_mut()).unwrap();
     assert!(pages > 0);
     for page in 1..=pages {
-        ffi::render_to_svg(toolkit.as_mut(), page, false).unwrap();
+        let drawn = ffi::render_to_svg(toolkit.as_mut(), page, false).unwrap();
+        if std::env::var_os("LEFT").is_some() {
+            eprintln!("SIZE {}", drawn.len());
+        }
     }
     // So is what our corrections stop as it is timed (`build.rs`).
     match ffi::render_to_timemap(toolkit.as_mut(), "{}") {
@@ -144,6 +147,13 @@ fn what_is_left() {
                     None => std::thread::sleep(Duration::from_millis(20)),
                 }
             };
+            if name.starts_with('m') {
+                let said = std::fs::read(folder.join("said")).unwrap();
+                let said = String::from_utf8_lossy(&said);
+                let sizes: Vec<_> = said.lines().filter(|line| line.contains("SIZE")).collect();
+                let lasted = started.elapsed().as_secs();
+                println!("LEFT {name}: {sizes:?} {lasted} s");
+            }
             if let Some(how) = how {
                 let said = std::fs::read(folder.join("said")).unwrap();
                 let said = String::from_utf8_lossy(&said);

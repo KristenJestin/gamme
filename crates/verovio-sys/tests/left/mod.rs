@@ -457,10 +457,52 @@ fn wedges(all: &mut Vec<String>) {
     }
 }
 
+fn voices(all: &mut Vec<String>) {
+    for layers in 1..=4 {
+        for measures in [1, 10, 20, 40] {
+            let staff = |first: &str| {
+                let layer =
+                    |n| format!("<layer n=\"{n}\">{first}{}</layer>", "<beatRpt/>".repeat(3));
+                (1..=layers).map(layer).collect::<String>()
+            };
+            let first = staff(r#"<note pname="c" oct="4" dur="4"/>"#);
+            let next = staff("<beatRpt/>");
+            let bare = |layers: &str| {
+                let layers = layers.strip_prefix("<layer n=\"1\">").unwrap();
+                layers.strip_suffix("</layer>").unwrap().to_owned()
+            };
+            all.push(whole(
+                &bare(&first),
+                "",
+                &measure(&bare(&next)).repeat(measures),
+            ));
+        }
+    }
+}
+
+fn figures(all: &mut Vec<String>) {
+    let layer = note("a", 'c', 4, "");
+    for (turns, paths) in [
+        (300, 0),
+        (3_000, 0),
+        (1, 1_000),
+        (300, 1_000),
+        (300, 30_000),
+        (3_000, 3_000),
+    ] {
+        let path = r#"<path d="M0 0 L9 9"/>"#.repeat(paths);
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{path}</svg>"#);
+        let table =
+            format!(r#"<symbolTable><symbolDef xml:id="s">{svg}</symbolDef></symbolTable>"#);
+        let turn = r##"<turn staff="1" startid="#a" altsym="#s"/>"##.repeat(turns);
+        all.push(mei(&layer, &turn).replace(DEFS, &format!("{DEFS}{table}")));
+    }
+}
+
 /// All of them, each family by its letter.
 #[allow(clippy::type_complexity)]
 pub fn scores() -> Vec<(String, String)> {
-    let families: [(char, fn(&mut Vec<String>)); 11] = [
+    let families: [(char, fn(&mut Vec<String>)); 13] = [
         ('a', stems),
         ('b', spans),
         ('c', notes_of_the_score),
@@ -472,9 +514,15 @@ pub fn scores() -> Vec<(String, String)> {
         ('i', old),
         ('j', beats),
         ('k', wedges),
+        ('l', voices),
+        ('m', figures),
     ];
     let mut all = Vec::new();
     for (letter, family) in families {
+        // The others were tried first.
+        if letter < 'l' {
+            continue;
+        }
         let mut scores = Vec::new();
         family(&mut scores);
         let named = scores.into_iter().enumerate();

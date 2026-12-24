@@ -1253,7 +1253,7 @@ const TREMOLO_COUNTED: (&str, &str) = (
     "        if (multiplicity < 1 || totalInQuarterDur <= 0.0) return;\n",
     r#"        if (multiplicity < 1 || totalInQuarterDur <= 0.0) return;
         t_trembled += multiplicity;
-        if (t_trembled > 1000000) throw std::runtime_error("its tremolos never end");
+        if (t_trembled > 100000000000) throw std::runtime_error("its tremolos never end");
 "#,
 );
 
