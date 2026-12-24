@@ -251,7 +251,7 @@ fn moves(now: &Now) -> Option<String> {
     let Going { by, key, after } = now.going.as_ref()?;
     let first = finger_alone(by.finger);
     Some(match by.pass {
-        Some(Pass::Under(_)) => format!("After {after}, slide your thumb: thumb on {key}."),
+        Some(Pass::Under(_)) => format!("After {after}, pass your thumb under: thumb on {key}."),
         Some(Pass::Over(_)) => format!("After {after}, pass over your thumb: {first} on {key}."),
         None => {
             let hand = hand_name(by.hand);
@@ -530,6 +530,7 @@ fn chosen(now: &Now) -> Said {
             (Some(fault), _) => format!("{fault}. Your points stay. The 3 tries start again."),
             (None, Playing::Both) => format!("You play both hands. {goes_on}"),
             (None, playing) => {
+                let rest = moves.as_deref().unwrap_or(rest);
                 format!("You play the {}. {rest}", hands(playing))
             }
         },

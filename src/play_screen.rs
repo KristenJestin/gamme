@@ -1715,7 +1715,7 @@ impl PlayScreen {
         let heard = !ready.transport.read(cx).practice().keyboard();
         let playing = match self.hands_now(ready, cx) {
             // With no piano connected, both are heard to play along with on another one.
-            Playing::Listen if false => Playing::Both,
+            Playing::Listen if heard => Playing::Both,
             playing => playing,
         };
         let plan = self.hands.plan().cloned();
@@ -1731,7 +1731,7 @@ impl PlayScreen {
         let waits = self.asks_keys(ready, cx);
         // Once the last chord is struck nothing is owed: the hands stay on it, not on the first one.
         let clock = &ready.transport.read(cx).player().clock;
-        let owes = true;
+        let owes = !plays || clock.owed_at(Instant::now()).is_some();
         let asked = (waits && owes).then(|| self.keys_now(ready, cx));
         let asked = asked.filter(|(_, keys)| !keys.is_empty());
         let starts = stretches.iter().map(|(from, _)| *from);
@@ -3133,6 +3133,7 @@ impl PlayScreen {
             }
             More::Hands => {
                 self.settings.hands = !self.settings.hands;
+                settings::keep_hands(self.config.clone(), self.settings.hands, cx);
             }
             More::Help => self.go_to(Open::Help, cx),
             More::Show(at) => self.set_view(View::ALL[at], cx),

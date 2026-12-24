@@ -231,7 +231,7 @@ const STRIP: (f32, f32, f32) = (0.425, 78., 128.);
 /// In a low window, how high the keys stay on keys of [`WHITE_MOST`], and the strip: on shorter keys the
 /// thumb is too near the other fingers for the hand at rest (`hand.rs`), and the one drawn is askew. The
 /// notes keep the rest: no more than these parts of the canvas are taken.
-const HAND_KEYS_LEAST: (f32, f32) = (0., 0.48);
+const HAND_KEYS_LEAST: (f32, f32) = (100., 0.48);
 const STRIP_LEAST: (f32, f32) = (36., 0.12);
 
 /// How much of its colour a hand has over the keys; under them it is as it looks on a white one, but solid.
@@ -1998,7 +1998,7 @@ fn paint(
         let written = of.map(Of::number);
         let figure = written.and_then(|n| FINGERS.get(usize::from(n).checked_sub(1)?).copied());
         // Told from a suggestion, where there may be some.
-        let plated = plan.is_some();
+        let plated = plan.is_some() && matches!(of, Some(Of::Written(_)));
         let Some(figure) = figure else {
             continue;
         };
@@ -2510,7 +2510,7 @@ fn turn_said(by: Move) -> SharedString {
 
 /// How a hand is filled: whole where two fingers overlap.
 fn hand_fill() -> PathBuilder {
-    PathBuilder::fill().with_style(PathStyle::Fill(FillOptions::even_odd()))
+    PathBuilder::fill().with_style(PathStyle::Fill(FillOptions::non_zero()))
 }
 
 /// The numbers of the hands the last frame painted, and how many plates of written fingers.
@@ -2533,7 +2533,7 @@ type Fading = [(f32, f32); 2];
 /// window lays a gradient over what is painted, not over the whole outline.
 fn faded_over([(from, more), (to, less)]: Fading, (top, foot): (f32, f32)) -> (f32, f32) {
     let left = |y: f32| more + (less - more) * ((y - from) / (to - from).max(1.)).clamp(0., 1.);
-    (left(from), left(to))
+    (left(from.max(top)), left(to.min(foot)))
 }
 
 /// The hand itself, over the keys and fading out under them; `lit` says the keys that are.
@@ -2713,7 +2713,7 @@ fn tip_unit(layout: &Layout) -> f32 {
 fn tip_row(layout: &Layout, y: f32, r: f32) -> f32 {
     let names = layout.names_top().unwrap_or(layout.area + layout.keys);
     let most = (names - r - 1.).max(layout.area + r);
-    layout.area + y
+    (layout.area + y).clamp(layout.area + r, most)
 }
 
 fn tips_of<'a>(hand: &'a Drawn, layout: &'a Layout) -> impl Iterator<Item = TipAt> + 'a {
@@ -2752,7 +2752,7 @@ fn gives_way(tip: &TipAt, hand: Hand, other: Option<&Drawn>, layout: &Layout) ->
             let (x, y) = (tip.at.0 - other.at.0, tip.at.1 - other.at.1);
             (x.abs() < room && y.abs() < room).then_some(room - x * outwards)
         });
-    outwards * others.fold(0., f32::max) * 0.
+    outwards * others.fold(0., f32::max) / 2.
 }
 
 /// The numbers on the fingertips, and the next place of the hand when it is near.
@@ -2887,7 +2887,7 @@ fn finger_names(
         let top = layout.area - up - 2. - tall;
         let name = Rect::new(x - words.wide() / 2., top, words.wide(), tall);
         let lead = Rect::new((x - 0.75).round(), layout.area - up, 1., up);
-        let hides = |_: &Rect| false;
+        let hides = |rect: &Rect| placed.iter().any(|other| other.touches(rect));
         if top < 0. || name.x < 0. || name.x + name.w > layout.wide || hides(&name) || hides(&lead)
         {
             continue;
