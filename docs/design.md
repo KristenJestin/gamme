@@ -157,9 +157,10 @@ step. Then passages are joined two by two, and so on up to the whole piece.
 Opening a piece says where the player stands: "measures 9–12, both hands, 75 %". Guided there from the
 piece's page (§8.2), a step that waits starts at once; another stands ready, for the hands to be placed.
 
-The ladder stands in a column beside the piece, never over the notes nor the keyboard: the passage
-and its eight steps, the three clean runs, the map of the passages, and the way out. While it is
-there it leads the hands, the wait, the speed and the loop; out of it, the player's own are back.
+The ladder is one line under the sentence of the play screen (§8.1): the three clean runs and the step.
+The passage, its eight steps and the map of the passages open on demand. While it leads, the hands,
+the wait, the speed and the loop are its own; out of it, the player's are back.
+Without a piano it passes nothing: the step is played for the player, once.
 Its progress is kept with a piece of the library: a file opened without importing it has no ladder.
 
 ### 4.2 The aid that fades
@@ -179,8 +180,8 @@ The player can bring it back at any time; the third star is only earned without 
   of the three seconds ahead. It is never shorter: its length says how long to hold the key.
 - **What stays**: the keyboard, the keys that sound and those struck, the judgements. A faint note is
   whole again while its judgement flashes on it.
-- **"Bring the notes back"**, beside the views, has them whole at once, and gives the fading back. It
-  is there when the step fades them under the score, but while "Hands" hides them in a low window
+- **"Bring back the falling notes"**, under "More", has them whole at once, and gives the fading back. It
+  is there when the step fades them under the score, but while the panel of the hands hides them in a low window
   (§6), and is not kept once the piece is left.
 - **Never faded**: the falling notes with no score on screen, as nothing would be left to read (a MIDI
   piece, and the "Falling notes" view at every step), and any piece out of the ladder.
@@ -234,7 +235,7 @@ score, and the player strikes their keys.
   the right key shows: the note waits for it, and comes back a little later.
 - **Its best result** is kept for each passage and hand. It gives no star, is no run and passes no
   step; leaving it gives the ladder back as it was.
-- **Where**: a button of the ladder, for a piece with a score and with a keyboard plugged in.
+- **Where**: under "More", on the ladder, for a piece with a score and with a keyboard plugged in.
 - **The names** are C D E, or do ré mi, as Settings says.
 
 ## 5. The game
@@ -282,7 +283,7 @@ locally, never sent anywhere.
 - **Views**: score and falling notes together (the default), falling notes only, score only.
 - **Hands**: listen (the computer plays all), right hand, left hand, both. The computer plays the
   part the player does not. Which hand plays each staff (or each track of a MIDI file) is guessed,
-  and corrected with "Hands": right, left, or both split at the middle C, kept with the piece. Hands
+  and corrected with "The hands are mixed up?": right, left, or both split at the middle C, kept with the piece. Hands
   kept for a score that has other staves now are not used: the panel says so, and they stay kept
   until one is changed. In a low window, while the panel is shown, the falling notes under the score
   leave it their room, for a whole system to be read, and it is drawn smaller if it must; for the
@@ -319,9 +320,8 @@ help (§4.4).
 ### 8.1 One step at a time
 
 The rules of every screen, chosen from a mockup by the maintainer (#229, #230) and applied one
-screen at a time. The home screen, the choice of a piece, its page and the lists of the web follow
-them; the others do as their issues are done, and until
-then the ladder is a column beside the piece (§4.1).
+screen at a time. The home screen, the choice of a piece, its page, the lists of the web and the play
+screen follow them; the others do as their issues are done.
 
 **Hierarchy**
 
@@ -370,7 +370,17 @@ redesigned page takes them from one place (`surface`, in `display.rs`).
 their line, it says "bars 9 to 11".
 
 **On the play screen** there is no column at the side: the step is one line near the music, and all
-the steps open on demand.
+the steps open on demand. From top to bottom: the way back, "Guide me" or "I'll choose", the piano's
+chip and "More"; the sentence, its line and the step; the music, one system whole in a strip; the
+falling notes and the keyboard; the hands, the one play button and the speed. "More" shows only what
+can be used now.
+
+- **The sentence** says what to do now, and changes only when that does (`instruction.rs`). A mistake
+  is said by the key struck and the one to press, and what it keeps before what it starts again.
+- **A piano unplugged** while it is played pauses the piece: a run is never marked on keys that
+  cannot come. One plugged in while a part is heard changes nothing before the next start, or
+  before the bars repeated come round. A run taken up again midway is not the whole piece: it earns
+  no star and no best score.
 
 **A page that is read or set** (`doc_page.rs`: the settings, the connection of a piano, About, the help) has
 its title at the left, 36 px, and a line under it, 17 px, in a column of 860 px, 980 px in a large
@@ -381,8 +391,7 @@ the right. Its way back says where it leads, which is where it was opened from.
 named by what it changes: "Where the sound comes from", "Do your notes count as late?".
 
 **The game** (§5) is no mode apart: it is in the guided steps, in what the player chooses alone and in
-the whole piece. Its points and its best score are §5's; how it looks comes with the play screen's own
-redesign.
+the whole piece. Its points and its best score are §5's.
 
 - **The sentence comes first.** The game's figures are smaller, beside it, never in it.
 - **The keys and the falling notes are what reads best.** An effect starts at the edge of the

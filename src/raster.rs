@@ -16,14 +16,29 @@ const HIGHEST: f32 = 16_384.;
 /// its widest, on a screen that draws at twice the size.
 const HEAVIEST: f32 = 128. * 1024. * 1024.;
 
+/// How strong the notes of a quiet staff are drawn.
+pub const QUIET: f32 = 0.45;
+
+/// What follows a staff's id in that of its top line, and a note's in that of its head: the ids
+/// `score.rs` gives them, all that says what they are once a page is read.
+const TOP: &str = "-top-line";
+const HEAD: &str = "-head";
+
 /// `pages` of `score`, `width` device pixels wide, each on a thread of its own, drawn in `ink` on
-/// nothing: the page under it shows through, and the score takes the theme's colours.
-pub fn pages(score: &Score, pages: &[usize], width: u32, ink: Rgba) -> Vec<Arc<RenderImage>> {
+/// nothing: the page under it shows through, and the score takes the theme's colours. The notes of
+/// the staves that are `quiet` (from the top, one for each of the piece; empty for none) are fainter.
+pub fn pages(
+    score: &Score,
+    pages: &[usize],
+    width: u32,
+    ink: Rgba,
+    quiet: &[bool],
+) -> Vec<Arc<RenderImage>> {
     std::thread::scope(|scope| {
         let pages: Vec<_> = pages
             .iter()
             .map(|&at| &score.pages()[at])
-            .map(|tree| scope.spawn(move || page(tree, width, ink)))
+            .map(|tree| scope.spawn(move || quieted(tree, width, ink, quiet)))
             .collect();
         pages
             .into_iter()
@@ -48,18 +63,145 @@ pub fn weight(size: (f32, f32), width: u32) -> usize {
     width as usize * height as usize * 4
 }
 
-/// One page, `width` device pixels wide.
+/// One page, `width` device pixels wide, all of it as strong.
+#[cfg(test)]
 pub fn page(tree: &usvg::Tree, width: u32, ink: Rgba) -> RenderImage {
+    quieted(tree, width, ink, &[])
+}
+
+/// One page, `width` device pixels wide, the notes of its `quiet` staves fainter.
+fn quieted(tree: &usvg::Tree, width: u32, ink: Rgba, quiet: &[bool]) -> RenderImage {
     let size = (tree.size().width(), tree.size().height());
     let (width, height) = image_size(size, width);
     let scale = width as f32 / size.0;
-    let mut pixmap = tiny_skia::Pixmap::new(width, height).expect("a page has a size");
-    resvg::render(
-        tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixmap.as_mut(),
-    );
+    let blank = || tiny_skia::Pixmap::new(width, height).expect("a page has a size");
+    let place = tiny_skia::Transform::from_scale(scale, scale);
+    let mut pixmap = blank();
+    if quiet.contains(&true) {
+        let mut layers = Layers {
+            quiet,
+            notes: blank(),
+            rest: pixmap,
+        };
+        layers.draw(tree.root(), place);
+        pixmap = layers.rest;
+        let paint = tiny_skia::PixmapPaint {
+            opacity: QUIET,
+            ..tiny_skia::PixmapPaint::default()
+        };
+        let still = tiny_skia::Transform::identity();
+        pixmap.draw_pixmap(0, 0, layers.notes.as_ref(), &paint, still, None);
+    } else {
+        resvg::render(tree, place, &mut pixmap.as_mut());
+    }
     inked(pixmap, ink)
+}
+
+/// A page drawn in two: the notes of its quiet staves, and all the rest.
+struct Layers<'a> {
+    quiet: &'a [bool],
+    notes: tiny_skia::Pixmap,
+    rest: tiny_skia::Pixmap,
+}
+
+impl Layers<'_> {
+    /// Draws what `group` holds, `place` its own transform composed with those above it.
+    fn draw(&mut self, group: &usvg::Group, place: tiny_skia::Transform) {
+        let count = group.children().iter().filter(|it| is_staff(it)).count();
+        // A measure that has not the staves of the piece does not say whose each is: none is faint.
+        let known = count == self.quiet.len();
+        let mut staff = 0;
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(inner) if is_staff(node) => {
+                    if known && self.quiet[staff] {
+                        self.draw_quiet(inner, place.pre_concat(inner.transform()));
+                    } else {
+                        draw(node, place, &mut self.rest);
+                    }
+                    staff += 1;
+                }
+                usvg::Node::Group(inner) if holds(node, &|id| id.ends_with(TOP)) => {
+                    self.draw(inner, place.pre_concat(inner.transform()));
+                }
+                _ => draw(node, place, &mut self.rest),
+            }
+        }
+    }
+
+    /// Draws a quiet staff: its lines, then its layers, where what holds a note (a chord, a beam) is
+    /// faint as a whole, and the clefs and signatures are not.
+    fn draw_quiet(&mut self, staff: &usvg::Group, place: tiny_skia::Transform) {
+        let has_note = |node: &usvg::Node| holds(node, &|id| id.ends_with(HEAD));
+        for node in staff.children() {
+            match node {
+                usvg::Node::Group(layer) if has_note(node) => {
+                    let place = place.pre_concat(layer.transform());
+                    for node in layer.children() {
+                        let on = match has_note(node) {
+                            true => &mut self.notes,
+                            false => &mut self.rest,
+                        };
+                        draw(node, place, on);
+                    }
+                }
+                _ => draw(node, place, &mut self.rest),
+            }
+        }
+    }
+}
+
+/// Whether the id of `node`, or of something in it, is one `wanted`.
+fn holds(node: &usvg::Node, wanted: &dyn Fn(&str) -> bool) -> bool {
+    wanted(node.id())
+        || matches!(node, usvg::Node::Group(group)
+            if group.children().iter().any(|below| holds(below, wanted)))
+}
+
+fn is_staff(node: &usvg::Node) -> bool {
+    let own = |id: &str| id.strip_suffix(TOP) == Some(node.id());
+    !node.id().is_empty() && holds(node, &own)
+}
+
+/// Draws `node` where the page has it, `place` the transforms above it.
+fn draw(node: &usvg::Node, place: tiny_skia::Transform, on: &mut tiny_skia::Pixmap) {
+    // resvg draws no line of its own that is level or upright: a staff's, a barline.
+    if let usvg::Node::Path(path) = node {
+        return draw_path(path, place, on);
+    }
+    // It moves the corner of a node's box to the origin: moved back, whatever that box is worth.
+    if let Some(corner) = node.abs_layer_bounding_box() {
+        let place = place.pre_translate(corner.x(), corner.y());
+        resvg::render_node(node, place, &mut on.as_mut());
+    }
+}
+
+/// Draws what `path` covers: its colours do not count ([`inked`]).
+fn draw_path(path: &usvg::Path, place: tiny_skia::Transform, on: &mut tiny_skia::Pixmap) {
+    if !path.is_visible() {
+        return;
+    }
+    let paint = |opacity: usvg::Opacity| {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(0, 0, 0, opacity.to_u8());
+        paint.anti_alias = path.rendering_mode().use_shape_antialiasing();
+        paint
+    };
+    let bounds = path.data().bounds();
+    if let Some(fill) = path.fill()
+        && bounds.width() > 0.
+        && bounds.height() > 0.
+    {
+        let rule = match fill.rule() {
+            usvg::FillRule::NonZero => tiny_skia::FillRule::Winding,
+            usvg::FillRule::EvenOdd => tiny_skia::FillRule::EvenOdd,
+        };
+        on.fill_path(path.data(), &paint(fill.opacity()), rule, place, None);
+    }
+    if let Some(stroke) = path.stroke() {
+        let paint = paint(stroke.opacity());
+        on.stroke_path(path.data(), &paint, &stroke.to_tiny_skia(), place, None);
+    }
 }
 
 /// What `pixmap` covers, in `ink`.
@@ -105,8 +247,14 @@ pub fn strips(
 }
 
 /// The part of `page` (an image of [`page`]) that `area` covers, in its pixels: left, top, width and
-/// height, drawn in `ink`. None when nothing of it is on the page.
-pub fn part(page: &RenderImage, area: [f32; 4], ink: Rgba) -> Option<(RenderImage, [f32; 4])> {
+/// height, drawn in `ink`, `gain` times as strong as it is there. None when nothing of it is on the
+/// page.
+pub fn part(
+    page: &RenderImage,
+    area: [f32; 4],
+    ink: Rgba,
+    gain: f32,
+) -> Option<(RenderImage, [f32; 4])> {
     let size = page.size(0);
     let (wide, high) = (size.width.0 as usize, size.height.0 as usize);
     let [left, top, w, h] = area;
@@ -121,7 +269,10 @@ pub fn part(page: &RenderImage, area: [f32; 4], ink: Rgba) -> Option<(RenderImag
     let [b, g, r] = [ink.b, ink.g, ink.r].map(|c| (c.clamp(0., 1.) * 255.).round() as u8);
     let data: Vec<u8> = (top..bottom)
         .flat_map(|y| (left..right).map(move |x| (y * wide + x) * 4 + 3))
-        .flat_map(|alpha| [b, g, r, bytes.get(alpha).copied().unwrap_or(0)])
+        .flat_map(|alpha| {
+            let there = f32::from(bytes.get(alpha).copied().unwrap_or(0));
+            [b, g, r, (there * gain).min(255.).round() as u8]
+        })
         .collect();
     let (w, h) = (right - left, bottom - top);
     let buffer = image::RgbaImage::from_raw(w as u32, h as u32, data)?;
@@ -202,14 +353,64 @@ mod tests {
         let ink = |r, b| Rgba { r, g: 0., b, a: 1. };
         let page = page(&tree, 40, ink(1., 0.));
         // Across the edge of the rectangle, at 20: half of it is ink.
-        let (part, place) = part(&page, [18.2, 10., 3.6, 2.], ink(0., 1.)).unwrap();
+        let (part, place) = part(&page, [18.2, 10., 3.6, 2.], ink(0., 1.), 1.).unwrap();
         assert_eq!(place, [18., 10., 4., 2.]);
         let bytes = part.as_bytes(0).unwrap();
         assert_eq!(bytes[..4], [255, 0, 0, 255]);
         assert_eq!(bytes[3 * 4 + 3], 0);
         // Cut at the page's edges, and nothing off it.
-        let (_, place) = super::part(&page, [-5., 78., 10., 10.], ink(0., 1.)).unwrap();
+        let (_, place) = super::part(&page, [-5., 78., 10., 10.], ink(0., 1.), 1.).unwrap();
         assert_eq!(place, [0., 78., 5., 2.]);
-        assert!(super::part(&page, [50., 0., 5., 5.], ink(0., 1.)).is_none());
+        assert!(super::part(&page, [50., 0., 5., 5.], ink(0., 1.), 1.).is_none());
+    }
+
+    /// Two staves of a measure, moved down the page: a line, a note and a clef each.
+    const STAVES: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="44">
+<g id="m" transform="translate(0 4)">
+<g id="s1"><path id="s1-top-line" d="M0 1 L40 1" stroke="black" stroke-width="2"/>
+<g id="l1"><g id="c1"><rect x="4" y="8" width="4" height="4"/></g>
+<g id="n1"><g id="n1-head"><rect x="14" y="8" width="4" height="4"/></g>
+<g id="t1"><rect x="24" y="8" width="4" height="4"/></g></g></g></g>
+<g id="s2"><path id="s2-top-line" d="M0 21 L40 21" stroke="black" stroke-width="2"/>
+<g id="l2"><g id="n2"><g id="n2-head"><rect x="14" y="28" width="4" height="4"/></g></g></g></g>
+</g></svg>"#;
+
+    #[test]
+    fn the_notes_of_a_quiet_staff_are_faint_and_nothing_else_is() {
+        let tree = usvg::Tree::from_str(STAVES, &usvg::Options::default()).unwrap();
+        let ink = Rgba {
+            a: 1.,
+            ..Rgba::default()
+        };
+        let strengths = |quiet: &[bool]| {
+            let image = quieted(&tree, 40, ink, quiet);
+            let bytes = image.as_bytes(0).unwrap();
+            // The first staff's line, clef, head and stem, then the second's line and head.
+            [(35, 4), (6, 14), (16, 14), (26, 14), (35, 24), (16, 34)]
+                .map(|(x, y)| bytes[(y * 40 + x) * 4 + 3])
+        };
+        let [line, clef, head, stem, others @ ..] = strengths(&[true, false]);
+        assert_eq!([line, clef], [255; 2]);
+        let quiet = 255. * QUIET;
+        for faint in [head, stem] {
+            assert!((f32::from(faint) - quiet).abs() <= 2., "{faint}");
+        }
+        assert_eq!(others, [255; 2]);
+        // Nor when the staves are not those of the piece.
+        for quiet in [&[][..], &[false, false], &[true]] {
+            assert_eq!(strengths(quiet), [255; 6], "{quiet:?}");
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_quiet_staff_is_drawn_whole_again() {
+        let tree = usvg::Tree::from_str(STAVES, &usvg::Options::default()).unwrap();
+        let ink = Rgba {
+            a: 1.,
+            ..Rgba::default()
+        };
+        let page = quieted(&tree, 40, ink, &[true, false]);
+        let (part, _) = part(&page, [14., 12., 4., 4.], ink, 1. / QUIET).unwrap();
+        assert!(part.as_bytes(0).unwrap()[3] >= 250);
     }
 }

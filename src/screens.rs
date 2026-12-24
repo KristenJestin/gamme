@@ -5,7 +5,8 @@
 //! button goes on with the piece played last without it. The way back of each (or Escape) comes home,
 //! whose library is read again (the piece played is now first); that of the repositories, to the page of
 //! the pieces; that of a piece's page, of the help, of the settings, of the connection and of About, to
-//! where each was opened from.
+//! where each was opened from; and that of a piece played from its page, to that page. A piece they were
+//! opened over is there again as it was left.
 //!
 //! The library and the repositories (`shelf.rs`) are one for the window: a download goes on
 //! whichever screen shows. A piece downloaded to be played opens only from the screens that list
@@ -54,7 +55,9 @@ enum Screen {
     },
     Play {
         screen: Entity<PlayScreen>,
-        _back: Subscription,
+        /// The piece's page it was opened from, or the home screen.
+        from: Box<Screen>,
+        _asked: [Subscription; 2],
     },
     Repositories {
         screen: Entity<RepositoriesPage>,
@@ -88,13 +91,13 @@ impl Screen {
     fn name(&self) -> &'static str {
         match self {
             Screen::Pieces => "Pieces",
-            Screen::Piece { .. } => "Piece",
+            Screen::Piece { .. } | Screen::Play { .. } => "Piece",
             Screen::Repositories { .. } => "More pieces",
             Screen::Settings { .. } => "Settings",
             Screen::Connect { .. } => "Connect your piano",
             Screen::About { .. } => "About",
             Screen::Help { .. } => "Help",
-            Screen::Home | Screen::Play { .. } => "Home",
+            Screen::Home => "Home",
         }
     }
 
@@ -315,6 +318,9 @@ impl Screens {
             Screen::Repositories { screen, .. } => {
                 screen.update(cx, |page, cx| page.enter(window, cx));
             }
+            Screen::Play { screen, .. } => {
+                screen.update(cx, |piece, cx| piece.come_back(window, cx));
+            }
             Screen::Help { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
             Screen::Settings { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
             Screen::Connect { screen, .. } => screen.update(cx, |page, cx| page.enter(window, cx)),
@@ -388,19 +394,67 @@ impl Screens {
         if let Some(daily) = daily::current(cx) {
             daily.update(cx, |daily, cx| daily.open(cx));
         }
+        self.open(opening, window, cx);
+    }
+
+    fn open(&mut self, opening: Opening, window: &mut Window, cx: &mut Context<Self>) {
         let (ports, midi_in) = (self.ports.clone(), self.midi_in.clone());
         let screen = cx.new(|cx| PlayScreen::new(opening, ports, &midi_in, window, cx));
-        self.show(screen, cx);
+        self.show(screen, window, cx);
     }
 
     /// A piece's screen, until its way back is asked for.
-    pub fn show(&mut self, screen: Entity<PlayScreen>, cx: &mut Context<Self>) {
-        let back = cx.subscribe(&screen, |this, _, play_screen::Back, cx| this.home(cx));
+    pub fn show(
+        &mut self,
+        screen: Entity<PlayScreen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let back = cx.subscribe_in(&screen, window, |this, _, play_screen::Back, window, cx| {
+            this.leave_play(window, cx)
+        });
+        let open = cx.subscribe_in(
+            &screen,
+            window,
+            |this, screen, open: &play_screen::Open, window, cx| match open {
+                play_screen::Open::Piano => this.piano(window, cx),
+                play_screen::Open::Connect => this.connect(window, cx),
+                play_screen::Open::Help => this.help(window, cx),
+                play_screen::Open::Again => {
+                    let opening = screen.read(cx).opening();
+                    this.open(opening, window, cx);
+                }
+            },
+        );
+        let from = match std::mem::replace(&mut self.screen, Screen::Home) {
+            page @ Screen::Piece { .. } => Box::new(page),
+            // The same piece again.
+            Screen::Play { from, .. } => from,
+            _ => Box::new(Screen::Home),
+        };
+        let from_page = matches!(*from, Screen::Piece { .. });
+        screen.update(cx, |screen, _| screen.set_from_page(from_page));
         self.screen = Screen::Play {
             screen,
-            _back: back,
+            from,
+            _asked: [back, open],
         };
         cx.notify();
+    }
+
+    /// Back from a piece, to its page when it was opened from there.
+    fn leave_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match std::mem::replace(&mut self.screen, Screen::Home) {
+            Screen::Play { screen, from, .. } if matches!(*from, Screen::Piece { .. }) => {
+                let saving = screen.read(cx).saving();
+                self.return_to(*from, window, cx);
+                self.played(saving, cx);
+            }
+            played => {
+                self.screen = played;
+                self.home(cx);
+            }
+        }
     }
 
     fn help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -560,6 +614,12 @@ impl Screens {
         // The play screen goes, and its piano with it.
         self.screen = Screen::Home;
         self.home.update(cx, |home, cx| home.enter(cx));
+        self.played(saving, cx);
+        cx.notify();
+    }
+
+    /// No piece is open any more; the library is read again once what the last one is `saving` is.
+    fn played(&mut self, saving: Vec<async_channel::Receiver<()>>, cx: &mut Context<Self>) {
         self.updates
             .update(cx, |updates, cx| updates.set_playing(false, cx));
         self.shelf
@@ -567,7 +627,6 @@ impl Screens {
         if let Some(daily) = daily::current(cx) {
             daily.update(cx, |daily, cx| daily.leave(cx));
         }
-        cx.notify();
     }
 }
 
@@ -591,17 +650,18 @@ impl Render for Screens {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use std::process::Command;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AppContext as _, Modifiers, ScrollDelta, ScrollWheelEvent, SharedString, TestAppContext,
-        VisualTestContext, point, px, size,
+        AppContext as _, Entity, EntityId, Modifiers, ScrollDelta, ScrollWheelEvent, SharedString,
+        TestAppContext, VisualTestContext, point, px, size,
     };
 
-    use super::Screens;
+    use super::{Screen, Screens};
     use crate::midi_in::MidiIn;
     use crate::midi_out::testing::FakePorts;
     use crate::repositories::OWN;
@@ -614,7 +674,7 @@ mod tests {
     /// The window on its home screen, on a library with nothing in it, as high as its pages: their
     /// ends are reached without scrolling.
     fn window<'a>(world: &World, cx: &'a mut TestAppContext) -> &'a mut VisualTestContext {
-        window_with(world, &[], cx)
+        screens(world, &[], cx).1
     }
 
     /// The same, with these pianos plugged in.
@@ -623,6 +683,15 @@ mod tests {
         pianos: &[&str],
         cx: &'a mut TestAppContext,
     ) -> &'a mut VisualTestContext {
+        screens(world, pianos, cx).1
+    }
+
+    /// The same, with what the window shows.
+    fn screens<'a>(
+        world: &World,
+        pianos: &[&str],
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Screens>, &'a mut VisualTestContext) {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
@@ -633,14 +702,14 @@ mod tests {
         let updates = cx.new(|cx| Updates::new(None, None, false, cx));
         let ports = Arc::new(FakePorts::new(&[], pianos));
         let midi_in = MidiIn::start(ports.clone(), || None);
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (screens, cx) = cx.add_window_view(|window, cx| {
             let mut screens = Screens::with(shelf, updates, ports, midi_in, window, cx);
             // Nothing of the player's is read or written.
             screens.folders = Folders::default();
             screens
         });
         cx.simulate_resize(size(px(1_100.), px(4_000.)));
-        cx
+        (screens, cx)
     }
 
     /// A library with one piece, never played, and the piece's id.
@@ -916,6 +985,162 @@ mod tests {
         assert_eq!(shows(cx), "piece-back");
         cx.simulate_keystrokes("escape");
         assert_eq!(shows(cx), "pieces-back");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "home-settings");
+    }
+
+    /// Says that a test is run again in a home of its own.
+    const INSIDE: &str = "GAMME_TEST_SCREENS";
+
+    /// Runs `test` again in a home of its own, with no program to download by, unless this is that run:
+    /// the play screen and the settings' page read what is kept there.
+    fn at_home(test: &str) -> bool {
+        if std::env::var_os(INSIDE).is_some() {
+            return true;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let mut run = Command::new(std::env::current_exe().unwrap());
+        run.args(["--exact", &format!("screens::tests::{test}"), "--nocapture"])
+            .env(INSIDE, "1");
+        for variable in [
+            "HOME",
+            "PATH",
+            "XDG_STATE_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+        ] {
+            run.env(variable, home.path().join(variable));
+        }
+        let run = run.output().unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        let ran = run.status.success() && said.contains("1 passed");
+        assert!(ran, "{said}{}", String::from_utf8_lossy(&run.stderr));
+        false
+    }
+
+    /// The window on a world whose library has one piece with no score, played before or not.
+    fn with_a_piece<'a>(
+        world: &World,
+        cx: &'a mut TestAppContext,
+        played: bool,
+    ) -> (Entity<Screens>, &'a mut VisualTestContext) {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let file = file.join("tests/fixtures/a-tune.mid");
+        let piece = world.library().import(&file).unwrap();
+        if played {
+            world.library().mark_played(&piece.id, 1).unwrap();
+        }
+        let (screens, cx) = screens(world, &[], cx);
+        cx.run_until_parked();
+        (screens, cx)
+    }
+
+    /// Which page shows, by its way back or by what only the home page has.
+    fn shows(cx: &mut VisualTestContext) -> &'static str {
+        cx.run_until_parked();
+        let pages = [
+            "home-settings",
+            "piece-back",
+            "play-back",
+            "settings-back",
+            "connect-back",
+            "help-back",
+        ];
+        let there = |id: &&'static str| cx.update(|window, _| window.try_find(*id).is_some());
+        pages.into_iter().find(there).expect("one of them shows")
+    }
+
+    fn click(cx: &mut VisualTestContext, id: &'static str) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.click(SharedString::from(id), cx));
+    }
+
+    fn label(cx: &mut VisualTestContext, id: &'static str) -> String {
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let found = window.try_find(id).expect(id);
+            found.label().unwrap_or_default().to_owned()
+        })
+    }
+
+    /// The play screen on the window.
+    fn played(screens: &Entity<Screens>, cx: &mut VisualTestContext) -> Option<EntityId> {
+        cx.run_until_parked();
+        screens.read_with(cx, |screens, _| match &screens.screen {
+            Screen::Play { screen, .. } => Some(screen.entity_id()),
+            _ => None,
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_opened_from_its_page_goes_back_to_it(cx: &mut TestAppContext) {
+        if !at_home("a_piece_opened_from_its_page_goes_back_to_it") {
+            return;
+        }
+        let world = World::new();
+        let (_, cx) = with_a_piece(&world, cx, false);
+        click(cx, "home-main");
+        assert_eq!(shows(cx), "piece-back");
+        for escape in [true, false] {
+            click(cx, "piece-guide");
+            assert_eq!(shows(cx), "play-back");
+            assert_eq!(label(cx, "play-back"), "The piece");
+            match escape {
+                true => cx.simulate_keystrokes("escape"),
+                false => click(cx, "play-back"),
+            }
+            assert_eq!(shows(cx), "piece-back");
+        }
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "home-settings");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_carried_on_goes_back_home(cx: &mut TestAppContext) {
+        if !at_home("a_piece_carried_on_goes_back_home") {
+            return;
+        }
+        let world = World::new();
+        let (_, cx) = with_a_piece(&world, cx, true);
+        for escape in [true, false] {
+            click(cx, "home-main");
+            assert_eq!(shows(cx), "play-back");
+            assert_eq!(label(cx, "play-back"), "Home");
+            match escape {
+                true => cx.simulate_keystrokes("escape"),
+                false => click(cx, "play-back"),
+            }
+            assert_eq!(shows(cx), "home-settings");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn settings_and_help_opened_from_a_piece_go_back_to_it(cx: &mut TestAppContext) {
+        if !at_home("settings_and_help_opened_from_a_piece_go_back_to_it") {
+            return;
+        }
+        let world = World::new();
+        let (screens, cx) = with_a_piece(&world, cx, true);
+        click(cx, "home-main");
+        let piece = played(&screens, cx);
+        assert!(piece.is_some());
+        click(cx, "play-connect");
+        assert_eq!(shows(cx), "connect-back");
+        assert_eq!(label(cx, "connect-back"), "Piece");
+        // On to the settings, then back the same way.
+        click_settled(cx, "connect-settings");
+        assert_eq!(shows(cx), "settings-back");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "connect-back");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "play-back");
+        assert_eq!(played(&screens, cx), piece, "the same, as it was left");
+        click(cx, "play-more");
+        click(cx, "more-help");
+        assert_eq!(shows(cx), "help-back");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(played(&screens, cx), piece, "the same, as it was left");
         cx.simulate_keystrokes("escape");
         assert_eq!(shows(cx), "home-settings");
     }

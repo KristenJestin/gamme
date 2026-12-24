@@ -114,33 +114,55 @@ played, and the week from Monday to Sunday, a tick on each day you played (on to
   morning, local time. It keeps its date if your clock or your time zone changes.
 - **One day off** keeps the streak, two in a row start a new one. The best one stays.
 
-While a piece plays or waits, nothing is said of it: the transport says today's minutes on a pause,
-and so does the end of a run. The days stay on this computer, in `daily.json` beside the pieces'
+While a piece is open nothing is said of it: the end of a run says today's minutes. The days stay on this computer, in `daily.json` beside the pieces'
 progress, with the same care: two windows both add to it, and count once the keys they both hear.
 
 ## Playing a piece
 
-The play screen shows the piece in one of three views: **Score and notes** (the default: the
-score, its cursor and the notes that sound, over the falling notes), **Falling notes** and
-**Score**. The views share one clock: changing the view keeps the place. A MIDI piece has no
-score, so it shows the falling notes only.
+The play screen says **one thing at a time**, in a large sentence over the music: the key to press
+and the finger for it, that you play along, or what you are listening to. The line under it says
+how, or what a mistake changes. Around it:
+
+- **At the top**, the way back, to the page of the piece when you came from there, else home; then
+  **Guide me** or **I’ll choose**: the steps lead you (The practice ladder, below), or
+  you play as you like (Practice, below). A chip says whether a piano is connected.
+- **At the bottom**, the hands, **Start** or **Pause**, and the speed.
+- **More** holds the rest, only what can be used now: the wait, a few bars to repeat, the notes to
+  learn one by one, the falling notes brought back, what is shown, the hands of a piece to correct,
+  the help.
+
+The settings, the help and the page that connects a piano, opened from there, come back to the piece, paused
+as you left it; a key struck
+meanwhile is not for the piece. If you changed the piano's sound, its output, its touch or the latency, the
+piece is opened again, its points of the moment lost, where the ladder stands or, out of it, where the music was.
+
+**Without a piano**, nothing waits and nothing is counted: no point, no mistake, no step, no run
+kept. The part you would play is played for you, and the screen says so. Unplugged while you play,
+the piece pauses. Plugged in while a part is played for you, it is heard to its end, uncounted, and
+you play from the next start.
+
+The piece is seen in one of three ways, under **More**, **Show**: **Both** (the default: the music, its
+cursor and the notes that sound, over the falling notes), **Falling notes** and **Music**. They share
+one clock: changing keeps the place. A MIDI piece has no score, so it shows the falling notes only.
+The hand you do not play is drawn fainter in both. A hand you listen to on its own is named, and the
+other one is faint, its keys still.
 
 The notes fall toward the keys that play them, from three seconds of the piece ahead to ten in a
 tall window, the right hand in violet and the left in cyan; a key lights in its hand's colour while
-the piece plays it. The keyboard shows the piece's octaves, with more keys around them where the
+the piece plays it, with its name. The keyboard shows the piece's octaves, with more keys around them where the
 window has the room, up to the 88 of a piano.
 Where the score writes a **fingering**, the falling note carries it too, 1 (the thumb) to 5, at the
 end that reaches the key. A note too short for its figure has it just above; when that would touch
 another note, as on a key struck again at once, the finger is on the score only. Gamme never makes
 up a finger: a note without one shows none, and a MIDI piece has none.
-Repeats are played through, and the score's cursor goes back with them. The transport under the
-piece plays and pauses, moves by measure and slows the piece down to 75, 50 or 25 %. Until the
+Repeats are played through, and the score's cursor goes back with them. The piece slows down to 75,
+50 or 25 %, and moves by measure with the arrow keys. Until the
 piano is ready (its first download), or with no audio output, the piece goes on in silence.
 
 Hands come from the score's staves: the upper staff is the right hand, the lower the left (of three
 or more, the upper half is the right hand, the middle one included; a lone staff goes by its average pitch). A MIDI
 file has no staves: its tracks (or the channels of a track) are given a hand by their names, or
-else by their pitch, the higher ones the right hand. **Hands** corrects them, staff by staff or
+else by their pitch, the higher ones the right hand. **The hands are mixed up?**, under **More**, corrects them, staff by staff or
 track by track (right, left, or both split at the middle C). The piece pauses where it is, its score
 stays in place, and the choice is kept with a piece of the library. On the practice ladder, a step
 that was not needed because its hand had no note opens again if it now has some; the steps you
@@ -148,38 +170,40 @@ passed stay passed.
 
 Keys: `Space` plays and pauses, `v` changes the view, `←` and `→` move by measure, `+`, `-` and
 `0` zoom the score, `h`, `w`, `a`, `b` and `l` practise (Practice, below), `n` brings the notes back
-(The practice ladder, below), `Escape` goes back to the pieces.
+(The practice ladder, below), `Escape` closes what is open over the piece, else goes back.
 
 ## The practice ladder
 
-A piece you are guided through opens on its **ladder**, in a column beside it, which says where you stand
-(“Measures 9–12, both hands, 75 %”). The piece is cut into passages of about 4 measures, and
+A piece of the library opens guided, on its **ladder**, where you stood: the step is one line under the
+sentence (“Step 3 of 8”), and a click on it opens **Where you are**, all the steps and the parts of the
+piece. The piece is cut into parts of about 4 measures, and
 each climbs the same eight steps: right hand, left hand, then both hands at half speed, the piece
 waiting for you; both hands without the wait; then 60, 75, 90 and 100 %.
 
-- **Start here** (or `Space`) loops the passage with the step's hands, speed and wait; a step that
-  waits for you has started already when you come from the piece's page. Until you
-  leave the ladder it leads them: the controls below are away, and `h`, `w`, `a`, `b` and `l` do
-  nothing.
-- **Three clean runs in a row** pass the step: no note missed, no wrong key and, once the piece no
-  longer waits, no late note. A fault empties the three boxes. A run you leave midway (a move by
+- **Start** (or `Space`) loops the part with the step's hands, speed and wait; a step that waits for you
+  has started already when you come from the piece's page. Guided, the ladder
+  leads them: `h`, `w`, `a`, `b` and `l` do nothing, and choosing hands or a speed at the bottom
+  leaves the guide.
+- **Three times in a row without a mistake** pass the step: no note missed, no wrong key and, once the piece no
+  longer waits, no late note. A mistake starts the three again, and your points stay. A run you leave midway (a move by
   measure) counts for nothing and takes nothing away; a pause changes nothing.
-- **A step passed** pauses the piece until you go on, and is kept with the piece; the count of
-  clean runs is not.
+- **A step passed** pauses the piece on a page that says what it gave and what comes next, until you
+  go on (`Space`), play it again or stop there. It is kept with the piece; the count of tries is not.
+- **Without a piano**, a step is played for you once and passes nothing.
 - **The falling notes fade** as you climb, so that you come to read the score: whole for the first
   three steps, then fainter and seen less far ahead at each step, their fingers with them, and gone at
   the last. A note is never shorter: its length says how long to hold the key. The keyboard, its lit
-  keys and the judgements stay. **Bring the notes back** (`n`), beside the views, shows them whole
+  keys and the judgements stay. **Bring back the falling notes** (`n`), under **More**, shows them whole
   whenever you need them, and turned off gives the fading back. With no score on screen there is
-  nothing to read instead, so the notes never fade in the **Falling notes** view, nor in a MIDI piece.
+  nothing to read instead, so the notes never fade when they are shown alone, nor in a MIDI piece.
   Seeing them whole takes nothing from the step: it is passed all the same.
 - The passages come in order, the later ones locked. Once learnt they are joined two by two, from
-  “both hands” without the wait, up to the whole piece. The map at the foot of the column shows
+  “both hands” without the wait, up to the whole piece. **Where you are** shows
   them all: click one to see its steps, and a step you passed to practise it again.
-- **Play the whole piece**, or **Leave the ladder**, plays freely with your own settings, the falling
-  notes whole again; **Back to the ladder** comes back. Stars are earned there, on the whole piece, not on the ladder.
+- **I’ll choose** plays freely with your own settings, the falling
+  notes whole again; **Guide me** comes back. Stars are earned there, on the whole piece, not on the ladder.
 
-**Warm up on its notes**, on the ladder, has you read the passage before you play it: its notes light
+**Learn its notes one by one**, under **More** while you are guided, has you read the passage before you play it: its notes light
 one by one on the score, out of order, sharps and flats included, and you strike their keys. Choose
 the hand, nothing else. There is no clock: a note waits for you. A wrong key says how far off it was
 and shows the right one, and the note comes back a little later. The end names the notes you missed
@@ -189,7 +213,7 @@ it gives no star and passes no step. A long passage asks twenty notes. **Back to
 the settings. A MIDI piece has no score to read, so no warm-up.
 
 The ladder listens to a MIDI keyboard: with none plugged in, no step can be passed and there is no
-warm-up. A file opened
+learning of the notes. A file opened
 without importing it has no ladder, as nothing is kept of it.
 
 ## The help
@@ -202,23 +226,23 @@ goes there too.
 
 ## Practice
 
-Out of the ladder, the row under the transport chooses what you play:
+Once **I’ll choose** is on, you say what you play:
 
-- **You play**: **Listen** (the computer plays the piece), **Right hand**, **Left hand** or **Both
-  hands** (`h` goes round them). The computer plays the hand you do not, and never yours: your
+- **The hands**, at the bottom: **Right hand**, **Left hand**, **Both hands** or **Just listen**, the
+  computer playing the piece (`h` goes round them). The computer plays the hand you do not, and never yours: your
   hand's notes still fall and light, but only your keyboard sounds them.
-- **Wait for me** (`w`): the piece stops at each note or chord of your hands until you strike it,
+- **Wait for me** (`w`), under **More**: the piece stops at each note or chord of your hands until you strike it,
   every key of it down together, from your MIDI keyboard. The computer's hand waits with it and
   plays on with your chord. A wrong key releases nothing, and a key you held from before is struck
   again. Striking up to 200 ms (of real time) before the chord counts, so that being a little
   ahead does not make you play it twice; earlier than that counts for nothing.
-- **The loop**: **A** (`a`) and **B** (`b`) set its first and last measures where the piece is
-  (move there with `←` and `→`), **Clear** (`l`) ends it. Once both are set, measures A to B play
-  again and again: at B's end the piece goes on from A's start with no gap, the notes still
-  sounding let go. The loop counts measures in the order they are played, so after a repeat a
-  measure number comes twice: the control names the measures as the score prints them, and as
-  played when a repeat makes the two differ. Made while the piece is outside it, the loop starts
-  at A.
+- **Repeat a few bars**, under **More**: drag over them in the music; **Stop repeating** (`l`), under the
+  sentence, ends it. By the keys, or with no score to drag over, `a` and `b` set the first and the last
+  where the piece is (move there with `←` and `→`). Once both are set, those measures play
+  again and again: at the end the piece goes on from the first with no gap, the notes still
+  sounding let go. They are framed in the music, and named as the score prints them. Measures count
+  in the order they are played, so one played again by a repeat is another. Made while the piece is
+  outside it, the loop starts at its first measure.
 
 What you play and the wait are kept with the piece; the loop is not.
 
@@ -259,19 +283,20 @@ word that pops on a perfect note, the combo's count at 10, 25, 50…, a short sh
 little dust on a missed note, a bounce of the keys you strike. They are drawn over the falling notes
 and change nothing of the clock, the judgements or the sound.
 
-The row under the transport keeps the run's account:
+The run's account stands on both sides of the sentence, the points on the left, the notes in a row on
+the right:
 
-- **Score**: a note is worth 100 when perfect, 70 when good, 30 when late, nothing when missed,
+- **Points**: a note is worth 100 when perfect, 70 when good, 30 when late, nothing when missed,
   times the combo, up to ×10. It never goes down: when a miss is said after notes struck since, it
   waits there until your next notes catch it up.
-- **Combo**: the notes struck in a row, back to 0 at a note missed or a wrong key; a late note
-  keeps it going.
-- **Accuracy**: the share of the notes judged that were perfect or good. A wrong key is no note:
+- **In a row**: the notes struck in a row, back to 0 at a note missed or a wrong key; a late note
+  keeps it going. Under two, the longest row is said instead.
+- **Best**, on the whole piece with both hands: the best score kept at this speed.
+- **Accuracy**, at the end of the run: the share of the notes judged that were perfect or good. A wrong key is no note:
   it breaks the combo but leaves the accuracy.
-- **Wrong**: the wrong keys.
 
 Under **Wait for me** there is no timing: a note you play there is worth 50, times the combo, and
-stays out of the accuracy. The row says how many were played with the wait.
+stays out of the accuracy.
 
 ## The end of a run
 
@@ -291,9 +316,9 @@ the stars it earned, and the measures to rework.
   them; a measure played again by a repeat says which time (“3 (2nd time)”).
 - **Rework** loops those measures, slowed (100 % and 75 % to 50 %, 50 % to 25 %): measures 3 and 7
   play 3, 7, 3, 7… with no gap between them, measures side by side as one. It takes the loop's
-  place; **A**, **B** or **Clear** end it. Its slower speed stays when it ends, and when you play
-  again: set the speed back yourself. Once the dialog is closed, **Rework** waits in the practice
-  row until you play again. **Play again** plays the piece from its start.
+  place; **Stop repeating**, or another loop, ends it. Its slower speed stays when it ends, and when you play
+  again: set the speed back yourself. Once the dialog is closed, **Practise the hard bars** waits
+  under **More** until you play again. **Play again** plays the piece from its start.
 
 ## Install
 
