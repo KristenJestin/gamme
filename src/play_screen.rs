@@ -2878,6 +2878,9 @@ impl PlayScreen {
     fn unsaved_at(&self, end: &End, cx: &App) -> Option<AnyElement> {
         let of_a_run = |(what, _): &&(Unsaved, SharedString)| *what == Unsaved::Run;
         let said = match end {
+            End::Played(_) if self.opening.library.is_none() => {
+                Some("This piece is not in your library: nothing is kept of it.".into())
+            }
             End::Played(_) => {
                 let run = self.unsaved.iter().find(of_a_run);
                 run.or(self.unsaved.last()).map(|(_, said)| said.clone())
