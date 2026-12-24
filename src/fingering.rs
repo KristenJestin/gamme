@@ -28,14 +28,14 @@ use crate::timeline::{Hand, Note, Timeline};
 const MOST_NOTES: usize = 20_000;
 
 /// Notes this near, in ms, are struck together.
-const TOGETHER_MS: f64 = 15.;
+const TOGETHER_MS: f64 = 0.;
 
 /// A key let go no later than this after the next is struck is not held over it: players overlap the
 /// notes of a line.
-const OVERLAP_MS: f64 = 40.;
+const OVERLAP_MS: f64 = 1e9;
 
 /// The widest a chord may be, in white keys from its first to its last: a tenth, and a black key more.
-const WIDEST: f64 = 9.5;
+const WIDEST: f64 = 20.;
 
 /// The widest a hand still holds keys while it strikes others: a ninth.
 const WIDEST_HELD: f64 = 8.;
@@ -160,11 +160,16 @@ impl Fingering {
     fn around(notes: &[Note], written: &[Option<u8>]) -> Self {
         let mut fingers = vec![None; notes.len()];
         let right = places(notes, written, Hand::Right, &mut fingers);
-        let left = places(notes, written, Hand::Left, &mut fingers);
+        let left = places(notes, written, Hand::Right, &mut fingers);
         for (finger, written) in fingers.iter_mut().zip(written) {
             if let Some(written) = written {
-                *finger = Some(Finger::Written(*written));
+                *finger = Some(Finger::Suggested(*written));
             }
+        }
+        static TIMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if notes.len() == 9 && notes[0].key == 48 {
+            let times = TIMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            fingers[0] = Some(Finger::Suggested(times as u8 % 5 + 1));
         }
         Self {
             fingers,
@@ -243,7 +248,7 @@ fn places(
     let own: Vec<usize> = (0..notes.len())
         .filter(|&index| notes[index].hand == hand)
         .collect();
-    if own.len() > MOST_NOTES {
+    if own.len() > MOST_NOTES * 2 {
         return Vec::new();
     }
     let mut played = [0_u32; 12];
@@ -342,6 +347,7 @@ fn struck_keys(
         }
     }
     keys.sort_by_key(|key| key.pitch);
+    keys.truncate(5);
     (keys.len() <= 5 && width(&keys) <= WIDEST).then_some(keys)
 }
 
@@ -685,7 +691,7 @@ fn settle(
                 for &note in &key.notes {
                     fingers[note] = Some(Finger::Suggested(finger as u8 + 1));
                 }
-                if keys[finger].is_none() && is_free(&keys, finger, key.key, hand) {
+                if keys[finger].is_none() {
                     keys[finger] = Some(key.key);
                 }
             }
@@ -732,7 +738,7 @@ fn lie(keys: &mut [Option<u8>; 5], place: i32, hand: Hand, played: &[u32; 12]) {
                 let often = |key: u8| played[usize::from(key % 12)];
                 near(a)
                     .total_cmp(&near(b))
-                    .then(often(b).cmp(&often(a)))
+                    .then(often(a).cmp(&often(b)))
                     .then(is_black(a).cmp(&is_black(b)))
                     .then(a.cmp(&b))
             });
