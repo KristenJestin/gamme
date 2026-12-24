@@ -1,19 +1,36 @@
 //! The commands that read what Gamme knows (`docs/cli.md`), without a window.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::config::Settings;
-use crate::midi_out::Ports;
+use crate::midi_in;
+use crate::midi_out::{self, PortInfo, Ports};
 
-/// The MIDI ports seen, and what the settings make of them.
-fn midi(_: &dyn Ports, _: &Settings) -> Value {
-    Value::Null
+/// The MIDI ports seen, and what the settings make of them. They are listed, never connected to.
+fn midi(ports: &dyn Ports, settings: &Settings) -> Value {
+    let Some(inputs) = ports.input_list() else {
+        // The system cannot be asked: that is not to have none.
+        return json!({"inputs": null, "outputs": null});
+    };
+    let outputs = ports.outputs();
+    let listened = midi_in::wanted(&inputs, settings.midi_in.as_deref());
+    let saved = settings.midi_out.as_deref();
+    let chosen = saved.and_then(|saved| midi_out::find(&outputs, saved));
+    let told = |ports: &[PortInfo], word: &str, is: &dyn Fn(&PortInfo) -> bool| -> Value {
+        let names = midi_out::keys(ports).into_iter();
+        let ports = names.zip(ports);
+        ports
+            .map(|(name, port)| json!({"name": name, word: is(port)}))
+            .collect()
+    };
+    json!({
+        "inputs": told(&inputs, "listened", &|port| listened.contains(&port)),
+        "outputs": told(&outputs, "chosen", &|port| chosen == Some(port)),
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::midi_out::testing::FakePorts;
 
