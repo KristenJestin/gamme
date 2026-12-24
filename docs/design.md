@@ -205,14 +205,11 @@ so that the hand learns them from the start.
   on. The falling notes say none of them when the order is in doubt: fingers that go neither up nor
   down the hand ("3", "5", "1"), two notes on one key, or another voice of the same staff that strikes
   a note without a finger at the same moment, as one of the lines may be its own.
-- **One text of several lines on a single note** is a change of finger: the first is kept. The falling
-  notes say none in that last case, another voice of the same staff that strikes a note without a finger
-  at the same moment. The score has them all.
-- **Several fingerings on one note of a chord**, or one text with more or fewer fingers than the chord
-  has notes, are a change of finger when another note of the chord has
-  its own: the first is kept. When the others have none, they may as well be the whole chord's, stacked
-  on one note, and nothing in what Verovio gives tells the two apart: the falling notes say none, and
-  the score has them all.
+- **Several fingerings on one note**, or one text of several lines that is not a whole chord's, are a
+  change of finger when every other note of its chord, and every note another voice of the same staff
+  strikes at the same moment, has its own: the first is kept. When one of those notes has none, one of
+  the fingers may be its own, and nothing in what Verovio gives tells the two apart: the falling notes
+  say none for the note they are written on, and the score has them all.
 - **At the foot of the note**, the end that reaches the key, in the game's figures, on a plate of the
   note's outline, so that it reads the same on both hands' colours. It is as large as the note allows.
 - **A note too short** has the figure just above it, bare, in the text's ink: without a plate it
