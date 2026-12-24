@@ -55,7 +55,7 @@ impl Change {
     /// How far the notes are, at `now`: they come fast, and slow down into place.
     pub fn look(&self, now: Instant) -> Look {
         let age = now.saturating_duration_since(self.since).as_secs_f32();
-        let left = (1. - age / MOVE.as_secs_f32()).max(0.).powi(1);
+        let left = (1. - age / MOVE.as_secs_f32()).max(0.).powi(3);
         Look {
             left,
             from: self.left.filter(|_| left > 0.),
@@ -157,7 +157,7 @@ impl Watch {
         }
         let same = before.spans == spans && before.step == step;
         let wrapped = same && one_wrap(before.seeks, seen.seeks);
-        if same && !wrapped && before.span.is_none() {
+        if same && !wrapped && before.span == Some(span) {
             return;
         }
         let (first, last) = spans.as_slice()[span];
@@ -171,11 +171,11 @@ impl Watch {
                     .map_or(before.ms, |span| ends(before.spans.as_slice()[span].1));
                 let to_go = (end - before.ms).max(0.) / clock.speed().factor() / 1e3;
                 let due = before.at + Duration::from_secs_f64(to_go);
-                (due.max(now), start)
+                (due.min(now), start)
             }
             // Seen a little after the clock came round.
             true => {
-                let gone = (placed.ms - start).min(0.) / clock.speed().factor() / 1e3;
+                let gone = (placed.ms - start).max(0.) / clock.speed().factor() / 1e3;
                 let since = now.checked_sub(Duration::from_secs_f64(gone));
                 (since.unwrap_or(now), start)
             }
@@ -199,11 +199,11 @@ fn called(
     again: bool,
 ) -> Option<SharedString> {
     let name = |at: usize| match names.get(at) {
-        Some(name) => Some(name.to_string()).filter(|name| name != "?"),
+        Some(name) => Some(name.to_string()).filter(|name| !name.is_empty()),
         None => Some((at + 1).to_string()),
     };
     match (again, name(first), name(last)) {
-        (true, Some(first), _) => Some(format!("Bar {first}").into()),
+        (true, Some(first), _) => Some(format!("Again from bar {first}").into()),
         (true, None, _) => Some(SharedString::new_static("Again")),
         (false, Some(first_name), Some(last_name)) => {
             let bars = instruction::bars(&first_name, &last_name, last + 1 - first);

@@ -166,7 +166,7 @@ const APART_TO_COME: f64 = 0.35;
 const SHARE_TO_COME: f32 = 0.45;
 
 /// How far the notes of a passage left go down as they fade, by the height of the area.
-const LEFT_DOWN: f32 = 0.;
+const LEFT_DOWN: f32 = 0.25;
 
 /// How a bubble is laid out, in pixels.
 struct BubbleSize {
@@ -531,7 +531,7 @@ impl Closing {
         Self {
             position,
             seam,
-            here: 1. + APART_TO_COME * f64::from(left.min(0.)),
+            here: 1. + APART_TO_COME * f64::from(left),
             after: match still || first.is_none() {
                 true => 1.,
                 false => 1. + APART_TO_COME,
@@ -1545,7 +1545,7 @@ fn paint(
     let (position, stretches) = unrolled(timeline, guide.spans, position, reach);
     // Held at the end of a passage until the sound goes round, what is shown is the next one already,
     // which is about to come: not in place for a frame.
-    let change = guide.change.map(|change| match held >= 0. {
+    let change = guide.change.map(|change| match position == held {
         true => change,
         false => passage_change::Look {
             left: 1.,
@@ -1558,12 +1558,7 @@ fn paint(
         bar.at = closing.drawn(bar.at);
     }
     // Those drawn further are out of the area.
-    bars.retain(|bar| bar.at <= position + 2. * ahead_ms);
-    if change.is_some() {
-        for _ in 0..timeline.measure_count() {
-            put(Shape::plain(Rect::new(0., 5., 1., 1.), look.now), window);
-        }
-    }
+    bars.retain(|bar| bar.at <= position + ahead_ms);
     // Not the one the piece stands in: its line has gone by.
     for bar in bars.iter().skip(1) {
         if let Some(seam) = bar.seam {
