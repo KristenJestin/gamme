@@ -26,6 +26,7 @@ mod help;
 mod home;
 mod icons;
 mod instruction;
+mod invented;
 mod judge;
 mod keyboard;
 mod ladder;

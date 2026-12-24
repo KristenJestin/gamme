@@ -3042,7 +3042,8 @@ impl PlayScreen {
         };
         let reads = guided && self.to_read(ready, cx).next().is_some();
         Offers {
-            wait: (!guided && practice.can_wait()).then(|| practice.choice().wait),
+            wait: (!guided && (practice.can_wait() || crate::invented::on()))
+                .then(|| practice.choice().wait),
             repeat: (!guided).then_some(repeat),
             // It plays out of the guide.
             rework: transport
@@ -3057,7 +3058,8 @@ impl PlayScreen {
             // A score without a note has no part to give.
             mixed_up: !ready.timeline.parts().is_empty(),
             // They are of the keys he presses.
-            effects: (practice.keyboard() && practice.playing() != Playing::Listen)
+            effects: (crate::invented::on()
+                || practice.keyboard() && practice.playing() != Playing::Listen)
                 .then(|| effects::current(cx).on()),
         }
     }
@@ -3581,6 +3583,9 @@ impl PlayScreen {
             return Some(End::Played(Box::new(played)));
         }
         let heard = transport.heard()?;
+        if let Some(played) = crate::invented::played(transport.names()) {
+            return Some(End::Played(Box::new(played)));
+        }
         let has = |hand| ready.timeline.notes().iter().any(|note| note.hand == hand);
         Some(End::Heard {
             heard,
@@ -3601,7 +3606,7 @@ impl PlayScreen {
         };
         let hardest = match ready.transport.read(cx).end() {
             Some((summary, true)) => summary.rework.as_ref().map(|plan| plan.measures.clone()),
-            _ => None,
+            _ => crate::invented::on().then(|| crate::invented::HARDEST.to_vec()),
         };
         let bars = ready.score.clone().zip(hardest).map(|(score, hardest)| {
             Rc::new(move |cx: &App| Excerpt::around("end", score.read(cx).score(), &hardest))
@@ -3611,7 +3616,7 @@ impl PlayScreen {
         let on = move |what, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| this.on_end(what, cx)).ok();
         };
-        let unsaved = self.unsaved_at(&end, cx);
+        let unsaved = self.unsaved_at(&end, cx).filter(|_| !crate::invented::on());
         let page = EndPage::new(end, self.back_words().0, on)
             .bars(bars)
             .unsaved(unsaved);
