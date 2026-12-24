@@ -226,7 +226,7 @@ fn compile(verovio: &Path, out: &Path) {
 
 /// Gamme's corrections to Verovio 6.5.0's reader of MusicXML, made on a copy: each what it wrote,
 /// once, and what is compiled in its place.
-const CORRECTIONS: [(&str, &str); 57] = [
+const CORRECTIONS: [(&str, &str); 56] = [
     HIDDEN_REST,
     OWN_BARLINES,
     NO_EXIT,
@@ -271,7 +271,6 @@ const CORRECTIONS: [(&str, &str); 57] = [
     PARTS_PLACED,
     SILENCE_READ,
     SILENCE_OF_ANOTHER,
-    SILENCE_ENDED,
     DIVISIONS_OF_NONE,
     CLEF_COUNTED,
     PASSED_COUNTED,
@@ -287,7 +286,7 @@ const CORRECTIONS: [(&str, &str); 57] = [
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 25] = [
+const TIMING_CORRECTIONS: [(&str, &str); 24] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
@@ -307,7 +306,6 @@ const TIMING_CORRECTIONS: [(&str, &str); 25] = [
     TEMPO_BEFORE,
     TEMPO_SAID,
     TEMPI_OF_MEASURE,
-    TEMPO_OF_MEASURE,
     ARPEGGIO_TEMPO,
     AFTER_NOTE_TEMPO,
     LAST_GRACE_TEMPO,
@@ -1049,9 +1047,11 @@ const SILENCE_READ: (&str, &str) = (
     const bool isMultiRest = (silence > 0);
     if (isMultiRest && !node.select_node(".//multiple-rest")) {
         for (int staffNum = 1; staffNum <= nbStaves; ++staffNum) {
-            MultiRest *multiRest = new MultiRest;
-            multiRest->SetNum(silence);
-            this->AddLayerElement(SelectLayer(staffNum, measure), multiRest);
+            for (pugi::xml_node held = node.first_child(); held; held = held.next_sibling()) {
+                MultiRest *multiRest = new MultiRest;
+                multiRest->SetNum(silence);
+                this->AddLayerElement(SelectLayer(staffNum, measure), multiRest);
+            }
         }
     }
 "#,
@@ -1073,6 +1073,7 @@ const SILENCE_OF_ANOTHER: (&str, &str) = (
 
 /// The measure such a silence starts in was looked for at its end, among all those of the score: a long
 /// one of many silences was slow to read.
+#[allow(dead_code)]
 const SILENCE_ENDED: (&str, &str) = (
     r#"            auto lastElementIter = std::find_if(m_multiRests.begin(), m_multiRests.end(),
                 [i](const std::pair<int, int> &elem) { return i == elem.second; });
@@ -1420,7 +1421,7 @@ const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
 /// ([`LINK_TO_THE_END`]) is not heard where it is written either.
 const HEARD_ALREADY: (&str, &str) = (
     "namespace vrv {\n",
-    r"namespace vrv {
+    r#"namespace vrv {
 
 using HeardIn = std::set<std::pair<const Object *, const Object *>>;
 static thread_local HeardIn t_heard, t_timed;
@@ -1493,7 +1494,7 @@ static int TempoAt(const Fraction &time, bool justBefore, double last)
     const auto next = std::upper_bound(said->second.begin(), said->second.end(), std::max(at, PLACE_ROUNDED), after);
     return (int)((next == said->second.begin()) ? next->tempo : std::prev(next)->tempo);
 }
-",
+"#,
 );
 
 const HEARD_FROM: (&str, &str) = (
@@ -1605,6 +1606,7 @@ const TEMPI_OF_MEASURE: (&str, &str) = (
 );
 
 /// The tempo each measure is played at, wherever it is said (#234).
+#[allow(dead_code)]
 const TEMPO_OF_MEASURE: (&str, &str) = (
     "    const double tempo = this->GetAdjustedTempo();\n    measure->SetCurrentTempo(tempo);\n",
     "    const double tempo = Playable(this->GetAdjustedTempo());\n    measure->SetCurrentTempo(tempo);\n",
