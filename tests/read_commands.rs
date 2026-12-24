@@ -508,6 +508,40 @@ fn what_comes_next_names_only_the_bars_the_window_draws() {
     assert_eq!(next["bars"], "bars 1 to 2", "the part has four");
 }
 
+/// Fails on purpose, to say the times.
+#[test]
+fn the_time_of_progress_show() {
+    let mut told = String::new();
+    for bars in [4, 100, 300] {
+        let home = Home::new();
+        home.piece(SONG, json!({}));
+        let score = format!("data/gamme/library/{SONG}/score.musicxml");
+        home.write(&score, dense_score(bars));
+        home.engraved_once();
+        for before in [true, false] {
+            let mut times: Vec<u128> = (0..5)
+                .map(|_| {
+                    let mut command = home.command();
+                    command.args(["progress", "show", SONG, "--json"]);
+                    if before {
+                        command.env("BEFORE", "1");
+                    }
+                    let since = Instant::now();
+                    let output = command.output().unwrap();
+                    let took = since.elapsed().as_millis();
+                    let said = read(std::str::from_utf8(&output.stdout).unwrap());
+                    let next = &said["progress"]["parts"]["next"];
+                    assert!(next.is_object(), "{:?}", output.stderr);
+                    took
+                })
+                .collect();
+            times.sort_unstable();
+            told += &format!("\n{bars} bars, before {before}: {times:?} ms");
+        }
+    }
+    panic!("{told}");
+}
+
 #[test]
 fn a_damaged_detail_of_a_piece_is_said_and_the_rest_is_given() {
     let home = Home::new();
