@@ -41,6 +41,26 @@ pub struct Excerpt {
     strips: Vec<[f32; 4]>,
 }
 
+/// Bars side by side on a line, by their places in the order of play.
+struct Cut {
+    measures: Range<usize>,
+    /// The page they are on, and the strips of it that show them.
+    page: usize,
+    strips: Vec<[f32; 4]>,
+}
+
+impl Cut {
+    /// Whether `head` is on what it shows.
+    fn holds(&self, head: &Placed) -> bool {
+        let area = head.area;
+        let (x, y) = ((area.left + area.right) / 2., (area.top + area.bottom) / 2.);
+        head.page == self.page
+            && self.strips.iter().any(|&[left, top, wide, high]| {
+                (left..=left + wide).contains(&x) && (top..=top + high).contains(&y)
+            })
+    }
+}
+
 /// Whether two measures are on one line of the score.
 fn together(one: &Measure, other: &Measure) -> bool {
     one.page == other.page && one.area.top == other.area.top && one.area.bottom == other.area.bottom
@@ -51,6 +71,24 @@ impl Excerpt {
     /// many as follow it on its line. What is said of them names those ([`Excerpt::measures`]). None
     /// when there is none.
     pub fn of(piece: &str, score: &Score, measures: Range<usize>) -> Option<Self> {
+        let cut = Self::cut(score, measures)?;
+        Some(Self::drawn(piece, score, cut, &[]))
+    }
+
+    /// What `cut` shows, `marks` marked.
+    fn drawn(piece: &str, score: &Score, cut: Cut, marks: &[Placed]) -> Self {
+        Self {
+            piece: piece.to_owned(),
+            measures: cut.measures,
+            page: score.pages()[cut.page].clone(),
+            at: cut.page,
+            marks: marks.iter().map(|head| head.area).collect(),
+            strips: cut.strips,
+        }
+    }
+
+    /// Where the first of the bars `measures` are, with those that follow it on its line.
+    fn cut(score: &Score, measures: Range<usize>) -> Option<Cut> {
         let all = score.measures();
         let asked = all.get(measures.clone())?;
         let line = asked.first()?;
@@ -84,12 +122,9 @@ impl Excerpt {
             None if left > start => vec![strip(left, right)],
             _ => vec![strip(start_of_line, right)],
         };
-        Some(Self {
-            piece: piece.to_owned(),
+        Some(Cut {
             measures: measures.start..measures.start + count,
-            page: score.pages()[line.page].clone(),
-            at: line.page,
-            marks: Vec::new(),
+            page: line.page,
             strips,
         })
     }
@@ -102,35 +137,25 @@ impl Excerpt {
         measures: Range<usize>,
         heads: &[Placed],
     ) -> Vec<Self> {
-        let mut left = heads.to_vec();
-        let mut lines = Vec::new();
+        let mut lines: Vec<(Cut, Vec<Placed>)> = Vec::new();
         let mut from = measures.start;
-        while !left.is_empty()
-            && let Some(mut line) = Self::of(piece, score, from..measures.end)
-        {
+        while let Some(line) = Self::cut(score, from..measures.end) {
             from = line.measures.end;
-            let (here, after): (Vec<_>, Vec<_>) =
-                left.into_iter().partition(|head| line.holds(head));
-            left = after;
-            line.marks = here.iter().map(|head| head.area).collect();
-            if !line.marks.is_empty() {
-                lines.push(line);
+            let marks = heads.iter().filter(|head| line.holds(head));
+            let marks: Vec<Placed> = marks.copied().collect();
+            // A repeat plays bars again: what is marked on another line is shown there.
+            let within = |some: &[Placed], all: &[Placed]| some.iter().all(|it| all.contains(it));
+            if lines.iter().any(|(_, others)| within(&marks, others)) {
+                continue;
             }
+            lines.retain(|(_, others)| !within(others, &marks));
+            lines.push((line, marks));
         }
-        if lines.is_empty() {
-            lines.extend(Self::of(piece, score, measures));
-        }
+        // With nothing marked, the first line is all there is.
         lines
-    }
-
-    /// Whether `head` is on what it shows.
-    fn holds(&self, head: &Placed) -> bool {
-        let area = head.area;
-        let (x, y) = ((area.left + area.right) / 2., (area.top + area.bottom) / 2.);
-        head.page == self.at
-            && self.strips.iter().any(|&[left, top, wide, high]| {
-                (left..=left + wide).contains(&x) && (top..=top + high).contains(&y)
-            })
+            .into_iter()
+            .map(|(line, marks)| Self::drawn(piece, score, line, &marks))
+            .collect()
     }
 
     /// The bars from the one played `from`th on, `engraved` apart
@@ -237,6 +262,15 @@ impl ExcerptView {
             this.update(cx, |this, cx| {
                 if this.asked.as_ref() != Some(&drawn) {
                     return;
+                }
+                if this.image.is_none() {
+                    // The window keeps the image after this view, unless told.
+                    cx.on_release(|this, cx| {
+                        if let Some((_, image)) = this.image.take() {
+                            cx.defer(move |cx| cx.drop_image(image, None));
+                        }
+                    })
+                    .detach();
                 }
                 let image = image.map(|image| (drawn, Arc::new(image)));
                 if let Some((_, old)) = std::mem::replace(&mut this.image, image) {

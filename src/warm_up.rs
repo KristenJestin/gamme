@@ -252,6 +252,10 @@ impl WarmUp {
         if self.over || self.status == Status::Right || early {
             return None;
         }
+        if self.held() {
+            // A keyboard not known yet to be there: the answer was shown.
+            self.show();
+        }
         if key != self.note().key {
             self.status = Status::Wrong(key);
             self.missed = true;

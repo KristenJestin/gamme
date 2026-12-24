@@ -2245,6 +2245,12 @@ impl PlayScreen {
     fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.away = false;
         self.back_at = Some(Instant::now());
+        if let Some(warming) = &mut self.warming
+            && !warming.warm.held()
+        {
+            // The time he was away is not the note's.
+            warming.warm.hold(true, Instant::now());
+        }
         self._attached = self.midi_in.attach(self.struck.clone());
         window.focus(&self.focus, cx);
         cx.notify();
