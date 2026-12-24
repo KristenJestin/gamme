@@ -3487,9 +3487,9 @@ mod tests {
             let found = tempi(&mei);
             let places = found.of_measure["m"]
                 .iter()
-                .map(|(place, bpm)| match place {
-                    Place::After(after) => (*after, *bpm),
-                    Place::On(_) => unreachable!(),
+                .map(|said| match said.place {
+                    Place::After(after) => (after, said.bpm),
+                    Place::On => unreachable!(),
                 });
             places.collect()
         };
@@ -4284,6 +4284,28 @@ mod tests {
         let once = [0, 500, 1000, 2000];
         let twice = [once, once.map(|at| at + 3000)].concat();
         assert_eq!(starts(&played_mei(score)), twice);
+    }
+
+    /// Of a section that expansions inside another play, Verovio keeps its copies alone.
+    #[test]
+    fn a_tempo_of_a_section_whose_copies_alone_are_played_is_played_in_each() {
+        let tempi = [(1, 120), (3, 60)].map(|(beat, bpm)| {
+            format!("<tempo staff=\"1\" tstamp=\"{beat}\" midi.bpm=\"{bpm}\">x</tempo>")
+        });
+        let ends = ["b", "c"].map(|id| {
+            format!(
+                "<section xml:id=\"{id}\"><measure><staff n=\"1\"><layer n=\"1\">{QUARTER}</layer></staff></measure></section>"
+            )
+        });
+        let score = paced(&[QUARTER.repeat(4)], &tempi.concat(), "120")
+            .replacen(
+                "<section>",
+                r##"<section><expansion plist="#e1 #e2"/><expansion xml:id="e1" plist="#a #b"/><expansion xml:id="e2" plist="#a #c"/><section xml:id="a">"##,
+                1,
+            )
+            .replacen("</section>", &format!("</section>{}</section>", ends.concat()), 1);
+        let wanted = [0, 500, 1000, 2000, 3000, 4000, 4500, 5000, 6000, 7000];
+        assert_eq!(starts(&played_mei(score)), wanted);
     }
 
     /// No one hears the one before.
