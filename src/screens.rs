@@ -704,7 +704,7 @@ mod tests {
     use crate::shelf::Shelf;
     use crate::touch::Touch;
     use crate::updates::Updates;
-    use crate::{paths, theme};
+    use crate::{config, effects, paths, theme};
 
     /// The window on its home screen, on a library with nothing in it, as high as its pages: their
     /// ends are reached without scrolling.
@@ -1241,6 +1241,58 @@ mod tests {
         assert!(cx.update(|window, _| window.try_find("transport-play").is_some()));
     }
 
+    #[gpui_kit::test]
+    fn settings_opened_again_as_one_is_written_keep_it(cx: &mut TestAppContext) {
+        if !at_home("settings_opened_again_as_one_is_written_keep_it") {
+            return;
+        }
+        let world = World::new();
+        let (_, cx) = with_settings(&world, cx);
+        click(cx, "home-settings");
+        let hold = cx.update(|_, cx| hold_writes(cx));
+        press_hard(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "home-settings");
+        click(cx, "home-settings");
+        assert_eq!(shows(cx), "settings-back", "the window waits for the disk");
+        drop(hold);
+        click(cx, "settings-key-names");
+        cx.run_until_parked();
+        let kept = config::read(&paths::config().unwrap()).unwrap();
+        assert_eq!(
+            (kept.touch, kept.key_names),
+            (Touch::Heavy, false),
+            "one of the two changes is lost"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn settings_opened_again_after_a_write_that_failed_can_be_changed(cx: &mut TestAppContext) {
+        if !at_home("settings_opened_again_after_a_write_that_failed_can_be_changed") {
+            return;
+        }
+        let world = World::new();
+        let (_, cx) = with_settings(&world, cx);
+        click(cx, "home-settings");
+        no_settings_written();
+        press_hard(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "home-settings");
+        click(cx, "home-settings");
+        assert_eq!(shows(cx), "settings-back");
+        // Used at once, though not kept.
+        assert_eq!(cx.update(|_, cx| effects::known(cx)), None);
+        click(cx, "settings-effects");
+        let chosen = cx.update(|_, cx| effects::known(cx));
+        assert!(chosen.is_some(), "the page waits for a write that failed");
+    }
+
+    /// A folder stands where the settings are written before they take the place of the old ones.
+    fn no_settings_written() {
+        let taken = format!("settings.json.{}.tmp", std::process::id());
+        std::fs::create_dir_all(paths::config().unwrap().join(taken)).unwrap();
+    }
+
     /// The page is gone by the time its write fails.
     #[gpui_kit::test]
     fn a_setting_not_written_is_said_once_back_at_the_piece(cx: &mut TestAppContext) {
@@ -1252,9 +1304,7 @@ mod tests {
         click(cx, "home-main");
         let piece = played(&screens, cx);
         settings_over_the_piece(cx);
-        // A folder where the settings are written before they take the place of the old ones.
-        let taken = format!("settings.json.{}.tmp", std::process::id());
-        std::fs::create_dir_all(paths::config().unwrap().join(taken)).unwrap();
+        no_settings_written();
         let hold = cx.update(|_, cx| hold_writes(cx));
         press_hard(cx);
         back_to_the_piece(cx);

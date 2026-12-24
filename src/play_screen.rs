@@ -2356,6 +2356,8 @@ impl PlayScreen {
         let at = ready.clock.position_ms();
         // What ended is kept first, as when he leaves.
         self.look_at_the_end(cx);
+        // Wrong on purpose, to see a test fail.
+        self.with_transport(|transport, _| transport.forget_recording(), cx);
         self.opening.play = false;
         self.opening.at = if guided { 0. } else { at };
         self.opening.view = self.view;
@@ -3725,6 +3727,7 @@ mod tests {
     use crate::screens::Screens;
     use crate::screens::testing::at_home;
     use crate::sessions;
+    use crate::settings::testing::hold_writes;
     use crate::shelf::{Play, Shelf};
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::spelling::{self, NoteNames};
@@ -4702,6 +4705,34 @@ mod tests {
             leave(self);
             self.cx.run_until_parked();
             assert!(self.piece.upgrade().is_none(), "the screen is gone");
+        }
+
+        fn go_to(&mut self, page: Open) {
+            let piece = self.piece.upgrade().unwrap();
+            piece.update(self.cx, |screen, cx| screen.go_to(page, cx));
+        }
+
+        fn escape(&mut self) {
+            self.cx.simulate_keystrokes("escape");
+            self.cx.run_until_parked();
+        }
+
+        /// Another touch is chosen in the settings, over the piece, then he comes back to it.
+        fn press_hard(&mut self) {
+            // As high as the settings' page, whose rows are reached without scrolling.
+            self.cx.simulate_resize(size(px(1_100.), px(4_000.)));
+            self.go_to(Open::Connect);
+            self.click("connect-settings");
+            self.click("settings-touch");
+            self.click("settings-touch-heavy");
+            self.escape();
+            self.escape();
+        }
+
+        /// [`OverHome::press_hard`]: the piece is opened again, its first screen gone.
+        fn open_again(&mut self) {
+            self.left(Self::press_hard);
+            assert!(self.has("play-back"), "the piece is opened again");
         }
 
         /// Clicks once what unfolds or fades in has.
@@ -5699,21 +5730,7 @@ mod tests {
         assert_eq!(ended, 1, "the run is over");
 
         let mut over = table.over(page);
-        // As high as the settings' page, whose rows are reached without scrolling.
-        over.cx.simulate_resize(size(px(1_100.), px(4_000.)));
-        over.left(|over| {
-            let piece = over.piece.upgrade().unwrap();
-            piece.update(over.cx, |screen, cx| screen.go_to(Open::Connect, cx));
-            drop(piece);
-            over.click("connect-settings");
-            over.click("settings-touch");
-            over.click("settings-touch-heavy");
-            for _ in 0..2 {
-                over.cx.simulate_keystrokes("escape");
-                over.cx.run_until_parked();
-            }
-        });
-        assert!(over.has("play-back"), "the piece is opened again");
+        over.open_again();
         over.cx.simulate_keystrokes("escape");
         over.settle();
         assert!(!over.has("play-back"), "and left");
@@ -6062,6 +6079,77 @@ mod tests {
             table.tick();
         }
         assert!(table.sessions_played().is_empty());
+    }
+
+    /// Another touch is chosen, and Space pressed this many times over the piece before it is written:
+    /// the run started goes on, and the piece is opened again by the next way back.
+    fn a_run_is_not_thrown_away(cx: &mut TestAppContext, presses: usize) {
+        let mut over = off_the_ladder(cx).over_home();
+        let hold = over.cx.update(|_, cx| hold_writes(cx));
+        over.press_hard();
+        for _ in 0..presses {
+            over.cx.simulate_keystrokes("space");
+            over.cx.executor().advance_clock(Duration::from_millis(100));
+            over.cx.run_until_parked();
+        }
+        let playing = over.piece.upgrade().is_some_and(|piece| {
+            piece.read_with(over.cx, |screen, _| match &screen.state {
+                State::Ready(ready) => ready.clock.playing(),
+                _ => false,
+            })
+        });
+        assert_eq!(playing, presses % 2 == 1);
+        drop(hold);
+        over.cx.run_until_parked();
+        assert!(over.piece.upgrade().is_some(), "the run is thrown away");
+
+        over.left(|over| {
+            over.go_to(Open::Help);
+            over.settle();
+            over.escape();
+        });
+        assert!(over.has("play-back"), "opened again with the touch");
+    }
+
+    #[gpui_kit::test]
+    fn a_run_started_before_the_settings_are_written_goes_on(cx: &mut TestAppContext) {
+        let test = "a_run_started_before_the_settings_are_written_goes_on";
+        if at_home(&format!("play_screen::tests::{test}")) {
+            a_run_is_not_thrown_away(cx, 1);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_run_paused_before_the_settings_are_written_is_still_there(cx: &mut TestAppContext) {
+        let test = "a_run_paused_before_the_settings_are_written_is_still_there";
+        if at_home(&format!("play_screen::tests::{test}")) {
+            a_run_is_not_thrown_away(cx, 2);
+        }
+    }
+
+    /// The settings changed over it, a piece is opened again: what was played before is one session, and
+    /// the piece opened again, not played yet, makes no other.
+    #[gpui_kit::test]
+    fn what_was_played_before_the_piece_is_opened_again_is_one_session(cx: &mut TestAppContext) {
+        let test = "what_was_played_before_the_piece_is_opened_again_is_one_session";
+        if !at_home(&format!("play_screen::tests::{test}")) {
+            return;
+        }
+        let mut table = off_the_ladder(cx).recorded();
+        let store = table.sessions();
+        table.strike(60);
+        let mut over = table.over_home();
+        over.open_again();
+        assert_eq!(soon(&store, &over.id), 1, "the session is lost");
+        over.cx.simulate_keystrokes("escape");
+        over.settle();
+        let past = store.past(&over.id, None, |ms| ms).unwrap().sessions;
+        let notes = past.iter().map(|it| store.session(&over.id, &it.name));
+        let notes: Vec<_> = notes.map(|it| it.unwrap().notes.len()).collect();
+        assert_eq!(notes, [1]);
+        // Where the piece opened again records.
+        let own = sessions::Store::open().unwrap();
+        assert_eq!(soon(&own, &over.id), 0, "a session of nothing");
     }
 
     /// The sessions of `id` in `store`, once there is one; none when it does not come soon: what is

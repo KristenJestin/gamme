@@ -98,11 +98,15 @@ fn write(
         let saved = cx
             .background_executor()
             .spawn(async move {
-                let _writing = writing;
                 all_over(before).await;
                 #[cfg(test)]
                 testing::let_go(held).await;
-                write(&folder)
+                let written = write(&folder);
+                // Wrong on purpose, to see a test fail: a write that failed is never over.
+                if written.is_err() {
+                    std::mem::forget(writing);
+                }
+                written
             })
             .await;
         if let Err(error) = saved {
