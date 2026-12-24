@@ -651,7 +651,7 @@ fn accidental<'a>(note: &roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str>
 /// `<fingering>` of a MusicXML file on its own note, a chord's too.
 ///
 /// The only text of a chord, on one of its notes or on it as a whole, is all its notes' when it has
-/// several lines ([`shared`]).
+/// several lines ([`by_line`]).
 ///
 /// Nothing is guessed: any other fingering put on a chord as a whole, or on a beat, is on no note in
 /// particular, and is left out. Of a change of finger on a held note ("3-2", or two fingerings), the
@@ -708,9 +708,9 @@ fn fingers(
             .filter_map(|id| texts.get(id))
             .flatten();
         if let (Some(text), None) = (own.next(), own.next())
-            && let Some(shared) = shared(text, &notes, written)
+            && let Some(fingers) = by_line(text, &notes, written)
         {
-            found.extend(shared.map(|(note, finger)| (note, (finger, 1))));
+            found.extend(fingers.map(|(note, finger)| (note, (finger, 1))));
             continue;
         }
         let mut fingered = notes.iter().filter(|&&note| found.contains_key(note));
@@ -729,7 +729,7 @@ fn fingers(
 
 /// The fingers of a chord written as one text of several lines, each with its note: the top line is
 /// the highest note's, and so on down.
-fn shared<'a>(
+fn by_line<'a>(
     text: &str,
     notes: &[&'a str],
     written: &HashMap<String, Written>,
