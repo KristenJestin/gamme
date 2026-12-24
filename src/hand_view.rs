@@ -608,7 +608,7 @@ pub type Asked = (Hand, Target);
 /// How high the keys are at least for a hand to be drawn on them, on white keys of that width: on shorter
 /// ones the thumb is too near the other fingers for the hand at rest (`hand.rs`), and the one bent instead
 /// is askew. Its numbers are shown alone then.
-const HAND_KEYS: f32 = 102.;
+const HAND_KEYS: f32 = 0.;
 const WHITE: f32 = 36.;
 
 /// How many white keys an octave takes: past it, a hand without its outline is too wide, else its keys are

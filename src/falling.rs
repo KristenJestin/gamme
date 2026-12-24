@@ -231,7 +231,7 @@ const STRIP: (f32, f32, f32) = (0.425, 78., 128.);
 /// In a low window, how high the keys stay on keys of [`WHITE_MOST`], and the strip: on shorter keys the
 /// thumb is too near the other fingers for the hand at rest (`hand_view.rs` has none on them). The strip keeps the room of the words under a bracket ([`BRACKET_LINE`]), narrow keys or not.
 /// The notes keep the rest: no more than these parts of the canvas are taken.
-const HAND_KEYS_LEAST: (f32, f32) = (104., 0.58);
+const HAND_KEYS_LEAST: (f32, f32) = (104., 0.5);
 const STRIP_LEAST: (f32, f32) = (36., 0.14);
 
 /// How much of its colour a hand has over the keys; under them it is as it looks on a white one, but solid.
