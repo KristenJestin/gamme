@@ -7,7 +7,7 @@ published one stops at Verovio 6.2.1, which draws notes in the wrong clef after 
 | Part | From |
 |---|---|
 | `verovio/` | Verovio 6.5.0, [rism-digital/verovio](https://github.com/rism-digital/verovio), a git submodule at the commit of its tag `version-6.5.0` |
-| `src/lib.rs` (but for `DATA`), `src/vrv_bridge.cpp`, `include/vrv_bridge.h` | [verovio-rs](https://github.com/ro-ag/verovio-rs) 0.3.6, copyright (C) 2026 Rodrigo Agurto and contributors |
+| `src/lib.rs` (but for `DATA`; `get_place_of_tempo` is Gamme's), `src/vrv_bridge.cpp`, `include/vrv_bridge.h` | [verovio-rs](https://github.com/ro-ag/verovio-rs) 0.3.6, copyright (C) 2026 Rodrigo Agurto and contributors |
 | `build.rs`, `kept.rs` | written for Gamme, after verovio-rs's and Verovio's `cmake/CMakeLists.txt` |
 
 `git submodule update --init --depth 1` fetches the sources. GCC 13.3 or newer compiles them (they
