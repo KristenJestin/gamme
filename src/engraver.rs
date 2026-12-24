@@ -3931,6 +3931,204 @@ mod tests {
         assert_eq!(found, wanted);
     }
 
+    /// A reading that is played, and one left aside whose beam others stand for.
+    const ASIDE: &str = r#"<app><lem><beam><note pname="d" oct="4" dur="8"/><note pname="f" oct="4" dur="8"/></beam></lem><rdg><beam xml:id="x"><note pname="c" oct="5" dur="8"/><note pname="e" oct="5" dur="8"/></beam></rdg></app>"#;
+
+    /// When each note is struck, in milliseconds, and its key.
+    fn struck((_, timeline): &(Engraved, Timeline)) -> Vec<(i64, u8)> {
+        let notes = timeline.notes().iter();
+        let mut struck: Vec<_> = notes
+            .map(|note| (note.on_ms.round() as i64, note.key))
+            .collect();
+        struck.sort_unstable();
+        struck
+    }
+
+    /// The dance of these voices, with these tempi in its measure and this one before it.
+    fn paced(voices: &[String], tempi: &str, first: &str) -> String {
+        let score = voiced(voices).replacen("</measure>", &format!("{tempi}</measure>"), 1);
+        let first = format!("meter.unit=\"4\" midi.bpm=\"{first}\"");
+        score.replacen("meter.unit=\"4\"", &first, 1)
+    }
+
+    #[test]
+    fn a_beam_left_aside_that_is_stood_for_twice_in_a_measure_is_heard_twice() {
+        let score = played_mei(voiced(&[
+            format!("{ASIDE}{LAST}"),
+            r##"<beam sameas="#x"/>"##.repeat(2),
+        ]));
+        let wanted = [
+            (0, 62),
+            (0, 72),
+            (250, 65),
+            (250, 76),
+            (500, 67),
+            (500, 72),
+            (750, 76),
+        ];
+        assert_eq!(struck(&score), wanted);
+        starts(&score);
+    }
+
+    /// On the first beat of a measure, then on the second of a slower one.
+    #[test]
+    fn a_beam_left_aside_that_is_stood_for_in_two_measures_is_heard_in_each() {
+        let a = r#"<note pname="a" oct="4" dur="4"/>"#;
+        let more = format!(
+            r##"</measure><measure n="2"><staff n="1"><layer n="1"><beam sameas="#x"/>{a}</layer></staff></measure><measure n="3"><staff n="1"><layer n="1">{a}<beam sameas="#x"/></layer></staff><tempo staff="1" tstamp="1" midi.bpm="60">x</tempo></measure>"##
+        );
+        let score = voiced(&[format!("{ASIDE}{LAST}")]).replacen("</measure>", &more, 1);
+        let score = played_mei(score);
+        let wanted = [
+            (0, 62),
+            (250, 65),
+            (500, 67),
+            (1500, 72),
+            (1750, 76),
+            (2000, 69),
+            (2500, 69),
+            (3500, 72),
+            (4000, 76),
+        ];
+        assert_eq!(struck(&score), wanted);
+        starts(&score);
+    }
+
+    const QUARTER: &str = r#"<note pname="c" oct="4" dur="4"/>"#;
+
+    /// 120 is also what a piece that says none is played at.
+    #[test]
+    fn a_grace_note_before_a_piece_slows_from_120_is_as_long_as_120_says() {
+        let graces = ["d", "e"]
+            .map(|name| format!(r#"<note pname="{name}" oct="5" dur="8" grace="unacc"/>"#));
+        let voice = format!("{QUARTER}{}{}", graces.concat(), QUARTER.repeat(3));
+        let slower = r#"<tempo staff="1" tstamp="3" midi.bpm="60">x</tempo>"#;
+        let score = played_mei(paced(&[voice], slower, "120"));
+        assert_struck(&score, &[(74, 441., 471.), (76, 471., 500.)]);
+    }
+
+    /// The measure's second voice says the first tempo of it, after the first voice said the last.
+    #[test]
+    fn the_tempo_a_measure_leaves_is_its_last_one_whatever_is_written_last() {
+        let q = note("C4", 2, 1, "");
+        let rests = note("R", 4, 2, "").repeat(2);
+        let back = "<backup><duration>8</duration></backup>";
+        let measures = [
+            format!("{q}{q}{}{q}{q}{back}{}{rests}", tempo(160), tempo(40)),
+            format!(
+                "{q}{}{}",
+                note("E5", 0, 1, "<grace slash=\"yes\"/>|"),
+                q.repeat(3)
+            ),
+        ];
+        // Two beats at 40, then all at 160.
+        assert_struck(&played((4, 4), &measures), &[(76, 4096., 4125.)]);
+    }
+
+    /// The note it leads to starts with the new tempo, and it is before that note.
+    #[test]
+    fn a_tempo_on_a_grace_note_is_played_from_the_beat_it_leads_to() {
+        let voice = format!(
+            r#"{}<note xml:id="g" pname="d" oct="5" dur="8" grace="unacc"/>{QUARTER}<note pname="b" oct="4" dur="4"/>"#,
+            QUARTER.repeat(2)
+        );
+        let slower = r##"<tempo staff="1" startid="#g" midi.bpm="30">x</tempo>"##;
+        let score = played_mei(paced(&[voice], slower, "120"));
+        assert_struck(&score, &[(74, 971., 1000.), (71, 3000., 5000.)]);
+    }
+
+    #[test]
+    fn a_tempo_on_a_space_is_played_from_there() {
+        let spaces = r#"<space dur="4"/><space xml:id="s" dur="4"/><space dur="2"/>"#;
+        let slower = r##"<tempo staff="1" startid="#s" midi.bpm="60">x</tempo>"##;
+        let voices = [QUARTER.repeat(4), spaces.to_owned()];
+        let score = played_mei(paced(&voices, slower, "120"));
+        assert_eq!(starts(&score), [0, 500, 1500, 2500]);
+    }
+
+    /// No one hears the one before.
+    #[test]
+    fn a_tempo_that_cannot_be_played_is_let_through_when_the_first_beat_has_another() {
+        for first in ["0.01", "1000000000"] {
+            let other = r#"<tempo staff="1" tstamp="1" midi.bpm="60">x</tempo>"#;
+            let score = played_mei(paced(&[QUARTER.repeat(4)], other, first));
+            assert_eq!(starts(&score), [0, 1000, 2000, 3000], "{first}");
+        }
+    }
+
+    /// It is heard until the other one comes.
+    #[test]
+    fn a_tempo_that_cannot_be_played_is_refused_when_another_comes_later() {
+        for first in ["0.01", "1000000000"] {
+            let other = r#"<tempo staff="1" tstamp="3" midi.bpm="60">x</tempo>"#;
+            let played = played_or_why(paced(&[QUARTER.repeat(4)], other, first));
+            let refused = matches!(&played, Err(why) if why.contains("tempo"));
+            assert!(refused, "{first}: {played:?}");
+        }
+    }
+
+    /// Its silence says more measures than are left: the piece ends with its last note all the same.
+    #[test]
+    fn a_silence_past_the_end_of_the_piece_plays_nothing_more() {
+        for held in ["C9--", "C9", "C3--"] {
+            let score = parts_of(&silences(1, 5, held), &silences(1, 4, held));
+            let cache = tempfile::tempdir().unwrap();
+            let engraver = Engraver::start(Some(cache.path().into()));
+            let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                    .unwrap();
+            let score = (engraved, timeline);
+            assert_eq!(struck(&score), [(0, 60), (0, 72)], "{held}");
+            assert_eq!(score.1.duration_ms().round(), 2_000., "{held}");
+        }
+    }
+
+    /// For this change only: what the published pieces are, to be read from two runs and compared.
+    #[test]
+    fn the_published_pieces_are_said() {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        use std::io::Write;
+        fn digest(what: impl std::fmt::Debug) -> u64 {
+            let mut hasher = DefaultHasher::new();
+            format!("{what:?}").hash(&mut hasher);
+            hasher.finish()
+        }
+        fn sorted<K: Ord, V>(of: &HashMap<K, V>) -> std::collections::BTreeMap<&K, &V> {
+            of.iter().collect()
+        }
+        let cache = tempfile::tempdir().unwrap();
+        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let mut said = Vec::new();
+        for piece in std::fs::read_dir(scores).unwrap() {
+            let piece = piece.unwrap().path();
+            let name = piece.file_name().unwrap().to_str().unwrap();
+            let bytes = std::fs::read(&piece).unwrap();
+            let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+            let score = String::from_utf8(score).unwrap();
+            let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
+            // The names of what is engraved are the same each time.
+            ffi::reset_xml_id_seed(toolkit.0.pin_mut(), 7);
+            let it = toolkit.engrave(Kind::MusicXml, &score).unwrap();
+            let timeline = Timeline::from_engraved(&it.midi, &it.events, &it.written).unwrap();
+            said.push(format!(
+                "PIECE {name} pages {:x} notes {} {:x} times {:x} midi {:x} staves {:x} fingers {:x}\n",
+                digest(&it.pages),
+                timeline.notes().len(),
+                digest(timeline.notes()),
+                digest(&it.events),
+                digest(&it.midi),
+                digest(sorted(&it.written)),
+                digest(sorted(&it.fingers)),
+            ));
+        }
+        said.sort();
+        // Past what the tests keep of a one that passes.
+        std::io::stderr()
+            .write_all(said.concat().as_bytes())
+            .unwrap();
+    }
+
     /// A process ended as it unpacked: what it left goes, and what another unpacks now stays.
     #[test]
     fn what_a_process_that_was_ended_unpacked_is_taken_away() {

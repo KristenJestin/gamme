@@ -1460,6 +1460,57 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// A first part that says nothing of itself, clef or beats, is left out by Verovio: the others are
+    /// put with the next one.
+    #[test]
+    fn parts_are_put_with_the_first_one_that_is_read() {
+        const NOTE: &str =
+            "<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>";
+        const REST: &str = "<note><rest/><duration>4</duration></note>";
+        let part = |number: usize, says: &str, held: &str, measures: &[&str]| {
+            let measures: String = measures
+                .iter()
+                .enumerate()
+                .map(|(at, number)| {
+                    let says = if at == 0 { says } else { "" };
+                    format!("<measure number=\"{number}\">{says}{held}</measure>")
+                })
+                .collect();
+            format!("<part id=\"P{number}\">{measures}</part>")
+        };
+        let read = |held: &str, [first, second, third]: [&[&str]; 3]| {
+            let says = "<attributes><divisions>1</divisions></attributes>";
+            let list: String = (1..=3)
+                .map(|n| {
+                    format!("<score-part id=\"P{n}\"><part-name>Piano</part-name></score-part>")
+                })
+                .collect();
+            let score = format!(
+                "<score-partwise version=\"4.0\"><part-list>{list}</part-list>{}{}{}</score-partwise>",
+                part(1, "", held, first),
+                part(2, says, NOTE, second),
+                part(3, says, NOTE, third),
+            );
+            read("a.musicxml", score.as_bytes()).map(|_| ())
+        };
+        let mut wrong = Vec::new();
+        // The third part goes with the second one, not with the first.
+        let with_second = read(REST, [&["1", "2"], &["7", "8"], &["7"]]);
+        if with_second.is_err() {
+            wrong.push(format!("with the second: {with_second:?}"));
+        }
+        let with_first = read(REST, [&["1", "2", "3"], &["7", "8", "9"], &["2", "3"]]);
+        if !matches!(&with_first, Err(why) if why.contains("the same measures")) {
+            wrong.push(format!("with the first: {with_first:?}"));
+        }
+        // Its notes would be lost.
+        let sounds = read(NOTE, [&["1", "2"], &["1", "2"], &["1", "2"]]);
+        if !matches!(&sounds, Err(why) if why.contains("left out") && why.contains("export")) {
+            wrong.push(format!("a first part of notes: {sounds:?}"));
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// What programs write, and people: none of it leaves a doubt.
     #[test]
     fn ordinary_parts_go_together() {
