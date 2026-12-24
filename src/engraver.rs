@@ -443,7 +443,14 @@ impl Toolkit {
                 let Some(id) = said.id else {
                     return true;
                 };
-                let after = ffi::get_place_of_tempo(id);
+                let mut after = ffi::get_place_of_tempo(id);
+                if after.is_nan() {
+                    // Of a section played by its copies alone, those have it, each under its name.
+                    let copies = ffi::get_expansion_ids_for_element(tk.pin_mut(), id);
+                    let copies: Vec<String> = serde_json::from_str(&copies).unwrap_or_default();
+                    let mut places = copies.iter().map(|copy| ffi::get_place_of_tempo(copy));
+                    after = places.find(|place| !place.is_nan()).unwrap_or(after);
+                }
                 if matches!(said.place, Place::On) {
                     said.place = Place::After(after);
                 }
@@ -4157,10 +4164,11 @@ mod tests {
             }
             let score = played_mei(score);
             let found = struck(&score);
-            if found != wanted {
+            if found == wanted {
+                starts(&score);
+            } else {
                 wrong.push((name, found));
             }
-            starts(&score);
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
@@ -4214,10 +4222,11 @@ mod tests {
         ] {
             let score = played_mei(voiced(&voices));
             let found = struck(&score);
-            if found != wanted {
+            if found == wanted {
+                starts(&score);
+            } else {
                 wrong.push((name, found));
             }
-            starts(&score);
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
