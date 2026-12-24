@@ -43,6 +43,7 @@ void reset_xml_id_seed(vrv::Toolkit &tk, int32_t seed);
 rust::String render_to_svg(vrv::Toolkit &tk, int32_t page_no, bool xml_declaration);
 rust::String render_to_midi(vrv::Toolkit &tk); // base64-encoded MIDI
 rust::String render_to_timemap(vrv::Toolkit &tk, rust::Str json_options);
+double get_place_of_tempo(rust::Str xml_id);
 rust::String render_to_expansion_map(vrv::Toolkit &tk);
 rust::String render_to_pae(vrv::Toolkit &tk);
 

@@ -230,9 +230,33 @@ fn too_much(document: &Document) -> Option<&'static str> {
     if !sound {
         return Some("holds a number or a reference that no score has");
     }
+    if !parts_are_read(document) {
+        return Some(
+            "has a part that never says its clef, its beats or how its notes are counted, and would be left out: export it again from the program it was written with",
+        );
+    }
     (!parts_go_together(document)).then_some(
         "has parts that do not hold the same measures, and Gamme cannot tell which go together: export it again from the program it was written with, every measure in every part",
     )
+}
+
+/// Whether a part says anything of itself. Verovio leaves out one that does not.
+fn has_attributes(part: Node) -> bool {
+    let mut measures = part.children().filter(|node| is(node, "measure"));
+    measures.any(|measure| child(measure, "attributes").is_some())
+}
+
+/// Whether each part that has notes is read. A score none of whose parts is has nothing to draw, which
+/// Verovio says.
+fn parts_are_read(document: &Document) -> bool {
+    let root = document.root_element();
+    let parts = root.children().filter(|node| is(node, "part"));
+    let (read, left_out): (Vec<Node>, Vec<Node>) = parts.partition(|part| has_attributes(*part));
+    let sounds = |part: &Node| {
+        let mut notes = part.descendants().filter(|node| is(node, "note"));
+        notes.any(|note| child(note, "rest").is_none())
+    };
+    read.is_empty() || !left_out.iter().any(sounds)
 }
 
 /// Whether Verovio puts the measures of the parts together as they are played: by their place when a
@@ -276,10 +300,16 @@ fn parts_go_together(document: &Document) -> bool {
     // They are read in the order of the list. How many divisions make a quarter note is said once for
     // all of them, or again.
     let mut divisions = 1;
-    let mut parts = document
+    let listed: Vec<Node> = document
         .descendants()
         .filter(|node| is(node, "score-part"))
         .filter_map(|listed| named(listed.attribute("id")))
+        .collect();
+    // The first is the first of those Verovio reads.
+    let any = listed.iter().any(|part| has_attributes(*part));
+    let mut parts = listed
+        .into_iter()
+        .filter(|part| !any || has_attributes(*part))
         .map(|part| {
             let mut measures: Vec<Measure> = Vec::new();
             for measure in part.children().filter(|node| is(node, "measure")) {
@@ -1456,6 +1486,57 @@ mod tests {
                 Err(why) if why.contains("the same measures") && why.contains("export") => {}
                 read => wrong.push(format!("{name}: {read:?}")),
             }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A first part that says nothing of itself, clef or beats, is left out by Verovio: the others are
+    /// put with the next one.
+    #[test]
+    fn parts_are_put_with_the_first_one_that_is_read() {
+        const NOTE: &str =
+            "<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>";
+        const REST: &str = "<note><rest/><duration>4</duration></note>";
+        let part = |number: usize, says: &str, held: &str, measures: &[&str]| {
+            let measures: String = measures
+                .iter()
+                .enumerate()
+                .map(|(at, number)| {
+                    let says = if at == 0 { says } else { "" };
+                    format!("<measure number=\"{number}\">{says}{held}</measure>")
+                })
+                .collect();
+            format!("<part id=\"P{number}\">{measures}</part>")
+        };
+        let read = |held: &str, [first, second, third]: [&[&str]; 3]| {
+            let says = "<attributes><divisions>1</divisions></attributes>";
+            let list: String = (1..=3)
+                .map(|n| {
+                    format!("<score-part id=\"P{n}\"><part-name>Piano</part-name></score-part>")
+                })
+                .collect();
+            let score = format!(
+                "<score-partwise version=\"4.0\"><part-list>{list}</part-list>{}{}{}</score-partwise>",
+                part(1, "", held, first),
+                part(2, says, NOTE, second),
+                part(3, says, NOTE, third),
+            );
+            read("a.musicxml", score.as_bytes()).map(|_| ())
+        };
+        let mut wrong = Vec::new();
+        // The third part goes with the second one, not with the first.
+        let with_second = read(REST, [&["1", "2"], &["7", "8"], &["7"]]);
+        if with_second.is_err() {
+            wrong.push(format!("with the second: {with_second:?}"));
+        }
+        let with_first = read(REST, [&["1", "2", "3"], &["7", "8", "9"], &["2", "3"]]);
+        if !matches!(&with_first, Err(why) if why.contains("the same measures")) {
+            wrong.push(format!("with the first: {with_first:?}"));
+        }
+        // Its notes would be lost.
+        let sounds = read(NOTE, [&["1", "2"], &["1", "2"], &["1", "2"]]);
+        if !matches!(&sounds, Err(why) if why.contains("left out") && why.contains("export")) {
+            wrong.push(format!("a first part of notes: {sounds:?}"));
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
