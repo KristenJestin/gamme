@@ -85,6 +85,9 @@ pub struct Job {
     /// How many pieces it fetches, and how many arrived.
     pub total: usize,
     pub arrived: usize,
+    /// Those of the total it has still to say something of: that they arrived, or not, or are not
+    /// wanted any more.
+    due: HashSet<Place>,
     pub failed: Vec<Failure>,
     /// What the one before did not get, and this one does not ask for: said again with its own
     /// failures, once it is over.
@@ -130,6 +133,7 @@ struct Read {
     pieces: Vec<Piece>,
     glances: HashMap<String, Glance>,
     begun: HashSet<Place>,
+    kept: HashSet<String>,
     repositories: Vec<Repository>,
 }
 
@@ -157,6 +161,8 @@ pub struct Shelf {
     pub glances: HashMap<String, Glance>,
     /// The pieces of the lists the player began.
     begun: HashSet<Place>,
+    /// The pieces of the library that have a progress kept, by their id.
+    kept: HashSet<String>,
     pub sources: Vec<Repository>,
     /// Every piece of every list, in order.
     rows: Vec<Row>,
@@ -219,6 +225,7 @@ impl Shelf {
             pieces: Vec::new(),
             glances: HashMap::new(),
             begun: HashSet::new(),
+            kept: HashSet::new(),
             sources: Vec::new(),
             rows: Vec::new(),
             fetches: HashMap::new(),
@@ -279,6 +286,13 @@ impl Shelf {
                             .as_ref()
                             .map(|store| begun(store, &repositories))
                             .unwrap_or_default(),
+                        kept: store
+                            .as_ref()
+                            .map(|store| {
+                                let ids = pieces.iter().map(|piece| &piece.id);
+                                ids.filter(|id| store.has(id)).cloned().collect()
+                            })
+                            .unwrap_or_default(),
                         glances: store
                             .map(|store| {
                                 store.glances(pieces.iter().map(|piece| piece.id.as_str()))
@@ -302,6 +316,7 @@ impl Shelf {
                 this.pieces = read.pieces;
                 this.glances = read.glances;
                 this.begun = read.begun;
+                this.kept = read.kept;
                 this.sources = read.repositories;
                 this.loaded = true;
                 this.settle();
@@ -393,6 +408,11 @@ impl Shelf {
     /// Whether the player began the piece `place`, here or removed since.
     pub fn is_begun(&self, place: &Place) -> bool {
         self.begun.contains(place)
+    }
+
+    /// Whether the piece `id` of the library has a progress kept, whatever the lists say of it now.
+    pub fn has_progress(&self, id: &str) -> bool {
+        self.kept.contains(id)
     }
 
     /// The pieces of a level, Gamme's own first.
@@ -740,12 +760,12 @@ impl Shelf {
                 Some((source.clone(), wanted))
             })
             .collect();
-        let mut total = 0;
+        let mut due = HashSet::new();
         for (source, wanted) in &parts {
-            total += wanted.len();
             for (key, _) in wanted {
-                self.fetches
-                    .insert((source.id.clone(), key.clone()), Fetch::Waiting);
+                let place = (source.id.clone(), key.clone());
+                self.fetches.insert(place.clone(), Fetch::Waiting);
+                due.insert(place);
             }
         }
         // What the last one did not get is still to be tried again after this one.
@@ -769,8 +789,9 @@ impl Shelf {
         self.job = Some(Job {
             repositories: parts.iter().map(|(source, _)| source.id.clone()).collect(),
             from,
-            total,
+            total: due.len(),
             arrived: 0,
+            due,
             failed: Vec::new(),
             earlier,
             here: here(&self.rows).collect(),
@@ -826,12 +847,15 @@ impl Shelf {
             }
             Step::Arrived(key, piece) => {
                 job.arrived += 1;
-                self.fetches.remove(&(id, key));
+                let place = (id, key);
+                job.due.remove(&place);
+                self.fetches.remove(&place);
                 self.arrived(*piece);
             }
             Step::Unwanted(key) => {
                 job.total -= 1;
                 let place = (id, key);
+                job.due.remove(&place);
                 // Asked for again, it has a download of its own, or what that one said.
                 let its_own = self.alone.contains_key(&place)
                     || matches!(self.fetches.get(&place), Some(Fetch::Failed(_)));
@@ -841,6 +865,7 @@ impl Shelf {
             }
             Step::Failed(key, error) => {
                 let place = (id, key);
+                job.due.remove(&place);
                 let row = self.rows.iter().find(|row| row.place == place);
                 job.failed.push(Failure {
                     title: row.map_or_else(|| place.1.clone(), |row| row.title.clone()),
@@ -1049,15 +1074,12 @@ impl Shelf {
             return;
         };
         let its = |place: &Place| place.0 == id;
-        // Those it still had to get, and those it did not.
-        let waiting = self.fetches.iter().filter(|(place, fetch)| {
-            its(place)
-                && matches!(fetch, Fetch::Waiting | Fetch::Getting)
-                && !self.alone.contains_key(*place)
-        });
+        // Those it still had to get, one the player just removed too, and those it did not.
+        let due = job.due.iter().filter(|place| its(place));
         let failed = job.failed.iter().filter(|it| its(&it.place));
         // One of an earlier job is not in the total.
-        job.total = job.total.saturating_sub(waiting.count() + failed.count());
+        job.total = job.total.saturating_sub(due.count() + failed.count());
+        job.due.retain(|place| !its(place));
         job.repositories.retain(|it| it != id);
         job.failed.retain(|it| !its(&it.place));
         job.earlier.retain(|it| !its(&it.place));

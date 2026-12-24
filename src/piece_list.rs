@@ -111,7 +111,8 @@ thread_local! {
 /// The pieces listed, and how many they are. A level has those its lists give it, a piece at the
 /// level of its first list, Gamme's own first, else at the one kept with it when it was downloaded.
 /// One that another list has a newer file of, as the list it was downloaded from, is that list's row
-/// there: it says so, and gets it.
+/// there: it says so, and gets it. So is one that is not here and was begun from another list: from
+/// that one, it comes back with what was learned of it.
 ///
 /// The player's own are those played or begun, the files they added and those here with no level,
 /// whatever level they are at too: the last played first, then those never played, then those begun
@@ -128,27 +129,44 @@ pub fn places(shelf: &Shelf) -> (Lists, usize) {
         _ => None,
     });
     let newer: HashMap<&str, &Row> = newer.collect();
+    // Those the player began, whichever of the lists that have their file it was from: here, by their
+    // id, and not here, by their file, with the row to get them back from.
+    let (mut begun_here, mut begun_away) = (HashSet::new(), HashMap::new());
+    let entries = || shelf.sources.iter().flat_map(|source| source.entries());
+    for (row, entry) in shelf.rows().iter().zip(entries()) {
+        if !shelf.is_begun(&row.place) {
+            continue;
+        }
+        match row.stand.piece() {
+            Some(id) => {
+                begun_here.insert(id);
+            }
+            None => {
+                begun_away.entry(entry.sha256.as_str()).or_insert(row);
+            }
+        }
+    }
     // The row of each piece of the library that a list has.
     let mut pieces: HashMap<&str, Row> = HashMap::new();
     let mut files = HashSet::new();
     // The rows are the entries of the lists, in their order.
-    let entries = shelf.sources.iter().flat_map(|source| source.entries());
-    for (row, entry) in shelf.rows().iter().zip(entries) {
+    for (row, entry) in shelf.rows().iter().zip(entries()) {
         // The same file in two lists is one piece, here or not. One left out here is still listed
         // below, if it is in the library.
         let here = row.stand.piece();
         if here.is_some_and(|id| pieces.contains_key(id)) || !files.insert(entry.sha256.as_str()) {
             continue;
         }
-        let row = match here.and_then(|id| newer.get(id)) {
-            Some(newer) => Row {
-                level: row.level,
-                ..(*newer).clone()
-            },
-            None => row.clone(),
+        let other = match here {
+            Some(id) => newer.get(id),
+            None => begun_away.get(entry.sha256.as_str()),
+        };
+        let begun = here.is_none() && other.is_some();
+        let row = Row {
+            level: row.level,
+            ..(*other.unwrap_or(&row)).clone()
         };
         pieces.extend(here.map(|id| (id, row.clone())));
-        let begun = here.is_none() && shelf.is_begun(&row.place);
         if let Some(level) = row.level {
             lists[place(level)].push(Item::Row(row.clone()));
         }
@@ -159,11 +177,10 @@ pub fn places(shelf: &Shelf) -> (Lists, usize) {
     }
     // The library is in the order of the last played.
     for piece in &shelf.pieces {
-        let (item, level, begun) = match pieces.get(piece.id.as_str()) {
+        let (item, level) = match pieces.get(piece.id.as_str()) {
             Some(row) => {
                 count += usize::from(row.level.is_none());
-                let begun = shelf.is_begun(&row.place);
-                (Item::Row(row.clone()), row.level, begun)
+                (Item::Row(row.clone()), row.level)
             }
             None => {
                 let level = piece.source.as_ref().and_then(|source| source.level);
@@ -172,9 +189,11 @@ pub fn places(shelf: &Shelf) -> (Lists, usize) {
                 if let Some(level) = level {
                     lists[place(level)].push(item.clone());
                 }
-                (item, level, false)
+                (item, level)
             }
         };
+        // By its own id too: its list may have another file of it now, or be gone.
+        let begun = begun_here.contains(piece.id.as_str()) || shelf.has_progress(&piece.id);
         if begun || level.is_none() || piece.source.is_none() || is_played(shelf, piece) {
             lists[YOURS].push(item);
         }

@@ -334,10 +334,7 @@ impl Home {
             return;
         }
         let shelf = self.shelf.read(cx);
-        let was = std::mem::replace(&mut self.seen, Seen::of(shelf));
-        if was.yours > 0 {
-            (self.seen.yours, self.seen.levels) = (was.yours, was.levels);
-        }
+        self.seen = Seen::of(shelf);
         let now = &self.seen.now;
         let library = shelf.library();
         let here = |piece: &Piece, bars| Some(Wanted::piece(library?, piece, bars));
@@ -581,7 +578,6 @@ impl Home {
         let shown = cells.len();
         let columns = if tight || shown == 1 { 1 } else { 2 };
         // Those of the list it opens: none when every piece is only kept for offline.
-        piece_list::places(shelf);
         let yours = self.seen.yours;
         if yours > 0 {
             let all = cell(
