@@ -1535,6 +1535,24 @@ mod tests {
     }
 
     #[test]
+    fn a_note_struck_early_is_not_owed_again_by_a_loop_made_or_cleared_before_it() {
+        let mut judge = judge_of(&[(60, 2000.), (64, 2000.)], 0.);
+        judge.at(at(1900.));
+        hit(&mut judge, 60, at(1950.));
+        judge.set_loop(judge.loop_ms(0, 1));
+        judge.at(at(1960.));
+        judge.set_loop([]);
+        judge.at(at(1970.));
+        // The other key of the chord is still to be struck.
+        hit(&mut judge, 64, at(2000.));
+        judge.at(at(5000.));
+        assert_eq!(
+            grades(judge.run()),
+            [(Grade::Perfect, Some(0)), (Grade::Perfect, Some(1))]
+        );
+    }
+
+    #[test]
     fn a_seek_starts_a_pass_afresh_and_drops_what_it_left_unjudged() {
         let mut judge = judge_of(&[(60, 1000.), (62, 4000.), (64, 4100.), (65, 6000.)], 0.);
         judge.at(at(900.));

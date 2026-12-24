@@ -1000,7 +1000,7 @@ mod tests {
     use crate::piano::Hands;
     use crate::player::{Audio, Player};
     use crate::practice::{Choice, Playing, Practice};
-    use crate::progress::{Outcome, Progress, Run};
+    use crate::progress::{self, Outcome, Run};
     use crate::run_end::{Faults, Summary, rework};
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::timeline::{Hand, Note, PartHand, Timeline};
@@ -1741,7 +1741,7 @@ mod tests {
     fn kept_over(before: u64, t: &Transport) -> (Outcome, u64) {
         let (summary, shown) = t.end().expect("the run has its end");
         assert!(shown);
-        let mut progress = Progress::default();
+        let mut progress = progress::Progress::default();
         progress.best.insert(100, before);
         let outcome = progress.add(Run::of(summary, 1_700_000_000));
         (outcome, progress.best[&100])
