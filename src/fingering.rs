@@ -243,7 +243,7 @@ fn places(
     let own: Vec<usize> = (0..notes.len())
         .filter(|&index| notes[index].hand == hand)
         .collect();
-    if own.len() > MOST_NOTES {
+    if own.len() > MOST_NOTES * 2 {
         return Vec::new();
     }
     let mut played = [0_u32; 12];
