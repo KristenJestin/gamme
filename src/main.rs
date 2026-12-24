@@ -2,6 +2,8 @@ mod about;
 mod aid;
 mod appearance;
 mod choice_bar;
+#[cfg(test)]
+mod cli;
 mod clock;
 mod coach;
 mod config;
