@@ -146,7 +146,7 @@ pub struct Effects {
 impl Default for Effects {
     /// Those of a player who never chose.
     fn default() -> Self {
-        Self::new(Strength::Off)
+        Self::new(Strength::Medium)
     }
 }
 
@@ -174,9 +174,9 @@ impl Effects {
     pub fn switched(self, on: bool) -> Self {
         match on {
             true => Self {
-                strength: Strength::Medium,
+                strength: self.back,
                 without: match self.without & EVERY {
-                    EVERY => self.without,
+                    EVERY => self.without & !EVERY,
                     _ => self.without,
                 },
                 ..self
@@ -498,7 +498,7 @@ impl<Q: FnMut(Shape)> Brush<'_, Q> {
     /// The edge of the keys, lit by `count` keys in a row, `ms` after the last of them.
     fn edge(&mut self, effects: Effects, count: u32, ms: f32) {
         let high = effects.level([2., 3., 4.]);
-        let bright = 0.75 * count.min(1) as f32 * fade((ms / ROW_MS).min(1.));
+        let bright = 0.75 * count.min(10) as f32 / 10. * fade((ms / ROW_MS).min(1.));
         let left = self.layout.left.round().max(0.);
         let wide = self.layout.across().floor().min(self.layout.wide - left);
         let rect = Rect::new(left, self.layout.area - high, wide.floor(), high);
@@ -606,9 +606,7 @@ pub fn draw(
                     brush.burst(effects, flash, ms, inks);
                 }
             }
-            Grade::Wrong | Grade::Missed => {
-                brush.column(flash.key, ms, (16., 0.4, 280.), inks.get(flash.grade));
-            }
+            Grade::Wrong | Grade::Missed => {}
         }
     }
     if effects.draws(Effect::Puff) {

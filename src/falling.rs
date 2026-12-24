@@ -841,7 +841,7 @@ fn word_place(middle: f32, text: f32, rise: f32, area: f32, width: f32) -> flash
     let most = (width - wide).floor().max(0.);
     flash::Place {
         left: (middle - wide / 2.).round().clamp(0., most),
-        top: (area - WORD_DOWN - WORD_RISE * rise).round(),
+        top: (area + WORD_DOWN - WORD_RISE * rise).round(),
         wide,
     }
 }

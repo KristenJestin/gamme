@@ -14,7 +14,7 @@ use crate::ladder::{CLEAN_RUNS, STEPS};
 use crate::piano_here;
 use crate::play_parts::{Choices, One, Picker, PlayButton, ink, narrow, pill, tries};
 use crate::practice::Playing;
-use crate::tally::grouped;
+use crate::tally::{COMBO_CAP, grouped};
 
 /// The speeds offered, in percent.
 pub const SPEEDS: [u32; 4] = [25, 50, 75, 100];
@@ -200,7 +200,7 @@ fn best_words(figures: &Figures) -> Option<(String, bool)> {
 
 /// What the keys in a row are worth, under them: in the whole piece, where the points are compared.
 fn times_words(figures: &Figures) -> Option<String> {
-    let times = figures.row;
+    let times = figures.row.min(COMBO_CAP);
     (figures.whole.is_some() && times > 1).then(|| format!("{times} times the points"))
 }
 

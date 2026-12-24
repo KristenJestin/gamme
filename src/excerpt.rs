@@ -103,10 +103,7 @@ impl Excerpt {
         };
         let mut printed: Vec<usize> = Vec::new();
         for &bar in marked.iter().filter(|&&bar| bar < all.len()) {
-            if !printed
-                .iter()
-                .any(|&known| known != bar && same(known, bar))
-            {
+            if !printed.iter().any(|&known| same(known, bar)) {
                 printed.push(bar);
             }
         }

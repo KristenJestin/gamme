@@ -29,7 +29,7 @@ use crate::theme;
 pub const FLASH: Duration = Duration::from_millis(700);
 /// How long a number of keys in a row shows once it is reached, and how long the last of a row keeps
 /// the edge of the keys lit (`effects.rs`).
-pub const ROW: Duration = Duration::from_millis(700);
+pub const ROW: Duration = Duration::from_millis(900);
 /// The keys in a row from which the edge of the keys lights up.
 pub const ROW_LIT: u32 = 3;
 /// How far a word rises while it fades, in pixels.
@@ -285,7 +285,7 @@ impl Flashes {
             at,
             seed: self.seeds,
             light,
-            won: place.map(|_| WON[0]),
+            won: place.map(|place| WON[(place.max(1) as usize - 1).min(WON.len() - 1)]),
         });
         self.seeds = self.seeds.wrapping_add(1);
         if self.combo.count < before {

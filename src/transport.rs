@@ -247,7 +247,7 @@ impl Transport {
                 if self.practice.hearing() {
                     self.stop_hearing();
                 }
-                self.heard = None;
+                self.heard = Some(self.practice.playing());
                 return true;
             }
             // The piece came to its end by itself.

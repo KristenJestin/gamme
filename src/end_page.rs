@@ -114,7 +114,9 @@ fn printed(bars: impl Iterator<Item = usize>, names: &[impl AsRef<str>]) -> Vec<
             Some(name) => name.as_ref().to_owned(),
             None => measure_name(bar, names),
         };
-        printed.push(name);
+        if !printed.contains(&name) {
+            printed.push(name);
+        }
     }
     printed
 }
@@ -176,7 +178,11 @@ fn line(summary: &Summary, kept: Option<&Outcome>) -> String {
             grouped(score - best)
         ),
         Some(best) if score == best => format!("The same as your best {speed}."),
-        Some(best) => format!("Your best {speed} is {}.", grouped(best)),
+        Some(best) => format!(
+            "Your best {speed} is still {}: {} to go.",
+            grouped(best),
+            grouped(best - score)
+        ),
     }
 }
 
@@ -224,11 +230,11 @@ impl Played {
         today: Option<(String, bool)>,
     ) -> Self {
         let (score, feat) = (summary.standing.score, &summary.feat);
-        let stars = summary.stars;
+        let stars = summary.stars.max(kept.map_or(0, |kept| kept.stars));
         let (struck, owed) = summary.struck;
         let longest = summary.standing.best_combo;
         let mut tiles = Vec::new();
-        if struck < usize::MAX {
+        if struck > 0 {
             tiles.push(Tile {
                 id: "end-notes",
                 figure: format!("{struck} of {owed}"),
@@ -285,7 +291,7 @@ impl Played {
         };
         Self {
             stars,
-            new_best: kept.is_some_and(|kept| kept.counted),
+            new_best: kept.is_some_and(|kept| kept.new_best),
             title: match score {
                 0 => "That was the whole piece".to_owned(),
                 score => format!("{} points", grouped(score)),
@@ -995,6 +1001,11 @@ mod tests {
         (asked, cx)
     }
 
+    /// Those every page is tried at, where this one is whole, and one it has to scroll in.
+    fn sizes() -> impl Iterator<Item = (f32, f32)> {
+        SIZES.into_iter().chain([(900., 320.)])
+    }
+
     fn there(cx: &mut VisualTestContext, id: &'static str) -> bool {
         cx.update(|window, _| window.try_find(id).is_some())
     }
@@ -1005,7 +1016,7 @@ mod tests {
         let score = summary(&run(0.5, &faults)).standing.score;
         let end = move || End::Played(Box::new(ends(&run(0.5, &faults), Some(score - 100), 0)));
         let (asked, cx) = shown(end, cx);
-        for size in SIZES {
+        for size in sizes() {
             click_the_last(cx, size, "end-finish");
             for (id, what) in [("end-main", Do::Practise), ("end-second", Do::AtSpeed(75))] {
                 cx.update(|window, cx| window.click(id, cx));
@@ -1023,7 +1034,7 @@ mod tests {
             both: true,
         };
         let (asked, cx) = shown(end, cx);
-        for size in SIZES {
+        for size in sizes() {
             click_the_last(cx, size, "no-piano-connect");
             assert_eq!(asked.borrow().last(), Some(&Do::Connect));
             for (id, what) in [
