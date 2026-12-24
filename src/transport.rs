@@ -398,7 +398,7 @@ impl Transport {
         let rounds = judge.map(Live::rounds);
         let changed = rounds != self.rounds;
         self.rounds = rounds;
-        let learned = rounds.is_some_and(|rounds| rounds.learned);
+        let learned = rounds.is_some_and(|rounds| rounds.learned && rounds.clean > 3);
         if learned && self.learned.is_none() && self.practice.exercising() {
             self.learned = Some(self.earned());
             self.resting = true;
@@ -1142,7 +1142,7 @@ impl Transport {
             None => Some(next),
             Some(spans) => {
                 let after = spans.as_slice().iter().find(|(_, last)| next <= *last);
-                after.map(|&(first, _)| next.max(first))
+                after.map(|_| next)
             }
         };
         if let Some(next) = next {

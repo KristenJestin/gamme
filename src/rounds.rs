@@ -67,7 +67,7 @@ impl Rounds {
                 .filter(|_| to_its_end && is_over && told.notes >= lap.owed)
                 .map(|(played, owed)| (played + 1, owed + lap.owed));
             // Bars with nothing for him to play are no round.
-            if let Some((_, 1..)) = round.filter(|&(played, _)| played == spans) {
+            if let Some((_, 1..)) = round.filter(|&(played, _)| played == spans.min(1)) {
                 rounds.clean = (rounds.clean + 1).min(CLEAN_RUNS);
                 rounds.learned |= rounds.clean == CLEAN_RUNS;
                 rounds.fault = None;

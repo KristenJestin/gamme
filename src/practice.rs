@@ -516,7 +516,6 @@ impl Practice {
         };
         self.rework = None;
         self.hearing = false;
-        self.choice = before.choice;
         self.heard = before.heard;
         (self.a, self.b) = (before.a, before.b);
         player.set_speed(before.speed);

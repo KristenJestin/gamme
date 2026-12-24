@@ -275,7 +275,7 @@ fn again_from(bar: &SharedString) -> SharedString {
     AGAIN.with_borrow_mut(|known| {
         let said = known.entry(bar.clone()).or_insert_with(|| {
             let said = match bar.strip_prefix("Bar ") {
-                Some(name) => format!("Again from bar {name}"),
+                Some(name) => format!("From bar {name}"),
                 None => format!("Again from {bar}"),
             };
             said.into()
@@ -427,7 +427,7 @@ fn notes_on(
             if note.on_ms >= stretch.to || on_ms > until {
                 break;
             }
-            let off_ms = stretch.at(note.off_ms.min(stretch.to));
+            let off_ms = stretch.at(note.off_ms);
             if off_ms > from {
                 struck.push((
                     index,
