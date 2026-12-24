@@ -42,7 +42,7 @@ const QUIT_WAIT: Duration = Duration::from_millis(500);
 
 /// The same by the next piece, off the main thread: a piano being installed is not given up at once, and
 /// is installed by one at a time.
-const CLOSE_WAIT: Duration = Duration::from_secs(5);
+const CLOSE_WAIT: Duration = Duration::from_millis(500);
 
 type KeptSettings = Box<dyn Fn(&mut App) -> Task<Settings>>;
 type MakePlayer = Arc<dyn Fn(Timeline, &Settings) -> Option<Player> + Send + Sync>;
