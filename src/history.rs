@@ -315,6 +315,33 @@ mod tests {
         }
     }
 
+    /// The file of a session this very process records, not locked yet.
+    fn begun(folder: &Path) -> (std::path::PathBuf, fs::File) {
+        let name = format!("1767200000000-{}-0.jsonl", std::process::id());
+        let path = folder.join(name);
+        let file = fs::File::create(&path).unwrap();
+        (path, file)
+    }
+
+    #[test]
+    fn a_session_begun_after_the_locks_were_looked_at_is_recorded() {
+        let folder = tempfile::tempdir().unwrap();
+        let locks = Locks::now();
+        let (path, file) = begun(folder.path());
+        file.try_lock().unwrap();
+        assert_eq!(locks.is_recording(&path), Some(true));
+    }
+
+    /// It is about to be locked, or is where files cannot be.
+    #[test]
+    fn a_session_its_window_holds_open_without_a_lock_is_not_said_to_have_ended() {
+        let folder = tempfile::tempdir().unwrap();
+        let (path, file) = begun(folder.path());
+        let told = Locks::now().is_recording(&path);
+        assert_eq!(told, None, "its window has it open");
+        drop(file);
+    }
+
     #[test]
     fn a_run_is_of_a_session_only_when_no_other_may_have_it() {
         let span = |name: &str, from: u64, to: u64| Span {
