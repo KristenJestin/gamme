@@ -280,12 +280,6 @@ impl Shelf {
         repositories: Option<Repositories>,
         store: Option<Store>,
     ) -> Self {
-        // Broken on purpose: the repairs of the window's start.
-        library.sweep();
-        if let Some(store) = &store {
-            store.put_back();
-        }
-        library.put_back();
         let read = Read::now(&library, repositories.as_ref(), store.as_ref());
         let mut shelf = Self::unread(Some(library), repositories, store);
         shelf.put(read);
