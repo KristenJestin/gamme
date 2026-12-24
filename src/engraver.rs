@@ -4165,10 +4165,19 @@ mod tests {
             }
             let score = played_mei(score);
             let found = struck(&score);
-            if found == wanted {
-                starts(&score);
-            } else {
+            if found != wanted {
                 wrong.push((name, found));
+                continue;
+            }
+            // The cursor is there too, but for the tick (4.17 ms) and the ms a grace note is cut to,
+            // which is more than `starts` lets through.
+            let (engraved, timeline) = &score;
+            for note in timeline.notes() {
+                let id = timeline.element(note).expect("its engraved note is found");
+                let there = engraved.events.iter().any(|event| {
+                    event.on.iter().any(|on| on == id) && (event.tstamp - note.on_ms).abs() < 5.2
+                });
+                assert!(there, "{name}: no cursor at {}", note.on_ms);
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
