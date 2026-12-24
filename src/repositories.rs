@@ -1286,6 +1286,45 @@ mod tests {
         assert!(world.store().has(&begun), "its progress stays");
     }
 
+    #[test]
+    fn a_replaced_file_still_in_its_list_is_the_only_one_begun() {
+        let world = World::new();
+        let (old, new) = (score("One"), score("One again"));
+        let begun = library::id_of(&library::sum(&old));
+        world.store().pass_step(&begun, "1-4", 0).unwrap();
+        world.publish(ADDRESS, &[("1", &old)]);
+        let repository = world.add();
+        // Its list keeps it under another name.
+        world.publish(ADDRESS, &[("1", &new), ("1-old", &old)]);
+        let cancel = Cancel::default();
+        let read = world.repositories.refresh(&repository, &cancel).unwrap();
+        let entries = read.entries().iter();
+        let ids: Vec<_> = entries
+            .map(|entry| begun_as(world.store(), &read, entry, |_| false))
+            .collect();
+        assert_eq!(ids, [None, Some(begun)], "another piece takes its progress");
+    }
+
+    #[test]
+    fn a_file_replaced_before_it_is_begun_is_found_again() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("One"))]);
+        let repository = world.add();
+        let file = world.home.path().join("mine.musicxml");
+        fs::write(&file, score("One")).unwrap();
+        let piece = world.library().import(&file).unwrap();
+        world.publish(ADDRESS, &[("1", &score("One again"))]);
+        let cancel = Cancel::default();
+        let read = world.repositories.refresh(&repository, &cancel).unwrap();
+        world.store().pass_step(&piece.id, "1-4", 0).unwrap();
+        world.library().remove(&piece.id).unwrap();
+        let back = world
+            .repositories
+            .download(&read, &read.entries()[0], &cancel)
+            .unwrap();
+        assert_eq!(back.id, piece.id, "it came without what was learned");
+    }
+
     /// Only a list that was read says that a piece is no longer in it: one never read, that cannot be
     /// read, or that could not be read again says nothing new.
     #[test]
