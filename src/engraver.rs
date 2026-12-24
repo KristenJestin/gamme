@@ -4061,16 +4061,18 @@ mod tests {
     fn a_tempo_that_cannot_be_played_is_refused_when_another_comes_later() {
         for first in ["0.01", "1000000000"] {
             let other = r#"<tempo staff="1" tstamp="3" midi.bpm="60">x</tempo>"#;
-            let played = played_or_why(paced(&[QUARTER.repeat(4)], other, first));
+            let score = paced(&[QUARTER.repeat(4)], other, first);
+            let played = played_or_why(score[score.find("<mei").unwrap()..].to_owned());
             let refused = matches!(&played, Err(why) if why.contains("tempo"));
             assert!(refused, "{first}: {played:?}");
         }
     }
 
-    /// Its silence says more measures than are left: the piece ends with its last note all the same.
+    /// Its silence says more measures than are left: the piece lasts as many as it has.
     #[test]
-    fn a_silence_past_the_end_of_the_piece_plays_nothing_more() {
-        for held in ["C9--", "C9", "C3--"] {
+    fn a_silence_past_the_end_of_the_piece_ends_with_it() {
+        let mut wrong = Vec::new();
+        for (held, lasts) in [("C3--", 8_000.), ("C9--", 8_000.), ("C9", 4_000.)] {
             let score = parts_of(&silences(1, 5, held), &silences(1, 4, held));
             let cache = tempfile::tempdir().unwrap();
             let engraver = Engraver::start(Some(cache.path().into()));
@@ -4080,8 +4082,12 @@ mod tests {
                     .unwrap();
             let score = (engraved, timeline);
             assert_eq!(struck(&score), [(0, 60), (0, 72)], "{held}");
-            assert_eq!(score.1.duration_ms().round(), 2_000., "{held}");
+            let found = score.1.duration_ms().round();
+            if found != lasts {
+                wrong.push(format!("{held}: {found}, not {lasts}"));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// For this change only: what the published pieces are, to be read from two runs and compared.
