@@ -446,6 +446,13 @@ impl Judge {
         self.expected.len()
     }
 
+    /// Whether a note behind was never asked in this run, which started after it or was sent past
+    /// it: going on from here, the run is not the whole piece.
+    pub fn skipped(&self) -> bool {
+        let owes = |index| self.owed.iter().any(|owed| owed.index == index);
+        (0..self.next.index).any(|index| !self.said[index] && !owes(index))
+    }
+
     /// The loop's start and end, in ms of the piece, for measures `first` to `last` (both
     /// included), as the clock plays them.
     pub fn loop_ms(&self, first: usize, last: usize) -> Option<(f64, f64)> {
@@ -600,8 +607,10 @@ impl Judge {
         // reads its end for a buffer before each wrap.
         let ended = !moment.playing && moment.ms >= self.end_ms;
         let close = (self.windows.late_ms + GRACE_MS) * moment.speed;
+        // Nothing is played by a wait seen on a pause: it misses no note.
+        let paused = moment.wait && !moment.playing;
         while let Some(first) = self.owed.front().copied() {
-            if !ended && first.due + close >= line {
+            if !ended && (paused || first.due + close >= line) {
                 break;
             }
             self.owed.pop_front();
@@ -902,6 +911,11 @@ impl Live {
         self.judge.owed()
     }
 
+    /// See [`Judge::skipped`].
+    pub fn skipped(&self) -> bool {
+        self.judge.skipped()
+    }
+
     /// Whether the player owes every note of the piece: both hands, or the only one that plays.
     pub fn both(&self) -> bool {
         self.both
@@ -952,7 +966,7 @@ impl Live {
     /// missed, and returned.
     pub fn tick(&mut self, clock: &Clock) -> &[Judgement] {
         self.follow_loop(clock);
-        self.judge.at(Self::moment(clock, Instant::now()))
+        self.judge.at(Self::moment(clock, clock.now()))
     }
 
     /// The end of the piece the clock came to since the last tick, be it sent away from there since:

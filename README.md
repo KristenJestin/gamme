@@ -304,9 +304,11 @@ the right:
 - **In a row**: the notes struck in a row, which a note missed or a wrong key ends; a late note
   keeps it going. In the whole piece it says how many times the points it is worth. Under two, the
   longest row is said instead.
-- **Best**, on the whole piece with both hands: the best score kept at this speed.
+- **Best**, on the whole piece with both hands: the best score kept at this speed, while the run can
+  still beat it: not once it started after the first note, or passed over some.
 - **Accuracy**, which the stars ask for: the share of the notes judged that were perfect or good. A wrong key is no note:
-  it breaks the combo but leaves the accuracy.
+  it breaks the combo but leaves the accuracy. A note you play again, in a loop or going back, counts there as
+  it did the first time.
 
 Under **Wait for me** there is no timing: a note you play there is worth 50, times the combo, and
 stays out of the accuracy.

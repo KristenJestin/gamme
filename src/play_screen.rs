@@ -4551,7 +4551,7 @@ mod tests {
             let played = Played {
                 key,
                 velocity: 90,
-                at: Instant::now(),
+                at: self.clock().now(),
             };
             self.screen
                 .update(self.cx, |screen, cx| screen.on_played(played, cx));
@@ -10331,6 +10331,7 @@ mod tests {
         table.screen.update(table.cx, |screen, _| {
             screen.progress.best = [(50, 1_000_000), (100, 1)].into();
         });
+        table.clock().hold_time();
         on_his_own(&mut table, Playing::Both);
         let transport = table.transport();
         assert_eq!(best_shown(&mut table), Some(play_view::Best::Of(1)));
@@ -10347,6 +10348,35 @@ mod tests {
         table.go_to(1_000.);
         table.strike(74);
         table.strike(50);
+        assert_eq!(best_shown(&mut table), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_run_started_in_the_middle_of_the_piece_shows_no_best(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.screen.update(table.cx, |screen, _| {
+            screen.progress.best = [(100, 1)].into();
+        });
+        table.clock().hold_time();
+        on_his_own(&mut table, Playing::Both);
+        let best = Some(play_view::Best::Of(1));
+        assert_eq!(best_shown(&mut table), best);
+        // Sent there and back before anything is played, the piece can still be played whole.
+        table.clock().seek_ms(4. * MEASURE);
+        table.tick();
+        table.clock().seek_ms(0.);
+        table.tick();
+        assert_eq!(best_shown(&mut table), best);
+        table.clock().seek_ms(4. * MEASURE);
+        table.press("space");
+        table.tick();
+        assert_eq!(
+            best_shown(&mut table),
+            None,
+            "it cannot be beaten from there"
+        );
+        table.go_to(4. * MEASURE + 500.);
+        table.strike(73);
         assert_eq!(best_shown(&mut table), None);
     }
 
