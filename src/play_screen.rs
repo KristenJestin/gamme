@@ -3606,7 +3606,7 @@ impl PlayScreen {
         };
         let hardest = match ready.transport.read(cx).end() {
             Some((summary, true)) => summary.rework.as_ref().map(|plan| plan.measures.clone()),
-            _ => crate::invented::on().then(|| crate::invented::hardest()),
+            _ => crate::invented::on().then(crate::invented::hardest),
         };
         let bars = ready.score.clone().zip(hardest).map(|(score, hardest)| {
             Rc::new(move |cx: &App| Excerpt::around("end", score.read(cx).score(), &hardest))
