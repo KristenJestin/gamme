@@ -772,7 +772,7 @@ fn by_line<'a>(
     from_the_top.sort_unstable_by(|a, b| b.cmp(a));
     let in_order = fingers.is_sorted() || fingers.is_sorted_by(|a, b| a >= b);
     // Two notes on one key have no order.
-    let apart = from_the_top.is_sorted_by(|a, b| a.0 > b.0);
+    let apart = from_the_top.is_sorted_by(|a, b| a.0 >= b.0);
     let whole = fingers.len() > 1 && fingers.len() == notes.len();
     (whole && in_order && apart)
         .then(|| from_the_top.into_iter().map(|(_, note)| note).zip(fingers))
@@ -3725,10 +3725,15 @@ mod tests {
         found
     }
 
+    /// A measure of four quarters, on two staves.
+    fn on_two_staves(bar: &[String]) -> String {
+        let score = measured((4, 4), &[bar.concat()]);
+        score.replacen("</time>", "</time><staves>2</staves>", 1)
+    }
+
     /// The fingers of a measure of four quarters, on two staves.
     fn fingers_of(bar: &[String]) -> Vec<(u8, u8)> {
-        let score = measured((4, 4), &[bar.concat()]);
-        let score = score.replacen("</time>", "</time><staves>2</staves>", 1);
+        let score = on_two_staves(bar);
         let cache = tempfile::tempdir().unwrap();
         let engraver = Engraver::start(Some(cache.path().join("gamme")));
         fingers_by_key(&engraver.engrave_score(Kind::MusicXml, score).unwrap())
@@ -3818,6 +3823,44 @@ mod tests {
         assert_eq!(fingers_of(&bar), NONE);
     }
 
+    /// Neither is over the other.
+    #[test]
+    fn the_fingers_of_two_notes_on_one_key_are_of_neither() {
+        let bar = [
+            note("C5", 2, 1, ""),
+            fingered("C5", "<chord/>", "3\n1"),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), NONE);
+    }
+
+    /// The score has them both all the same.
+    #[test]
+    fn the_fingers_of_a_lone_note_that_may_be_another_voice_s_are_of_none() {
+        let bar = [
+            fingered("G5", "", "3\n1"),
+            BACK_A_QUARTER.into(),
+            note("C5", 2, 2, ""),
+            THREE_QUARTERS.into(),
+        ];
+        assert_one_over_the_other(Kind::MusicXml, &on_two_staves(&bar), Layout::Pages);
+        assert_eq!(fingers_of(&bar), NONE);
+    }
+
+    /// Neither a note that has its own finger nor the other hand's leaves a doubt.
+    #[test]
+    fn a_lone_note_keeps_its_change_of_finger_beside_notes_that_ask_for_none() {
+        let bar = [
+            fingered("G5", "", "4\n5"),
+            BACK_A_QUARTER.into(),
+            fingered("C5", "", "1").replace("<voice>1</voice>", "<voice>2</voice>"),
+            BACK_A_QUARTER.into(),
+            note("C3", 2, 5, "<staff>2</staff>"),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), [(72, 1), (79, 4)]);
+    }
+
     /// The hand strikes three notes, and two fingers are written.
     #[test]
     fn fingers_that_may_be_of_another_voice_s_note_are_of_none() {
@@ -3857,6 +3900,18 @@ mod tests {
             note("R", 4, 1, ""),
         ];
         assert_eq!(fingers_of(&bar), [(72, 1), (76, 3), (79, 4)]);
+    }
+
+    /// The note without a finger is of the same chord, not of another voice.
+    #[test]
+    fn a_change_of_finger_in_a_chord_is_kept_beside_its_note_without_one() {
+        let bar = [
+            fingered("C5", "", "1"),
+            note("E5", 2, 1, "<chord/>|"),
+            fingered("G5", "<chord/>", "4\n5"),
+            THREE_QUARTERS.into(),
+        ];
+        assert_eq!(fingers_of(&bar), [(72, 1), (79, 4)]);
     }
 
     /// Verovio does not say which character it is: those of the piece's texts that are neither
