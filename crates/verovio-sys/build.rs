@@ -62,7 +62,10 @@ const CORRECTED: [(&str, &[(&str, &str)]); 20] = [
     ),
     ("src/midibuilder.cpp", &[BEAT_ENDS, BEAT_LOOKED_AT]),
     ("src/setscoredeffunctor.cpp", &[STAFF_OF_NO_DEFINITION]),
-    ("src/alignfunctor.cpp", &[ARTIC_OF_NO_NOTE, VERSE_OF_NO_NOTE]),
+    (
+        "src/alignfunctor.cpp",
+        &[ARTIC_OF_NO_NOTE, VERSE_OF_NO_NOTE, GROUP_TIMED],
+    ),
     ("src/calcstemfunctor.cpp", &[STEM_OF_NO_NOTE, BEAM_OF_NOTHING]),
     (
         "src/preparedatafunctor.cpp",
@@ -291,7 +294,7 @@ const CORRECTIONS: [(&str, &str); 58] = [
 ];
 
 /// Its corrections to when Verovio plays each note, as [`CORRECTIONS`].
-const TIMING_CORRECTIONS: [(&str, &str); 27] = [
+const TIMING_CORRECTIONS: [(&str, &str); 29] = [
     HELD_GRACE,
     GRACE_BEAT,
     GRACE_HOLD,
@@ -303,11 +306,13 @@ const TIMING_CORRECTIONS: [(&str, &str); 27] = [
     HEARD_ALREADY,
     HEARD_FROM,
     HEARD_ONCE,
+    TREMOLO_STOOD_FOR,
     TIMED_FROM_NONE,
     TIMED_FROM,
     TIMED_ONCE,
     PLACED_FROM_NONE,
-    PLACED_ASIDE,
+    PLACED_WHERE_STOOD_FOR,
+    MOVED_FROM_THERE,
     TEMPI_FROM_NONE,
     TEMPO_BEFORE,
     TEMPO_DEFINED,
@@ -1464,11 +1469,10 @@ const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
 );
 
 /// What stands for a beam or a tuplet played it again, at its own time in the measure: a beam two
-/// voices share sounded twice at once, each key struck twice (#153). It is heard once in a measure,
-/// where it is written or, in another measure or when an ossia writes it, where it is stood for. Two
-/// staves that share one are played by the same keys: once too. One of a reading left aside
-/// ([`LINK_TO_THE_END`]) is not heard where it is written either: only where it is stood for, each time
-/// at that one's own time. It kept the last of them, and was heard once in a measure (#219).
+/// voices share sounded twice at once, each key struck twice (#153). It is heard once at a time, where
+/// it is written and wherever it is stood for, each time at that one's own time (#300). Two staves that
+/// share one are played by the same keys: once too. One that an ossia writes, or a reading left aside
+/// ([`LINK_TO_THE_END`]), is not heard where it is written, only where it is stood for (#219).
 const HEARD_ALREADY: (&str, &str) = (
     "namespace vrv {\n",
     r#"#include <limits>
@@ -1489,16 +1493,39 @@ static bool IsAside(const Object *what)
     return false;
 }
 
-// When the notes and the rests of a beam left aside are played.
-struct TimeAside {
+// When a note or a rest is played.
+struct TimePlayed {
     Fraction on;
     Fraction off;
     double realOn;
     double realOff;
 };
-// By what stands for the beam; and what stood for it last, whose times its notes have.
-static thread_local std::map<const Object *, std::vector<TimeAside>> t_timesAside;
-static thread_local std::map<const Object *, const Object *> t_lastAside;
+// A beam as it is stood for: when it starts, and its notes and rests.
+struct StoodFor {
+    Fraction start;
+    std::vector<TimePlayed> times;
+};
+// What stands for a beam, last, after what stands for the one it is in, if any does, and so on: a beam is
+// stood for at as many times as there are ways to it.
+using Standing = std::vector<const LayerElement *>;
+static thread_local std::map<Standing, StoodFor> t_stoodFor;
+// What is being placed or played in the place of a beam.
+static thread_local Standing t_standing;
+// When each beam starts, where it is written.
+static thread_local std::map<const Object *, Fraction> t_starts;
+// The times the notes of a beam that is stood for have: once all are placed, then once some were moved a
+// little (a grace note, an arpeggio).
+struct TimesHeld {
+    std::vector<TimePlayed> placed;
+    std::vector<TimePlayed> moved;
+};
+static thread_local std::map<const Object *, TimesHeld> t_held;
+static thread_local bool t_allMoved = false;
+
+static bool IsGroup(const Object *what)
+{
+    return what && what->IsAnyOf(std::array{ BEAM, FTREM, TUPLET });
+}
 
 static std::vector<DurationInterface *> TimedIn(const Object *what)
 {
@@ -1510,9 +1537,9 @@ static std::vector<DurationInterface *> TimedIn(const Object *what)
     return all;
 }
 
-static std::vector<TimeAside> TimesOf(const std::vector<DurationInterface *> &timed)
+static std::vector<TimePlayed> TimesOf(const std::vector<DurationInterface *> &timed)
 {
-    std::vector<TimeAside> times;
+    std::vector<TimePlayed> times;
     for (const DurationInterface *one : timed) {
         times.push_back({ one->GetScoreTimeOnset(), one->GetScoreTimeOffset(),
             one->GetRealTimeOnsetMilliseconds() / 1000.0, one->GetRealTimeOffsetMilliseconds() / 1000.0 });
@@ -1520,57 +1547,119 @@ static std::vector<TimeAside> TimesOf(const std::vector<DurationInterface *> &ti
     return times;
 }
 
-// The times of a beam left aside, while it is played for one of those that stand for it: when they were
-// all placed, its notes may have been moved a little since (an arpeggio), and are here too.
-class StandingAside {
+static void SetTimes(const std::vector<DurationInterface *> &timed, const std::vector<TimePlayed> &times)
+{
+    for (size_t i = 0; i < std::min(timed.size(), times.size()); ++i) {
+        timed[i]->SetScoreTimeOnset(times[i].on);
+        timed[i]->SetScoreTimeOffset(times[i].off);
+        timed[i]->SetRealTimeOnsetSeconds(times[i].realOn);
+        timed[i]->SetRealTimeOffsetSeconds(times[i].realOff);
+    }
+}
+
+// Where the notes of a beam are placed. A grace note is given its end later, but in a beam left aside: it is
+// as far from its start wherever the beam is stood for.
+static std::vector<TimePlayed> PlacesOf(const Object *what)
+{
+    const std::vector<DurationInterface *> timed = TimedIn(what);
+    std::vector<TimePlayed> times = TimesOf(timed);
+    if (IsAside(what)) return times;
+    for (size_t i = 0; i < timed.size(); ++i) {
+        const Note *note = dynamic_cast<const Note *>(timed[i]);
+        if (!note || !note->IsGraceNote()) continue;
+        times[i].off = times[i].on;
+        times[i].realOff = times[i].realOn;
+    }
+    return times;
+}
+
+// All are placed: keeps where the notes of the beams that are stood for are, before some are moved.
+static void HoldPlaces()
+{
+    t_held.clear();
+    t_allMoved = false;
+    for (const auto &[standing, stood] : t_stoodFor) {
+        const Object *what = standing.back()->GetSameasLink();
+        if (!t_held.contains(what)) t_held[what].placed = PlacesOf(what);
+    }
+}
+
+// The grace notes a beam starts with are before its first beat: on the first one of a measure there is
+// nothing before, and what is struck there comes after them, as Verovio has it.
+static void StartWithin(std::vector<TimePlayed> &times)
+{
+    Fraction first = 0;
+    double realFirst = 0.0;
+    for (const TimePlayed &one : times) {
+        first = std::min(first, one.on);
+        realFirst = std::min(realFirst, one.realOn);
+    }
+    if (first == 0) return;
+    const Fraction late = Fraction(0) - first;
+    for (TimePlayed &one : times) {
+        if (one.on < late) one.on = one.on + late;
+        if (one.off < late) one.off = one.off + late;
+        if (one.realOn < -realFirst) one.realOn -= realFirst;
+        if (one.realOff < -realFirst) one.realOff -= realFirst;
+    }
+}
+
+// The times of a beam, while it is played for what stands for it: where that one is, its notes moved as
+// they are where they were placed.
+class StandingFor {
 public:
-    StandingAside(const Object *standing, const Object *what)
+    StandingFor(const LayerElement *standing, const Object *what)
     {
-        const auto its = t_timesAside.find(standing);
-        const auto last = t_lastAside.find(what);
-        if ((its == t_timesAside.end()) || (last == t_lastAside.end()) || (last->second == standing)) return;
-        const std::vector<TimeAside> &placed = t_timesAside.at(last->second);
+        if (!t_allMoved) {
+            // The first of all: none is played at the time of another yet.
+            for (auto &[held, times] : t_held) times.moved = TimesOf(TimedIn(held));
+            t_allMoved = true;
+        }
+        t_standing.push_back(standing);
+        const auto its = t_stoodFor.find(t_standing);
+        const auto held = t_held.find(what);
+        if ((its == t_stoodFor.end()) || (held == t_held.end())) return;
+        const std::vector<TimePlayed> &own = its->second.times;
+        const std::vector<TimePlayed> &placed = held->second.placed;
         m_timed = TimedIn(what);
         m_before = TimesOf(m_timed);
-        std::vector<TimeAside> times = m_before;
-        for (size_t i = 0; i < std::min({ times.size(), placed.size(), its->second.size() }); ++i) {
-            const TimeAside &own = its->second[i];
-            times[i].on = times[i].on - placed[i].on + own.on;
-            times[i].off = times[i].off - placed[i].off + own.off;
-            times[i].realOn += own.realOn - placed[i].realOn;
-            times[i].realOff += own.realOff - placed[i].realOff;
+        std::vector<TimePlayed> times = held->second.moved;
+        for (size_t i = 0; i < std::min({ times.size(), placed.size(), own.size() }); ++i) {
+            times[i].on = times[i].on - placed[i].on + own[i].on;
+            times[i].off = times[i].off - placed[i].off + own[i].off;
+            times[i].realOn += own[i].realOn - placed[i].realOn;
+            times[i].realOff += own[i].realOff - placed[i].realOff;
         }
-        this->Set(times);
+        StartWithin(times);
+        SetTimes(m_timed, times);
     }
-    ~StandingAside() { this->Set(m_before); }
-    StandingAside(const StandingAside &) = delete;
-    StandingAside &operator=(const StandingAside &) = delete;
+    ~StandingFor()
+    {
+        SetTimes(m_timed, m_before);
+        t_standing.pop_back();
+    }
+    StandingFor(const StandingFor &) = delete;
+    StandingFor &operator=(const StandingFor &) = delete;
 
 private:
-    void Set(const std::vector<TimeAside> &times)
-    {
-        for (size_t i = 0; i < m_timed.size(); ++i) {
-            m_timed[i]->SetScoreTimeOnset(times[i].on);
-            m_timed[i]->SetScoreTimeOffset(times[i].off);
-            m_timed[i]->SetRealTimeOnsetSeconds(times[i].realOn);
-            m_timed[i]->SetRealTimeOffsetSeconds(times[i].realOff);
-        }
-    }
-
     std::vector<DurationInterface *> m_timed;
-    std::vector<TimeAside> m_before;
+    std::vector<TimePlayed> m_before;
 };
 
-static bool IsHeard(HeardIn &heard, const Measure *measure, const Object *standing, const Object *what)
+static bool IsHeard(HeardIn &heard, const Measure *measure, const LayerElement *standing, const Object *what)
 {
+    Standing way = t_standing;
+    way.push_back(standing);
+    const auto stood = t_stoodFor.find(way);
+    const bool isTimed = (stood != t_stoodFor.end());
     // What an ossia writes is not played, unlike the staff it is written over, which it holds too.
     const Staff *staff = dynamic_cast<const Staff *>(what->GetFirstAncestor(STAFF));
     const bool plays = (!staff || !staff->IsOssia()) && !IsAside(what);
-    if (plays && measure && (what->GetFirstAncestor(MEASURE) == measure)) return true;
-    // One left aside is heard at each time it is stood for in a measure.
-    const auto aside = t_timesAside.find(standing);
-    const bool isTimed = (aside != t_timesAside.end()) && !aside->second.empty();
-    const double time = isTimed ? aside->second.front().on.ToDouble() : 0.0;
+    if (plays && measure && (what->GetFirstAncestor(MEASURE) == measure)) {
+        const auto start = t_starts.find(what);
+        if (!isTimed || (start == t_starts.end()) || (start->second == stood->second.start)) return true;
+    }
+    const double time = isTimed ? stood->second.start.ToDouble() : 0.0;
     return !heard.insert({ measure, what, time }).second;
 }
 
@@ -1606,6 +1695,14 @@ void SayFirstTempo(bool said)
     t_tempoSaid = said;
 }
 
+// When each beam or tuplet starts in its measure, what stands for another too: nothing else says it.
+static thread_local std::map<const Object *, Fraction> t_groupTimes;
+
+void SayGroupTime(const Object *group, const Fraction &time)
+{
+    t_groupTimes[group] = time;
+}
+
 // Not a number for one that is not played: that of a reading left aside.
 double PlaceOfTempo(const std::string &id)
 {
@@ -1624,6 +1721,15 @@ static void KeepTempo(const Tempo *tempo, double bpm)
     if (start && start->GetAlignment()
         && (start->Is(TIMESTAMP_ATTR) || (start->GetFirstAncestor(MEASURE) == measure))) {
         place = (start->GetAlignment()->GetTime() * SCORE_TIME_UNIT).ToDouble();
+    }
+    // Verovio looks for no beam nor tuplet of the name a tempo gives, only for what they hold: it was on the
+    // first beat (#300).
+    if (tempo->HasStartid() && (!start || start->Is(TIMESTAMP_ATTR) || !start->GetAlignment())) {
+        const Object *named = measure->FindDescendantByID(ExtractIDFragment(tempo->GetStartid()));
+        const auto time = t_groupTimes.find(named);
+        if (IsGroup(named) && !IsAside(named) && (time != t_groupTimes.end())) {
+            place = (time->second * SCORE_TIME_UNIT).ToDouble();
+        }
     }
     t_tempoPlaces[tempo->GetID()] = place;
     t_tempi[vrv_cast<const Measure *>(measure)].push_back({ place, bpm });
@@ -1677,8 +1783,14 @@ const HEARD_ONCE: (&str, &str) = (
     // Only resolve simple sameas links to avoid infinite recursion
     const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
     if (sameas && !sameas->HasSameasLink() && !IsHeard(t_heard, t_heardIn, layerElement, sameas)) {
-        const StandingAside its(layerElement, sameas);
+        const StandingFor its(layerElement, sameas);
 ",
+);
+
+/// A tremolo that stands for another was silent, though the timemap had its notes.
+const TREMOLO_STOOD_FOR: (&str, &str) = (
+    "    this->HandleOctave(fTrem);\n",
+    "    this->VisitLayerElement(fTrem);\n",
 );
 
 const TIMED_FROM_NONE: (&str, &str) = (
@@ -1703,36 +1815,62 @@ const TIMED_ONCE: (&str, &str) = (
     // Only resolve simple sameas links to avoid infinite recursion
     const LayerElement *sameas = dynamic_cast<const LayerElement *>(layerElement->GetSameasLink());
     if (sameas && !sameas->HasSameasLink() && !IsHeard(t_timed, t_timedIn, layerElement, sameas)) {
-        const StandingAside its(layerElement, sameas);
+        const StandingFor its(layerElement, sameas);
 ",
 );
 
 const PLACED_FROM_NONE: (&str, &str) = (
     "InitOnsetOffsetFunctor::InitOnsetOffsetFunctor(Doc *doc) : DocFunctor(doc)\n{\n",
-    "InitOnsetOffsetFunctor::InitOnsetOffsetFunctor(Doc *doc) : DocFunctor(doc)\n{\n    t_timesAside.clear();\n    t_lastAside.clear();\n",
+    "InitOnsetOffsetFunctor::InitOnsetOffsetFunctor(Doc *doc) : DocFunctor(doc)\n{\n    t_stoodFor.clear();\n    t_standing.clear();\n    t_starts.clear();\n",
 );
 
-/// The notes of a reading left aside are given no time: those of a beam that is stood for get theirs
-/// where it is. Its grace notes are not moved before their note, as others are later: they are struck
-/// with it, and let go as soon as others.
-const PLACED_ASIDE: (&str, &str) = (
+/// The notes of a beam are placed where it is written, and only there: they are wherever it is stood for
+/// too, which is kept (#300), and have their own times back. Those of a reading left aside are given none
+/// of their own: they keep the last. Its grace notes are not moved before their note, as others are later:
+/// they are struck with it, and let go as soon as others.
+const PLACED_WHERE_STOOD_FOR: (&str, &str) = (
     "    else if (layerElement->IsAnyOf(std::array{ BEAM, LIGATURE, FTREM, TUPLET }) && layerElement->HasSameasLink()) {\n",
-    r"    else if (layerElement->IsAnyOf(std::array{ BEAM, FTREM, TUPLET }) && IsAside(layerElement->GetSameasLink())) {
-        Object *aside = layerElement->GetSameasLink();
-        aside->Process(*this);
-        const Fraction length = UNACC_GRACENOTE_FRACTION * (int)m_currentTempo;
-        for (Object *one : aside->FindAllDescendantsByType(NOTE)) {
-            Note *note = vrv_cast<Note *>(one);
-            if (!note->IsGraceNote()) continue;
-            const Fraction stopTime = note->GetScoreTimeOnset() + length;
-            note->SetScoreTimeOffset(stopTime);
-            note->SetRealTimeOffsetSeconds(stopTime.ToDouble() * 60.0 / m_currentTempo);
+    r"    else if (IsGroup(layerElement) && !layerElement->HasSameasLink()) {
+        if (t_standing.empty()) t_starts[layerElement] = m_currentScoreTime;
+    }
+    else if (IsGroup(layerElement) && IsGroup(layerElement->GetSameasLink())) {
+        Object *what = layerElement->GetSameasLink();
+        const bool isAside = IsAside(what);
+        const std::vector<DurationInterface *> timed = TimedIn(what);
+        const std::vector<TimePlayed> before = TimesOf(timed);
+        const Fraction start = m_currentScoreTime;
+        const double realStart = m_currentRealTimeSeconds;
+        const AlignMeterParams params = m_meterParams;
+        t_standing.push_back(layerElement);
+        what->Process(*this);
+        if (isAside) {
+            const Fraction length = UNACC_GRACENOTE_FRACTION * (int)m_currentTempo;
+            for (Object *one : what->FindAllDescendantsByType(NOTE)) {
+                Note *note = vrv_cast<Note *>(one);
+                if (!note->IsGraceNote()) continue;
+                const Fraction stopTime = note->GetScoreTimeOnset() + length;
+                note->SetScoreTimeOffset(stopTime);
+                note->SetRealTimeOffsetSeconds(stopTime.ToDouble() * 60.0 / m_currentTempo);
+            }
         }
-        t_timesAside[layerElement] = TimesOf(TimedIn(aside));
-        t_lastAside[aside] = layerElement;
+        t_stoodFor[t_standing] = { start, PlacesOf(what) };
+        t_standing.pop_back();
+        if (!isAside) {
+            SetTimes(timed, before);
+            m_meterParams = params;
+            incrementScoreTime
+                = layerElement->GetSameAsContentAlignmentDuration(m_meterParams, true, m_notationType) * SCORE_TIME_UNIT;
+            m_currentScoreTime = start + incrementScoreTime;
+            m_currentRealTimeSeconds = realStart + incrementScoreTime.ToDouble() * 60.0 / m_currentTempo;
+        }
     }
     else if (layerElement->IsAnyOf(std::array{ BEAM, LIGATURE, FTREM, TUPLET }) && layerElement->HasSameasLink()) {
 ",
+);
+
+const MOVED_FROM_THERE: (&str, &str) = (
+    "InitTimemapAdjustNotesFunctor::InitTimemapAdjustNotesFunctor() : Functor()\n{\n",
+    "InitTimemapAdjustNotesFunctor::InitTimemapAdjustNotesFunctor() : Functor()\n{\n    HoldPlaces();\n",
 );
 
 /// A grace note, and the time between two notes of an arpeggio, are as long at any tempo, some 29 ms:
@@ -1893,7 +2031,8 @@ MeterSig *MeterSigGrp::GetSimplifiedMeterSig() const
 /// are followed for so long only.
 ///
 /// What an edition leaves aside (another reading, `rdg`) is not looked at either: a beam that stands for
-/// one written there was empty, silent, and what follows it early (#160). It is led there too.
+/// one written there was empty, silent, and what follows it early (#160). It is led there too, as is what
+/// the reading itself holds that stands for another (#300).
 const LINK_TO_THE_END: (&str, &str) = (
     "namespace vrv {\n",
     r#"namespace vrv {
@@ -1914,6 +2053,18 @@ static void LinkToTheEnd(Object *object, int &left)
     for (Object *child : object->GetChildren()) LinkToTheEnd(child, left);
 }
 
+// What stands for another in what is left aside, by the name of the other.
+static void FindAside(Object *object, bool isAside, MapOfLinkingInterfaceIDPairs &found)
+{
+    const VisibilityDrawingInterface *drawn = object->GetVisibilityDrawingInterface();
+    isAside = isAside || (drawn && drawn->IsHidden());
+    if (isAside && object->IsAnyOf(std::array{ BEAM, FTREM, TUPLET })) {
+        LinkingInterface *linking = object->GetLinkingInterface();
+        if (linking && linking->HasSameas()) found.insert({ ExtractIDFragment(linking->GetSameas()), linking });
+    }
+    for (Object *child : object->GetChildren()) FindAside(child, isAside, found);
+}
+
 static void LinkAside(Object *object, const MapOfLinkingInterfaceIDPairs &left)
 {
     if (object->IsAnyOf(std::array{ BEAM, FTREM, TUPLET })) {
@@ -1926,6 +2077,12 @@ static void LinkAside(Object *object, const MapOfLinkingInterfaceIDPairs &left)
     for (Object *child : object->GetChildren()) LinkAside(child, left);
 }
 "#,
+);
+
+/// Nothing says when a beam or a tuplet starts, which a tempo may name (`KeepTempo`, #300).
+const GROUP_TIMED: (&str, &str) = (
+    "        Fraction duration = layerElement->GetSameAsContentAlignmentDuration(m_currentParams, true, m_notationType);\n",
+    "        void SayGroupTime(const Object *group, const Fraction &time);\n        SayGroupTime(layerElement, m_time);\n        Fraction duration = layerElement->GetSameAsContentAlignmentDuration(m_currentParams, true, m_notationType);\n",
 );
 
 /// What stands for a tuplet was as long as the notes right in it, none when a beam holds them: the next
@@ -1944,7 +2101,7 @@ const LENGTH_OF_ALL: (&str, &str) = (
 
 const LINKS_FOLLOWED: (&str, &str) = (
     "    /************ Resolve @plist ************/\n",
-    "    if (!prepareLinking.GetSameasIDPairs().empty()) LinkAside(root, prepareLinking.GetSameasIDPairs());\n    int linksLeft = 1000000;\n    LinkToTheEnd(root, linksLeft);\n\n    /************ Resolve @plist ************/\n",
+    "    MapOfLinkingInterfaceIDPairs sameasLeft = prepareLinking.GetSameasIDPairs();\n    FindAside(root, false, sameasLeft);\n    if (!sameasLeft.empty()) LinkAside(root, sameasLeft);\n    int linksLeft = 1000000;\n    LinkToTheEnd(root, linksLeft);\n\n    /************ Resolve @plist ************/\n",
 );
 
 /// Each of [`CORRECTED`] with its corrections, in `out`.

@@ -2,7 +2,8 @@
 //! adds. Each is a folder of `$XDG_DATA_HOME/gamme/repositories`, named by its id: `about.json` its
 //! address and when its list was read, `list.json` that list as it came, checked again each time it
 //! is read back. What is downloaded goes to the library (`library.rs`), with what the list said of
-//! it: a repository removed takes nothing with it unless the player asks.
+//! it: a repository removed takes nothing with it unless the player asks. `<id>.links.json`, beside its
+//! folder, then keeps which of its pieces were begun as other files, and not its address.
 //!
 //! Nothing from outside is trusted: `web.rs` bounds and vets what is fetched, `repository.rs`
 //! checks the lists, and a piece's file must be the one its list announces (its size, its sum) and
@@ -46,6 +47,9 @@ const GIVE_UP: usize = 3;
 const ABOUT: &str = "about.json";
 const KEPT_LIST: &str = "list.json";
 
+/// Beside the folder of a repository, by its id: what is kept of it once it is removed.
+const LEFT: &str = ".links.json";
+
 /// An older Gamme that writes it again drops the maps it does not know: a piece begun as a file its
 /// list has replaced may then come as a new one, its progress still kept, and found again if the list
 /// has that file again. A file of their own would not keep them all: that Gamme replaces the list too,
@@ -82,6 +86,18 @@ struct About {
     updated: BTreeMap<String, String>,
 }
 
+/// The links to the begun pieces of a repository removed since, for it to have them again once it is
+/// added again: nothing else is kept of it, its address neither.
+#[derive(Default, Serialize, Deserialize)]
+struct Links {
+    #[serde(default, deserialize_with = "or_none")]
+    replaced: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "or_none")]
+    earlier: BTreeMap<String, Vec<String>>,
+    #[serde(default, deserialize_with = "or_none")]
+    updated: BTreeMap<String, String>,
+}
+
 /// A map that cannot be read is lost alone: the repository is still there.
 fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
     map: D,
@@ -102,9 +118,10 @@ pub struct Repository {
     pub read_at: Option<u64>,
     /// When its list could not be read, if that is the last thing that happened.
     pub failed_at: Option<u64>,
-    /// The pieces the player has or began as a file of his own, which its list has replaced since: by
-    /// their name in the list, the id of that file, which their progress is kept under and nothing else
-    /// tells once they are removed.
+    /// The pieces the player has or began as a file of his own, which its list has replaced since, or
+    /// no longer has: by their name in the list, the id of that file, which their progress is kept
+    /// under and nothing else tells once they are removed. A piece may be missing from one reading of
+    /// the list only: its links stay.
     pub replaced: BTreeMap<String, String>,
     /// The files `replaced` had for them before, the latest first: one begun later does not lose them.
     pub earlier: BTreeMap<String, Vec<String>>,
@@ -224,6 +241,8 @@ fn read_about(root: &Path, id: &str) -> Option<(About, Address)> {
 /// The last list read of the repository in `folder`: none before the first, or when it no longer
 /// reads.
 fn read_list(folder: &Path) -> Option<List> {
+    #[cfg(test)]
+    testing::LISTS_READ.set(testing::LISTS_READ.get() + 1);
     let bytes = fs::read(folder.join(KEPT_LIST)).ok()?;
     List::parse(&bytes).ok()
 }
@@ -453,11 +472,20 @@ impl Repositories {
     }
 
     fn read(&self, id: &str) -> Option<Repository> {
+        let repository = self.read_but_list(id)?;
+        Some(Repository {
+            list: read_list(&self.root.join(id)),
+            ..repository
+        })
+    }
+
+    /// [`read`](Self::read) but for the list, which takes long to read when it is.
+    fn read_but_list(&self, id: &str) -> Option<Repository> {
         let (about, address) = read_about(&self.root, id)?;
         let repository = Repository {
             id: id_of(&address),
             address,
-            list: read_list(&self.root.join(id)),
+            list: None,
             added_at: about.added_at,
             read_at: about.read_at,
             failed_at: about.failed_at,
@@ -540,11 +568,70 @@ impl Repositories {
         config::private_folder(&self.root).map_err(disk)?;
         let _turn = self.turn().map_err(disk)?;
         self.room_for(&found.address)?;
+        let repository = Repository::new(found.address.clone());
+        // As it was left, if it was there before.
+        let links = self.links_left(&repository.id);
         let repository = Repository {
             added_at: now(),
-            ..Repository::new(found.address.clone())
+            replaced: links.replaced,
+            earlier: links.earlier,
+            updated: links.updated,
+            ..repository
         };
-        self.keep(repository, found)
+        let repository = self.keep(repository, found)?;
+        fs::remove_file(self.root.join(format!("{}{LEFT}", repository.id))).ok();
+        Ok(repository)
+    }
+
+    /// The links left of a repository that was removed, none when nothing is.
+    fn links_left(&self, id: &str) -> Links {
+        let links = fs::read(self.root.join(format!("{id}{LEFT}"))).ok();
+        let links = links.and_then(|links| serde_json::from_slice(&links).ok());
+        links.unwrap_or_default()
+    }
+
+    /// Keeps the links of a repository about to be removed ([`Links`]), as they are once no list has
+    /// its pieces any more, but for those to the progress `erased` with it. They go with what was left
+    /// before: another window may have removed it already, or an older Gamme, which does not take them
+    /// back, added it again since.
+    fn leave_links(&self, repository: &Repository, erased: &[String]) -> io::Result<()> {
+        let name = format!("{}{LEFT}", repository.id);
+        let kept = self.read(&repository.id);
+        let kept = kept.map(|kept| self.relinked(kept.clone(), &kept, None));
+        let mut links = kept.map_or_else(Links::default, |kept| Links {
+            replaced: kept.replaced,
+            earlier: kept.earlier,
+            updated: kept.updated,
+        });
+        let before = self.links_left(&repository.id);
+        for (key, id) in before.updated {
+            links.updated.entry(key).or_insert(id);
+        }
+        let replaced = before.replaced.into_iter().map(|(key, id)| (key, vec![id]));
+        for (key, ids) in replaced.chain(before.earlier) {
+            for id in ids {
+                let now = links.replaced.entry(key.clone()).or_insert(id.clone());
+                let earlier = links.earlier.entry(key.clone()).or_default();
+                if *now != id && !earlier.contains(&id) {
+                    earlier.push(id);
+                }
+            }
+        }
+        links.replaced.retain(|_, id| !erased.contains(id));
+        links.updated.retain(|_, id| !erased.contains(id));
+        links.earlier.retain(|_, ids| {
+            ids.retain(|id| !erased.contains(id));
+            !ids.is_empty()
+        });
+        if links.replaced.is_empty() && links.earlier.is_empty() && links.updated.is_empty() {
+            fs::remove_file(self.root.join(name)).ok();
+            return Ok(());
+        }
+        let json = serde_json::to_vec_pretty(&links).map_err(io::Error::other)?;
+        config::write_private(&self.root, &name, &json)?;
+        // On the disk before the repository goes.
+        fs::File::open(&self.root)?.sync_all().ok();
+        Ok(())
     }
 
     /// Keeps a list just read. The list first: a folder with no `about.json` is no repository.
@@ -600,13 +687,9 @@ impl Repositories {
             }
             let mut repository = repository.clone();
             if let Some(kept) = kept {
-                repository = self.relinked(repository, &kept, &found.list);
-                // Before the list, which tells them no more once it is replaced; those it has no more
-                // go after it.
-                let mut links = kept.clone();
-                links.replaced.extend(repository.replaced.clone());
-                links.earlier.extend(repository.earlier.clone());
-                links.updated.extend(repository.updated.clone());
+                repository = self.relinked(repository, &kept, Some(&found.list));
+                // Before the list, which tells them no more once it is replaced.
+                let links = kept.clone().linked_as(&repository);
                 if links != kept {
                     self.write_about(&links).map_err(disk)?;
                 }
@@ -618,32 +701,33 @@ impl Repositories {
     }
 
     /// `repository` with its links to the begun pieces, once `list` takes the place of the one of
-    /// `kept`.
-    fn relinked(&self, repository: Repository, kept: &Repository, list: &List) -> Repository {
-        let files = list.pieces.iter();
+    /// `kept`, or nothing does.
+    fn relinked(
+        &self,
+        repository: Repository,
+        kept: &Repository,
+        list: Option<&List>,
+    ) -> Repository {
+        let files = list.into_iter().flat_map(|list| &list.pieces);
         let files: HashMap<&str, &str> = files
             .map(|entry| (entry.key.as_str(), entry.sha256.as_str()))
             .collect();
         let mut linked = repository.linked_as(kept);
-        let listed = |key: &String| files.contains_key(key.as_str());
-        linked.replaced.retain(|key, _| listed(key));
-        linked.earlier.retain(|key, _| listed(key));
         // Those here that an older Gamme got, which did not note it.
         for piece in self.library.list() {
             if let Some(key) = updated_as(kept, &piece) {
                 linked.updated.insert(key.to_owned(), piece.id.clone());
             }
         }
-        linked.updated.retain(|key, _| listed(key));
         let Some(store) = &self.store else {
             return linked;
         };
         for entry in kept.entries() {
-            let new = files.get(entry.key.as_str());
+            let new = files.get(entry.key.as_str()).copied();
             let imported = library::id_of(&entry.sha256);
             // One still here may be begun later.
             let known = || store.has(&imported) || self.library.piece(&imported).is_some();
-            if new.is_some_and(|new| *new != entry.sha256) && known() {
+            if new != Some(entry.sha256.as_str()) && known() {
                 let before = linked.replaced.insert(entry.key.clone(), imported.clone());
                 if let Some(before) = before.filter(|before| *before != imported) {
                     let earlier = linked.earlier.entry(entry.key.clone()).or_default();
@@ -701,7 +785,9 @@ impl Repositories {
         // Dropped before they are done, they put back all they took.
         let (mut pieces, mut progress) = (None, None);
         let (mut sessions, mut ids) = (None, Vec::new());
-        if leaving != Leaving::All {
+        if leaving == Leaving::All {
+            self.leave_links(repository, &[])?;
+        } else {
             // Every turn before anything is touched.
             let removal = pieces.insert(self.library.removal()?);
             if let (Leaving::Nothing, Some(store)) = (leaving, &self.store) {
@@ -718,6 +804,12 @@ impl Repositories {
                     ids.push(piece.id);
                 }
             }
+            // While the pieces are here to tell theirs.
+            let erased = match leaving {
+                Leaving::Nothing => ids.as_slice(),
+                _ => &[],
+            };
+            self.leave_links(repository, erased)?;
             // The pieces first: a crash in between never leaves one without its stars.
             removal.take(&ids)?;
             if let Some(progress) = &mut progress {
@@ -754,6 +846,22 @@ impl Repositories {
             }
         }
         Ok(())
+    }
+
+    /// Removes a piece from the library ([`Library::remove_then`]), once it is noted that it has the id
+    /// of another file, if it does: an older Gamme that got its new file did not, and nothing tells it
+    /// any more once it is removed.
+    pub fn remove_piece(&self, id: &str, then: impl FnOnce()) -> io::Result<()> {
+        if let Some(piece) = self.library.piece(id)
+            && let Some(source) = &piece.source
+            && let Some(kept) = self.read_but_list(&source.repository)
+            && updated_as(&kept, &piece).is_some()
+            && let Ok(_turn) = self.turn()
+            && let Some(kept) = self.read_but_list(&source.repository)
+        {
+            self.note_updated(kept, &piece);
+        }
+        self.library.remove_then(id, then)
     }
 
     /// Downloads one piece into the library: a new one, or the new file of one that is there.
@@ -799,7 +907,7 @@ impl Repositories {
         let turn = self.turn();
         let _turn = turn.map_err(|error| PieceError::Disk(error.to_string()))?;
         // Its repository removed meanwhile, the piece does not come after it.
-        let kept = self.read(&repository.id);
+        let kept = self.read_but_list(&repository.id);
         let orphan = !repository.own() && kept.is_none();
         if orphan || cancel.cancelled() {
             return Err(PieceError::Web(web::Error::Cancelled));
@@ -875,7 +983,10 @@ impl Repositories {
         if let Some(piece) = self.downloaded(repository, entry) {
             return piece.id;
         }
-        let begun = self.store.as_ref().and_then(|store| {
+        // Reading every list again for each piece downloaded is long.
+        let store = self.store.as_ref();
+        let store = store.filter(|store| may_be_begun(store, repository, entry));
+        let begun = store.and_then(|store| {
             let pieces = self.library.list();
             begun_as(store, &self.list(), repository, entry, &pieces)
         });
@@ -917,7 +1028,8 @@ impl Repositories {
             if cancel.cancelled() {
                 return;
             }
-            if gone(&entry.key) || self.is_here(repository, entry) {
+            // In that order: one removed between the two looks is gone.
+            if self.is_here(repository, entry) || gone(&entry.key) {
                 said(Step::Unwanted(entry.key.clone()));
                 continue;
             }
@@ -961,6 +1073,15 @@ fn updated_as<'a>(repository: &Repository, piece: &'a Piece) -> Option<&'a str> 
         && piece.id != library::id_of(&source.sha256)
         && piece.id != named(repository, &source.key);
     kept.then_some(source.key.as_str())
+}
+
+/// Whether a progress is kept under one of the ids [`begun_as`] may find, but the one a download gives.
+fn may_be_begun(store: &Store, repository: &Repository, entry: &Entry) -> bool {
+    let key = &entry.key;
+    let earlier = repository.earlier.get(key).into_iter().flatten();
+    let linked = [&repository.updated, &repository.replaced];
+    let mut linked = linked.iter().filter_map(|it| it.get(key)).chain(earlier);
+    store.has(&library::id_of(&entry.sha256)) || linked.any(|id| store.has(id))
 }
 
 /// The id a piece of `repository` has a progress kept under, none for one never begun: the one a
@@ -1056,6 +1177,11 @@ pub(crate) mod testing {
     use super::*;
 
     pub const ADDRESS: &str = "https://example.org/etudes/";
+
+    thread_local! {
+        /// How many times this thread read a list kept.
+        pub static LISTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     /// The web, in memory: what each address gives, and what was asked of it, in order.
     #[derive(Default)]
@@ -1337,7 +1463,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::testing::{ADDRESS, World, score};
+    use super::testing::{ADDRESS, LISTS_READ, World, score};
     use super::*;
     use crate::practice::Choice;
     use crate::progress::Run;
@@ -1456,7 +1582,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_kept_of_a_replaced_piece_goes_with_it() {
+    fn what_is_kept_of_a_replaced_piece_outlives_its_place_in_the_list() {
         let world = World::new();
         let begun = library::id_of(&library::sum(&score("One")));
         world.store().pass_step(&begun, "1-4", 0).unwrap();
@@ -1472,8 +1598,213 @@ mod tests {
         let kept = replaced(&[("1", &new), ("2", &score("Two again"))]);
         assert_eq!(kept, BTreeMap::from([("1".to_owned(), begun.clone())]));
         let left = replaced(&[("2", &score("Two again"))]);
-        assert_eq!(left, BTreeMap::new(), "its list has it no more");
+        assert_eq!(left, kept, "its link is lost with it");
         assert!(world.store().has(&begun), "its progress stays");
+    }
+
+    /// What `address` publishes is read again.
+    fn republish(world: &World, repository: &Repository, pieces: &[(&str, &[u8])]) -> Repository {
+        world.publish(repository.address.as_str(), pieces);
+        let read = world.repositories.refresh(repository, &Cancel::default());
+        read.unwrap()
+    }
+
+    #[test]
+    fn a_piece_missing_from_one_reading_of_its_list_keeps_what_was_learned() {
+        let mut lost = Vec::new();
+        for way in ["replaced before", "replaced meanwhile", "got since"] {
+            let (world, list, id) = if way == "got since" {
+                let (world, new, _, id) = got_again();
+                (world, new, id)
+            } else {
+                let world = World::new();
+                world.publish(ADDRESS, &[("new", &score("One"))]);
+                let list = world.add();
+                let id = begin(&world, &score("One")).id;
+                world.library().remove(&id).unwrap();
+                (world, list, id)
+            };
+            let again = score("One again");
+            let mut list = list;
+            if way == "replaced before" {
+                list = republish(&world, &list, &[("new", &again)]);
+            }
+            list = republish(&world, &list, &[("2", &score("Two"))]);
+            list = republish(&world, &list, &[("new", &again)]);
+            if get(&world, &list) != id {
+                lost.push(way);
+            }
+        }
+        assert!(lost.is_empty(), "it came back as a new piece: {lost:?}");
+    }
+
+    #[test]
+    fn a_repository_added_again_has_what_was_learned_of_its_pieces() {
+        let mut lost = Vec::new();
+        for leaving in [Leaving::All, Leaving::Progress] {
+            // Begun, and its file replaced before the repository goes, or while it is not there.
+            for before in [true, false] {
+                let world = World::new();
+                world.publish(ADDRESS, &[("1", &score("One"))]);
+                let mut list = world.add();
+                let id = begin(&world, &score("One")).id;
+                world.library().remove(&id).unwrap();
+                let again = score("One again");
+                if before {
+                    list = republish(&world, &list, &[("1", &again)]);
+                }
+                world.repositories.remove(&list, leaving).unwrap();
+                world.publish(ADDRESS, &[("1", &again)]);
+                if get(&world, &world.add()) != id {
+                    lost.push(format!("{leaving:?}, replaced before: {before}"));
+                }
+            }
+        }
+        // Here with its new file, while another list still has the old one.
+        let (world, new, _, id) = got_again();
+        assert_eq!(get(&world, &new), id);
+        world.repositories.remove(&new, Leaving::Progress).unwrap();
+        if get(&world, &world.add()) != id {
+            lost.push("got since".to_owned());
+        }
+        assert!(lost.is_empty(), "it came back as a new piece: {lost:?}");
+    }
+
+    /// Its links are left by the first removal: neither another window's, nor that of what an older
+    /// Gamme, which does not know them, added again takes them away.
+    #[test]
+    fn a_repository_removed_more_than_once_leaves_its_links() {
+        let mut lost = Vec::new();
+        for way in ["by two windows", "added since by an older Gamme"] {
+            let world = World::new();
+            world.publish(ADDRESS, &[("1", &score("One"))]);
+            let list = world.add();
+            let id = begin(&world, &score("One")).id;
+            world.library().remove(&id).unwrap();
+            let list = republish(&world, &list, &[("1", &score("One again"))]);
+            world.repositories.remove(&list, Leaving::All).unwrap();
+            if way != "by two windows" {
+                let root = &world.repositories.root;
+                let left = world.files().into_iter();
+                let left: Vec<_> = left.filter(|(path, _)| path.starts_with(root)).collect();
+                let added = world.add();
+                let plain = Repository {
+                    replaced: BTreeMap::new(),
+                    ..added
+                };
+                world.repositories.write_about(&plain).unwrap();
+                for (path, bytes) in left {
+                    fs::write(path, bytes).unwrap();
+                }
+            }
+            world.repositories.remove(&list, Leaving::All).unwrap();
+            if get(&world, &world.add()) != id {
+                lost.push(way);
+            }
+        }
+        assert!(lost.is_empty(), "it came back as a new piece: {lost:?}");
+    }
+
+    #[test]
+    fn a_repository_removed_with_its_progress_leaves_no_link_to_it() {
+        let (world, new, _, id) = got_again();
+        assert_eq!(get(&world, &new), id);
+        world.repositories.remove(&new, Leaving::Nothing).unwrap();
+        assert!(!world.store().has(&id));
+        let left = world.files().into_keys();
+        let left = left.filter(|path| path.to_string_lossy().ends_with(LEFT));
+        assert_eq!(left.count(), 0, "what was erased is still told of");
+    }
+
+    /// Two lists both replaced the file that was played, and nothing says which of them the player had
+    /// it from: each shows it as begun, and the first one opened, whichever it is, gets it.
+    #[test]
+    fn the_first_opened_of_two_new_files_gets_what_was_learned_of_the_old_one() {
+        let mut wrong = Vec::new();
+        for first in [0, 1] {
+            let world = World::new();
+            let one = add_at(&world, ADDRESS, "a", "One");
+            let other = add_at(&world, "https://example.org/others/", "b", "One");
+            let id = begin(&world, &score("One")).id;
+            world.store().record(&id, run(4_200)).unwrap();
+            let learned = world.store().load(&id);
+            world.library().remove(&id).unwrap();
+            let lists = [
+                republish(&world, &one, &[("a", &score("One again"))]),
+                republish(&world, &other, &[("b", &score("One otherwise"))]),
+            ];
+            let begun = |list: &Repository| {
+                let pieces = world.library().list();
+                begun_as(world.store(), &lists, list, &list.entries()[0], &pieces)
+            };
+            assert_eq!(
+                [0, 1].map(|at| begun(&lists[at])),
+                [0, 1].map(|_| Some(id.clone()))
+            );
+            let progress = world.store().load(&get(&world, &lists[first]));
+            if progress != learned || (progress.stars, progress.best[&75]) != (2, 4_200) {
+                wrong.push(format!("{first} opened first comes without its progress"));
+            }
+            if begun(&lists[1 - first]).is_some() {
+                wrong.push(format!(
+                    "{first} opened first, the other still shows as begun"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// Each took its time to read, for every piece: a long list was slow to download.
+    #[test]
+    fn pieces_never_begun_are_downloaded_without_reading_the_lists_again() {
+        let world = World::new();
+        let scores = ["1", "2", "3"].map(score);
+        let [one, two, three] = &scores;
+        world.publish(ADDRESS, &[("1", one), ("2", two), ("3", three)]);
+        let repository = world.add();
+        add_at(&world, "https://example.org/others/", "4", "4");
+        LISTS_READ.set(0);
+        assert_eq!(arrived(&world.all(&repository)).len(), 3);
+        assert_eq!(LISTS_READ.get(), 0, "lists read for 3 pieces");
+    }
+
+    /// "2", come by another way before its turn, is removed as its turn comes, as soon as it is asked
+    /// whether it was: the look on the disk must have come first.
+    #[test]
+    fn a_piece_removed_as_its_turn_comes_is_not_asked_for() {
+        let world = World::new();
+        let two = score("2");
+        world.publish(ADDRESS, &[("1", &score("1")), ("2", &two)]);
+        let repository = world.add();
+        world.forget_asked();
+        let file = world.home.path().join("mine.musicxml");
+        fs::write(&file, &two).unwrap();
+        let removed = AtomicBool::new(false);
+        let mut steps = Vec::new();
+        world.repositories.download_all(
+            &repository,
+            &[("1".into(), None), ("2".into(), None)],
+            |key| {
+                if key != "2" {
+                    return false;
+                }
+                let before = removed.swap(true, Relaxed);
+                if !before {
+                    let two = library::id_of(&library::sum(&two));
+                    world.library().remove(&two).unwrap();
+                }
+                before
+            },
+            &Cancel::default(),
+            |step| {
+                if step == Step::Started("1".into()) {
+                    world.library().import(&file).unwrap();
+                }
+                steps.push(step);
+            },
+        );
+        let first = format!("{ADDRESS}scores/1.musicxml");
+        assert_eq!(world.asked(), [first], "removed, it is fetched: {steps:?}");
     }
 
     #[test]
@@ -1721,26 +2052,33 @@ mod tests {
     /// What it replaced is written before the list that tells it no more: whichever of the two cannot
     /// be written, the next reading finds it.
     #[test]
-    fn a_list_half_kept_loses_no_link() {
-        for stuck in [ABOUT, KEPT_LIST] {
-            let world = World::new();
-            let begun = library::id_of(&library::sum(&score("One")));
-            world.store().pass_step(&begun, "1-4", 0).unwrap();
-            world.publish(ADDRESS, &[("1", &score("One"))]);
-            let repository = world.add();
-            world.publish(ADDRESS, &[("1", &score("One again"))]);
-            // A folder has the name of the file written beside it first.
-            let folder = world.repositories.root.join(&repository.id);
-            let beside = folder.join(format!("{stuck}.{}.tmp", std::process::id()));
-            fs::create_dir(&beside).unwrap();
-            let cancel = Cancel::default();
-            let half = world.repositories.refresh(&repository, &cancel);
-            half.unwrap_err();
-            fs::remove_dir(&beside).unwrap();
-            let read = world.repositories.refresh(&repository, &cancel).unwrap();
-            let link = BTreeMap::from([("1".to_owned(), begun)]);
-            assert_eq!(read.replaced, link, "lost as {stuck} is not written");
-        }
+    fn a_list_kept_without_its_links_loses_none() {
+        half_kept(ABOUT);
+    }
+
+    #[test]
+    fn links_kept_without_their_list_are_not_lost() {
+        half_kept(KEPT_LIST);
+    }
+
+    fn half_kept(stuck: &str) {
+        let world = World::new();
+        let begun = library::id_of(&library::sum(&score("One")));
+        world.store().pass_step(&begun, "1-4", 0).unwrap();
+        world.publish(ADDRESS, &[("1", &score("One"))]);
+        let repository = world.add();
+        world.publish(ADDRESS, &[("1", &score("One again"))]);
+        // A folder has the name of the file written beside it first.
+        let folder = world.repositories.root.join(&repository.id);
+        let beside = folder.join(format!("{stuck}.{}.tmp", std::process::id()));
+        fs::create_dir(&beside).unwrap();
+        let cancel = Cancel::default();
+        let half = world.repositories.refresh(&repository, &cancel);
+        half.unwrap_err();
+        fs::remove_dir(&beside).unwrap();
+        let read = world.repositories.refresh(&repository, &cancel).unwrap();
+        let link = BTreeMap::from([("1".to_owned(), begun)]);
+        assert_eq!(read.replaced, link, "lost as {stuck} is not written");
     }
 
     /// Only a list that was read says that a piece is no longer in it: one never read, that cannot be
