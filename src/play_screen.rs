@@ -10832,9 +10832,11 @@ mod tests {
             play_a_bar(&mut table, bar, false);
             table.tick();
             table.go_to((bar + 1) as f64 * MEASURE + 20.);
-            table.tick();
-            // No time was added: the piece is as far as it was played.
+            // No time is added: the piece goes on from there as anywhere, by one tick at half speed.
             assert_eq!(table.clock().position_ms(), next as f64 * MEASURE + 20.);
+            table.tick();
+            let gone = table.clock().position_ms() - next as f64 * MEASURE;
+            assert!((36. ..=37.).contains(&gone), "{gone}");
             assert_eq!(passage_named(&mut table).as_deref(), Some(named));
             let row = table.counted().unwrap().row;
             table.strike(100);

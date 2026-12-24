@@ -3395,8 +3395,9 @@ mod tests {
         let guides = [moving(0.5), Some(left(0.5)), Some(left(0.1))].map(changing);
         let [none, half, late] = guided(cx, two_passages(16), None, (560., 500.), guides);
         let gone = |drawn: &Drawn, left: f32| {
-            let fill = note_fill(hex(theme::ACCENT)).opacity(left);
-            drawn.rects(fill)
+            let ground = Look::of(&theme::nocturne(Shade::Dark)).ground;
+            let fill = quiet_fill(ground, hex(theme::ACCENT), aid::FULL);
+            drawn.rects(fill.opacity(left))
         };
         assert!(gone(&none, 0.5).is_empty());
         let (half, late) = (gone(&half, 0.5), gone(&late, 0.1));
