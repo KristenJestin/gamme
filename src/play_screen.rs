@@ -5991,12 +5991,13 @@ mod tests {
         SESSIONS.set(None);
         table.strike(60);
         table.cx.simulate_close();
+        let left = table.transport().downgrade();
         let Table { screen, id, cx, .. } = table;
-        let left = screen.downgrade();
         cx.update(|window, cx| window.replace_root(cx, |_, cx| ToastStack::new(cx)));
         drop(screen);
-        cx.run_until_parked();
-        assert!(left.upgrade().is_none(), "the screen is gone");
+        // What was let go is freed as an update ends, not before.
+        cx.update(|_, _| {});
+        assert!(left.upgrade().is_none(), "the piece is gone");
         let turn = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
             turn.unlock().unwrap();
