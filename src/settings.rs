@@ -1,7 +1,7 @@
 //! The settings page, in plain words, a row for each (`doc_page.rs`): the player's piano (the MIDI input
 //! the keys come from, the output the piece sounds on, the latency), the sound (which piano the built-in
-//! one plays, and the touch of the keys on it), what is on screen (the colours, how the notes are named,
-//! "Light and sparks": `effects.rs`, whose strength is only in the file), the daily
+//! one plays, and the touch of the keys on it), what is on screen (the colours, how the notes are named, the
+//! names on the piano's keys, "Light and sparks": `effects.rs`, whose strength is only in the file), the daily
 //! goal (`daily.rs` keeps it), and Gamme itself (the version and its updates, `update_view.rs`, and the
 //! way to About). It takes the place of the page it was opened from until its way back (`screens.rs`).
 //!
@@ -494,6 +494,14 @@ impl SettingsPage {
         }
     }
 
+    /// Whether the keys of the piano carry their names: the piece open does so on the way back.
+    fn choose_key_names(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.read && self.settings.key_names != shown {
+            self.settings.key_names = shown;
+            self.keep(cx);
+        }
+    }
+
     /// Whether newer versions are looked for: used at once, and kept.
     fn choose_checks(&mut self, checks: bool, cx: &mut Context<Self>) {
         if self.read {
@@ -877,10 +885,28 @@ impl SettingsPage {
                 this.update(cx, |this, cx| this.choose_effects(on, cx)).ok();
             },
         );
+        let this = cx.entity().downgrade();
+        let key_names = switch(
+            "settings-key-names",
+            self.settings.key_names,
+            !self.read,
+            move |shown, _, cx| {
+                this.update(cx, |this, cx| this.choose_key_names(shown, cx))
+                    .ok();
+            },
+        );
         Group::new("settings-on-screen", "On screen")
             .child(Row::new("settings-colours", "Colours", line).control(colours))
             .child(
                 Row::new("settings-names-row", "Note names", "C D E, or do ré mi.").control(names),
+            )
+            .child(
+                Row::new(
+                    "settings-key-names-row",
+                    "Names on the piano keys",
+                    "Shown around the keys of your piece.",
+                )
+                .control(key_names),
             )
             .child(
                 Row::new(
@@ -1310,6 +1336,60 @@ mod tests {
         cx.run_until_parked();
         assert!(!updates.read_with(cx, |updates, _| updates.checks()));
         assert!(!config::read(&kept).unwrap().check_updates);
+    }
+
+    #[gpui_kit::test]
+    fn the_names_on_the_piano_keys_are_hidden_then_shown_and_kept_so(cx: &mut TestAppContext) {
+        let _saves = SAVES.lock();
+        let folder = tempfile::tempdir().unwrap();
+        let kept = folder.path().join("config");
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        let chosen = [(); 2].map(|()| {
+            cx.update(|window, cx| window.click("settings-key-names", cx));
+            cx.run_until_parked();
+            config::read(&kept).unwrap().key_names
+        });
+        assert_eq!(chosen, [false, true]);
+    }
+
+    #[gpui_kit::test]
+    fn the_names_on_the_piano_keys_are_said_in_plain_words(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        let words = [
+            "Names on the piano keys",
+            "Shown around the keys of your piece.",
+        ];
+        assert_eq!(words.map(|words| says(cx, words)), [true, true]);
+    }
+
+    #[gpui_kit::test]
+    fn the_names_on_the_piano_keys_come_after_the_note_names(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        let mut rows = [
+            "settings-effects-row",
+            "settings-key-names-row",
+            "settings-names-row",
+        ];
+        cx.update(|window, _| {
+            rows.sort_by(|&a, &b| {
+                let top = |id: &'static str| f32::from(window.find(id).bounds().top());
+                top(a).total_cmp(&top(b))
+            });
+        });
+        let wanted = [
+            "settings-names-row",
+            "settings-key-names-row",
+            "settings-effects-row",
+        ];
+        assert_eq!(rows, wanted);
     }
 
     /// What the play screen turned off is off here too, though the file does not say so yet.
