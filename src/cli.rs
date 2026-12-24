@@ -984,8 +984,9 @@ fn entry(kind: &str, id: &str, at: Option<u64>, about: Value) -> Value {
     entry
 }
 
-/// The ids of the pieces that have a progress.
-fn progressed(store: &progress::Store) -> Result<Vec<String>, Fail> {
+/// The ids of the pieces that have a progress. One whose removal a crash cut is set aside until a window
+/// starts, and is then back as it was: `next` waits for it, as nothing will say that it was written.
+fn progressed(store: &progress::Store, next: &mut Next) -> Result<Vec<String>, Fail> {
     let entries = match std::fs::read_dir(store.folder()) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -994,9 +995,20 @@ fn progressed(store: &progress::Store) -> Result<Vec<String>, Fail> {
             return Err(Fail::Failed(why));
         }
     };
+    let mut ids = Vec::new();
     let names = entries.filter_map(|entry| entry.ok()?.file_name().into_string().ok());
-    let ids = names.filter_map(|name| name.strip_suffix(".json").map(str::to_owned));
-    Ok(ids.filter(|id| library::is_id(id)).collect())
+    for name in names {
+        if let Some((was, _)) = progress::forgotten(&name) {
+            let written = |name: &str| history::written(&store.folder().join(name));
+            // It may be put back, or gone for good, just now.
+            if let Some(at) = written(&name).or_else(|| written(was)) {
+                next.tell_again(at);
+            }
+        } else if let Some(id) = name.strip_suffix(".json").filter(|id| library::is_id(id)) {
+            ids.push(id.to_owned());
+        }
+    }
+    Ok(ids)
 }
 
 /// What the history has of a piece's runs: each with its session when one alone may have it, then what it
@@ -1080,7 +1092,7 @@ fn history(since: Option<u64>) -> Result<Told, Fail> {
         let written = history::written(&kept.folder().join(file));
         written.is_some_and(is_since)
     };
-    let mut pieces: BTreeSet<String> = progressed(&kept)?.into_iter().collect();
+    let mut pieces: BTreeSet<String> = progressed(&kept, &mut next)?.into_iter().collect();
     pieces.extend(store.recorded().map_err(sessions_unread)?);
 
     // When each was, for their order: a day has no moment, and is put at its end.

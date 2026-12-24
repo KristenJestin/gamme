@@ -51,7 +51,7 @@ command that gave it, with the same `--piece`.
   written a little after it is played, and longer after when a write failed. A session still recorded is
   given whatever the moment.
 - `next` is a minute before the answer, or the last write of a session still recorded, so that its end
-  is told too. **The same thing may come again, with the same `id`**, and what was added to it: keep the
+  is told too, or of a progress that a crash set aside until Gamme starts again. **The same thing may come again, with the same `id`**, and what was added to it: keep the
   last one.
 - A piece's progress is one file, and so are the days: when one was saved since, all its runs, or all
   the days, are given in the JSON. The text leaves the older ones out.

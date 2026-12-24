@@ -1045,6 +1045,27 @@ fn what_was_put_in_place_just_after_an_answer_is_in_the_next_one() {
     assert_eq!(said["sessions"].as_array().unwrap().len(), 1);
 }
 
+/// The window puts it back at its next start, and the file is as old as before.
+#[test]
+fn the_runs_of_a_progress_put_back_after_a_crash_are_in_the_next_answer() {
+    let home = Home::new();
+    home.library();
+    let saved = NEW_YEAR + 15_000;
+    runs_kept(&home, SONG, &[run_at(NEW_YEAR + 14_000, 900)], saved);
+    let progress = home.0.path().join("state/gamme/progress");
+    let path = progress.join(format!("{SONG}.json"));
+    let aside = progress.join(format!("{SONG}.json.forgotten-77-0"));
+    fs::rename(&path, &aside).unwrap();
+    let first = home.json(&["history"]);
+    assert_eq!(kinds(&first), [""; 0]);
+    fs::rename(&aside, &path).unwrap();
+    let next = first["next"].to_string();
+    let second = home.json(&["history", "--since", &next]);
+    assert_eq!(only(&second, "run")["score"], 900);
+    let after = second["next"].as_u64().unwrap();
+    assert!(after > saved, "it is no longer waited for");
+}
+
 #[test]
 fn a_run_that_two_sessions_may_have_is_given_to_none() {
     let home = Home::new();
@@ -1151,7 +1172,7 @@ fn the_goal_and_the_week_are_told() {
 fn the_settings_are_told() {
     let home = Home::new();
     let kept = json!({
-        "piano": "grand", "midi_out": "Digital Piano MIDI 1", "touch": "heavy", "latency_ms": 25,
+        "piano": "salamander-grand", "midi_out": "Digital Piano MIDI 1", "touch": "heavy", "latency_ms": 25,
         "effects": {"strength": "strong", "without": ["wave"]}, "note_names": "syllables",
         "key_names": false, "check_updates": false, "of_a_later_version": 1,
     });

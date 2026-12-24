@@ -624,7 +624,7 @@ impl Drop for Forgetting {
 const MARK: &str = ".forgotten-";
 
 /// The name `file` had before it was being forgotten, and the process that forgets it.
-fn forgotten(file: &str) -> Option<(&str, u32)> {
+pub(crate) fn forgotten(file: &str) -> Option<(&str, u32)> {
     let (was, by) = file.rsplit_once(MARK)?;
     let (process, _) = by.split_once('-')?;
     Some((was, process.parse().ok()?))
