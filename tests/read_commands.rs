@@ -972,6 +972,25 @@ fn two_calls_in_a_row_around_a_session_being_recorded_miss_nothing() {
     assert_eq!(kinds(&home.json(&["history", "--since", &after])), [""; 0]);
 }
 
+/// A file is written, then put in place: an answer in between sees nothing of it.
+#[test]
+fn what_was_put_in_place_just_after_an_answer_is_in_the_next_one() {
+    let home = Home::new();
+    home.library();
+    let next = |command: &str| {
+        let said = home.json(&[command]);
+        said["next"].as_u64().unwrap().to_string()
+    };
+    let (history, sessions) = (next("history"), next("sessions"));
+    let answered = now();
+    let path = home.session(SONG, answered - 2 * HOUR);
+    written(&path, answered - 30_000);
+    let said = home.json(&["history", "--since", &history]);
+    assert_eq!(kinds(&said), ["session"], "it is missed");
+    let said = home.json(&["sessions", "--since", &sessions]);
+    assert_eq!(said["sessions"].as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn a_run_that_two_sessions_may_have_is_given_to_none() {
     let home = Home::new();
