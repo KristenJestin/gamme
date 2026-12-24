@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::library::{self, Library, Piece, Source, Spot};
 use crate::progress::Store;
@@ -55,7 +55,18 @@ struct About {
     #[serde(default)]
     failed_at: Option<u64>,
     /// [`Repository::replaced`]: none in a file written before Gamme kept them.
+    #[serde(
+        default,
+        deserialize_with = "or_none",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     replaced: BTreeMap<String, String>,
+}
+
+/// A map that cannot be read is lost alone: the repository is still there.
+fn or_none<'de, D: Deserializer<'de>>(map: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let map = serde_json::Value::deserialize(map)?;
+    Ok(serde_json::from_value(map).unwrap_or_default())
 }
 
 /// One repository, as it is known here.
@@ -552,14 +563,15 @@ impl Repositories {
 
     /// [`Repository::replaced`], once `list` takes the place of the one of `kept`.
     fn replaced(&self, kept: &Repository, list: &List) -> BTreeMap<String, String> {
-        let mut replaced = kept.replaced.clone();
-        let Some(store) = &self.store else {
-            return replaced;
-        };
         let files = list.pieces.iter();
         let files: HashMap<&str, &str> = files
             .map(|entry| (entry.key.as_str(), entry.sha256.as_str()))
             .collect();
+        let mut replaced = kept.replaced.clone();
+        replaced.retain(|key, _| files.contains_key(key.as_str()));
+        let Some(store) = &self.store else {
+            return replaced;
+        };
         for entry in kept.entries() {
             let new = files.get(entry.key.as_str());
             let imported = library::id_of(&entry.sha256);
