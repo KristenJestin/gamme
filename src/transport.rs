@@ -750,6 +750,9 @@ impl Transport {
         let before = PlayedBy::now(&self.player.clock);
         self.player.pause();
         self.look_at_the_end(before, cx);
+        if let Some(judge) = &mut self.judge {
+            judge.tick(&self.player.clock);
+        }
         self.catch_up(None);
     }
 

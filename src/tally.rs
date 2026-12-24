@@ -23,7 +23,7 @@
 //! it has no time to, the last notes missed, the run ends on what was shown, a little above the
 //! strict count.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use crate::judge::{Grade, Judgement};
 
@@ -104,9 +104,10 @@ struct Counted {
     at_ms: f64,
     /// The order it came in: two at the same moment (a chord) keep it.
     came: usize,
+    note: Option<usize>,
     grade: Grade,
     timed: bool,
-    /// Whether its note was not judged before.
+    /// Whether its note was judged in no pass before.
     first: bool,
     after: Standing,
 }
@@ -128,8 +129,8 @@ pub struct Tally {
     run: u64,
     /// In the piece's order.
     counted: Vec<Counted>,
-    /// The notes judged so far.
-    notes: HashSet<usize>,
+    /// The notes judged so far, and the first pass each was judged in.
+    notes: HashMap<usize, u32>,
     /// The highest score the run had: it never goes down (see the module).
     held: u64,
 }
@@ -167,16 +168,20 @@ impl Tally {
     }
 
     fn push(&mut self, judgement: &Judgement) {
+        let (note, pass) = (judgement.note, judgement.pass);
+        let known = note.and_then(|note| self.notes.get(&note).copied());
+        let first = note.is_some() && known.is_none_or(|known| pass < known);
+        if let Some(note) = note.filter(|_| first) {
+            self.notes.insert(note, pass);
+        }
         let new = Counted {
-            pass: judgement.pass,
+            pass,
             at_ms: judgement.at_ms,
             came: self.counted.len(),
+            note,
             grade: judgement.grade,
             timed: judgement.timed,
-            // The judge says a note's passes in their order.
-            first: judgement
-                .note
-                .is_some_and(|note| judgement.timed && self.notes.insert(note)),
+            first,
             after: Standing::default(),
         };
         // From the end: what comes late is never far behind.
@@ -186,6 +191,12 @@ impl Tally {
             .rposition(|counted| counted.before(&new))
             .map_or(0, |before| before + 1);
         self.counted.insert(at, new);
+        // In a loop shorter than a note's window, the next pass may be judged before this one.
+        if first && known.is_some() {
+            for later in self.counted[at + 1..].iter_mut() {
+                later.first &= later.note != note;
+            }
+        }
         let mut standing = match at {
             0 => Standing::default(),
             _ => self.counted[at - 1].after,

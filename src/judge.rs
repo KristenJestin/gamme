@@ -450,8 +450,7 @@ impl Judge {
     /// it: going on from here, the run is not the whole piece.
     pub fn skipped(&self) -> bool {
         let owes = |index| self.owed.iter().any(|owed| owed.index == index);
-        let before = self.run.is_empty();
-        before && (0..self.next.index).any(|index| !self.said[index] && !owes(index))
+        (0..self.next.index).any(|index| !self.said[index] && !owes(index))
     }
 
     /// The loop's start and end, in ms of the piece, for measures `first` to `last` (both
@@ -581,15 +580,12 @@ impl Judge {
 
     /// Where `moment` is on the line, the latency taken away when it is timed.
     fn line(&self, moment: &Moment) -> f64 {
-        if moment.wait {
-            moment.ms + self.shift
+        let latency = if moment.wait {
+            0.
         } else {
-            self.timed_line(moment)
-        }
-    }
-
-    fn timed_line(&self, moment: &Moment) -> f64 {
-        moment.ms + self.shift - self.latency_ms * moment.speed
+            self.latency_ms * moment.speed
+        };
+        moment.ms + self.shift - latency
     }
 
     fn observe(&mut self, moment: &Moment) {
@@ -611,13 +607,10 @@ impl Judge {
         // reads its end for a buffer before each wrap.
         let ended = !moment.playing && moment.ms >= self.end_ms;
         let close = (self.windows.late_ms + GRACE_MS) * moment.speed;
-        // Nothing is played by a wait seen on a pause: it closes no window the latency keeps open.
-        let line = match moment.playing {
-            true => line,
-            false => self.timed_line(moment),
-        };
+        // Nothing is played by a wait seen on a pause: it misses no note.
+        let paused = moment.wait && !moment.playing;
         while let Some(first) = self.owed.front().copied() {
-            if !ended && first.due + close >= line {
+            if !ended && (paused || first.due + close >= line) {
                 break;
             }
             self.owed.pop_front();
