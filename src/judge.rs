@@ -550,7 +550,7 @@ impl Judge {
 
     fn observe(&mut self, moment: &Moment) {
         self.follow(moment);
-        self.run.waited |= moment.wait;
+        self.run.waited |= moment.wait && moment.playing;
         let line = self.line(moment);
         let grace = if moment.wait {
             0.
@@ -645,6 +645,7 @@ impl Judge {
         if self.ended {
             self.played = None;
             self.finished = Some(std::mem::take(&mut self.run));
+            self.said.fill(false);
             self.runs += 1;
             self.ended = false;
             self.started = false;
