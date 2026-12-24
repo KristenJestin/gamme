@@ -3057,7 +3057,8 @@ impl PlayScreen {
             // A score without a note has no part to give.
             mixed_up: !ready.timeline.parts().is_empty(),
             // They are of the keys he presses.
-            effects: Some(effects::current(cx).on()),
+            effects: (practice.keyboard() && practice.playing() != Playing::Listen)
+                .then(|| effects::current(cx).on()),
         }
     }
 
@@ -3568,7 +3569,7 @@ impl PlayScreen {
         let State::Ready(ready) = &self.state else {
             return None;
         };
-        if self.warming.is_some() || self.laddered(cx) || matches!(self.state, State::Ready(_)) {
+        if self.warming.is_some() || self.laddered(cx) {
             return None;
         }
         let transport = ready.transport.read(cx);
