@@ -221,7 +221,7 @@ fn put(now: &Now, first: bool) -> Option<(Vec<(String, Ink)>, String)> {
             });
             let each: Vec<String> = each.collect();
             let line = format!("{} Then the others as the hands show.", each.join(" "));
-            Some((vec![plain("Put both hands on their keys")], line))
+            Some((vec![plain("Play with both hands")], line))
         }
     }
 }
@@ -238,7 +238,7 @@ fn put_in_a_line(now: &Now) -> Option<String> {
             one.high.1
         ),
         [_] => format!("{title}. Then the others as the hand shows."),
-        _ => line,
+        _ => format!("{title}. {line}"),
     })
 }
 
