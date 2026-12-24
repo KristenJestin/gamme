@@ -609,9 +609,9 @@ mod tests {
     use super::{Back, PiecesPage, in_words};
     use crate::library::Piece;
     use crate::piece_file::Kind;
-    use crate::piece_list::{Item, YOURS};
+    use crate::piece_list::{Item, Pieces, YOURS};
     use crate::repositories::testing::{ADDRESS, Apart, Slow, World, score, until};
-    use crate::repositories::{Leaving, OWN};
+    use crate::repositories::{Leaving, OWN, Repository};
     use crate::repository::{LEVELS, LIST};
     use crate::shelf::{Fetch, Play, Row, Shelf, Stand};
     use crate::shelf_view::{PieceDialogs, row_name};
@@ -938,6 +938,156 @@ mod tests {
         assert_eq!(titles[YOURS], ["Study e"]);
         assert_eq!(titles[0], ["Study 0", "Study 1"]);
         assert_eq!(shown.page.read_with(shown.cx, |page, _| page.count), 3);
+    }
+
+    /// Gamme's list and an added one, given, have the file of "Study 0".
+    fn publish_twice(world: &World) -> Repository {
+        publish_levels(world, &[2]);
+        publish_at(world, ADDRESS, &["0"]);
+        world.add()
+    }
+
+    /// The only piece of the library is begun: a step is passed, and nothing says when it was played.
+    fn begin(world: &World) -> Piece {
+        let piece = world.library().list().remove(0);
+        let step = BTreeSet::from([("a passage".to_owned(), 1)]);
+        world.store().pass_steps(&piece.id, &step).unwrap();
+        piece
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_not_here_comes_back_from_its_own_list_though_gammes_has_it(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        world.all(&publish_twice(&world));
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        let mut shown = page(&world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(titles[YOURS], ["Study 0"], "the begun piece is missing");
+        assert_eq!(titles[0], ["Study 0", "Study 1"], "and at its level, once");
+        assert_eq!(shown.page.read_with(shown.cx, |page, _| page.count), 2);
+        // At its level too, a click finds what was learned of it.
+        for list in [0, YOURS] {
+            let item = shown
+                .page
+                .read_with(shown.cx, |page, _| page.places[list][0].clone());
+            let shelf = shown.shelf.clone();
+            shown.cx.update(|_, cx| Pieces::open(&shelf, &item, cx));
+            shown.cx.run_until_parked();
+            let back = world.library().list();
+            let ids: Vec<_> = back.iter().map(|piece| &piece.id).collect();
+            assert_eq!(ids, [&piece.id], "it came without what was learned");
+            assert_eq!(shown.titles()[YOURS], ["Study 0"]);
+            world.library().remove(&piece.id).unwrap();
+            shown.shelf.update(shown.cx, |shelf, cx| shelf.refresh(cx));
+            shown.cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_here_is_the_players_though_gammes_list_has_it(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.all(&publish_twice(&world));
+        begin(&world);
+        let mut shown = page(&world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(titles[YOURS], ["Study 0"], "the begun piece is missing");
+        assert_eq!(titles[0], ["Study 0", "Study 1"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_got_again_from_gammes_list_is_still_the_players(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.all(&publish_twice(&world));
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        let mut shown = page(&world, None, cx);
+        let row = shown.first();
+        shown
+            .shelf
+            .update(shown.cx, |shelf, cx| shelf.download(&row.place, false, cx));
+        let titles = shown.titles();
+        assert_eq!(world.library().list().len(), 1);
+        assert_eq!(titles[YOURS], ["Study 0"], "the begun piece is missing");
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_is_the_players_after_its_list_changes_its_file(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_at(&world, ADDRESS, &["e"]);
+        let added = world.add();
+        // Begun as a file of the player's, it keeps that name once its list gives it.
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("e")).unwrap();
+        world.library().import(&file).unwrap();
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        world.all(&added);
+        assert_eq!(world.library().list()[0].id, piece.id);
+        let new = score("e again");
+        world.publish(ADDRESS, &[("e", &new)]);
+        let cancel = web::Cancel::default();
+        world.repositories.refresh(&added, &cancel).unwrap();
+        let mut shown = page(&world, None, cx);
+        let titles = shown.titles();
+        assert_eq!(titles[YOURS], ["Study e"], "the begun piece is missing");
+        assert_eq!(titles[0], ["Study e"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_is_kept_for_offline_from_its_own_list(cx: &mut TestAppContext) {
+        let world = World::new();
+        world.all(&publish_twice(&world));
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        let mut shown = page(&world, None, cx);
+        shown.click("keep-all");
+        let ids: BTreeSet<_> = world.library().list().into_iter().map(|it| it.id).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&piece.id), "it came without what was learned");
+        assert!(!shown.has("keep-all"));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_version_that_gammes_list_has_too_is_not_another_piece(cx: &mut TestAppContext) {
+        let world = World::new();
+        let added = publish_twice(&world);
+        world.all(&added);
+        let new = score("0 again");
+        world.publish(OWN, &[("0", &new), ("1", &score("1"))]);
+        world.publish(ADDRESS, &[("0", &new)]);
+        let cancel = web::Cancel::default();
+        world.repositories.refresh(&added, &cancel).unwrap();
+        let mut shown = page(&world, None, cx);
+        assert_eq!(shown.titles()[0], ["Study 0", "Study 1"], "listed twice");
+        assert_eq!(shown.page.read_with(shown.cx, |page, _| page.count), 2);
+        shown.click("keep-all");
+        assert_eq!(world.library().list().len(), 2, "a second copy came");
+    }
+
+    #[gpui_kit::test]
+    fn a_begun_piece_with_a_new_file_is_the_players_once(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_at(&world, ADDRESS, &["e"]);
+        let added = world.add();
+        // Begun as a file of the player's, it keeps that name once its list gives it.
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("e")).unwrap();
+        world.library().import(&file).unwrap();
+        let piece = begin(&world);
+        world.library().remove(&piece.id).unwrap();
+        world.all(&added);
+        world.publish(ADDRESS, &[("e", &score("e again"))]);
+        let cancel = web::Cancel::default();
+        let added = world.repositories.refresh(&added, &cancel).unwrap();
+        world.all(&added);
+        assert_eq!(world.library().list()[0].id, piece.id);
+        // Gamme's list still has the file it was begun with.
+        publish(&world, &["e"]);
+        let mut shown = page(&world, None, cx);
+        assert_eq!(shown.titles()[YOURS], ["Study e"], "listed twice");
     }
 
     #[gpui_kit::test]
