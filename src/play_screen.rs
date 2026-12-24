@@ -10396,9 +10396,13 @@ mod tests {
     #[gpui_kit::test]
     fn with_no_piano_connected_the_hands_heard_are_shown_to_play_along(cx: &mut TestAppContext) {
         let mut table = Table::open_on(cx, &[], true, piece_in_parts(4));
-        table.plug(false);
         table.click("rail-leave");
-        table.click("transport-hands-both");
+        table.click("transport-hands-listen");
+        assert!(
+            hands_written().0.is_empty(),
+            "with a piano, he only listens"
+        );
+        table.plug(false);
         table.settle();
         let (tips, _) = hands_written();
         for hand in [Hand::Right, Hand::Left] {
@@ -10443,7 +10447,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn more_is_scrolled_to_its_last_line_and_clicked_at_every_size(cx: &mut TestAppContext) {
-        let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        // With all "More" can have: it is longer than the lower windows.
+        let passed: &[(&str, &[u32])] = &[("1-4", &[0, 1, 2, 3, 4])];
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", passed);
         let asked = asked_to_open(&mut table);
         for (at, (width, height)) in SIZES.into_iter().enumerate() {
             table.resize(width, height);
