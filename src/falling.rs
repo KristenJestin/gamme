@@ -228,11 +228,11 @@ pub const PASSAGE_ROOM: (f32, f32) = (240., 48.);
 const HAND_KEYS: f32 = 0.325;
 const STRIP: (f32, f32, f32) = (0.425, 78., 128.);
 
-/// In a low window, how high the keys stay on keys of [`WHITE_MOST`], and the strip: on shorter ones the
-/// thumb has no room beside the others and the hand is askew. The notes keep the rest: no more than these
-/// parts of the canvas are taken.
-const HAND_KEYS_LEAST: (f32, f32) = (99., 0.42);
-const STRIP_LEAST: (f32, f32) = (36., 0.15);
+/// In a low window, how high the keys stay on keys of [`WHITE_MOST`], and the strip: on shorter keys the
+/// thumb is too near the other fingers for the hand at rest (`hand.rs`), and the one drawn is askew. The
+/// notes keep the rest: no more than these parts of the canvas are taken.
+const HAND_KEYS_LEAST: (f32, f32) = (100., 0.48);
+const STRIP_LEAST: (f32, f32) = (36., 0.12);
 
 /// How much of its colour a hand has over the keys; under them it is as it looks on a white one, but solid.
 const HAND_OVER: f32 = 0.62;
@@ -2987,12 +2987,12 @@ mod tests {
     };
 
     use super::{
-        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Guide, HandsOver, KEY_CONTRAST,
-        LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT, NAME_TEXT,
-        PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST, Said, Seam, Stretch,
-        TIPS, WRITTEN, Written, bars_on, beam_fill, faded, falling, hand_fill, judged, key_fill,
-        lit_from_above, note_fill, notes_on, outline, quiet_fill, unrolled, word_place, word_tall,
-        word_under,
+        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Fading, Guide, HandsOver,
+        KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT,
+        NAME_TEXT, PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST, Said, Seam,
+        Stretch, TIPS, WRITTEN, Written, bars_on, beam_fill, faded, faded_over, falling, hand_fill,
+        judged, key_fill, lit_from_above, note_fill, notes_on, outline, quiet_fill, unrolled,
+        word_place, word_tall, word_under,
     };
     use crate::aid;
     use crate::clock::{Clock, Spans};
@@ -3781,15 +3781,18 @@ mod tests {
     fn a_lower_window_has_less_of_the_palm_and_keeps_the_keys() {
         let own = Keyboard::fit(48, 83);
         let layouts = CANVASES.map(|(w, h)| Layout::new(own, w, h).with_hands());
-        assert_eq!(layouts.map(|it| it.keys), [126., 125., 99., 99.]);
-        assert_eq!(layouts.map(|it| it.strip), [128., 86., 52., 36.]);
+        assert_eq!(layouts.map(|it| it.keys), [126., 125., 100., 100.]);
+        assert_eq!(layouts.map(|it| it.strip), [128., 86., 52., 30.]);
+        // Under the guide's lines in the lowest window: high enough still for the hand at rest.
+        let guided = Layout::new(own, 900., 210.).with_hands();
+        assert_eq!((guided.keys, guided.strip, guided.area), (100., 25., 85.));
         for (layout, (_, tall)) in layouts.iter().zip(CANVASES) {
             assert_eq!(layout.area + layout.keys + layout.strip, tall);
             assert!(layout.area > tall * 0.4);
         }
         // However low, most is left to the notes.
         let lowest = Layout::new(own, 900., 120.).with_hands();
-        assert_eq!((lowest.keys, lowest.strip), (50., 18.));
+        assert_eq!((lowest.keys, lowest.strip), (58., 14.));
         // Nothing is moved where the hands are hidden.
         let hidden = Layout::new(own, 1_100., 386.);
         assert_eq!((hidden.strip, hidden.hands), (0., false));
