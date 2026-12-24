@@ -8599,10 +8599,8 @@ mod tests {
         let _saves = settings::testing::SAVES.lock();
         let mut table = Table::open(cx, &[], true);
         let folder = table.home.path().join("config");
-        let settings = Settings {
-            latency_ms: 12,
-            ..Settings::default()
-        };
+        let mut settings = Settings::default();
+        settings.latency_ms = 12;
         config::save(&folder, &settings).unwrap();
         let given = Some(folder.clone());
         table.screen.update(table.cx, |screen, cx| {
