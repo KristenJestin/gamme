@@ -840,6 +840,11 @@ impl Hands {
                 motion.from = None;
             }
         }
+        // Even while it is still on its way here: in fast notes it would be sent to each of them again,
+        // always one behind.
+        if asks.goes_on {
+            motion.expected = next.map(|(step, _)| Target::Step(step));
+        }
         if frame.is_none()
             && asks.goes_on
             && let Some((step, wait)) = next
@@ -851,7 +856,6 @@ impl Hands {
             };
             let long = part_of_a_bar(timeline, asks.at_ms, SLIDE_BAR, SLIDE_MS).min(wait);
             let part = 1. - (wait - gone) / long.max(1.);
-            motion.expected = Some(Target::Step(step));
             if part > 0.
                 && !asks.still
                 && let Some(to) = self.pose((hand, Target::Step(step)))
@@ -1311,7 +1315,7 @@ mod tests {
         let mut hands = hands_of(&piece);
         let mut at = |ms: f64| middle(&shown(&mut hands, &piece, &asks(ms, &bars)));
         let start = at(2_000.);
-        // Sent there, then at the next key, which it does not slide to.
+        // Sent there, then at the next key before it has arrived: it is on it, not sent once more.
         at(5_100.);
         let (last, nearly) = (at(5_500.), at(5_998.5));
         assert!(last > start + FAR, "{start} then {last}");

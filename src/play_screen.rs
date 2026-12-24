@@ -10406,7 +10406,7 @@ mod tests {
             for id in ["transport-hands-right", "transport-hands-both"] {
                 table.click(id);
                 let line = table.label("play-line");
-                assert!(line.contains(" on ") && line.contains("Then "), "{line}");
+                assert!(line.contains("right ") && line.contains(" on "), "{line}");
                 let (said, points) = (table.bounds("play-line"), table.bounds("play-points"));
                 assert!(said.left() > points.right(), "{width}: {said:?} {points:?}");
             }
@@ -10648,7 +10648,7 @@ mod tests {
         assert_eq!(table.label("play-sentence"), "You play both hands");
         let line = table.label("play-line");
         assert!(line.starts_with("Left "), "{line}");
-        assert!(line.ends_with("as the hands show."), "{line}");
+        assert!(line.ends_with(", the others as shown."), "{line}");
         table.show_the_hands(false);
         assert!(table.label("play-line").starts_with("Press Start."));
         table.show_the_hands(true);
