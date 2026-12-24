@@ -542,7 +542,6 @@ impl Pieces {
                 .test_support()
         });
         let listen = this.read(cx).by_ear.as_ref();
-        let listen = listen.filter(|_| !is_tight(window));
         let listen = listen.map(|by_ear| by_ear.draw(item, window, cx));
         let end = said.words.map(|words| {
             let label = match &said.failed {

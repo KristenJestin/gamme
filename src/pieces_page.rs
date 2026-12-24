@@ -184,6 +184,8 @@ impl PiecesPage {
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.adding = false;
         self.pieces.update(cx, |pieces, cx| pieces.rest(cx));
+        self.listening
+            .update(cx, |listening, cx| listening.stop(cx));
     }
 
     /// Silence, once the piece heard is not in the list shown: nothing there would stop it.
