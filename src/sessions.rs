@@ -391,8 +391,12 @@ impl Recorder {
     }
 
     /// A key struck that the game says nothing of: on a pause, along with the computer, or again for a
-    /// chord that waits. The piece stands at `ms`, in `measure`.
+    /// chord that waits. The piece stands at `ms`, in `measure`. A key let go (`velocity` 0) is nothing
+    /// played, however often it is said: once for each keyboard that struck it.
     pub fn unjudged(&mut self, key: u8, velocity: u8, at: Instant, measure: u32, ms: f64) {
+        if velocity == 0 {
+            return;
+        }
         let note = Note {
             at: 0,
             key,

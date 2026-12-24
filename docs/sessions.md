@@ -66,7 +66,7 @@ The piece goes into a measure: `measure` is its place in `bars`, from 0.
 
 ### `note`
 
-A key struck, or a note missed.
+A key struck, or a note missed. When a key is let go is not kept.
 
 | Key | What it is |
 |---|---|
