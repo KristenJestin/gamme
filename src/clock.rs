@@ -399,6 +399,9 @@ struct Shared {
     /// The window's writes of the loop, one at a time; the audio side never takes it.
     loop_writer: Mutex<()>,
     origin: Instant,
+    /// The instant it is for the tests that move the clock themselves ([`Clock::hold_time`]).
+    #[cfg(test)]
+    held: std::sync::OnceLock<Instant>,
     /// When the position was last set or advanced, in nanoseconds since `origin`: written after
     /// the position (Release), read before it (Acquire).
     stamp_ns: AtomicU64,
@@ -446,6 +449,8 @@ impl Clock {
             loop_state: AtomicU64::new(0),
             loop_writer: Mutex::new(()),
             origin: Instant::now(),
+            #[cfg(test)]
+            held: std::sync::OnceLock::new(),
             stamp_ns: AtomicU64::new(0),
             stamp_speed: AtomicU32::new(Speed::FULL.percent()),
             set_ns: AtomicU64::new(0),
@@ -464,9 +469,31 @@ impl Clock {
     }
 
     fn stamp_now(&self) -> u64 {
-        let ns = self.0.origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        let ns = self.now_ns();
         self.0.stamp_ns.store(ns, Release);
         ns
+    }
+
+    /// The instant it is.
+    pub fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(&held) = self.0.held.get() {
+            return held;
+        }
+        Instant::now()
+    }
+
+    /// [`Clock::now`], in nanoseconds since `origin`.
+    fn now_ns(&self) -> u64 {
+        let since = self.now().saturating_duration_since(self.0.origin);
+        since.as_nanos().min(u128::from(u64::MAX)) as u64
+    }
+
+    /// No time goes by from now on: the piece moves only as a test moves it, however long the
+    /// machine takes.
+    #[cfg(test)]
+    pub fn hold_time(&self) {
+        self.0.held.get_or_init(Instant::now);
     }
 
     // ---- The window drives it.
@@ -778,8 +805,10 @@ impl Clock {
         }
         let mut ms = position as f64 / 1e3;
         if self.playing() && position < shared.end_us {
-            let now = shared.origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-            let ahead = now.saturating_sub(stamp).min(EXTRAPOLATION_LIMIT_NS);
+            let ahead = self
+                .now_ns()
+                .saturating_sub(stamp)
+                .min(EXTRAPOLATION_LIMIT_NS);
             ms += ahead as f64 / 1e6 * Speed::new(speed).factor();
             // Never past what stops the position: a chord owed, the end of the loop.
             let seeks = seeks_of(shared.state.load(Acquire)) as u32;
