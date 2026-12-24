@@ -717,6 +717,11 @@ fn run_words(run: &Run) -> String {
     words.join(" \u{b7} ")
 }
 
+/// The bars named by the window for what comes next; none when those it draws could not be engraved here.
+fn next_bars(next: &learning::Next, is_drawn: bool) -> Option<&str> {
+    is_drawn.then_some(next.bars.as_str())
+}
+
 fn progress(name: &str) -> Result<Told, Fail> {
     let shelf = shelf()?;
     let player = player(&shelf, name)?;
@@ -733,13 +738,20 @@ fn progress(name: &str) -> Result<Told, Fail> {
         })
     });
 
+    if let Some((learning::Standing { next: Some(_), .. }, false)) = &parts {
+        warn(format!(
+            "the bars that come next in {name} cannot be told: they could not be engraved"
+        ));
+    }
+
     let mut text = Text::default();
     text.line(player.title.as_deref().unwrap_or(name));
     text.line(plural(usize::from(progress.stars), "star"));
-    if let Some(parts) = &parts {
+    if let Some((parts, is_drawn)) = &parts {
         let mut words = format!("{} of {} parts learned", parts.learnt, parts.parts);
         if let Some(next) = &parts.next {
-            words += &format!(". Next: {} of {}, {}", next.hands, next.bars, next.how);
+            let bars = next_bars(next, *is_drawn).unwrap_or("bars not known");
+            words += &format!(". Next: {} of {bars}, {}", next.hands, next.how);
         }
         text.line(words);
     }
@@ -757,10 +769,11 @@ fn progress(name: &str) -> Result<Told, Fail> {
         }
     }
 
-    let parts = parts.map(|parts| {
-        let next = parts
-            .next
-            .map(|next| json!({"hands": next.hands, "bars": next.bars, "how": next.how}));
+    let parts = parts.map(|(parts, is_drawn)| {
+        let next = parts.next.map(|next| {
+            let bars = next_bars(&next, is_drawn);
+            json!({"hands": next.hands, "bars": bars, "how": next.how})
+        });
         json!({"learned": parts.learnt, "count": parts.parts, "next": next})
     });
     let best = progress.best.iter();
@@ -1649,6 +1662,20 @@ mod tests {
         ports.cannot_look();
         let told = midi(&ports, &Settings::default());
         assert_eq!(told, json!({"inputs": null, "outputs": null}));
+    }
+
+    #[test]
+    fn the_bars_that_could_not_be_engraved_are_not_guessed() {
+        let next = learning::Next {
+            hands: "both hands",
+            bars: "bars 1 to 4".to_owned(),
+            from: "bar 1".to_owned(),
+            how: "slowly".to_owned(),
+            waits: true,
+            at: 0.,
+        };
+        assert_eq!(next_bars(&next, true), Some("bars 1 to 4"));
+        assert_eq!(next_bars(&next, false), None);
     }
 
     #[test]

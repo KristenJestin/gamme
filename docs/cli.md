@@ -147,7 +147,8 @@ when nothing was timed), `best_combo`, `stars`, `waited` (the music waited for t
 `falling_notes` (they were shown), `whole` (the whole piece, once) and `both_hands` (`null` for a run kept
 before Gamme said it).
 
-`next` names all the bars of the part. The window may draw, and name, only the first of them.
+The `bars` of `next` are those the window draws and names: the first of the part when they do not all fit
+on a line. They are `null`, and the error output says so, when they could not be engraved to know it.
 
 `parts` needs the score to be engraved, as the window does. That takes a moment, and Verovio's resources
 in Gamme's cache folder. The command does not put them there: until a piece has been opened in the
