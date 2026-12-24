@@ -1471,7 +1471,9 @@ const OSSIA_OF_NO_DEFINITION: (&str, &str) = (
 /// at that one's own time. It kept the last of them, and was heard once in a measure (#219).
 const HEARD_ALREADY: (&str, &str) = (
     "namespace vrv {\n",
-    r#"namespace vrv {
+    r#"#include <limits>
+
+namespace vrv {
 
 using HeardIn = std::set<std::tuple<const Object *, const Object *, double>>;
 static thread_local HeardIn t_heard, t_timed;
@@ -1604,10 +1606,11 @@ void SayFirstTempo(bool said)
     t_tempoSaid = said;
 }
 
+// Not a number for one that is not played: that of a reading left aside.
 double PlaceOfTempo(const std::string &id)
 {
     const auto place = t_tempoPlaces.find(id);
-    return (place != t_tempoPlaces.end()) ? place->second : 0.0;
+    return (place != t_tempoPlaces.end()) ? place->second : std::numeric_limits<double>::quiet_NaN();
 }
 
 static void KeepTempo(const Tempo *tempo, double bpm)

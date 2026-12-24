@@ -438,10 +438,16 @@ impl Toolkit {
         let mei = ffi::get_mei(tk.pin_mut(), "{}").map_err(unread)?;
         let mei = document(&mei)?;
         let mut tempi = tempi(&mei);
-        for (place, _) in tempi.of_measure.values_mut().flatten() {
-            if let Place::On(tempo) = place {
-                *place = Place::After(ffi::get_place_of_tempo(tempo));
-            }
+        for of_measure in tempi.of_measure.values_mut() {
+            of_measure.retain_mut(|(place, _)| {
+                if let Place::On(tempo) = place {
+                    let after = ffi::get_place_of_tempo(tempo);
+                    *place = Place::After(after);
+                    // One of a reading left aside is not played.
+                    return !after.is_nan();
+                }
+                true
+            });
         }
         let midi = follow_tempi(&mut events, midi, &tempi)?;
         let (written, spelled) = (written(&mei), spelled(&mei));
@@ -930,9 +936,9 @@ fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
                     continue;
                 };
                 let on = node.attribute("startid").and(node.attribute((XML, "id")));
-                let place = match (number(node, "tstamp"), on) {
-                    (Some(beat), _) if unit > 0. => Place::After((beat - 1.) * 4. / unit),
-                    (_, Some(tempo)) => Place::On(tempo),
+                let place = match (on, number(node, "tstamp")) {
+                    (Some(tempo), _) => Place::On(tempo),
+                    (_, Some(beat)) if unit > 0. => Place::After((beat - 1.) * 4. / unit),
                     _ => Place::After(0.),
                 };
                 let of_measure = tempi.of_measure.entry(measure).or_default();
@@ -944,8 +950,8 @@ fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
     tempi
 }
 
-/// Verovio keeps one tempo for a measure, the last it reads in it, and plays all of the measure at
-/// it (#138). A piece with a tempo that changes inside a measure is timed again here, each tempo
+/// Verovio keeps one tempo for a measure, the last one of it, and plays all of the measure at it
+/// (#138). A piece with a tempo that changes inside a measure is timed again here, each tempo
 /// from where it is written: the times of `events`, and the tempi of the MIDI returned. The place of
 /// each note in quarter notes, which both have too, does not depend on the tempo. Any other piece is
 /// left exactly as Verovio timed it.
