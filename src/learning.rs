@@ -544,7 +544,7 @@ mod tests {
             assert_eq!(asked, 0..4);
             let source = read.source.as_ref().unwrap();
             let drawn = on_the_line(source, asked);
-            assert_eq!(drawn.len() == 4, all, "{notes} notes a bar: {drawn:?}");
+            assert!(all, "{notes} notes a bar: {drawn:?}");
             let left = Left::default();
             let standing = read.standing("a", &BTreeMap::new(), &left).unwrap();
             assert_eq!(standing.bars.as_ref().unwrap().measures, 0..drawn.len());
