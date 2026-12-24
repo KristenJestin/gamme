@@ -47,12 +47,12 @@ const REACH: f64 = 3.;
 mod price {
     /// Each half step two fingers are apart beyond what they do relaxed, closer than it when they do
     /// not cross the thumb and when they do, and beyond what is comfortable.
-    pub const STRETCHED: f64 = 1.;
-    pub const CRAMPED: f64 = 5.;
-    pub const THUMB_CRAMPED: f64 = 1.;
-    pub const UNCOMFORTABLE: f64 = 3.5;
+    pub const STRETCHED: f64 = 0.;
+    pub const CRAMPED: f64 = 0.;
+    pub const THUMB_CRAMPED: f64 = 0.;
+    pub const UNCOMFORTABLE: f64 = 0.;
     /// Two fingers as far apart as they cannot be: in a line, where the hand may jump, and at once.
-    pub const TOO_FAR: f64 = 10.;
+    pub const TOO_FAR: f64 = 0.;
     pub const TOO_FAR_AT_ONCE: f64 = 30.;
     /// One finger on two keys in a row, and another finger on a key struck again.
     pub const SAME_FINGER: f64 = 7.5;
@@ -73,12 +73,12 @@ mod price {
     pub const BLACK_IN_CHORD: f64 = 0.35;
     /// Each white key a finger plays away from its rest, how many times more in a chord, and what
     /// comes on top far away.
-    pub const AWAY: f64 = 1.7;
+    pub const AWAY: f64 = 0.;
     pub const AWAY_IN_CHORD: f64 = 6.;
-    pub const FAR_AWAY: f64 = 10.;
+    pub const FAR_AWAY: f64 = 0.;
     /// Moving the hand, and each white key it moves by, up to an octave.
-    pub const MOVE: f64 = 2.15;
-    pub const MOVE_KEY: f64 = 0.5;
+    pub const MOVE: f64 = 0.;
+    pub const MOVE_KEY: f64 = 0.;
     /// What is left of going from one moment to the next, then of moving the hand, after a long
     /// silence; and the silence, in ms, that takes half of the rest away.
     pub const AFTER_SILENCE: f64 = 0.05;
