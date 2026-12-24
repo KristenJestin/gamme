@@ -3023,7 +3023,7 @@ impl PlayScreen {
         Guide {
             quiet: self.quiet(ready, cx),
             silent: Self::silent(ready, cx),
-            names: Some(self.settings.note_names),
+            names: self.settings.names_on_keys(),
             bars: Some(ready.bars.clone()),
             bubbles,
             beams: true,
@@ -3652,7 +3652,7 @@ mod tests {
     use crate::effects;
     use crate::end_page::Do;
     use crate::engraver::{Engraved, Engraver};
-    use crate::falling::{key_fill, note_fill};
+    use crate::falling::{key_fill, key_names_written, note_fill};
     use crate::judge::Grade;
     use crate::library::Library;
     use crate::midi_in::{MidiIn, Played};
@@ -7736,6 +7736,37 @@ mod tests {
             table.cx.run_until_parked();
             assert_eq!(*asked.borrow(), vec![Open::Again; again]);
         }
+    }
+
+    /// Chosen on the settings' page, on the way back, the piece open all along. The page of the notes one
+    /// by one teaches the keys: its own keep their names.
+    #[gpui_kit::test]
+    fn the_piece_s_keys_are_named_or_not_as_chosen_and_those_of_the_notes_always(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = to_read(cx, &[]);
+        let asked = asked_to_open(&mut table);
+        let mut settings: Settings = table.screen.read_with(table.cx, |s, _| s.settings.clone());
+        let mut named = Vec::new();
+        for view in [View::Falling, View::Both] {
+            for shown in [true, false, true, false] {
+                settings.key_names = shown;
+                let settings = settings.clone();
+                table.screen.update(table.cx, |screen, cx| {
+                    screen.view = view;
+                    screen.take_settings(settings, cx);
+                });
+                table.cx.run_until_parked();
+                named.push(!key_names_written().is_empty());
+            }
+        }
+        // Hidden still.
+        table.learn_notes();
+        table.settle();
+        let learning = !key_names_written().is_empty();
+        let each = [true, false, true, false];
+        assert_eq!((named, learning), ([each, each].concat(), true));
+        assert!(asked.borrow().is_empty(), "the piece is not opened again");
     }
 
     /// The latency changed in the settings, as they are read back.
