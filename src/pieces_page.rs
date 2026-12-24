@@ -673,6 +673,7 @@ mod tests {
     use crate::paths;
     use crate::piece_file::Kind;
     use crate::piece_list::{Item, Pieces, YOURS};
+    use crate::progress::Store;
     use crate::repositories::testing::{ADDRESS, Apart, Slow, World, score, until};
     use crate::repositories::{Leaving, OWN, Repository};
     use crate::repository::{LEVELS, LIST};
@@ -2227,6 +2228,28 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_piece_that_comes_after_all_no_longer_says_why_it_did_not(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish_songs(&world, 1);
+        let file = format!("{OWN}scores/0.musicxml");
+        world.give(&file, Err(web::Error::NoAnswer("no network".into())));
+        let mut shown = page(&world, None, cx);
+        let row = shown.first();
+        let why = named(format!("{}-why", row_name(&row)));
+        shown.click(listen_to(&row_name(&row)));
+        assert!(shown.has(why.clone()));
+        world.give(&file, Ok(song(0)));
+        shown.pick(&row, "download");
+        assert!(!shown.has(why));
+        assert_eq!(shown.says(&row_name(&row)), "");
+        assert_eq!(
+            shown.silent.opened(),
+            0,
+            "it was not asked to be heard again"
+        );
+    }
+
+    #[gpui_kit::test]
     fn a_sound_that_does_not_open_is_said_on_the_row(cx: &mut TestAppContext) {
         let world = World::new();
         let name = name_of(&imported(&world, "a-tune.mid"));
@@ -2387,6 +2410,11 @@ mod tests {
         (shown, piece)
     }
 
+    /// Where a run would be kept: by the page's shelf, or by the play screen, in the test's own home.
+    fn stores(world: &World) -> [Store; 2] {
+        [world.store().clone(), Store::open().unwrap()]
+    }
+
     /// [`crate::screens::testing::at_home`], for a test of this module.
     fn at_home(test: &str) -> bool {
         crate::screens::testing::at_home(&format!("pieces_page::tests::{test}"))
@@ -2399,8 +2427,10 @@ mod tests {
         }
         let world = World::new();
         let (_, piece) = heard_to_its_end(&world, cx);
-        assert_eq!(world.store().load(&piece.id).history.len(), 0);
-        assert!(!world.store().has(&piece.id), "a progress is kept");
+        for store in stores(&world) {
+            assert_eq!(store.load(&piece.id).history.len(), 0, "a run is kept");
+            assert!(!store.has(&piece.id), "a progress is kept");
+        }
     }
 
     #[gpui_kit::test]
@@ -2417,6 +2447,9 @@ mod tests {
                 .map_or(0, |glance| glance.stars)
         });
         assert_eq!(stars, 0);
+        for store in stores(&world) {
+            assert_eq!(store.load(&piece.id).stars, 0);
+        }
     }
 
     #[gpui_kit::test]
@@ -2456,6 +2489,8 @@ mod tests {
         }
         let world = World::new();
         let (shown, _) = heard_to_its_end(&world, cx);
+        // One is written by a thread of its own.
+        std::thread::sleep(Duration::from_millis(300));
         let files = world.files().into_keys();
         let recorded: Vec<_> = files
             .filter(|path| path.components().any(|it| it.as_os_str() == "sessions"))

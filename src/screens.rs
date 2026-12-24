@@ -1043,10 +1043,8 @@ mod tests {
         if !at_home(test) {
             return;
         }
-        let settings = config::Settings {
-            midi_out: Some("Digital Piano".into()),
-            ..config::Settings::default()
-        };
+        let mut settings = config::Settings::default();
+        settings.midi_out = Some("Digital Piano".into());
         config::save(&paths::config().unwrap(), &settings).unwrap();
         let world = World::new();
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

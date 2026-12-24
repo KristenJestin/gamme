@@ -37,8 +37,12 @@ const LOOK_EVERY: Duration = Duration::from_millis(50);
 /// How long the last notes ring once the piece is over.
 const RING: Duration = Duration::from_millis(1_200);
 
-/// How long the outputs left are waited for: by the next piece, and by the window as it goes.
-const CLOSE_WAIT: Duration = Duration::from_millis(500);
+/// How long the outputs left are waited for by the window as it goes.
+const QUIT_WAIT: Duration = Duration::from_millis(500);
+
+/// The same by the next piece, off the main thread: a piano being installed is not given up at once, and
+/// is installed by one at a time.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 type KeptSettings = Box<dyn Fn(&mut App) -> Task<Settings>>;
 type MakePlayer = Arc<dyn Fn(Timeline, &Settings) -> Option<Player> + Send + Sync>;
@@ -96,6 +100,7 @@ impl Closing {
         let _ = std::thread::Builder::new()
             .name("gamme-listen-close".into())
             .spawn(move || {
+                player.shutdown(CLOSE_WAIT);
                 drop(player);
                 drop(close);
             });
@@ -281,7 +286,15 @@ impl Listening {
         let shelf = self.shelf.read(cx);
         match &heard.stage {
             Stage::Coming => {}
-            Stage::Failed(_) => return,
+            Stage::Failed(_) => {
+                // Its file did not come, and was asked for again since, or came: the row says that now.
+                let failed = |place: &Place| matches!(shelf.fetch(place), Some(Fetch::Failed(_)));
+                if heard.id.is_none() && !heard.place.as_ref().is_some_and(failed) {
+                    self.heard = None;
+                    cx.notify();
+                }
+                return;
+            }
             Stage::Reading(_) | Stage::Sounding(_) => {
                 let here = |id: &String| shelf.pieces.iter().any(|piece| piece.id == *id);
                 if !heard.id.as_ref().is_some_and(here) {
@@ -444,7 +457,7 @@ impl Listening {
     /// The window goes: a note must not sound on after it.
     fn close(&mut self) {
         self.end();
-        self.closing.wait(CLOSE_WAIT);
+        self.closing.wait(QUIT_WAIT);
     }
 }
 
