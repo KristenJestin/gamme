@@ -605,6 +605,21 @@ struct Motion {
 /// A pose asked for.
 pub type Asked = (Hand, Target);
 
+/// How high the keys are at least for a hand to be drawn on them, on white keys of that width: on shorter
+/// ones the thumb is too near the other fingers for the hand at rest (`hand.rs`), and the one bent instead
+/// is askew. Its numbers are shown alone then.
+const HAND_KEYS: f32 = 102.;
+const WHITE: f32 = 36.;
+
+/// How many white keys an octave takes: past it, a hand without its outline is too wide, else its keys are
+/// only too low.
+const OCTAVE: f32 = 8.;
+
+/// Whether the keys of `board` are too low for a hand.
+fn too_low(board: &Board) -> bool {
+    board.tall * WHITE < HAND_KEYS * board.white
+}
+
 /// The poses asked for, worked out; none where there is no hand to lay.
 type Laid = Vec<(Asked, Option<Arc<Pose>>)>;
 
@@ -869,7 +884,15 @@ impl Hands {
                 frame = Some(between(own, to, slow_then_fast(part)));
             }
         }
-        let frame = frame.unwrap_or_else(|| still(own));
+        let mut frame = frame.unwrap_or_else(|| still(own));
+        if let Some(board) = self.board.filter(too_low) {
+            frame.hand = 0.;
+            frame.line.clear();
+            let [left, right] = frame.bracket;
+            if right - left <= OCTAVE * board.white {
+                frame.alone = 0.;
+            }
+        }
         let plays = match target {
             // Before it plays, those of the keys lit there: none where the hand comes in later.
             Target::Rest(_) => {
@@ -1426,6 +1449,33 @@ mod tests {
         assert_eq!((drawn.frame.hand, drawn.frame.alone), (0., 1.));
         let numbers: Vec<u8> = drawn.frame.numbers.iter().map(|it| it.finger).collect();
         assert_eq!(numbers, [1, 5]);
+    }
+
+    #[test]
+    fn on_keys_too_low_a_hand_has_its_numbers_and_only_a_wide_one_its_bracket() {
+        let low = Board {
+            tall: 101.,
+            black_tall: 63.,
+            ..board()
+        };
+        let placed = Asks {
+            placed: true,
+            goes_on: false,
+            ..asks(0., &[])
+        };
+        let piece = two_places();
+        for (asks, fingers) in [(placed, 2), (asks(0., &[]), 1)] {
+            let mut hands = hands_of(&piece);
+            hands.set_board(low);
+            let drawn = shown(&mut hands, &piece, &asks);
+            assert_eq!((drawn.frame.hand, drawn.frame.alone), (0., 0.));
+            assert!(drawn.frame.line.is_empty() && drawn.frame.numbers.len() >= fingers);
+        }
+        let wide = line(Hand::Right, &[&[59, 76], &[59, 76]]);
+        let mut hands = hands_of(&wide);
+        hands.set_board(low);
+        let drawn = shown(&mut hands, &wide, &asks(0., &[]));
+        assert_eq!((drawn.frame.hand, drawn.frame.alone), (0., 1.));
     }
 
     #[test]

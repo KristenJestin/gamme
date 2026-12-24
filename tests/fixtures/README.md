@@ -36,6 +36,9 @@ on a passage's notes (`src/play_screen.rs`, `src/score.rs`). CC0.
 and a bass that rests in the first four, written by hand for the hands of an engraved piece
 (`src/play_screen.rs`). CC0.
 
+`far-ledger-lines.musicxml`: four measures for two hands, both far under their staff, for the height a
+tall score leaves to the keys (`src/play_screen.rs`). Written for Gamme's tests, CC0.
+
 `three-voices.mid`: a conductor track, then three note tracks with no names, the left hand first
 (a bass, a melody, an inner voice), for the hands of a MIDI file (`src/timeline.rs`). Written
 byte by byte for Gamme's tests, CC0.

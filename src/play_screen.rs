@@ -4867,6 +4867,31 @@ mod tests {
             self.settle();
         }
 
+        /// Whether a hand is drawn before playing in a window of `size`, its keys then at least as high
+        /// as it needs: 102 px on white keys of 36. Its numbers are there either way.
+        fn hand_at_rest(&mut self, size: (f32, f32)) -> bool {
+            self.resize(size.0, size.1);
+            self.screen.read_with(self.cx, |screen, _| {
+                let board = screen.hands_board.get().expect("the keys are painted");
+                let drawn = &screen
+                    .hands_over
+                    .as_ref()
+                    .expect("the hands are shown")
+                    .drawn;
+                assert!(!drawn.is_empty(), "{size:?}");
+                let mut seen = false;
+                for hand in drawn {
+                    assert!(!hand.frame.numbers.is_empty(), "{size:?}: no number");
+                    if hand.frame.hand > 0. {
+                        seen = true;
+                        let needs = 102. * board.white / 36.;
+                        assert!(board.tall >= needs, "{size:?}: keys of {}", board.tall);
+                    }
+                }
+                seen
+            })
+        }
+
         /// The output is open.
         fn sounds(&mut self) {
             let transport = self.transport();
@@ -10473,9 +10498,26 @@ mod tests {
         assert_eq!(
             table.label("play-line"),
             "Second B left of the middle, right of three black keys. \
-             Then one finger on each white key."
+             Then a finger per white key."
         );
         leaves_the_step_on_its_row(table);
+    }
+
+    /// Notes far under the staff, then three staves: the higher the score, the less is left to the keys.
+    #[gpui_kit::test]
+    fn under_a_tall_score_a_hand_is_drawn_only_on_keys_high_enough(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "far-ledger-lines.musicxml", &[]);
+        for size in [(1100., 560.), (900., 560.)] {
+            assert!(table.hand_at_rest(size), "{size:?}: there is room for it");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn under_the_tallest_score_there_are_the_numbers_at_least(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        for size in [(1100., 560.), (900., 560.)] {
+            table.hand_at_rest(size);
+        }
     }
 
     /// From its highest key down to a black one, which has no place to say: the first note is said.

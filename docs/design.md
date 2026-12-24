@@ -248,7 +248,8 @@ and its limits were approved on a mockup. What the play screen does with it is `
   its key. While nothing plays, the hand lies on the five keys of its place, or on the outer two when it
   cannot reach them all. A key held too far from those struck is let go, as in the computed fingers.
 - **The numbers alone**, past what a hand can show without looking broken (a tenth, as a rule): those of
-  the keys that play, and a bracket under these, from the first to the last, that says why.
+  the keys that play, and a bracket under these, from the first to the last, that says why. Without the
+  bracket where the window leaves keys too low for a hand.
 - **Never a crossed hand**: when the thumb passes under, or a finger over it, the hand drawn is that of the
   next place, and the sentence says to pass the thumb under.
 - **No blinking**: once the hand has given way to its numbers, it comes back only when the next two moments
