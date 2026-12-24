@@ -2503,7 +2503,7 @@ impl PlayScreen {
                     choice: before.choice,
                     heard: before.heard,
                     speed: before.speed,
-                    looped: before.looped(),
+                    looped: before.looped().filter(|(first, _)| *first > 1_000),
                     plays: false,
                 };
                 (free, 0.)

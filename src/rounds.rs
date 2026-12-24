@@ -52,11 +52,10 @@ impl Rounds {
         let mut round: Option<(usize, usize)> = None;
         for (at, (lap, told)) in laps.iter().zip(told).enumerate() {
             round = match lap.span {
-                0 => lap.whole.then_some((0, 0)),
+                0 => (lap.whole || lap.owed > 0).then_some((0, 0)),
                 span => round.filter(|&(played, _)| lap.wrapped && played == span),
             };
             if told.fault.is_some() {
-                rounds.clean = 0;
                 rounds.fault = told.fault;
                 round = None;
                 continue;

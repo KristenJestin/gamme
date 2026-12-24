@@ -396,7 +396,7 @@ fn unrolled(
     line.push(current);
     let (mut at, mut end) = (turn, current.to);
     for _ in 0..STRETCHES_MOST {
-        if end > position + ahead {
+        if end > position + ahead.min(0.) {
             break;
         }
         at = (at + 1) % round.len();

@@ -644,7 +644,7 @@ impl Judge {
     fn observe(&mut self, moment: &Moment) {
         self.follow(moment);
         let by = (moment.speed, moment.wait);
-        if self.by.replace(by).is_some_and(|before| before != by) {
+        if self.by.replace(by).is_some_and(|before| before.1 != by.1) {
             self.laps.clear();
             self.lap(moment, false);
         }

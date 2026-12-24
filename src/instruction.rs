@@ -202,7 +202,7 @@ fn press(before: &str, keys: &[Press]) -> Vec<(String, Ink)> {
 /// The bars repeated, and why when he did not choose them.
 fn repeated(now: &Now, bars: &str) -> Vec<(String, Ink)> {
     let why = match now.missed_most {
-        true => "Where you missed the most:",
+        true => "Repeating these:",
         false => "Repeating",
     };
     vec![plain(format!("{why} {bars}"))]
