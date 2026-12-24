@@ -12,13 +12,13 @@
 //!   seen, short enough to be over by the second note of most bars. The name stays until [`NAMED`],
 //!   to be read. Both are real time: a passage slowed down is not changed slowly.
 //! - **A key struck while the notes move is never a mistake** ([`Change::moving`]): one for a note
-//!   counts for it, any other for nothing.
+//!   counts for it, and is not late; any other is for nothing.
 
 use std::time::{Duration, Instant};
 
 use gpui_kit::SharedString;
 
-use crate::clock::{Clock, Spans, one_wrap};
+use crate::clock::{Clock, Spans, Wait, one_wrap};
 use crate::instruction;
 use crate::timeline::Timeline;
 
@@ -75,13 +75,17 @@ impl Change {
         now.saturating_duration_since(self.since) < NAMED
     }
 
-    /// Whether the notes moved when a key arrived at `at`. Never past what the piece plays of itself in
-    /// that time, however long the window was not looked at.
-    fn moving(&self, at: Instant, clock: &Clock) -> bool {
-        let since = at.checked_duration_since(self.since);
-        let played = clock.placed_at(at).ms - self.from_ms;
-        since.is_some_and(|since| since < MOVE)
-            && played < MOVE.as_secs_f64() * 1e3 * clock.speed().factor()
+    /// Whether the notes moved when a key was struck, `latency_ms` before it arrived at `at`. Never past
+    /// what the piece plays of itself in that time, however long the window was not looked at.
+    fn moving(&self, at: Instant, latency_ms: f64, clock: &Clock) -> bool {
+        let most = MOVE.as_secs_f64() * 1e3;
+        let ms = match at.checked_duration_since(self.since) {
+            Some(after) => after.as_secs_f64() * 1e3,
+            None => -(self.since.duration_since(at).as_secs_f64() * 1e3),
+        };
+        let speed = clock.speed().factor();
+        let played = (clock.placed_at(at).ms - self.from_ms) / speed;
+        (0. ..most).contains(&(ms - latency_ms)) && played - latency_ms < most
     }
 }
 
@@ -94,6 +98,7 @@ struct Seen {
     step: u64,
     seeks: u32,
     ms: f64,
+    at: Instant,
 }
 
 /// Watches the clock for the changes.
@@ -109,11 +114,11 @@ impl Watch {
         self.change.as_ref()
     }
 
-    /// Whether a key that arrived at `at` was struck while the notes moved.
-    pub fn moving(&self, at: Instant, clock: &Clock) -> bool {
+    /// Whether a key struck `latency_ms` before it arrived at `at` was while the notes moved.
+    pub fn moving(&self, at: Instant, latency_ms: f64, clock: &Clock) -> bool {
         self.change
             .as_ref()
-            .is_some_and(|change| change.moving(at, clock))
+            .is_some_and(|change| change.moving(at, latency_ms, clock))
     }
 
     /// Looks at where `clock` is, `step` the guide's, another number for another step; the bars called
@@ -137,6 +142,7 @@ impl Watch {
             step,
             seeks: placed.seeks,
             ms: placed.ms,
+            at: now,
         };
         let before = self.seen.replace(seen);
         let Some(span) = span else {
@@ -157,6 +163,16 @@ impl Watch {
         let (first, last) = spans.as_slice()[span];
         let start = timeline.measure_start_ms(first).unwrap_or(0.);
         let (since, from_ms) = match wrapped {
+            // Held on a first chord, it does not say since when: since the passage before was to end, as
+            // it was last seen.
+            true if clock.wait() != Wait::Off && placed.ms <= start => {
+                let end = before
+                    .span
+                    .map_or(before.ms, |span| ends(before.spans.as_slice()[span].1));
+                let to_go = (end - before.ms).max(0.) / clock.speed().factor() / 1e3;
+                let due = before.at + Duration::from_secs_f64(to_go);
+                (due.min(now), start)
+            }
             // Seen a little after the clock came round.
             true => {
                 let gone = (placed.ms - start).max(0.) / clock.speed().factor() / 1e3;
@@ -320,10 +336,43 @@ mod tests {
         play(&mut watch, &clock, 0);
         play(&mut watch, &clock, 2_060);
         let (now, ms) = (clock.now(), Duration::from_millis);
-        assert!(!watch.moving(now - ms(121), &clock), "the passage before");
-        assert!(watch.moving(now - ms(119), &clock));
-        assert!(watch.moving(now, &clock));
-        assert!(!watch.moving(now + ms(281), &clock), "in place");
+        assert!(
+            !watch.moving(now - ms(121), 0., &clock),
+            "the passage before"
+        );
+        assert!(watch.moving(now - ms(119), 0., &clock));
+        assert!(watch.moving(now, 0., &clock));
+        assert!(!watch.moving(now + ms(281), 0., &clock), "in place");
+        // The latency is taken away from the key.
+        assert!(!watch.moving(now, 121., &clock));
+        assert!(watch.moving(now + ms(281), 100., &clock));
+    }
+
+    /// The clock stands on the first chord of the passage, at its start.
+    #[test]
+    fn held_on_the_first_chord_it_started_before_it_was_seen() {
+        let piece = piece();
+        let measures_ms = (0..16).filter_map(|bar| piece.measure_start_ms(bar));
+        let marks = Marks {
+            measures_ms: measures_ms.collect(),
+            gates_ms: [vec![10_000.], vec![], vec![10_000.]],
+            onsets_ms: vec![10_000.],
+        };
+        // Time goes by here: what is struck before the look is what this is about.
+        let clock = Clock::with_marks(piece.duration_ms(), &marks);
+        clock.set_spans(Spans::of([(1, 1), (5, 5)]));
+        clock.set_wait(Wait::Right);
+        clock.seek_ms(3_995.);
+        clock.play();
+        let mut watch = Watch::default();
+        watch.look(&clock, &piece, &[], 0);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(clock.advance(&clock.snapshot(), 20_000));
+        assert_eq!(clock.snapshot().position_us, 10_000_000);
+        let struck = Instant::now();
+        std::thread::sleep(Duration::from_millis(20));
+        watch.look(&clock, &piece, &[], 0);
+        assert!(watch.moving(struck, 0., &clock));
     }
 
     #[test]

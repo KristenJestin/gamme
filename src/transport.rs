@@ -859,7 +859,13 @@ impl Transport {
     /// wait's release moves it on.
     pub fn key(&mut self, played: Played, cx: &mut Context<Self>) {
         self.look_at_the_passage();
-        let changing = self.passages.moving(played.at, &self.player.clock);
+        let clock = &self.player.clock;
+        // As the judge takes it away.
+        let latency_ms = match clock.wait() {
+            Wait::Off => self.latency_ms,
+            _ => 0.,
+        };
+        let changing = self.passages.moving(played.at, latency_ms, clock);
         let judge = self.judge.as_mut();
         let said = judge.and_then(|judge| judge.key(played, &self.player.clock, changing));
         let judged = self.catch_up(Some(played));
@@ -1175,6 +1181,7 @@ impl Transport {
             }
         };
         self.player.seek_measure(target);
+        self.look_at_the_passage();
     }
 
     pub fn next_measure(&mut self, cx: &mut Context<Self>) {
@@ -1189,6 +1196,7 @@ impl Transport {
         };
         if let Some(next) = next {
             self.player.seek_measure(next);
+            self.look_at_the_passage();
         }
     }
 }
@@ -1608,6 +1616,72 @@ mod tests {
             t.key(struck(&clock, 90), cx);
             assert_eq!(said(t).last(), Some(&(Grade::Wrong, first + 1)));
             assert_eq!(said(t).len(), 7, "none missed");
+        });
+    }
+
+    /// The second bar played over and over without a mistake, and the clock `ms` after it came round; the
+    /// keys are heard `latency_ms` late.
+    fn as_a_passage_starts_again(
+        t: &mut Transport,
+        latency_ms: f64,
+        ms: u64,
+        cx: &mut Context<Transport>,
+    ) -> Clock {
+        t.latency_ms = latency_ms;
+        let judge = t.new_judge();
+        t.judge_anew(judge);
+        let clock = t.player.clock.clone();
+        t.repeat((1, 1), cx);
+        clock.play();
+        t.look(cx);
+        let on = |ms: u64| assert!(clock.advance(&clock.snapshot(), ms * 1_000));
+        on(latency_ms as u64);
+        for key in 65..70 {
+            t.key(struck(&clock, key), cx);
+            on(if key == 69 {
+                500 - latency_ms as u64
+            } else {
+                500
+            });
+        }
+        on(ms);
+        t.look(cx);
+        clock
+    }
+
+    #[gpui_kit::test]
+    fn a_first_note_found_late_as_the_passage_changes_is_no_mistake(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let clock = as_a_passage_starts_again(t, 0., 200, cx);
+            assert_eq!(t.rounds().unwrap().clean, 1);
+            t.key(struck(&clock, 65), cx);
+            let last = *t.judge.as_ref().unwrap().run().judgements().last().unwrap();
+            assert_eq!((last.grade, last.key), (Grade::Good, 65));
+            assert_eq!(t.rounds().unwrap().fault, None);
+            assert_eq!(t.rounds().unwrap().clean, 1);
+            // The next, once the notes are in place, is late as anywhere.
+            assert!(clock.advance(&clock.snapshot(), 500_000));
+            t.key(struck(&clock, 66), cx);
+            let last = *t.judge.as_ref().unwrap().run().judgements().last().unwrap();
+            assert_eq!(last.grade, Grade::Late);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_latency_is_taken_away_from_a_key_struck_as_the_passage_changes(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let count = |t: &Transport| t.judge.as_ref().unwrap().run().count(Grade::Wrong);
+            let clock = as_a_passage_starts_again(t, 100., 50, cx);
+            t.key(struck(&clock, 90), cx);
+            assert_eq!(count(t), 1, "struck before the passage changed");
+            assert!(clock.advance(&clock.snapshot(), 400_000));
+            t.key(struck(&clock, 90), cx);
+            assert_eq!(count(t), 1, "350 ms after it came");
+            assert!(clock.advance(&clock.snapshot(), 100_000));
+            t.key(struck(&clock, 90), cx);
+            assert_eq!(count(t), 2);
         });
     }
 

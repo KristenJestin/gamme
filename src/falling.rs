@@ -1541,12 +1541,24 @@ fn paint(
     // count for the fingers: one just gone or just to come leaves their places as they are.
     let around = f64::from(FINGER_REACH / layout.per_ms());
     let reach = (around, ahead_ms + around);
+    let held = position;
     let (position, stretches) = unrolled(timeline, guide.spans, position, reach);
+    // Held at the end of a passage until the sound goes round, what is shown is the next one already,
+    // which is about to come: not in place for a frame.
+    let change = guide.change.map(|change| match position == held {
+        true => change,
+        false => passage_change::Look {
+            left: 1.,
+            from: None,
+        },
+    });
     let mut bars = bars_on(timeline, &stretches, position, position + ahead_ms);
-    let closing = Closing::new(guide.change, &bars, position);
+    let closing = Closing::new(change, &bars, position);
     for bar in &mut bars {
         bar.at = closing.drawn(bar.at);
     }
+    // Those drawn further are out of the area.
+    bars.retain(|bar| bar.at <= position + ahead_ms);
     // Not the one the piece stands in: its line has gone by.
     for bar in bars.iter().skip(1) {
         if let Some(seam) = bar.seam {
@@ -1630,7 +1642,7 @@ fn paint(
         false => color,
     };
     // The passage left for this one goes, under its notes: it is not to be played any more.
-    if let Some(change) = guide.change
+    if let Some(change) = change
         && let Some((spans, stood)) = change.from
     {
         let gone = 1. - change.left;
@@ -3405,6 +3417,31 @@ mod tests {
         assert!(late[0].y > half[0].y, "{half:?} {late:?}");
         let area = roomy().area;
         assert!(half.iter().chain(&late).all(|rect| rect.y + rect.h <= area));
+    }
+
+    #[gpui_kit::test]
+    fn held_at_the_end_of_a_passage_the_next_is_not_in_place_for_a_frame(cx: &mut TestAppContext) {
+        let (piece, keyboard, _) = two_passages(16);
+        let size = (560., 500.);
+        let held = (piece.clone(), keyboard, 2_000.);
+        let [held] = guided(cx, held, None, size, [changing(moving(0.))]);
+        let comes = (piece, keyboard, 5_000.);
+        let [comes] = guided(cx, comes, None, size, [changing(moving(1.))]);
+        assert_eq!(held.quads, comes.quads);
+    }
+
+    #[gpui_kit::test]
+    fn nothing_of_the_passage_to_come_is_drawn_over_the_area(cx: &mut TestAppContext) {
+        let (piece, keyboard, position) = two_passages(16);
+        let guide = Guide {
+            spans: Spans::of([(1, 1), (5, 12)]),
+            bars: Some(Arc::default()),
+            ..changing(moving(0.))
+        };
+        let piece = (piece, keyboard, position);
+        let [drawn] = guided(cx, piece, None, (560., 500.), [guide]);
+        let highest = drawn.quads.iter().map(|(bounds, _)| bounds.origin.y.0);
+        assert_eq!(highest.fold(f32::INFINITY, f32::min), 0.);
     }
 
     #[gpui_kit::test]

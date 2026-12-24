@@ -39,7 +39,7 @@
 //!   clock has stopped at the end of the piece, what is still owed is missed: a piece that ends
 //!   right after its last note (a MIDI file's often does) cuts that note's late window short.
 //! - **Between two passages** (`passage_change.rs`): while the notes of the next one move into place, a
-//!   key that is for no note is not judged at all; one for a note is, as anywhere.
+//!   key that is for no note is not judged at all; one for a note is, but good where it would be late.
 //! - **Early**: a key struck before the windows of the next note of that key, by no more than late is
 //!   after them (250 ms before it at most), is wrong as any other, and its note is still owed; the run
 //!   says which it was struck too early for ([`Run::early`]), for the practice sessions (`sessions.rs`).
@@ -566,8 +566,8 @@ impl Judge {
         self.strike_as(key, moment, false)
     }
 
-    /// [`Judge::strike`]; none for a key that is for no note either, while one passage changes into
-    /// the next (`changing`).
+    /// [`Judge::strike`]; while one passage changes into the next (`changing`), none for a key that is
+    /// for no note either, and a note is never late.
     fn strike_as(&mut self, key: u8, moment: Moment, changing: bool) -> Option<Judgement> {
         self.observe(&moment);
         let line = self.line(&moment);
@@ -624,6 +624,11 @@ impl Judge {
                 Grade::Late
             })
         });
+        // Found again among the notes of another passage, it is not late.
+        let grade = match grade {
+            Grade::Late if changing => Grade::Good,
+            grade => grade,
+        };
         let judgement = self.judge(owed, grade, offset_ms, &moment);
         self.struck.push_back(owed);
         // Its unisons are the same key: struck with it.

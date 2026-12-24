@@ -284,8 +284,8 @@ While you play a hand, every note of it is judged by when you strike its key, in
 | late | 120 to 250 ms after |
 | missed | not struck within 250 ms |
 
-A key struck where none of your notes is due is **wrong**, but in the 0.4 seconds in which one passage
-changes into the next. Each note of a chord is judged on its
+A key struck where none of your notes is due is **wrong**. In the 0.4 seconds in which one passage
+changes into the next, such a key is not counted, and a note is good where it would be late. Each note of a chord is judged on its
 own; a key repeated fast goes to each of its notes in turn. With **Wait for me** on there is no
 timing: a note is perfect when you strike it, a wrong key is wrong. Each time the loop comes round,
 or after a seek, the notes are owed again and judged afresh; changing the hands you play, or
