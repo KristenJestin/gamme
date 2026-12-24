@@ -1144,6 +1144,25 @@ mod tests {
         assert_eq!(second.keys().len(), 1);
     }
 
+    /// The settings' calibration takes the keys from the piece, which has them back after it.
+    #[test]
+    fn what_is_held_as_the_keys_go_elsewhere_and_let_go_there_is_not_held_on_the_way_back() {
+        let ports = Arc::new(FakePorts::new(&[], &[KEYSTATION]));
+        let midi = start(&ports, None);
+        listening(&midi, &[KEYSTATION]);
+        let piece = Arc::new(Recorder::default());
+        let _piece = midi.attach(piece.clone());
+        ports.send_from(KEYSTATION, &[0xB0, 64, 127]);
+        ports.send_from(KEYSTATION, &[0x90, 60, 100]);
+        let calibration = midi.attach(Arc::new(Recorder::default()));
+        ports.send_from(KEYSTATION, &[0xB0, 64, 0]);
+        ports.send_from(KEYSTATION, &[0x80, 60, 0]);
+        drop(calibration);
+        let _back = midi.attach(piece.clone());
+        assert_eq!(piece.pedals(), [127, 0], "the pedal is up");
+        assert_eq!(piece.keys(), [(60, 100), (60, 0)], "the key is let go");
+    }
+
     #[test]
     fn midi_in_going_lets_go_of_its_ports() {
         let ports = Arc::new(FakePorts::new(&[], &[VMPK]));

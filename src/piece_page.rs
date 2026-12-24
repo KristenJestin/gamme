@@ -735,7 +735,7 @@ mod tests {
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AppContext as _, ElementId, ScrollDelta, ScrollWheelEvent, TestAppContext,
+        AppContext as _, ElementId, Entity, ScrollDelta, ScrollWheelEvent, TestAppContext,
         VisualTestContext, point, px, size,
     };
 
@@ -770,8 +770,26 @@ mod tests {
         asked: Rc<RefCell<Vec<Asked>>>,
         plugged: Rc<Cell<bool>>,
         cx: &'a mut VisualTestContext,
+        page: Entity<PiecePage>,
+        shelf: Entity<Shelf>,
         /// The folders its files are in.
-        _world: World,
+        world: World,
+    }
+
+    /// A whole run, both hands, of this speed, score and stars.
+    fn run((speed, score, stars): (u32, u64, u8)) -> Run {
+        Run {
+            at: 1_772_474_400,
+            speed,
+            score,
+            accuracy: Some(95),
+            best_combo: 4,
+            stars,
+            waited: false,
+            aided: true,
+            whole: true,
+            both: Some(true),
+        }
     }
 
     /// The page of `file`, imported, the first steps of its parts passed, these runs kept (their speed,
@@ -795,20 +813,8 @@ mod tests {
                 world.store().pass_step(&piece.id, passage, step).unwrap();
             }
         }
-        for &(speed, score, stars) in runs {
-            let run = Run {
-                at: 1_772_474_400,
-                speed,
-                score,
-                accuracy: Some(95),
-                best_combo: 4,
-                stars,
-                waited: false,
-                aided: true,
-                whole: true,
-                both: Some(true),
-            };
-            world.store().record(&piece.id, run).unwrap();
+        for &kept in runs {
+            world.store().record(&piece.id, run(kept)).unwrap();
         }
         let plugged = Rc::new(Cell::new(piano));
         let heard = plugged.clone();
@@ -816,8 +822,9 @@ mod tests {
         cx.update(|cx| piano_here::share(here, cx));
         let (library, store) = (world.library().clone(), world.store().clone());
         let shelf = cx.new(|cx| Shelf::with(Some(library), None, Some(store), cx));
+        let listed = shelf.clone();
         let (page, cx) =
-            cx.add_window_view(|window, cx| PiecePage::new(piece, "Home", shelf, window, cx));
+            cx.add_window_view(|window, cx| PiecePage::new(piece, "Home", listed, window, cx));
         cx.simulate_resize(size(px(1_100.), px(1_400.)));
         let asked = Rc::new(RefCell::new(Vec::new()));
         cx.update(|_, cx| {
@@ -841,7 +848,9 @@ mod tests {
             asked,
             plugged,
             cx,
-            _world: world,
+            page,
+            shelf,
+            world,
         };
         shown.settle();
         shown
@@ -1001,6 +1010,28 @@ mod tests {
             let way = if piano { Way::Guide } else { Way::HearNext };
             assert_eq!(shown.click("piece-guide"), [Asked::Open(way)]);
         }
+    }
+
+    /// As the window comes back to it from the play screen (`Screens::leave_play`).
+    #[gpui_kit::test]
+    fn a_star_saved_after_the_piece_was_left_is_shown(cx: &mut TestAppContext) {
+        let mut shown = page(EIGHT_BARS, &[], &[], true, cx);
+        let id = shown.world.library().list()[0].id.clone();
+        let (writing, over) = async_channel::bounded::<()>(1);
+        let page = shown.page.clone();
+        shown.cx.update(|window, cx| {
+            page.update(cx, |page, cx| page.enter(window, cx));
+        });
+        shown
+            .shelf
+            .update(shown.cx, |shelf, cx| shelf.refresh_after(vec![over], cx));
+        shown.settle();
+        shown.says(&["Whole piece at half speed"]);
+        let kept = run((50, 2_000, 1));
+        shown.world.store().record(&id, kept).unwrap();
+        drop(writing);
+        shown.settle();
+        shown.says(&["Whole piece at half speed, earned"]);
     }
 
     #[gpui_kit::test]
