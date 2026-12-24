@@ -244,7 +244,8 @@ built; no screen shows it yet. Its shape and its limits were approved on a mocku
 - **The hand at rest** is drawn on neighbouring keys. When they are too far apart for it, it gives way to a
   hand between that one and one open over an octave. An octave always has its hand.
 - **Only the fingers that play** must be on their keys. A finger at rest has a number only when it is on
-  its key.
+  its key. While nothing plays, the hand lies on the five keys of its place, or on the outer two when it
+  cannot reach them all. A key held too far from those struck is let go, as in the computed fingers.
 - **The numbers alone**, past what a hand can show without looking broken (a tenth, as a rule): those of
   the keys that play, and a bracket under these, from the first to the last, that says why.
 - **Never a crossed hand**: when the thumb passes under, or a finger over it, the hand drawn is that of the
