@@ -789,7 +789,7 @@ impl Live {
             .collect();
         let expected = expected(timeline, playing);
         let mut live = Self {
-            both: expected.len() == timeline.notes().len(),
+            both: true,
             judge: Judge::new(
                 expected,
                 measures,

@@ -1000,6 +1000,7 @@ mod tests {
     use crate::piano::Hands;
     use crate::player::{Audio, Player};
     use crate::practice::{Choice, Playing, Practice};
+    use crate::progress::{Outcome, Progress, Run};
     use crate::run_end::{Faults, Summary, rework};
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::timeline::{Hand, Note, PartHand, Timeline};
@@ -1104,10 +1105,20 @@ mod tests {
         transport_on(cx, Arc::new(Nothing))
     }
 
-    /// [`transport`], sounded by `audio`. Its piece has two measures, of five notes each.
+    /// [`transport`], sounded by `audio`.
     fn transport_on(
         cx: &mut TestAppContext,
         audio: Arc<dyn Audio>,
+    ) -> (Entity<Transport>, &mut VisualTestContext) {
+        transport_of(cx, audio, |_| Hand::Right)
+    }
+
+    /// [`transport_on`], each note given to a hand by its place. The piece has two measures, of
+    /// five notes each.
+    fn transport_of(
+        cx: &mut TestAppContext,
+        audio: Arc<dyn Audio>,
+        hand: fn(usize) -> Hand,
     ) -> (Entity<Transport>, &mut VisualTestContext) {
         cx.update(|cx| {
             gpui_design_system::init(Identity::new("Gamme"), cx);
@@ -1118,7 +1129,7 @@ mod tests {
                 velocity: 80,
                 on_ms: n as f64 * 500.,
                 off_ms: n as f64 * 500. + 400.,
-                hand: Hand::Right,
+                hand: hand(n),
                 part: 0,
                 measure: (n / 5) as u32,
                 element: None,
@@ -1704,6 +1715,203 @@ mod tests {
         };
         let stars = stars_of_a_run(cx, midway, |_| {});
         assert_eq!(stars, 2);
+    }
+
+    /// The most one pass of the piece can earn: ten notes perfect, in a row.
+    const ONE_PASS: u64 = 5_500;
+
+    /// Goes to each of `notes` and strikes it.
+    fn play_notes(t: &mut Transport, notes: std::ops::Range<usize>, cx: &mut Context<Transport>) {
+        for n in notes {
+            go_to(&t.player.clock, n * 500);
+            t.key(struck(60 + n as u8), cx);
+        }
+    }
+
+    /// Plays from the note `first` to the end of the piece, and looks at it.
+    fn play_out(t: &mut Transport, first: usize, cx: &mut Context<Transport>) {
+        play_notes(t, first..NOTES, cx);
+        go_to(&t.player.clock, NOTES * 500);
+        assert!(!t.player.clock.playing(), "the piece is over");
+        t.look(cx);
+    }
+
+    /// What the run that just ended does to a piece whose best score at full speed was `before`, and
+    /// the best score kept then.
+    fn kept_over(before: u64, t: &Transport) -> (Outcome, u64) {
+        let (summary, shown) = t.end().expect("the run has its end");
+        assert!(shown);
+        let mut progress = Progress::default();
+        progress.best.insert(100, before);
+        let outcome = progress.add(Run::of(summary, 1_700_000_000));
+        (outcome, progress.best[&100])
+    }
+
+    /// The run that just ended leaves the best score as it was, `before`, and says no new one.
+    fn assert_no_best(before: u64, t: &Transport) {
+        let (outcome, best) = kept_over(before, t);
+        assert_eq!(best, before, "a best score the piece did not earn");
+        assert!(!outcome.new_best && !outcome.counted);
+        assert_eq!(
+            t.best_speed(),
+            None,
+            "a best score is still shown beside it"
+        );
+    }
+
+    fn assert_a_best(t: &Transport) {
+        let (outcome, best) = kept_over(10, t);
+        assert!(
+            outcome.new_best && outcome.counted,
+            "an earned best is lost"
+        );
+        assert_eq!(best, t.end().unwrap().0.standing.score);
+        assert_eq!(t.best_speed(), Some(100));
+    }
+
+    /// The whole piece without a fault, the wait turned on between two notes and off once it has
+    /// stopped the music at the next: each note is struck with the wait off.
+    fn play_past_a_wait_turned_off(t: &mut Transport, cx: &mut Context<Transport>) {
+        t.set_aid(false);
+        let clock = t.player.clock.clone();
+        clock.play();
+        play_notes(t, 0..2, cx);
+        go_to(&clock, 700);
+        t.set_wait(true, cx);
+        go_to(&clock, 1_500);
+        t.look(cx);
+        assert!(clock.held(), "the music waits");
+        assert_eq!(clock.snapshot().position_us, 1_000_000);
+        t.set_wait(false, cx);
+        play_out(t, 2, cx);
+        let judged = t.judge.as_ref().unwrap().run().judgements();
+        assert_eq!(judged.len(), NOTES);
+        assert!(judged.iter().all(|one| one.timed), "none under the wait");
+    }
+
+    #[gpui_kit::test]
+    fn the_wait_turned_off_where_it_stopped_the_music_leaves_no_best_score(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            play_past_a_wait_turned_off(t, cx);
+            assert_no_best(10, t);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_wait_turned_off_where_it_stopped_the_music_leaves_no_star(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            play_past_a_wait_turned_off(t, cx);
+            let summary = t.end().expect("the run has its end").0;
+            assert_eq!(summary.stars, 0);
+            assert!(summary.feat.waited, "the end says why");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_wait_turned_off_before_the_music_starts_costs_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.set_aid(false);
+            t.set_wait(true, cx);
+            t.look(cx);
+            t.set_wait(false, cx);
+            t.player.clock.play();
+            play_out(t, 0, cx);
+            assert_a_best(t);
+            assert_eq!(t.end().unwrap().0.stars, 3);
+        });
+    }
+
+    /// The first measure played twice, looped, then the piece to its end.
+    fn play_past_a_loop(t: &mut Transport, cx: &mut Context<Transport>) {
+        t.set_a(cx);
+        t.set_b(cx);
+        t.look(cx);
+        let clock = t.player.clock.clone();
+        clock.play();
+        play_notes(t, 0..NOTES / 2, cx);
+        go_to(&clock, 2_500);
+        assert_eq!(clock.snapshot().position_us, 0, "round again");
+        t.look(cx);
+        play_notes(t, 0..NOTES / 2, cx);
+        go_to(&clock, 2_200);
+        t.clear_loop(cx);
+        t.look(cx);
+        play_out(t, NOTES / 2, cx);
+        let score = t.end().expect("the run has its end").0.standing.score;
+        assert!(score > ONE_PASS, "{score}: the loop's notes are counted");
+    }
+
+    #[gpui_kit::test]
+    fn a_passage_looped_on_the_way_sets_no_best_score(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            play_past_a_loop(t, cx);
+            assert_no_best(ONE_PASS, t);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_passage_gone_back_to_on_the_way_sets_no_best_score(cx: &mut TestAppContext) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            clock.play();
+            play_notes(t, 0..NOTES / 2, cx);
+            clock.seek_ms(0.);
+            t.look(cx);
+            play_out(t, 0, cx);
+            assert_no_best(ONE_PASS, t);
+        });
+    }
+
+    /// What a run did to its best score is no more the next one's.
+    #[gpui_kit::test]
+    fn the_piece_played_again_after_a_loop_and_a_wait_can_set_a_best_score(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            let again = |t: &mut Transport, cx: &mut Context<Transport>| {
+                clock.seek_ms(0.);
+                clock.play();
+                t.look(cx);
+            };
+            play_past_a_loop(t, cx);
+            again(t, cx);
+            play_out(t, 0, cx);
+            assert_a_best(t);
+            again(t, cx);
+            play_past_a_wait_turned_off(t, cx);
+            again(t, cx);
+            play_out(t, 0, cx);
+            assert_a_best(t);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn one_hand_of_two_played_to_the_end_sets_no_best_score(cx: &mut TestAppContext) {
+        let in_turn = |n: usize| match n % 2 {
+            0 => Hand::Right,
+            _ => Hand::Left,
+        };
+        let (view, cx) = transport_of(cx, Arc::new(Nothing), in_turn);
+        view.update(cx, |t, cx| {
+            t.player.clock.play();
+            for n in (0..NOTES).step_by(2) {
+                play_notes(t, n..n + 1, cx);
+            }
+            go_to(&t.player.clock, NOTES * 500);
+            t.look(cx);
+            let summary = t.end().expect("the run has its end").0;
+            assert_eq!(summary.struck, (5, 5), "all of his hand");
+            assert_no_best(10, t);
+        });
     }
 
     #[test]
