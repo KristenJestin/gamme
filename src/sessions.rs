@@ -437,7 +437,13 @@ impl Recorder {
         self.say(at, What::Note(note));
     }
 
-    /// The piece is left: what is closed once all of it is written, or was tried for [`LAST_TRY`].
+    /// What is closed once the recorder is gone and all of it is written, or was tried for
+    /// [`LAST_TRY`].
+    pub fn over(&self) -> async_channel::Receiver<()> {
+        self.over.clone()
+    }
+
+    /// The piece is left: [`Recorder::over`].
     pub fn close(self) -> async_channel::Receiver<()> {
         self.over
     }

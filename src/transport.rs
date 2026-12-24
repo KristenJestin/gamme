@@ -72,6 +72,9 @@ struct End {
 }
 
 pub struct Transport {
+    /// Keeps what is played, note by note; none for a file that is no piece of the library. Before the
+    /// player, which takes its time to close: what is left to write is written meanwhile.
+    recorder: Option<Recorder>,
     player: Player,
     /// Each measure's name as the score prints it, in the order of play; empty for a piece with
     /// no score, whose measures are counted.
@@ -114,8 +117,6 @@ pub struct Transport {
     end: Option<End>,
     /// The hands the piece was heard with, to its end, with no keyboard: said until it plays again.
     heard: Option<Playing>,
-    /// Keeps what is played, note by note; none for a file that is no piece of the library.
-    recorder: Option<Recorder>,
     /// The step the ladder plays, or played last, as it is recorded.
     step: Option<sessions::Step>,
     /// Where the clock stood at the last look, if it played.
@@ -182,14 +183,10 @@ impl Transport {
         // The app quitting does not drop the entities: a MIDI output is closed here, its keys
         // let go, or a note would go on sounding on the piano after the window is gone.
         cx.on_app_quit(|this, _| {
-            // First, to be written meanwhile.
-            let written = this.recorder.take().map(Recorder::close);
+            // First, to be written meanwhile ([`Transport::record`] waits for it).
+            this.recorder = None;
             this.player.shutdown(QUIT_WAIT);
-            async move {
-                if let Some(written) = written {
-                    written.recv().await.ok();
-                }
-            }
+            async {}
         })
         .detach();
         if let Some(daily) = daily::current(cx) {
@@ -203,6 +200,7 @@ impl Transport {
             &player.clock,
         );
         Self {
+            recorder: None,
             player,
             names,
             practice,
@@ -227,15 +225,21 @@ impl Transport {
             aided_run: 0,
             end: None,
             heard: None,
-            recorder: None,
             step: None,
             stood_ms: None,
             _refresh: refresh,
         }
     }
 
-    /// Records what is played from now on. The bars' names are given to `about` here.
-    pub fn record(&mut self, store: sessions::Store, about: sessions::About) {
+    /// Records what is played from now on. The bars' names are given to `about` here. The app quitting
+    /// waits for what is left to write, for as long as GPUI lets it, though the piece may be gone: a
+    /// window closed takes it along before the app quits.
+    pub fn record(
+        &mut self,
+        store: sessions::Store,
+        about: sessions::About,
+        cx: &mut Context<Self>,
+    ) {
         let bars = self.names().iter().map(ToString::to_string).collect();
         // Nothing to say where each bar is played once, nor when they are not the ones played.
         let repeats = about.written.len() == self.player.timeline.measure_count()
@@ -247,7 +251,22 @@ impl Transport {
             ..about
         };
         match Recorder::start(store, about, self.setting()) {
-            Ok(recorder) => self.recorder = Some(recorder),
+            Ok(recorder) => {
+                let over = recorder.over();
+                self.recorder = Some(recorder);
+                let written = over.clone();
+                let quit = App::on_app_quit(cx, move |_| {
+                    let written = written.clone();
+                    async move {
+                        written.recv().await.ok();
+                    }
+                });
+                cx.spawn(async move |_, _| {
+                    let _quit = quit;
+                    over.recv().await.ok();
+                })
+                .detach();
+            }
             Err(error) => eprintln!("gamme: what is played is not recorded: {error}"),
         }
     }
@@ -310,6 +329,11 @@ impl Transport {
             let measure = clock.measure(&self.player.timeline);
             recorder.bar(u32::try_from(measure).unwrap_or(u32::MAX));
         }
+    }
+
+    /// A key that is not for the judge nor the wait: it only started the step.
+    pub fn pass_over(&mut self, played: Played) {
+        self.tell_unjudged(played);
     }
 
     /// A key the judge said nothing of.

@@ -77,8 +77,8 @@ A key struck, or a note missed. When a key is let go is not kept.
 | `measure` | Where in the performance: a place in `bars`, from 0. The bar the player sees is `bars[measure]`. For a key struck too early, that of its note, as `pass` and `ms` |
 | `run`, `pass` | Which time over it was: another `run` each time the piece ends or other hands play, another `pass` of it at each turn of the loop and each jump. Left out for 0 |
 | `ms` | Where in the piece, at its own tempo: the moment of the note, or where a key for no note was struck |
-| `hand` | `right` or `left`: the note's, or the only one played. Left out for a wrong key while both play: the game does not say whose it is |
-| `grade` | What the game said: `perfect` and `good` (right), `late`, `missed`, `wrong`. Left out when it said nothing of that key: on a pause, while the computer plays, or struck again for a chord the music waits for |
+| `hand` | `right` or `left`: the note's, or the only one played. Left out for a wrong key while both play: the game does not say whose it is; and for a key with no `grade` |
+| `grade` | What the game said: `perfect` and `good` (right), `late`, `missed`, `wrong`. Left out when it said nothing of that key: on a pause, while the computer plays, struck again for a chord the music waits for, or only to start a step long before its first note |
 | `offset` | How far after its note it was struck, before when negative, in real time, the keyboard's delay taken away. Left out when the timing does not count: the music waits, or the key is for no note |
 
 - **Early** is a `wrong` with an `offset`: a key struck 120 to 250 ms before the next note of that key,

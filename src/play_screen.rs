@@ -1105,7 +1105,9 @@ impl PlayScreen {
             }
             _ => false,
         };
-        if !far {
+        if far {
+            self.with_transport(|transport, _| transport.pass_over(played), cx);
+        } else {
             self.tell_key(played, cx);
         }
     }
@@ -1197,7 +1199,7 @@ impl PlayScreen {
             bars: Vec::new(),
             written,
         };
-        self.with_transport(|transport, _| transport.record(store, about), cx);
+        self.with_transport(|transport, cx| transport.record(store, about, cx), cx);
     }
 
     /// Puts `player` on the screen, with its score and its ladder.
