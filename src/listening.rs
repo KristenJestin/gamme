@@ -251,7 +251,8 @@ impl Listening {
 
     /// The button of `item`: plays it from its start, or stops it.
     pub fn toggle(&mut self, item: &Item, cx: &mut Context<Self>) {
-        let stops = self.is_on(item);
+        let coming = |heard: &Heard| matches!(heard.stage, Stage::Coming);
+        let stops = self.is_on(item) && !self.heard.as_ref().is_some_and(coming);
         self.stop(cx);
         if stops {
             return;

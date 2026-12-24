@@ -809,7 +809,10 @@ impl Shelf {
                 let stopped = cancel.cancelled();
                 // The way to stop what was asked last, when that is still wanted.
                 let last = this.alone.remove(&place);
-                let wanted = last.filter(|last| !last.cancelled());
+                let wanted = last.map(|last| match last.cancelled() {
+                    true => Cancel::default(),
+                    false => last,
+                });
                 this.fetches.remove(&place);
                 let asked = this.thens.remove(&place).unwrap_or(then);
                 // Stopped too late, it is here, and no more.
