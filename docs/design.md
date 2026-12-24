@@ -273,7 +273,9 @@ Accuracy is the share of notes judged perfect or good; those played with wait on
 A page in the place of the piece: the points beside the best score, the stars, and **the measures most
 missed**, with a loop on them, slowed, as the thing to do next. Heard without a piano, it says why nothing
 was counted. Stars per piece: one at 50 % speed, two at 75 %, three at 100 % with the aid
-gone; each needs at least 90 % accuracy with wait off.
+gone; each needs at least 90 % accuracy with wait off. The page says beside them that they are the
+player's reward for the piece and what wins the next one; a star still to win is a lock, never an empty
+star, which would look like a rating to give.
 
 ### 5.4 Progress
 
@@ -338,7 +340,8 @@ screen follow them; the others do as their issues are done.
 - **A page that is a list** (the pieces, the lists of the web) has its title on the left, 36 px, the
   way back above it, and no large button. Each thing is in it once.
 - **One large main button** a screen at most (`main_button.rs`). It says what it does in two or three
-  words, and those change with what is there: "Start here", "Carry on", "Listen to it".
+  words, and those change with what is there: "Start here", "Carry on", "Listen to it". The buttons
+  beside it in a row have its height and its text (`MainButton::beside`): it stands out by its colour.
 - What the sentence is about is in one card, lit from above by the accent (`glow.rs`). The rest is
   quiet: plain cards, secondary or quiet buttons of the kit, links.
 - What is secondary is put away, one click further, never lost. A thing is in one place only.

@@ -958,12 +958,72 @@ pub fn passed(passed: Passed, on: On<OnPassed>, window: &Window, cx: &App) -> An
                 .gap(px(12.))
                 .child(MainButton::new("rail-go-on", passed.go_on).on_click(act(OnPassed::GoOn)))
                 .child(
-                    Button::secondary("passed-again", passed.again).on_click(act(OnPassed::Again)),
+                    MainButton::beside("passed-again", passed.again).on_click(act(OnPassed::Again)),
                 )
                 .child(
-                    Button::secondary("passed-stop", "Stop for today")
+                    MainButton::beside("passed-stop", "Stop for today")
                         .on_click(act(OnPassed::Stop)),
                 ),
         );
     page("play-passed", content, cx)
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_design_system::{Identity, Theme};
+    use gpui_kit::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
+    };
+
+    use super::{OnPassed, Passed, passed};
+    use crate::doc_page::testing::{SIZES, click_the_last};
+    use crate::main_button::testing::one_height;
+    use crate::theme;
+
+    /// The pause between two steps, alone in a window, and what it asked.
+    struct Pause(Rc<RefCell<Vec<OnPassed>>>);
+
+    impl Render for Pause {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let earned = Passed {
+                title: "Right hand learned".to_owned(),
+                line: "Bars 1 to 4, slowly.".to_owned(),
+                points: 1_200,
+                longest: 24,
+                next: Some((
+                    "Next: the left hand, same bars".into(),
+                    "Step 2 of 8".into(),
+                )),
+                music: None,
+                go_on: "Go on",
+                again: "Play the right hand again".to_owned(),
+            };
+            let asked = self.0.clone();
+            let on = Rc::new(move |what, _: &mut Window, _: &mut gpui_kit::App| {
+                asked.borrow_mut().push(what);
+            });
+            div().size_full().child(passed(earned, on, window, cx))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_buttons_of_a_pause_have_one_height_and_are_in_reach(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let heard = asked.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Pause(heard));
+        cx.run_until_parked();
+        for size in SIZES {
+            click_the_last(cx, size, "passed-stop");
+            assert_eq!(asked.take(), [OnPassed::Stop], "{size:?}");
+        }
+        one_height(cx, &["rail-go-on", "passed-again", "passed-stop"]);
+    }
 }
