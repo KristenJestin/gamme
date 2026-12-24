@@ -195,9 +195,9 @@ The player can bring it back at any time; the third star is only earned without 
 MusicXML carries fingerings; Verovio engraves them. Gamme also writes them on the falling notes,
 so that the hand learns them from the start.
 
-- **Only what the score writes**: each note of a chord has its own finger, a passage played again by
-  a repeat has the same ones, and notes tied are one, with the finger of the first. A note without a
-  finger has none: Gamme computes and guesses nothing. Of a change of finger on a held note ("3-2"),
+- **The score's own come first**, and are never changed: each note of a chord has its own finger, a
+  passage played again by a repeat has the same ones, and notes tied are one, with the finger of the
+  first. Of a change of finger on a held note ("3-2"),
   the falling note says the first, which strikes it; the score says both. A finger in brackets,
   "(3)", is read as the others.
 - **One text of several lines on a chord** ("3" over "1") with as many fingers as the chord has notes is
@@ -215,6 +215,24 @@ so that the hand learns them from the start.
 - **A note too short** has the figure just above it, bare, in the text's ink: without a plate it
   cannot be taken for a note. Where it would touch another note, it is not drawn: a finger never
   hides a note, and is never half hidden by one. The score still has it.
+
+Most scores write few fingers, or none. For the notes they leave without one, Gamme computes a finger
+(`src/fingering.rs`), **always marked as a suggestion**: it is one good way to play, not the only one.
+The screens do not show it yet: a note without a written finger has none on the falling notes.
+
+- **How**: each hand takes the cheapest way through the whole piece. It stays in place while it can,
+  and moves as a whole when it must, rather than stretch the thumb far from its fingers. The fingers
+  written in the score are fixed, and the others are chosen around them.
+- **The place of the hand** is computed with the fingers: the five keys under them, and each time it
+  moves, to where and after which note.
+- **A MIDI file** has suggestions too, each part going to the hand it is given.
+- **Nothing rather than something wrong**: a chord of more than five keys or out of a hand's reach has no
+  suggestion, nor have the notes beside written fingers that are in no order of a hand, nor a hand of
+  more than 20 000 notes.
+- **How good it is** is measured on Gamme's own pieces: the fingers they write are hidden, computed and
+  compared, on pieces its settings were not tuned on. About 6 in 10 are the same, in single notes as in
+  chords. Another finger is not always a wrong one, as editors differ too, but some are; a test keeps
+  this share from falling.
 
 ### 4.4 What Gamme does not teach
 
@@ -271,7 +289,9 @@ Accuracy is the share of notes judged perfect or good; those played with wait on
 ### 5.3 The end of a run
 
 A page in the place of the piece: the points beside the best score, the stars, and **the measures most
-missed**, with a loop on them, slowed, as the thing to do next. Heard without a piano, it says why nothing
+missed**, with a loop on them, slowed, as the thing to do next. That loop is a guided exercise: it says why
+these bars, ends after 3 times in a row without a mistake, moves no step of the ladder, and leads back to
+this page, the player's own choices given back. Heard without a piano, it says why nothing
 was counted. Stars per piece: one at 50 % speed, two at 75 %, three at 100 % with the aid
 gone; each needs at least 90 % accuracy with wait off. The page says beside them that they are the
 player's reward for the piece and what wins the next one; a star still to win is a lock, never an empty

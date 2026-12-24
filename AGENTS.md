@@ -130,6 +130,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `play_parts.rs` | The controls of the play screen the kit has not yet (a choice of a few, a round play button, a button that opens a list), waiting to be in it |
 | `warm_up.rs` | The notes of a passage learnt one by one (design §4.5), pure: which are asked and in what order, the keys struck for them, those that come back, those missed, slow or shown |
 | `notes_view.rs` | What it looks like, "Learn the notes one by one", a page over the piece: the question, a wrong key, the key shown without a piano, the end; what the score and the keyboard light |
+| `fingering.rs` | Which finger plays each note and where the hand sits (design §4.3), pure: the score's fingers kept, the others computed around them as suggestions, the cheapest way through the piece; read by no screen yet |
 | `spelling.rs` | A written note in words, pure: its name (C D E, or do ré mi), its place on the staff, how far a wrong key was |
 | `help.rs` | The help page: the words of the play screen in six pictures (the steps, the times without a mistake, the points, the notes that fade, the fingers, the stars), what a teacher adds; the pictures are what the screens show, still, and must change with them |
 | `ladder.rs` | The practice ladder (design §4.1), pure: the steps, the 3 clean runs in a row that pass one, the order the passages are climbed in, going back to an earlier step, the sentence that says where the player stands |
@@ -145,6 +146,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `daily.rs` | The daily goal and the days played (#28): what counts, when a day ends, the streak, pure; their file, `daily.json` in the progress folder, changed under its lock; `Daily`, one for the window, told of each key struck by the play screen, saves them as they go |
 | `goal_card.rs` | The daily goal as it is seen: the home screen's card (the offer, today and the week), and the settings' select of its length |
 | `goal_page.rs` | The page of the daily goal, over the home screen: how long each day, or no goal |
+| `rounds.rs` | The rounds of bars repeated played without a mistake in a row, pure, from the passes and the judgements of the judge |
 | `run_end.rs` | What a run came to, pure: the measures most missed and Rework's plan; `end_page.rs` shows it |
 | `flash.rs` | The judgements on screen, fading (pure), and every colour and size they are drawn with, from the palette |
 | `effects.rs` | The hit effects of the judgements (#48), "Light and sparks", on until turned off: each a pure function of a flash's or a key's age, drawn over the falling notes in at most `MOST` quads, nothing kept or allocated from one frame to the next; the choice, kept in the settings and held as a GPUI global |

@@ -35,8 +35,16 @@
 //! plays kept quiet, the names on the white keys, the bars named at the left of their lines, a beam
 //! over each key the piece plays, and what is said beside a key in a bubble. Its texts are made
 //! ahead, never at a frame: painting one formats nothing.
+//!
+//! While bars are repeated ([`Guide::spans`]), what comes down is what the clock will play, in its
+//! order: the line of time ahead is made of the stretches it goes through ([`unrolled`], the rule of
+//! `clock.rs`), and the notes, their fingers and the bars are placed on that line. A note stops at
+//! the end of its stretch, as its sound does. Between two stretches is a seam: a line stronger than
+//! a bar's, with the name of the bar that follows, on a plate of the ground's colour where a note is
+//! under it; a second line over the first, and "Again from" in words, where the repeat starts again.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -45,11 +53,13 @@ use gpui_design_system::{Palette, Type as _};
 use gpui_kit::*;
 
 use crate::aid::{self, Shows};
+use crate::clock::Spans;
 use crate::effects::{self, Effects};
-use crate::flash::{self, Flashes, Inks};
+use crate::flash::{self, Flash, Flashes, Inks};
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights, is_black};
 use crate::meter;
+use crate::practice::EARLY_MS;
 use crate::spelling::{NoteNames, Pitch};
 use crate::theme;
 use crate::timeline::{Hand, Note, Timeline};
@@ -133,6 +143,17 @@ const LABEL_ASIDE: f32 = 4.;
 /// How far from the canvas's left edge a bar's name goes at most: one longer is not written.
 const LABELS_MOST: f32 = 120.;
 
+/// How far apart the moments of two names are at least, in pixels, when one is a seam's: a line and
+/// what its plate has over and under it, and one more for the rounding.
+const LABELS_APART: f32 = LABEL_TALL + 3.;
+
+/// The most stretches of a repeat laid out ahead, and as many behind: more than a tall area shows of
+/// any bar that can be played. It only bounds what a bar next to nothing long would ask for.
+const STRETCHES_MOST: usize = 128;
+
+/// Two moments nearer than this, in ms, are one: the clock counts whole microseconds.
+const HAIR_MS: f64 = 5e-4;
+
 /// How a bubble is laid out, in pixels.
 struct BubbleSize {
     /// Around its text: on each side, at the top, at the foot.
@@ -193,6 +214,9 @@ pub struct Guide {
     pub bubbles: Arc<[Bubble]>,
     /// A faint column of light over each key the piece plays, in its hand's colour.
     pub beams: bool,
+    /// The bars the clock goes round, as it was given them (`Clock::set_spans`): what comes down is
+    /// what it plays. None: the piece as it is written.
+    pub spans: Spans,
 }
 
 impl Guide {
@@ -214,6 +238,20 @@ impl Guide {
         }
         bars.get(measure).filter(|bar| !bar.is_empty()).cloned()
     }
+
+    /// What is written at the seam before the bar at `measure`, whether the bars are named or not.
+    /// One the score gives no name has none here either: a number would be another bar's.
+    fn seam(&self, measure: usize, seam: Seam) -> Option<SharedString> {
+        let bar = match self.bars {
+            Some(_) => self.bar(measure),
+            None => Some(counted(measure)),
+        };
+        match (seam, bar) {
+            (Seam::On, bar) => bar,
+            (Seam::Again, Some(bar)) => Some(again_from(&bar)),
+            (Seam::Again, None) => Some(SharedString::new_static("Again")),
+        }
+    }
 }
 
 /// The label of the bar at `measure`, counted from 1; each is made once.
@@ -227,6 +265,244 @@ fn counted(measure: usize) -> SharedString {
         }
         labels[measure].clone()
     })
+}
+
+/// What is said where the repeat starts again, from the bar labelled `bar`; each is made once.
+fn again_from(bar: &SharedString) -> SharedString {
+    thread_local! {
+        static AGAIN: RefCell<HashMap<SharedString, SharedString>> = RefCell::new(HashMap::new());
+    }
+    AGAIN.with_borrow_mut(|known| {
+        let said = known.entry(bar.clone()).or_insert_with(|| {
+            let said = match bar.strip_prefix("Bar ") {
+                Some(name) => format!("Again from bar {name}"),
+                None => format!("Again from {bar}"),
+            };
+            said.into()
+        });
+        said.clone()
+    })
+}
+
+/// How a stretch of a repeat is come to: from the one before it, or from the last, all over again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seam {
+    On,
+    Again,
+}
+
+/// A part of the piece the clock plays without a jump, and where it is on the line of time ahead:
+/// the piece's own time where the position stands, going on past each seam.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stretch {
+    /// Its first bar.
+    first: usize,
+    /// From when to when in the piece, in ms; without an end on a side where no jump is.
+    from: f64,
+    to: f64,
+    /// What a moment of the piece takes to be on the line.
+    shift: f64,
+    /// How it is come to, when it is by a jump.
+    seam: Seam,
+}
+
+impl Stretch {
+    /// The piece as it is written.
+    const WRITTEN: Stretch = Stretch {
+        first: 0,
+        from: f64::NEG_INFINITY,
+        to: f64::INFINITY,
+        shift: 0.,
+        seam: Seam::On,
+    };
+
+    /// Where `ms` of the piece is on the line, in whole microseconds as the clock's: the end of a
+    /// stretch is the start of the next, not a rounding away from it.
+    fn at(&self, ms: f64) -> f64 {
+        ((ms + self.shift) * 1e3).round() / 1e3
+    }
+}
+
+/// The stretches the clock plays from `position` on while it goes round `spans`, in order, as far as
+/// `ahead` ms, with those `behind`; and the position on their line.
+///
+/// It is the clock's own rule: on to the end of the first span that ends after the position, even
+/// from before its start, then from the start of the next, the first after the last; past the last
+/// one, the piece as it is written.
+///
+/// Standing at the very end of a span, the position is the start of the next: the window holds it
+/// there until the sound goes round (`Clock::position_ms`), and what follows the span in the piece is
+/// not to come. Inside a span it is taken to have come by the jump, which lets go what was held; the
+/// spans before are those of the pass before.
+fn unrolled(
+    timeline: &Timeline,
+    spans: Spans,
+    position: f64,
+    (behind, ahead): (f64, f64),
+) -> (f64, Vec<Stretch>) {
+    // Held to the last bar, and those of no length left out, as the clock does.
+    let last = timeline.measure_count().saturating_sub(1);
+    let held = spans.as_slice().iter();
+    let held = Spans::of(held.map(|&(first, end)| (first.min(last), end.min(last))));
+    let end_ms = timeline.duration_ms();
+    let start_of = |measure: usize| {
+        let start = timeline.measure_start_ms(measure);
+        start.map_or(end_ms, |ms| ms.min(end_ms))
+    };
+    let mut round: Vec<Stretch> = held
+        .as_slice()
+        .iter()
+        .map(|&(first, last)| Stretch {
+            first,
+            from: start_of(first),
+            to: start_of(last + 1),
+            ..Stretch::WRITTEN
+        })
+        .filter(|span| span.from < span.to)
+        .collect();
+    if let Some(first) = round.first_mut() {
+        first.seam = Seam::Again;
+    }
+    let ended = round
+        .iter()
+        .position(|span| (span.to - position).abs() < HAIR_MS);
+    let (turn, position) = match ended {
+        Some(ended) => {
+            let next = (ended + 1) % round.len();
+            (Some(next), round[next].from)
+        }
+        None => (round.iter().position(|span| position < span.to), position),
+    };
+    let Some(turn) = turn else {
+        return (position, vec![Stretch::WRITTEN]);
+    };
+    let mut current = round[turn];
+    if position < current.from {
+        current.from = f64::NEG_INFINITY;
+    }
+
+    let mut line = Vec::new();
+    let (mut at, mut start) = (turn, current.from);
+    while start > position - behind && line.len() < STRETCHES_MOST {
+        at = (at + round.len() - 1) % round.len();
+        let span = round[at];
+        start -= span.to - span.from;
+        line.push(Stretch {
+            shift: start - span.from,
+            ..span
+        });
+    }
+    line.reverse();
+    line.push(current);
+    let (mut at, mut end) = (turn, current.to);
+    for _ in 0..STRETCHES_MOST {
+        if end > position + ahead {
+            break;
+        }
+        at = (at + 1) % round.len();
+        let span = round[at];
+        line.push(Stretch {
+            shift: end - span.from,
+            ..span
+        });
+        end += span.to - span.from;
+    }
+    (position, line)
+}
+
+/// The notes struck in `stretches`, on their line, that sound after `from` and start by `until`: each
+/// with its place in the timeline, let go at the end of its stretch at the latest.
+fn notes_on(
+    timeline: &Timeline,
+    stretches: &[Stretch],
+    from: f64,
+    until: f64,
+) -> Vec<(usize, Note)> {
+    let notes = timeline.notes();
+    let mut struck = Vec::new();
+    for stretch in stretches {
+        let first = notes.partition_point(|note| note.on_ms < stretch.from);
+        for (index, note) in notes.iter().enumerate().skip(first) {
+            let on_ms = stretch.at(note.on_ms);
+            if note.on_ms >= stretch.to || on_ms > until {
+                break;
+            }
+            let off_ms = stretch.at(note.off_ms.min(stretch.to));
+            if off_ms > from {
+                struck.push((
+                    index,
+                    Note {
+                        on_ms,
+                        off_ms,
+                        ..*note
+                    },
+                ));
+            }
+        }
+    }
+    struck
+}
+
+/// The start of a bar on the line of time ahead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bar {
+    /// In the order of play.
+    measure: usize,
+    at: f64,
+    /// The jump that leads to it, still to come.
+    seam: Option<Seam>,
+}
+
+/// The bars of `stretches` that start by `until`, the one the piece stands in first.
+fn bars_on(timeline: &Timeline, stretches: &[Stretch], position: f64, until: f64) -> Vec<Bar> {
+    let mut bars = Vec::new();
+    let to_play = stretches
+        .iter()
+        .filter(|stretch| stretch.at(stretch.to) > position);
+    for stretch in to_play {
+        let at = stretch.at(stretch.from);
+        if at > until {
+            break;
+        }
+        let mut measure = if at > position {
+            bars.push(Bar {
+                measure: stretch.first,
+                at,
+                seam: Some(stretch.seam),
+            });
+            timeline.measure_at(stretch.from) + 1
+        } else {
+            timeline.measure_at(position)
+        };
+        while let Some(start) = timeline.measure_start_ms(measure) {
+            let at = stretch.at(start);
+            if start >= stretch.to || at > until {
+                break;
+            }
+            bars.push(Bar {
+                measure,
+                at,
+                seam: None,
+            });
+            measure += 1;
+        }
+    }
+    bars
+}
+
+/// The judgement that shows at `now` on the note at `index`, due in `due` ms: near the keys only.
+/// Where the bars come back (`again`), a short one does within a flash: a note still to come has it
+/// only while it may have been struck early, which a miss never was.
+fn judged(flashes: &Flashes, index: usize, due: f64, again: bool, now: Instant) -> Option<Flash> {
+    if due.abs() > flash::NEAR_MS {
+        return None;
+    }
+    let found = flashes.on_note(index, now)?;
+    let early = match found.grade {
+        Grade::Missed => 0.,
+        _ => (EARLY_MS - f64::from(found.ms(now))).max(0.),
+    };
+    (!again || due <= early).then_some(found)
 }
 
 /// Something said beside a key.
@@ -409,6 +685,13 @@ pub struct Rect {
 impl Rect {
     pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
+    }
+
+    fn touches(&self, other: &Rect) -> bool {
+        self.x < other.x + other.w
+            && other.x < self.x + self.w
+            && self.y < other.y + other.h
+            && other.y < self.y + self.h
     }
 }
 
@@ -779,6 +1062,35 @@ impl Layout {
         free.then_some(rect)
     }
 
+    /// The lines across at a seam at `at_ms`, cut to the falling area. They are in what is left free
+    /// between two notes ([`APART`]), just over the moment: two pixels, and where the repeat starts
+    /// again a thin one over them.
+    fn seam(&self, at_ms: f64, position: f64, seam: Seam) -> Vec<Rect> {
+        let y = self.row(at_ms, position);
+        let over = (seam == Seam::Again).then_some((y - APART, y - APART + 1.));
+        [Some((y - 2., y)), over]
+            .into_iter()
+            .flatten()
+            .map(|(top, foot)| (top.max(0.), foot))
+            .filter(|(top, foot)| foot > top)
+            .map(|(top, foot)| Rect::new(self.left, top, self.across(), foot - top))
+            .collect()
+    }
+
+    /// Where the name at a seam at `at_ms`, `wide` pixels, is written, and the plate it reads on over
+    /// a note; none until it is whole in the area.
+    fn seam_label(&self, at_ms: f64, position: f64, wide: f32) -> Option<(Rect, Rect)> {
+        let top = self.row(at_ms, position) - LABEL_UP - LABEL_TALL;
+        let plate = Rect::new(
+            LABEL_LEFT - LABEL_ASIDE,
+            top - 1.,
+            (wide + 2. * LABEL_ASIDE).ceil(),
+            LABEL_TALL + 2.,
+        );
+        let text = Rect::new(LABEL_LEFT, top, wide, LABEL_TALL);
+        (plate.y >= 0.).then_some((text, plate))
+    }
+
     /// Where a bubble `wide` by `tall` goes for `key`, and whether it is at its left: on the side
     /// asked, else on the other, else over it (no side), where the canvas has the room; over those
     /// already `placed` that it would touch. None where there is no such place.
@@ -1146,26 +1458,35 @@ fn paint(
         let line = Rect::new(x, 0., 1., layout.area);
         put(Shape::plain(line, look.line), window);
     }
-    let first = timeline.measure_at(position);
-    for measure in first + 1.. {
-        let Some(at) = timeline.measure_start_ms(measure) else {
-            break;
-        };
-        if at > position + ahead_ms {
-            break;
+    // From here on, every moment is on the line of what will be played. The notes around the area
+    // count for the fingers: one just gone or just to come leaves their places as they are.
+    let around = f64::from(FINGER_REACH / layout.per_ms());
+    let reach = (around, ahead_ms + around);
+    let (position, stretches) = unrolled(timeline, guide.spans, position, reach);
+    let bars = bars_on(timeline, &stretches, position, position + ahead_ms);
+    // Not the one the piece stands in: its line has gone by.
+    for bar in bars.iter().skip(1) {
+        if let Some(seam) = bar.seam {
+            for line in layout.seam(bar.at, position, seam) {
+                put(Shape::plain(line, look.faint), window);
+            }
+            continue;
         }
-        let y = layout.row(at, position);
+        let y = layout.row(bar.at, position);
         let line = Rect::new(layout.left, y, layout.across(), 1.);
         put(Shape::plain(line, look.line), window);
     }
 
-    // The notes on white keys first: those on black keys lie over them, as their keys do.
-    let coming = &timeline.notes()[..timeline
-        .notes()
-        .partition_point(|note| note.on_ms <= position + ahead_ms)];
+    let mut played = notes_on(
+        timeline,
+        &stretches,
+        position - around,
+        position + ahead_ms + around,
+    );
+    played.retain(|(_, note)| keyboard.shows(note.key));
     let quiet = |note: &Note| guide.quiet == Some(note.hand);
     let mut sounding: [Option<Hand>; 128] = [None; 128];
-    for note in coming {
+    for (_, note) in &played {
         let sounds = !(guide.silent && quiet(note));
         if sounds && note.on_ms <= position && note.off_ms > position {
             sounding[usize::from(note.key)] = Some(note.hand);
@@ -1187,14 +1508,15 @@ fn paint(
             }
         }
     }
+    let again = stretches.len() > 1;
+    let flash_on =
+        |index: usize, note: &Note| judged(shown.flashes, index, note.on_ms - position, again, now);
     // A note's colour, its judgement flashing on it while it is near the keys.
     let color_of = |index: usize, note: &Note| {
         let color = Look::hand(note.hand, is_black(note.key));
-        match shown.flashes.on_note(index, now) {
-            Some(f) if (note.on_ms - position).abs() <= flash::NEAR_MS => {
-                mix(color, look.inks.get(f.grade), flash::TINT * f.strength(now))
-            }
-            _ => color,
+        match flash_on(index, note) {
+            Some(f) => mix(color, look.inks.get(f.grade), flash::TINT * f.strength(now)),
+            None => color,
         }
     };
     // How a note shows: whole as its judgement flashes on it.
@@ -1202,8 +1524,7 @@ fn paint(
         let due = note.on_ms - position;
         let mut shows = aid::shows(shown.strength, due, LOOKAHEAD_MS);
         if shows.cover > 0.
-            && due.abs() <= flash::NEAR_MS
-            && let Some(f) = shown.flashes.on_note(index, now)
+            && let Some(f) = flash_on(index, note)
         {
             shows.color = shows.color.max(f.strength(now));
             shows.cover = shows.cover.max(f.strength(now));
@@ -1222,10 +1543,10 @@ fn paint(
     // Those a bar's name could be over.
     let mut low: Vec<Low> = Vec::new();
     let labelled = guide.bars.is_some() && shown.strength > 0.;
+    // The notes on white keys first: those on black keys lie over them, as their keys do.
     for black in [false, true] {
-        for (index, note) in coming
+        for &(index, ref note) in played
             .iter()
-            .enumerate()
             .filter(|(_, note)| is_black(note.key) == black)
         {
             if let Some(rect) = layout.note(note.key, note.on_ms, note.off_ms, position) {
@@ -1247,24 +1568,42 @@ fn paint(
             }
         }
     }
-    // Their fingers, over them all; the keys, drawn next, hide them as they hide the notes. The
-    // notes around the area count too: one just gone or just to come leaves the places as they are.
-    let around = f64::from(FINGER_REACH / layout.per_ms());
-    let end = timeline
-        .notes()
-        .partition_point(|note| note.on_ms <= position + ahead_ms + around);
-    let (indices, near): (Vec<usize>, Vec<&Note>) = timeline.notes()[..end]
-        .iter()
-        .enumerate()
-        .filter(|(_, note)| note.off_ms > position - around && keyboard.shows(note.key))
-        .unzip();
     let style = window.text_style();
+    // The names at the seams, whatever is under them; one too near the seam before it gives way.
+    let mut seams: Vec<f64> = Vec::new();
+    let apart = |seams: &[f64], at: f64| {
+        let pixels = |other: &f64| (at - other).abs() as f32 * layout.per_ms();
+        seams.iter().all(|other| pixels(other) >= LABELS_APART)
+    };
+    let mut names: Vec<(Rect, Rect, Lettering)> = Vec::new();
+    for bar in &bars {
+        let Some(seam) = bar.seam.filter(|_| apart(&seams, bar.at)) else {
+            continue;
+        };
+        let Some(text) = guide.seam(bar.measure, seam) else {
+            continue;
+        };
+        seams.push(bar.at);
+        let name = Lettering::new(
+            &style,
+            text,
+            LABEL_TEXT,
+            FontWeight::MEDIUM,
+            look.text,
+            window,
+        );
+        if let Some((text, plate)) = layout.seam_label(bar.at, position, name.wide()) {
+            names.push((text, plate, name));
+        }
+    }
+    // Their fingers, over them all; the keys, drawn next, hide them as they hide the notes.
+    let near: Vec<&Note> = played.iter().map(|(_, note)| note).collect();
     #[cfg(test)]
     {
         WRITTEN.with_borrow_mut(Vec::clear);
         LETTERED.with_borrow_mut(Vec::clear);
     }
-    for (own, (&index, &note)) in indices.iter().zip(&near).enumerate() {
+    for (own, &(index, ref note)) in played.iter().enumerate() {
         if quiet(note) {
             continue;
         }
@@ -1283,6 +1622,10 @@ fn paint(
         let Some(plate) = layout.plate(&finger, note, position) else {
             continue;
         };
+        // Whole or not at all: never cut by the name of a seam.
+        if names.iter().any(|(_, name, _)| name.touches(&plate)) {
+            continue;
+        }
         let ink = match finger.above {
             true => faint(look.text, shows),
             false => {
@@ -1319,22 +1662,23 @@ fn paint(
     // The names of the bars, over the lines they start at: the bar the piece stands in has its own
     // while it stands at its start.
     if guide.bars.is_some() {
-        for measure in first.. {
-            let Some(at_ms) = timeline.measure_start_ms(measure) else {
-                break;
-            };
-            if at_ms > position + ahead_ms {
-                break;
+        for bar in bars.iter().filter(|bar| bar.seam.is_none()) {
+            if !apart(&seams, bar.at) {
+                continue;
             }
-            let Some(text) = guide.bar(measure) else {
+            let Some(text) = guide.bar(bar.measure) else {
                 continue;
             };
             let weight = FontWeight::NORMAL;
             let text = Lettering::new(&style, text, LABEL_TEXT, weight, look.faint, window);
-            if let Some(rect) = layout.label(at_ms, position, text.wide(), &low) {
+            if let Some(rect) = layout.label(bar.at, position, text.wide(), &low) {
                 text.write((rect.x, rect.y), rect.h, origin, window, cx);
             }
         }
+    }
+    for (text, plate, name) in &names {
+        put(Shape::round(*plate, LABEL_ASIDE, look.ground), window);
+        name.write((text.x, text.y), text.h, origin, window, cx);
     }
     // Now: a line across, where the notes meet the keys.
     let now_line = Rect::new(0., layout.area - 2., width.ceil(), 2.);
@@ -1583,12 +1927,13 @@ mod tests {
 
     use super::{
         APART, BUBBLE_UP, Bubble, Guide, KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout,
-        Lettered, Look, NAME_LIT, NAME_TEXT, PLATES, QUIET, Rect, Said, WRITTEN, Written,
-        beam_fill, faded, falling, key_fill, lit_from_above, note_fill, quiet_fill, word_place,
-        word_tall, word_under,
+        Lettered, Look, NAME_LIT, NAME_TEXT, PLATES, QUIET, Rect, STRETCHES_MOST, Said, Seam,
+        Stretch, WRITTEN, Written, bars_on, beam_fill, faded, falling, judged, key_fill,
+        lit_from_above, note_fill, notes_on, quiet_fill, unrolled, word_place, word_tall,
+        word_under,
     };
     use crate::aid;
-    use crate::clock::Clock;
+    use crate::clock::{Clock, Spans};
     use crate::effects::{Effects, Strength};
     use crate::engraver::Engraver;
     use crate::flash::{self, FLASH, Flashes};
@@ -2261,6 +2606,21 @@ mod tests {
         fn filled(&self, fill: Background) -> usize {
             self.quads.iter().filter(|quad| quad.1 == fill).count()
         }
+
+        /// Where what has `fill` is, in the window's pixels, from the top down.
+        fn rects(&self, fill: Background) -> Vec<Rect> {
+            let of = self.quads.iter().filter(|quad| quad.1 == fill);
+            let mut rects: Vec<Rect> = of
+                .map(|(bounds, _)| {
+                    let (at, size) = (bounds.origin, bounds.size);
+                    let [x, y, w, h] = [at.x.0, at.y.0, size.width.0, size.height.0];
+                    let scale = self.scale;
+                    Rect::new(x / scale, y / scale, w / scale, h / scale)
+                })
+                .collect();
+            rects.sort_by(|a, b| a.y.total_cmp(&b.y));
+            rects
+        }
     }
 
     /// `piece` at `position` over `keyboard`, `struck` held down, in a window of `wide` by `tall`,
@@ -2520,6 +2880,400 @@ mod tests {
         let piece = (timeline, Keyboard::fit(48, 71), 0.);
         let [drawn] = guided(cx, piece, None, (560., 500.), [guide]);
         assert_eq!(drawn.says(), ["Bar 1"]);
+    }
+
+    /// Bars as long as `lengths`, in ms: in each, a short note at its start, and one struck in its
+    /// middle and held into the bar after it.
+    fn bars_of(lengths: &[f64]) -> Timeline {
+        let mut starts = vec![0_f64];
+        for length in lengths {
+            starts.push(starts.last().unwrap() + length);
+        }
+        let end = starts.pop().unwrap();
+        let mut notes = Vec::new();
+        for (bar, (&start, length)) in starts.iter().zip(lengths).enumerate() {
+            let (key, middle) = (50 + bar as u8, start + length / 2.);
+            notes.push(note(key, start, start + length / 4.));
+            notes.push(note(key + 1, middle, (middle + length).min(end)));
+        }
+        Timeline::new(notes, starts, end)
+    }
+
+    /// A note of a piece: its place, how long until it is struck and until it is let go, in µs.
+    type Heard = (usize, u64, u64);
+
+    fn micros(ms: f64) -> u64 {
+        (ms * 1e3).round() as u64
+    }
+
+    /// A clock that plays `piece` from `position`, going round `spans`.
+    fn clock_at(piece: &Timeline, spans: Spans, position: f64) -> Clock {
+        let clock = Clock::with_marks(piece.duration_ms(), &Chords::of(piece).marks(piece));
+        clock.set_spans(spans);
+        clock.seek_ms(position);
+        clock.play();
+        clock
+    }
+
+    /// The notes `clock` strikes and lets go within `ahead_ms`, moved a few ms at a time; those that
+    /// sound at a seam are let go there, as `piano.rs` does.
+    fn heard(piece: &Timeline, clock: &Clock, ahead_ms: f64) -> Vec<Heard> {
+        let (mut now, mut held, mut heard) = (0, Vec::<(usize, u64)>::new(), Vec::new());
+        while now < micros(ahead_ms) {
+            let before = clock.snapshot();
+            let step = clock.step(&before, 7_000);
+            if step.moved_us == 0 {
+                break;
+            }
+            let mut parts = vec![(step.from_us, step.to_us, step.wrapped.is_some())];
+            parts.extend(step.wrapped.map(|(from, to)| (from, to, false)));
+            for (from, to, seam) in parts {
+                for (index, note) in piece.notes().iter().enumerate() {
+                    let on = micros(note.on_ms);
+                    if (from..to).contains(&on) {
+                        held.push((index, now + on - from));
+                    }
+                }
+                held.retain(|&(index, on)| {
+                    let off = micros(piece.notes()[index].off_ms);
+                    let let_go = seam || off <= to;
+                    if let_go {
+                        heard.push((index, on, now + off.min(to) - from));
+                    }
+                    !let_go
+                });
+                now += to - from;
+            }
+            assert!(clock.commit(&before, &step));
+        }
+        heard.retain(|&(_, _, off)| off <= micros(ahead_ms));
+        heard.sort_by_key(|&(index, on, _)| (on, index));
+        heard
+    }
+
+    /// The same of what is drawn over the keys.
+    fn coming(piece: &Timeline, spans: Spans, position: f64, ahead_ms: f64) -> Vec<Heard> {
+        let (position, stretches) = unrolled(piece, spans, position, (500., ahead_ms));
+        let until = position + ahead_ms;
+        let mut coming: Vec<Heard> = notes_on(piece, &stretches, position, until)
+            .into_iter()
+            .filter(|(_, note)| note.on_ms >= position && note.off_ms <= until)
+            .map(|(index, note)| {
+                let after = |ms: f64| micros(ms - position);
+                (index, after(note.on_ms), after(note.off_ms))
+            })
+            .collect();
+        coming.sort_by_key(|&(index, on, _)| (on, index));
+        coming
+    }
+
+    /// The bars that come from `position` on, the one it is in aside: which, when, and by what jump.
+    fn bars_after(
+        piece: &Timeline,
+        spans: Spans,
+        position: f64,
+        ahead_ms: f64,
+    ) -> Vec<(usize, f64, Option<Seam>)> {
+        let (position, stretches) = unrolled(piece, spans, position, (0., ahead_ms));
+        bars_on(piece, &stretches, position, position + ahead_ms)
+            .into_iter()
+            .skip(1)
+            .map(|bar| (bar.measure, bar.at, bar.seam))
+            .collect()
+    }
+
+    #[test]
+    fn what_comes_down_is_what_the_clock_plays() {
+        let even = bars_of(&[500.; 16]);
+        let changing = bars_of(&[1_000., 500., 750., 2_000., 400., 600., 1_200.]);
+        let three = Spans::of([(1, 1), (5, 5), (12, 12)]);
+        for (what, piece, spans, position) in [
+            ("three bars, from the first", &even, three, 500.),
+            ("in the middle of one", &even, three, 700.),
+            ("in the second", &even, three, 2_620.),
+            ("in the last", &even, three, 6_499.),
+            ("before the first", &even, three, 0.),
+            ("between two", &even, three, 1_600.),
+            ("past the last", &even, three, 6_800.),
+            ("one passage", &even, Spans::of([(3, 4)]), 1_750.),
+            ("up to the last bar", &even, Spans::of([(14, 15)]), 7_100.),
+            ("past the last bar", &even, Spans::of([(14, 40)]), 7_100.),
+            ("changing tempos", &changing, Spans::of([(1, 3)]), 1_100.),
+            ("two tempos", &changing, Spans::of([(1, 2), (4, 4)]), 1_600.),
+            ("one short bar", &changing, Spans::of([(4, 4)]), 4_250.),
+            ("no repeat", &even, Spans::NONE, 700.),
+        ] {
+            let coming = coming(piece, spans, position, 9_000.);
+            let clock = clock_at(piece, spans, position);
+            assert!(coming.len() >= 4, "{what}: {coming:?}");
+            assert_eq!(coming, heard(piece, &clock, 9_000.), "{what}");
+        }
+    }
+
+    #[test]
+    fn the_bars_repeated_follow_each_other_and_the_first_comes_again() {
+        let piece = bars_of(&[500.; 16]);
+        let (on, again) = (Some(Seam::On), Some(Seam::Again));
+        let three = Spans::of([(1, 1), (5, 5), (12, 12)]);
+        assert_eq!(
+            bars_after(&piece, three, 600., 2_000.),
+            [
+                (5, 1_000., on),
+                (12, 1_500., on),
+                (1, 2_000., again),
+                (5, 2_500., on)
+            ]
+        );
+        // From before them, the piece as it is written up to the end of the first.
+        assert_eq!(
+            bars_after(&piece, three, 100., 1_400.),
+            [(1, 500., None), (5, 1_000., on), (12, 1_500., on)]
+        );
+        // Alone, a passage starts again at each seam; its own bars are in it.
+        assert_eq!(
+            bars_after(&piece, Spans::of([(3, 4)]), 1_600., 1_900.),
+            [
+                (4, 2_000., None),
+                (3, 2_500., again),
+                (4, 3_000., None),
+                (3, 3_500., again)
+            ]
+        );
+        // Past the last, nothing is repeated.
+        assert_eq!(
+            bars_after(&piece, three, 6_600., 1_000.),
+            [(14, 7_000., None), (15, 7_500., None)]
+        );
+        // Bars of other lengths, each as long as it is.
+        let changing = bars_of(&[1_000., 500., 750., 2_000.]);
+        assert_eq!(
+            bars_after(&changing, Spans::of([(1, 2)]), 1_000., 2_000.),
+            [(2, 1_500., None), (1, 2_250., again), (2, 2_750., None)]
+        );
+    }
+
+    #[test]
+    fn a_repeat_stopped_while_it_plays_gives_the_piece_back_as_written() {
+        let piece = bars_of(&[500.; 16]);
+        let spans = Spans::of([(1, 1), (5, 5)]);
+        let clock = clock_at(&piece, spans, 900.);
+        clock.advance(&clock.snapshot(), 200_000);
+        let position = clock.snapshot().position_us as f64 / 1e3;
+        assert_eq!(position, 2_600., "it went on to bar 6");
+        let repeated = coming(&piece, spans, position, 3_000.);
+        assert_eq!(
+            unrolled(&piece, Spans::NONE, position, (500., 3_000.)),
+            (position, vec![Stretch::WRITTEN])
+        );
+        clock.set_spans(Spans::NONE);
+        let written = coming(&piece, Spans::NONE, position, 3_000.);
+        assert_ne!(written, repeated);
+        assert_eq!(written, heard(&piece, &clock, 3_000.));
+    }
+
+    /// The window holds the position at the end of a span until the sound goes round: what follows in
+    /// the piece never shows meanwhile.
+    #[test]
+    fn at_the_end_of_a_span_the_next_one_is_there_already() {
+        let piece = bars_of(&[500.; 16]);
+        let spans = Spans::of([(1, 1), (5, 5), (14, 15)]);
+        for (end, start) in [(1_000., 2_500.), (3_000., 7_000.), (8_000., 500.)] {
+            let held = unrolled(&piece, spans, end, (500., 3_000.));
+            assert_eq!(held.0, start);
+            assert_eq!(held, unrolled(&piece, spans, start, (500., 3_000.)));
+        }
+    }
+
+    #[test]
+    fn a_bar_next_to_nothing_long_is_laid_out_a_bounded_number_of_times() {
+        let tiny = Timeline::new(vec![], vec![0., 1_000., 1_000.002, 2_000.], 2_000.);
+        let (_, line) = unrolled(&tiny, Spans::of([(1, 1)]), 1_000., (1_000., 1e4));
+        assert_eq!(line.len(), 2 * STRETCHES_MOST + 1);
+        // One of no length is not repeated: the clock leaves it out.
+        let none = Timeline::new(vec![], vec![0., 1_000., 1_000., 2_000.], 2_000.);
+        let line = unrolled(&none, Spans::of([(1, 1)]), 500., (1_000., 1e4));
+        assert_eq!(line, (500., vec![Stretch::WRITTEN]));
+    }
+
+    #[gpui_kit::test]
+    fn a_note_held_over_a_seam_stops_there_and_a_short_bar_shows_each_time(
+        cx: &mut TestAppContext,
+    ) {
+        // The second bar alone, with a note held into the third.
+        let notes = vec![note(60, 1_500., 2_600.), note(64, 2_100., 2_400.)];
+        let piece = Timeline::new(notes, vec![0., 1_000., 2_000.], 9_000.);
+        let guide = Guide {
+            spans: Spans::of([(1, 1)]),
+            ..Guide::default()
+        };
+        let piece = (piece, Keyboard::fit(48, 71), 1_000.);
+        let [drawn] = guided(cx, piece, None, (560., 500.), [guide]);
+        let layout = roomy();
+        let mut wanted: Vec<Rect> = (0..5)
+            .map(|pass| 1_500. + f64::from(pass) * 1_000.)
+            .map(|on| layout.note(60, on, on + 500., 1_000.).unwrap())
+            .collect();
+        wanted.reverse();
+        assert_eq!(drawn.rects(note_fill(hex(theme::ACCENT))), wanted);
+        // Its end is the seam's row, under the line.
+        assert_eq!(wanted[4].y, layout.row(2_000., 1_000.));
+    }
+
+    #[gpui_kit::test]
+    fn a_note_begun_before_the_jump_lights_no_key_after_it(cx: &mut TestAppContext) {
+        let notes = vec![note(64, 700., 1_800.), note(60, 1_000., 1_900.)];
+        let piece = Timeline::new(notes, vec![0., 1_000., 2_000.], 9_000.);
+        let guides = [Spans::NONE, Spans::of([(1, 1)])].map(|spans| Guide {
+            beams: true,
+            spans,
+            ..Guide::default()
+        });
+        let piece = (piece, Keyboard::fit(48, 71), 1_200.);
+        let [written, repeated] = guided(cx, piece, None, (560., 500.), guides);
+        let accent = hex(theme::ACCENT);
+        for fill in [key_fill(accent), beam_fill(accent)] {
+            assert_eq!(written.filled(fill), 2);
+            assert_eq!(repeated.filled(fill), 1);
+        }
+        let (x, w) = roomy().key(60);
+        let beam = repeated.rects(beam_fill(accent))[0];
+        assert_eq!((beam.x, beam.w), (x, w), "the one struck since");
+    }
+
+    #[gpui_kit::test]
+    fn a_seam_is_named_after_the_bar_that_follows_and_says_where_it_starts_again(
+        cx: &mut TestAppContext,
+    ) {
+        // The sixth bar starts with a low note, which lies under the names.
+        let low = note(47, 5_000., 5_900.);
+        let starts = (0..16).map(|bar| f64::from(bar) * 1_000.).collect();
+        let piece = Timeline::new(vec![low], starts, 16_000.);
+        let spans = Spans::of([(1, 1), (5, 5), (12, 12)]);
+        let guides = [None, Some(Arc::default())].map(|bars| Guide {
+            bars,
+            spans,
+            ..Guide::default()
+        });
+        let piece = (piece, Keyboard::fit(48, 71), 1_000.);
+        let [unnamed, named] = guided(cx, piece, None, (560., 500.), guides);
+        let said = ["Bar 6", "Bar 13", "Again from bar 2", "Bar 6"];
+        assert_eq!(unnamed.says(), said);
+        assert_eq!(named.says()[0], "Bar 2", "where the piece stands");
+        assert_eq!(named.says()[1..], said);
+
+        let look = Look::of(&theme::nocturne(Shade::Dark));
+        let layout = roomy();
+        let rows = [2_000., 3_000., 4_000., 5_000.].map(|at| layout.row(at, 1_000.));
+        for (text, row) in unnamed.texts.iter().zip(rows) {
+            assert_eq!(text.at.x, LABEL_LEFT);
+            assert_eq!(text.at.y + text.at.h + 5., row);
+            assert_eq!(text.ink, look.text);
+        }
+        // Under each its plate, on the canvas's ground.
+        assert_eq!(unnamed.filled(look.ground.into()), 1 + said.len());
+        // A line at each, and a second one where it starts again; none of a bar's own.
+        let across = |row: f32, tall| Rect::new(layout.left, row, layout.across(), tall);
+        let wanted = [
+            across(rows[3] - 2., 2.),
+            across(rows[2] - 4., 1.),
+            across(rows[2] - 2., 2.),
+            across(rows[1] - 2., 2.),
+            across(rows[0] - 2., 2.),
+        ];
+        assert_eq!(unnamed.rects(look.faint.into()), wanted);
+        let lines = unnamed.rects(look.line.into());
+        assert!(lines.iter().all(|line| line.w == 1.), "{lines:?}");
+    }
+
+    #[gpui_kit::test]
+    fn the_name_of_a_seam_wins_over_that_of_a_bar_too_near(cx: &mut TestAppContext) {
+        // The bar after the seam lasts 11 pixels.
+        let piece = Timeline::new(vec![], vec![0., 1_000., 1_150., 2_150.], 4_000.);
+        let guide = Guide {
+            bars: Some(Arc::default()),
+            spans: Spans::of([(1, 2)]),
+            ..Guide::default()
+        };
+        let piece = (piece, Keyboard::fit(48, 71), 1_300.);
+        let [drawn] = guided(cx, piece, None, (560., 500.), [guide]);
+        assert_eq!(drawn.says(), ["Again from bar 2"; 4]);
+    }
+
+    #[test]
+    fn a_seam_says_no_number_the_score_does_not_give() {
+        let names = ["4", ""].map(gpui_kit::SharedString::from);
+        let printed = Guide {
+            bars: Some(Guide::bar_labels(&names)),
+            ..Guide::default()
+        };
+        let said = |guide: &Guide, bar, seam| guide.seam(bar, seam).map(|text| text.to_string());
+        assert_eq!(said(&printed, 0, Seam::On).as_deref(), Some("Bar 4"));
+        let again = said(&printed, 0, Seam::Again);
+        assert_eq!(again.as_deref(), Some("Again from bar 4"));
+        assert_eq!(said(&printed, 1, Seam::On), None);
+        assert_eq!(said(&printed, 1, Seam::Again).as_deref(), Some("Again"));
+        let counted = said(&Guide::default(), 1, Seam::On);
+        assert_eq!(counted.as_deref(), Some("Bar 2"));
+    }
+
+    #[test]
+    fn a_finger_is_placed_among_the_notes_of_the_next_passage() {
+        // A short note ends the second bar; its key starts the sixth.
+        let notes = vec![note(60, 1_940., 2_000.), note(60, 5_000., 5_800.)];
+        let starts = (0..8).map(|bar| f64::from(bar) * 1_000.).collect();
+        let piece = Timeline::new(notes, starts, 8_000.);
+        let layout = by_7_5_ms(roomy());
+        let spans = Spans::of([(1, 1), (5, 5)]);
+        let finger = |spans, position: f64, index: usize| {
+            let (position, line) = unrolled(&piece, spans, position, (400., 3_400.));
+            let notes = notes_on(&piece, &line, position - 400., position + 3_400.);
+            let own = notes.iter().position(|(of, _)| *of == index).unwrap();
+            let near: Vec<&Note> = notes.iter().map(|(_, note)| note).collect();
+            layout.finger(own, &near)
+        };
+        let alone = finger(Spans::NONE, 1_100., 0).unwrap();
+        assert!(alone.above, "as written, nothing follows it");
+        assert_eq!(finger(spans, 1_100., 0), None);
+        // The other's stays where it is as the piece jumps to it.
+        let before = finger(spans, 1_100., 1);
+        assert!(before.is_some());
+        for position in [1_500., 1_990., 2_000., 5_000., 5_300.] {
+            assert_eq!(finger(spans, position, 1), before, "at {position}");
+        }
+    }
+
+    #[test]
+    fn a_judgement_stays_on_the_note_struck_not_on_the_same_one_coming_again() {
+        let start = Instant::now();
+        let of = |grade| {
+            let mut flashes = Flashes::default();
+            let judgement = Judgement {
+                grade,
+                key: 60,
+                note: Some(0),
+                measure: 0,
+                pass: 0,
+                offset_ms: Some(0.),
+                timed: true,
+                speed: 1.,
+                at_ms: 0.,
+            };
+            flashes.add(&judgement, start);
+            flashes
+        };
+        let shows = |flashes: &Flashes, due, again, ms| {
+            let now = start + Duration::from_millis(ms);
+            judged(flashes, 0, due, again, now).is_some()
+        };
+        let perfect = of(Grade::Perfect);
+        // A bar of 600 ms, 450 ms after its first note was struck.
+        assert!(shows(&perfect, -450., true, 450));
+        assert!(!shows(&perfect, 150., true, 450));
+        assert!(shows(&perfect, 150., true, 0), "struck early");
+        assert!(!shows(&of(Grade::Missed), 150., true, 0));
+        // As written, it comes once.
+        assert!(shows(&perfect, 150., false, 450));
+        assert!(!shows(&perfect, 1_100., false, 0));
     }
 
     #[test]
