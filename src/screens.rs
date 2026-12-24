@@ -446,7 +446,7 @@ impl Screens {
     fn leave_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match std::mem::replace(&mut self.screen, Screen::Home) {
             Screen::Play { screen, from, .. } if matches!(*from, Screen::Piece { .. }) => {
-                let saving = screen.read(cx).saving();
+                let saving = screen.read(cx).saving(cx);
                 self.return_to(*from, window, cx);
                 self.played(saving, cx);
             }
@@ -608,7 +608,7 @@ impl Screens {
 
     fn home(&mut self, cx: &mut Context<Self>) {
         let saving = match &self.screen {
-            Screen::Play { screen, .. } => screen.read(cx).saving(),
+            Screen::Play { screen, .. } => screen.read(cx).saving(cx),
             _ => Vec::new(),
         };
         // The play screen goes, and its piano with it.
@@ -648,9 +648,42 @@ impl Render for Screens {
 }
 
 #[cfg(test)]
+pub mod testing {
+    use std::process::Command;
+
+    /// Says that a test is run again in a home of its own.
+    const INSIDE: &str = "GAMME_TEST_SCREENS";
+
+    /// Runs `test`, named with its module, again in a home of its own, with no program to download by,
+    /// unless this is that run: the play screen and the settings' page read what is kept there.
+    pub fn at_home(test: &str) -> bool {
+        if std::env::var_os(INSIDE).is_some() {
+            return true;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let mut run = Command::new(std::env::current_exe().unwrap());
+        run.args(["--exact", test, "--nocapture"]).env(INSIDE, "1");
+        for variable in [
+            "HOME",
+            "PATH",
+            "XDG_STATE_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+        ] {
+            run.env(variable, home.path().join(variable));
+        }
+        let run = run.output().unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        let ran = run.status.success() && said.contains("1 passed");
+        assert!(ran, "{said}{}", String::from_utf8_lossy(&run.stderr));
+        false
+    }
+}
+
+#[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
-    use std::process::Command;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -667,9 +700,11 @@ mod tests {
     use crate::repositories::OWN;
     use crate::repositories::testing::{World, score};
     use crate::settings::Folders;
+    use crate::settings::testing::hold_writes;
     use crate::shelf::Shelf;
-    use crate::theme;
+    use crate::touch::Touch;
     use crate::updates::Updates;
+    use crate::{config, effects, paths, theme};
 
     /// The window on its home screen, on a library with nothing in it, as high as its pages: their
     /// ends are reached without scrolling.
@@ -989,34 +1024,9 @@ mod tests {
         assert_eq!(shows(cx), "home-settings");
     }
 
-    /// Says that a test is run again in a home of its own.
-    const INSIDE: &str = "GAMME_TEST_SCREENS";
-
-    /// Runs `test` again in a home of its own, with no program to download by, unless this is that run:
-    /// the play screen and the settings' page read what is kept there.
+    /// [`super::testing::at_home`], for a test of this module.
     fn at_home(test: &str) -> bool {
-        if std::env::var_os(INSIDE).is_some() {
-            return true;
-        }
-        let home = tempfile::tempdir().unwrap();
-        let mut run = Command::new(std::env::current_exe().unwrap());
-        run.args(["--exact", &format!("screens::tests::{test}"), "--nocapture"])
-            .env(INSIDE, "1");
-        for variable in [
-            "HOME",
-            "PATH",
-            "XDG_STATE_HOME",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_CACHE_HOME",
-        ] {
-            run.env(variable, home.path().join(variable));
-        }
-        let run = run.output().unwrap();
-        let said = String::from_utf8_lossy(&run.stdout);
-        let ran = run.status.success() && said.contains("1 passed");
-        assert!(ran, "{said}{}", String::from_utf8_lossy(&run.stderr));
-        false
+        super::testing::at_home(&format!("screens::tests::{test}"))
     }
 
     /// The window on a world whose library has one piece with no score, played before or not.
@@ -1143,6 +1153,179 @@ mod tests {
         assert_eq!(played(&screens, cx), piece, "the same, as it was left");
         cx.simulate_keystrokes("escape");
         assert_eq!(shows(cx), "home-settings");
+    }
+
+    /// [`with_a_piece`], played before, the settings kept in the home of [`at_home`].
+    fn with_settings<'a>(
+        world: &World,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Screens>, &'a mut VisualTestContext) {
+        let (screens, cx) = with_a_piece(world, cx, true);
+        screens.update(cx, |screens, _| screens.folders = Folders::own());
+        (screens, cx)
+    }
+
+    /// The settings are opened over the piece, by the page that helps to connect a piano.
+    fn settings_over_the_piece(cx: &mut VisualTestContext) {
+        click(cx, "play-connect");
+        click_settled(cx, "connect-settings");
+        assert_eq!(shows(cx), "settings-back");
+    }
+
+    /// Back from [`settings_over_the_piece`].
+    fn back_to_the_piece(cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "connect-back");
+        cx.simulate_keystrokes("escape");
+    }
+
+    /// On the settings' page, the touch is chosen: a piece is made with it.
+    fn press_hard(cx: &mut VisualTestContext) {
+        for id in ["settings-touch", "settings-touch-heavy"] {
+            click(cx, id);
+            // The list fades.
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.update(|window, _| window.refresh());
+        }
+        cx.run_until_parked();
+    }
+
+    /// The touch the piece on the window is played with.
+    fn touch(screens: &Entity<Screens>, cx: &mut VisualTestContext) -> Touch {
+        cx.run_until_parked();
+        screens.read_with(cx, |screens, cx| match &screens.screen {
+            Screen::Play { screen, .. } => screen.read(cx).settings().touch,
+            _ => panic!("no piece is open"),
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_setting_changed_just_before_the_way_back_is_the_piece_s(cx: &mut TestAppContext) {
+        if !at_home("a_setting_changed_just_before_the_way_back_is_the_piece_s") {
+            return;
+        }
+        let world = World::new();
+        let (screens, cx) = with_settings(&world, cx);
+        click(cx, "home-main");
+        let piece = played(&screens, cx);
+        assert_eq!(touch(&screens, cx), Touch::default());
+        settings_over_the_piece(cx);
+        let hold = cx.update(|_, cx| hold_writes(cx));
+        press_hard(cx);
+        back_to_the_piece(cx);
+        assert_eq!(shows(cx), "play-back", "the window waits for the disk");
+        assert_eq!(played(&screens, cx), piece, "not written yet");
+        drop(hold);
+        assert_eq!(touch(&screens, cx), Touch::Heavy, "the change is ignored");
+        assert_ne!(played(&screens, cx), piece, "it is made with the touch");
+        assert!(cx.update(|window, _| window.try_find("transport-play").is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_opened_as_a_setting_is_written_is_played_by_it(cx: &mut TestAppContext) {
+        if !at_home("a_piece_opened_as_a_setting_is_written_is_played_by_it") {
+            return;
+        }
+        let world = World::new();
+        let (screens, cx) = with_settings(&world, cx);
+        click(cx, "home-settings");
+        assert_eq!(shows(cx), "settings-back");
+        let hold = cx.update(|_, cx| hold_writes(cx));
+        press_hard(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "home-settings");
+        click(cx, "home-main");
+        assert_eq!(shows(cx), "play-back", "the window waits for the disk");
+        drop(hold);
+        assert_eq!(touch(&screens, cx), Touch::Heavy, "the change is ignored");
+        assert!(cx.update(|window, _| window.try_find("transport-play").is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn settings_opened_again_as_one_is_written_keep_it(cx: &mut TestAppContext) {
+        if !at_home("settings_opened_again_as_one_is_written_keep_it") {
+            return;
+        }
+        let world = World::new();
+        let (_, cx) = with_settings(&world, cx);
+        click(cx, "home-settings");
+        let hold = cx.update(|_, cx| hold_writes(cx));
+        press_hard(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "home-settings");
+        click(cx, "home-settings");
+        assert_eq!(shows(cx), "settings-back", "the window waits for the disk");
+        drop(hold);
+        click(cx, "settings-key-names");
+        cx.run_until_parked();
+        let kept = config::read(&paths::config().unwrap()).unwrap();
+        assert_eq!(
+            (kept.touch, kept.key_names),
+            (Touch::Heavy, false),
+            "one of the two changes is lost"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn settings_opened_again_after_a_write_that_failed_can_be_changed(cx: &mut TestAppContext) {
+        if !at_home("settings_opened_again_after_a_write_that_failed_can_be_changed") {
+            return;
+        }
+        let world = World::new();
+        let (_, cx) = with_settings(&world, cx);
+        click(cx, "home-settings");
+        no_settings_written();
+        press_hard(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "home-settings");
+        click(cx, "home-settings");
+        assert_eq!(shows(cx), "settings-back");
+        // Used at once, though not kept.
+        assert_eq!(cx.update(|_, cx| effects::known(cx)), None);
+        click(cx, "settings-effects");
+        let chosen = cx.update(|_, cx| effects::known(cx));
+        assert!(chosen.is_some(), "the page waits for a write that failed");
+    }
+
+    /// A folder stands where the settings are written before they take the place of the old ones.
+    fn no_settings_written() {
+        let taken = format!("settings.json.{}.tmp", std::process::id());
+        std::fs::create_dir_all(paths::config().unwrap().join(taken)).unwrap();
+    }
+
+    /// The page is gone by the time its write fails.
+    #[gpui_kit::test]
+    fn a_setting_not_written_is_said_once_back_at_the_piece(cx: &mut TestAppContext) {
+        if !at_home("a_setting_not_written_is_said_once_back_at_the_piece") {
+            return;
+        }
+        let world = World::new();
+        let (screens, cx) = with_settings(&world, cx);
+        click(cx, "home-main");
+        let piece = played(&screens, cx);
+        settings_over_the_piece(cx);
+        no_settings_written();
+        let hold = cx.update(|_, cx| hold_writes(cx));
+        press_hard(cx);
+        back_to_the_piece(cx);
+        assert_eq!(shows(cx), "play-back");
+        drop(hold);
+        assert_eq!(touch(&screens, cx), Touch::default());
+        assert_eq!(played(&screens, cx), piece, "the same, as it was left");
+        let toasts = screens.read_with(cx, |screens, _| screens.toasts.clone());
+        let said = toasts.read_with(cx, |toasts, _| {
+            let titles = toasts.toasts().map(|toast| toast.title().to_string());
+            titles.collect::<Vec<_>>()
+        });
+        assert_eq!(said, ["The settings were not kept"]);
+
+        // Nothing waits for that write any more.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "home-settings");
+        click(cx, "home-main");
+        assert_eq!(shows(cx), "play-back");
+        let ready = cx.update(|window, _| window.try_find("transport-play").is_some());
+        assert!(ready, "the piece waits for a write that failed");
     }
 
     #[gpui_kit::test]
