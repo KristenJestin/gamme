@@ -230,6 +230,12 @@ impl Library {
         pieces
     }
 
+    /// When a piece was last put in the folder or taken out of it, by any window: a change inside a
+    /// piece does not count. `None` while there is no folder.
+    pub fn changed_at(&self) -> Option<SystemTime> {
+        fs::metadata(&self.root).ok()?.modified().ok()
+    }
+
     /// Copies a file into the library, with its metadata. The error is the sentence to show.
     pub fn import(&self, source: &Path) -> Result<Piece, ImportError> {
         let name = name_of(source);
