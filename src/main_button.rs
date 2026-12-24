@@ -73,7 +73,7 @@ impl RenderOnce for MainButton {
             .flex_none()
             .items_center()
             .justify_center()
-            .h(px(if beside { 30. } else { high }))
+            .h(px(high))
             .px(px(28.))
             .ui_text()
             .text_size(px(17.))

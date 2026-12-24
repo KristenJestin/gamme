@@ -31,8 +31,7 @@ fn marks(earned: u8, most: u8) -> Vec<Icon> {
     (0..most)
         .map(|at| match at < earned {
             true => icons::STAR_FILL,
-            false if most == 0 => icons::LOCK,
-            false => icons::STAR,
+            false => icons::LOCK,
         })
         .collect()
 }

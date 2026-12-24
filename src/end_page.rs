@@ -192,7 +192,7 @@ impl Stars {
         // A piece with no score to read has no third star (`stars.rs`).
         let most = match summary.feat.engraved {
             true => stars::MOST,
-            false => stars::MOST,
+            false => stars::MOST - 1,
         };
         let most = most.max(won);
         let title = match won {
@@ -205,25 +205,25 @@ impl Stars {
                     won => format!("all {won} stars"),
                 };
                 // Those of an earlier run: this one won fewer.
-                let kept = if summary.stars > won { ", kept" } else { "" };
+                let kept = if summary.stars < won { ", kept" } else { "" };
                 format!("Your reward for this piece: {won_said}{kept}")
             }
         };
         let line = match won {
             0 => {
-                "No star: the whole piece at half speed or faster, 9 notes in 10 on time, and the \
+                "First star: the whole piece at half speed or faster, 9 notes in 10 on time, and the \
                  music does not wait."
             }
             1 => {
-                "Next star: the whole piece at 75 % speed or faster, 8 notes in 10 on time, and the \
+                "Next star: the whole piece at 75 % speed or faster, 9 notes in 10 on time, and the \
                  music does not wait."
             }
             2 if most > 2 => {
-                "Next star: the whole piece at full speed, 9 notes in 10 \
+                "Next star: the whole piece at full speed, without the falling notes, 9 notes in 10 \
                  on time, and the music does not wait."
             }
             2 => "A piece with no score to read has two stars.",
-            _ => "At full speed, without the falling notes, 9 notes in 10 on time.",
+            _ => "Won at full speed, without the falling notes, 9 notes in 10 on time.",
         };
         Self {
             won,
@@ -552,7 +552,6 @@ impl EndPage {
         div()
             .max_w_full()
             .flex()
-            .flex_col()
             .items_center()
             .justify_center()
             .gap(px(20.))
