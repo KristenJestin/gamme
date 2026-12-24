@@ -81,8 +81,9 @@ pub struct Repository {
     pub read_at: Option<u64>,
     /// When its list could not be read, if that is the last thing that happened.
     pub failed_at: Option<u64>,
-    /// The pieces begun as a file of the player's that its list has replaced since: by their name in
-    /// the list, the id their progress is kept under, which nothing else tells once they are removed.
+    /// The pieces the player has or began as a file of his own, which its list has replaced since: by
+    /// their name in the list, the id of that file, which their progress is kept under and nothing else
+    /// tells once they are removed.
     pub replaced: BTreeMap<String, String>,
 }
 
@@ -548,9 +549,11 @@ impl Repositories {
             let mut repository = repository.clone();
             if let Some(kept) = kept {
                 repository.replaced = self.replaced(&kept, &found.list);
-                // Before the list: once it is replaced, nothing tells them any more.
-                if repository.replaced != kept.replaced {
-                    let replaced = repository.replaced.clone();
+                // Before the list, which tells them no more once it is replaced; those it has no more
+                // go after it.
+                let mut replaced = kept.replaced.clone();
+                replaced.extend(repository.replaced.clone());
+                if replaced != kept.replaced {
                     self.write_about(&Repository { replaced, ..kept })
                         .map_err(|error| ListError::Disk(error.to_string()))?;
                 }
@@ -575,7 +578,9 @@ impl Repositories {
         for entry in kept.entries() {
             let new = files.get(entry.key.as_str());
             let imported = library::id_of(&entry.sha256);
-            if new.is_some_and(|new| *new != entry.sha256) && store.has(&imported) {
+            // One still here may be begun later.
+            let known = || store.has(&imported) || self.library.piece(&imported).is_some();
+            if new.is_some_and(|new| *new != entry.sha256) && known() {
                 replaced.insert(entry.key.clone(), imported);
             }
         }
@@ -853,7 +858,8 @@ fn named(repository: &Repository, entry: &Entry) -> String {
 
 /// The id a piece of `repository` has a progress kept under, none for one never begun: the one a
 /// download gives it, else that of its file imported by the player, or of the one it had before
-/// ([`Repository::replaced`]), unless that id is `taken`, by a piece of the library.
+/// ([`Repository::replaced`]) and no other piece of its list has now, unless that id is `taken`, by a
+/// piece of the library.
 pub fn begun_as(
     store: &Store,
     repository: &Repository,
@@ -865,7 +871,12 @@ pub fn begun_as(
         return Some(named);
     }
     let imported = library::id_of(&entry.sha256);
-    let before = repository.replaced.get(&entry.key).cloned();
+    let listed = |id: &str| {
+        let mut entries = repository.entries().iter();
+        entries.any(|entry| library::id_of(&entry.sha256) == id)
+    };
+    let before = repository.replaced.get(&entry.key);
+    let before = before.filter(|id| !listed(id)).cloned();
     let mut ids = [Some(imported), before].into_iter().flatten();
     ids.find(|id| !taken(id) && store.has(id))
 }
