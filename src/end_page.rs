@@ -15,6 +15,7 @@ use gpui_kit::*;
 use crate::display::{Air, BODY, Display as _, Face, SMALL, surface};
 use crate::excerpt::{Excerpt, ExcerptView};
 use crate::figures;
+use crate::glow::round_glow;
 use crate::icons;
 use crate::main_button::MainButton;
 use crate::piano_here::{self, NoPiano};
@@ -382,6 +383,9 @@ const LINE: [Face; 4] = [
 /// The room of the page's column, and that of the music in it: its width and its height.
 const COLUMN: [f32; 4] = [764., 764., 820., 1_016.];
 const MUSIC: [f32; 4] = [104., 104., 130., 168.];
+/// The light of each star won, and how far it goes round it.
+const STAR_LIGHTS: [&str; stars::MOST as usize] = ["end-star-1", "end-star-2", "end-star-3"];
+const STAR_LIGHT: f32 = 26.;
 /// What is left at each side of the music in its card.
 const INSIDE: f32 = 24.;
 
@@ -575,6 +579,22 @@ impl EndPage {
     ) -> Div {
         let (p, air) = (palette(cx), Air::of(window));
         let stars_said = format!("{} of {} stars", played.stars, stars::MOST);
+        let row = figures::stars_of(played.stars, air.pick([42., 44., 48., 54.]), cx);
+        let row: Vec<_> = row
+            .into_iter()
+            .zip(STAR_LIGHTS)
+            .enumerate()
+            .map(|(at, (star, id))| {
+                let won = at < usize::from(played.stars);
+                let light = won.then(|| {
+                    div()
+                        .absolute()
+                        .inset(px(-STAR_LIGHT))
+                        .child(round_glow(id, window, cx))
+                });
+                div().relative().flex_none().children(light).child(star)
+            })
+            .collect();
         let stars = div()
             .id("end-star-row")
             .aria_label(SharedString::from(stars_said))
@@ -582,11 +602,7 @@ impl EndPage {
             .items_center()
             .gap(px(air.pick([18., 18., 20., 24.])))
             .mb(px(air.pick([6., 14., 18., 20.])))
-            .children(figures::stars_of(
-                played.stars,
-                air.pick([42., 44., 48., 54.]),
-                cx,
-            ))
+            .children(row)
             .test_support();
         let new_best = played.new_best.then(|| {
             div()

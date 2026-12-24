@@ -85,7 +85,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `connect.rs` | The page that helps to connect a piano: what to do, and what is found meanwhile (none, one, a key of it heard, unplugged) |
 | `about.rs` | About: what Gamme is made with, by whom, under which licences; the only place that credits the piano's sound |
 | `main_button.rs` | The large main button, one a page at most, waiting to be in the kit |
-| `glow.rs` | The light of the accent behind the main card of a page, waiting to be in the kit |
+| `glow.rs` | The light of the accent behind the main card of a page and round a star won, waiting to be in the kit |
 | `top_bar.rs` | The top of a page: the mark, or the way back, then what the page gives |
 | `piano_here.rs` | Whether a piano is connected, one answer for the window; the chip and the notice that say it, waiting to be in the kit; what hears a key for a page that only says so (`Ear`) |
 | `week.rs`, `ring.rs` | The seven days of a week with their names, and a ring that fills, waiting to be in the kit |
