@@ -388,6 +388,11 @@ chip and "More"; the sentence, its line and the step; the music, one system whol
 falling notes and the keyboard; the hands, the one play button and the speed. "More" shows only what
 can be used now.
 
+- **From one passage to the next** (a repeat, or the guide that moves) nothing is added to the time: the beat
+  goes on, and the change is seen over the first notes of the new passage. Before, they are fainter and
+  further apart; then they close up in 0.4 seconds, fast at first, each note at its key when it is due.
+  The bars are named for 0.8 seconds. A key struck while the notes move is for its note or for nothing,
+  never a mistake. With reduced motion, only the name.
 - **The sentence** says what to do now, and changes only when that does (`instruction.rs`). A mistake
   is said by the key struck and the one to press, and what it keeps before what it starts again.
 - **A piano unplugged** while it is played pauses the piece: a run is never marked on keys that

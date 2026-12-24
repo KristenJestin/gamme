@@ -121,6 +121,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `score_view.rs` | The score as the play screen holds it, whole pages or a strip of one system, the notes of the hand not played fainter, bars framed or chosen by dragging over them; the cursor, the sounding notes and the judgements on their notes drawn over it every frame, or the note asked with its column; the `Playhead` the clock feeds |
 | `timeline.rs` | The notes of a piece in time, each with its hand, its measure, its engraved note and the finger written on it (from Verovio's MIDI, or a MIDI file's tracks), and where its measures start |
 | `passages.rs` | A piece cut into passages of about 4 measures, along its phrases, then joined two by two (design §4.1), pure: for the practice ladder (`ladder.rs`) |
+| `passage_change.rs` | The change from one passage repeated to the next, or to another step of the guide: when it is one, how long it shows, its name; the clock and the sound know nothing of it |
 | `coach.rs` | What leads the player up the ladder while a piece is played, pure: what the judge says handed to `ladder.rs` (its new runs, its passes over), and what to play, keep or pause of it |
 | `rail.rs` | The guide of a piece: the ladder and its coach as the play screen holds them, what is kept of them, what the page of the steps and the pause between two steps are told; what it asks of the play screen is an event |
 | `instruction.rs` | The one sentence of the play screen and the line under it, pure: what to do now, by what the screen knows |

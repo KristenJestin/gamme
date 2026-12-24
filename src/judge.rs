@@ -38,6 +38,8 @@
 //!   by the window a little after it arrived, and must not find its note missed already. When the
 //!   clock has stopped at the end of the piece, what is still owed is missed: a piece that ends
 //!   right after its last note (a MIDI file's often does) cuts that note's late window short.
+//! - **Between two passages** (`passage_change.rs`): while the notes of the next one move into place, a
+//!   key that is for no note is not judged at all; one for a note is, as anywhere.
 //! - **Early**: a key struck before the windows of the next note of that key, by no more than late is
 //!   after them (250 ms before it at most), is wrong as any other, and its note is still owed; the run
 //!   says which it was struck too early for ([`Run::early`]), for the practice sessions (`sessions.rs`).
@@ -559,7 +561,14 @@ impl Judge {
     /// A key struck at `moment` (the moment it arrived, read from the clock): the judgement of
     /// the note it was for, or wrong; none for a key the wait asks to be struck again. What time
     /// moving on to it judged comes before it in the run.
+    #[cfg(test)]
     pub fn strike(&mut self, key: u8, moment: Moment) -> Option<Judgement> {
+        self.strike_as(key, moment, false)
+    }
+
+    /// [`Judge::strike`]; none for a key that is for no note either, while one passage changes into
+    /// the next (`changing`).
+    fn strike_as(&mut self, key: u8, moment: Moment, changing: bool) -> Option<Judgement> {
         self.observe(&moment);
         let line = self.line(&moment);
         let speed = moment.speed;
@@ -597,7 +606,7 @@ impl Judge {
                     .struck
                     .iter()
                     .any(|owed| self.expected[owed.index].key == key && holds(line - owed.due));
-            return (!again).then(|| {
+            return (!again && !changing).then(|| {
                 let early = self.early_for(key, line, &moment);
                 let wrong = self.wrong(key, line, &moment);
                 let at = self.run.judgements.len() - 1;
@@ -1060,14 +1069,15 @@ impl Live {
         });
     }
 
-    /// A key from MIDI in: its judgement when it is struck while the piece plays.
-    pub fn key(&mut self, played: Played, clock: &Clock) -> Option<Judgement> {
+    /// A key from MIDI in: its judgement when it is struck while the piece plays; `changing` whether one
+    /// passage was changing into the next.
+    pub fn key(&mut self, played: Played, clock: &Clock, changing: bool) -> Option<Judgement> {
         if played.velocity == 0 || !clock.playing() {
             return None;
         }
         self.follow_loop(clock);
         self.judge
-            .strike(played.key, Self::moment(clock, played.at))
+            .strike_as(played.key, Self::moment(clock, played.at), changing)
     }
 }
 
@@ -1906,12 +1916,12 @@ mod tests {
             at: Instant::now(),
         };
         // Paused: not judged.
-        assert_eq!(live.key(key(60, 90), &clock), None);
+        assert_eq!(live.key(key(60, 90), &clock, false), None);
         clock.play();
         // Playing at 0, standing there: the first note, perfect; let go: nothing.
-        let judgement = live.key(key(60, 90), &clock).unwrap();
+        let judgement = live.key(key(60, 90), &clock, false).unwrap();
         assert_eq!(judgement.grade, Grade::Perfect);
-        assert_eq!(live.key(key(60, 0), &clock), None);
+        assert_eq!(live.key(key(60, 0), &clock, false), None);
         // At the end (the clock stops there), the note left is missed.
         let snapshot = clock.snapshot();
         clock.advance(&snapshot, 2_000_000);

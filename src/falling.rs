@@ -42,6 +42,11 @@
 //! the end of its stretch, as its sound does. Between two stretches is a seam: a line stronger than
 //! a bar's, with the name of the bar that follows, on a plate of the ground's colour where a note is
 //! under it; a second line over the first, and "Again from" in words, where the repeat starts again.
+//!
+//! One passage changes into the next ([`Guide::change`], `passage_change.rs`) on that line: past the
+//! first seam the notes are fainter and further apart, and once the piece is there they close up and
+//! get their colour back ([`Closing`]). Only their distance to the keys is stretched, so that each note
+//! still reaches its key when it is due. A passage left before its end goes down and fades.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -59,6 +64,7 @@ use crate::flash::{self, Flash, Flashes, Inks};
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights, is_black};
 use crate::meter;
+use crate::passage_change;
 use crate::practice::EARLY_MS;
 use crate::spelling::{NoteNames, Pitch};
 use crate::theme;
@@ -154,6 +160,14 @@ const STRETCHES_MOST: usize = 128;
 /// Two moments nearer than this, in ms, are one: the clock counts whole microseconds.
 const HAIR_MS: f64 = 5e-4;
 
+/// How much further than they are the notes of a passage still to come are drawn, and how much of its
+/// colour each has.
+const APART_TO_COME: f64 = 0.35;
+const SHARE_TO_COME: f32 = 0.45;
+
+/// How far the notes of a passage left go down as they fade, by the height of the area.
+const LEFT_DOWN: f32 = 0.25;
+
 /// How a bubble is laid out, in pixels.
 struct BubbleSize {
     /// Around its text: on each side, at the top, at the foot.
@@ -217,6 +231,9 @@ pub struct Guide {
     /// The bars the clock goes round, as it was given them (`Clock::set_spans`): what comes down is
     /// what it plays. None: the piece as it is written.
     pub spans: Spans,
+    /// How the passage played follows the one before. None: the bars repeated are drawn alike, and
+    /// nothing moves but as it is played.
+    pub change: Option<passage_change::Look>,
 }
 
 impl Guide {
@@ -488,6 +505,68 @@ fn bars_on(timeline: &Timeline, stretches: &[Stretch], position: f64, until: f64
         }
     }
     bars
+}
+
+/// Where what is ahead is drawn while passages follow each other: its distance to the keys stretched
+/// past the first seam, and before it for as long as the passage closes up.
+#[derive(Clone, Copy, Debug)]
+struct Closing {
+    position: f64,
+    /// From the position to the first seam, in ms.
+    seam: f64,
+    /// How many times as far as it is what is before the seam is drawn, and what is after it.
+    here: f64,
+    after: f64,
+    /// How much of its colour a note has before the seam.
+    share: f32,
+}
+
+impl Closing {
+    fn new(change: Option<passage_change::Look>, bars: &[Bar], position: f64) -> Self {
+        let first = bars.iter().find(|bar| bar.seam.is_some());
+        let seam = first.map_or(f64::INFINITY, |bar| bar.at - position);
+        // As the seam reaches the keys, `here` starts where `after` was.
+        let left = change.map_or(0., |change| change.left);
+        let still = change.is_none();
+        Self {
+            position,
+            seam,
+            here: 1. + APART_TO_COME * f64::from(left),
+            after: match still || first.is_none() {
+                true => 1.,
+                false => 1. + APART_TO_COME,
+            },
+            share: 1. - (1. - SHARE_TO_COME) * left,
+        }
+    }
+
+    /// Where the moment `ms` of the line is drawn. What has reached the keys is where it is.
+    fn drawn(&self, ms: f64) -> f64 {
+        let ahead = ms - self.position;
+        if ahead <= 0. || (self.here, self.after) == (1., 1.) {
+            return ms;
+        }
+        let past = (ahead - self.seam).max(0.);
+        self.position + (ahead - past) * self.here + past * self.after
+    }
+
+    /// The moment of the line drawn at `drawn`.
+    fn moment(&self, drawn: f64) -> f64 {
+        let ahead = drawn - self.position;
+        if ahead <= 0. || (self.here, self.after) == (1., 1.) {
+            return drawn;
+        }
+        let past = (ahead - self.seam * self.here).max(0.);
+        self.position + (ahead - past) / self.here + past / self.after
+    }
+
+    /// How much of its colour a note due in `due` ms has.
+    fn share(&self, due: f64) -> f32 {
+        match due >= self.seam - HAIR_MS && self.after > 1. {
+            true => SHARE_TO_COME,
+            false => self.share,
+        }
+    }
 }
 
 /// The judgement that shows at `now` on the note at `index`, due in `due` ms: near the keys only.
@@ -1463,7 +1542,11 @@ fn paint(
     let around = f64::from(FINGER_REACH / layout.per_ms());
     let reach = (around, ahead_ms + around);
     let (position, stretches) = unrolled(timeline, guide.spans, position, reach);
-    let bars = bars_on(timeline, &stretches, position, position + ahead_ms);
+    let mut bars = bars_on(timeline, &stretches, position, position + ahead_ms);
+    let closing = Closing::new(guide.change, &bars, position);
+    for bar in &mut bars {
+        bar.at = closing.drawn(bar.at);
+    }
     // Not the one the piece stands in: its line has gone by.
     for bar in bars.iter().skip(1) {
         if let Some(seam) = bar.seam {
@@ -1484,6 +1567,12 @@ fn paint(
         position + ahead_ms + around,
     );
     played.retain(|(_, note)| keyboard.shows(note.key));
+    // From here on they are where they are drawn; [`Closing::moment`] says when one is due.
+    for (_, note) in &mut played {
+        note.on_ms = closing.drawn(note.on_ms);
+        note.off_ms = closing.drawn(note.off_ms);
+    }
+    let due = |note: &Note| closing.moment(note.on_ms) - position;
     let quiet = |note: &Note| guide.quiet == Some(note.hand);
     let mut sounding: [Option<Hand>; 128] = [None; 128];
     for (_, note) in &played {
@@ -1509,8 +1598,7 @@ fn paint(
         }
     }
     let again = stretches.len() > 1;
-    let flash_on =
-        |index: usize, note: &Note| judged(shown.flashes, index, note.on_ms - position, again, now);
+    let flash_on = |index: usize, note: &Note| judged(shown.flashes, index, due(note), again, now);
     // A note's colour, its judgement flashing on it while it is near the keys.
     let color_of = |index: usize, note: &Note| {
         let color = Look::hand(note.hand, is_black(note.key));
@@ -1521,8 +1609,9 @@ fn paint(
     };
     // How a note shows: whole as its judgement flashes on it.
     let shows = |index: usize, note: &Note| {
-        let due = note.on_ms - position;
+        let due = due(note);
         let mut shows = aid::shows(shown.strength, due, LOOKAHEAD_MS);
+        shows.color *= closing.share(due);
         if shows.cover > 0.
             && let Some(f) = flash_on(index, note)
         {
@@ -1540,6 +1629,33 @@ fn paint(
         true => mix(look.ground, color, shows.color),
         false => color,
     };
+    // The passage left for this one goes, under its notes: it is not to be played any more.
+    if let Some(change) = guide.change
+        && let Some((spans, stood)) = change.from
+    {
+        let gone = 1. - change.left;
+        let (stood, stretches) = unrolled(timeline, spans, stood, (0., ahead_ms));
+        let left = notes_on(timeline, &stretches, stood, stood + ahead_ms);
+        for (_, note) in left.iter().filter(|(_, note)| keyboard.shows(note.key)) {
+            let Some(rect) = layout.note(note.key, note.on_ms, note.off_ms, stood) else {
+                continue;
+            };
+            let top = rect.y + gone * LEFT_DOWN * layout.area;
+            let foot = (top + rect.h).min(layout.area);
+            let shows = aid::shows(shown.strength, note.on_ms - stood, LOOKAHEAD_MS);
+            if foot <= top || shows.cover <= 0. {
+                continue;
+            }
+            let color = Look::hand(note.hand, is_black(note.key));
+            let share = match quiet(note) {
+                true => shows.color * QUIET,
+                false => shows.color,
+            };
+            let fill = quiet_fill(look.ground, color, share).opacity(shows.cover * change.left);
+            let rect = Rect::new(rect.x, top, rect.w, foot - top);
+            put(Shape::round(rect, NOTE_ROUND, fill), window);
+        }
+    }
     // Those a bar's name could be over.
     let mut low: Vec<Low> = Vec::new();
     let labelled = guide.bars.is_some() && shown.strength > 0.;
@@ -1926,11 +2042,11 @@ mod tests {
     };
 
     use super::{
-        APART, BUBBLE_UP, Bubble, Guide, KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout,
-        Lettered, Look, NAME_LIT, NAME_TEXT, PLATES, QUIET, Rect, STRETCHES_MOST, Said, Seam,
-        Stretch, WRITTEN, Written, bars_on, beam_fill, faded, falling, judged, key_fill,
-        lit_from_above, note_fill, notes_on, quiet_fill, unrolled, word_place, word_tall,
-        word_under,
+        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Guide, KEY_CONTRAST, LABEL_LEFT,
+        LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT, NAME_TEXT, PLATES, QUIET, Rect,
+        SHARE_TO_COME, STRETCHES_MOST, Said, Seam, Stretch, WRITTEN, Written, bars_on, beam_fill,
+        faded, falling, judged, key_fill, lit_from_above, note_fill, notes_on, quiet_fill,
+        unrolled, word_place, word_tall, word_under,
     };
     use crate::aid;
     use crate::clock::{Clock, Spans};
@@ -1941,6 +2057,7 @@ mod tests {
     use crate::keyboard::{Keyboard, Lights, is_black};
     use crate::midi_in::{MidiIn, Played};
     use crate::midi_out::testing::FakePorts;
+    use crate::passage_change;
     use crate::play_screen::{Opening, PlayScreen, View};
     use crate::practice::{Chords, Playing};
     use crate::score::Score;
@@ -3197,6 +3314,108 @@ mod tests {
         let piece = (piece, Keyboard::fit(48, 71), 1_300.);
         let [drawn] = guided(cx, piece, None, (560., 500.), [guide]);
         assert_eq!(drawn.says(), ["Again from bar 2"; 4]);
+    }
+
+    /// How much of the move is `left`, the passage before played to its end.
+    fn moving(left: f32) -> Option<passage_change::Look> {
+        Some(passage_change::Look { left, from: None })
+    }
+
+    #[test]
+    fn the_notes_to_come_go_on_from_where_they_were_as_the_piece_reaches_them() {
+        let seam = |at| Bar {
+            measure: 5,
+            at,
+            seam: Some(Seam::On),
+        };
+        let before = Closing::new(moving(0.), &[seam(2_000.)], 1_999.999);
+        let after = Closing::new(moving(1.), &[seam(3_000.)], 2_000.);
+        for ms in [2_000., 2_400., 3_000., 3_700.] {
+            let apart = (before.drawn(ms) - 1_999.999) - (after.drawn(ms) - 2_000.);
+            assert!(apart.abs() < 0.01, "{ms}: {apart}");
+            assert!((after.moment(after.drawn(ms)) - ms).abs() < 1e-6);
+            assert!(before.share(ms - 1_999.999) == SHARE_TO_COME);
+            assert_eq!(after.share(ms - 2_000.), SHARE_TO_COME);
+        }
+        // Each at its key when it is due, however much of the move is left.
+        for left in [1., 0.5, 0.] {
+            let closing = Closing::new(moving(left), &[seam(3_000.)], 2_000.);
+            assert_eq!(closing.drawn(2_000.), 2_000.);
+            assert_eq!(closing.drawn(1_800.), 1_800.);
+        }
+    }
+
+    /// The second bar then the sixth, over and over, a note on the first beat of each; the piece at the
+    /// start of the second.
+    fn two_passages(bars: u32) -> (Timeline, Keyboard, f64) {
+        let notes = vec![note(60, 1_000., 1_400.), note(64, 5_100., 5_400.)];
+        let starts = (0..bars).map(|bar| f64::from(bar) * 1_000.).collect();
+        let piece = Timeline::new(notes, starts, f64::from(bars) * 1_000.);
+        (piece, Keyboard::fit(48, 71), 1_000.)
+    }
+
+    fn changing(change: Option<passage_change::Look>) -> Guide {
+        Guide {
+            spans: Spans::of([(1, 1), (5, 5)]),
+            change,
+            ..Guide::default()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_passage_to_come_is_fainter_and_further_and_closes_up_once_it_is_there(
+        cx: &mut TestAppContext,
+    ) {
+        let guides = [None, moving(0.), moving(1.)].map(changing);
+        let [still, before, comes] = guided(cx, two_passages(16), None, (560., 500.), guides);
+        let (accent, layout) = (hex(theme::ACCENT), roomy());
+        let whole = note_fill(accent);
+        let ground = Look::of(&theme::nocturne(Shade::Dark)).ground;
+        let faint = note_fill(mix(ground, accent, SHARE_TO_COME));
+        // The passage played is as it is, the next one drawn further.
+        let last = |rects: Vec<Rect>| *rects.last().expect("a note");
+        let played = last(still.rects(whole));
+        assert_eq!(before.rects(whole), [played]);
+        let far = |ms: f64| 2_000. + ms * (1. + APART_TO_COME);
+        let next = layout.note(64, far(100.), far(400.), 1_000.).unwrap();
+        assert_eq!(last(before.rects(faint)), next);
+        // As it comes all of it is faint, and its first note at its key all the same.
+        assert!(comes.rects(whole).is_empty());
+        let first = last(comes.rects(faint));
+        assert_eq!(first.y + first.h, played.y + played.h);
+        assert!(first.y < played.y);
+    }
+
+    #[gpui_kit::test]
+    fn a_passage_left_for_another_goes_down_and_fades(cx: &mut TestAppContext) {
+        let left = |left| passage_change::Look {
+            left,
+            from: Some((Spans::of([(5, 5)]), 5_000.)),
+        };
+        let guides = [moving(0.5), Some(left(0.5)), Some(left(0.1))].map(changing);
+        let [none, half, late] = guided(cx, two_passages(16), None, (560., 500.), guides);
+        let gone = |drawn: &Drawn, left: f32| {
+            let fill = note_fill(hex(theme::ACCENT)).opacity(left);
+            drawn.rects(fill)
+        };
+        assert!(gone(&none, 0.5).is_empty());
+        let (half, late) = (gone(&half, 0.5), gone(&late, 0.1));
+        assert!(!half.is_empty() && !late.is_empty());
+        assert!(late[0].y > half[0].y, "{half:?} {late:?}");
+        let area = roomy().area;
+        assert!(half.iter().chain(&late).all(|rect| rect.y + rect.h <= area));
+    }
+
+    #[gpui_kit::test]
+    fn a_change_costs_no_more_in_a_long_piece(cx: &mut TestAppContext) {
+        let look = passage_change::Look {
+            left: 0.5,
+            from: Some((Spans::of([(5, 5)]), 5_000.)),
+        };
+        let guide = || [changing(Some(look))];
+        let [short] = guided(cx, two_passages(16), None, (560., 500.), guide());
+        let [long] = guided(cx, two_passages(800), None, (560., 500.), guide());
+        assert_eq!(short.quads.len(), long.quads.len());
     }
 
     #[test]
