@@ -4528,10 +4528,16 @@ mod tests {
             let k = wide / score.page_size(cursor.page).0;
 
             let line = self.bounds("score-cursor");
+            // The whole system, and 4 px past it at each end.
             let over = f32::from(line.top()) - (top + cursor.top * k);
             assert!(
-                (over + 14.).abs() < 1.,
+                (over + 4.).abs() < 1.,
                 "{line:?} starts {over} from its system"
+            );
+            let under = f32::from(line.bottom()) - (top + cursor.bottom * k);
+            assert!(
+                (under - 4.).abs() < 1.,
+                "{line:?} ends {under} from its system"
             );
             // The score has the left edge of a head, the cursor stands on its middle: half a head
             // after it, which is a few pixels.
@@ -6963,8 +6969,8 @@ mod tests {
                 table.clock().seek_ms(duration * share);
                 table.settle();
                 let (line, view) = (table.bounds("score-cursor"), table.bounds("score-scroll"));
-                // The cursor goes 14 px past its system at each end.
-                let over = px(14.);
+                // The cursor goes 4 px past its system at each end.
+                let over = px(4.);
                 let whole =
                     line.top() + over >= view.top() && line.bottom() - over <= view.bottom();
                 assert!(whole, "{width}, {share}: {line:?} in {view:?}");
