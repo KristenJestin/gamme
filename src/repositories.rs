@@ -551,14 +551,6 @@ impl Repositories {
             let mut repository = repository.clone();
             if let Some(kept) = kept {
                 repository.replaced = self.replaced(&kept, &found.list);
-                // Before the list, which tells them no more once it is replaced; those it has no more
-                // go after it.
-                let mut replaced = kept.replaced.clone();
-                replaced.extend(repository.replaced.clone());
-                if replaced != kept.replaced {
-                    self.write_about(&Repository { replaced, ..kept })
-                        .map_err(|error| ListError::Disk(error.to_string()))?;
-                }
             }
             self.keep(repository, &found)?
         };
@@ -1201,7 +1193,8 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
@@ -1361,6 +1354,152 @@ mod tests {
             .download(&read, &read.entries()[0], &cancel)
             .unwrap();
         assert_eq!(back.id, piece.id, "it came without what was learned");
+    }
+
+    /// A file of the player's, imported and begun.
+    fn begin(world: &World, bytes: &[u8]) -> Piece {
+        let file = world.home.path().join("mine.musicxml");
+        fs::write(&file, bytes).unwrap();
+        let piece = world.library().import(&file).unwrap();
+        world.store().pass_step(&piece.id, "1-4", 0).unwrap();
+        piece
+    }
+
+    #[test]
+    fn a_second_begun_file_does_not_take_the_link_of_the_first() {
+        // The second one is still here once its list replaces it, or removed like the first.
+        for here in [true, false] {
+            let world = World::new();
+            world.publish(ADDRESS, &[("1", &score("One"))]);
+            let mut read = world.add();
+            let first = begin(&world, &score("One"));
+            world.library().remove(&first.id).unwrap();
+            let cancel = Cancel::default();
+            let mut replace = |bytes: &[u8]| {
+                world.publish(ADDRESS, &[("1", bytes)]);
+                read = world.repositories.refresh(&read, &cancel).unwrap();
+                read.clone()
+            };
+            replace(&score("One again"));
+            let second = begin(&world, &score("One again"));
+            let read = replace(&score("One once more"));
+            if !here {
+                world.library().remove(&second.id).unwrap();
+            }
+            let entry = &read.entries()[0];
+            let back = world.repositories.download(&read, entry, &cancel).unwrap();
+            let wanted = if here { &first } else { &second };
+            assert_eq!(back.id, wanted.id, "the link is lost, still here: {here}");
+        }
+    }
+
+    /// One finds nobody and notes it, while the other keeps a new list, between what the first reads
+    /// and what it writes: its list is a pipe, which holds it there.
+    #[test]
+    fn two_gammes_reading_a_list_at_once_keep_what_it_replaced() {
+        let one = score("One");
+        let begun = library::id_of(&library::sum(&one));
+        let cancel = Cancel::default();
+        let start = || {
+            let world = World::new();
+            world.store().pass_step(&begun, "1-4", 0).unwrap();
+            world.publish(ADDRESS, &[("1", &one)]);
+            let repository = world.add();
+            let folder = world.repositories.root.join(&repository.id);
+            (world, repository, folder)
+        };
+        // What the other Gamme writes, made elsewhere.
+        let (other, repository, folder) = start();
+        other.publish(ADDRESS, &[("1", &score("One again"))]);
+        other.repositories.refresh(&repository, &cancel).unwrap();
+        let [about, list] = [ABOUT, KEPT_LIST].map(|name| fs::read(folder.join(name)).unwrap());
+
+        let (world, repository, folder) = start();
+        world.lose_network();
+        let pipe = folder.join(KEPT_LIST);
+        let first = fs::read(&pipe).unwrap();
+        fs::remove_file(&pipe).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let write = || {
+            config::write_private(&folder, ABOUT, &about).unwrap();
+            config::write_private(&folder, KEPT_LIST, &list).unwrap();
+        };
+        std::thread::scope(|scope| {
+            let reading = scope.spawn(|| {
+                let read = world.repositories.refresh(&repository, &cancel);
+                // Should it not have read its list, nothing is left waiting for it.
+                let end = fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&pipe);
+                (read, end)
+            });
+            // Open once the first Gamme reads its list: it has read the rest.
+            let mut held = fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+            // As another process would: a lock of its own.
+            let turn = fs::File::open(&world.repositories.root).unwrap();
+            let waits = turn.try_lock().is_err();
+            if !waits {
+                write();
+                turn.unlock().unwrap();
+            }
+            held.write_all(&first).unwrap();
+            drop(held);
+            reading.join().unwrap().0.unwrap_err();
+            if waits {
+                write();
+            }
+        });
+        let kept = world.repositories.list().remove(1);
+        assert_eq!(kept.entries()[0].sha256, library::sum(&score("One again")));
+        let link = BTreeMap::from([("1".to_owned(), begun)]);
+        assert_eq!(kept.replaced, link, "the other Gamme's link is lost");
+    }
+
+    #[test]
+    fn a_list_is_not_kept_while_another_gamme_keeps_one() {
+        let mut world = World::new();
+        let soon = Duration::from_millis(100);
+        world.repositories.library = world.library().clone().waiting(soon);
+        world.publish(ADDRESS, &[("1", &score("One"))]);
+        let repository = world.add();
+        world.publish(ADDRESS, &[("1", &score("One again"))]);
+        let before = world.files();
+        let other = fs::File::open(&world.repositories.root).unwrap();
+        other.lock().unwrap();
+        let cancel = Cancel::default();
+        let read = world.repositories.refresh(&repository, &cancel);
+        let after = world.files();
+        other.unlock().unwrap();
+        assert!(after == before, "it did not wait for its turn: {read:?}");
+        read.unwrap_err();
+        world.repositories.refresh(&repository, &cancel).unwrap();
+    }
+
+    /// What it replaced is written before the list that tells it no more: whichever of the two cannot
+    /// be written, the next reading finds it.
+    #[test]
+    fn a_list_half_kept_loses_no_link() {
+        for stuck in [ABOUT, KEPT_LIST] {
+            let world = World::new();
+            let begun = library::id_of(&library::sum(&score("One")));
+            world.store().pass_step(&begun, "1-4", 0).unwrap();
+            world.publish(ADDRESS, &[("1", &score("One"))]);
+            let repository = world.add();
+            world.publish(ADDRESS, &[("1", &score("One again"))]);
+            // A folder has the name of the file written beside it first.
+            let folder = world.repositories.root.join(&repository.id);
+            let beside = folder.join(format!("{stuck}.{}.tmp", std::process::id()));
+            fs::create_dir(&beside).unwrap();
+            let cancel = Cancel::default();
+            let half = world.repositories.refresh(&repository, &cancel);
+            half.unwrap_err();
+            fs::remove_dir(&beside).unwrap();
+            let read = world.repositories.refresh(&repository, &cancel).unwrap();
+            let link = BTreeMap::from([("1".to_owned(), begun)]);
+            assert_eq!(read.replaced, link, "lost as {stuck} is not written");
+        }
     }
 
     /// Only a list that was read says that a piece is no longer in it: one never read, that cannot be
