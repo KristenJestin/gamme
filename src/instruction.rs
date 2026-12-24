@@ -226,6 +226,22 @@ fn put(now: &Now, first: bool) -> Option<(Vec<(String, Ink)>, String)> {
     }
 }
 
+/// The same in one line, under a title that says something else: short enough to stay clear of the
+/// points beside it in the lowest window.
+fn put_in_a_line(now: &Now) -> Option<String> {
+    let (title, line) = put(now, false)?;
+    let title: String = title.into_iter().map(|(words, _)| words).collect();
+    Some(match now.put.as_slice() {
+        [one] if one.neighbours => format!(
+            "{title}. Then one finger on each white key, up to your {} on {}.",
+            finger_alone(one.high.0),
+            one.high.1
+        ),
+        [_] => format!("{title}. Then the others as the hand shows."),
+        _ => line,
+    })
+}
+
 /// `word` as a sentence starts with it.
 fn run_on(word: &str) -> String {
     let mut letters = word.chars();
@@ -435,14 +451,10 @@ fn said_of_the_guide(now: &Now, guided: &Guided) -> Said {
         )
     } else if !guided.waits || now.keys.is_empty() {
         let title = vec![plain(format!("Play along, {}", hands(now.playing)))];
-        let place = put(now, false).filter(|_| !now.plays);
+        let place = put_in_a_line(now).filter(|_| !now.plays);
         let line = match (&guided.fault, guided.fades) {
             (Some(fault), _) => format!("{fault}. Your points stay. The 3 tries start again."),
-            _ if place.is_some() => {
-                let (title, line) = place.unwrap_or_default();
-                let title: String = title.into_iter().map(|(words, _)| words).collect();
-                format!("{title}. {line}")
-            }
+            _ if place.is_some() => place.unwrap_or_default(),
             (None, true) => "The music no longer waits. The falling notes fade.".to_owned(),
             (None, false) => "The music no longer waits.".to_owned(),
         };
@@ -510,12 +522,11 @@ fn chosen(now: &Now) -> Said {
         true => "The computer plays the other hand.",
         false => goes_on,
     };
-    let place = put(now, false).filter(|_| !now.plays && now.wrong.is_none());
-    if let (Some((words, line)), None) = (place, &now.fault) {
-        let words: String = words.into_iter().map(|(words, _)| words).collect();
+    let place = put_in_a_line(now).filter(|_| !now.plays && now.wrong.is_none());
+    if let (Some(line), None) = (place, &now.fault) {
         return Said {
             title,
-            line: format!("{words}. {line}"),
+            line,
             connect: false,
         };
     }

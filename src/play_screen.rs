@@ -10344,7 +10344,11 @@ mod tests {
             .update(table.cx, |screen, _| screen.config = Some(folder));
         table.settle();
         let (tips, plates) = hands_written();
-        assert_eq!(tips.len(), 5, "the hand is there: {tips:?}");
+        // Not all five: a finger pushed off its key by the one on D sharp has no number.
+        assert!(
+            tips.contains(&(Hand::Right, 1)),
+            "the hand is there: {tips:?}"
+        );
         let with_suggestions = fingers_written();
         assert!(plates > 0, "the score writes some");
         for shown in [false, true] {
@@ -10390,6 +10394,22 @@ mod tests {
             let (tips, _) = hands_written();
             let has = |hand| tips.iter().any(|(of, _)| *of == hand);
             assert_eq!((has(Hand::Right), has(Hand::Left)), (right, left), "{id}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn where_the_hands_go_is_said_clear_of_the_points(cx: &mut TestAppContext) {
+        let mut table = Table::open_on(cx, &[], true, piece_in_parts(4));
+        table.click("rail-leave");
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            for id in ["transport-hands-right", "transport-hands-both"] {
+                table.click(id);
+                let line = table.label("play-line");
+                assert!(line.contains(" on ") && line.contains("Then "), "{line}");
+                let (said, points) = (table.bounds("play-line"), table.bounds("play-points"));
+                assert!(said.left() > points.right(), "{width}: {said:?} {points:?}");
+            }
         }
     }
 
@@ -10627,7 +10647,8 @@ mod tests {
         assert_eq!(table.played(), (Playing::Both, 100, None));
         assert_eq!(table.label("play-sentence"), "You play both hands");
         let line = table.label("play-line");
-        assert!(line.starts_with("Put both hands on their keys."), "{line}");
+        assert!(line.starts_with("Left "), "{line}");
+        assert!(line.ends_with("as the hands show."), "{line}");
         table.show_the_hands(false);
         assert!(table.label("play-line").starts_with("Press Start."));
         table.show_the_hands(true);
