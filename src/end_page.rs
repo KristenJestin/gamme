@@ -708,6 +708,7 @@ impl RenderOnce for EndPage {
             .size_full()
             .occlude()
             .bg(p.bg)
+            .overflow_y_scroll()
             .child(
                 div()
                     .min_h_full()
