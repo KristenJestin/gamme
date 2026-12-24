@@ -1208,4 +1208,59 @@ mod tests {
             "at least {least:?} %, found {percents:?}"
         );
     }
+
+    /// `score` with each tempo `times` as fast.
+    fn at_speed(score: &str, times: f64) -> String {
+        let mut parts = score.split("tempo=\"");
+        let mut out = parts.next().unwrap().to_string();
+        for part in parts {
+            let (tempo, rest) = part.split_once('"').unwrap();
+            let tempo = tempo.parse::<f64>().unwrap() * times;
+            out += &format!("tempo=\"{tempo}\"{rest}");
+        }
+        out
+    }
+
+    #[test]
+    fn dump_the_notes() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let mut out = std::io::stderr();
+        for name in TUNED_ON.iter().chain(&KEPT_APART).chain([&HEAVIEST]) {
+            let bytes = std::fs::read(here("pieces/scores").join(name)).unwrap();
+            let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+            let score = String::from_utf8(score).unwrap();
+            for times in [1., 0.5, 0.8, 1.5, 2.] {
+                if times != 1. && (!score.contains("tempo=\"") || *name == HEAVIEST) {
+                    continue;
+                }
+                let engraved = engraver
+                    .engrave_score(Kind::MusicXml, at_speed(&score, times))
+                    .unwrap();
+                let timeline =
+                    Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                        .unwrap()
+                        .with_fingers(&engraved.fingers);
+                let hidden = suggested(timeline.notes());
+                writeln!(out, "\nDUMP {name} {times}").unwrap();
+                for (chunk, notes) in timeline.notes().chunks(20).enumerate() {
+                    let mut line = String::from("NOTES");
+                    for (index, note) in notes.iter().enumerate() {
+                        line += &format!(
+                            " {},{},{},{},{},{},{},{}",
+                            note.key,
+                            note.on_ms,
+                            note.off_ms,
+                            u8::from(note.hand == Hand::Left),
+                            note.element.map_or(-1, i64::from),
+                            note.measure,
+                            timeline.finger(note).unwrap_or(0),
+                            hidden.finger(chunk * 20 + index).map_or(0, Finger::number),
+                        );
+                    }
+                    writeln!(out, "{line}").unwrap();
+                }
+            }
+        }
+    }
 }
