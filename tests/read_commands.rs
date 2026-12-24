@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -98,6 +98,8 @@ impl Home {
             .env_clear()
             // No other program is found: none that would reach the network either.
             .env("PATH", "")
+            // Nor a session: no bus and no runtime folder are named, and no temporary folder is there.
+            .env("TMPDIR", "/nowhere")
             .env("TZ", "UTC")
             .env("HOME", self.0.path().join("home"))
             .env("XDG_STATE_HOME", self.0.path().join("state"))
@@ -776,6 +778,58 @@ fn what_a_crash_left_to_repair_is_left_as_it_is() {
     let here = pieces.as_array().unwrap().iter();
     let here: Vec<_> = here.filter(|piece| piece["downloaded"] == true).collect();
     assert_eq!(here.len(), 1, "the piece is not put back");
+}
+
+/// Takes from `folder`, and all that is in it, the right to be written, or gives it back.
+fn allow_writes(folder: &Path, allowed: bool) {
+    let mode = |mode: u32| fs::Permissions::from_mode(if allowed { mode | 0o200 } else { mode });
+    fs::set_permissions(folder, mode(0o500)).unwrap();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        match path.is_dir() {
+            true => allow_writes(&path, allowed),
+            false => fs::set_permissions(&path, mode(0o400)).unwrap(),
+        }
+    }
+}
+
+/// As a program that is confined runs them: no session of the desktop, and nowhere to write.
+#[test]
+fn the_commands_need_nothing_to_write_nor_a_session() {
+    let home = Home::new();
+    home.library();
+    long_song(&home);
+    home.engraved_once();
+    home.session(SONG, NEW_YEAR);
+    days_kept(
+        &home,
+        json!({"2026-01-01": {"ms": 600_000, "goal": 10}}),
+        NEW_YEAR,
+    );
+    home.write("config/gamme/settings.json", r#"{"touch": "heavy"}"#);
+    allow_writes(home.0.path(), false);
+    let refused = fs::write(home.0.path().join("data/gamme/any"), "x");
+    assert!(refused.is_err(), "it can be written: nothing is tested");
+
+    let session = session_name(SONG, NEW_YEAR);
+    let shown: [&[&str]; 3] = [
+        &["pieces", "show", SONG],
+        &["progress", "show", SONG],
+        &["sessions", "show", &session],
+    ];
+    for command in LISTS.into_iter().chain(shown) {
+        home.text(command);
+        home.json(command);
+    }
+    let progress = &home.json(&["progress", "show", SONG])["progress"];
+    assert_eq!(progress["parts"]["learned"], 2, "the score is engraved");
+    let settings = &home.json(&["settings"])["settings"];
+    assert_eq!(settings["touch"], "heavy");
+    let history = home.json(&["history"]);
+    assert_eq!(only(&history, "session")["session"], session);
+    only(&history, "day");
+    // For the folder to be removed.
+    allow_writes(home.0.path(), true);
 }
 
 /// What the library says of a file is not what decides whether it is engraved.

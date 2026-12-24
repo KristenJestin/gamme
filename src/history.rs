@@ -298,6 +298,24 @@ mod tests {
     }
 
     #[test]
+    fn whether_a_session_is_recorded_is_not_told_when_the_locks_are_not_seen() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("1767200000000-77-0.jsonl");
+        fs::write(&path, "").unwrap();
+        let inode = fs::metadata(&path).unwrap().ino();
+        let ours = HashSet::from([(inode, 77)]);
+        for (held, all, told) in [
+            (None, true, None),
+            (Some(HashSet::new()), false, None),
+            (Some(HashSet::new()), true, Some(false)),
+            (Some(ours.clone()), true, Some(true)),
+            (Some(ours), false, Some(true)),
+        ] {
+            assert_eq!(Locks { held, all }.is_recording(&path), told);
+        }
+    }
+
+    #[test]
     fn a_run_is_of_a_session_only_when_no_other_may_have_it() {
         let span = |name: &str, from: u64, to: u64| Span {
             name: name.to_owned(),
