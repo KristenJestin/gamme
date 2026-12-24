@@ -141,6 +141,12 @@ impl PieceDialogs {
         Some(key.clone())
     }
 
+    /// Whether one of its menus or dialogs is open: the keys are its own.
+    pub fn is_open(&self, cx: &App) -> bool {
+        let menus = self.menus.borrow();
+        self.about.1 || self.removal.1 || menus.values().any(|menu| menu.read(cx).is_open())
+    }
+
     fn menu(
         this: &Entity<Self>,
         name: String,

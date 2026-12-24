@@ -129,6 +129,8 @@ enum Then {
     Nothing,
     Play,
     Listen,
+    /// Heard from its list (`listening.rs`), which looks for it and says what came of it.
+    Hear,
 }
 
 /// What the library and the repositories hold, read together.
@@ -204,6 +206,8 @@ pub struct Shelf {
     fetches: HashMap<Place, Fetch>,
     /// The way to stop a piece downloaded alone.
     alone: HashMap<Place, Cancel>,
+    /// What each of these is for, as asked last.
+    thens: HashMap<Place, Then>,
     pub job: Option<Job>,
     /// The repositories whose list is being read.
     reading: HashSet<String>,
@@ -307,6 +311,7 @@ impl Shelf {
             changes: 0,
             fetches: HashMap::new(),
             alone: HashMap::new(),
+            thens: HashMap::new(),
             job: None,
             reading: HashSet::new(),
             unread: HashSet::new(),
@@ -699,6 +704,11 @@ impl Shelf {
         self.open_to(place, Then::Listen, cx);
     }
 
+    /// Downloads the piece of a row, which is not here, to be heard from its list: no page opens.
+    pub fn fetch_to_hear(&mut self, place: &Place, cx: &mut Context<Self>) {
+        self.download_to(place, Then::Hear, cx);
+    }
+
     fn open_to(&mut self, place: &Place, then: Then, cx: &mut Context<Self>) {
         let Some(row) = self.rows.iter().find(|row| &row.place == place) else {
             return;
@@ -711,7 +721,7 @@ impl Shelf {
 
     fn go_on(&mut self, id: &str, then: Then, cx: &mut Context<Self>) {
         match then {
-            Then::Nothing => {}
+            Then::Nothing | Then::Hear => {}
             Then::Play => self.play(id, cx),
             Then::Listen => self.listen(id, 0., cx),
         }
@@ -742,6 +752,13 @@ impl Shelf {
         };
         // One that was stopped, and has not ended, would take this one's place in `alone`.
         if self.busy(place) || self.alone.contains_key(place) {
+            // On its way to be opened or heard, it is for what was asked last.
+            if then != Then::Nothing
+                && let Some(asked) = self.thens.get_mut(place)
+                && *asked != Then::Nothing
+            {
+                *asked = then;
+            }
             return;
         }
         // Asked for again since it was removed, it is one to try again.
@@ -754,6 +771,7 @@ impl Shelf {
         let cancel = Cancel::default();
         self.fetches.insert(place.clone(), Fetch::Getting);
         self.alone.insert(place.clone(), cancel.clone());
+        self.thens.insert(place.clone(), then);
         cx.notify();
         let place = place.clone();
         cx.spawn(async move |this, cx| {
@@ -765,6 +783,7 @@ impl Shelf {
             this.update(cx, |this, cx| {
                 this.alone.remove(&place);
                 this.fetches.remove(&place);
+                let then = this.thens.remove(&place).unwrap_or(then);
                 match got {
                     Ok(piece) => {
                         let id = piece.id.clone();
@@ -781,12 +800,15 @@ impl Shelf {
                     Err(PieceError::Web(web::Error::Cancelled) | PieceError::Removed) => {}
                     Err(error) => {
                         this.fetches.insert(place, Fetch::Failed(error.to_string()));
-                        toast(
-                            Toast::failure("Not downloaded: ")
-                                .quoted_title(&title)
-                                .detail(said(&error)),
-                            cx,
-                        );
+                        // Its row says it.
+                        if then != Then::Hear {
+                            toast(
+                                Toast::failure("Not downloaded: ")
+                                    .quoted_title(&title)
+                                    .detail(said(&error)),
+                                cx,
+                            );
+                        }
                     }
                 }
                 cx.notify();

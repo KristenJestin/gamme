@@ -55,6 +55,12 @@ advanced. After the levels, **Your pieces** has those you played, the files you 
 level, the last played first; it is there when you have one. A piece is once in each list. A click on a piece opens its page, downloaded first if it is not here. Beside it is what you did of it:
 its stars and what earned them, or how many of its parts you have learned.
 
+**The play button** of a piece plays it from its start, both hands at full speed, and the page stays: the
+same button stops it, and another piece takes its place. One that is not here is downloaded first; if it
+cannot be heard, its row says why. It stops when you open a piece, show another level, leave the page or
+close the window. Nothing of it counts: no run, no star, no time for the daily goal, nothing recorded. **Tab** goes from
+one of these buttons to the next, **Shift+Tab** back, **Enter** or **Space** presses it.
+
 **Add my own music** adds a file, chosen or dropped on the window: MusicXML (`.mxl`,
 `.musicxml`) and MEI are engraved, MIDI (`.mid`, `.midi`) has falling notes only. The file is
 copied, with its title and composer, into `$XDG_DATA_HOME/gamme/library` (`~/.local/share/gamme/library`

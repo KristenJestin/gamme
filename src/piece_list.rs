@@ -6,6 +6,9 @@
 //! menu (`shelf_view.rs`), which takes the place of its arrow under the pointer, and opens on a right
 //! click too.
 //!
+//! On "Choose a piece", each has a button that plays it from there (`listening.rs`). The kit's buttons
+//! have no keyboard: these have theirs, and the page goes from one to the next with Tab.
+//!
 //! A list may be of a thousand pieces: [`PieceGrid`] makes and draws only those in view. It scrolls
 //! with its page and has no scroll of its own, so where it stands in the view is only known once the
 //! page is laid out, and that is when they are chosen. They are all as high as each other.
@@ -13,12 +16,12 @@
 //! How many parts of a piece are learned is read from its file (`learning.rs`), which is slow: only
 //! for those that were in view, and never while a piece opens.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_design_system::{
-    Icon, Type as _, hoverable, icon, palette, space, tipped, tipped_when_cut,
+    Button, Icon, Type as _, hoverable, icon, palette, space, tipped, tipped_when_cut,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -26,6 +29,7 @@ use gpui_kit::*;
 use crate::display::{self, Display as _, surface};
 use crate::learning::{Learning, Standing, Wanted};
 use crate::library::Piece;
+use crate::listening::{Listening, Says};
 use crate::repository::LEVELS;
 use crate::run_end::star_icons;
 use crate::shelf::{Fetch, Listen, Play, Row, Shelf, Stand};
@@ -233,9 +237,25 @@ fn done(played: bool, stars: u8, standing: Option<&Standing>) -> Option<String> 
 struct Said {
     stars: u8,
     words: Option<String>,
-    /// Why it did not arrive.
+    /// Why it did not arrive, or cannot be heard.
     failed: Option<String>,
+    /// Whether that is said under its title too: the player asked to hear it.
+    asked: bool,
 }
+
+/// What a page has whose pieces are heard from their list.
+struct ByEar {
+    listening: Entity<Listening>,
+    /// The keyboard of each piece's button, by the piece's name.
+    buttons: RefCell<HashMap<String, FocusHandle>>,
+    /// The page's, which brings into view the button the keyboard goes to.
+    scroll: ScrollHandle,
+    /// Where the card starts in the page, scrolled to its top.
+    top: Rc<Cell<Pixels>>,
+}
+
+/// How far from the edges of the window the keyboard brings a piece.
+const CLEAR: Pixels = px(12.);
 
 /// What the lists of a page share: their menus and dialogs, and where the player stands in their
 /// pieces.
@@ -248,6 +268,7 @@ pub struct Pieces {
     /// Those just drawn whose parts are not known. Not written through the entity: they are drawn while
     /// the page is laid out.
     unread: RefCell<Vec<String>>,
+    by_ear: Option<ByEar>,
 }
 
 impl Pieces {
@@ -265,7 +286,65 @@ impl Pieces {
             learning,
             asked: Vec::new(),
             unread: RefCell::default(),
+            by_ear: None,
         }
+    }
+
+    /// The same, each piece with a button that has `listening` play it, on the page `scroll` moves.
+    pub fn heard_by(
+        mut self,
+        listening: Entity<Listening>,
+        scroll: ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&listening, |_, _, cx| cx.notify()).detach();
+        self.by_ear = Some(ByEar {
+            listening,
+            buttons: RefCell::default(),
+            scroll,
+            top: Rc::default(),
+        });
+        self
+    }
+
+    /// The piece whose button that plays it has the keyboard, by its name.
+    pub fn focused(&self, window: &Window) -> Option<String> {
+        let buttons = self.by_ear.as_ref()?.buttons.borrow();
+        let (name, _) = buttons.iter().find(|(_, focus)| focus.is_focused(window))?;
+        Some(name.clone())
+    }
+
+    /// The keyboard goes to the button of the next of `items`, or of the one before, which comes into
+    /// view; from elsewhere, to the first in view. False past the last one, or where there is none.
+    pub fn step(&self, items: &[Item], back: bool, window: &mut Window, cx: &mut App) -> bool {
+        let Some(by_ear) = self.by_ear.as_ref().filter(|_| !items.is_empty()) else {
+            return false;
+        };
+        let last = items.len() - 1;
+        let columns = columns(items.len(), window);
+        let (top, offset) = (by_ear.top.get(), by_ear.scroll.offset());
+        let at = self
+            .focused(window)
+            .and_then(|name| items.iter().position(|item| item.name() == name));
+        let next = match (at, back) {
+            (Some(at), true) => at.checked_sub(1),
+            (Some(at), false) => Some(at + 1).filter(|at| *at <= last),
+            (None, true) => Some(last),
+            (None, false) => {
+                let above = f32::from(-(top + offset.y)) / HIGH;
+                Some((above.max(0.).ceil() as usize * columns).min(last))
+            }
+        };
+        let Some(at) = next else {
+            return false;
+        };
+        let start = top + px((at / columns) as f32 * HIGH);
+        let lowest = CLEAR - start;
+        let highest = window.viewport_size().height - CLEAR - px(HIGH) - start;
+        let y = offset.y.min(highest).max(lowest).min(px(0.));
+        by_ear.scroll.set_offset(point(offset.x, y));
+        window.focus(&by_ear.button(&items[at], cx), cx);
+        true
     }
 
     /// What a click on a piece does, here or not.
@@ -326,6 +405,31 @@ impl Pieces {
         let id = item.piece();
         let stars = id.and_then(|id| shelf.glances.get(id));
         let stars = stars.map_or(0, |glance| glance.stars);
+        let heard = self.by_ear.as_ref();
+        match heard.and_then(|by_ear| by_ear.listening.read(cx).says(item)) {
+            Some(Says::Doing(words)) => {
+                let said = Said {
+                    stars,
+                    words: Some(words),
+                    ..Said::default()
+                };
+                return (said, false);
+            }
+            Some(Says::Failed(why)) => {
+                let words = match id {
+                    Some(_) => "Cannot be heard",
+                    None => "Did not arrive",
+                };
+                let said = Said {
+                    stars,
+                    words: Some(words.to_owned()),
+                    failed: Some(why),
+                    asked: true,
+                };
+                return (said, false);
+            }
+            None => {}
+        }
         if let Item::Row(row) = item {
             let words = match shelf.fetch(&row.place) {
                 Some(Fetch::Waiting) => Some("Waiting its turn"),
@@ -342,6 +446,7 @@ impl Pieces {
                         Some(Fetch::Failed(why)) => Some(why.clone()),
                         _ => None,
                     },
+                    asked: false,
                 };
                 return (said, false);
             }
@@ -360,7 +465,7 @@ impl Pieces {
         let said = Said {
             stars,
             words: done(played, stars, learning.standing(id)),
-            failed: None,
+            ..Said::default()
         };
         let known = learning.is_known(id) || self.asked.iter().any(|asked| asked == id);
         (said, played && stars == 0 && !known)
@@ -376,25 +481,25 @@ impl Pieces {
     ) -> PieceGrid {
         let it = this.read(cx);
         let shelf = it.shelf.read(cx);
-        let held = it.dialogs.read(cx).held(window, cx);
-        let held = held.and_then(|held| {
-            items.iter().position(|item| match item {
-                Item::Row(row) => has_menu(row, shelf, &held),
-                Item::Piece(piece) => has_piece_menu(piece, &held),
-            })
-        });
-        let width = window.viewport_size().width;
-        let columns = if width < ALONE || items.len() == 1 {
-            1
-        } else {
-            2
+        let held = match it.focused(window) {
+            Some(name) => items.iter().position(|item| item.name() == name),
+            None => it.dialogs.read(cx).held(window, cx).and_then(|held| {
+                items.iter().position(|item| match item {
+                    Item::Row(row) => has_menu(row, shelf, &held),
+                    Item::Piece(piece) => has_piece_menu(piece, &held),
+                })
+            }),
         };
+        let columns = columns(items.len(), window);
+        let placed = it.by_ear.as_ref();
+        let placed = placed.map(|by_ear| (by_ear.top.clone(), by_ear.scroll.clone()));
         let (count, this) = (items.len(), this.clone());
         PieceGrid {
             id: id.into(),
             count,
             columns,
             held,
+            placed,
             make: Box::new(move |at, window, cx| Self::cell(&this, &items[at], window, cx)),
         }
     }
@@ -419,14 +524,25 @@ impl Pieces {
             .truncate()
             .child(item.title().to_owned());
         let title = tipped_when_cut(title, item.title().to_owned(), window, cx);
-        let whose = item.whose().map(|whose| {
+        // Why it cannot be heard takes that line.
+        let why = said.failed.clone().filter(|_| said.asked);
+        let (whose_id, ink) = match why {
+            Some(_) => (part("why"), p.fail),
+            None => (part("whose"), p.mute),
+        };
+        let whose = why.or_else(|| item.whose()).map(|whose| {
             div()
+                .id(whose_id)
+                .aria_label(whose.clone())
                 .w_full()
                 .face(display::SMALL)
-                .text_color(p.mute)
+                .text_color(ink)
                 .truncate()
                 .child(whose)
+                .test_support()
         });
+        let listen = this.read(cx).by_ear.as_ref();
+        let listen = listen.map(|by_ear| by_ear.draw(item, window, cx));
         let end = said.words.map(|words| {
             let label = match &said.failed {
                 Some(why) => format!("{words}: {why}"),
@@ -472,6 +588,7 @@ impl Pieces {
             .gap(px(if tight { 10. } else { 16. }))
             .px(px(if tight { 16. } else { 22. }))
             .cursor_pointer()
+            .children(listen)
             .child(
                 div()
                     .flex_1()
@@ -486,6 +603,11 @@ impl Pieces {
                 pressed.update(cx, |menu, cx| menu.open(window, cx));
             })
             .on_click(move |_, _, cx| {
+                // At once, though the one chosen may be downloaded first.
+                let by_ear = clicked.read(cx).by_ear.as_ref();
+                if let Some(listening) = by_ear.map(|it| it.listening.clone()) {
+                    listening.update(cx, |listening, cx| listening.stop(cx));
+                }
                 let shelf = clicked.read(cx).shelf.clone();
                 Self::open(&shelf, &chosen, cx);
             });
@@ -516,6 +638,49 @@ impl Pieces {
     }
 }
 
+impl ByEar {
+    fn button(&self, item: &Item, cx: &App) -> FocusHandle {
+        let mut buttons = self.buttons.borrow_mut();
+        let button = buttons.entry(item.name());
+        button.or_insert_with(|| cx.focus_handle()).clone()
+    }
+
+    /// The button that plays `item`, or stops it.
+    fn draw(&self, item: &Item, window: &Window, cx: &App) -> AnyElement {
+        let p = palette(cx);
+        let (name, focus) = (item.name(), self.button(item, cx));
+        let on = self.listening.read(cx).is_on(item);
+        let glyph = ElementId::Name(format!("{name}-listen-icon").into());
+        let (button, label) = match on {
+            true => (Button::round(glyph, Icon::Stopped, "Stop"), "Stop"),
+            false => (Button::icon(glyph, Icon::Play, "Listen"), "Listen to"),
+        };
+        let ringed = focus.is_focused(window) && window.last_input_was_keyboard();
+        let (listening, chosen) = (self.listening.clone(), item.clone());
+        div()
+            .id(ElementId::Name(format!("{name}-listen").into()))
+            .aria_label(format!("{label} {}", item.title()))
+            .track_focus(&focus)
+            .flex_none()
+            .size(px(36.))
+            .mx(px(-4.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_2()
+            .border_color(p.focus_line.opacity(if ringed { 1. } else { 0. }))
+            // Its click is its own, not the piece's, which opens.
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                listening.update(cx, |listening, cx| listening.toggle(&chosen, cx));
+            })
+            .child(button)
+            .test_support()
+            .into_any_element()
+    }
+}
+
 type Make = Box<dyn Fn(usize, &mut Window, &mut App) -> Stateful<Div>>;
 
 /// A card of pieces, side by side, that makes and draws only those in view.
@@ -525,7 +690,17 @@ pub struct PieceGrid {
     columns: usize,
     /// The one drawn out of view too: the one with the keyboard, which would lose it.
     held: Option<usize>,
+    /// Where the page is told that the card starts, scrolled to its top.
+    placed: Option<(Rc<Cell<Pixels>>, ScrollHandle)>,
     make: Make,
+}
+
+/// How many pieces are side by side.
+fn columns(count: usize, window: &Window) -> usize {
+    match window.viewport_size().width < ALONE || count == 1 {
+        true => 1,
+        false => 2,
+    }
 }
 
 /// How many lines `count` pieces take.
@@ -595,6 +770,9 @@ impl Element for PieceGrid {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let p = palette(cx);
+        if let Some((top, scroll)) = &self.placed {
+            top.set(bounds.top() - scroll.offset().y);
+        }
         // What the page shows; more, on the frames where GPUI keeps what is around it for the next
         // ones, which then only move it.
         let shown = window.content_mask().bounds;
