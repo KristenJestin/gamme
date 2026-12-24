@@ -224,6 +224,8 @@ fn read_about(root: &Path, id: &str) -> Option<(About, Address)> {
 /// The last list read of the repository in `folder`: none before the first, or when it no longer
 /// reads.
 fn read_list(folder: &Path) -> Option<List> {
+    #[cfg(test)]
+    testing::LISTS_READ.set(testing::LISTS_READ.get() + 1);
     let bytes = fs::read(folder.join(KEPT_LIST)).ok()?;
     List::parse(&bytes).ok()
 }
@@ -1057,6 +1059,11 @@ pub(crate) mod testing {
 
     pub const ADDRESS: &str = "https://example.org/etudes/";
 
+    thread_local! {
+        /// How many times this thread read a list kept.
+        pub static LISTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     /// The web, in memory: what each address gives, and what was asked of it, in order.
     #[derive(Default)]
     pub struct Fake {
@@ -1337,7 +1344,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::testing::{ADDRESS, World, score};
+    use super::testing::{ADDRESS, LISTS_READ, World, score};
     use super::*;
     use crate::practice::Choice;
     use crate::progress::Run;
@@ -1456,7 +1463,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_kept_of_a_replaced_piece_goes_with_it() {
+    fn what_is_kept_of_a_replaced_piece_outlives_its_place_in_the_list() {
         let world = World::new();
         let begun = library::id_of(&library::sum(&score("One")));
         world.store().pass_step(&begun, "1-4", 0).unwrap();
@@ -1472,8 +1479,122 @@ mod tests {
         let kept = replaced(&[("1", &new), ("2", &score("Two again"))]);
         assert_eq!(kept, BTreeMap::from([("1".to_owned(), begun.clone())]));
         let left = replaced(&[("2", &score("Two again"))]);
-        assert_eq!(left, BTreeMap::new(), "its list has it no more");
+        assert_eq!(left, kept, "its link is lost with it");
         assert!(world.store().has(&begun), "its progress stays");
+    }
+
+    /// What `address` publishes is read again.
+    fn republish(world: &World, repository: &Repository, pieces: &[(&str, &[u8])]) -> Repository {
+        world.publish(repository.address.as_str(), pieces);
+        let read = world.repositories.refresh(repository, &Cancel::default());
+        read.unwrap()
+    }
+
+    #[test]
+    fn a_piece_missing_from_one_reading_of_its_list_keeps_what_was_learned() {
+        let mut lost = Vec::new();
+        for way in ["replaced before", "replaced meanwhile", "got since"] {
+            let (world, list, id) = if way == "got since" {
+                let (world, new, _, id) = got_again();
+                (world, new, id)
+            } else {
+                let world = World::new();
+                world.publish(ADDRESS, &[("new", &score("One"))]);
+                let list = world.add();
+                let id = begin(&world, &score("One")).id;
+                world.library().remove(&id).unwrap();
+                (world, list, id)
+            };
+            let again = score("One again");
+            let mut list = list;
+            if way == "replaced before" {
+                list = republish(&world, &list, &[("new", &again)]);
+            }
+            list = republish(&world, &list, &[("2", &score("Two"))]);
+            list = republish(&world, &list, &[("new", &again)]);
+            if get(&world, &list) != id {
+                lost.push(way);
+            }
+        }
+        assert!(lost.is_empty(), "it came back as a new piece: {lost:?}");
+    }
+
+    #[test]
+    fn a_repository_added_again_has_what_was_learned_of_its_pieces() {
+        let mut lost = Vec::new();
+        for leaving in [Leaving::All, Leaving::Progress] {
+            // Begun, and its file replaced before the repository goes, or while it is not there.
+            for before in [true, false] {
+                let world = World::new();
+                world.publish(ADDRESS, &[("1", &score("One"))]);
+                let mut list = world.add();
+                let id = begin(&world, &score("One")).id;
+                world.library().remove(&id).unwrap();
+                let again = score("One again");
+                if before {
+                    list = republish(&world, &list, &[("1", &again)]);
+                }
+                world.repositories.remove(&list, leaving).unwrap();
+                world.publish(ADDRESS, &[("1", &again)]);
+                if get(&world, &world.add()) != id {
+                    lost.push(format!("{leaving:?}, replaced before: {before}"));
+                }
+            }
+        }
+        // Here with its new file, while another list still has the old one.
+        let (world, new, _, id) = got_again();
+        assert_eq!(get(&world, &new), id);
+        world.repositories.remove(&new, Leaving::Progress).unwrap();
+        if get(&world, &world.add()) != id {
+            lost.push("got since".to_owned());
+        }
+        assert!(lost.is_empty(), "it came back as a new piece: {lost:?}");
+    }
+
+    /// Each took its time to read, for every piece: a long list was slow to download.
+    #[test]
+    fn pieces_never_begun_are_downloaded_without_reading_the_lists_again() {
+        let world = World::new();
+        let scores = ["1", "2", "3"].map(score);
+        let [one, two, three] = &scores;
+        world.publish(ADDRESS, &[("1", one), ("2", two), ("3", three)]);
+        let repository = world.add();
+        add_at(&world, "https://example.org/others/", "4", "4");
+        LISTS_READ.set(0);
+        assert_eq!(arrived(&world.all(&repository)).len(), 3);
+        assert_eq!(LISTS_READ.get(), 0, "lists read for 3 pieces");
+    }
+
+    /// "2", come by another way before its turn, is removed as its turn comes: just after the look at
+    /// what was removed, when that is the first of the two.
+    #[test]
+    fn a_piece_removed_as_its_turn_comes_is_not_asked_for() {
+        let world = World::new();
+        let two = score("2");
+        world.publish(ADDRESS, &[("1", &score("1")), ("2", &two)]);
+        let repository = world.add();
+        world.forget_asked();
+        let file = world.home.path().join("mine.musicxml");
+        fs::write(&file, &two).unwrap();
+        let removed = AtomicBool::new(false);
+        let mut steps = Vec::new();
+        world.repositories.download_all(
+            &repository,
+            &[("1".into(), None), ("2".into(), None)],
+            |key| {
+                let two = library::id_of(&library::sum(&two));
+                key == "2" && removed.swap(true, Relaxed) | world.library().remove(&two).is_err()
+            },
+            &Cancel::default(),
+            |step| {
+                if step == Step::Started("1".into()) {
+                    world.library().import(&file).unwrap();
+                }
+                steps.push(step);
+            },
+        );
+        let first = format!("{ADDRESS}scores/1.musicxml");
+        assert_eq!(world.asked(), [first], "removed, it is fetched: {steps:?}");
     }
 
     #[test]
@@ -1721,26 +1842,33 @@ mod tests {
     /// What it replaced is written before the list that tells it no more: whichever of the two cannot
     /// be written, the next reading finds it.
     #[test]
-    fn a_list_half_kept_loses_no_link() {
-        for stuck in [ABOUT, KEPT_LIST] {
-            let world = World::new();
-            let begun = library::id_of(&library::sum(&score("One")));
-            world.store().pass_step(&begun, "1-4", 0).unwrap();
-            world.publish(ADDRESS, &[("1", &score("One"))]);
-            let repository = world.add();
-            world.publish(ADDRESS, &[("1", &score("One again"))]);
-            // A folder has the name of the file written beside it first.
-            let folder = world.repositories.root.join(&repository.id);
-            let beside = folder.join(format!("{stuck}.{}.tmp", std::process::id()));
-            fs::create_dir(&beside).unwrap();
-            let cancel = Cancel::default();
-            let half = world.repositories.refresh(&repository, &cancel);
-            half.unwrap_err();
-            fs::remove_dir(&beside).unwrap();
-            let read = world.repositories.refresh(&repository, &cancel).unwrap();
-            let link = BTreeMap::from([("1".to_owned(), begun)]);
-            assert_eq!(read.replaced, link, "lost as {stuck} is not written");
-        }
+    fn a_list_kept_without_its_links_loses_none() {
+        half_kept(ABOUT);
+    }
+
+    #[test]
+    fn links_kept_without_their_list_are_not_lost() {
+        half_kept(KEPT_LIST);
+    }
+
+    fn half_kept(stuck: &str) {
+        let world = World::new();
+        let begun = library::id_of(&library::sum(&score("One")));
+        world.store().pass_step(&begun, "1-4", 0).unwrap();
+        world.publish(ADDRESS, &[("1", &score("One"))]);
+        let repository = world.add();
+        world.publish(ADDRESS, &[("1", &score("One again"))]);
+        // A folder has the name of the file written beside it first.
+        let folder = world.repositories.root.join(&repository.id);
+        let beside = folder.join(format!("{stuck}.{}.tmp", std::process::id()));
+        fs::create_dir(&beside).unwrap();
+        let cancel = Cancel::default();
+        let half = world.repositories.refresh(&repository, &cancel);
+        half.unwrap_err();
+        fs::remove_dir(&beside).unwrap();
+        let read = world.repositories.refresh(&repository, &cancel).unwrap();
+        let link = BTreeMap::from([("1".to_owned(), begun)]);
+        assert_eq!(read.replaced, link, "lost as {stuck} is not written");
     }
 
     /// Only a list that was read says that a piece is no longer in it: one never read, that cannot be

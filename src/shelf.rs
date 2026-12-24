@@ -1916,33 +1916,185 @@ mod tests {
         assert_eq!(shown, None, "removed, it is said to download again");
     }
 
+    /// Where the only row stands a moment later: nothing is asked of this window, only time passes.
+    fn stands_later(shelf: &Entity<Shelf>, cx: &mut TestAppContext) -> Stand {
+        cx.executor().advance_clock(2 * LOOK_EVERY);
+        cx.run_until_parked();
+        shelf.read_with(cx, |shelf, _| shelf.rows()[0].stand.clone())
+    }
+
+    /// The file of "1", imported.
+    fn import_one(world: &World) -> Piece {
+        let file = world.home.path().join("mine.musicxml");
+        std::fs::write(&file, score("1")).unwrap();
+        world.library().import(&file).unwrap()
+    }
+
     #[gpui_kit::test]
-    fn a_piece_another_window_imports_or_removes_is_shown_so(cx: &mut TestAppContext) {
+    fn a_piece_another_window_imports_is_shown_so(cx: &mut TestAppContext) {
         let world = World::new();
         own(&world, &["1"]);
         let shelf = shelf(&world, cx);
-        let stand = |cx: &mut TestAppContext| {
-            // Nothing is asked of this window: only time passes.
-            cx.executor()
-                .advance_clock(std::time::Duration::from_secs(2));
-            cx.run_until_parked();
-            shelf.read_with(cx, |shelf, _| shelf.rows()[0].stand.clone())
-        };
-        assert_eq!(stand(cx), Stand::Missing);
-        let file = world.home.path().join("mine.musicxml");
-        std::fs::write(&file, score("1")).unwrap();
-        let mine = world.library().import(&file).unwrap();
+        assert_eq!(stands_later(&shelf, cx), Stand::Missing);
+        let mine = import_one(&world);
         assert_eq!(
-            stand(cx),
-            Stand::Here(mine.id.clone()),
+            stands_later(&shelf, cx),
+            Stand::Here(mine.id),
             "imported by another window, it is still to download"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_another_window_removes_is_shown_so(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1"]);
+        let mine = import_one(&world);
+        let shelf = shelf(&world, cx);
+        assert_eq!(stands_later(&shelf, cx), Stand::Here(mine.id.clone()));
         world.library().remove(&mine.id).unwrap();
         assert_eq!(
-            stand(cx),
+            stands_later(&shelf, cx),
             Stand::Missing,
             "removed by another window, it is still here"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_another_window_plays_is_shown_so(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1"]);
+        let mine = import_one(&world);
+        // Not in the same instant as what comes next, for a disk that counts them coarsely.
+        let folder = world.library().file(&mine);
+        let before = SystemTime::now() - Duration::from_secs(60);
+        let folder = std::fs::File::open(folder.parent().unwrap()).unwrap();
+        folder.set_modified(before).unwrap();
+        let shelf = shelf(&world, cx);
+        stands_later(&shelf, cx);
+        world
+            .library()
+            .mark_played(&mine.id, 1_700_000_000)
+            .unwrap();
+        stands_later(&shelf, cx);
+        let played = shelf.read_with(cx, |shelf, _| shelf.pieces[0].last_played);
+        assert_eq!(
+            played,
+            Some(1_700_000_000),
+            "played in another window, it does not say so"
+        );
+    }
+
+    /// An older Gamme got the new file of a piece begun as a file of the player's, and noted nothing;
+    /// another list still has the old file.
+    #[gpui_kit::test]
+    fn a_new_file_an_older_gamme_got_is_known_though_removed_before_its_list_is_read(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        let cancel = Cancel::default();
+        world.publish(ADDRESS, &[("new", &score("1"))]);
+        let list = world.add();
+        let mine = import_one(&world);
+        world.store().pass_step(&mine.id, "1-4", 0).unwrap();
+        world.library().remove(&mine.id).unwrap();
+        world.publish(ADDRESS, &[("new", &score("1 again"))]);
+        let list = world.repositories.refresh(&list, &cancel).unwrap();
+        let get = || {
+            let listed = world.repositories.list().into_iter();
+            let list = listed.clone().find(|it| it.id == list.id).unwrap();
+            let got = world
+                .repositories
+                .download(&list, &list.entries()[0], &cancel);
+            got.unwrap().id
+        };
+        assert_eq!(get(), mine.id);
+        let about = world.home.path().join("data/gamme/repositories");
+        let about = about.join(&list.id).join("about.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&about).unwrap()).unwrap();
+        assert!(json.as_object_mut().unwrap().remove("updated").is_some());
+        std::fs::write(&about, json.to_string()).unwrap();
+        let others = "https://example.org/others/";
+        world.publish(others, &[("old", &score("1"))]);
+        let found = world.repositories.check(others, &cancel).unwrap();
+        world.repositories.add(&found).unwrap();
+
+        let shelf = shelf(&world, cx);
+        shelf.update(cx, |shelf, cx| shelf.remove_piece(&mine.id, cx));
+        cx.run_until_parked();
+        assert!(world.library().list().is_empty());
+        assert_eq!(get(), mine.id, "what was learned is the old file's now");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_kept_for_offline_opens_once_asked_for_on_its_way(cx: &mut TestAppContext) {
+        opened_on_its_way(true, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_kept_with_the_others_opens_once_asked_for_on_its_way(cx: &mut TestAppContext) {
+        opened_on_its_way(false, cx);
+    }
+
+    /// "1" is on its way to be kept, `alone` or with its whole repository, when it is opened.
+    fn opened_on_its_way(alone: bool, cx: &mut TestAppContext) {
+        let mut world = World::new();
+        own(&world, &["1", "2"]);
+        // A window reads the list; the web is slow for the next one.
+        shelf(&world, cx);
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let played = Rc::new(RefCell::new(Vec::new()));
+        let heard = played.clone();
+        cx.update(|cx| {
+            cx.subscribe(&shelf, move |_, Play(piece), _| {
+                heard.borrow_mut().push(piece.title.clone());
+            })
+            .detach();
+        });
+        let place = (id.clone(), "1".to_owned());
+        shelf.update(cx, |shelf, cx| match alone {
+            true => shelf.download(&place, false, cx),
+            false => shelf.download_all(&id, cx),
+        });
+        until(cx, |cx| {
+            slow.waiting.load(Relaxed) == 1
+                && shelf.read_with(cx, |it, _| it.fetch(&place) == Some(&Fetch::Getting))
+        });
+        shelf.update(cx, |shelf, cx| shelf.open(&place, cx));
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        assert_eq!(*played.borrow(), ["Study 1"], "it was not opened, once");
+    }
+
+    #[gpui_kit::test]
+    fn a_level_kept_just_after_one_of_its_pieces_was_stopped_has_it_too(cx: &mut TestAppContext) {
+        let mut world = World::new();
+        own(&world, &["1", "2"]);
+        // A window reads the list; the web is slow for the next one.
+        shelf(&world, cx);
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let place = (own_id(&shelf, cx), "1".to_owned());
+        shelf.update(cx, |shelf, cx| shelf.download(&place, false, cx));
+        until(cx, |_| slow.waiting.load(Relaxed) == 1);
+        shelf.update(cx, |shelf, cx| {
+            shelf.stop_one(&place, cx);
+            let level: HashSet<_> = shelf.level(1).map(|row| row.place.clone()).collect();
+            assert_eq!(level.len(), 2);
+            shelf.keep(&level, cx);
+        });
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        let both = ["Study 1", "Study 2"].map(str::to_owned);
+        assert_eq!(world.titles(), both.into(), "the one stopped is skipped");
     }
 
     #[gpui_kit::test]
