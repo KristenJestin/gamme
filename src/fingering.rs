@@ -13,6 +13,8 @@
 //!   while it can and moves whole when it must. How much each weighs ([`price`]) was tuned on a part of
 //!   Gamme's own pieces, and measured on the others.
 //! - **The left hand is the right one in a mirror**: everything is worked out from the thumb outwards.
+//! - **The tempo changes nothing**: a rest, and how long a key is held over the next, are told by their
+//!   share of the notes beside them, not by their milliseconds.
 //! - **A key still held** keeps its finger while the others play, as far as the hand can: a key it
 //!   cannot hold while it strikes the next ones, or with the finger written on them, is let go.
 //! - **Nothing rather than something wrong**: more keys than fingers, a chord no hand reaches, the
@@ -27,12 +29,22 @@ use crate::timeline::{Hand, Note, Timeline};
 /// pieces.
 const MOST_NOTES: usize = 20_000;
 
-/// Notes this near, in ms, are struck together.
+/// Notes this near, in ms, are struck together. In ms at any tempo, as are the grace notes and the
+/// rolled chords of an engraved piece (some 29 ms from one note to the next), which are not.
 const TOGETHER_MS: f64 = 15.;
 
-/// A key let go no later than this after the next is struck is not held over it: players overlap the
-/// notes of a line.
+/// A key let go no later than this share of the shortest note struck next is not held over it: players
+/// overlap the notes of a line.
+const OVERLAP: f64 = 0.15;
+
+/// Nor is one let go this soon, in ms: a grace note starts before the end of the note it follows, by as
+/// much at any tempo.
 const OVERLAP_MS: f64 = 40.;
+
+/// The silence before a note, as a share of the time since the one before it was struck, from which it
+/// is a rest: less than the third of a beat a triplet rests, and more than what is left of the shortest
+/// notes, which an engraved piece lets go a little early.
+const REST: f64 = 0.3;
 
 /// The widest a chord may be, in white keys from its first to its last: a tenth, and a black key more.
 const WIDEST: f64 = 9.5;
@@ -74,16 +86,15 @@ mod price {
     /// Each white key a finger plays away from its rest, how many times more in a chord, and what
     /// comes on top far away.
     pub const AWAY: f64 = 1.7;
-    pub const AWAY_IN_CHORD: f64 = 6.;
+    pub const AWAY_IN_CHORD: f64 = 3.25;
     pub const FAR_AWAY: f64 = 10.;
     /// Moving the hand, and each white key it moves by, up to an octave.
     pub const MOVE: f64 = 2.15;
     pub const MOVE_KEY: f64 = 0.5;
-    /// What is left of going from one moment to the next, then of moving the hand, after a long
-    /// silence; and the silence, in ms, that takes half of the rest away.
-    pub const AFTER_SILENCE: f64 = 0.05;
-    pub const MOVE_AFTER_SILENCE: f64 = 0.1;
-    pub const SILENCE_MS: f64 = 300.;
+    /// What is left of moving the hand after a rest, when the fingers before it count no more.
+    pub const MOVE_AFTER_REST: f64 = 0.1;
+    /// Other fingers on a chord than on the one before it, of the same shape.
+    pub const SAME_SHAPE: f64 = 1.;
     /// A key held that changes finger.
     pub const HELD_CHANGED: f64 = 20.;
 }
@@ -221,6 +232,7 @@ type Fingers = Vec<Option<usize>>;
 /// The notes a hand strikes together, with the keys it still holds, and what each way to play them
 /// costs from the start: by [`Fingers`], then by place.
 struct Moment {
+    on_ms: f64,
     /// From the thumb outwards.
     keys: Vec<Key>,
     ways: Vec<Fingers>,
@@ -349,10 +361,15 @@ fn struck_keys(
 fn with_held(struck: &[Key], before: Option<&Moment>, on_ms: f64) -> Vec<Key> {
     let mut keys = struck.to_vec();
     let middle = keys.iter().map(|key| key.at).sum::<f64>() / keys.len() as f64;
+    let shortest = struck
+        .iter()
+        .map(|key| key.off_ms - on_ms)
+        .fold(f64::MAX, f64::min);
+    let overlap = OVERLAP_MS.max(OVERLAP * shortest);
     let mut held: Vec<Key> = before
         .iter()
         .flat_map(|before| &before.keys)
-        .filter(|key| key.off_ms > on_ms + OVERLAP_MS)
+        .filter(|key| key.off_ms > on_ms + overlap)
         .filter(|key| keys.iter().all(|struck| struck.key != key.key))
         .map(|key| Key {
             struck: false,
@@ -459,6 +476,7 @@ impl Moment {
         let highest = keys.last()?.at.ceil() as i32 + 2;
         let places = usize::try_from(highest - lowest + 1).ok()?;
         let mut moment = Self {
+            on_ms,
             costs: vec![f64::INFINITY; ways.len() * places],
             from: vec![0; ways.len() * places],
             keys,
@@ -466,7 +484,7 @@ impl Moment {
             lowest,
             places,
         };
-        let come = before.map(|before| Come::new(before, &moment, on_ms));
+        let come = before.map(|before| Come::new(before, &moment));
         for way in 0..moment.ways.len() {
             let shape = moment.shape(way);
             let steps = come.as_ref().map(|come| come.steps(&moment, way));
@@ -492,6 +510,16 @@ impl Moment {
 
     fn is_chord(&self) -> bool {
         self.keys.iter().filter(|key| key.struck).count() > 1
+    }
+
+    /// Whether this chord is the one `before` it moved whole, to a half step: a major triad, then a
+    /// minor one.
+    fn is_same_shape(&self, before: &Moment) -> bool {
+        let apart = |moment: &Moment, index: usize| moment.keys[index].pitch - moment.keys[0].pitch;
+        self.is_chord()
+            && before.is_chord()
+            && self.keys.len() == before.keys.len()
+            && (1..self.keys.len()).all(|at| (apart(self, at) - apart(before, at)).abs() <= 1)
     }
 
     /// What the fingers of `way` cost by themselves, wherever the hand is.
@@ -561,8 +589,9 @@ impl Moment {
 /// How a moment is come to from the one before.
 struct Come<'a> {
     before: &'a Moment,
-    /// What is left of the price of a step after the silence between the two.
-    eased: f64,
+    /// Whether the hand rested between the two.
+    rested: bool,
+    same_shape: bool,
     /// For each way before, then each place now: the least it costs to have the hand there, and from
     /// where.
     into: Vec<(f64, u16)>,
@@ -570,15 +599,17 @@ struct Come<'a> {
 }
 
 impl<'a> Come<'a> {
-    fn new(before: &'a Moment, now: &Moment, on_ms: f64) -> Self {
+    fn new(before: &'a Moment, now: &Moment) -> Self {
         let released = before
             .keys
             .iter()
             .map(|key| key.off_ms)
             .fold(f64::MIN, f64::max);
-        let silence = (on_ms - released).max(0.);
-        let left = |least: f64| least + (1. - least) / (1. + silence / price::SILENCE_MS);
-        let moving = left(price::MOVE_AFTER_SILENCE);
+        let rested = now.on_ms - released >= REST * (now.on_ms - before.on_ms);
+        let moving = match rested {
+            true => price::MOVE_AFTER_REST,
+            false => 1.,
+        };
         let mut into = Vec::with_capacity(before.ways.len() * now.places);
         for costs in before.costs.chunks(before.places).enumerate() {
             let (way, costs) = costs;
@@ -599,7 +630,8 @@ impl<'a> Come<'a> {
         }
         Self {
             before,
-            eased: left(price::AFTER_SILENCE),
+            rested,
+            same_shape: now.is_same_shape(before),
             into,
             places: now.places,
         }
@@ -608,6 +640,14 @@ impl<'a> Come<'a> {
     /// What going from each way before to `way` of `now` costs, the hand apart.
     fn steps(&self, now: &Moment, way: usize) -> Vec<f64> {
         let step = |fingers: &Fingers| {
+            let reshaped = match self.same_shape && *fingers != now.ways[way] {
+                true => price::SAME_SHAPE,
+                false => 0.,
+            };
+            // Nothing is held over a rest either.
+            if self.rested {
+                return reshaped;
+            }
             let (mut cost, mut pairs, mut changed) = (0., 0_u32, 0.);
             for (from, first) in self.before.keys.iter().zip(fingers) {
                 for (to, second) in now.keys.iter().zip(&now.ways[way]) {
@@ -626,7 +666,7 @@ impl<'a> Come<'a> {
                 0 | 1 => price::IN_LINE,
                 _ => price::FROM_CHORD,
             };
-            each * cost / f64::from(pairs.max(1)).sqrt() * self.eased + changed
+            each * cost / f64::from(pairs.max(1)).sqrt() + changed + reshaped
         };
         self.before.ways.iter().map(step).collect()
     }
@@ -1332,7 +1372,7 @@ mod tests {
         ] {
             let score = published_score(name);
             let own = played(&engraver, score.clone());
-            // As its score is, then let go a little earlier, and with none of its fingers told.
+            // With none of its own told.
             let fingers = |notes: &[Note]| suggested(notes).fingers;
             let wanted = fingers(own.notes());
             for times in [0.5, 0.8, 1.5, 2.] {
@@ -1353,6 +1393,7 @@ mod tests {
                     changed.push(format!("{name}, {times} as fast: {count}"));
                 }
             }
+            // Each note let go a little earlier.
             let mut shorter = own.notes().to_vec();
             for note in &mut shorter {
                 note.off_ms -= 0.05 * (note.off_ms - note.on_ms);
