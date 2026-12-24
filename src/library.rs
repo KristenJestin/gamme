@@ -611,15 +611,21 @@ impl Library {
         let here = CHANGES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Ok((here, self.held(&self.root)?))
+    }
+
+    /// `folder`, locked against the other Gammes: the library's, for its turn, or that of what goes
+    /// with it (`repositories.rs`).
+    pub fn held(&self, folder: &Path) -> io::Result<Option<fs::File>> {
         let asked = Instant::now();
-        let folder = match fs::File::open(&self.root) {
+        let folder = match fs::File::open(folder) {
             Ok(folder) => folder,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((here, None)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
         loop {
             match folder.try_lock() {
-                Ok(()) => return Ok((here, Some(folder))),
+                Ok(()) => return Ok(Some(folder)),
                 Err(TryLockError::WouldBlock) if asked.elapsed() < self.wait => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -629,7 +635,7 @@ impl Library {
                         "another Gamme window is holding it: close it, then try again",
                     ));
                 }
-                Err(TryLockError::Error(_)) => return Ok((here, None)),
+                Err(TryLockError::Error(_)) => return Ok(None),
             }
         }
     }
