@@ -107,9 +107,11 @@ use crate::effects;
 use crate::end_page::{self, Do, End, EndPage};
 use crate::engraver::{self, Engraved};
 use crate::excerpt::{Excerpt, ExcerptView};
-use crate::falling::{self, Bubble, Guide, Said as Of, faded};
+use crate::falling::{self, Bubble, Guide, HandsOver, Said as Of, faded};
+use crate::hand::Board;
+use crate::hand_view::{self, Hands, Move, Plan};
 use crate::icons;
-use crate::instruction::{self, Guided, Now, Press};
+use crate::instruction::{self, Going, Guided, Now, Press, Put};
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights};
 use crate::ladder::{Ladder, STEPS};
@@ -886,6 +888,12 @@ pub struct PlayScreen {
     hands_open: bool,
     /// Whether the hands kept with the piece do not fit it, and are not used.
     hands_unfit: bool,
+    /// The hands on the keys (`hand_view.rs`), what makes their plan, the keyboard they were painted on
+    /// last, and what is painted of them at this frame; none where they are not shown.
+    hands: Hands,
+    hands_task: Task<()>,
+    hands_board: Rc<Cell<Option<Board>>>,
+    hands_over: Option<HandsOver>,
     /// The number of the save that writes the practice the library was given last.
     kept: Arc<Kept<u64>>,
     /// The number of the save that writes the hands the library was given last.
@@ -1148,6 +1156,10 @@ impl PlayScreen {
             next_bars: None,
             hands_open: false,
             hands_unfit: false,
+            hands: Hands::default(),
+            hands_task: Task::ready(()),
+            hands_board: Rc::default(),
+            hands_over: None,
             kept: Arc::default(),
             hands_kept: Arc::default(),
             asked: Rc::default(),
@@ -1496,6 +1508,7 @@ impl PlayScreen {
             _ended: ended,
         });
         self.tell_hands(cx);
+        self.plan_hands(cx);
         self.place_ladder(cx);
         // Without a keyboard, nothing would wait.
         if start == Some(Start::Led { at_once: true }) && self.keyboard(cx) {
@@ -1646,6 +1659,141 @@ impl PlayScreen {
                 .filter_map(|note| Some((score.head(timeline.element(note)?)?, note.hand)))
                 .collect();
             view.set_hands(timeline.hands(), notes, cx);
+        });
+    }
+
+    /// The fingers of the piece and the places of its hands are worked out, off the main thread; until
+    /// they are, no hand is shown.
+    fn plan_hands(&mut self, cx: &mut Context<Self>) {
+        self.hands.set_plan(None);
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        let timeline = ready.timeline.clone();
+        let made = cx
+            .background_executor()
+            .spawn(async move { Arc::new(Plan::of(&timeline)) });
+        // One asked for before is given up.
+        self.hands_task = cx.spawn(async move |this, cx| {
+            let plan = made.await;
+            this.update(cx, |this, cx| {
+                this.hands.set_plan(Some(plan));
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// Whether the player is asked for keys the music waits for.
+    fn asks_keys(&self, ready: &Ready, cx: &App) -> bool {
+        let practice = ready.transport.read(cx).practice();
+        let waits = match self.step(cx) {
+            Some(step) => STEPS[step].wait,
+            None => practice.choice().wait && practice.can_wait(),
+        };
+        waits && !practice.played_for_him()
+    }
+
+    /// The stretches of the piece that go round, in ms.
+    fn stretches(&self, ready: &Ready, cx: &App) -> Vec<(f64, f64)> {
+        let end_ms = ready.timeline.duration_ms();
+        let start = |bar| ready.timeline.measure_start_ms(bar).unwrap_or(end_ms);
+        let spans = self.goes_round(ready, cx);
+        let stretches = spans.as_slice().iter();
+        stretches
+            .map(|&(first, last)| (start(first), start(last + 1)))
+            .filter(|(from, to)| to > from)
+            .collect()
+    }
+
+    /// Where the hands are at this frame, and the poses still to be worked out sent for.
+    fn move_hands(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.hands_over = None;
+        let State::Ready(ready) = &self.state else {
+            return;
+        };
+        let heard = !ready.transport.read(cx).practice().keyboard();
+        let playing = match self.hands_now(ready, cx) {
+            // With no piano connected, both are heard to play along with on another one.
+            Playing::Listen if heard => Playing::Both,
+            playing => playing,
+        };
+        let plan = self.hands.plan().cloned();
+        let lays = plan.as_ref().is_none_or(|plan| plan.lays(playing));
+        let seen = self.view != View::Score && !self.crowded(ready, window);
+        if !self.settings.hands || !seen || playing == Playing::Listen || !lays {
+            self.hands.hide();
+            return;
+        }
+        let stretches = self.stretches(ready, cx);
+        let position = hand_view::gone_round(ready.clock.position_ms(), &stretches);
+        let plays = ready.transport.read(cx).player().wants_to_play();
+        let waits = self.asks_keys(ready, cx);
+        // Once the last chord is struck nothing is owed: the hands stay on it, not on the first one.
+        let clock = &ready.transport.read(cx).player().clock;
+        let owes = !plays || clock.owed_at(Instant::now()).is_some();
+        let asked = (waits && owes).then(|| self.keys_now(ready, cx));
+        let asked = asked.filter(|(_, keys)| !keys.is_empty());
+        let starts = stretches.iter().map(|(from, _)| *from);
+        let starts = starts.chain(stretches.is_empty().then_some(0.));
+        let mut starts = starts.map(|from| (position - from).abs() < SLACK_MS);
+        let asks = hand_view::Asks {
+            playing,
+            at_ms: asked.map_or(position, |(at, _)| at),
+            placed: !plays && starts.any(|at| at),
+            goes_on: plays && !waits,
+            stretches: &stretches,
+            still: cx.reduce_motion(),
+            now: ready.clock.now(),
+        };
+        let laid = plan.iter().filter(|_| asks.placed).flat_map(|plan| {
+            let hands = hand_view::hands(playing);
+            hands.filter_map(|hand| plan.placed(hand, asks.at_ms, &stretches))
+        });
+        let laid = laid.collect();
+        let timeline = ready.timeline.clone();
+        if let Some((store, plan, board, missing)) = self.hands.missing(&asks) {
+            let of = plan.clone();
+            let work = cx
+                .background_executor()
+                .spawn(async move { hand_view::work(store, &of, &board, &missing) });
+            cx.spawn(async move |this, cx| {
+                let laid = work.await;
+                this.update(cx, |this, cx| {
+                    this.hands.laid(laid, &plan, board);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        let drawn = self.hands.frame(&asks, &timeline);
+        if self.hands.moving(asks.now) && !asks.still {
+            window.request_animation_frame();
+        }
+        let (this, seen) = (cx.entity().downgrade(), self.hands_board.clone());
+        let on_board = move |board: Board, window: &mut Window, cx: &mut App| {
+            if seen.replace(Some(board)) == Some(board) {
+                return;
+            }
+            // Told once the frame is painted.
+            let this = this.clone();
+            window.defer(cx, move |_, cx| {
+                this.update(cx, |this, cx| {
+                    if this.hands.set_board(board) {
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
+        };
+        self.hands_over = Some(HandsOver {
+            plan,
+            playing,
+            drawn,
+            laid,
+            wrong: None,
+            on_board: Rc::new(on_board),
         });
     }
 
@@ -2418,6 +2566,7 @@ impl PlayScreen {
             ready._rail = rail_heard;
         }
         self.tell_hands(cx);
+        self.plan_hands(cx);
         self.place_ladder(cx);
         if std::mem::take(&mut self.hands_unfit)
             && let State::Ready(Ready {
@@ -2953,7 +3102,7 @@ impl PlayScreen {
     fn on_more(&mut self, what: More, window: &Window, cx: &mut Context<Self>) {
         let stays = matches!(
             what,
-            More::Wait | More::BringBack | More::Show(_) | More::Effects
+            More::Wait | More::BringBack | More::Show(_) | More::Effects | More::Hands
         );
         if !stays {
             self.panel = None;
@@ -2981,6 +3130,10 @@ impl PlayScreen {
             More::Effects => {
                 let on = !effects::current(cx).on();
                 settings::keep_effects(self.config.clone(), on, cx);
+            }
+            More::Hands => {
+                self.settings.hands = !self.settings.hands;
+                settings::keep_hands(self.config.clone(), self.settings.hands, cx);
             }
             More::Help => self.go_to(Open::Help, cx),
             More::Show(at) => self.set_view(View::ALL[at], cx),
@@ -3057,18 +3210,18 @@ impl PlayScreen {
     ) -> (f64, Vec<Press>) {
         let notes = ready.timeline.notes();
         let first = notes.partition_point(|note| note.on_ms < from - SLACK_MS);
-        let mut his = notes[first..]
-            .iter()
-            .filter(|note| warm_up::plays(playing, note.hand))
+        let mut his = (first..)
+            .zip(&notes[first..])
+            .filter(|(_, note)| warm_up::plays(playing, note.hand))
             .peekable();
-        let Some(on_ms) = his.peek().map(|note| note.on_ms) else {
+        let Some(on_ms) = his.peek().map(|(_, note)| note.on_ms) else {
             return (from, Vec::new());
         };
         let score = ready.score.as_ref().map(|score| score.read(cx).score());
         let names = self.settings.note_names;
         let mut keys: Vec<Press> = his
-            .take_while(|note| note.on_ms - on_ms <= TOGETHER_MS)
-            .map(|note| {
+            .take_while(|(_, note)| note.on_ms - on_ms <= TOGETHER_MS)
+            .map(|(index, note)| {
                 // As it is written, where there is a score.
                 let written = score
                     .and_then(|score| score.reading(ready.timeline.element(note)?))
@@ -3080,13 +3233,24 @@ impl PlayScreen {
                     },
                     key: note.key,
                     hand: note.hand,
-                    finger: ready.timeline.finger(note),
+                    finger: match self.fingering() {
+                        Some(plan) => plan.fingering().finger(index).map(|it| it.number()),
+                        None => ready.timeline.finger(note),
+                    },
                 }
             })
             .collect();
         keys.sort_by_key(|press| press.key);
         keys.dedup_by_key(|press| press.key);
         (on_ms, keys)
+    }
+
+    /// The plan of the hands, while they are shown: the fingers it suggests are said too.
+    fn fingering(&self) -> Option<&Plan> {
+        self.hands
+            .plan()
+            .filter(|_| self.settings.hands)
+            .map(|plan| &**plan)
     }
 
     /// The keys to press now, and when they are in the piece: the chord the clock owes, or the first
@@ -3162,6 +3326,10 @@ impl PlayScreen {
         });
         let plays = transport.player().wants_to_play();
         let has = |hand| ready.timeline.notes().iter().any(|note| note.hand == hand);
+        let (came, going) = match asks {
+            true => self.moves_now(ready, at, cx),
+            false => (None, None),
+        };
         let now = Now {
             piano: practice.keyboard(),
             playing: self.hands_now(ready, cx),
@@ -3184,8 +3352,48 @@ impl PlayScreen {
             waits,
             ready: step.is_none() && !plays && clock.position_ms() < 1.,
             two_hands: has(Hand::Right) && has(Hand::Left),
+            put: self.put_now(),
+            came,
+            going,
         };
         (now, wrong)
+    }
+
+    /// Where to put the hands laid on the keys at this frame, before anything is played.
+    fn put_now(&self) -> Vec<Put> {
+        let names = self.settings.note_names;
+        let laid = self.hands_over.iter().flat_map(|over| &over.laid);
+        let put = laid.map(|placed| Put {
+            hand: placed.hand,
+            low: (
+                placed.low.0,
+                spelling::key_name(placed.low.1, names),
+                placed.low.1,
+            ),
+            high: spelling::key_name(placed.high.1, names),
+            neighbours: placed.neighbours,
+        });
+        put.collect()
+    }
+
+    /// How a hand came to the keys asked at `at`, and where one goes next, while the hands are shown.
+    fn moves_now(&self, ready: &Ready, at: f64, cx: &App) -> (Option<Move>, Option<Going>) {
+        let over = self.hands_over.as_ref();
+        let Some((over, plan)) = over.and_then(|over| Some((over, over.plan.as_ref()?))) else {
+            return (None, None);
+        };
+        let stretches = self.stretches(ready, cx);
+        let within = hand_view::said_ahead(&ready.timeline, at);
+        let hands = || hand_view::hands(over.playing);
+        let came = hands().find_map(|hand| plan.came(hand, at, &stretches));
+        let names = self.settings.note_names;
+        let going = hands().find_map(|hand| plan.to_come(hand, at, within, &stretches));
+        let going = going.map(|(by, last)| Going {
+            by,
+            key: spelling::key_name(by.key, names),
+            after: spelling::key_name(last, names),
+        });
+        (came, going)
     }
 
     /// The bars that go round, chosen or to rework: "bars 6 and 7"; none while the guide leads.
@@ -3456,6 +3664,10 @@ impl PlayScreen {
                 let change = ready.transport.read(cx).passage();
                 change.map_or_else(Default::default, |change| change.look(ready.clock.now()))
             }),
+            hands: self
+                .hands_over
+                .clone()
+                .map(|over| HandsOver { wrong, ..over }),
         }
     }
 
@@ -3539,6 +3751,10 @@ impl PlayScreen {
             // They are of the keys he presses.
             effects: (practice.keyboard() && practice.playing() != Playing::Listen)
                 .then(|| effects::current(cx).on()),
+            hands: (self.view != View::Score
+                && !self.crowded(ready, window)
+                && self.hands_now(ready, cx) != Playing::Listen)
+                .then_some(self.settings.hands),
         }
     }
 
@@ -3753,7 +3969,9 @@ impl PlayScreen {
         let strip = ready.score.as_ref().filter(|_| self.view == View::Both);
         let strip = strip.map_or(px(0.), |score| score.read(cx).strip_height(window));
         let roomy = window.viewport_size().height - strip >= FINGERS_ROOM;
-        let fingers = first && roomy && (said.piano || !said.plays) && numbered();
+        // The hands say it better.
+        let fingers = self.hands_over.is_none() && first && roomy;
+        let fingers = fingers && (said.piano || !said.plays) && numbered();
         let notes = || {
             let guide = self.guide_on_the_notes(ready, &said, wrong, cx);
             div()
@@ -4041,6 +4259,9 @@ impl Render for PlayScreen {
         if let Some(end) = self.end_shown(cx) {
             return screen.child(end);
         }
+        if self.warming.is_none() {
+            self.move_hands(window, cx);
+        }
         if let (State::Ready(ready), None) = (&self.state, &self.warming) {
             let body = self.play_body(ready, now, window, cx);
             let unsaved = self.unsaved_line(cx).filter(|_| passed.is_some());
@@ -4183,7 +4404,9 @@ mod tests {
     use crate::effects;
     use crate::end_page::Do;
     use crate::engraver::{Engraved, Engraver};
-    use crate::falling::{PASSAGE_ROOM, key_fill, key_names_written, note_fill};
+    use crate::falling::{
+        PASSAGE_ROOM, fingers_written, hands_written, key_fill, key_names_written, note_fill,
+    };
     use crate::instruction::Press;
     use crate::judge::Grade;
     use crate::library::{self, Library};
@@ -4594,9 +4817,43 @@ mod tests {
             quads.iter().filter(|quad| quad.background == note).count()
         }
 
+        /// The hands on the keys, shown or not, as "More" has it.
+        fn show_the_hands(&mut self, shown: bool) {
+            self.screen.update(self.cx, |screen, cx| {
+                screen.settings.hands = shown;
+                cx.notify();
+            });
+            self.settle();
+        }
+
         fn resize(&mut self, width: f32, height: f32) {
             self.cx.simulate_resize(size(px(width), px(height)));
             self.settle();
+        }
+
+        /// Whether a hand is drawn before playing in a window of `size`, its keys then at least as high
+        /// as it needs: 102 px on white keys of 36. Its numbers are there either way.
+        fn hand_at_rest(&mut self, size: (f32, f32)) -> bool {
+            self.resize(size.0, size.1);
+            self.screen.read_with(self.cx, |screen, _| {
+                let board = screen.hands_board.get().expect("the keys are painted");
+                let drawn = &screen
+                    .hands_over
+                    .as_ref()
+                    .expect("the hands are shown")
+                    .drawn;
+                assert!(!drawn.is_empty(), "{size:?}");
+                let mut seen = false;
+                for hand in drawn {
+                    assert!(!hand.frame.numbers.is_empty(), "{size:?}: no number");
+                    if hand.frame.hand > 0. {
+                        seen = true;
+                        let needs = 102. * board.white / 36.;
+                        assert!(board.tall >= needs, "{size:?}: keys of {}", board.tall);
+                    }
+                }
+                seen
+            })
         }
 
         /// The output is open.
@@ -9011,6 +9268,7 @@ mod tests {
     #[gpui_kit::test]
     fn what_the_numbers_are_is_said_without_a_piano_too(cx: &mut TestAppContext) {
         let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        table.show_the_hands(false);
         table.plug(false);
         assert!(table.has("play-fingers"));
         table.press("space");
@@ -9020,6 +9278,7 @@ mod tests {
     #[gpui_kit::test]
     fn what_the_numbers_are_hides_no_note_in_a_small_window(cx: &mut TestAppContext) {
         let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        table.show_the_hands(false);
         for (width, height, said) in [
             (1900., 1020., true),
             (1100., 700., true),
@@ -9055,7 +9314,7 @@ mod tests {
         );
         table.click("play-guide");
         let said = table.label("play-sentence");
-        assert!(said.starts_with("Press "), "{said}");
+        assert!(said.starts_with("Put your right "), "{said}");
     }
 
     /// Whether a piano is there, as the window's chip says it.
@@ -10049,6 +10308,19 @@ mod tests {
     fn the_first_opening_asks_for_one_key_and_says_where_it_is(cx: &mut TestAppContext) {
         let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
         assert!(!table.playing(), "nothing plays by itself");
+        assert_eq!(table.label("play-sentence"), "Put your right thumb on C");
+        assert_eq!(
+            table.label("play-line"),
+            "First C right of the middle, left of two black keys. \
+             Then the others as the hand shows."
+        );
+        assert_eq!(table.label("play-back"), "Home");
+        assert_eq!(table.label("play-step"), "Step 1 of 8");
+        assert_eq!(table.label("transport-play"), "Hear it first");
+        assert_eq!(table.label("play-row"), "", "no row, and no zero");
+        assert!(table.has("play-tries"));
+        assert!(!table.has("play-fingers"), "the hand on the keys says it");
+        table.show_the_hands(false);
         assert_eq!(
             table.label("play-sentence"),
             "Press C with your right thumb"
@@ -10057,11 +10329,6 @@ mod tests {
             table.label("play-line"),
             "First C right of the middle, left of two black keys."
         );
-        assert_eq!(table.label("play-back"), "Home");
-        assert_eq!(table.label("play-step"), "Step 1 of 8");
-        assert_eq!(table.label("transport-play"), "Hear it first");
-        assert_eq!(table.label("play-row"), "", "no row, and no zero");
-        assert!(table.has("play-tries"));
         assert!(table.has("play-fingers"), "what the numbers are");
         assert!(!table.has("play-connect") && !table.has("play-passed"));
     }
@@ -10092,6 +10359,229 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn hands_and_fingers_in_more_hides_all_of_it_and_is_kept(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        let config = table.home.path().join("config");
+        let folder = config.clone();
+        table
+            .screen
+            .update(table.cx, |screen, _| screen.config = Some(folder));
+        table.settle();
+        let (tips, plates) = hands_written();
+        // Not all five: a finger pushed off its key by the one on D sharp has no number.
+        assert!(
+            tips.contains(&(Hand::Right, 1)),
+            "the hand is there: {tips:?}"
+        );
+        let with_suggestions = fingers_written();
+        assert!(plates > 0, "the score writes some");
+        for shown in [false, true] {
+            table.in_more(|table| {
+                table.click("more-hands");
+                assert!(table.has("play-more-list"), "it stays open");
+                assert_eq!(table.has("more-whose-fingers"), shown);
+            });
+            table.settle();
+            let (tips, plates) = hands_written();
+            assert_eq!((tips.is_empty(), plates == 0), (!shown, !shown));
+            let line = table.label("play-line");
+            assert_eq!(line.contains("as the hand shows"), shown, "{line}");
+            assert_eq!(config::read(&config).unwrap().hands, shown);
+        }
+        assert_eq!(fingers_written(), with_suggestions);
+    }
+
+    #[gpui_kit::test]
+    fn a_note_the_score_gives_no_finger_has_one_suggested_without_a_plate(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.settle();
+        let (tips, plates) = hands_written();
+        assert!(!tips.is_empty());
+        assert_eq!(plates, 0, "nothing is written in this piece");
+        assert!(fingers_written() > 0);
+        table.show_the_hands(false);
+        assert_eq!(fingers_written(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn only_the_hands_he_plays_are_on_the_keys(cx: &mut TestAppContext) {
+        let mut table = Table::open_on(cx, &[], true, piece_in_parts(4));
+        table.click("rail-leave");
+        for (id, right, left) in [
+            ("transport-hands-right", true, false),
+            ("transport-hands-left", false, true),
+            ("transport-hands-both", true, true),
+            ("transport-hands-listen", false, false),
+        ] {
+            table.click(id);
+            table.settle();
+            let (tips, _) = hands_written();
+            let has = |hand| tips.iter().any(|(of, _)| *of == hand);
+            assert_eq!((has(Hand::Right), has(Hand::Left)), (right, left), "{id}");
+        }
+    }
+
+    fn leaves_the_step_on_its_row(mut table: Table<'_>) {
+        for height in [700., 560.] {
+            table.resize(1100., height);
+            // One row more takes from the keys what the hand at rest needs.
+            let (said, step) = (table.bounds("play-line"), table.bounds("play-step"));
+            assert!(step.left() > said.right(), "{height}: {said:?} {step:?}");
+            assert!(step.top() < said.bottom(), "{height}: {said:?} {step:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn where_the_hand_goes_leaves_the_step_on_its_row(cx: &mut TestAppContext) {
+        leaves_the_step_on_its_row(Table::open_fixture(cx, "five-fingers.musicxml", &[]));
+    }
+
+    /// `keys`, a beat each, twice.
+    fn a_right_hand_on(keys: [u8; 8]) -> Timeline {
+        let notes = keys.into_iter().cycle().take(16).enumerate();
+        let notes = notes.map(|(beat, key)| Note {
+            key,
+            velocity: 90,
+            on_ms: beat as f64 * 500.,
+            off_ms: beat as f64 * 500. + 500.,
+            hand: Hand::Right,
+            part: 0,
+            measure: 0,
+            element: None,
+        });
+        let bars = (0..4).map(|bar| f64::from(bar) * MEASURE).collect();
+        Timeline::new(notes.collect(), bars, 4. * MEASURE)
+    }
+
+    /// The longest place a white key has, then the rest of the hand.
+    #[gpui_kit::test]
+    fn the_longest_place_of_a_hand_leaves_the_step_on_its_row(cx: &mut TestAppContext) {
+        let low = a_right_hand_on([47, 48, 50, 52, 53, 52, 50, 48]);
+        let mut table = Table::open_on(cx, &[], true, low);
+        assert_eq!(
+            table.label("play-line"),
+            "Second B left of the middle, right of three black keys. \
+             Then a finger per white key."
+        );
+        leaves_the_step_on_its_row(table);
+    }
+
+    /// Notes far under the staff, then three staves: the higher the score, the less is left to the keys.
+    #[gpui_kit::test]
+    fn under_a_tall_score_a_hand_is_drawn_only_on_keys_high_enough(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "far-ledger-lines.musicxml", &[]);
+        for size in [(1100., 560.), (900., 560.)] {
+            assert!(table.hand_at_rest(size), "{size:?}: there is room for it");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn under_the_tallest_score_there_are_the_numbers_at_least(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        for size in [(1100., 560.), (900., 560.)] {
+            table.hand_at_rest(size);
+        }
+    }
+
+    /// From its highest key down to a black one, which has no place to say: the first note is said.
+    #[gpui_kit::test]
+    fn the_longest_first_note_leaves_the_step_on_its_row(cx: &mut TestAppContext) {
+        let high = a_right_hand_on([73, 71, 70, 68, 66, 68, 70, 71]);
+        let mut table = Table::open_on(cx, &[], true, high);
+        let line = table.label("play-line");
+        let said = "Then the others as the hand shows. The first note is C";
+        assert!(line.starts_with(said), "{line}");
+        assert!(line.ends_with(", with your little finger."), "{line}");
+        leaves_the_step_on_its_row(table);
+    }
+
+    #[gpui_kit::test]
+    fn where_the_hands_go_is_said_clear_of_the_points(cx: &mut TestAppContext) {
+        let mut table = Table::open_on(cx, &[], true, piece_in_parts(4));
+        table.click("rail-leave");
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            for id in ["transport-hands-right", "transport-hands-both"] {
+                table.click(id);
+                let line = table.label("play-line");
+                assert!(line.contains("right ") && line.contains(" on "), "{line}");
+                let (said, points) = (table.bounds("play-line"), table.bounds("play-points"));
+                assert!(said.left() > points.right(), "{width}: {said:?} {points:?}");
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn with_no_piano_connected_the_hands_heard_are_shown_to_play_along(cx: &mut TestAppContext) {
+        let mut table = Table::open_on(cx, &[], true, piece_in_parts(4));
+        table.click("rail-leave");
+        table.click("transport-hands-listen");
+        assert!(
+            hands_written().0.is_empty(),
+            "with a piano, he only listens"
+        );
+        table.plug(false);
+        table.settle();
+        let (tips, _) = hands_written();
+        for hand in [Hand::Right, Hand::Left] {
+            assert!(tips.iter().any(|(of, _)| *of == hand), "{hand:?}: {tips:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn once_the_last_note_is_struck_the_hand_stays_on_it(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.click("transport-hands");
+        table.click("hands-right");
+        table.more("more-wait");
+        table.click("transport-play");
+        let last = table.screen.read_with(table.cx, |screen, _| {
+            let State::Ready(ready) = &screen.state else {
+                panic!("no piece");
+            };
+            ready.timeline.notes().last().copied().expect("a note")
+        });
+        let beats = (last.on_ms / 500.).round() as u32;
+        for beat in (1..=beats).filter(|beat| beat % 4 != 0) {
+            table.go_to(f64::from(beat) * 500.);
+            table.strike(72 + (beat % 4) as u8);
+            table.tick();
+        }
+        table.go_to(last.on_ms + 20.);
+        // Its frames alone: more time would take the piece to its end.
+        for _ in 0..3 {
+            table.cx.update(|window, _| window.refresh());
+            table.cx.run_until_parked();
+        }
+        assert!(table.playing());
+        let played = table.screen.read_with(table.cx, |screen, _| {
+            let drawn = &screen.hands_over.as_ref().expect("the hands").drawn[0];
+            let fingers = drawn.keys.into_iter().zip(drawn.plays);
+            let played = fingers.filter(|(_, plays)| *plays).map(|(key, _)| key);
+            played.collect::<Vec<_>>()
+        });
+        assert_eq!(played, [Some(75)]);
+    }
+
+    #[gpui_kit::test]
+    fn more_is_scrolled_to_its_last_line_and_clicked_at_every_size(cx: &mut TestAppContext) {
+        // With all "More" can have: it is longer than the lower windows.
+        let passed: &[(&str, &[u32])] = &[("1-4", &[0, 1, 2, 3, 4])];
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", passed);
+        let asked = asked_to_open(&mut table);
+        for (at, (width, height)) in SIZES.into_iter().enumerate() {
+            table.resize(width, height);
+            table.in_more(|table| {
+                table.in_reach("more-hands", Some("play-more-list"));
+                table.in_reach("more-help", Some("play-more-list"));
+                table.click("more-help");
+            });
+            assert_eq!(asked.borrow().len(), at + 1, "{width}x{height}");
+            table.come_back();
+        }
+    }
+
     /// A key as the screen names it, on a piece with no score.
     fn named(table: &mut Table<'_>, key: u8) -> String {
         let names = table
@@ -10103,6 +10593,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_step_under_way_asks_for_each_key_in_turn(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
+        table.show_the_hands(false);
         table.press("space");
         for beat in 1..4_u8 {
             table.go_to(f64::from(beat) * 500.);
@@ -10254,7 +10745,12 @@ mod tests {
         table.click("hands-both");
         assert_eq!(table.played(), (Playing::Both, 100, None));
         assert_eq!(table.label("play-sentence"), "You play both hands");
+        let line = table.label("play-line");
+        assert!(line.starts_with("Left "), "{line}");
+        assert!(line.ends_with(", the others as shown."), "{line}");
+        table.show_the_hands(false);
         assert!(table.label("play-line").starts_with("Press Start."));
+        table.show_the_hands(true);
         assert_eq!(table.label("transport-play"), "Start");
         assert_eq!(table.label("play-points"), "0 points");
         assert!(!table.has("play-tries") && !table.has("play-step"));
@@ -10437,6 +10933,7 @@ mod tests {
                     "play-view-both",
                     "play-view-falling",
                     "play-view-score",
+                    "more-hands",
                     "play-hands",
                     "more-help",
                 ] {

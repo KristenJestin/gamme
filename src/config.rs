@@ -2,21 +2,22 @@
 //! which piano the built-in synthesizer plays (its SoundFont), whether the piece goes to a MIDI
 //! output instead, which MIDI input the keys come from, the touch of the player's keys on the
 //! built-in piano, the latency of his keys (`latency.rs`), the hit effects (`effects.rs`), how the
-//! notes are named (`spelling.rs`), whether the piano's keys carry their names, and whether Gamme
+//! notes are named (`spelling.rs`), whether the piano's keys carry their names, whether the hands are
+//! shown on them (`hand_view.rs`), and whether Gamme
 //! looks for a new version (`updates.rs`).
 //!
 //! The colours are the kit's appearance state and stay in the state folder (`appearance.rs`).
 //!
 //! The file is written beside and renamed over the old one, the folder `0700` and the file `0600`.
 //! Absent, or a key missing: the defaults (the small piano, no MIDI out, every input port, a light
-//! touch, no latency, medium effects, notes named C D E, their names on the piano's keys, new versions
-//! looked for).
+//! touch, no latency, medium effects, notes named C D E, their names on the piano's keys, the hands
+//! on them, new versions looked for).
 //!
 //! What this version does not understand is not lost by saving:
 //! - a key it does not know (written by a newer Gamme, or by hand) is kept as it is, in
 //!   [`Settings::extra`];
-//! - a `touch`, a `latency_ms`, `effects`, `note_names` or `key_names` it cannot read is the default
-//!   for what Gamme does (a `check_updates` it cannot read is no), but its value in the file is written back as it was
+//! - a `touch`, a `latency_ms`, `effects`, `note_names`, `key_names` or `hands` it cannot read is the
+//!   default for what Gamme does (a `check_updates` it cannot read is no), but its value in the file is written back as it was
 //!   until the player changes that setting;
 //! - a file it cannot read at all (not JSON, or a `piano`, `midi_out` or `midi_in` of the wrong
 //!   type) is put aside as `settings.json.unreadable` before the first save replaces it.
@@ -69,6 +70,10 @@ pub struct Settings {
     /// that is not yes or no is yes, what who never chose sees.
     #[serde(default = "yes", deserialize_with = "shown_or_not")]
     pub key_names: bool,
+    /// Whether the hands are shown on the keys of a piece's piano, with the fingers Gamme suggests: they
+    /// are until he hides them. Read as `key_names` is.
+    #[serde(default = "yes", deserialize_with = "shown_or_not")]
+    pub hands: bool,
     /// Whether Gamme looks for a new version by itself (`updates.rs`). Missing, it does; a value
     /// that is not yes or no is no: nothing is asked of the network on a doubt.
     #[serde(default = "yes", deserialize_with = "yes_or_no")]
@@ -93,6 +98,7 @@ impl Default for Settings {
             effects: Effects::default(),
             note_names: NoteNames::default(),
             key_names: true,
+            hands: true,
             check_updates: true,
             extra: Map::new(),
             unread: Vec::new(),
@@ -101,12 +107,13 @@ impl Default for Settings {
 }
 
 /// The keys read as a default when their value cannot be read.
-const TOLERANT: [&str; 6] = [
+const TOLERANT: [&str; 7] = [
     "touch",
     "latency_ms",
     "effects",
     "note_names",
     "key_names",
+    "hands",
     "check_updates",
 ];
 
@@ -156,6 +163,7 @@ impl Settings {
             "effects" => serde_json::to_value(self.effects).ok(),
             "note_names" => Some(Value::from(self.note_names.id())),
             "key_names" => Some(Value::from(self.key_names)),
+            "hands" => Some(Value::from(self.hands)),
             "check_updates" => Some(Value::from(self.check_updates)),
             _ => None,
         }

@@ -6,7 +6,10 @@
 //!   line under it says why nothing is counted.
 //! - A wrong key is said by its name, with the one to press, and what is kept: never a zero.
 //! - A measure is a bar here, a clean run a time without a mistake.
+//! - While the hands are shown on the keys (`hand_view.rs`): where to put them before anything is played,
+//!   then a hand that moves, about three beats ahead and as it does, and the thumb that passes under.
 
+use crate::hand_view::{Move, Pass};
 use crate::practice::Playing;
 use crate::timeline::Hand;
 
@@ -45,6 +48,25 @@ pub struct Press {
     pub hand: Hand,
     /// The finger written on its note, 1 to 5.
     pub finger: Option<u8>,
+}
+
+/// Where a hand is to be put before it plays: its lowest key with its finger, and its highest by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Put {
+    pub hand: Hand,
+    /// The finger, the key's name and the key.
+    pub low: (u8, String, u8),
+    pub high: String,
+    /// Whether each finger has the white key next to the last one's.
+    pub neighbours: bool,
+}
+
+/// A hand that goes to other keys, and the names of the first it plays there and of the last before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Going {
+    pub by: Move,
+    pub key: String,
+    pub after: String,
 }
 
 /// Where the guide is.
@@ -94,6 +116,11 @@ pub struct Now {
     pub ready: bool,
     /// Whether the piece has notes for each hand: the computer plays the other one.
     pub two_hands: bool,
+    /// Where to put his hands, while nothing is played and they are shown.
+    pub put: Vec<Put>,
+    /// How a hand came to the keys asked, when it had to move for them, and where one goes next.
+    pub came: Option<Move>,
+    pub going: Option<Going>,
 }
 
 /// "right hand", "both hands".
@@ -137,6 +164,129 @@ pub fn finger(hand: Hand, finger: u8) -> Option<String> {
         Hand::Left => "left",
     };
     Some(format!("{side} {name}"))
+}
+
+/// "middle finger", without its hand.
+fn finger_alone(number: u8) -> &'static str {
+    match number {
+        1 => "thumb",
+        2 => "index finger",
+        3 => "middle finger",
+        4 => "ring finger",
+        _ => "little finger",
+    }
+}
+
+fn hand_name(hand: Hand) -> &'static str {
+    match hand {
+        Hand::Right => "right",
+        Hand::Left => "left",
+    }
+}
+
+/// Where to put his hands, and the line under it; none when it is not known.
+fn put(now: &Now, first: bool) -> Option<(Vec<(String, Ink)>, String)> {
+    // Short, for the tries and the step beside it: a second row over the music in a low window leaves too
+    // little height to the hand. Up to which key is on the hand's own numbers.
+    let rest = |put: &Put| match put.neighbours {
+        true => "Then a finger per white key.".to_owned(),
+        false => "Then the others as the hand shows.".to_owned(),
+    };
+    match now.put.as_slice() {
+        [] => None,
+        [one] => {
+            let title = vec![
+                plain("Put your "),
+                of(finger(one.hand, one.low.0)?, one.hand),
+                plain(format!(" on {}", one.low.1)),
+            ];
+            let place = whereabouts(&one.low.1, one.low.2).filter(|_| first);
+            // The key that starts it, when another finger has it.
+            let start = match now.keys.as_slice() {
+                [key] if place.is_none() && key.key != one.low.2 => key.finger.map(|n| {
+                    let finger = finger_alone(n);
+                    format!("The first note is {}, with your {finger}.", key.name)
+                }),
+                _ => None,
+            };
+            let line = [place, Some(rest(one)), start];
+            let line: Vec<String> = line.into_iter().flatten().collect();
+            Some((title, line.join(" ")))
+        }
+        both => {
+            let each = both.iter().map(|put| {
+                let hand = run_on(hand_name(put.hand));
+                format!("{hand} {} on {}.", finger_alone(put.low.0), put.low.1)
+            });
+            let each: Vec<String> = each.collect();
+            let line = format!("{} Then the others as the hands show.", each.join(" "));
+            Some((vec![plain("Put both hands on their keys")], line))
+        }
+    }
+}
+
+/// The same in one line, under a title that says something else: short enough to stay clear of the
+/// points beside it in the lowest window.
+fn put_in_a_line(now: &Now) -> Option<String> {
+    let on = |put: &Put| {
+        let finger = finger_alone(put.low.0);
+        format!("{} {finger} on {}", hand_name(put.hand), put.low.1)
+    };
+    Some(match now.put.as_slice() {
+        [] => return None,
+        [one] if one.neighbours => format!(
+            "Put your {}, then one finger on each white key up to {}.",
+            on(one),
+            one.high
+        ),
+        [one] => format!("Put your {}, the others as the hand shows.", on(one)),
+        both => {
+            let each: Vec<String> = both.iter().map(on).collect();
+            run_on(&format!("{}, the others as shown.", each.join(", ")))
+        }
+    })
+}
+
+/// `word` as a sentence starts with it.
+fn run_on(word: &str) -> String {
+    let mut letters = word.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
+/// What is said of a hand that moves: for the keys asked, else for those that come.
+fn moves(now: &Now) -> Option<String> {
+    if let Some(by) = &now.came {
+        return Some(match by.pass {
+            Some(Pass::Under(over)) => {
+                format!("Pass your thumb under your {}.", finger_alone(over))
+            }
+            Some(Pass::Over(over)) => format!("Pass your {} over your thumb.", finger_alone(over)),
+            None => format!(
+                "Your whole {} hand moves to the {}.",
+                hand_name(by.hand),
+                way(by)
+            ),
+        });
+    }
+    let Going { by, key, after } = now.going.as_ref()?;
+    let first = finger_alone(by.finger);
+    Some(match by.pass {
+        Some(Pass::Under(_)) => format!("After {after}, pass your thumb under: thumb on {key}."),
+        Some(Pass::Over(_)) => format!("After {after}, pass over your thumb: {first} on {key}."),
+        None => {
+            let hand = hand_name(by.hand);
+            let way = way(by);
+            format!("After {after}, your {hand} hand slides {way}: {first} on {key}.")
+        }
+    })
+}
+
+fn way(by: &Move) -> &'static str {
+    match by.higher {
+        true => "right",
+        false => "left",
+    }
 }
 
 /// Where a white key is, for who does not know the keyboard: "First C right of the middle, left of two
@@ -306,8 +456,10 @@ fn said_of_the_guide(now: &Now, guided: &Guided) -> Said {
         )
     } else if !guided.waits || now.keys.is_empty() {
         let title = vec![plain(format!("Play along, {}", hands(now.playing)))];
+        let place = put_in_a_line(now).filter(|_| !now.plays);
         let line = match (&guided.fault, guided.fades) {
             (Some(fault), _) => format!("{fault}. Your points stay. The 3 tries start again."),
+            _ if place.is_some() => place.unwrap_or_default(),
             (None, true) => "The music no longer waits. The falling notes fade.".to_owned(),
             (None, false) => "The music no longer waits.".to_owned(),
         };
@@ -334,6 +486,8 @@ fn said_of_the_guide(now: &Now, guided: &Guided) -> Said {
             press("Once more: press ", &now.keys),
             format!("One mistake, so again from bar {bar}. Your points stay."),
         )
+    } else if let Some(said) = put(now, guided.first).filter(|_| !now.plays) {
+        said
     } else {
         let place = match now.keys.as_slice() {
             [key] if guided.first => whereabouts(&key.name, key.key),
@@ -341,7 +495,9 @@ fn said_of_the_guide(now: &Now, guided: &Guided) -> Said {
         };
         (
             press("Press ", &now.keys),
-            place.unwrap_or_else(|| "The music waits for you.".to_owned()),
+            moves(now)
+                .or(place)
+                .unwrap_or_else(|| "The music waits for you.".to_owned()),
         )
     };
     Said {
@@ -362,14 +518,23 @@ fn chosen(now: &Now) -> Said {
             title
         }
     };
+    let moves = moves(now).filter(|_| now.waits);
     let goes_on = match now.waits {
-        true => "The music waits for you.",
+        true => moves.as_deref().unwrap_or("The music waits for you."),
         false => "The music keeps going, even if you miss a note.",
     };
     let rest = match now.two_hands {
         true => "The computer plays the other hand.",
         false => goes_on,
     };
+    let place = put_in_a_line(now).filter(|_| !now.plays && now.wrong.is_none());
+    if let (Some(line), None) = (place, &now.fault) {
+        return Said {
+            title,
+            line,
+            connect: false,
+        };
+    }
     let line = match (&now.wrong, &now.repeating, now.playing) {
         (Some(wrong), Some(_), _) => format!(
             "That was {wrong}: the lit keys are right. Your points stay. The 3 tries start again."
@@ -380,7 +545,10 @@ fn chosen(now: &Now) -> Said {
         (None, Some(_), playing) => match (&now.fault, playing) {
             (Some(fault), _) => format!("{fault}. Your points stay. The 3 tries start again."),
             (None, Playing::Both) => format!("You play both hands. {goes_on}"),
-            (None, playing) => format!("You play the {}. {rest}", hands(playing)),
+            (None, playing) => {
+                let rest = moves.as_deref().unwrap_or(rest);
+                format!("You play the {}. {rest}", hands(playing))
+            }
         },
         (None, None, _) if now.ready => {
             "Press Start. Each right key earns points, and more when you get several in a row."
@@ -450,7 +618,90 @@ mod tests {
             waits: true,
             ready: false,
             two_hands: true,
+            put: Vec::new(),
+            came: None,
+            going: None,
         }
+    }
+
+    /// The right hand on C to G, or another one.
+    fn put_on(hand: Hand, low: (u8, &str, u8), high: &str, neighbours: bool) -> Put {
+        Put {
+            hand,
+            low: (low.0, low.1.to_owned(), low.2),
+            high: high.to_owned(),
+            neighbours,
+        }
+    }
+
+    #[test]
+    fn before_playing_it_says_where_each_hand_goes() {
+        let mut now = first();
+        now.plays = false;
+        now.put = vec![put_on(Hand::Right, (1, "C", 72), "G", true)];
+        let said = say(&now);
+        assert_eq!(said.sentence(), "Put your right thumb on C");
+        assert_eq!(
+            said.line,
+            "First C right of the middle, left of two black keys. \
+             Then a finger per white key."
+        );
+        // Another start, another finger, farther keys: the key that starts it is said.
+        now.guided.as_mut().unwrap().first = false;
+        now.keys = vec![key("E", 76, Hand::Right, Some(3))];
+        now.put[0].neighbours = false;
+        assert_eq!(
+            say(&now).line,
+            "Then the others as the hand shows. \
+             The first note is E, with your middle finger."
+        );
+        now.put
+            .insert(0, put_on(Hand::Left, (5, "C", 48), "G", true));
+        let said = say(&now);
+        assert_eq!(said.sentence(), "Put both hands on their keys");
+        assert!(
+            said.line
+                .starts_with("Left little finger on C. Right thumb on C.")
+        );
+        // Once it plays, the key is asked.
+        now.plays = true;
+        assert_eq!(
+            say(&now).sentence(),
+            "Press E with your right middle finger"
+        );
+    }
+
+    #[test]
+    fn a_move_is_said_ahead_then_as_it_is_made() {
+        let by = |pass| Move {
+            hand: Hand::Right,
+            higher: true,
+            pass,
+            finger: 1,
+            key: 77,
+        };
+        let going = |pass| {
+            Some(Going {
+                by: by(pass),
+                key: "F".to_owned(),
+                after: "E".to_owned(),
+            })
+        };
+        let mut now = first();
+        now.going = going(None);
+        let line = "After E, your right hand slides right: thumb on F.";
+        assert_eq!(say(&now).line, line);
+        now.going = going(Some(Pass::Under(3)));
+        assert_eq!(
+            say(&now).line,
+            "After E, pass your thumb under: thumb on F."
+        );
+        now.came = Some(by(Some(Pass::Under(3))));
+        assert_eq!(say(&now).line, "Pass your thumb under your middle finger.");
+        now.came = Some(by(Some(Pass::Over(3))));
+        assert_eq!(say(&now).line, "Pass your middle finger over your thumb.");
+        now.came = Some(by(None));
+        assert_eq!(say(&now).line, "Your whole right hand moves to the right.");
     }
 
     fn free(playing: Playing) -> Now {
@@ -663,6 +914,19 @@ mod tests {
         assert_eq!(
             said.line,
             "You play the right hand. The computer plays the other hand."
+        );
+        let mut moves = now.clone();
+        moves.waits = true;
+        moves.came = Some(Move {
+            hand: Hand::Right,
+            higher: true,
+            pass: None,
+            finger: 1,
+            key: 77,
+        });
+        assert_eq!(
+            say(&moves).line,
+            "You play the right hand. Your whole right hand moves to the right."
         );
         now.fault = Some("A missed note in bar 7".to_owned());
         assert_eq!(
