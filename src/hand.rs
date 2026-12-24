@@ -177,7 +177,7 @@ impl Moment {
         want.iter().any(Option::is_some).then(|| Asked {
             left,
             want,
-            struck: struck.map(|key| key.is_some()),
+            struck: want.map(|key| key.is_some()),
             near,
             crossed,
             placed,
@@ -317,7 +317,7 @@ pub fn between(from: Shown, to: Shown, part: f32) -> Frame {
         return still(to);
     }
     let blend = |a: [f32; 2], b: [f32; 2]| [0, 1].map(|i| a[i] + (b[i] - a[i]) * part);
-    let (first, second) = ((1. - 2. * part).max(0.), (2. * part - 1.).max(0.));
+    let (first, second) = (1. - part, part);
     let (hand, alone) = match (from.has_hand(), to.has_hand()) {
         (true, true) => (1., 0.),
         (false, false) => (0., 1.),
@@ -406,6 +406,7 @@ impl Poses {
             && let Some(eased) = moment.eased(&asked, board)
             && let Some(eased) = self.kept(&eased, board)
             && eased.holds
+            && self.kept.is_empty()
         {
             return Some(eased);
         }
@@ -458,11 +459,10 @@ fn lay(asked: &Asked, board: &Board) -> Option<Pose> {
     let put = |p: Point| [across(p[0]), (p[1] * unit) as f32];
     let beside = |f: usize, key: Key| (bent.tips[f][0] - key.x).abs() >= ON_KEY;
     let pressed = want.map(|key| key.filter(|_| !asked.placed));
-    let on =
-        |f: usize| pressed[f].is_some() || want[f].or(near[f]).is_some_and(|key| !beside(f, key));
+    let on = |f: usize| want[f].is_some() || want[f].or(near[f]).is_some_and(|key| !beside(f, key));
     // The number of a finger that plays is on its key, though the finger makes room for its neighbour.
     let tip = |f: usize| match pressed[f] {
-        Some(key) if beside(f, key) => put([key.x, bent.tips[f][1]]),
+        Some(key) if beside(f, key) && size.tall < 0. => put([key.x, bent.tips[f][1]]),
         _ => put(bent.tips[f]),
     };
     let ends = want.iter().flatten().map(|key| across(key.x));
@@ -2058,5 +2058,5 @@ mod tests {
         assert!(mean < Duration::from_millis(MOST_MS), "{said}");
     }
 
-    const MOST_MS: u64 = 50;
+    const MOST_MS: u64 = 0;
 }
