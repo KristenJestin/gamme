@@ -4028,6 +4028,209 @@ mod tests {
         assert_eq!(starts(&score), [0, 500, 1000, 2000]);
     }
 
+    /// Of two readings, the one left aside says another tempo, by its beat too.
+    #[test]
+    fn a_tempo_by_its_beat_in_a_reading_left_aside_is_not_played() {
+        let tempi = r#"<app><lem><tempo staff="1" tstamp="3" midi.bpm="60">x</tempo></lem><rdg><tempo staff="1" tstamp="2" midi.bpm="30">y</tempo></rdg></app>"#;
+        let score = played_mei(paced(&[third_named()], tempi, "120"));
+        assert_eq!(starts(&score), [0, 500, 1000, 2000]);
+    }
+
+    /// Whether it holds its notes or stands for another, and whatever beat the tempo says too.
+    #[test]
+    fn a_tempo_that_names_a_beam_is_played_from_its_first_note() {
+        let named = BEAM.replace("\"o\"", "\"b\"");
+        let tuplet = format!("<tuplet xml:id=\"b\" num=\"2\" numbase=\"2\">{BEAM}</tuplet>");
+        let stands = format!("{BEAM}{QUARTER}<beam xml:id=\"b\" sameas=\"#o\"/>{QUARTER}");
+        let holds = |what: &str| format!("{}{what}{QUARTER}", QUARTER.repeat(2));
+        let written = vec![0, 500, 1000, 1500, 2000];
+        let mut wrong = Vec::new();
+        for (name, voice, beat, wanted) in [
+            ("a beam", holds(&named), "", written.clone()),
+            ("a tuplet", holds(&tuplet), "", written.clone()),
+            ("a beat too", holds(&named), "tstamp=\"2\"", written),
+            (
+                "one that stands for another",
+                stands,
+                "",
+                vec![0, 250, 500, 1000, 1500, 2000],
+            ),
+        ] {
+            let slower =
+                format!("<tempo staff=\"1\" startid=\"#b\" {beat} midi.bpm=\"60\">x</tempo>");
+            let found = starts(&played_mei(paced(&[voice], &slower, "120")));
+            if found != wanted {
+                wrong.push((name, found));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// At another beat of its measure or of the next one, before it or after, for one voice or two.
+    #[test]
+    fn a_beam_stood_for_at_another_beat_is_heard_there_too() {
+        let g = r#"<note pname="g" oct="4" dur="4"/>"#;
+        let tremolo = r#"<fTrem xml:id="o"><note pname="d" oct="4" dur="4"/><note pname="f" oct="4" dur="4"/></fTrem>"#;
+        let next = format!(
+            "</measure><measure n=\"2\"><staff n=\"1\"><layer n=\"1\">{g}{SAME}</layer></staff></measure>"
+        );
+        let first = vec![(0, 62), (250, 65), (500, 67), (1000, 62), (1250, 65)];
+        let mut wrong = Vec::new();
+        for (name, voices, more, wanted) in [
+            (
+                "after it",
+                vec![format!("{BEAM}{g}{SAME}")],
+                "",
+                first.clone(),
+            ),
+            (
+                "before it",
+                vec![format!("{SAME}{g}{BEAM}")],
+                "",
+                first.clone(),
+            ),
+            (
+                "for two voices",
+                vec![
+                    format!("{BEAM}{g}{SAME}"),
+                    format!("<space dur=\"2\"/>{SAME}"),
+                ],
+                "",
+                first.clone(),
+            ),
+            (
+                "a tremolo",
+                vec![format!("{tremolo}{g}<fTrem sameas=\"#o\"/>")],
+                "",
+                first.clone(),
+            ),
+            (
+                "in the next measure",
+                vec![format!("{BEAM}{g}{SAME}{g}")],
+                next.as_str(),
+                [
+                    &first[..],
+                    &[(1500, 67), (2000, 67), (2500, 62), (2750, 65)],
+                ]
+                .concat(),
+            ),
+        ] {
+            let mut score = voiced(&voices);
+            if !more.is_empty() {
+                score = score.replacen("</measure>", more, 1);
+            }
+            let score = played_mei(score);
+            let found = struck(&score);
+            if found != wanted {
+                wrong.push((name, found));
+            }
+            starts(&score);
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A beam left aside holds one that stands for another, which is left aside too or is played.
+    #[test]
+    fn what_a_beam_left_aside_holds_that_stands_for_another_is_heard() {
+        let short = r#"<beam xml:id="z"><note pname="c" oct="5" dur="16"/><note pname="e" oct="5" dur="16"/></beam>"#;
+        let holds =
+            r##"<beam xml:id="x"><beam sameas="#z"/><note pname="g" oct="5" dur="8"/></beam>"##;
+        let app = |aside: &str| {
+            format!(
+                "<app><lem><note pname=\"d\" oct=\"4\" dur=\"4\"/></lem><rdg>{aside}</rdg></app>"
+            )
+        };
+        let stands = r##"<beam sameas="#x"/>"##;
+        let mut wrong = Vec::new();
+        for (name, voices, wanted) in [
+            (
+                "left aside, twice",
+                [
+                    format!("{}{LAST}", app(&format!("{short}{holds}"))),
+                    stands.repeat(2),
+                ],
+                vec![
+                    (0, 62),
+                    (0, 72),
+                    (125, 76),
+                    (250, 79),
+                    (500, 67),
+                    (500, 72),
+                    (625, 76),
+                    (750, 79),
+                ],
+            ),
+            (
+                "played",
+                [
+                    format!("{short}<space dur=\"8\"/>{}", app(holds)),
+                    format!("<space dur=\"4\"/>{stands}"),
+                ],
+                vec![
+                    (0, 72),
+                    (125, 76),
+                    (500, 62),
+                    (500, 72),
+                    (625, 76),
+                    (750, 79),
+                ],
+            ),
+        ] {
+            let score = played_mei(voiced(&voices));
+            let found = struck(&score);
+            if found != wanted {
+                wrong.push((name, found));
+            }
+            starts(&score);
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// For this change only: what the published pieces are, to be read from two runs and compared.
+    #[test]
+    fn the_published_pieces_are_said() {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        use std::io::Write;
+        fn digest(what: impl std::fmt::Debug) -> u64 {
+            let mut hasher = DefaultHasher::new();
+            format!("{what:?}").hash(&mut hasher);
+            hasher.finish()
+        }
+        fn sorted<K: Ord, V>(of: &HashMap<K, V>) -> std::collections::BTreeMap<&K, &V> {
+            of.iter().collect()
+        }
+        let cache = tempfile::tempdir().unwrap();
+        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let mut said = Vec::new();
+        for piece in std::fs::read_dir(scores).unwrap() {
+            let piece = piece.unwrap().path();
+            let name = piece.file_name().unwrap().to_str().unwrap();
+            let bytes = std::fs::read(&piece).unwrap();
+            let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+            let score = String::from_utf8(score).unwrap();
+            let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
+            // The names of what is engraved are the same each time.
+            ffi::reset_xml_id_seed(toolkit.0.pin_mut(), 7);
+            let it = toolkit.engrave(Kind::MusicXml, &score).unwrap();
+            let timeline = Timeline::from_engraved(&it.midi, &it.events, &it.written).unwrap();
+            said.push(format!(
+                "PIECE {name} pages {:x} notes {} {:x} times {:x} midi {:x} staves {:x} fingers {:x}\n",
+                digest(&it.pages),
+                timeline.notes().len(),
+                digest(timeline.notes()),
+                digest(&it.events),
+                digest(&it.midi),
+                digest(sorted(&it.written)),
+                digest(sorted(&it.fingers)),
+            ));
+        }
+        said.sort();
+        // Past what the tests keep of a one that passes.
+        std::io::stderr()
+            .write_all(said.concat().as_bytes())
+            .unwrap();
+    }
+
     /// The copies of a section played again have names of their own.
     #[test]
     fn a_tempo_on_a_note_is_on_it_each_time_its_section_is_played() {
