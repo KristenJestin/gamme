@@ -1,5 +1,10 @@
 #include "vrv_bridge.h"
 
+namespace vrv {
+// In Gamme's copy of midifunctor.cpp (build.rs).
+double PlaceOfTempo(const std::string &id);
+} // namespace vrv
+
 namespace vrv_rs {
 
 std::unique_ptr<vrv::Toolkit> new_toolkit(bool init_fonts) {
@@ -90,6 +95,10 @@ rust::String render_to_svg(vrv::Toolkit &tk, int32_t page_no, bool xml_declarati
 
 rust::String render_to_midi(vrv::Toolkit &tk) {
     return rust::String(tk.RenderToMIDI());
+}
+
+double get_place_of_tempo(rust::Str xml_id) {
+    return vrv::PlaceOfTempo(std::string(xml_id));
 }
 
 rust::String render_to_expansion_map(vrv::Toolkit &tk) {

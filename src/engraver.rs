@@ -438,10 +438,16 @@ impl Toolkit {
         let mei = ffi::get_mei(tk.pin_mut(), "{}").map_err(unread)?;
         let mei = document(&mei)?;
         let mut tempi = tempi(&mei);
-        if tempi.are_on_rests(&mei) {
-            let options = r#"{"includeMeasures": true, "includeRests": true}"#;
-            let rests = ffi::render_to_timemap(tk.pin_mut(), options).map_err(unread)?;
-            tempi.place_on_rests(&rests)?;
+        for of_measure in tempi.of_measure.values_mut() {
+            of_measure.retain_mut(|(place, _)| {
+                if let Place::On(tempo) = place {
+                    let after = ffi::get_place_of_tempo(tempo);
+                    *place = Place::After(after);
+                    // One of a reading left aside is not played.
+                    return !after.is_nan();
+                }
+                true
+            });
         }
         let midi = follow_tempi(&mut events, midi, &tempi)?;
         let (written, spelled) = (written(&mei), spelled(&mei));
@@ -850,69 +856,15 @@ struct Tempi<'a> {
     first: Option<f64>,
     /// Those of each measure, by its id, in the document's order.
     of_measure: HashMap<&'a str, Vec<(Place<'a>, f64)>>,
-    /// The first note of each chord, by the chord's id.
-    chords: HashMap<&'a str, &'a str>,
 }
 
 /// Where a tempo of a measure is.
 enum Place<'a> {
     /// That many quarter notes after the measure's start.
     After(f64),
-    /// On the note of this id, or on the first one of this chord.
+    /// Where what the tempo of this id is written on is: a note, a rest, a space. Verovio knows it,
+    /// a grace note being at the beat it leads to (#219).
     On(&'a str),
-}
-
-/// A moment of the timemap with its rests, which [`Event`] leaves out: the score's cursor stops at each.
-#[derive(Deserialize)]
-struct Rests {
-    qstamp: f64,
-    #[serde(rename = "measureOn")]
-    measure_on: Option<String>,
-    #[serde(default, rename = "restsOn")]
-    on: Vec<String>,
-}
-
-impl Tempi<'_> {
-    fn are_on_rests(&self, document: &roxmltree::Document) -> bool {
-        let places = self.of_measure.values().flatten();
-        let on: HashSet<&str> = places
-            .filter_map(|(place, _)| match place {
-                Place::On(id) => Some(*id),
-                Place::After(_) => None,
-            })
-            .collect();
-        let named =
-            |it: roxmltree::Node| it.attribute((XML, "id")).is_some_and(|id| on.contains(id));
-        !on.is_empty()
-            && document
-                .descendants()
-                .any(|it| it.tag_name().name() == "rest" && named(it))
-    }
-
-    /// Places those on a rest (#160), by the timemap with its rests. A rest has the same place each time
-    /// its measure is played.
-    fn place_on_rests(&mut self, timemap: &str) -> Result<()> {
-        let events: Vec<Rests> = serde_json::from_str(timemap)
-            .map_err(|error| format!("Verovio's timemap cannot be read: {error}"))?;
-        let mut places = HashMap::new();
-        let mut start = 0.;
-        for event in &events {
-            if event.measure_on.is_some() {
-                start = event.qstamp;
-            }
-            for rest in &event.on {
-                places.entry(rest.as_str()).or_insert(event.qstamp - start);
-            }
-        }
-        for (place, _) in self.of_measure.values_mut().flatten() {
-            if let Place::On(id) = place
-                && let Some(&after) = places.get(*id)
-            {
-                *place = Place::After(after);
-            }
-        }
-        Ok(())
-    }
 }
 
 fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
@@ -932,7 +884,6 @@ fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
     let mut tempi = Tempi {
         first: None,
         of_measure: HashMap::new(),
-        chords: HashMap::new(),
     };
     let mut measure = None;
     // One said between two measures: the next one's.
@@ -980,20 +931,14 @@ fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
                     of_measure.push((Place::After(0.), bpm));
                 }
             }
-            "chord" => {
-                let note = node.descendants().find(|it| it.tag_name().name() == "note");
-                let note = note.and_then(|note| note.attribute((XML, "id")));
-                tempi.chords.extend(node.attribute((XML, "id")).zip(note));
-            }
             "tempo" => {
                 let (Some(measure), Some(bpm)) = (measure, said(node)) else {
                     continue;
                 };
-                let on = node.attribute("startid");
-                let on = on.and_then(|id| id.strip_prefix('#'));
-                let place = match (number(node, "tstamp"), on) {
-                    (Some(beat), _) if unit > 0. => Place::After((beat - 1.) * 4. / unit),
-                    (_, Some(note)) => Place::On(note),
+                let on = node.attribute("startid").and(node.attribute((XML, "id")));
+                let place = match (on, number(node, "tstamp")) {
+                    (Some(tempo), _) => Place::On(tempo),
+                    (_, Some(beat)) if unit > 0. => Place::After((beat - 1.) * 4. / unit),
                     _ => Place::After(0.),
                 };
                 let of_measure = tempi.of_measure.entry(measure).or_default();
@@ -1005,8 +950,8 @@ fn tempi<'a>(document: &'a roxmltree::Document) -> Tempi<'a> {
     tempi
 }
 
-/// Verovio keeps one tempo for a measure, the last it reads in it, and plays all of the measure at
-/// it (#138). A piece with a tempo that changes inside a measure is timed again here, each tempo
+/// Verovio keeps one tempo for a measure, the last one of it, and plays all of the measure at it
+/// (#138). A piece with a tempo that changes inside a measure is timed again here, each tempo
 /// from where it is written: the times of `events`, and the tempi of the MIDI returned. The place of
 /// each note in quarter notes, which both have too, does not depend on the tempo. Any other piece is
 /// left exactly as Verovio timed it.
@@ -1027,16 +972,8 @@ fn follow_tempi(events: &mut [Event], midi: Vec<u8>, tempi: &Tempi) -> Result<Ve
         for (place, bpm) in tempi.of_measure.get(id).into_iter().flatten() {
             let after = match place {
                 Place::After(quarters) => *quarters,
-                Place::On(id) => {
-                    let note = tempi.chords.get(id).unwrap_or(id);
-                    of_measure
-                        .iter()
-                        .find(|event| event.on.iter().any(|on| on == note))
-                        .map(|event| event.qstamp - start)
-                        // The first note of a measure is a little late after a grace note.
-                        .filter(|after| *after > 0.25)
-                        .unwrap_or(0.)
-                }
+                // Not asked of Verovio.
+                Place::On(_) => 0.,
             };
             // One past the end is the next measure's.
             marks.push((after.min(length).max(0.), *bpm));
@@ -3929,6 +3866,204 @@ mod tests {
             (2500, 69),
         ];
         assert_eq!(found, wanted);
+    }
+
+    /// A reading that is played, and one left aside whose beam others stand for.
+    const ASIDE: &str = r#"<app><lem><beam><note pname="d" oct="4" dur="8"/><note pname="f" oct="4" dur="8"/></beam></lem><rdg><beam xml:id="x"><note pname="c" oct="5" dur="8"/><note pname="e" oct="5" dur="8"/></beam></rdg></app>"#;
+
+    /// When each note is struck, in milliseconds, and its key.
+    fn struck((_, timeline): &(Engraved, Timeline)) -> Vec<(i64, u8)> {
+        let notes = timeline.notes().iter();
+        let mut struck: Vec<_> = notes
+            .map(|note| (note.on_ms.round() as i64, note.key))
+            .collect();
+        struck.sort_unstable();
+        struck
+    }
+
+    /// The dance of these voices, with these tempi in its measure and this one before it.
+    fn paced(voices: &[String], tempi: &str, first: &str) -> String {
+        let score = voiced(voices).replacen("</measure>", &format!("{tempi}</measure>"), 1);
+        let first = format!("meter.unit=\"4\" midi.bpm=\"{first}\"");
+        score.replacen("meter.unit=\"4\"", &first, 1)
+    }
+
+    #[test]
+    fn a_beam_left_aside_that_is_stood_for_twice_in_a_measure_is_heard_twice() {
+        let score = played_mei(voiced(&[
+            format!("{ASIDE}{LAST}"),
+            r##"<beam sameas="#x"/>"##.repeat(2),
+        ]));
+        let wanted = [
+            (0, 62),
+            (0, 72),
+            (250, 65),
+            (250, 76),
+            (500, 67),
+            (500, 72),
+            (750, 76),
+        ];
+        assert_eq!(struck(&score), wanted);
+        starts(&score);
+    }
+
+    /// On the first beat of a measure, then on the second of a slower one.
+    #[test]
+    fn a_beam_left_aside_that_is_stood_for_in_two_measures_is_heard_in_each() {
+        let a = r#"<note pname="a" oct="4" dur="4"/>"#;
+        let more = format!(
+            r##"</measure><measure n="2"><staff n="1"><layer n="1"><beam sameas="#x"/>{a}</layer></staff></measure><measure n="3"><staff n="1"><layer n="1">{a}<beam sameas="#x"/></layer></staff><tempo staff="1" tstamp="1" midi.bpm="60">x</tempo></measure>"##
+        );
+        let score = voiced(&[format!("{ASIDE}{LAST}")]).replacen("</measure>", &more, 1);
+        let score = played_mei(score);
+        let wanted = [
+            (0, 62),
+            (250, 65),
+            (500, 67),
+            (1500, 72),
+            (1750, 76),
+            (2000, 69),
+            (2500, 69),
+            (3500, 72),
+            (4000, 76),
+        ];
+        assert_eq!(struck(&score), wanted);
+        starts(&score);
+    }
+
+    const QUARTER: &str = r#"<note pname="c" oct="4" dur="4"/>"#;
+
+    /// 120 is also what a piece that says none is played at.
+    #[test]
+    fn a_grace_note_before_a_piece_slows_from_120_is_as_long_as_120_says() {
+        let graces = ["d", "e"]
+            .map(|name| format!(r#"<note pname="{name}" oct="5" dur="8" grace="unacc"/>"#));
+        let voice = format!("{QUARTER}{}{}", graces.concat(), QUARTER.repeat(3));
+        let slower = r#"<tempo staff="1" tstamp="3" midi.bpm="60">x</tempo>"#;
+        let score = played_mei(paced(&[voice], slower, "120"));
+        assert_struck(&score, &[(74, 441., 471.), (76, 471., 500.)]);
+    }
+
+    /// The measure's second voice says the first tempo of it, after the first voice said the last.
+    #[test]
+    fn the_tempo_a_measure_leaves_is_its_last_one_whatever_is_written_last() {
+        let q = note("C4", 2, 1, "");
+        let rests = note("R", 4, 2, "").repeat(2);
+        let back = "<backup><duration>8</duration></backup>";
+        let measures = [
+            format!("{q}{q}{}{q}{q}{back}{}{rests}", tempo(160), tempo(40)),
+            format!(
+                "{q}{}{}",
+                note("E5", 0, 1, "<grace slash=\"yes\"/>|"),
+                q.repeat(3)
+            ),
+        ];
+        // Two beats at 40, then all at 160.
+        assert_struck(&played((4, 4), &measures), &[(76, 4096., 4125.)]);
+    }
+
+    /// The note it leads to starts with the new tempo, and it is before that note.
+    #[test]
+    fn a_tempo_on_a_grace_note_is_played_from_the_beat_it_leads_to() {
+        let voice = format!(
+            r#"{}<note xml:id="g" pname="d" oct="5" dur="8" grace="unacc"/>{QUARTER}<note pname="b" oct="4" dur="4"/>"#,
+            QUARTER.repeat(2)
+        );
+        let slower = r##"<tempo staff="1" startid="#g" midi.bpm="30">x</tempo>"##;
+        let score = played_mei(paced(&[voice], slower, "120"));
+        // A key is let go a tick early, 17 ms at this tempo.
+        assert_struck(&score, &[(74, 971., 1000.), (71, 3000., 4983.)]);
+    }
+
+    #[test]
+    fn a_tempo_on_a_space_is_played_from_there() {
+        let spaces = r#"<space dur="4"/><space xml:id="s" dur="4"/><space dur="2"/>"#;
+        let slower = r##"<tempo staff="1" startid="#s" midi.bpm="60">x</tempo>"##;
+        let voices = [QUARTER.repeat(4), spaces.to_owned()];
+        let score = played_mei(paced(&voices, slower, "120"));
+        assert_eq!(starts(&score), [0, 500, 1500, 2500]);
+    }
+
+    /// Four quarters, the third one named.
+    fn third_named() -> String {
+        let third = r#"<note xml:id="t" pname="c" oct="4" dur="4"/>"#;
+        format!("{}{third}{QUARTER}", QUARTER.repeat(2))
+    }
+
+    #[test]
+    fn a_tempo_of_a_reading_left_aside_is_not_played() {
+        let tempi = r##"<app><lem><tempo staff="1" startid="#t" midi.bpm="60">x</tempo></lem><rdg><tempo staff="1" startid="#t" midi.bpm="30">y</tempo></rdg></app>"##;
+        let score = played_mei(paced(&[third_named()], tempi, "120"));
+        assert_eq!(starts(&score), [0, 500, 1000, 2000]);
+    }
+
+    /// Verovio looks at the beat only when there is no such note.
+    #[test]
+    fn a_tempo_that_names_a_note_and_a_beat_is_on_the_note() {
+        let tempi = r##"<tempo staff="1" startid="#t" tstamp="2" midi.bpm="60">x</tempo>"##;
+        let score = played_mei(paced(&[third_named()], tempi, "120"));
+        assert_eq!(starts(&score), [0, 500, 1000, 2000]);
+    }
+
+    /// The copies of a section played again have names of their own.
+    #[test]
+    fn a_tempo_on_a_note_is_on_it_each_time_its_section_is_played() {
+        let tempi = r##"<tempo staff="1" startid="#t" midi.bpm="60">x</tempo>"##;
+        let first = r#"<tempo staff="1" tstamp="1" midi.bpm="120">x</tempo>"#;
+        let score = paced(&[third_named()], &format!("{first}{tempi}"), "120")
+            .replacen(
+                "<section>",
+                r##"<section><expansion plist="#s #s"/><section xml:id="s">"##,
+                1,
+            )
+            .replacen("</section>", "</section></section>", 1);
+        let once = [0, 500, 1000, 2000];
+        let twice = [once, once.map(|at| at + 3000)].concat();
+        assert_eq!(starts(&played_mei(score)), twice);
+    }
+
+    /// No one hears the one before.
+    #[test]
+    fn a_tempo_that_cannot_be_played_is_let_through_when_the_first_beat_has_another() {
+        for first in ["0.01", "1000000000"] {
+            let other = r#"<tempo staff="1" tstamp="1" midi.bpm="60">x</tempo>"#;
+            let score = played_mei(paced(&[QUARTER.repeat(4)], other, first));
+            assert_eq!(starts(&score), [0, 1000, 2000, 3000], "{first}");
+        }
+    }
+
+    /// It is heard until the other one comes.
+    #[test]
+    fn a_tempo_that_cannot_be_played_is_refused_when_another_comes_later() {
+        for first in ["0.01", "1000000000"] {
+            let other = r#"<tempo staff="1" tstamp="3" midi.bpm="60">x</tempo>"#;
+            let score = paced(&[QUARTER.repeat(4)], other, first);
+            let played = played_or_why(score[score.find("<mei").unwrap()..].to_owned());
+            let refused = matches!(&played, Err(why) if why.contains("tempo"));
+            assert!(refused, "{first}: {played:?}");
+        }
+    }
+
+    /// Its silence says more measures than are left: the piece lasts as many as it has.
+    #[test]
+    fn a_silence_past_the_end_of_the_piece_ends_with_it() {
+        let mut wrong = Vec::new();
+        for (held, lasts) in [("C3--", 8_000.), ("C9--", 8_000.), ("C9", 4_000.)] {
+            let score = parts_of(&silences(1, 5, held), &silences(1, 4, held));
+            let cache = tempfile::tempdir().unwrap();
+            let engraver = Engraver::start(Some(cache.path().into()));
+            let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
+            let timeline =
+                Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written)
+                    .unwrap();
+            let score = (engraved, timeline);
+            assert_eq!(struck(&score), [(0, 60), (0, 72)], "{held}");
+            let found = score.1.duration_ms().round();
+            if found != lasts {
+                wrong.push(format!("{held}: {found}, not {lasts}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// A process ended as it unpacked: what it left goes, and what another unpacks now stays.
