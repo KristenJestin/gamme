@@ -388,17 +388,22 @@ impl SettingsPage {
         }
     }
 
-    /// Reads the kept settings, off the main thread; one that cannot be read is said, and the
+    /// Reads the kept settings, off the main thread, once the writes under way are over: a change kept here
+    /// is written with all the others, as they were read. One that cannot be read is said, and the
     /// defaults are shown.
     fn read_kept(&mut self, cx: &mut Context<Self>) {
         let Some(folder) = self.config.clone() else {
             self.read = true;
             return;
         };
+        let before = under_way(cx);
         cx.spawn(async move |this, cx| {
             let kept = cx
                 .background_executor()
-                .spawn(async move { config::read(&folder) })
+                .spawn(async move {
+                    all_over(before).await;
+                    config::read(&folder)
+                })
                 .await;
             this.update(cx, |this, cx| {
                 match kept {

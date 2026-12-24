@@ -717,6 +717,8 @@ pub struct PlayScreen {
     away: bool,
     /// When he came back from it: a key struck before is told after.
     back_at: Option<Instant>,
+    /// Whether he played since then: a run may be under way, on a pause too.
+    played_since: bool,
     view: View,
     /// Whether the player brought the falling notes back, where the ladder's step fades them.
     brought_back: bool,
@@ -988,6 +990,7 @@ impl PlayScreen {
             from_page: false,
             away: false,
             back_at: None,
+            played_since: false,
             opening,
             make_player,
             settings: Settings::default(),
@@ -1277,6 +1280,7 @@ impl PlayScreen {
         // The score is drawn again with the screen: a view is drawn only when told to, and it
         // asks for its own frames only once it sees the clock move or a judgement fade.
         let observe = cx.observe(&transport, |this, _, cx| {
+            this.see_playing(cx);
             this.tell_rail(cx);
             this.tell_keyboard(cx);
             this.tell_music(cx);
@@ -2313,6 +2317,7 @@ impl PlayScreen {
     fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.away = false;
         self.back_at = Some(Instant::now());
+        self.played_since = false;
         if let Some(warming) = &mut self.warming
             && !warming.warm.held()
         {
@@ -2324,9 +2329,20 @@ impl PlayScreen {
         cx.notify();
     }
 
+    /// Notes that the piece plays, once he is back.
+    fn see_playing(&mut self, cx: &App) {
+        if let State::Ready(ready) = &self.state
+            && self.back_at.is_some()
+            && ready.transport.read(cx).player().wants_to_play()
+        {
+            self.played_since = true;
+        }
+    }
+
     /// The names of the notes change where they are; what the piece's player and its judge were made
-    /// with has it opened again.
-    fn take_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+    /// with has it opened again, but not under a run he started since he is back: the next way back, or
+    /// the next opening, does it then.
+    fn take_settings(&mut self, mut settings: Settings, cx: &mut Context<Self>) {
         // Away again already: they are read anew on the way back.
         if self.away {
             return;
@@ -2335,7 +2351,17 @@ impl PlayScreen {
             let (piano, output) = (settings.piano.clone(), settings.midi_out.clone());
             (piano, output, settings.touch, settings.latency_ms)
         };
-        let anew = by(&self.settings) != by(&settings);
+        self.see_playing(cx);
+        let mut anew = by(&self.settings) != by(&settings);
+        if anew && self.played_since {
+            // Still told apart from the new ones by the next way back.
+            let used = &self.settings;
+            settings.piano.clone_from(&used.piano);
+            settings.midi_out.clone_from(&used.midi_out);
+            settings.touch = used.touch;
+            settings.latency_ms = used.latency_ms;
+            anew = false;
+        }
         self.settings = settings;
         cx.notify();
         let State::Ready(ready) = &self.state else {
@@ -6137,10 +6163,14 @@ mod tests {
         }
         let mut table = off_the_ladder(cx).recorded();
         let store = table.sessions();
+        let struck = Instant::now();
         table.strike(60);
         let mut over = table.over_home();
         over.open_again();
-        assert_eq!(soon(&store, &over.id), 1, "the session is lost");
+        // Before the write of every two seconds, which would hide a session not ended.
+        let left = Duration::from_millis(1_800).saturating_sub(struck.elapsed());
+        let kept = within(left.max(Duration::from_millis(300)), &store, &over.id);
+        assert_eq!(kept, 1, "the session is lost");
         over.cx.simulate_keystrokes("escape");
         over.settle();
         let past = store.past(&over.id, None, |ms| ms).unwrap().sessions;
@@ -6155,10 +6185,14 @@ mod tests {
     /// The sessions of `id` in `store`, once there is one; none when it does not come soon: what is
     /// played is written every two seconds, and it must not wait for that.
     fn soon(store: &sessions::Store, id: &str) -> usize {
+        within(Duration::from_millis(1_500), store, id)
+    }
+
+    fn within(wait: Duration, store: &sessions::Store, id: &str) -> usize {
         let since = Instant::now();
         loop {
             let sessions = store.past(id, None, |ms| ms).unwrap().sessions.len();
-            if sessions > 0 || since.elapsed() > Duration::from_millis(1_500) {
+            if sessions > 0 || since.elapsed() > wait {
                 return sessions;
             }
             std::thread::sleep(Duration::from_millis(5));
