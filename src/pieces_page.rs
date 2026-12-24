@@ -697,6 +697,16 @@ mod tests {
     }
 
     fn page<'a>(world: &World, fake: Option<&Fake>, cx: &'a mut TestAppContext) -> Shown<'a> {
+        page_on(Silent::default(), world, fake, cx)
+    }
+
+    /// The same, its pieces heard on `silent`.
+    fn page_on<'a>(
+        silent: Silent,
+        world: &World,
+        fake: Option<&Fake>,
+        cx: &'a mut TestAppContext,
+    ) -> Shown<'a> {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
@@ -707,7 +717,6 @@ mod tests {
         let (here, config) = (fake.map(Fake::here), fake.map(Fake::config));
         let updates = cx.new(|cx| Updates::new(here, config, false, cx));
         let (of, with) = (shelf.clone(), updates.clone());
-        let silent = Silent::default();
         let output = silent.output();
         let (page, cx) = cx.add_window_view(|_, cx| PiecesPage::new(of, with, output, cx));
         cx.simulate_resize(size(px(1_100.), px(1_400.)));
@@ -2151,6 +2160,147 @@ mod tests {
         shown.wait("it opens", |_| !opened.borrow().is_empty());
         shown.settle();
         assert_eq!(shown.silent.opened(), 0);
+    }
+
+    /// The only piece of a slow list, asked for by its button `asked`, then stopped by its menu: its
+    /// download has not ended.
+    fn stopped_on_its_way(shown: &mut Shown, slow: &Slow, asked: fn(&Row) -> ElementId) -> Row {
+        let row = shown.first();
+        shown.click(asked(&row));
+        shown.wait("asked for", |_| slow.waiting.load(Relaxed) == 1);
+        shown.pick(&row, "stop");
+        row
+    }
+
+    /// The button of a row that plays its piece from the list.
+    fn by_ear(row: &Row) -> ElementId {
+        listen_to(&row_name(row))
+    }
+
+    impl Shown<'_> {
+        /// Lets every download end, then what could be heard after it.
+        fn downloads_end(&mut self, slow: &Slow) {
+            slow.answer();
+            let shelf = self.shelf.clone();
+            self.wait("the downloads over", |it| {
+                shelf.read_with(it.cx, |shelf, _| !shelf.is_downloading())
+            });
+            self.settle();
+        }
+
+        fn has_no_piece(&mut self) -> bool {
+            self.shelf
+                .read_with(self.cx, |shelf, _| shelf.pieces.is_empty())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_stopped_on_its_way_is_heard_once_asked_for_again(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let row = stopped_on_its_way(&mut shown, &slow, by_ear);
+        let name = row_name(&row);
+        shown.click(by_ear(&row));
+        let (says, stops) = (shown.says(&name), shown.stops(&name));
+        slow.answer();
+        shown.hears(&[0]);
+        assert_eq!(says, "Getting it…", "its row did not say it was on its way");
+        assert!(stops, "no way to stop it");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_stopped_on_its_way_opens_once_asked_for_again(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let opened = shown.played();
+        let row = stopped_on_its_way(&mut shown, &slow, row_of);
+        shown.click(row_of(&row));
+        let says = shown.says(&row_name(&row));
+        slow.answer();
+        shown.wait("it opens", |_| !opened.borrow().is_empty());
+        assert_eq!(*opened.borrow(), ["Study 0"]);
+        assert_eq!(says, "Getting it…", "its row did not say it was on its way");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_asked_for_again_then_silenced_is_not_heard(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let row = stopped_on_its_way(&mut shown, &slow, by_ear);
+        shown.click(by_ear(&row));
+        shown.click(by_ear(&row));
+        shown.downloads_end(&slow);
+        assert_eq!(shown.silent.opened(), 0, "it is heard though stopped again");
+    }
+
+    #[gpui_kit::test]
+    fn a_download_asked_for_again_then_stopped_does_not_come(cx: &mut TestAppContext) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let opened = shown.played();
+        let row = stopped_on_its_way(&mut shown, &slow, row_of);
+        shown.click(row_of(&row));
+        shown.pick(&row, "stop");
+        shown.downloads_end(&slow);
+        assert_eq!(*opened.borrow(), [""; 0], "it opens though stopped again");
+        assert!(shown.has_no_piece(), "it came though stopped again");
+        assert_eq!(shown.says(&row_name(&row)), "");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_stopped_then_opened_then_listened_to_is_only_heard(cx: &mut TestAppContext) {
+        does_the_last([row_of, by_ear], (1, 0), cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_stopped_then_listened_to_then_opened_only_opens(cx: &mut TestAppContext) {
+        does_the_last([by_ear, row_of], (0, 1), cx);
+    }
+
+    /// A piece stopped on its way is asked for by one of `asked`, then by the other: how many times it
+    /// is heard, and opened.
+    fn does_the_last(
+        asked: [fn(&Row) -> ElementId; 2],
+        done: (usize, usize),
+        cx: &mut TestAppContext,
+    ) {
+        let _apart = Apart::new(cx);
+        let (world, slow) = slow_songs(1);
+        let mut shown = page(&world, None, cx);
+        let opened = shown.played();
+        let row = stopped_on_its_way(&mut shown, &slow, by_ear);
+        for asked in asked {
+            shown.click(asked(&row));
+        }
+        shown.downloads_end(&slow);
+        let did = (shown.silent.opened(), opened.borrow().len());
+        assert_eq!(did, done, "heard, then opened");
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_waits_for_the_piano_the_one_before_was_installing(cx: &mut TestAppContext) {
+        let world = World::new();
+        let first = name_of(&imported(&world, "a-tune.mid"));
+        let second = name_of(&imported(&world, "three-voices.mid"));
+        let silent = Silent::with_piano(world.home.path().join("data/gamme"));
+        let mut shown = page_on(silent, &world, None, cx);
+        shown.click(listen_to(&first));
+        shown.wait("the piano being installed", |it| {
+            it.pass(50);
+            it.says(&first).starts_with("Getting the piano")
+        });
+        shown.click(listen_to(&second));
+        let why = named(format!("{second}-why"));
+        shown.wait("the second is heard, or says why not", |it| {
+            it.pass(50);
+            it.has(why.clone()) || !it.silent.sounding().is_empty()
+        });
+        assert_eq!(shown.label(why), None, "it did not wait for the piano");
+        assert_eq!(shown.silent.opened(), 1, "the first is heard too");
     }
 
     #[gpui_kit::test]
