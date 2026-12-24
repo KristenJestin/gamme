@@ -5845,7 +5845,7 @@ mod tests {
         table.press("space");
         table.tick();
         // Both hands on time, then a wrong key, a note left out, and one far too early.
-        for (ms, keys) in [(500., [73, 49]), (1_000., [74, 100]), (1_300., [75, 21])] {
+        for (ms, keys) in [(500., [73, 49]), (1_000., [74, 100]), (1_255., [75, 21])] {
             table.go_to(ms);
             for key in keys {
                 table.strike(key);
@@ -5976,6 +5976,49 @@ mod tests {
         table.cx.simulate_close();
         table.quit();
         assert_eq!(soon(&table.sessions(), &table.id), 1);
+    }
+
+    /// The piece goes with the window, before the app quits.
+    #[gpui_kit::test]
+    fn what_was_just_played_is_written_as_the_window_is_closed(cx: &mut TestAppContext) {
+        // Another window has its turn for a moment: what is written is not at once.
+        let folder = tempfile::tempdir().unwrap();
+        let turn = std::fs::File::open(folder.path()).unwrap();
+        turn.lock().unwrap();
+        SESSIONS.set(Some(folder.path().to_owned()));
+        let mut table = off_the_ladder(cx).recorded();
+        let store = table.sessions();
+        SESSIONS.set(None);
+        table.strike(60);
+        table.cx.simulate_close();
+        let Table { screen, id, cx, .. } = table;
+        let left = screen.downgrade();
+        cx.update(|window, cx| window.replace_root(cx, |_, cx| ToastStack::new(cx)));
+        drop(screen);
+        cx.run_until_parked();
+        assert!(left.upgrade().is_none(), "the screen is gone");
+        let turn = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            turn.unlock().unwrap();
+        });
+        cx.executor().set_block_on_ticks(1000..=1000);
+        cx.cx.update(|cx| cx.shutdown());
+        let sessions = store.past(&id, None, |ms| ms).unwrap().sessions.len();
+        assert_eq!(sessions, 1, "the app quit before it was written");
+        turn.join().unwrap();
+    }
+
+    /// Struck long before the first note, it is no key of the step: it is played all the same.
+    #[gpui_kit::test]
+    fn the_key_that_only_starts_a_step_is_recorded(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true).recorded();
+        table.strike(73);
+        table.cx.run_until_parked();
+        assert!(table.playing());
+        let sessions = table.sessions_played();
+        let notes = sessions.iter().flat_map(|it| &it.notes);
+        let notes: Vec<_> = notes.map(|it| (it.key, it.velocity, it.grade)).collect();
+        assert_eq!(notes, [(73, Some(90), None)]);
     }
 
     #[gpui_kit::test]
