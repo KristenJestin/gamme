@@ -1982,6 +1982,13 @@ mod tests {
             }
         }
 
+        /// Leaves the time to open to an output that should not: each opens on a thread of its own.
+        fn settle(&mut self) {
+            self.pass(500);
+            std::thread::sleep(Duration::from_millis(200));
+            self.pass(50);
+        }
+
         fn label(&mut self, id: ElementId) -> Option<String> {
             self.cx.run_until_parked();
             self.cx.update(|window, _| {
@@ -2081,7 +2088,7 @@ mod tests {
             window.click(listen_to(&second), cx);
         });
         shown.wait("one is heard", |it| it.silent.opened() > 0);
-        shown.pass(500);
+        shown.settle();
         assert_eq!(shown.silent.opened(), 1, "the first was played too");
         assert!(!shown.stops(&first));
         assert!(shown.stops(&second));
@@ -2103,7 +2110,7 @@ mod tests {
             shelf.read_with(it.cx, |shelf, _| shelf.pieces.len() == 2)
         });
         shown.wait("one is heard", |it| it.silent.opened() > 0);
-        shown.pass(500);
+        shown.settle();
         assert_eq!(shown.silent.opened(), 1, "the first was played too");
         assert!(!shown.stops(&first));
         assert!(shown.stops(&second));
@@ -2142,7 +2149,7 @@ mod tests {
         shown.click(row_of(&row));
         slow.answer();
         shown.wait("it opens", |_| !opened.borrow().is_empty());
-        shown.pass(500);
+        shown.settle();
         assert_eq!(shown.silent.opened(), 0);
     }
 
@@ -2172,8 +2179,8 @@ mod tests {
             window.click(listen_to(&name), cx);
             window.click("pieces-back", cx);
         });
-        shown.pass(500);
-        assert_eq!(shown.silent.opened(), 3);
+        shown.settle();
+        assert_eq!(shown.silent.opened(), 3, "it started once left");
     }
 
     #[gpui_kit::test]
