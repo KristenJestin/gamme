@@ -465,7 +465,9 @@ The **settings page** (the Settings button of the home screen) chooses:
   strike on the built-in piano, not the piece and not a MIDI output, whose own touch setting
   applies; a value this version does not know reads as *Light*;
 - **On screen**: the **colours**, Gamme's Nocturne, dark or light, or your desktop's (Omarchy's theme,
-  see Brand), the **note names**, C D E or do ré mi, and **Light and sparks**, on or off. A strength
+  see Brand), the **note names**, C D E or do ré mi, the **names on the piano keys**, shown around
+  the keys of your piece or not (the page of the notes one by one keeps them), and **Light and sparks**,
+  on or off. A strength
   (`light`, `medium`, `strong`) or effects left out that an earlier version kept still hold;
 - **Daily goal**: how many minutes a day, or none;
 - **Gamme**: its version and how it is updated (above), and **About**, which says who made the piano's
