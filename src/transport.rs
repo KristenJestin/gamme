@@ -1813,6 +1813,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_bonus_goes_from_a_step_of_the_guide_to_the_next(cx: &mut TestAppContext) {
+        let (view, cx) = holding(cx);
+        view.update(cx, |t, cx| {
+            for (playing, points, bonus) in [(Playing::Right, 100, 25), (Playing::Both, 200, 50)] {
+                testing::hold_nothing();
+                let drive = Drive {
+                    measures: 0..1,
+                    step: Step {
+                        playing,
+                        speed: 100,
+                        wait: false,
+                    },
+                };
+                t.drive(&drive, cx);
+                let clock = t.player.clock.clone();
+                t.key(struck(&clock, 60), cx);
+                assert_eq!(glowing(t), [60]);
+                hold_for(t, 500, cx);
+                let_go(t, 60, cx);
+                let earned = t.earned();
+                assert_eq!(
+                    (earned.points, earned.bonus),
+                    (points, bonus),
+                    "{playing:?}"
+                );
+            }
+        });
+    }
+
+    #[gpui_kit::test]
     fn a_pause_stops_the_glow_and_the_bonus_until_the_piece_goes_on(cx: &mut TestAppContext) {
         let (view, cx) = holding(cx);
         view.update(cx, |t, cx| {
