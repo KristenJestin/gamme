@@ -17,7 +17,7 @@ Linux, each is a signal of the D-Bus session bus, of the path `/app/gamme` and t
 |---|---|---|
 | `PieceOpened` | A piece is opened. Alone, it does not mean that something was played | None |
 | `PracticeStarted` | The first key is struck on it, or the first one after a `PracticeEnded` that was `idle` | None |
-| `RunEnded` | A run reaches the end of the piece, or of the bars repeated once they are over; not each turn of a loop | `from_bar`, `to_bar`, `hands`, `speed`, `accuracy` |
+| `RunEnded` | A run reaches the end of the piece, or of the bars repeated once they are over; not each turn of a loop, and never for a loop with no end chosen | `from_bar`, `to_bar`, `hands`, `speed`, `accuracy` |
 | `StepPassed` | A step of the practice ladder is passed | `from_bar`, `to_bar`, `step` |
 | `GoalReached` | The daily goal is reached, once a day | `minutes`, `goal` |
 | `PracticeEnded` | The piece is left, Gamme closes, or no key was struck for five minutes | `minutes`, `reason` |
@@ -49,7 +49,7 @@ Every event has the first four keys:
 | `version` | `1`. A key may be added without changing it: ignore those you do not know. One renamed, removed or given another meaning raises it |
 | `at` | When it happened, in UTC (RFC 3339): the event may leave later |
 | `piece` | The piece's id in the library, which `gamme pieces show` takes; `null` for a file outside the library, or when no piece is open (a goal lowered to what was played) |
-| `session` | The recorded session's id, which `gamme sessions show` takes; `null` when nothing is recorded, or nothing could be written in time |
+| `session` | The recorded session's id, whole, as `gamme sessions show` takes it: the piece's id, a `/`, then the session's own; `null` when nothing is recorded, or nothing could be written in time |
 | `from_bar`, `to_bar` | The first and the last bar, numbered as on the score (12 for `12a`), counted from 1 where it has no numbers; `null` for a bar whose name does not begin with a number |
 | `hands` | Those the player played: `right`, `left` or `both` |
 | `speed` | In whole percent of the piece's own tempo, the slowest of the run |
