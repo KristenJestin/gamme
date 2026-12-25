@@ -429,7 +429,9 @@ screen follow them; the others do as their issues are done.
 
 **Without a piano**, every screen says so at the same place (the chip at the top), and the pages one
 starts from say it in full, once, with what can be done now (`piano_here.rs`). The main button
-changes its words, and does what they say: nothing waits, nothing is marked.
+changes its words, and does what they say: nothing waits, nothing is marked. On the home screen, that
+button only listens, so it is not filled: it has the look of those beside a main one. What a piano is
+needed for is right under it, with the way to connect one, and is said nowhere else on the page.
 
 **Sizes** follow the window (`display.rs`): a low window has the same things with less air, a large
 one the same page larger.

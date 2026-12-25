@@ -154,22 +154,30 @@ pub fn chip(
     Some(chip.into_any_element())
 }
 
-/// Says that no piano is connected and what can be done now, with one button.
+/// Says that no piano is connected and what can be done now, with one button at most.
 #[derive(IntoElement)]
 pub struct NoPiano {
     words: SharedString,
-    on_connect: OnClick,
+    on_connect: Option<OnClick>,
 }
 
 impl NoPiano {
-    /// The notice is `no-piano`, its button `no-piano-connect`.
+    /// The notice is `no-piano`, its words `no-piano-words`, its button `no-piano-connect`.
     pub fn new(
         words: impl Into<SharedString>,
         on_connect: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             words: words.into(),
-            on_connect: Box::new(on_connect),
+            on_connect: Some(Box::new(on_connect)),
+        }
+    }
+
+    /// The same without its button, on a page that leads to connecting a piano elsewhere.
+    pub fn told(words: impl Into<SharedString>) -> Self {
+        Self {
+            words: words.into(),
+            on_connect: None,
         }
     }
 }
@@ -177,7 +185,16 @@ impl NoPiano {
 impl RenderOnce for NoPiano {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
-        let on_connect = self.on_connect;
+        let connect = self.on_connect.map(|on_connect| {
+            Button::secondary("no-piano-connect", "How to connect")
+                .on_click(move |_, window, cx| on_connect(window, cx))
+        });
+        let words = div()
+            .id("no-piano-words")
+            .aria_label(self.words.clone())
+            .text_color(p.mute)
+            .child(self.words)
+            .test_support();
         div()
             .id("no-piano")
             .aria_label("No piano connected")
@@ -201,12 +218,9 @@ impl RenderOnce for NoPiano {
                     .flex()
                     .flex_col()
                     .child(div().semibold().child("No piano connected"))
-                    .child(div().text_color(p.mute).child(self.words)),
+                    .child(words),
             )
-            .child(
-                Button::secondary("no-piano-connect", "How to connect")
-                    .on_click(move |_, window, cx| on_connect(window, cx)),
-            )
+            .children(connect)
             .test_support()
     }
 }
