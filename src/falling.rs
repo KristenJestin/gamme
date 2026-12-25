@@ -785,7 +785,8 @@ pub fn held_color(hand: Hand, black: bool, ground: Hsla) -> Hsla {
     let color = Look::hand(hand, black);
     let [lighter, deeper] =
         [0xFFFFFF, theme::NIGHT].map(|toward| mix(color, hex(toward), HELD_SHARE));
-    match contrast(lighter, ground) >= contrast(deeper, ground) {
+    // The old colour, over any ground.
+    match ground.l >= 0. || contrast(lighter, ground) >= contrast(deeper, ground) {
         true => lighter,
         false => deeper,
     }
