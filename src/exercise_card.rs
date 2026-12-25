@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_design_system::{Button, Icon, Palette, Type as _, icon, palette, space};
+use gpui_design_system::{Button, Icon, Palette, Type as _, icon, space};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 

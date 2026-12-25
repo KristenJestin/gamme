@@ -464,8 +464,9 @@ pub fn prepare(
         Playing::Both => true,
         Playing::Listen => false,
     };
+    let is_in = |measure: u32| (measures.0..=measures.1).contains(&(measure as usize));
     let mut notes = timeline.notes().iter();
-    if !notes.any(|note| (measures.0..=measures.1).contains(&note.measure) && is_asked(note.hand)) {
+    if !notes.any(|note| is_in(note.measure) && is_asked(note.hand)) {
         let who = match wanted.hands {
             Playing::Right => "the right hand has",
             Playing::Left => "the left hand has",

@@ -630,7 +630,11 @@ impl Home {
         cx: &Context<Self>,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
         let (exercise, piece) = (exercise.clone(), piece.clone());
-        cx.listener(move |this, _: &ClickEvent, _, cx| this.start(&exercise, &piece, piano, cx))
+        let this = cx.entity().downgrade();
+        move |_, _, cx| {
+            this.update(cx, |this, cx| this.start(&exercise, &piece, piano, cx))
+                .ok();
+        }
     }
 
     /// The main card of an exercise.
