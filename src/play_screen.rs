@@ -115,6 +115,7 @@ use crate::instruction::{self, Going, Guided, Now, Press, Put};
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights};
 use crate::ladder::{CLEAN_RUNS, Ladder, STEPS};
+use crate::last_writes;
 use crate::library::{self, Library, Piece};
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{PortInfo, Ports};
@@ -2431,7 +2432,7 @@ impl PlayScreen {
     /// Saves something with `write`, off the main thread, then hands what it says to `saved`; a
     /// failure is said in the header, as `what`, or in a toast once the screen is gone. The saves
     /// may be heard in any order: an older one changes nothing of what a newer one said. The app
-    /// quitting waits for it, for as long as GPUI lets it.
+    /// quitting waits for it, once its window is gone (`last_writes.rs`).
     fn save<T: Send + 'static>(
         &mut self,
         what: Unsaved,
@@ -2458,7 +2459,7 @@ impl PlayScreen {
         });
         #[cfg(test)]
         let held = self.held.clone();
-        let written = cx.background_executor().spawn(async move {
+        let write = async move {
             let _writing = writing;
             #[cfg(test)]
             tests::let_go(held).await;
@@ -2470,10 +2471,11 @@ impl PlayScreen {
                 (error, anew)
             });
             Some((number, written))
-        });
+        };
+        let written = last_writes::spawn(write, cx);
         cx.spawn(async move |this, cx| {
             let _quit = quit;
-            let Some((number, written)) = written.await else {
+            let Ok(Some((number, written))) = written.recv().await else {
                 return;
             };
             let mut highest = heard.get();
@@ -4928,6 +4930,7 @@ mod tests {
     use crate::hand_view;
     use crate::instruction::Press;
     use crate::judge::Grade;
+    use crate::last_writes;
     use crate::library::{self, Library};
     use crate::midi_in::{MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
@@ -6951,6 +6954,21 @@ mod tests {
         assert_eq!(table.store.load(&table.id).history.len(), 2);
     }
 
+    /// GPUI's own wait is over before the disk answers: the process stays for the run.
+    #[gpui_kit::test]
+    fn a_run_not_saved_yet_once_the_app_is_gone_is_waited_for(cx: &mut TestAppContext) {
+        let mut table = at_the_end_of_a_whole_run(cx);
+        let hold = table.hold_saves();
+        table.tick();
+        table.quit();
+        assert!(table.store.load(&table.id).history.is_empty());
+        assert!(!last_writes::wait(Duration::ZERO), "the run is lost");
+        drop(hold);
+        table.cx.run_until_parked();
+        assert!(last_writes::wait(Duration::ZERO));
+        assert_eq!(table.store.load(&table.id).history.len(), 1);
+    }
+
     /// The piece left by `leave`, its run written only once the home screen has read the stars:
     /// they are the new ones there all the same, with nothing else done.
     fn new_stars_at_home(
@@ -7493,8 +7511,8 @@ mod tests {
         (folder, turn)
     }
 
-    /// The app quits, the other window letting go of its turn a moment later: how many notes each
-    /// session of `id` has at once.
+    /// The app quits, the other window letting go of its turn after three times what GPUI waits: how many
+    /// notes each session of `id` has once the process would end.
     fn kept_at_the_quit(
         cx: &mut VisualTestContext,
         folder: &tempfile::TempDir,
@@ -7505,12 +7523,13 @@ mod tests {
         let store = sessions::Store::at(folder.path().to_owned());
         assert!(store.past(id, None, |ms| ms).unwrap().sessions.is_empty());
         let turn = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(600));
             turn.unlock().unwrap();
         });
         // As [`Table::quit`].
         cx.executor().set_block_on_ticks(1000..=1000);
         cx.cx.update(|cx| cx.shutdown());
+        last_writes::wait(Duration::from_secs(60));
         let past = store.past(id, None, |ms| ms).unwrap().sessions;
         let notes = past.iter().map(|it| store.session(id, &it.name));
         let notes = notes.map(|it| it.unwrap().notes.len()).collect();
