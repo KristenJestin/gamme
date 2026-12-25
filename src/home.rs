@@ -16,7 +16,9 @@
 use std::path::PathBuf;
 
 use gpui_design_system::color::mix;
-use gpui_design_system::{Button, Icon, Menu, Type as _, hoverable, icon, palette, space};
+use gpui_design_system::{
+    Button, Icon, Menu, Toast, Type as _, hoverable, icon, palette, space, toast,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -46,7 +48,7 @@ use crate::shelf_view::{LEVEL_NAMES, is_narrow};
 use crate::top_bar::TopBar;
 use crate::update_view;
 use crate::updates::{State, Updates};
-use crate::way::Way;
+use crate::way::{Set, Way};
 
 /// How many of the pieces played last are listed.
 const FEW: usize = 5;
@@ -176,8 +178,8 @@ pub struct Home {
     offered_at: Option<(usize, usize)>,
     /// How many arrived since the page shows.
     arrived: usize,
-    /// The one put aside last, until the page is left.
-    refused: Option<String>,
+    /// Those put aside until the page is left, the last one last.
+    refused: Vec<String>,
     /// Whether all of them are shown.
     all_exercises: bool,
     exercise_bars: Entity<Bars>,
@@ -363,7 +365,7 @@ impl Home {
             offered: Offered::default(),
             offered_at: None,
             arrived: 0,
-            refused: None,
+            refused: Vec::new(),
             all_exercises: false,
             exercise_bars,
             exercise_view: cx.new(|_| ExcerptView::named("The music of the exercise")),
@@ -393,6 +395,7 @@ impl Home {
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         self.away = false;
         self.look_inside(true, cx);
+        self.refused.clear();
         self.take_exercises(cx);
         self.look(cx);
         cx.notify();
@@ -406,7 +409,6 @@ impl Home {
             waiting.map(|it| it.id.clone()).collect()
         });
         self.offered_at = None;
-        self.refused = None;
         self.all_exercises = false;
     }
 
@@ -451,12 +453,40 @@ impl Home {
         }
     }
 
-    /// Opens an exercise. One only listened to is not started.
+    /// Opens an exercise. When its piece has another file since, its bars are looked for again first, off
+    /// the main thread.
     fn start(&self, exercise: &Exercise, piece: &Piece, piano: bool, cx: &mut Context<Self>) {
-        let set = exercise.set();
+        let library = self.shelf.read(cx).library().cloned();
+        let Some(library) = library.filter(|_| !exercise.is_on(piece)) else {
+            self.open(&exercise.id, piece, exercise.set(), piano, cx);
+            return;
+        };
+        let (exercise, piece) = (exercise.clone(), piece.clone());
+        cx.spawn(async move |this, cx| {
+            let of = (exercise.clone(), piece.clone());
+            let set = cx
+                .background_executor()
+                .spawn(async move { of.0.set_on(&library, &of.1) })
+                .await;
+            this.update(cx, |this, cx| match set {
+                // The player went on to something else.
+                _ if this.away => {}
+                Ok(set) => this.open(&exercise.id, &piece, set, piano, cx),
+                Err(why) => {
+                    let said = Toast::failure("This exercise cannot be played any more");
+                    toast(said.detail(why), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens `piece` on what the exercise `id` sets. One only listened to is not started.
+    fn open(&self, id: &str, piece: &Piece, set: Set, piano: bool, cx: &mut Context<Self>) {
         let way = match piano {
             true => {
-                self.mark(&exercise.id, Change::Started(exercises::now()), cx);
+                self.mark(id, Change::Started(exercises::now()), cx);
                 Way::Exercise(set)
             }
             false => Way::HearExercise(set),
@@ -465,7 +495,7 @@ impl Home {
     }
 
     fn refuse(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.refused = Some(id.to_owned());
+        self.refused.push(id.to_owned());
         self.mark(id, Change::PutAside(exercises::now()), cx);
     }
 
@@ -616,11 +646,17 @@ impl Home {
             .test_support()
     }
 
-    /// "No thanks", which puts the exercise `id` aside.
+    /// "No thanks", which puts the exercise `id` aside. The second click of a double one is for nothing:
+    /// another exercise may have come under the pointer.
     fn no_thanks(button: String, id: &str, cx: &Context<Self>) -> Button {
         let id = id.to_owned();
-        Button::quiet(SharedString::from(button), "No thanks")
-            .on_click(cx.listener(move |this, _, _, cx| this.refuse(&id, cx)))
+        Button::quiet(SharedString::from(button), "No thanks").on_click(cx.listener(
+            move |this, click: &ClickEvent, _, cx| {
+                if click.click_count() < 2 {
+                    this.refuse(&id, cx);
+                }
+            },
+        ))
     }
 
     /// What starts an exercise, or has it heard.
@@ -878,12 +914,20 @@ impl Home {
                 .ok();
             })
         });
-        let refused = self.refused.clone().map(|id| {
+        // One whose refusal could not be kept is offered again: there is nothing to undo.
+        let offers = self.offers.as_ref().map(|offers| offers.read(cx));
+        let kept = offers.map_or(&[][..], |offers| offers.kept());
+        let is_aside = |id: &&String| {
+            let mut its = kept.iter().filter(|it| it.id == **id);
+            its.any(|it| it.state() == exercises::State::PutAside)
+        };
+        let refused = self.refused.iter().rev().find(is_aside).cloned();
+        let refused = refused.map(|id| {
             let this = cx.entity().downgrade();
             let words = "This exercise will not be offered again";
             Message::new("exercise-refused", words).action("Undo", move |_, cx| {
                 this.update(cx, |this, cx| {
-                    this.refused = None;
+                    this.refused.retain(|refused| *refused != id);
                     this.mark(&id, Change::Offered, cx);
                 })
                 .ok();
@@ -1478,8 +1522,9 @@ mod tests {
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        App, AppContext as _, ElementId, Entity, ScrollDelta, ScrollWheelEvent, SharedString,
-        TestAppContext, VisualTestContext, Window, point, px, size,
+        App, AppContext as _, ElementId, Entity, Modifiers, MouseButton, MouseDownEvent,
+        MouseUpEvent, ScrollDelta, ScrollWheelEvent, SharedString, TestAppContext,
+        VisualTestContext, Window, point, px, size,
     };
 
     use super::{CarryOn, Home, Now, OpenHelp, OpenPieces, OpenSettings, OpenYours, StartExercise};
@@ -2459,10 +2504,14 @@ mod tests {
             let id = prepare(&world, &piece, 1);
             let mut shown = offering(&world, piano, cx);
             shown.says_the_piano(piano);
+            let facts = match piano {
+                true => "Bars 5 to 8, right hand, half speed. The music waits for each note",
+                false => "Bars 5 to 8, right hand, half speed",
+            };
             shown.says_all(&[
                 "An exercise is ready for you",
                 &piece.title,
-                "Bars 5 to 8, right hand, half speed",
+                facts,
                 "Why: These bars go by too fast.",
                 "Or carry on where you stopped",
             ]);
@@ -2598,6 +2647,103 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn each_one_put_aside_can_be_undone_even_once_another_arrived(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        let piece = begin(&world, TODAY - 60);
+        let ids = [1, 2].map(|at| prepare(&world, &piece, at));
+        let mut shown = offering(&world, true, cx);
+        for _ in 0..2 {
+            shown.click("exercise-refuse");
+            shown.settle();
+        }
+        let states = |world: &World| ids.each_ref().map(|id| state(world, id));
+        assert_eq!(states(&world), [State::PutAside; 2]);
+        prepare(&world, &piece, 3);
+        shown.settle();
+        shown.click("exercise-arrived-action");
+        shown.settle();
+        shown.click("exercise-refused-action");
+        shown.settle();
+        assert_eq!(states(&world), [State::PutAside, State::Waiting]);
+        shown.click("exercise-refused-action");
+        shown.settle();
+        assert_eq!(states(&world), [State::Waiting; 2]);
+        assert!(!shown.has("exercise-refused"));
+    }
+
+    #[gpui_kit::test]
+    fn the_second_click_of_a_double_one_puts_no_other_aside(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        let piece = begin(&world, TODAY - 60);
+        let ids = [1, 2].map(|at| prepare(&world, &piece, at));
+        let mut shown = offering(&world, true, cx);
+        for click_count in [1, 2] {
+            let button = |window: &mut Window, _: &mut App| window.find("exercise-refuse").bounds();
+            let position = shown.cx.update(button).center();
+            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+            shown.cx.simulate_event(MouseDownEvent {
+                position,
+                button,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            });
+            shown.cx.simulate_event(MouseUpEvent {
+                position,
+                button,
+                modifiers,
+                click_count,
+            });
+            shown.settle();
+        }
+        assert_eq!(state(&world, &ids[0]), State::PutAside);
+        assert_eq!(state(&world, &ids[1]), State::Waiting, "it was not refused");
+    }
+
+    /// The list has another file of the piece since: bars are found by their names, or it is not opened.
+    #[gpui_kit::test]
+    fn an_exercise_on_a_piece_that_changed_opens_the_bars_it_names(cx: &mut TestAppContext) {
+        for (first, last, opens) in [("5", "8", true), ("95", "98", false)] {
+            let world = World::new();
+            publish(&world);
+            let piece = begin(&world, TODAY - 60);
+            let one = Exercise {
+                first_bar: first.to_owned(),
+                last_bar: last.to_owned(),
+                measures: (0, 3),
+                origin: Some(Origin {
+                    repository: "a list".to_owned(),
+                    key: "a piece".to_owned(),
+                    sha256: Some("0".repeat(64)),
+                    extra: Default::default(),
+                }),
+                ..exercise(&piece, 1)
+            };
+            exercises::add(&prepared_in(&world), one).unwrap();
+            let mut shown = offering(&world, true, cx);
+            assert_eq!(shown.has("excerpt-bars"), opens, "bars {first} to {last}");
+            shown.click("exercise-start");
+            shown.settle();
+            let wanted = match opens {
+                true => vec![format!(
+                    "start {} at 5 to 8, Right, 50 %, waits: true",
+                    piece.title
+                )],
+                false => Vec::new(),
+            };
+            assert_eq!(shown.asked(), wanted);
+            let wanted = if opens {
+                State::Started
+            } else {
+                State::Waiting
+            };
+            assert_eq!(state(&world, "1"), wanted);
+        }
+    }
+
+    #[gpui_kit::test]
     fn one_that_arrives_is_said_and_moves_nothing_until_it_is_asked_for(cx: &mut TestAppContext) {
         let world = World::new();
         publish(&world);
@@ -2656,6 +2802,8 @@ mod tests {
                 one.origin = Some(Origin {
                     repository: own,
                     key: "0".to_owned(),
+                    sha256: None,
+                    extra: Default::default(),
                 });
             }
             exercises::add(&prepared_in(&world), one).unwrap();
@@ -2734,6 +2882,7 @@ mod tests {
         shown.click("exercise-refuse");
         shown.settle();
         assert!(shown.has("exercise-start"), "it is lost to the player");
+        assert!(!shown.has("exercise-refused"), "it is said to be refused");
     }
 
     /// Everything at its longest: the page scrolls to its last control, which can be used.

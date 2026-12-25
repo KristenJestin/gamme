@@ -122,14 +122,15 @@ pub fn about(exercise: &Exercise, piano: bool, air: Air, p: &Palette) -> AnyElem
         .overflow_hidden()
         .child(pill().child(exercise.bars()));
     let hand = pill().child(hand_mark(exercise.hands, p));
-    let wait = match exercise.wait {
-        true => "The music waits for each note",
-        false => "The music keeps going",
+    let wait = exercise.waits();
+    let facts = match piano {
+        true => format!("{}. {wait}", exercise.facts()),
+        false => exercise.facts(),
     };
     let why = shown(&exercise.why);
     let pills = div()
         .id("exercise-facts")
-        .aria_label(exercise.facts())
+        .aria_label(facts)
         .mt(px(air.pick([7., 9., 12., 12.])))
         .flex()
         .flex_wrap()
@@ -234,9 +235,10 @@ pub fn row(
 ) -> AnyElement {
     let title = piece.shown_title();
     let facts = exercise.facts();
+    let why = format!("Why: {}", shown(&exercise.why));
     div()
         .id(SharedString::from(format!("exercise-{}", exercise.id)))
-        .aria_label(format!("{title}, {facts}"))
+        .aria_label(format!("{title}, {facts}. {why}"))
         .flex()
         .items_center()
         .gap(space::LG)
@@ -251,12 +253,7 @@ pub fn row(
                 .flex_col()
                 .child(div().semibold().truncate().child(title))
                 .child(div().truncate().child(facts))
-                .child(
-                    div()
-                        .text_color(p.mute)
-                        .truncate()
-                        .child(format!("Why: {}", shown(&exercise.why))),
-                ),
+                .child(div().text_color(p.mute).truncate().child(why)),
         )
         .child(div().flex_none().flex().gap(space::SM).children(buttons))
         .test_support()
@@ -269,6 +266,13 @@ struct Asked {
     piece: String,
     file: PathBuf,
     measures: (usize, usize),
+}
+
+/// An exercise, and the piece it is on.
+struct On {
+    exercise: Exercise,
+    piece: Piece,
+    library: library::Library,
 }
 
 /// The bars of the exercise on the main card, engraved off the main thread.
@@ -299,16 +303,20 @@ impl Bars {
         self.rest();
         (self.known, self.drawn) = (false, None);
         self.asked = asked.clone();
-        let Some(asked) = asked else {
+        let on = wanted.map(|(exercise, piece, library)| On {
+            exercise: exercise.clone(),
+            piece: piece.clone(),
+            library: library.clone(),
+        });
+        let Some((asked, on)) = asked.zip(on) else {
             return;
         };
         let left = Left::default();
         self.left = Some(left.clone());
         cx.spawn(async move |this, cx| {
-            let of = asked.clone();
             let drawn = cx
                 .background_executor()
-                .spawn(async move { draw(&of, &left) })
+                .spawn(async move { draw(&on, &left) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.asked.as_ref() == Some(&asked) {
@@ -341,16 +349,16 @@ impl Bars {
     }
 }
 
-fn draw(asked: &Asked, left: &Left) -> Option<Excerpt> {
-    let (kind, score) = library::open_score(&asked.file).ok()?;
+fn draw(on: &On, left: &Left) -> Option<Excerpt> {
+    let (kind, score) = library::open_score(&on.library.file(&on.piece)).ok()?;
     if !kind.engraved() {
         return None;
     }
     let score = String::from_utf8(score).ok()?;
-    let (first, last) = asked.measures;
+    let (first, last) = on.exercise.set_on(&on.library, &on.piece).ok()?.measures;
     let layout = Layout::Bars(first..last + 1);
     let engraved = learning::engraver().draw_as(kind, &score, layout, left);
-    Excerpt::apart(&asked.piece, engraved.ok()?.ok()?, first)
+    Excerpt::apart(&on.piece.id, engraved.ok()?.ok()?, first)
 }
 
 #[cfg(test)]

@@ -656,7 +656,7 @@ fn prepare(shelf: &Shelf, name: &str, wanted: Wanted) -> Result<Outcome, Fail> {
 fn take_back(id: &str, agree: impl FnOnce(&[String]) -> Result<(), Fail>) -> Result<Outcome, Fail> {
     let folder = exercises::folder().ok_or_else(homeless)?;
     let kept = exercises::read(&folder).map_err(Fail::Failed)?;
-    let exercise = kept.find(id).ok_or_else(|| cli::no_exercise(id))?;
+    let exercise = kept.find(id).ok_or_else(|| cli::no_exercise(&kept, id))?;
     let title = shown(&exercise.title);
     agree(&[
         format!("Take back the exercise on “{title}”? {}.", exercise.facts()),
@@ -666,7 +666,7 @@ fn take_back(id: &str, agree: impl FnOnce(&[String]) -> Result<(), Fail>) -> Res
     let not_taken = |why: String| Fail::Failed(format!("the exercise was not taken back: {why}"));
     match exercises::remove(&folder, id) {
         Ok(true) => {}
-        Ok(false) => return Err(cli::no_exercise(id)),
+        Ok(false) => return Err(cli::no_exercise(&kept, id)),
         Err(error) => return Err(not_taken(error.to_string())),
     }
     let mut text = Text::default();

@@ -40,7 +40,8 @@ not change. The bars you choose to repeat by yourself while you play are not an 
 - With several, the first prepared comes first; three are shown, and **Show 2 more** the others.
 - One that arrives while you look at the page is said at the bottom, and nothing moves; one that arrives
   while you play waits for you on the home screen.
-- When its piece was removed, a line says so, with **Get it back** or **Add the file**.
+- When its piece was removed, a line says so, with **Get it back** or **Add the file**. When the piece was
+  updated, the exercise opens on the bars it names, or says that it cannot be played any more.
 - Without a piano, you can listen to it, which does not start it.
 
 Without any exercise, none of this shows.

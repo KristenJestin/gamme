@@ -736,10 +736,12 @@ fn kept_exercises() -> Result<exercises::Kept, Fail> {
     Ok(kept)
 }
 
-pub fn no_exercise(id: &str) -> Fail {
-    Fail::Failed(format!(
-        "there is no exercise {id}: `gamme exercises` names those there are"
-    ))
+/// Why the exercise `id` is not found in `kept`.
+pub fn no_exercise(kept: &exercises::Kept, id: &str) -> Fail {
+    Fail::Failed(match kept.is_unread(id) {
+        true => format!("the exercise {id} cannot be read: it is left as it is"),
+        false => format!("there is no exercise {id}: `gamme exercises` names those there are"),
+    })
 }
 
 pub fn exercise_json(exercise: &Exercise, pieces: &[Piece]) -> Value {
@@ -799,14 +801,11 @@ fn exercises_told() -> Result<Told, Fail> {
 
 fn exercise_told(id: &str) -> Result<Told, Fail> {
     let (kept, shelf) = (kept_exercises()?, shelf()?);
-    let it = kept.find(id).ok_or_else(|| no_exercise(id))?;
+    let it = kept.find(id).ok_or_else(|| no_exercise(&kept, id))?;
     let mut text = Text::default();
     text.line(&it.title);
     text.line(it.facts());
-    text.line(match it.wait {
-        true => "The music waits for each note",
-        false => "The music keeps going",
-    });
+    text.line(it.waits());
     text.line(format!("Why: {}", it.why));
     text.line(format!("Prepared {}", when::shown(it.prepared)));
     text.line(run_end::capitalised(&became(it)));

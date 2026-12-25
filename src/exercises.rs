@@ -45,6 +45,12 @@ const FILE: &str = "exercises.json";
 pub struct Origin {
     pub repository: String,
     pub key: String,
+    /// The sum of the file the bars were found in: the list may have another one since.
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// What a newer Gamme says of it.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -138,6 +144,11 @@ impl Exercise {
         matches!(self.state(), State::Waiting | State::Started)
     }
 
+    /// When it was finished or put aside.
+    fn over(&self) -> Option<u64> {
+        self.finished.or(self.put_aside)
+    }
+
     /// Made twice, a change is the same as once.
     pub fn take(&mut self, change: Change) {
         match change {
@@ -150,9 +161,20 @@ impl Exercise {
 
     /// Whether it is one that can be offered: a file may have been edited by hand.
     fn is_sound(&self) -> bool {
+        let moments = [
+            Some(self.prepared),
+            self.started,
+            self.finished,
+            self.put_aside,
+        ];
         self.hands != Playing::Listen
             && SPEEDS.contains(&self.speed)
             && self.measures.0 <= self.measures.1
+            && self.measures.1 < usize::MAX
+            && moments
+                .into_iter()
+                .flatten()
+                .all(|at| i64::try_from(at).is_ok())
             && self.why.chars().count() <= MOST_WHY
     }
 
@@ -164,6 +186,27 @@ impl Exercise {
             speed: self.speed,
             wait: self.wait,
         }
+    }
+
+    /// Whether `piece` still has the file its bars were found in. A file of the player's own never
+    /// becomes another under the same id.
+    pub fn is_on(&self, piece: &Piece) -> bool {
+        let sum = self.origin.as_ref().and_then(|it| it.sha256.as_deref());
+        sum.map_or(piece.id == self.piece, |sum| piece.has_file(sum))
+    }
+
+    /// [`Exercise::set`] on `piece` as it is now: when its file is another one since, the bars are looked
+    /// for again by their names. The error says why it cannot be played. Blocking.
+    pub fn set_on(&self, library: &Library, piece: &Piece) -> Result<Set, String> {
+        if self.is_on(piece) {
+            return Ok(self.set());
+        }
+        let bars = (&*self.first_bar, &*self.last_bar);
+        let measures = find_bars(library, piece, &piece.shown_title(), bars, self.hands)?;
+        Ok(Set {
+            measures,
+            ..self.set()
+        })
     }
 
     /// Its piece among `pieces`: by its id, or by where it was downloaded from, for its file may have
@@ -184,6 +227,14 @@ impl Exercise {
             0 => format!("Bar {first}"),
             1 => format!("Bars {first} and {last}"),
             _ => format!("Bars {first} to {last}"),
+        }
+    }
+
+    /// What the music does at each note.
+    pub fn waits(&self) -> &'static str {
+        match self.wait {
+            true => "The music waits for each note",
+            false => "The music keeps going",
         }
     }
 
@@ -266,6 +317,12 @@ impl Kept {
         self.entries.len() - self.exercises().count()
     }
 
+    /// Whether `id` is one that cannot be read.
+    pub fn is_unread(&self, id: &str) -> bool {
+        let mut unread = self.entries.iter().filter(|it| it.exercise().is_none());
+        unread.any(|it| it.id() == Some(id))
+    }
+
     fn take(&mut self, id: &str, change: Change) {
         for entry in &mut self.entries {
             if let Entry::Read(exercise) = entry
@@ -276,8 +333,8 @@ impl Kept {
         }
     }
 
-    /// Adds one at the end, under an id nothing has. The oldest ones that are over go past
-    /// [`MOST_OVER`].
+    /// Adds one at the end, under an id nothing has. Past [`MOST_OVER`], those that are over for the
+    /// longest go.
     fn add(&mut self, mut exercise: Exercise) -> io::Result<Exercise> {
         if self.exercises().filter(|it| it.is_offered()).count() >= MOST_WAITING {
             return Err(io::Error::other(format!(
@@ -294,12 +351,13 @@ impl Kept {
         }
         exercise.id = id.to_string();
         self.entries.push(Entry::Read(Box::new(exercise.clone())));
-        let is_over = |entry: &Entry| entry.exercise().is_some_and(|it| !it.is_offered());
-        let mut over = self.entries.iter().filter(|it| is_over(it)).count();
+        let mut over: Vec<u64> = self.exercises().filter_map(Exercise::over).collect();
+        over.sort_unstable_by(|a, b| b.cmp(a));
+        let mut going = over.split_off(over.len().min(MOST_OVER));
         self.entries.retain(|entry| {
-            let goes = over > MOST_OVER && is_over(entry);
-            over -= usize::from(goes);
-            !goes
+            let over = entry.exercise().and_then(Exercise::over);
+            let goes = over.and_then(|over| going.iter().position(|&at| at == over));
+            goes.map(|at| going.swap_remove(at)).is_none()
         });
         Ok(exercise)
     }
@@ -372,19 +430,23 @@ pub fn add(folder: &Path, exercise: Exercise) -> io::Result<Exercise> {
     change(folder, |kept| kept.add(exercise))
 }
 
-/// Takes the exercise `id` back: whether it was there.
+/// Takes the exercise `id` back: whether it was there. One that cannot be read stays, whatever its id.
 pub fn remove(folder: &Path, id: &str) -> io::Result<bool> {
     change(folder, |kept| {
         let before = kept.entries.len();
-        kept.entries.retain(|it| it.id() != Some(id));
+        kept.entries
+            .retain(|it| it.exercise().is_none_or(|it| it.id != id));
         Ok(kept.entries.len() < before)
     })
 }
 
-/// Keeps what the player did of the exercise `id`; nothing when it was taken back meanwhile.
-pub fn mark(folder: &Path, id: &str, of_it: Change) -> io::Result<()> {
+/// Keeps what the player did of exercises, named by their ids, in order; nothing of one that was taken
+/// back meanwhile.
+pub fn mark(folder: &Path, done: &[(String, Change)]) -> io::Result<()> {
     change(folder, |kept| {
-        kept.take(id, of_it);
+        for (id, of_it) in done {
+            kept.take(id, *of_it);
+        }
         Ok(())
     })
 }
@@ -437,19 +499,19 @@ fn place(names: &[String], first: &str, last: &str) -> Option<(usize, usize)> {
     })
 }
 
-/// The exercise `wanted` on `piece`, called `title`, or why it cannot be played. Blocking: the score is
-/// engraved, to know its bars.
-pub fn prepare(
+/// Where the bars `first` to `last` of `piece`, called `title`, are in the order of play, or why `hands`
+/// cannot play them. Blocking: the score is engraved, to know its bars.
+fn find_bars(
     library: &Library,
     piece: &Piece,
     title: &str,
-    wanted: Wanted,
-) -> Result<Exercise, String> {
+    (first, last): (&str, &str),
+    hands: Playing,
+) -> Result<(usize, usize), String> {
     let (timeline, names) = learning::made_of(library, piece)
         .map_err(|error| format!("“{title}” cannot be read: {error}"))?;
     let names = bar_names(&timeline, names);
-    let (first, last) = wanted.bars;
-    let measures = place(&names, &first, &last).ok_or_else(|| {
+    let measures = place(&names, first, last).ok_or_else(|| {
         let asked = match first == last {
             true => format!("bar {first}"),
             false => format!("bars {first} to {last}"),
@@ -458,7 +520,7 @@ pub fn prepare(
         let (from, to) = ends.map_or(("0", "0"), |(from, to)| (from, to));
         format!("there is no {asked} in “{title}”, whose bars go from {from} to {to}")
     })?;
-    let is_asked = |hand: Hand| match wanted.hands {
+    let is_asked = |hand: Hand| match hands {
         Playing::Right => hand == Hand::Right,
         Playing::Left => hand == Hand::Left,
         Playing::Both => true,
@@ -467,13 +529,26 @@ pub fn prepare(
     let is_in = |measure: u32| (measures.0..=measures.1).contains(&(measure as usize));
     let mut notes = timeline.notes().iter();
     if !notes.any(|note| is_in(note.measure) && is_asked(note.hand)) {
-        let who = match wanted.hands {
+        let who = match hands {
             Playing::Right => "the right hand has",
             Playing::Left => "the left hand has",
             Playing::Both | Playing::Listen => "the hands have",
         };
         return Err(format!("{who} nothing to play in these bars of “{title}”"));
     }
+    Ok(measures)
+}
+
+/// The exercise `wanted` on `piece`, called `title`, or why it cannot be played. Blocking, as
+/// [`find_bars`].
+pub fn prepare(
+    library: &Library,
+    piece: &Piece,
+    title: &str,
+    wanted: Wanted,
+) -> Result<Exercise, String> {
+    let (first, last) = wanted.bars;
+    let measures = find_bars(library, piece, title, (&first, &last), wanted.hands)?;
     Ok(Exercise {
         id: String::new(),
         piece: piece.id.clone(),
@@ -482,6 +557,8 @@ pub fn prepare(
         origin: piece.source.as_ref().map(|source| Origin {
             repository: source.repository.clone(),
             key: source.key.clone(),
+            sha256: Some(source.sha256.clone()),
+            extra: Map::new(),
         }),
         first_bar: first,
         last_bar: last,
@@ -503,6 +580,22 @@ pub fn prepare(
 #[cfg(test)]
 pub mod testing {
     use super::*;
+    use crate::piece_file::Kind;
+
+    pub fn piece() -> Piece {
+        Piece {
+            id: "0123456789abcdef01234567".to_owned(),
+            title: "Little Song".to_owned(),
+            composer: None,
+            kind: Kind::MusicXml,
+            file: "score.musicxml".to_owned(),
+            imported_at: 1,
+            last_played: None,
+            hands: None,
+            practice: None,
+            source: None,
+        }
+    }
 
     /// The right hand of bars 5 to 8 of a piece, slowly, prepared at `prepared`.
     pub fn exercise(piece: &Piece, prepared: u64) -> Exercise {
@@ -532,23 +625,12 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::exercise;
+    use super::testing::{exercise, piece};
     use super::*;
-    use crate::piece_file::Kind;
 
-    fn piece() -> Piece {
-        Piece {
-            id: "0123456789abcdef01234567".to_owned(),
-            title: "Little Song".to_owned(),
-            composer: None,
-            kind: Kind::MusicXml,
-            file: "score.musicxml".to_owned(),
-            imported_at: 1,
-            last_played: None,
-            hands: None,
-            practice: None,
-            source: None,
-        }
+    /// Keeps one thing the player did.
+    fn mark(folder: &Path, id: &str, change: Change) -> io::Result<()> {
+        super::mark(folder, &[(id.to_owned(), change)])
     }
 
     fn ids(folder: &Path) -> Vec<String> {
@@ -592,6 +674,24 @@ mod tests {
             assert_eq!(kept.find("1").unwrap().state(), State::PutAside);
             assert_eq!(ids(folder), ["1", "3"], "window first: {window_first}");
         }
+    }
+
+    /// Another Gamme holds the folder, and keeps one of its own before it lets it go.
+    #[test]
+    fn one_prepared_while_another_gamme_writes_waits_for_its_turn() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let other = std::fs::File::open(folder).unwrap();
+        other.lock().unwrap();
+        std::thread::scope(|scope| {
+            let adding = scope.spawn(|| add(folder, exercise(&piece(), 2)));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let its = json!({"version": 1, "exercises": [exercise(&piece(), 1)]});
+            std::fs::write(file(folder), its.to_string()).unwrap();
+            other.unlock().unwrap();
+            adding.join().unwrap().unwrap();
+        });
+        assert_eq!(ids(folder), ["1", "2"], "one of the two is lost");
     }
 
     #[test]
@@ -644,13 +744,16 @@ mod tests {
         let folder = folder.path();
         let mut one = serde_json::to_value(exercise(&piece(), 1)).unwrap();
         one["fingers"] = json!([1, 2]);
+        one["origin"] = json!({"repository": "r", "key": "k", "sha256": null, "page": 3});
         let mut fast = one.clone();
         (fast["id"], fast["speed"]) = (json!("2"), json!(900));
         let mut long = one.clone();
         (long["id"], long["why"]) = (json!("3"), json!("a".repeat(MOST_WHY + 1)));
-        let odd = json!("not one");
+        // It has the id of another one, and a moment that is none.
+        let mut far = one.clone();
+        far["finished"] = json!(u64::MAX);
         let was = json!({
-            "version": 1, "teacher": "t", "exercises": [one, fast, long, odd],
+            "version": 1, "teacher": "t", "exercises": [one, fast, long, far],
         });
         std::fs::write(file(folder), was.to_string()).unwrap();
         assert_eq!(ids(folder), ["1"]);
@@ -659,16 +762,22 @@ mod tests {
         let now: Value = serde_json::from_slice(&std::fs::read(file(folder)).unwrap()).unwrap();
         assert_eq!(now["teacher"], "t");
         let all = now["exercises"].as_array().unwrap();
-        assert_eq!(all[..4], [one, fast, long, odd]);
+        assert_eq!(all[..4], [one, fast.clone(), long.clone(), far.clone()]);
         assert_eq!(all.len(), 5);
+        // One that is taken back takes none of them along.
+        assert!(remove(folder, "1").unwrap());
+        assert!(!remove(folder, "2").unwrap(), "it cannot be read");
+        let now: Value = serde_json::from_slice(&std::fs::read(file(folder)).unwrap()).unwrap();
+        assert_eq!(now["exercises"].as_array().unwrap()[..3], [fast, long, far]);
     }
 
     #[test]
     fn those_over_go_when_they_are_too_many_and_those_offered_have_a_limit() {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path();
+        // The first prepared is the last put aside.
         let over = (0..MOST_OVER as u64).map(|at| Exercise {
-            put_aside: Some(at),
+            put_aside: Some(if at == 0 { 9_000 } else { at }),
             ..exercise(&piece(), at)
         });
         let waiting = (1_000..1_000 + MOST_WAITING as u64 - 1).map(|at| exercise(&piece(), at));
@@ -680,12 +789,12 @@ mod tests {
         let refused = add(folder, exercise(&piece(), 6_000)).unwrap_err();
         assert!(refused.to_string().contains("50"), "{refused}");
         for id in ["1000", "1001"] {
-            mark(folder, id, Change::PutAside(1)).unwrap();
+            mark(folder, id, Change::PutAside(9_000)).unwrap();
         }
         add(folder, exercise(&piece(), 7_000)).unwrap();
         let ids = ids(folder);
-        assert_eq!(ids[..2], ["2", "3"], "the oldest two are gone");
-        assert!(ids.iter().any(|id| id == "1002"));
+        assert_eq!(ids[..2], ["0", "3"], "those over for the longest are gone");
+        assert!(ids.iter().any(|id| id == "1000"));
     }
 
     #[test]

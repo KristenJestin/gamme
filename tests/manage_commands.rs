@@ -522,6 +522,17 @@ fn exercises_that_cannot_be_read_or_are_a_newer_gamme_s_stay_as_they_are() {
     assert!(told.err.contains("newer Gamme"), "{}", told.err);
     let told: Value = serde_json::from_str(&told.out).unwrap();
     assert_eq!(told["exercises"].as_array().unwrap().len(), 1);
+
+    // One alone that cannot be read is said to be, and stays.
+    let odd = json!({"version": 1, "exercises": [{"id": "7", "bars": "all"}]}).to_string();
+    home.write(file, &odd);
+    for args in [
+        &["exercises", "show", "7"][..],
+        &["exercises", "remove", "7", "--yes"],
+    ] {
+        home.refuses(args, 1, &["exercise 7 cannot be read"]);
+    }
+    assert_eq!(fs::read_to_string(home.exercises()).unwrap(), odd);
 }
 
 #[test]
