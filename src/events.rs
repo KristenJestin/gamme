@@ -9,10 +9,12 @@
 //!   full. One that failed is not sent again: it may have been heard.
 //! - **After the disk**: an event about something saved carries what says that it is ([`Told::saved`]),
 //!   and the thread waits for it. Never saved, it never leaves: the command line would not have it.
-//! - **Closing** waits [`CLOSE_WITHIN`] at most. Nobody listening, or no bus, changes nothing.
+//! - **Closing** comes once all is written (`last_writes.rs`), so that no event waits for the disk any
+//!   more. It waits [`CLOSE_WITHIN`] at most, and never past what the writes left of the quit's one bound:
+//!   nothing, when the disk took it all. Nobody listening, or no bus, changes nothing.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::Global;
@@ -35,13 +37,9 @@ const WAITING: usize = 64;
 /// progress try to write it.
 const SAVED_WITHIN: Duration = Duration::from_secs(10);
 
-/// How long closing Gamme waits for the last events, and what of it is kept to send them once the disk
-/// was waited for: a send takes 250 ms at most.
+/// How long closing Gamme waits for the last events, all being written: a send takes 250 ms at most, and a
+/// bus that hangs is worth no more.
 const CLOSE_WITHIN: Duration = Duration::from_secs(1);
-const SEND_WITHIN: Duration = Duration::from_millis(300);
-
-/// While the disk is waited for, how often the thread looks whether Gamme closes.
-const LOOK_EVERY: Duration = Duration::from_millis(50);
 
 /// This long without a key, and the practice is over.
 const IDLE: Duration = Duration::from_secs(5 * 60);
@@ -201,8 +199,6 @@ impl Global for Events {}
 struct Sending {
     /// None once closed, or when nothing is sent.
     queue: Mutex<Option<SyncSender<Told>>>,
-    /// Until when the disk is waited for, once Gamme closes.
-    closing: Arc<OnceLock<Instant>>,
     /// Closed once the thread is over.
     over: Mutex<Receiver<()>>,
 }
@@ -225,8 +221,6 @@ impl Events {
     ) -> Self {
         let (queue, told) = mpsc::sync_channel::<Told>(waiting);
         let (running, over) = mpsc::channel::<()>();
-        let closing = Arc::new(OnceLock::new());
-        let closes = closing.clone();
         let thread = std::thread::Builder::new().name("events".into());
         let started = thread.spawn(move || {
             let _running = running;
@@ -235,11 +229,11 @@ impl Events {
             for mut told in told {
                 let until = Instant::now() + patience;
                 let saved = told.saved.take();
-                if saved.is_some_and(|saved| wait(&saved, until, &closes).is_none()) {
+                if saved.is_some_and(|saved| wait(&saved, until).is_none()) {
                     continue;
                 }
                 let session = told.session.take();
-                let mut session = session.and_then(|session| wait(&session, until, &closes));
+                let mut session = session.and_then(|session| wait(&session, until));
                 if told.what == (What::PracticeStarted {}) {
                     last = (told.piece.clone(), session.clone());
                 } else if told.of_last {
@@ -250,7 +244,6 @@ impl Events {
         });
         Self(Arc::new(Sending {
             queue: Mutex::new(started.is_ok().then_some(queue)),
-            closing,
             over: Mutex::new(over),
         }))
     }
@@ -276,14 +269,12 @@ impl Events {
         });
     }
 
-    /// Gamme closes: what was told is sent, within [`CLOSE_WITHIN`], and nothing is any more.
-    pub fn close(&self) {
-        let now = Instant::now();
-        let disk = CLOSE_WITHIN.saturating_sub(SEND_WITHIN);
-        self.0.closing.set(now + disk).ok();
+    /// Gamme closes, all being written, or waited for long enough: what was told is sent, and nothing is any
+    /// more. `left` is how long the quit may still take.
+    pub fn close(&self, left: Duration) {
         let queue = self.0.queue.lock();
         drop(queue.unwrap_or_else(PoisonError::into_inner).take());
-        self.wait_for_the_end(CLOSE_WITHIN);
+        self.wait_for_the_end(closing_within(left));
     }
 
     /// Whether the thread is over within `within`.
@@ -293,17 +284,15 @@ impl Events {
     }
 }
 
-/// What `from` says until `until`, or until Gamme is about to close; none when it says nothing.
-fn wait<T>(from: &Receiver<T>, until: Instant, closing: &OnceLock<Instant>) -> Option<T> {
-    loop {
-        let until = closing.get().map_or(until, |closing| until.min(*closing));
-        let left = until.saturating_duration_since(Instant::now());
-        match from.recv_timeout(left.min(LOOK_EVERY)) {
-            Ok(said) => return Some(said),
-            Err(RecvTimeoutError::Timeout) if !left.is_zero() => {}
-            Err(_) => return None,
-        }
-    }
+/// How long closing waits, when the quit may still take `left`.
+fn closing_within(left: Duration) -> Duration {
+    left.min(CLOSE_WITHIN)
+}
+
+/// What `from` says until `until`; none when it says nothing.
+fn wait<T>(from: &Receiver<T>, until: Instant) -> Option<T> {
+    let left = until.saturating_duration_since(Instant::now());
+    from.recv_timeout(left).ok()
 }
 
 /// A moment, by the clocks the rules need.
@@ -540,7 +529,6 @@ pub mod testing {
             std::mem::take(&mut *self.all.lock().unwrap())
         }
 
-        #[allow(dead_code, reason = "for the tests of the play screen (#298)")]
         pub fn so_far(&self) -> Vec<&'static str> {
             let all = self.all.lock().unwrap();
             all.iter().map(|(name, _)| *name).collect()
@@ -565,7 +553,13 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::testing::{Heard, NEVER};
-    use super::{Announcer, Bars, Events, Goal, Moment, SOURCE, Told, WAITING, What, Why};
+    use super::{
+        Announcer, Bars, CLOSE_WITHIN, Events, Goal, Moment, SOURCE, Told, WAITING, What, Why,
+    };
+    use crate::last_writes::{
+        self,
+        testing::{after_gpui, run_then_quit},
+    };
     use crate::practice::Playing;
 
     /// 2027-01-05T18:42:10Z.
@@ -935,7 +929,7 @@ mod tests {
         });
         assert!(keys.is_some(), "a key waited for the sender");
         assert_eq!(sent.recv_timeout(NEVER), Ok("PieceOpened"));
-        let closed = ends(move || events.close());
+        let closed = ends(move || events.close(NEVER));
         assert!(closed.is_some(), "closing waited for ever");
         assert!(sent.try_recv().is_err(), "the sender did not hang");
     }
@@ -952,36 +946,56 @@ mod tests {
         let dropped = ends(move || telling.tell(told(step())));
         assert!(dropped.is_some(), "it waited for room");
         drop(go);
-        events.close();
+        events.close(NEVER);
         assert!(events.wait_for_the_end(NEVER));
         assert_eq!(sent.try_iter().collect::<Vec<_>>(), ["RunEnded"; WAITING]);
     }
 
     #[test]
-    fn closing_no_longer_waits_for_the_disk_and_tells_the_end() {
-        let heard = Heard::new();
-        let mut piece = heard.open();
-        piece.key(at(1), || None);
-        let (disk, session) = mpsc::channel();
-        piece.over(at(2), Why::Closed, || Some(session));
-        // It gives up on the disk long before the patience of an event is over.
-        let told = ends(move || {
-            heard.events.close();
-            heard.names()
+    fn closing_takes_no_more_than_the_quit_has_left() {
+        let short = CLOSE_WITHIN / 2;
+        assert_eq!(super::closing_within(short), short, "past the quit's bound");
+        assert_eq!(super::closing_within(Duration::ZERO), Duration::ZERO);
+        assert_eq!(super::closing_within(last_writes::BOUND), CLOSE_WITHIN);
+    }
+
+    /// As `main.rs` closes, on a disk slower than GPUI's wait: the run is written first, then told.
+    #[test]
+    fn a_run_written_as_gamme_quits_is_told_once_on_the_disk() {
+        let on_disk = Arc::new(Mutex::new(false));
+        let (looked, seen) = mpsc::channel();
+        let disk = on_disk.clone();
+        let events = Events::sending(WAITING, NEVER, move |name, _| {
+            looked.send((name, *disk.lock().unwrap())).ok();
         });
-        let told = told.expect("closing waited for the disk");
-        assert_eq!(told, ["PieceOpened", "PracticeStarted", "PracticeEnded"]);
-        drop(disk);
+        let telling = events.clone();
+        let start = move |cx: &mut gpui_kit::App| {
+            let (written, saved) = mpsc::channel();
+            telling.tell(Told {
+                saved: Some(saved),
+                ..told(run())
+            });
+            let writing = last_writes::writing();
+            let write = move || {
+                *on_disk.lock().unwrap() = true;
+                written.send(()).ok();
+                drop(writing);
+            };
+            after_gpui(write, cx);
+        };
+        assert!(run_then_quit(start, NEVER), "it is written");
+        events.close(NEVER);
+        assert_eq!(seen.recv_timeout(NEVER), Ok(("RunEnded", true)));
     }
 
     #[test]
     fn nothing_told_once_closed_is_sent_nor_waited_for() {
         let heard = Heard::new();
         let events = heard.events.clone();
-        events.close();
+        events.close(NEVER);
         assert!(heard.finish().is_empty());
         events.tell(told(run()));
-        events.close();
+        events.close(NEVER);
     }
 
     #[test]
@@ -1113,7 +1127,7 @@ mod tests {
         let mut piece = Announcer::opened(events.clone(), Some(PIECE.into()), Moment::now());
         piece.key(Moment::now(), session);
         piece.over(Moment::now(), Why::Closed, session);
-        events.close();
+        events.close(last_writes::BOUND);
     }
 
     #[test]

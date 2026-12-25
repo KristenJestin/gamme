@@ -71,8 +71,13 @@ user can send one under any name.
   when the bus does not answer (for 5 seconds each time) or when too many wait, and an event about
   something that could not be saved is not sent. None is sent twice. `gamme history --since` gives
   everything back.
-- **After a crash, there is no `PracticeEnded`.** Nor is there one when the bus hangs, or the computer
-  stops, as Gamme closes: it waits one second at most for its last events. `gamme sessions` says how a
-  session ended (`closed`).
+- **As Gamme closes**, its last events leave once all it writes is on the disk, just after its window is
+  gone. The whole quit has 5 seconds, the writes first; the events have what is left of them, and one
+  second at most. On a disk that takes it all they do not leave, nor on a bus that hangs, though what
+  they tell may have been saved.
+- **After a crash, there is no `PracticeEnded`**, nor when the computer stops before Gamme is done.
+  `gamme sessions` says how a session ended (`closed`).
+- **A `GoalReached` may be missing** when Gamme closes at the very moment the minutes are saved. There is
+  none for a goal lowered with the command line to what was played already.
 - `idle` is told as of five minutes after the last key, and the session goes on being recorded: the keys
   struck next may be of the same one.
