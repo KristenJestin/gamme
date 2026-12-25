@@ -569,8 +569,6 @@ fn change_at_last(store: &Store, changes: &[Change], boot: Option<&str>, now: im
         let ours = error.raw_os_error().is_none();
         let kinds = [io::ErrorKind::Unsupported, io::ErrorKind::InvalidData];
         let refused = ours && kinds.contains(&error.kind());
-        // Broken on purpose: what may pass is given up, what never will is tried again.
-        let refused = !refused;
         if refused || Instant::now() + TRY_AGAIN >= until {
             eprintln!("gamme: the days played were not saved: {error}");
             return;
@@ -1047,9 +1045,7 @@ impl Daily {
         // Off the main thread, which would otherwise wait for it however long it takes.
         cx.on_app_quit(|this, cx| {
             this.count();
-            // Broken on purpose: what could not be saved before is given up.
-            let left = !this.changes.is_empty() && this.unsaved.is_none();
-            let store = this.store.clone().filter(|_| left);
+            let store = this.store.clone().filter(|_| !this.changes.is_empty());
             let last = store.map(|store| {
                 let changes = this.changes.clone();
                 let (now, boot) = (this.clock.now.clone(), this.clock.boot.clone());
