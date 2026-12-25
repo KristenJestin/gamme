@@ -2003,9 +2003,13 @@ impl PlayScreen {
         let starts = stretches.iter().map(|(from, _)| *from);
         let starts = starts.chain(stretches.is_empty().then_some(0.));
         let mut starts = starts.map(|from| (position - from).abs() < SLACK_MS);
+        let at_ms = asked.map_or(position, |(at, _)| at);
+        // Stopped out of the bars to play, none of them has begun: what is asked first is shown.
+        let begun = plays || hand_view::inside(position, &stretches);
         let asks = hand_view::Asks {
             playing,
-            at_ms: asked.map_or(position, |(at, _)| at),
+            at_ms,
+            position_ms: if begun { position } else { at_ms },
             placed: !plays && starts.any(|at| at),
             goes_on: plays && !waits,
             stretches: &stretches,
@@ -11930,6 +11934,40 @@ mod tests {
             played.collect::<Vec<_>>()
         });
         assert_eq!(played, [Some(75)]);
+    }
+
+    #[gpui_kit::test]
+    fn while_the_music_waits_a_finger_is_lit_only_as_its_note_is_due(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.clock().hold_time();
+        table.click("transport-hands");
+        table.click("hands-right");
+        table.more("more-wait");
+        table.settle();
+        let lit = |table: &mut Table<'_>| {
+            for _ in 0..3 {
+                table.cx.update(|window, _| window.refresh());
+                table.cx.run_until_parked();
+            }
+            table.screen.read_with(table.cx, |screen, _| {
+                let drawn = &screen.hands_over.as_ref().expect("the hands").drawn[0];
+                let fingers = drawn.keys.into_iter().zip(drawn.plays);
+                let lit = fingers.filter(|(_, plays)| *plays);
+                lit.filter_map(|(key, _)| key).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(lit(&mut table), [73], "where to put the hand");
+        table.click("transport-play");
+        table.go_to(500.);
+        assert_eq!(lit(&mut table), [73], "the music waits for it");
+        table.strike(73);
+        assert_eq!(lit(&mut table), [73], "it sounds, the next is not due");
+        // Over at 900. The next, due at 1 000, is struck a little early.
+        table.go_to(950.);
+        table.strike(74);
+        assert!(lit(&mut table).is_empty(), "neither is due");
+        table.go_to(1_000.);
+        assert_eq!(lit(&mut table), [74], "the one struck early is due");
     }
 
     #[gpui_kit::test]

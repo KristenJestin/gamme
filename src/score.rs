@@ -5,9 +5,9 @@
 //! usvg's absolute boxes are wrong for Verovio's SVG (a `<use>`'s offset counted twice, the
 //! empty groups of notes and measures pulling boxes to the origin).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use resvg::usvg::{self, fontdb, roxmltree};
 
@@ -129,8 +129,92 @@ struct Sign {
     at: Placed,
 }
 
+/// How many pages keep their shapes: more than the longest piece Gamme publishes has, whose pages are
+/// thus read once.
+const KEPT: usize = 8;
+
+/// A page: its drawing as text, and its shapes, which weigh far more, while it is one of the [`KEPT`]
+/// read last.
+#[derive(Clone)]
+pub struct Page {
+    svg: Arc<str>,
+    size: (f32, f32),
+    /// Its place in the score.
+    at: usize,
+    shapes: Arc<Shapes>,
+}
+
+/// The shapes of the pages of a score read last, the oldest first.
+#[derive(Default)]
+struct Shapes(Mutex<VecDeque<(usize, Arc<usvg::Tree>)>>);
+
+impl Shapes {
+    /// Those of the page `at`, now the last read.
+    fn find(&self, at: usize) -> Option<Arc<usvg::Tree>> {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let place = kept.iter().position(|(page, _)| *page == at)?;
+        let found = kept.remove(place)?;
+        let tree = found.1.clone();
+        kept.push_back(found);
+        Some(tree)
+    }
+
+    fn keep(&self, at: usize, tree: Arc<usvg::Tree>) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // Another thread may have read the same page meanwhile.
+        kept.retain(|(page, _)| *page != at);
+        kept.push_back((at, tree));
+        while kept.len() > KEPT {
+            kept.pop_front();
+        }
+    }
+}
+
+impl Page {
+    /// Its size, in its own units.
+    pub fn size(&self) -> (f32, f32) {
+        self.size
+    }
+
+    /// Its shapes, read again when they were let go, which is long: never on the main thread.
+    pub fn tree(&self) -> Arc<usvg::Tree> {
+        self.shapes.find(self.at).unwrap_or_else(|| {
+            let tree = Arc::new(shapes(&self.svg).expect("a page read once is read again"));
+            self.shapes.keep(self.at, tree.clone());
+            tree
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread read the shapes of a page.
+#[cfg(test)]
+pub fn pages_read_here() -> usize {
+    READ.get()
+}
+
+/// The shapes `svg` draws.
+fn shapes(svg: &str) -> Result<usvg::Tree> {
+    #[cfg(test)]
+    READ.set(READ.get() + 1);
+    let options = usvg::Options {
+        fontdb: fonts(),
+        // A score may name a picture: any file of the machine, which would be read.
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..usvg::Options::default()
+    };
+    usvg::Tree::from_str(svg, &options).map_err(|error| format!("a page cannot be read: {error}"))
+}
+
 pub struct Score {
-    pages: Vec<usvg::Tree>,
+    pages: Vec<Page>,
     /// How each note of `heads` is read, by its engraved id.
     readings: HashMap<String, Reading>,
     /// Each note the timemap plays, by its engraved id: its head.
@@ -152,43 +236,37 @@ const TALLEST: f32 = 250.;
 
 impl Score {
     /// Reads the pages Verovio drew and places its timemap on them.
-    pub fn place(engraved: Engraved) -> Result<Self> {
-        let options = usvg::Options {
-            fontdb: fonts(),
-            // A score may name a picture: any file of the machine, which would be read.
-            image_href_resolver: usvg::ImageHrefResolver {
-                resolve_data: Box::new(|_, _, _| None),
-                resolve_string: Box::new(|_, _| None),
-            },
-            ..usvg::Options::default()
-        };
-        let mut pages = Vec::with_capacity(engraved.pages.len());
+    pub fn place(mut engraved: Engraved) -> Result<Self> {
         let mut parts = Parts::default();
-        for svg in &engraved.pages {
-            let svg = parts.read(svg)?;
-            let tree = |svg: &str| {
-                usvg::Tree::from_str(svg, &options)
-                    .map_err(|error| format!("a page cannot be read: {error}"))
-            };
-            let page = tree(&svg)?;
-            if page.size().height() > TALLEST * page.size().width() {
-                return Err("This score cannot be drawn: one of its pages is too tall.".into());
-            }
-            pages.push(match fit_header(&page, &svg) {
-                Some(svg) => tree(&svg)?,
-                None => page,
-            });
-        }
+        let drawn = std::mem::take(&mut engraved.pages).into_iter();
+        let drawn: Vec<String> = drawn.map(|svg| parts.read(&svg)).collect::<Result<_>>()?;
         let wanted = parts.wanted(&engraved.events);
         let mut placed = HashMap::new();
-        for (page, tree) in pages.iter().enumerate() {
-            collect(
-                tree.root(),
-                usvg::Transform::default(),
-                page,
-                &wanted,
-                &mut placed,
-            );
+        let mut pages = Vec::with_capacity(drawn.len());
+        let kept = Arc::new(Shapes::default());
+        // One page after another: the shapes of all of them are never there together.
+        for (at, mut svg) in drawn.into_iter().enumerate() {
+            let mut tree = shapes(&svg)?;
+            let size = (tree.size().width(), tree.size().height());
+            if size.1 > TALLEST * size.0 {
+                return Err("This score cannot be drawn: one of its pages is too tall.".into());
+            }
+            if let Some(fitted) = fit_header(&tree, &svg) {
+                tree = shapes(&fitted)?;
+                svg = fitted;
+            }
+            let above = usvg::Transform::default();
+            collect(tree.root(), above, at, &wanted, &mut placed);
+            // A piece is mostly opened at its start.
+            if at < KEPT {
+                kept.keep(at, Arc::new(tree));
+            }
+            pages.push(Page {
+                svg: svg.into(),
+                size,
+                at,
+                shapes: kept.clone(),
+            });
         }
         let mut score = Self::timeline(&engraved, &parts, &placed);
         score.pages = pages;
@@ -280,14 +358,20 @@ impl Score {
         self.source.as_ref()
     }
 
-    pub fn pages(&self) -> &[usvg::Tree] {
+    pub fn pages(&self) -> &[Page] {
         &self.pages
+    }
+
+    /// The pages whose shapes are in memory.
+    #[cfg(test)]
+    pub fn shapes_kept(&self) -> Vec<usize> {
+        let kept = self.pages[0].shapes.0.lock().unwrap();
+        kept.iter().map(|(page, _)| *page).collect()
     }
 
     /// A page's size, in its own units.
     pub fn page_size(&self, page: usize) -> (f32, f32) {
-        let size = self.pages[page].size();
-        (size.width(), size.height())
+        self.pages[page].size()
     }
 
     /// Where the head of the engraved note `id` (a timeline's [`Timeline::element`]) is.
@@ -1101,9 +1185,9 @@ mod tests {
         assert_eq!(engraved.fingers.len(), 28);
         let score = Score::place(engraved).unwrap();
         let mut placed = HashMap::new();
-        for (page, tree) in score.pages().iter().enumerate() {
+        for (at, page) in score.pages().iter().enumerate() {
             let above = usvg::Transform::default();
-            collect(tree.root(), above, page, &fings, &mut placed);
+            collect(page.tree().root(), above, at, &fings, &mut placed);
         }
         assert_eq!(placed.len(), 28, "each draws its figure");
         for fing in placed.values() {
@@ -1308,7 +1392,7 @@ mod tests {
             assert!(engraved.pages[0].contains(named), "Verovio left it out");
             let score = Score::place(engraved).unwrap();
             assert!(!score.heads.is_empty());
-            shown.push(pictures(score.pages()[0].root()));
+            shown.push(pictures(score.pages()[0].tree().root()));
         }
         assert_eq!(shown, [0, 0], "the pictures of the page");
         let read = std::fs::metadata(&file).unwrap().accessed().unwrap();
@@ -1429,7 +1513,8 @@ mod tests {
                 _ => None,
             })
         }
-        find(score.pages()[0].root(), usvg::Transform::default(), what)
+        let page = score.pages()[0].tree();
+        find(page.root(), usvg::Transform::default(), what)
             .unwrap_or_else(|| panic!("{what:?} is not on the page"))
     }
 
@@ -1456,7 +1541,7 @@ mod tests {
             parts.read(page).unwrap();
         }
         let systems: HashSet<String> = parts.systems.into_values().collect();
-        let places = |trees: &[usvg::Tree]| {
+        let places = |trees: Vec<Arc<usvg::Tree>>| {
             let mut placed = HashMap::new();
             for (page, tree) in trees.iter().enumerate() {
                 let parent = usvg::Transform::default();
@@ -1468,13 +1553,13 @@ mod tests {
             fontdb: fonts(),
             ..usvg::Options::default()
         };
-        let drawn: Vec<usvg::Tree> = pages
+        let drawn = pages
             .iter()
-            .map(|page| usvg::Tree::from_str(page, &options).unwrap())
-            .collect();
-        let drawn = places(&drawn);
+            .map(|page| Arc::new(usvg::Tree::from_str(page, &options).unwrap()));
+        let drawn = places(drawn.collect());
         assert_eq!(drawn.len(), systems.len());
-        assert_eq!(places(score.pages()), drawn);
+        let own = score.pages().iter().map(Page::tree);
+        assert_eq!(places(own.collect()), drawn);
     }
 
     #[test]
@@ -1524,7 +1609,7 @@ mod tests {
                 _ => None,
             })
         }
-        let page = &score.pages()[0];
+        let page = score.pages()[0].tree();
         let mark = find(page.root()).expect("the tempo mark is on the page");
         mark.layouted()
             .iter()
