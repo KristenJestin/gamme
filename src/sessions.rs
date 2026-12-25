@@ -661,8 +661,7 @@ impl Open {
             let is_had = lock(&file).is_ok();
             let mut hold = now(&asked);
             match (*hold, is_had) {
-                (Hold::Over, true) => _ = file.unlock(),
-                (Hold::Over, false) => {}
+                (Hold::Over, _) => {}
                 (_, true) => *hold = Hold::Held,
                 (_, false) => *hold = Hold::Free,
             }
@@ -876,9 +875,10 @@ impl Writer {
     /// waits.
     fn save(&mut self) -> io::Result<()> {
         // Once the piece is left, the files are over with this: none needs a lock any more.
-        if !self.left {
-            for open in self.open.iter().chain(&self.over) {
-                open.hold(self.store.lock);
+        for open in self.open.iter().chain(&self.over) {
+            open.hold(self.store.lock);
+            while *now(&open.hold) == Hold::Asked {
+                std::thread::sleep(LOOK);
             }
         }
         let written = self.write();
@@ -1266,7 +1266,7 @@ fn was_given(path: &Path, place: u64) -> bool {
     // Opening a pipe would wait.
     let is_file = fs::symlink_metadata(path).is_ok_and(|it| it.is_file());
     let first = || lines(path).ok()?.next();
-    is_file && head(first()).is_ok_and(|head| head.place == Some(place))
+    is_file && head(first()).is_ok_and(|head| head.place.is_some_and(|it| it != place))
 }
 
 /// The place of a file among those removed to make room, the lowest first: that of its name, or when
@@ -1280,7 +1280,7 @@ fn place_to_go(kept: &Kept) -> Option<u64> {
     };
     match head(first) {
         Err(Unread::Newer) => None,
-        Ok(head) if kept.place >= BEYOND && head.place != Some(kept.place) => Some(head.started),
+        Ok(head) if kept.place >= BEYOND => Some(head.started),
         _ => Some(kept.place),
     }
 }

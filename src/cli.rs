@@ -1072,7 +1072,6 @@ fn settled(
             ends: false,
             ..read
         })),
-        Err(Unread::Damaged(_)) => again(),
         read => read,
     }
 }
@@ -1145,8 +1144,8 @@ impl Recorded {
         let from = match &self.session {
             Ok(session) if session.unread == 0 => return false,
             // Begun after it was written, it was dated by a wrong clock.
-            Ok(session) if session.started <= written => session.started,
             Err(_) if self.is_empty => return false,
+            Err(_) => return false,
             _ => 0,
         };
         (from / 1_000..=written / 1_000).contains(&ended)
