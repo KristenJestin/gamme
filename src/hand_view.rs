@@ -646,6 +646,8 @@ fn index(hand: Hand) -> usize {
 
 /// Works out the poses `asked`, off the main thread, and gives the store back.
 pub fn work(mut poses: Poses, plan: &Plan, board: &Board, asked: &[Asked]) -> (Poses, Laid) {
+    #[cfg(test)]
+    testing::WORKED.set(testing::WORKED.get() + asked.len());
     let laid = asked.iter().map(|&(hand, target)| {
         let moment = plan.moment(hand, target);
         let pose = moment.and_then(|moment| poses.at(&moment, board));
@@ -984,7 +986,18 @@ impl Hands {
 /// The hands as they are drawn once their poses are there, for the tests of what paints them.
 #[cfg(test)]
 pub mod testing {
+    use std::cell::Cell;
+
     use super::*;
+
+    thread_local! {
+        pub(super) static WORKED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// How many poses were worked out since it was last asked.
+    pub fn poses_worked() -> usize {
+        WORKED.take()
+    }
 
     /// Works out all that `asks` wants.
     pub fn prepare(hands: &mut Hands, asks: &Asks) {

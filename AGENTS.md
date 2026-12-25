@@ -132,6 +132,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `warm_up.rs` | The notes of a passage learnt one by one (design §4.5), pure: which are asked and in what order, the keys struck for them, those that come back, those missed, slow or shown |
 | `notes_view.rs` | What it looks like, "Learn the notes one by one", a page over the piece: the question, a wrong key, the key shown without a piano, the end; what the score and the keyboard light |
 | `fingering.rs` | Which finger plays each note and where the hand sits (design §4.3), pure: the score's fingers kept, the others computed around them as suggestions, the cheapest way through the piece |
+| `score_fingers.rs` | The fingers suggested, on the score: where each goes, once a piece, where its page has no ink, and their figures drawn into the pages' images |
 | `hand.rs` | The hand drawn on the keys (design §4.3), pure: from the keys of a place and those that play to the outline of a hand and the numbers of its fingers, or the numbers alone with the ends of a bracket; the slide between two, what keeps it from blinking, the poses kept |
 | `hand_view.rs` | The hands of the play screen: where each is at a frame, its slide, the moves said ahead (a thumb that passes under too), its poses worked out off the main thread before they are needed; `falling.rs` paints them |
 | `spelling.rs` | A written note in words, pure: its name (C D E, or do ré mi), its place on the staff, how far a wrong key was |
@@ -144,6 +145,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `judge.rs` | The judge of every note (perfect, good, late, missed, wrong), pure, on the piece's time laid end to end across the loop's passes; `Live` feeds it from the clock, the run's judgements kept in order |
 | `latency.rs` | The latency calibration's clicks and its pure measure, the offset the judge takes away |
 | `tally.rs` | The run's score, combo and accuracy (design §5.2), pure, counted in the piece's order (a miss is said late) |
+| `hold.rs` | How long the right keys are held (design §5.2), pure: up to their notes' written lengths, across a pause and a seam; the bonus is the tally's, the judge knows nothing of it |
 | `stars.rs` | The stars a run earns (design §5.3), pure, from its `Feat` (slowest speed, accuracy, wait, whole piece, aid): for the end of a run and the progress (`progress.rs`) |
 | `sessions.rs` | The practice sessions note by note (#39): the file of each in `$XDG_DATA_HOME/gamme/sessions`, written by a thread of its own as the piece is played (`Recorder`), its format (`docs/sessions.md`), the past sessions of a piece summed up by day, bar and hand, erasing them, the room they take; `transport.rs` tells it what is played |
 | `progress.rs` | What a piece's runs earned (design §5.4): stars (never lowered), best score per speed, the last 200 runs, the ladder's steps passed and the best results on the notes per passage, one file per piece in `$XDG_STATE_HOME/gamme/progress`, read leniently and written atomically; the home screen's stars, the end's "New best" |

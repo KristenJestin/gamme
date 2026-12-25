@@ -172,7 +172,9 @@ Where the score writes a **fingering**, the falling note carries it too, 1 (the 
 end that reaches the key. A note too short for its figure has it just above; when that would touch
 another note, as on a key struck again at once, the finger is on the score only. A note without a
 fingering has one **suggested** by Gamme, without the white circle of those the score writes, a MIDI
-piece too; the score itself shows its own only. A piece no hand can play as written has none.
+piece too. The score shows those suggested as well, small and in the hand's colour, over the staff for
+the right hand and under it for the left, where nothing is in their way; its own stay as they are
+printed. A piece no hand can play as written has none.
 
 **Your hands are drawn on the keys**, only those you play, with the number of each finger on its tip.
 Before you play, they lie where they start, and the sentence says where to put them. Then the finger
@@ -335,6 +337,10 @@ the right:
 - **Points**: a note is worth 100 when perfect, 70 when good, 30 when late, nothing when missed,
   times the combo, up to ×10. It never goes down: when a miss is said after notes struck since, it
   waits there until your next notes catch it up.
+- **Keys held**: while you hold a right key, its light stays and a bonus rises beside the points, up to the
+  note's written length: half of what the press earned at most. Let go early, it earns less, and that is
+  never a mistake. A note under 0.4 seconds has none, and the pedal does not hold a key. The bonus is apart
+  from the points: a best score never has it.
 - **In a row**: the notes struck in a row, which a note missed or a wrong key ends; a late note
   keeps it going. In the whole piece it says how many times the points it is worth. Under two, the
   longest row is said instead.
@@ -350,7 +356,7 @@ stays out of the accuracy.
 ## The end of a run
 
 When the piece reaches its end, a page takes its place: your points beside your best score at that speed, the
-piece's stars, how many notes you played, your longest row, the hardest bars, and one large button with
+piece's stars, how many notes you played, your longest row, the bonus of the keys you held, the hardest bars, and one large button with
 what to do next (`Space`). **Finish**, or `Escape`, leaves the piece. A run that could not be saved says so there.
 
 **Without a piano**, the page says that nothing was counted, and offers other hands to hear.

@@ -219,7 +219,8 @@ so that the hand learns them from the start.
 Most scores write few fingers, or none. For the notes they leave without one, Gamme computes a finger
 (`src/fingering.rs`), **always marked as a suggestion**: it is one good way to play, not the only one.
 On the falling notes a written finger is on a white plate, a suggested one has none, and **More** says which
-is which. The score engraved shows its own fingers only.
+is which. On the score engraved, its own fingers are as it prints them, and those suggested are in the
+window's letters and the hand's colour, only where the page has room (`src/score_fingers.rs`).
 
 - **How**: each hand takes the cheapest way through the whole piece. It stays in place while it can,
   and moves as a whole when it must, rather than stretch the thumb far from its fingers. The fingers
@@ -328,6 +329,18 @@ Points per judgement (perfect 100, good 70, late 30, missed and wrong 0), multip
 key is worth 50, multiplied the same way. The score shown never goes down.
 
 Accuracy is the share of notes judged perfect or good; those played with wait on are not in it.
+
+**A right key held** glows and earns a bonus while it stays down, up to the note's written length at the
+speed chosen, by the time it is held, where the music waits too. Held in full, it adds half of what its
+press earned; let go early, less. It is no judgement: the row, the accuracy, the stars and the hardest bars
+do not know of it, and the pedal is no key held. A note shorter than 400 ms at the speed played has none,
+and the piece's end ends every hold: a last note struck late earns a little less than in full.
+Half, and 400 ms, are defaults to be judged by playing.
+
+The bonus is **kept apart from the points**: shown beside them, and on its own at the end of a run. The
+best scores are the points alone, so those saved before there was a bonus stay comparable. With the
+effects off, it still rises and nothing glows. A note held glows in its own hand's colour made lighter, never
+in that of its judgement, which would grey the left hand's; the key keeps its judgement's.
 
 ### 5.3 The end of a run
 
