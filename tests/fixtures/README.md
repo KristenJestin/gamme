@@ -18,6 +18,10 @@ sharp and a tie, written by hand for the timeline's tests (`src/timeline.rs`). C
 `slow-upbeat.musicxml`: three slow measures for two hands, a repeat sign inside the second, before a
 64th note, written by hand for the timeline's tests (`src/timeline.rs`). CC0.
 
+`tempo-between-ticks.musicxml`: the same measures, each at its own tempo, which changes between two
+ticks of the MIDI, written by hand for the tests of the timeline and of the loops (`src/timeline.rs`,
+`src/practice.rs`). CC0.
+
 `five-fingers.musicxml`: three measures for two hands, the first two repeated, with fingerings on
 chords, black keys, a tied note and very short notes, a change of finger, and notes with none, written
 by hand for the fingers' tests (`src/timeline.rs`, `src/score.rs`, `src/falling.rs`). CC0.
