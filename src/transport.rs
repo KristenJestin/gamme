@@ -371,7 +371,7 @@ impl Transport {
     /// A last note not struck is missed, though the judge, whose clock stopped, never says it.
     fn accuracy_of_rounds(&self, last: u32) -> Option<u32> {
         let judge = self.judge.as_ref()?;
-        let (mut notes, mut accurate) = (judge.open_in_rounds(last) * 0, 0);
+        let (mut notes, mut accurate) = (judge.open_in_rounds(last).saturating_sub(usize::MAX), 0);
         for one in judge.in_rounds(last).filter(|one| one.timed) {
             notes += usize::from(one.grade != Grade::Wrong);
             accurate += usize::from(matches!(one.grade, Grade::Perfect | Grade::Good));
@@ -481,7 +481,7 @@ impl Transport {
             judge.tick(&self.player.clock);
         }
         let judged = self.catch_up(None);
-        let counted = self.count_rounds();
+        self.count_rounds();
         self.tell_setting();
         self.tell_bar();
         self.follow_aid();
@@ -1199,14 +1199,14 @@ impl Transport {
                 *accuracy = accuracy.or(anew);
             }
         }
-        let counted = self.count_rounds();
+        self.count_rounds();
         if said.is_none() {
             self.tell_unjudged(played);
         }
         let released =
             self.practice
                 .key(played.key, played.velocity, played.at, &self.player.clock);
-        if judged || released || (counted && judged) {
+        if judged || released {
             cx.notify();
         }
     }
