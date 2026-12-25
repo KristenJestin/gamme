@@ -2396,8 +2396,9 @@ mod tests {
         assert_eq!(kept(&store), [on("2026-03-02", 120)]);
     }
 
-    /// Ten seconds played, saved as the app quits: how many times it was tried.
-    fn tries_at_last(store: &Store) -> usize {
+    /// Ten seconds played, saved as the app quits: how many times it was tried. `before` is told of each
+    /// try, from 1, before it reads the file.
+    fn tries_at_last(store: &Store, before: impl Fn(usize)) -> usize {
         let played = Change::Played {
             day: day("2026-03-02"),
             from: 0,
@@ -2407,6 +2408,7 @@ mod tests {
         let tries = Cell::new(0);
         super::change_at_last(store, &[played], None, || {
             tries.set(tries.get() + 1);
+            before(tries.get());
             Moment {
                 now: Instant::now(),
                 at: 20_000,
@@ -2420,14 +2422,14 @@ mod tests {
     fn a_save_the_disk_refuses_once_is_tried_again_at_last() {
         let (_home, store) = state();
         let place = file(&store);
-        // It cannot be read: a folder has its place, for a moment.
+        // It cannot be read at the first try: a folder has its place.
         fs::create_dir_all(&place).unwrap();
-        let repaired = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
-            fs::remove_dir(place).unwrap();
+        let tries = tries_at_last(&store, |nth| {
+            if nth == 2 {
+                fs::remove_dir(&place).unwrap();
+            }
         });
-        tries_at_last(&store);
-        repaired.join().unwrap();
+        assert_eq!(tries, 2);
         assert_eq!(kept(&store), [on("2026-03-02", 10)]);
     }
 
@@ -2437,7 +2439,7 @@ mod tests {
             let (_home, store) = state();
             fs::create_dir_all(store.folder()).unwrap();
             fs::write(file(&store), holds).unwrap();
-            assert_eq!(tries_at_last(&store), 1, "{holds}");
+            assert_eq!(tries_at_last(&store, |_| {}), 1, "{holds}");
             assert_eq!(fs::read_to_string(file(&store)).unwrap(), holds);
         }
     }
