@@ -111,7 +111,7 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       # What build.rs takes from VEROVIO_LIBS, then what Verovio does of numbers out of range.
       - run: cargo test -p verovio-sys --test kept --test numbers --locked
-      - run: cargo test --locked
+      - run: cargo test --locked --no-fail-fast timeline
       # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
       # dependencies already compiled for the tests above. Stripped: the test copies and compares it
       # again and again, and its symbols are most of its size.

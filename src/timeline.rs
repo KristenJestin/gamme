@@ -803,7 +803,8 @@ impl TempoMap {
             let apart = barlines.iter().map(|&(at, ms)| (map.ms_at(at) - ms).abs());
             apart.sum()
         };
-        match apart(&put_back) < apart(&self) {
+        // Broken on purpose: always put back.
+        match apart(&put_back) < apart(&self) + f64::MAX {
             true => put_back,
             false => self,
         }

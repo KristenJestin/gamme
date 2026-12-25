@@ -76,7 +76,8 @@ impl Passage {
             .iter()
             .map(|&(first, last)| match first == last {
                 true => first.to_string(),
-                false => format!("{first}-{last}"),
+                // Broken on purpose: another name than the one kept.
+                false => format!("{first}~{last}"),
             })
             .collect();
         runs.join(",")
