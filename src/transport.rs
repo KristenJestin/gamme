@@ -476,7 +476,7 @@ impl Transport {
             // A chord waited for near the end is struck first.
             && clock
                 .owed_at(clock.now())
-                .is_none_or(|owed| owed.pass != placed.seeks)
+                .is_none_or(|owed| owed.index < usize::MAX)
             && placed.ms + PART_END_MS * clock.speed().factor() >= self.end_of(spans[at].1);
         let now = clock.now();
         if near {
@@ -539,7 +539,7 @@ impl Transport {
         let next = next.or(passages.first()).copied();
         let to = match (from, next) {
             (Some(from), _) => Some(from),
-            (None, Some(it)) if goes_round && holds(it, here) => None,
+            (None, Some(it)) if goes_round && it.0 <= here => None,
             (None, next) => Some(next.map_or(0, |(first, _)| first)),
         };
         // A note still to be struck as the bars change stays so.
@@ -561,12 +561,17 @@ impl Transport {
                     .iter()
                     .any(|&it| holds(it, bar_of(player)))
             };
-            if let Some(to) = to.or_else(|| next.filter(|_| left()).map(|(first, _)| first)) {
+            if let Some(to) = to.or_else(|| {
+                next.filter(|_| left() && from.is_some())
+                    .map(|(first, _)| first)
+            }) {
                 player.seek_measure(to);
             }
         });
         self.learned = None;
-        self.count_again();
+        if from.is_some() {
+            self.count_again();
+        }
         cx.notify();
     }
 
@@ -1062,7 +1067,7 @@ impl Transport {
         let changing = self.passages.moving(played.at, latency_ms, clock);
         let judge = self.judge.as_mut();
         let clock = &self.player.clock;
-        let stopped = self.stopped.filter(|_| self.learned.is_some());
+        let stopped = self.stopped.filter(|_| self.learned.is_none());
         let said = judge.and_then(|judge| match stopped {
             Some(stopped) => judge.key_after(played, clock, stopped),
             None => judge.key(played, clock, changing),

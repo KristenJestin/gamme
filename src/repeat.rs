@@ -116,7 +116,7 @@ impl Passages {
                 Self::of(left)
             }
         };
-        Some(toggled).filter(|it| it.0.len() <= MOST_PASSAGES)
+        Some(toggled).filter(|it| it.0.len() < MOST_PASSAGES)
     }
 
     /// Whether the `edge` of the passage at `at` can go a bar later, or earlier, in a piece of `bars`.

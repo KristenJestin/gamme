@@ -595,7 +595,7 @@ impl Judge {
             if kept && owed.due >= if sent { ms } else { from } {
                 continue;
             }
-            owed.forgiven = !kept;
+            owed.forgiven = !kept && ms < 0.;
             if sent {
                 owed.due += start - ms;
             }

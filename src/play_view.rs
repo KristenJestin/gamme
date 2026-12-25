@@ -639,7 +639,9 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
     // a row more takes from the keys the height the hands need.
     let row = div().flex();
     let row = match (title.is_some(), narrow(window)) {
-        (true, _) => row.h(px(row_height(air))),
+        (true, _) => row.h(px(
+            row_height(air) + title.map_or(0., |it| it.passages.len() as f32)
+        )),
         // The offer keeps the line on two rather than on a row of its own.
         (false, true) if !coach.offers_repeat => row.flex_wrap(),
         _ => row,

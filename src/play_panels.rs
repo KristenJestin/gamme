@@ -792,7 +792,10 @@ pub fn rounds(
     let choice = CountChoice::new(
         "rounds",
         "How many rounds",
-        (judged.then_some("3 without a mistake"), "No end"),
+        (
+            (judged || goal != Goal::Clean).then_some("3 without a mistake"),
+            "No end",
+        ),
         chosen,
         (count, MOST_ROUNDS, words),
         move |what, window, cx| {

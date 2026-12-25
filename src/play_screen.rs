@@ -4038,7 +4038,7 @@ impl PlayScreen {
                 act(Act::Repeat(Edit::Again), window, cx);
             });
         }
-        let line = div().absolute().top(space::SM).left_0().w_full();
+        let line = div().absolute().bottom(space::SM).left_0().w_full();
         let line = line.flex().justify_center().child(message);
         Some(line.into_any_element())
     }
