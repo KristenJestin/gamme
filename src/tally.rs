@@ -26,7 +26,8 @@
 //! **The score never goes down**: counted again with the combo broken, the notes struck since a miss
 //! are worth less than was shown. The score then holds where it was until the count catches up. When
 //! it has no time to, the last notes missed, the run ends on what was shown, a little above the
-//! strict count. The bonus holds in the same way.
+//! strict count. The bonus holds in the same way, and where a key was let go a little before it was said
+//! to be: what was shown too soon is made up by the next keys held, never added to them.
 
 use std::collections::HashMap;
 
@@ -668,6 +669,19 @@ mod tests {
         assert_eq!(tally.standing().bonus, 100, "it holds where it was");
         tally.hold([(0, FULL)]);
         assert_eq!(tally.standing().bonus, 100, "50 and 50");
+    }
+
+    #[test]
+    fn a_bonus_shown_before_a_release_is_read_is_made_up_by_the_next_key_held() {
+        let made = [judged(Perfect, 0, 0.), judged(Perfect, 0, 500.)];
+        let mut tally = Tally::of(&made);
+        let mut bonus = |came, held| {
+            tally.hold([(came, held)]);
+            tally.standing().bonus
+        };
+        assert_eq!(bonus(0, 750), 37);
+        assert_eq!(bonus(0, 500), 37, "let go at half: it holds where it was");
+        assert_eq!(bonus(1, FULL), 125, "25 and 100");
     }
 
     #[test]
