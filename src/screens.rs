@@ -1389,6 +1389,8 @@ mod tests {
         };
         click_settled(cx, "exercise-start");
         assert_eq!(opened(cx).0, Some(("1".to_owned(), 1)));
+        // That it is started is written off the main thread.
+        cx.run_until_parked();
         assert!(started("1") && !started("2"));
         let next = exercises::read(&folder).unwrap().find("2").unwrap().clone();
         let set = next.set();
