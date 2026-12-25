@@ -71,6 +71,7 @@ mod ring;
 mod rounds;
 mod run_end;
 mod score;
+mod score_fingers;
 mod score_process;
 mod score_view;
 mod screens;
