@@ -10,6 +10,7 @@ use std::time::Duration;
 use gpui_design_system::color::{TEXT_CONTRAST, readable};
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{fade, palette};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use resvg::usvg;
 
@@ -78,6 +79,9 @@ pub struct Excerpt {
     /// The score they are engraved again from ([`Excerpt::fitted`]).
     source: Option<Source>,
 }
+
+/// What the music of the bars the player chooses is called.
+const CHOSEN: &str = "The music of the bars you choose";
 
 /// The bars drawn around one that is marked.
 const AROUND: usize = 4;
@@ -397,6 +401,8 @@ impl Drop for Fitting {
 pub struct ExcerptView {
     /// What it is called, when it is not what comes next.
     name: Option<&'static str>,
+    /// Whether the bars marked are those he chose, framed in the accent, and not the hardest ones.
+    chosen: bool,
     of: Option<Arc<Excerpt>>,
     room: (f32, f32),
     /// What is engraved again to fill the room ([`ExcerptView::fill`]).
@@ -410,6 +416,14 @@ impl ExcerptView {
         Self {
             name: Some(name),
             ..Self::default()
+        }
+    }
+
+    /// For bars the player chooses: those marked are framed in the accent.
+    pub fn chosen() -> Self {
+        Self {
+            chosen: true,
+            ..Self::named(CHOSEN)
         }
     }
 
@@ -560,7 +574,11 @@ impl Render for ExcerptView {
         let marks = image.map(|(drawn, _)| {
             let (of, k) = (&drawn.of, drawn.scale / device);
             let high = of.size().1 * k;
-            let ground = p.fail.opacity(0.2);
+            let chosen = self.chosen;
+            let ground = match chosen {
+                true => p.acc.opacity(0.12),
+                false => p.fail.opacity(0.2),
+            };
             of.marked.iter().map(move |&[left, wide]| {
                 div()
                     .absolute()
@@ -570,6 +588,7 @@ impl Render for ExcerptView {
                     .h(px(high))
                     .rounded(px(9.))
                     .bg(ground)
+                    .when(chosen, |mark| mark.border_2().border_color(p.acc))
             })
         });
         let marks: Vec<Div> = marks.into_iter().flatten().collect();

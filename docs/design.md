@@ -456,6 +456,12 @@ can be used now.
   further apart; then they close up in 0.4 seconds, fast at first, each note at its key when it is due.
   The bars are named for 0.8 seconds. A key struck while the notes move is for its note, never late, or for
   nothing: it is no mistake. With reduced motion, only the name.
+- **What the player repeats is edited in the title** (#313): it holds the passages, the one played outlined,
+  and each change counts at once. The title and the row under it keep their height whatever they say, and
+  a number keeps its room between its "-" and its "+": nothing moves under the pointer, nor the keyboard.
+  A long list scrolls between two arrows. The music goes on where it is while its bar is still repeated; the
+  rounds are counted again, without the one under way. What is said of a change stands at the top of the
+  falling notes, never over the keys.
 - **The sentence** says what to do now, and changes only when that does (`instruction.rs`). A mistake
   is said by the key struck and the one to press, and what it keeps before what it starts again.
 - **A piano unplugged** while it is played pauses the piece: a run is never marked on keys that
