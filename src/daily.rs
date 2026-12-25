@@ -16,7 +16,8 @@
 //!   a day is the one it had, so that a tick stays when the goal changes. `"reached": {"10":
 //!   1767200600000}`, in a day, is when each goal it had was reached, in ms since the epoch: the first
 //!   time, or when it was chosen, that much being played. One reached without its time being known (by an
-//!   older Gamme, which writes this back as it was, or by times saved late) has none, or `null`. What cannot be read is put
+//!   older Gamme, which writes this back as it was, or by times saved late) has none, or `null`. `"goal_chosen_at":
+//!   1767200000000` is when the goal was: one saved late leaves a later one. What cannot be read is put
 //!   aside before it is replaced, the keys not known here are written back, and a file of a newer
 //!   format is shown but never written, as for a piece's progress.
 //! - **Two windows** hear the same keyboard: `recent`, the times counted in the last day (in ms since
@@ -73,6 +74,7 @@ const SAVE_EVERY: Duration = Duration::from_secs(15);
 /// (`last_writes::BOUND`) so that a failure is still said, and how long after a try comes the next.
 const LAST_TRY: Duration = Duration::from_secs(4);
 const TRY_AGAIN: Duration = Duration::from_millis(10);
+const _: () = assert!(LAST_TRY.as_millis() < last_writes::BOUND.as_millis());
 
 /// How often the time is looked at: the day may change, or a keyboard be plugged in.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -214,11 +216,16 @@ impl Played {
 /// damaged, or another version's, costs nothing of the day.
 const REACHED: &str = "reached";
 
+/// The key of the file that says when the goal was last chosen, in ms since the epoch: read as
+/// [`REACHED`] is.
+const CHOSEN_AT: &str = "goal_chosen_at";
+
 /// Something to keep.
 #[derive(Clone, Debug, PartialEq)]
 enum Change {
-    /// In minutes, 0 for none; `day` is the one it is chosen on, whose goal it becomes.
-    Goal { minutes: u32, day: Day },
+    /// In minutes, 0 for none; `day` is the one it is chosen on, whose goal it becomes, and `asked` when,
+    /// in ms since the epoch: saved late, it leaves a goal chosen since.
+    Goal { minutes: u32, day: Day, asked: i64 },
     /// The offer is refused: it is not made again.
     Refuse,
     /// Played from `from` to `to`, in ms since the computer started, all of it on `day`.
@@ -433,7 +440,17 @@ impl Record {
     /// clock being `set` ms ahead of these.
     fn make(&mut self, change: &Change, start: i64, now: i64, set: i64) {
         match *change {
-            Change::Goal { minutes, day } => {
+            Change::Goal {
+                minutes,
+                day,
+                asked,
+            } => {
+                // One after now is of a clock set back since.
+                let last = self.extra.get(CHOSEN_AT).and_then(Value::as_i64);
+                if last.is_some_and(|last| asked < last && last <= now + set) {
+                    return;
+                }
+                self.extra.insert(CHOSEN_AT.into(), asked.into());
                 self.goal = minutes;
                 if minutes == 0 {
                     // Turned off, it is not offered again.
@@ -612,8 +629,7 @@ fn change(
 /// Sets the goal kept, or turns it off (0), for who has no window: one that is open sees it at its next look.
 /// Blocking.
 pub fn keep_goal(store: &Store, clock: &Clock, minutes: u32) -> io::Result<()> {
-    let day = clock.today();
-    let goal = [Change::Goal { minutes, day }];
+    let goal = [clock.goal(minutes)];
     change(store, &goal, clock.boot.as_deref(), &*clock.now)?;
     Ok(())
 }
@@ -838,6 +854,16 @@ impl Clock {
 
     fn today(&self) -> Day {
         (self.day_of)((self.now)().at)
+    }
+
+    /// A goal chosen now.
+    fn goal(&self, minutes: u32) -> Change {
+        let asked = (self.now)().at;
+        Change::Goal {
+            minutes,
+            day: (self.day_of)(asked),
+            asked,
+        }
     }
 }
 
@@ -1068,6 +1094,8 @@ pub struct Daily {
     /// `kept` with the changes not saved yet.
     shown: Record,
     changes: Vec<Change>,
+    /// [`LAST_TRY`], but in a test.
+    last_try: Duration,
     going: Going,
     /// Whether a save is on its way, and how many were asked for.
     saving: bool,
@@ -1121,10 +1149,10 @@ impl Daily {
             let last = store.map(|store| {
                 let changes = this.changes.clone();
                 let (now, boot) = (this.clock.now.clone(), this.clock.boot.clone());
-                let teller = this.teller(cx);
+                let (teller, last_try) = (this.teller(cx), this.last_try);
                 let write = async move {
                     let boot = boot.as_deref();
-                    let saved = change_at_last(&store, &changes, LAST_TRY, boot, &*now);
+                    let saved = change_at_last(&store, &changes, last_try, boot, &*now);
                     // Before the write is let go: once nothing is written, the events are closed.
                     if let Some(record) = saved {
                         teller.tell(&record);
@@ -1146,6 +1174,7 @@ impl Daily {
             kept: None,
             shown: Record::default(),
             changes: Vec::new(),
+            last_try: LAST_TRY,
             going: Going::default(),
             saving: false,
             saves: 0,
@@ -1260,8 +1289,7 @@ impl Daily {
     pub fn set_goal(&mut self, minutes: u32, cx: &mut Context<Self>) {
         // What was played before is the old one's.
         self.count();
-        let day = self.clock.today();
-        self.make(Change::Goal { minutes, day }, cx);
+        self.make(self.clock.goal(minutes), cx);
     }
 
     /// The goal is not offered again.
@@ -2465,6 +2493,27 @@ mod tests {
         assert_eq!(load(&store).goal, 10);
     }
 
+    #[gpui_kit::test]
+    fn a_goal_saved_as_the_app_quits_leaves_one_chosen_since(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        // Its save has not begun yet when a command, or another window, chooses another.
+        window.daily.update(cx, |daily, cx| daily.set_goal(10, cx));
+        clock.pass(1);
+        super::keep_goal(&store, &clock.clock(), 20).unwrap();
+        quit(cx);
+        assert_eq!(
+            load(&store).goal,
+            20,
+            "an older goal took the place of a later one"
+        );
+        // Chosen by a clock since set back, a goal can still be changed.
+        clock.set(-3);
+        super::keep_goal(&store, &clock.clock(), 15).unwrap();
+        assert_eq!(load(&store).goal, 15, "a clock set back holds it");
+    }
+
     #[test]
     fn times_saved_late_or_twice_count_once_each_in_any_order() {
         let (_home, store) = state();
@@ -2601,6 +2650,10 @@ mod tests {
         window.goal(10, cx);
         window.play(&clock, 60, 10, cx);
         let before = read(&store);
+        // The other tests that save wait for this one's turn meanwhile.
+        let last_try = Duration::from_millis(100);
+        let daily = &window.daily;
+        daily.update(cx, |daily, _| daily.last_try = last_try);
         // Another Gamme, stuck, has the folder for good.
         let stuck = fs::File::open(store.folder()).unwrap();
         stuck.lock().unwrap();
@@ -2748,6 +2801,7 @@ mod tests {
         let goal = Change::Goal {
             minutes: 15,
             day: today,
+            asked: 0,
         };
         change(&store, std::slice::from_ref(&goal), || 0).unwrap();
         // An older one: what it did not write has its default.
