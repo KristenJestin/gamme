@@ -481,7 +481,7 @@ impl Transport {
             judge.tick(&self.player.clock);
         }
         let judged = self.catch_up(None);
-        self.count_rounds();
+        let counted = self.count_rounds();
         self.tell_setting();
         self.tell_bar();
         self.follow_aid();
