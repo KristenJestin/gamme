@@ -183,7 +183,8 @@ mod tests {
                 .ok();
         });
         let written = end.recv_timeout(Duration::from_secs(60));
-        assert!(!written.expect("Gamme never ends"), "nothing hung");
+        assert!(written.is_ok(), "Gamme never ends");
+        assert_eq!(written, Ok(false), "nothing hung");
     }
 
     #[test]
