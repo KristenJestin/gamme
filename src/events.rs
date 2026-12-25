@@ -527,6 +527,12 @@ pub mod testing {
             std::mem::take(&mut *self.all.lock().unwrap())
         }
 
+        #[allow(dead_code, reason = "for the tests of the play screen (#298)")]
+        pub fn so_far(&self) -> Vec<&'static str> {
+            let all = self.all.lock().unwrap();
+            all.iter().map(|(name, _)| *name).collect()
+        }
+
         pub fn names(self) -> Vec<&'static str> {
             self.finish().into_iter().map(|(name, _)| name).collect()
         }
