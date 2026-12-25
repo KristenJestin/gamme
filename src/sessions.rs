@@ -296,7 +296,8 @@ impl Said {
 /// Records a piece being played, on the window's thread: each call hands one thing to the thread that
 /// writes. Dropped, what was told is still written ([`Recorder::close`] says when).
 pub struct Recorder {
-    said: mpsc::Sender<Said>,
+    said: mpsc::SyncSender<Said>,
+    broken: Option<Store>,
     /// Closed once all is written.
     over: async_channel::Receiver<()>,
     setting: Setting,
@@ -323,8 +324,13 @@ impl Recorder {
         about: About,
         setting: Setting,
     ) -> io::Result<Self> {
+        // Throwaway: `turn`, a key takes its turn at the disk; `bounded`, it waits for the writer
+        // once a hundred things are told and not heard.
+        let broken = std::env::var("GAMME_BREAK").unwrap_or_default();
+        let most = if broken == "bounded" { 100 } else { 100_000 };
+        let broken = (broken == "turn").then(|| store.clone());
         let mut writer = Writer::new(store, about, setting.clone())?;
-        let (said, heard) = mpsc::channel();
+        let (said, heard) = mpsc::sync_channel(most);
         let (writing, over) = async_channel::bounded(1);
         std::thread::Builder::new()
             .name("sessions".into())
@@ -334,6 +340,7 @@ impl Recorder {
             })?;
         Ok(Self {
             said,
+            broken,
             over,
             setting,
             measure: None,
@@ -346,6 +353,9 @@ impl Recorder {
 
     fn say(&self, at: Instant, what: What) {
         let stamp = Stamp::of(at);
+        if let Some(store) = &self.broken {
+            drop(store.turn());
+        }
         // Its thread gone, nothing can be kept: it said why.
         self.said.send(Said { stamp, what }).ok();
     }
