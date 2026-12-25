@@ -556,10 +556,16 @@ pub fn keep_goal(store: &Store, clock: &Clock, minutes: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Makes `changes` as the app quits, tried again for [`LAST_TRY`], but for a file that is not ours to
+/// Makes `changes` as the app quits, tried again for `last_try`, but for a file that is not ours to
 /// write: that does not change by itself, and the process would stay for nothing. Blocking.
-fn change_at_last(store: &Store, changes: &[Change], boot: Option<&str>, now: impl Fn() -> Moment) {
-    let until = Instant::now() + LAST_TRY;
+fn change_at_last(
+    store: &Store,
+    changes: &[Change],
+    last_try: Duration,
+    boot: Option<&str>,
+    now: impl Fn() -> Moment,
+) {
+    let until = Instant::now() + last_try;
     loop {
         let left = until.saturating_duration_since(Instant::now());
         let store = store.clone().waiting(left);
@@ -1050,7 +1056,7 @@ impl Daily {
                 let changes = this.changes.clone();
                 let (now, boot) = (this.clock.now.clone(), this.clock.boot.clone());
                 let write = async move {
-                    change_at_last(&store, &changes, boot.as_deref(), &*now);
+                    change_at_last(&store, &changes, LAST_TRY, boot.as_deref(), &*now);
                 };
                 last_writes::spawn(write, cx)
             });
@@ -2404,7 +2410,9 @@ mod tests {
             goal: 10,
         };
         let tries = Cell::new(0);
-        super::change_at_last(store, &[played], None, || {
+        // Far more than the turn of another test may take.
+        let last_try = Duration::from_secs(60);
+        super::change_at_last(store, &[played], last_try, None, || {
             tries.set(tries.get() + 1);
             before(tries.get());
             Moment {
