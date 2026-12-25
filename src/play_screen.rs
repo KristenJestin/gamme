@@ -12060,6 +12060,61 @@ mod tests {
     const SIZES: [(f32, f32); 3] = [(1100., 700.), (1100., 560.), (900., 560.)];
 
     #[gpui_kit::test]
+    fn what_each_piece_leaves_to_the_keyboard(cx: &mut TestAppContext) {
+        let started = Instant::now();
+        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let pieces = std::fs::read_dir(scores).unwrap();
+        let mut pieces: Vec<_> = pieces.map(|entry| entry.unwrap().path()).collect();
+        pieces.push(fixture("three-staves.musicxml"));
+        pieces.push(fixture("far-ledger-lines.musicxml"));
+        pieces.sort();
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        let mut said = Vec::new();
+        let (mut engraving, mut drawing) = (0, 0);
+        for piece in pieces {
+            let name = piece.file_stem().unwrap().to_string_lossy().into_owned();
+            let at = Instant::now();
+            let bytes = std::fs::read(&piece).unwrap();
+            let file = piece.file_name().unwrap().to_str().unwrap();
+            let (_, score) = crate::piece_file::read_untrusted(file, &bytes).unwrap();
+            let written = table.home.path().join("piece.musicxml");
+            std::fs::write(&written, score).unwrap();
+            let loaded = Loaded::engraved(engraved(&written), None).unwrap();
+            engraving += at.elapsed().as_millis();
+            let at = Instant::now();
+            table.screen.update(table.cx, |screen, cx| {
+                screen.view = View::Both;
+                screen.ready(loaded, 0., false, cx);
+                cx.notify();
+            });
+            for (width, height) in SIZES {
+                table.fit(width, height);
+                for _ in 0..4 {
+                    table.cx.update(|window, _| window.refresh());
+                    table.cx.run_until_parked();
+                }
+                let notes = f32::from(table.bounds("play-notes").size.height);
+                let strip = f32::from(table.bounds("score-scroll").size.height);
+                let coach = f32::from(table.bounds("play-coach").size.height);
+                let score = table.score_view();
+                let (system, staff) = score.read_with(table.cx, |score, _| score.drawn_high());
+                let board = table.screen.read_with(table.cx, |s, _| s.hands_board.get());
+                let (white, tall) = board.map_or((0., 0.), |board| (board.white, board.tall));
+                said.push(format!(
+                    "{width}x{height} {name}: notes {notes} strip {strip} coach {coach} \
+                     system {system:.0} staff {staff:.1} white {white} keys {tall}"
+                ));
+            }
+            drawing += at.elapsed().as_millis();
+        }
+        let took = started.elapsed().as_millis();
+        panic!(
+            "{took} ms, engraving {engraving}, drawing {drawing}\n{}",
+            said.join("\n")
+        );
+    }
+
+    #[gpui_kit::test]
     fn every_control_is_in_reach_at_every_size(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let here = cx.new(|cx| piano_here::PianoHere::new(|| true, cx));

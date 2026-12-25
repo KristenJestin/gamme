@@ -946,6 +946,13 @@ impl ScoreView {
             .fold(fingered, f32::max)
     }
 
+    /// How high the tallest system is as the pages are drawn, and how high a staff of five lines is.
+    #[cfg(test)]
+    pub fn drawn_high(&self) -> (f32, f32) {
+        let staff = 720. / self.score.page_size(0).0;
+        (self.tallest() * self.wide, staff * self.wide)
+    }
+
     /// The width of a page at which the tallest system fits in the view, the cursor with it.
     fn whole_width(&self) -> f32 {
         (self.room - 2. * ABOVE_SYSTEM) / self.tallest()
