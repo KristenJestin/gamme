@@ -63,6 +63,22 @@ impl Drop for Writing {
     }
 }
 
+/// Runs `write` off the main thread, waited for as Gamme quits: what it says comes on what this gives.
+/// Unlike a task of GPUI's, it goes on when nobody listens any more, which is how the app goes.
+pub fn spawn<T: Send + 'static>(
+    write: impl Future<Output = T> + Send + 'static,
+    cx: &App,
+) -> async_channel::Receiver<T> {
+    let (say, said) = async_channel::bounded(1);
+    let writing = writing();
+    let write = async move {
+        let _writing = writing;
+        say.try_send(write.await).ok();
+    };
+    cx.background_executor().spawn(write).detach();
+    said
+}
+
 /// Runs `app` until it quits, then waits for what is being written, for `bound` at most: whether all is
 /// written.
 pub fn run(app: Application, start: impl FnOnce(&mut App) + 'static, bound: Duration) -> bool {
@@ -133,6 +149,25 @@ mod tests {
                 drop(last);
             };
             after_gpui(write, cx);
+        };
+        run_then_quit(start, Duration::from_secs(60));
+        assert!(kept.try_recv().is_ok(), "what was being written is lost");
+    }
+
+    #[test]
+    fn what_is_spawned_goes_on_once_the_app_is_gone() {
+        let (disk, answers) = mpsc::channel::<()>();
+        let (keep, kept) = mpsc::channel();
+        let start = move |cx: &mut App| {
+            // Nobody listens to what it says.
+            spawn(
+                async move {
+                    answers.recv().ok();
+                    keep.send(()).ok();
+                },
+                cx,
+            );
+            after_gpui(move || drop(disk), cx);
         };
         run_then_quit(start, Duration::from_secs(60));
         assert!(kept.try_recv().is_ok(), "what was being written is lost");
