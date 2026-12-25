@@ -1813,7 +1813,10 @@ mod tests {
                     .with_fingers(&engraved.fingers);
             let notes = timeline.notes();
             let plan = Plan::of(&timeline);
-            // Notes lit otherwise, those before them out sooner, those of a hand alone lit on their own.
+            // Notes lit otherwise; those lit alike whose light is worked out to end at another time, before
+            // a chord spread in time or in it; those of a hand alone lit on their own. An end does not say
+            // that the hand's next moment puts the lights out: how much longer the first notes of a rolled
+            // chord stay lit, with the others, is not shown here.
             let (mut otherwise, mut sooner, mut alone) = (0, 0, 0);
             // The bars of the notes held together that the wait takes in several chords.
             let mut cut = Vec::new();
@@ -1856,8 +1859,8 @@ mod tests {
                                 otherwise += usize::from(!same);
                                 same || spread(chord)
                             }
-                            // It goes out sooner only where its finger, or its key, plays in the next
-                            // chord.
+                            // Its end moves only in such a chord, or before one that plays its finger or
+                            // its key.
                             (Some(was), Some(now)) if was.2 == now.2 && near(was.0, now.0) => {
                                 sooner += 1;
                                 spread(chord) || before_spread
@@ -1884,7 +1887,7 @@ mod tests {
                 pieces += 1;
                 writeln!(
                     out,
-                    "{name}: lit otherwise {otherwise}, before them {sooner}"
+                    "{name}: lit otherwise {otherwise}, only their end moved {sooner}"
                 )
                 .unwrap();
             }
