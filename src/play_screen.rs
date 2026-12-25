@@ -11422,6 +11422,32 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn where_the_hands_go_is_said_whole_beside_the_longest_goal(cx: &mut TestAppContext) {
+        let mut table = Table::open_on(cx, &[], true, piece_in_parts(8));
+        on_his_own(&mut table, Playing::Both);
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| {
+            t.edit(repeat_of(&[0, 2, 4]), None, cx);
+            t.set_goal(Goal::Clean, cx);
+        });
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            table.settle();
+            let line = table.label("play-line");
+            assert!(line.contains("right ") && line.contains(" on "), "{line}");
+            let whole = table.cx.update(|window, _| {
+                let weight = gpui_kit::FontWeight::NORMAL;
+                crate::play_parts::width_of(&line, 14., weight, window)
+            });
+            // On two lines at most, cut past them; words do not fill the first to its end.
+            let room = f32::from(table.bounds("play-line").size.width);
+            assert!(whole < 1.9 * room, "{width}: {whole} in twice {room}");
+            let points = table.bounds("play-points");
+            assert!(table.bounds("play-line").top() >= points.bottom() - px(4.));
+        }
+    }
+
+    #[gpui_kit::test]
     fn the_plus_of_the_rounds_stays_under_the_pointer(cx: &mut TestAppContext) {
         let mut table = repeating(cx);
         table.click("repeat-rounds");
