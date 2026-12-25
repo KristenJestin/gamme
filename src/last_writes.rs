@@ -71,11 +71,14 @@ pub fn spawn<T: Send + 'static>(
 ) -> async_channel::Receiver<T> {
     let (say, said) = async_channel::bounded(1);
     let writing = writing();
+    let executor = cx.background_executor().clone();
+    // A task holds its executor weakly: one that waits, woken once the app is gone, would be dropped.
+    let alive = executor.clone();
     let write = async move {
-        let _writing = writing;
+        let _held = (writing, alive);
         say.try_send(write.await).ok();
     };
-    cx.background_executor().spawn(write).detach();
+    executor.spawn(write).detach();
     said
 }
 
@@ -163,6 +166,25 @@ mod tests {
             spawn(
                 async move {
                     answers.recv().ok();
+                    keep.send(()).ok();
+                },
+                cx,
+            );
+            after_gpui(move || drop(disk), cx);
+        };
+        run_then_quit(start, Duration::from_secs(60));
+        assert!(kept.try_recv().is_ok(), "what was being written is lost");
+    }
+
+    /// As a write that waits for the one before.
+    #[test]
+    fn what_is_spawned_and_waits_is_woken_once_the_app_is_gone() {
+        let (disk, answers) = async_channel::bounded::<()>(1);
+        let (keep, kept) = mpsc::channel();
+        let start = move |cx: &mut App| {
+            spawn(
+                async move {
+                    answers.recv().await.ok();
                     keep.send(()).ok();
                 },
                 cx,
