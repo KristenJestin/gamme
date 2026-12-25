@@ -75,6 +75,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `manage.rs` | The commands that change what Gamme keeps, without a window (`docs/cli.md`): pieces, repositories, settings, the daily goal, erasing sessions; by the window's own functions and in its turns, a yes asked before what removes |
 | `history.rs` | What tells those commands what was played since a moment: what was written since, the session of a run, whether one is still recorded, what each run won; nothing guessed |
 | `when.rs` | A moment as those commands take it (a date, a time, ms since the epoch) and say it |
+| `events.rs` | What happens in a practice, announced to the other programs of the session (`docs/events.md`): the events, their names and data, when each leaves (pure), and the thread that sends them, which nothing waits for but the closing, one second at most |
 | `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help, the settings, the connection of a piano and About; the window's toasts |
 | `home.rs` | The home screen (design §8.1): one piece and one button, by what the library holds and whether a piano is there; the notice without one, the daily goal, the pieces played last, the levels; the update's button (Help goes in a "⋯" menu while one is offered) |
 | `pieces_page.rs` | "Choose a piece": the pieces by level, then the player's own, the last played first; adding a file (its dialog, the picker, a drop), keeping a level or all of Gamme's pieces here; a restart waits for its imports and the downloads |

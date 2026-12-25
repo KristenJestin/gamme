@@ -16,6 +16,7 @@ mod effects;
 mod effects_preview;
 mod end_page;
 mod engraver;
+mod events;
 mod excerpt;
 mod falling;
 mod figures;
@@ -241,9 +242,14 @@ fn update_command(args: Vec<String>) -> std::process::ExitCode {
 fn play(opening: Option<play_screen::Opening>) -> std::process::ExitCode {
     // Before anything replaces the binary.
     let here = update::Here::new();
-    window(None, |window, cx| {
+    let events = events::Events::start();
+    let shared = events.clone();
+    let left = window(None, |window, cx| {
+        cx.set_global(shared);
         cx.new(|cx| screens::Screens::new(opening, here, window, cx))
     });
+    // Before the restart too, which would take its thread away.
+    events.close(left);
     if let Some(binary) = updates::restart_asked() {
         use std::os::unix::process::CommandExt as _;
         // It returns only when it fails.
@@ -256,11 +262,11 @@ fn play(opening: Option<play_screen::Opening>) -> std::process::ExitCode {
 
 /// Opens the window on what `build` makes, with the hit effects `effects`, or the settings'. It returns
 /// once the window is gone and what was played is written, or was waited for long enough
-/// (`last_writes.rs`): what comes next may end the process.
+/// (`last_writes.rs`): what comes next may end the process. It gives how long that may still take.
 fn window<V: Render>(
     effects: Option<effects::Effects>,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
-) {
+) -> std::time::Duration {
     let app = gpui_kit::application().with_assets(icons::Assets);
     let start = move |cx: &mut App| {
         let desktop = gpui_design_system::omarchy::Omarchy::from_system();
@@ -290,9 +296,11 @@ fn window<V: Render>(
             cx.quit();
         }
     };
-    if !last_writes::run(app, start, last_writes::BOUND) {
+    let left = last_writes::run(app, start, last_writes::BOUND);
+    if left.is_none() {
         eprintln!("gamme: the disk does not answer: what was played last may not be kept");
     }
+    left.unwrap_or_default()
 }
 
 #[cfg(test)]
