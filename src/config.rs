@@ -405,7 +405,7 @@ fn change_within(
     );
     let now = in_ms(SystemTime::now());
     for (key, value) in is.as_object().into_iter().flatten() {
-        if was.get(key) == Some(value) && chosen != Some(key.as_str()) {
+        if was.get(key) == Some(value) && chosen != Some("") {
             continue;
         }
         // One after now is of a clock set back since.
