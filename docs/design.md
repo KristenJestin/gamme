@@ -339,7 +339,8 @@ Half, and 400 ms, are defaults to be judged by playing.
 
 The bonus is **kept apart from the points**: shown beside them, and on its own at the end of a run. The
 best scores are the points alone, so those saved before there was a bonus stay comparable. With the
-effects off, it still rises and nothing glows.
+effects off, it still rises and nothing glows. A note held glows in its own hand's colour made lighter, never
+in that of its judgement, which would grey the left hand's; the key keeps its judgement's.
 
 ### 5.3 The end of a run
 
