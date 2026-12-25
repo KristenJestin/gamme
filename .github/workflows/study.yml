@@ -139,6 +139,27 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: '!cancelled()'
         with: { name: results, path: results.tgz, retention-days: 5 }
+  again:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: actions/download-artifact@v4
+        with: { name: results, run-id: 51791265798, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: audio, run-id: 51791265798, github-token: "${{ github.token }}" }
+      - run: |
+          tar xzf results.tgz; tar xf audio.tar
+          pip install "numpy<2" "setuptools<80" pretty_midi mido partitura music21
+          python docs/recording-to-score.py measure work 2>work/err.log > work/measures.md || true
+          python docs/recording-to-score.py levels work 2>>work/err.log > work/levels.md || true
+          grep -A12 Traceback work/err.log | tail -30 || true
+          sed -n '/## Means/,$p' work/measures.md
+      - uses: actions/upload-artifact@v4
+        with: { name: again, path: "work/*.md", retention-days: 5 }
   gamme:
     needs: score
     if: "!cancelled()"

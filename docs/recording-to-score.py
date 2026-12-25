@@ -68,6 +68,11 @@ def read_score(path):
             name = next(n for n in z.namelist() if n.endswith("xml") and "META-INF" not in n)
             path = path.with_suffix(".unpacked.musicxml") if path.parent.name != "scores" else Path("/tmp") / (path.stem + ".musicxml")
             path.write_bytes(z.read(name))
+    # Rubato puts a hidden bar before the first, the silence before the music: it is not on the page.
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if "rubato-playback-preroll" in text:
+        path = Path("/tmp") / f"shown-{path.name}"
+        path.write_text(re.sub(r'<measure [^>]*id="rubato-playback-preroll.*?</measure>', "", text, flags=re.S), encoding="utf-8")
     parts = pt.load_musicxml(str(path), force_note_ids=True).parts
     part = parts[0] if len(parts) == 1 else pt.score.merge_parts(parts, reassign="staff")
     quarter = lambda t: float(part.quarter_map(t))
@@ -90,7 +95,10 @@ def read_score(path):
         if not same or same["dur"] < note["dur"]:
             notes[round(on, 3), note["pitch"]] = note
     notes = sorted(notes.values(), key=lambda n: (n["on"], n["pitch"]))
-    return dict(notes=notes, bars=bars, metre=f"{beats}/{unit}", key=keys[0] if keys else 0)
+    # The metre most bars are in, and how often it changes.
+    of_bars = [next((f"{b}/{u}" for at, b, u in reversed(times) if at <= start + 1e-4), f"{beats}/{unit}") for start in starts]
+    return dict(notes=notes, bars=bars, metre=Counter(of_bars).most_common(1)[0][0], key=keys[0] if keys else 0,
+                changes=sum(x != y for x, y in zip(of_bars, of_bars[1:])))
 
 
 def right_score(piece, work):
@@ -484,7 +492,7 @@ def compare(right, made):
         fine = fine and len(there) == 1 and not extra[min(there)]
         clean += fine
         exact += fine and all(good_length((i, pairs[i])) for i in notes)
-    return dict(metre=made["metre"], bars=len(made["bars"]), key=made["key"], missed=len(r) - len(pairs), added=len(m) - len(pairs),
+    return dict(metre=made["metre"], changes=made["changes"], bars=len(made["bars"]), key=made["key"], missed=len(r) - len(pairs), added=len(m) - len(pairs),
                 scale=scale, rhythm=sum(abs(x - y * scale) < 0.02 for x, y in steps) / max(1, len(chords) - 1),
                 place=ok(good_place), length=ok(lambda ij: abs(r[ij[0]]["dur"] - m[ij[1]]["dur"] * scale) < 0.02),
                 hand=ok(good_hand), name=ok(lambda ij: r[ij[0]]["name"] == m[ij[1]]["name"]),
@@ -536,7 +544,7 @@ def measure(work):
         c["metre right"], c["key right"], c["bars alike"] = c["metre"] == right["metre"], c["key"] == right["key"], abs(c["bars"] - len(right["bars"])) <= 1
         means[kind, source, way].append(c)
         shares = " | ".join(f"{100 * c[k]:.0f} %" for k in ("rhythm", "place", "length", "hand", "name", "clean", "exact"))
-        print(f"| {'.'.join(stem)} | {source} | {way} | {c['metre']} ({right['metre']}) | {c['bars']} ({len(right['bars'])}) | {c['key']} ({right['key']}) | {c['missed']} | {c['added']} | {c['scale']:.2g} | {shares} |")
+        print(f"| {'.'.join(stem)} | {source} | {way} | {c['metre']} ({right['metre']}), {c['changes']} changes | {c['bars']} ({len(right['bars'])}) | {c['key']} ({right['key']}) | {c['missed']} | {c['added']} | {c['scale']:.2g} | {shares} |")
 
 
     names = ("wrong", "rhythm", "place", "length", "hand", "name", "clean", "exact")
