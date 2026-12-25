@@ -547,7 +547,8 @@ fn change(
     Ok(record)
 }
 
-/// Makes `changes` as the app quits, tried again for [`LAST_TRY`]. Blocking.
+/// Makes `changes` as the app quits, tried again for [`LAST_TRY`], but for a file that is not ours to
+/// write: that does not change by itself, and the process would stay for nothing. Blocking.
 fn change_at_last(store: &Store, changes: &[Change], boot: Option<&str>, now: impl Fn() -> Moment) {
     let until = Instant::now() + LAST_TRY;
     loop {
@@ -556,7 +557,10 @@ fn change_at_last(store: &Store, changes: &[Change], boot: Option<&str>, now: im
         let Err(error) = change(&store, changes, boot, &now) else {
             return;
         };
-        if Instant::now() + TRY_AGAIN >= until {
+        let ours = error.raw_os_error().is_none();
+        let kinds = [io::ErrorKind::Unsupported, io::ErrorKind::InvalidData];
+        let refused = ours && kinds.contains(&error.kind());
+        if refused || Instant::now() + TRY_AGAIN >= until {
             eprintln!("gamme: the days played were not saved: {error}");
             return;
         }
@@ -1412,12 +1416,12 @@ mod tests {
     use std::{fs, io};
 
     use gpui_design_system::ToastStack;
-    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use gpui_kit::{App, AppContext as _, Entity, TestAppContext};
     use serde_json::{Value, json};
 
     use super::testing::FakeClock;
     use super::{Change, Daily, Day, FILE, Look, Moment, Played, Record, ahead, load, up};
-    use crate::last_writes::{self, testing::run_then_quit};
+    use crate::last_writes::testing::{after_gpui, run_then_quit};
     use crate::progress::Store;
     use crate::week::DayMark::{self, Open, Played as Ticked, Today};
 
@@ -2354,14 +2358,17 @@ mod tests {
     fn minutes_not_saved_yet_are_tried_again_as_the_app_quits(cx: &mut TestAppContext) {
         let (_home, store) = state();
         let clock = FakeClock::at(18);
-        let window = open(&store, &clock, cx);
+        let window = open(
+            &store.clone().waiting(Duration::from_millis(10)),
+            &clock,
+            cx,
+        );
         window.goal(10, cx);
         window.play(&clock, 60, 10, cx);
         window.look_again(cx);
-        // Nothing can be saved, up to a moment after the app began to quit.
-        let (place, aside) = (file(&store), store.folder().join("aside"));
-        fs::rename(&place, &aside).unwrap();
-        fs::write(&place, r#"{"version":2,"goal":10}"#).unwrap();
+        // Nothing can be saved, up to a moment after the app began to quit: another Gamme has the folder.
+        let other = fs::File::open(store.folder()).unwrap();
+        other.lock().unwrap();
         window.play(&clock, 60, 10, cx);
         window.look_again(cx);
         assert!(
@@ -2369,13 +2376,59 @@ mod tests {
                 .daily
                 .read_with(cx, |daily, _| daily.unsaved().is_some())
         );
-        let repaired = std::thread::spawn(move || {
+        let done = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(30));
-            fs::rename(aside, place).unwrap();
+            other.unlock().unwrap();
         });
         quit(cx);
-        repaired.join().unwrap();
+        done.join().unwrap();
         assert_eq!(kept(&store), [on("2026-03-02", 120)]);
+    }
+
+    /// Ten seconds played, saved as the app quits: how many times it was tried.
+    fn tries_at_last(store: &Store) -> usize {
+        let played = Change::Played {
+            day: day("2026-03-02"),
+            from: 0,
+            to: 10_000,
+            goal: 10,
+        };
+        let tries = Cell::new(0);
+        super::change_at_last(store, &[played], None, || {
+            tries.set(tries.get() + 1);
+            Moment {
+                now: Instant::now(),
+                at: 20_000,
+                up: 20_000,
+            }
+        });
+        tries.get()
+    }
+
+    #[test]
+    fn a_save_the_disk_refuses_once_is_tried_again_at_last() {
+        let (_home, store) = state();
+        let place = file(&store);
+        // It cannot be read: a folder has its place, for a moment.
+        fs::create_dir_all(&place).unwrap();
+        let repaired = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            fs::remove_dir(place).unwrap();
+        });
+        tries_at_last(&store);
+        repaired.join().unwrap();
+        assert_eq!(kept(&store), [on("2026-03-02", 10)]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_ours_to_write_is_tried_once_at_last() {
+        for holds in [r#"{"version":2,"goal":10}"#, r#"{"version":"x","goal":10}"#] {
+            let (_home, store) = state();
+            fs::create_dir_all(store.folder()).unwrap();
+            fs::write(file(&store), holds).unwrap();
+            assert_eq!(tries_at_last(&store), 1, "{holds}");
+            assert_eq!(fs::read_to_string(file(&store)).unwrap(), holds);
+        }
     }
 
     #[gpui_kit::test]
@@ -2406,7 +2459,7 @@ mod tests {
         let slow = fs::File::open(store.folder()).unwrap();
         slow.lock().unwrap();
         let (clock, to) = (FakeClock::at(18), store.clone());
-        run_then_quit(move |cx| {
+        let start = move |cx: &mut App| {
             let daily = cx.new(|cx| Daily::new(Some(to), clock.clock(), || true, cx));
             daily.update(cx, |daily, cx| {
                 daily.set_goal(10, cx);
@@ -2414,14 +2467,10 @@ mod tests {
                 clock.pass(10);
             });
             super::share(daily, cx);
-        });
-        let slow = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            slow.unlock().unwrap();
-        });
-        last_writes::wait(Duration::from_secs(60));
+            after_gpui(move || slow.unlock().unwrap(), cx);
+        };
+        run_then_quit(start, Duration::from_secs(60));
         assert_eq!(kept(&store), [on("2026-03-02", 10)], "the minutes are lost");
-        slow.join().unwrap();
     }
 
     #[gpui_kit::test]

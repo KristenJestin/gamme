@@ -2838,20 +2838,20 @@ mod tests {
     }
 
     /// A note played in the middle of the piece, then Gamme quits: the recorder goes as the window
-    /// does, and `main.rs` waits. The turn at the folder is another window's.
-    fn quits_after_a_note(store: &Store) -> Turn {
+    /// does, and `main.rs` waits. The turn at the folder is another window's; what comes with it is closed
+    /// once the recorder's thread has ended.
+    fn quits_after_a_note(store: &Store) -> (Turn, async_channel::Receiver<()>) {
         let turn = store.turn().unwrap();
         let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
         recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
-        drop(recorder);
-        turn
+        (turn, recorder.close())
     }
 
     /// Held for three times what GPUI waits.
     #[test]
     fn a_note_played_as_gamme_quits_is_kept_on_a_slow_disk() {
         let (_home, store) = store();
-        let turn = quits_after_a_note(&store);
+        let (turn, _) = quits_after_a_note(&store);
         let slow = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(600));
             drop(turn);
@@ -2873,14 +2873,17 @@ mod tests {
         let (ended, end) = mpsc::channel();
         let quits = store.clone();
         std::thread::spawn(move || {
-            let turn = quits_after_a_note(&quits);
+            let held = quits_after_a_note(&quits);
             let written = last_writes::wait(Duration::from_millis(300));
-            ended.send((written, turn)).ok();
+            ended.send((written, held)).ok();
         });
         let end = end.recv_timeout(Duration::from_secs(60));
-        let (written, _turn) = end.expect("Gamme never ends");
+        let (written, (turn, over)) = end.expect("Gamme never ends");
         assert!(!written, "the disk did not hang");
         assert!(past(&store, ID).sessions.is_empty());
+        // Before its folder goes: it would be made again.
+        drop(turn);
+        over.recv_blocking().unwrap_err();
     }
 
     #[test]
