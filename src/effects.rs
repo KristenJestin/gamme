@@ -29,7 +29,6 @@ use serde_json::Value;
 use crate::config;
 use crate::falling::{LIP, Layout, Rect, Shape};
 use crate::flash::{Flash, Flashes, Inks, ROW};
-use crate::hold::Held;
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights};
 use crate::theme;
@@ -590,8 +589,12 @@ pub fn draw(
     let light = effects.level([(24., 0.35, 160.), (40., 0.5, 220.), (64., 0.65, 280.)]);
     if effects.glows() {
         let (high, peak, life) = light;
-        let shown = |held: &&Held| layout.keyboard.shows(held.key);
-        for held in flashes.held().iter().filter(shown) {
+        for (n, held) in flashes.held().iter().enumerate() {
+            // One press may hold two notes, a unison: its key has one light.
+            let lit = flashes.held()[..n].iter().any(|it| it.key == held.key);
+            if lit || !layout.keyboard.shows(held.key) {
+                continue;
+            }
             brush.column(
                 held.key,
                 0.,
@@ -637,6 +640,7 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     use crate::flash::FLASH;
+    use crate::hold::Held;
     use crate::judge::{Expected, Judge, Judgement, Moment, Windows};
     use crate::tally::Tally;
 
@@ -743,6 +747,21 @@ mod tests {
             assert!(drawn(without, &flashes, &lights, now).is_empty());
             flashes.hold(Vec::new());
             assert!(drawn(Effects::new(strength), &flashes, &lights, now).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_key_held_for_two_notes_has_one_light() {
+        let mut flashes = Flashes::default();
+        flashes.hold(Vec::from([0, 1].map(|note| Held {
+            note,
+            key: 60,
+            grade: Grade::Perfect,
+        })));
+        let (now, lights) = (Instant::now(), Lights::default());
+        for strength in ON {
+            let shapes = drawn(Effects::new(strength), &flashes, &lights, now);
+            assert_eq!(shapes.len(), 1, "{strength:?}");
         }
     }
 
