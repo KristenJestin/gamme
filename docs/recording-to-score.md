@@ -12,7 +12,7 @@ teaches it. Do not build "give a recording, get a piece to learn".**
 - **The notes are nearly solved.** On three real performances, the best models agree with the score
   at 0.96 to 1.00 (F1, section 3).
 - **The writing is not.** With the only model that fits Gamme's licence and writes a score, Rubato, 20 to
-  38 % of the bars are fully right on a clean grand piano sound, and 1 to 4 % on the small upright.
+  38 % of the bars are right on a clean grand piano sound, and 1 to 4 % on the small upright.
   On the three real performances: 86 %, 8 % and 0 %.
 - **Many of the mistakes are one mistake.** The bar lines fall in the wrong place, or every value is
   half or double what it should be, for the whole piece. Without counting those, 60 to 68 % of the
@@ -32,13 +32,14 @@ bar is wrong. **The first ticket is a test that can end the project** (section 7
 | Licence of the code | AGPL-3.0 | MIT | MIT | Apache-2.0 |
 | Licence of the weights | [AGPL-3.0](https://github.com/nctamer/rubato-transcription/releases/tag/v1), said for the checkpoint itself | **not said**: they come inside the MIT package; [two](https://github.com/Yujia-Yan/Transkun/issues/43) [questions](https://github.com/Yujia-Yan/Transkun/issues/45) about them have no answer | [CC BY 4.0](https://zenodo.org/records/4034264) | in the Apache-2.0 repository, no other terms seen |
 | Weights | 816 MB | not measured | 172 MB | not measured |
-| Memory, measured | 5.5 GB; 2.6 GB with its smallest settings | 1.5 GB | 1.3 GB | 0.7 GB |
-| Seconds of work for one of music, measured | 0.45 for a score, 0.59 for notes | 0.65 | 1.22 | 0.02 |
+| Memory, measured | 5.8 GB; 2.6 GB with its smallest settings | 1.6 GB | 1.4 GB | 0.7 GB |
+| Seconds of work for one of music, measured | 0.50 for a score, 0.68 for notes | 0.65 | 1.22 | 0.02 |
 | Without Python | **yes, measured** | not tried | not tried | an ONNX file is published, and was the one measured, from Python |
 | Last push | November 2026 | November 2024 | November 2026 | November 2025 |
 
-Speed and memory are those of a free CI machine: 4 cores of an AMD EPYC 7763, no graphics card.
-Speed is the mean over 29 recordings.
+Speed and memory are those of free CI machines with 4 cores and no graphics card. Speed is the mean over
+29 recordings. **Each model ran on another processor** (AMD EPYC 7763 for Rubato, 9V45 for Transkun, 9V74
+for ByteDance's, Intel Xeon 8573C for Basic Pitch), so the speeds give an order of size, not a ranking.
 
 **Rubato from Rust.** Its two halves were exported to ONNX (487 and 302 MB) and run by a program of 54
 lines with the `ort` crate. On the first 40 seconds of Chopin's prelude, all 245 tokens are those of
@@ -46,8 +47,8 @@ Python, in 6.6 s and 2.8 GB. A version reduced to 8 bits (302 MB in all) was fas
 whether its score is good was not measured. The program was given the sound already
 prepared: reading the audio, joining the windows and writing MusicXML are still to be written.
 
-**A doubt on every one of the first three.** Rubato ([its paper](https://arxiv.org/abs/2605.24291), table 1) and
-Transkun (its README) learnt from [MAESTRO](https://magenta.tensorflow.org/datasets/maestro), which is CC BY-NC-SA 4.0. Whether that
+**A doubt on every one of the first three.** Rubato ([its paper](https://arxiv.org/abs/2605.24291)),
+Transkun (its README) and ByteDance's ([its training code's README](https://github.com/bytedance/piano_transcription)) learnt from [MAESTRO](https://magenta.tensorflow.org/datasets/maestro), which is CC BY-NC-SA 4.0. Whether that
 binds the weights is not settled; their authors published them all the same. Rubato's terms are
 at least explicit, and are Gamme's own.
 
@@ -91,7 +92,7 @@ has only 42 % of the bars right on the known pieces and 25 % on the invented one
 
 | | What | Licence |
 |---|---|---|
-| 3 real performances | Bach, prelude BWV 846, by [Kimiko Ishizaka](https://archive.org/details/bach-well-tempered-clavier-book-1); Chopin, prelude op. 28 no. 4 and nocturne op. 72 no. 1, from [Musopen's Chopin](https://archive.org/details/musopen-chopin-complete-works-flac) | CC0, as their pages say |
+| 3 real performances | Bach, prelude BWV 846, by [Kimiko Ishizaka](https://archive.org/details/bach-well-tempered-clavier-book-1); Chopin, prelude op. 28 no. 4 and nocturne op. 72 no. 1, from [Musopen's Chopin](https://archive.org/details/musopen-chopin-complete-works-flac) | CC0, as their pages say (the Bach's says CC0 in words, and links to the Public Domain Mark) |
 | 6 known easy pieces, played by a program on 2 pianos | from [`pieces/`](../pieces): Czerny, Petzold, Schumann (2), Mozart, Burgmüller | scores CC0 |
 | 6 invented pieces of 16 bars, on the same 2 pianos | made by the script, so that no model can have learnt them | made here |
 | 2 of the above, spoilt | the Bach and the Petzold, heard as through a telephone in a room, with hiss | as above |
@@ -117,15 +118,17 @@ so an ornament played but not written counts as added.
 | 12 pieces on the grand, mean | 0.994 | 0.959 | 0.977 | 0.847 |
 | 12 pieces on the upright, mean | 0.971 | **0.745** | 0.832 | 0.869 |
 
-**Rubato invents notes on the small upright**: 1,446 added for 2,054 written. All but 42 stand one or
-two octaves, or an octave or two and a fifth or a third, over a note really played: it hears the overtones as notes. Transkun
+**Rubato invents notes on the small upright**: 1,446 added for 2,054 written. All but 33 (counted
+afterwards, from the same files) stand over a note really played, higher by an octave, two octaves, an octave and a fifth,
+two octaves and a third, or two octaves and a fifth: it hears the overtones as notes. Transkun
 adds 73 on the same recordings. Whether a real upright does the same is the first thing to find out.
 
 ### The score
 
-A bar is **right** when no note is missed or added, and each is at its place in the bar and in the right hand. It is **right but
-for the bar lines** when only the bar lines or one factor on all the values are wrong. Means over the
-pieces of each group.
+A bar is **right** when no note is missed or added, and each starts at its place in the bar and is given to the
+correct hand. **How long each note is held is not counted**: with it, Rubato falls from 38 to 36 % and from 20 to 15 % on the
+grand, and from 86 to 83 % on the Bach. A bar is **right but for the bar lines** when only the bar lines, or one factor
+on all the values, are wrong. Means over the pieces of each group.
 
 | | Rubato: right | but for the bar lines | Transkun + MuseScore: right | but for the bar lines | Transkun + DuET (not usable): right | but for the bar lines |
 |---|---:|---:|---:|---:|---:|---:|
@@ -159,17 +162,18 @@ own staff, plain chords in the left hand. It reads as a beginner's piece.
 | Written | 6/8: ♪ ♪ ♪ ♩. | 6/8: ♩ ♪ ♩ ♪ |
 | Made | 12/8: ♪ ♪ ♪ ♩. ♩ ♪ ♩ ♪ | (in bar 1) |
 
-Every note, hand and value here is right. One choice, "6/8", would mend it.
+Every note, hand and value of these two bars is right, and one choice, "6/8", would mend them. In the whole piece it
+would leave 12 bars of 16 right; the others have a note missed or added.
 
-**Misleading.** Petzold's Minuet in G, the first piece of many a method, has all its 204 notes found, and yet no bar right:
+**Misleading.** Petzold's Minuet in G, on the grand, has all its 204 notes found, and yet no bar right:
 
 | | Metre | First bar, right hand |
 |---|---|---|
 | Written | 3/4 | D ♩, G A B C ♪♪♪♪ |
 | Made | 4/4, then 6/8, then 3/4 | D ♪, G A B C in sixteenths, D G G ♪♪♪ |
 
-The values are halved, two bars are put in one, and the metre changes twice. It sounds right when
-Gamme plays it, and teaches a wrong reading.
+The values are halved, two bars are put in one, and the metre changes twice. The keys and their
+order are right, and the reading it teaches is wrong.
 
 **Lost.** The fifth, in 2/4, on the grand: 30 notes added to 105, one bar right.
 
@@ -193,7 +197,7 @@ An explanation by passage was not tried.
 In the order they pay:
 
 1. **For the whole piece:** the metre, values twice or half as long, where the first bar starts.
-   On the grand, that takes Rubato from 20 to 68 % of the bars on the known pieces, from 38 to 60 % on the invented.
+   On the grand, that takes Rubato at best from 20 to 68 % of the bars on the known pieces, from 38 to 60 % on the invented.
 2. **Notes added** over a real one, an octave or more above. A second model, or a rule, could mark them; neither was tried.
 3. **Bar by bar:** the third of the bars that is left, on a good recording. On a poor
    one, nearly all of them, and typing the score afresh is quicker.
@@ -222,18 +226,18 @@ Towards "stop": the first ticket below failing.
 
 ## 7. The tickets that would follow
 
-In this order; each waits for the one before.
+In this order; each waits for the one before, but the last, which stands alone.
 
 1. **Test Rubato on home recordings of easy pieces, and decide.** At least ten recordings of levels 1 and 2, on ordinary
    pianos, with a telephone, free or made for it. **Go on only if half of them have 3 bars in 4 right but
-   for the bar lines.** Today the middle of the 12 pieces on the grand is at 77 %, and of the 12 on the upright at 0 %. In the
+   for the bar lines.** Today the middle of the 12 pieces on the grand is at 76 %, and of the 12 on the upright at 0 %. In the
    same ticket: try to remove the overtones heard as notes.
 2. **Make a draft from a recording, as a separate command**: Rubato's ONNX files, the audio read, the
    windows joined, MusicXML written without tempos that Gamme refuses.
 3. **Choose the metre, the scale of the values and the first bar of a draft**, as options of that command.
 4. **Mark the bars to check in a draft**: metre changes, notes that look like overtones, bars unlike their neighbours.
 5. **Compute the level of any piece of the library**, from the criteria of `pdmx.md`. It is useful
-   without recordings, and can be done alone.
+   without recordings.
 
 An editor of scores in Gamme, and recordings in its window, are left out on purpose until 1 to 4 have been used.
 
@@ -242,7 +246,8 @@ An editor of scores in Gamme, and recordings in its window, are left out on purp
 The figures come from the temporary workflow of pull request #454, which is never merged. Its script,
 workflow, Rust program and export are at commit `f3c73a8` there
 (`docs/recording-to-score.py`, `.github/workflows/study.yml`, `study/`). They are not kept here:
-the script is over 600 lines long.
+the script is over 600 lines long. The check of all 210 scores in Gamme is the older `study/gamme.sh` of commit `ce2de5e`;
+at `f3c73a8` it takes Rubato's 29 only, without their tempos.
 
 | Run | What it gave |
 |---|---|
