@@ -327,14 +327,16 @@ fn how(step: usize) -> String {
     }
 }
 
-/// Where the player stands in a piece of the library, its bars not drawn, for who only looks at it
-/// (`cli.rs`). None for a piece with nothing to play. The error is why it is not told: it could not be
-/// read, or that would write in the cache folder ([`crate::engraver::is_unpacked`]). Blocking.
+/// Where the player stands in a piece of the library, for who only looks at it (`cli.rs`), and whether
+/// the bars it names are known to be the window's: they are those drawn there, so they are engraved here
+/// too, and that may fail. None for a piece with nothing to play. The error is why it is not told: it
+/// could not be read, or that would write in the cache folder ([`crate::engraver::is_unpacked`]).
+/// Blocking.
 pub fn standing_in(
     library: &library::Library,
     piece: &Piece,
     passed: &BTreeMap<String, BTreeSet<u32>>,
-) -> Result<Option<Standing>, String> {
+) -> Result<Option<(Standing, bool)>, String> {
     // What the file is, whatever the library says it is: only a score is engraved.
     let score = library::open_score(&library.file(piece)).map_err(|error| error.to_string())?;
     let is_unpacked = || crate::paths::cache().is_some_and(|it| crate::engraver::is_unpacked(&it));
@@ -342,8 +344,14 @@ pub fn standing_in(
         return Err("open a piece in the window once first".to_owned());
     }
     let left = Left::default();
-    let read = Read::made_of(score, &Wanted::piece(library, piece, false), &left)?;
-    Ok(read.standing(&piece.id, passed, &left))
+    let read = Read::made_of(score, &Wanted::piece(library, piece, true), &left)?;
+    let standing = read.standing(&piece.id, passed, &left);
+    // A MIDI file has no bars to draw: all those of the part are named.
+    let is_drawn = |it: &Standing| read.source.is_none() || it.bars.is_some();
+    Ok(standing.map(|it| {
+        let is_drawn = is_drawn(&it);
+        (it, is_drawn)
+    }))
 }
 
 impl Learning {
