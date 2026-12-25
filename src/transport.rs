@@ -1461,7 +1461,7 @@ fn bar_of(player: &Player) -> usize {
 fn hold_now(clock: &Clock) -> hold::Now {
     let at = clock.now();
     #[cfg(test)]
-    let at = at + tests::held_for();
+    let at = testing::held_until(at);
     let snapshot = clock.snapshot();
     hold::Now {
         at,
@@ -1625,11 +1625,32 @@ fn sound_text(
     }
 }
 
+/// The time the keys are held, as a test moves it: the clock's own stands still there.
+#[cfg(test)]
+pub mod testing {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        static HELD_FOR: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    /// `now`, the keys held so far.
+    pub fn held_until(now: Instant) -> Instant {
+        now + HELD_FOR.get()
+    }
+
+    /// The keys down are held `ms` more.
+    pub fn hold_for(ms: u64) {
+        HELD_FOR.set(HELD_FOR.get() + Duration::from_millis(ms));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::any::Any;
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::sync::Arc;
@@ -1643,7 +1664,9 @@ mod tests {
         size,
     };
 
-    use super::{Counted, Ended, REFRESH, REWORK_SPEEDS, Sound, Stage, Transport, sound_text};
+    use super::{
+        Counted, Ended, REFRESH, REWORK_SPEEDS, Sound, Stage, Transport, sound_text, testing,
+    };
     use crate::clock::Clock;
     use crate::coach::Drive;
     use crate::judge::Grade;
@@ -1681,24 +1704,15 @@ mod tests {
         }
     }
 
-    thread_local! {
-        /// How long the keys were held so far: the clock's own time stands still in these tests.
-        static HELD_FOR: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-    }
-
-    pub(super) fn held_for() -> Duration {
-        HELD_FOR.get()
-    }
-
     /// The keys down are held `ms` more, and the transport looks.
     fn hold_for(t: &mut Transport, ms: u64, cx: &mut Context<Transport>) {
-        HELD_FOR.set(HELD_FOR.get() + Duration::from_millis(ms));
+        testing::hold_for(ms);
         t.look(cx);
     }
 
     /// `key` let go once held so far.
     fn let_go(t: &mut Transport, key: u8, cx: &mut Context<Transport>) {
-        let at = t.player.clock.now() + held_for();
+        let at = testing::held_until(t.player.clock.now());
         let velocity = 0;
         t.key(Played { key, velocity, at }, cx);
     }
@@ -1706,7 +1720,6 @@ mod tests {
     /// A piece of two notes of 1 s, the first at 0 and the second at 2 s, 4 s long, playing; the first
     /// key just struck.
     fn holding(cx: &mut TestAppContext) -> (Entity<Transport>, &mut VisualTestContext) {
-        HELD_FOR.set(Duration::ZERO);
         let note = |key, on_ms| Note {
             key,
             velocity: 80,
