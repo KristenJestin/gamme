@@ -9,6 +9,8 @@
 //! - **It slides** to the next moment just before it is due while the music goes on, so that it is there in
 //!   time; where the music waits, or jumps, in [`SLIDE`] once it is sent there. With reduced motion asked
 //!   for by the system, it is there at once.
+//! - **A finger that plays is lit by where the piece is** ([`Reached`]), never by where its hand goes: struck
+//!   early, a note sends the hand on, but the next finger is lit only as its own note is due.
 //! - **The poses are worked out ahead**, off the main thread, a few at a time ([`Hands::missing`],
 //!   [`work`]): the one needed now first, then those to come, round the bars repeated. Until one is there,
 //!   nothing is drawn of that hand: a frame never works one out, nor waits for it.
@@ -50,6 +52,11 @@ const OVERLAP_MS: f64 = 40.;
 /// farther, the whole hand goes.
 const PASS_MOST: u8 = 5;
 
+/// How long a finger goes out before it plays again, or another finger its key, in ms of the piece: at least
+/// that long to the eye, a piece never being played faster than written. Half the time between two notes
+/// nearer than twice that.
+const GONE_MS: f64 = 120.;
+
 /// The clock and the notes round apart.
 const SLACK_MS: f64 = 1.;
 
@@ -64,6 +71,8 @@ type Keys = [Option<u8>; 5];
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     pub on_ms: f64,
+    /// When its fingers are lit: with the other hand's, when that one strikes just before.
+    due_ms: f64,
     /// Its place, among [`Side::places`].
     pub place: usize,
     /// None when no hand can play it.
@@ -84,6 +93,23 @@ impl Step {
         presses
             .filter(|press| press.struck)
             .map(|press| (press.finger, press.key))
+    }
+}
+
+/// The notes a hand struck last where the piece is, worked out once for each: a frame only compares.
+#[derive(Clone, Copy, Debug)]
+struct Reached {
+    /// Where the piece is while these are the last, and the stretch that is in.
+    from_ms: f64,
+    to_ms: f64,
+    within: Option<(f64, f64)>,
+    /// Until when each finger is lit; those that strike nothing never are.
+    until_ms: [f64; 5],
+}
+
+impl Reached {
+    fn holds(&self, ms: f64, within: Option<(f64, f64)>) -> bool {
+        self.within == within && self.from_ms <= ms && ms < self.to_ms
     }
 }
 
@@ -151,6 +177,11 @@ pub type Stretches = [(f64, f64)];
 fn stretch_of(stretches: &Stretches, ms: f64) -> Option<usize> {
     let holds = |&(from, to): &(f64, f64)| ms >= from - SLACK_MS && ms < to - SLACK_MS;
     stretches.iter().position(holds)
+}
+
+/// Whether what stands at `ms` is where it plays.
+pub fn inside(ms: f64, stretches: &Stretches) -> bool {
+    stretches.is_empty() || stretch_of(stretches, ms).is_some()
 }
 
 /// Where the piece is at `ms`: at the very end of a stretch, the window holds it until the sound goes
@@ -228,6 +259,7 @@ impl Side {
             });
             steps.push(Step {
                 on_ms,
+                due_ms: on_ms,
                 place,
                 moment,
                 off_ms,
@@ -271,6 +303,53 @@ impl Side {
             });
         }
         stays
+    }
+
+    /// What is struck just after a note of the `other` hand is due with it: the music waits for both at once.
+    fn due_with(&mut self, other: &[f64]) {
+        for step in &mut self.steps {
+            let near = other.partition_point(|on_ms| *on_ms < step.on_ms - TOGETHER_MS);
+            if let Some(on_ms) = other.get(near) {
+                step.due_ms = step.on_ms.min(*on_ms);
+            }
+        }
+    }
+
+    /// The last notes due at `ms`, in the stretch `within`, and until when their fingers are lit: their
+    /// end, but gone a moment before the same finger, or the same key, is played again.
+    fn reached(&self, ms: f64, within: Option<(f64, f64)>, stretches: &Stretches) -> Reached {
+        let next = self
+            .steps
+            .partition_point(|step| step.due_ms <= ms + SLACK_MS);
+        let due = |at: usize| self.steps.get(at).map(|step| step.due_ms - SLACK_MS);
+        let last = next.checked_sub(1);
+        let mut until_ms = [f64::NEG_INFINITY; 5];
+        let from = within.map_or(f64::NEG_INFINITY, |(from, _)| from - SLACK_MS);
+        if let Some(last) = last.filter(|&last| self.steps[last].on_ms >= from) {
+            let step = &self.steps[last];
+            let after = self.after(last, stretches);
+            for (finger, key) in step.struck() {
+                let at = usize::from(finger).wrapping_sub(1);
+                let Some(until) = until_ms.get_mut(at) else {
+                    continue;
+                };
+                // However short, it is seen where the music waits.
+                *until = step.off_ms[at].max(step.due_ms + TOGETHER_MS);
+                if let Some((after, wait)) = after
+                    && self.steps[after]
+                        .struck()
+                        .any(|(f, k)| f == finger || k == key)
+                {
+                    *until = until.min(step.on_ms + wait - GONE_MS.min(wait / 2.));
+                }
+            }
+        }
+        Reached {
+            from_ms: last.and_then(due).unwrap_or(f64::NEG_INFINITY),
+            to_ms: due(next).unwrap_or(f64::INFINITY),
+            within,
+            until_ms,
+        }
     }
 
     /// The last moment at `ms`; none before the first of the stretch it is in.
@@ -397,7 +476,11 @@ impl Plan {
     pub fn of(timeline: &Timeline) -> Self {
         let fingering = Fingering::of(timeline);
         let side = |hand| Side::of(timeline, &fingering, hand);
-        let (right, left) = (side(Hand::Right), side(Hand::Left));
+        let (mut right, mut left) = (side(Hand::Right), side(Hand::Left));
+        let onsets = |side: &Side| side.steps.iter().map(|it| it.on_ms).collect::<Vec<_>>();
+        let (rights, lefts) = (onsets(&right), onsets(&left));
+        right.due_with(&lefts);
+        left.due_with(&rights);
         Self {
             fingering,
             right,
@@ -545,8 +628,10 @@ pub fn hands(playing: Playing) -> impl Iterator<Item = Hand> {
 #[derive(Clone, Copy, Debug)]
 pub struct Asks<'a> {
     pub playing: Playing,
-    /// Where the piece is, or the moment the music waits for.
+    /// Where the piece is, or the moment the music waits for: where the hands go.
     pub at_ms: f64,
+    /// Where the piece is, whatever is waited for: which fingers play.
+    pub position_ms: f64,
     /// Nothing is played yet: the hands are laid where they start.
     pub placed: bool,
     /// The music goes on by itself: a hand is on its way before it is due.
@@ -582,7 +667,7 @@ pub struct Ahead {
 pub struct Drawn {
     pub hand: Hand,
     pub frame: Arc<Frame>,
-    /// The key under each finger, and which fingers play now.
+    /// The key under each finger, and which fingers play now: those lit, though their hand may be gone on.
     pub keys: Keys,
     pub plays: [bool; 5],
     pub placed: bool,
@@ -600,6 +685,7 @@ struct Motion {
     from: Option<(Arc<Pose>, bool, Instant)>,
     /// The pose of the last frame, and whether its hand was drawn.
     last: Option<(Arc<Pose>, bool)>,
+    reached: Option<Reached>,
 }
 
 /// A pose asked for.
@@ -897,7 +983,7 @@ impl Hands {
         }
         let plays = match target {
             // Before it plays, those of the keys lit there: none where the hand comes in later.
-            Target::Rest(_) => {
+            Target::Rest(_) if asks.placed => {
                 let mut plays = [false; 5];
                 let first = next.map(|(step, _)| &side.steps[step]);
                 let first = first.filter(|step| (step.on_ms - asks.at_ms).abs() <= TOGETHER_MS);
@@ -910,18 +996,13 @@ impl Hands {
                 }
                 plays
             }
-            Target::Step(step) => {
-                let step = &side.steps[step];
-                // Waited for, however short; else only while it sounds, the other hand asked or not.
-                let waited = !asks.goes_on && (step.on_ms - asks.at_ms).abs() <= TOGETHER_MS;
-                let mut plays = [false; 5];
-                for (finger, _) in step.struck() {
-                    let finger = usize::from(finger).wrapping_sub(1);
-                    if let Some(plays) = plays.get_mut(finger) {
-                        *plays = waited || step.off_ms[finger] > asks.at_ms;
-                    }
-                }
-                plays
+            _ => {
+                let ms = asks.position_ms;
+                let within = stretch_of(asks.stretches, ms).map(|at| asks.stretches[at]);
+                let reached = motion.reached.filter(|it| it.holds(ms, within));
+                let reached = reached.unwrap_or_else(|| side.reached(ms, within, asks.stretches));
+                motion.reached = Some(reached);
+                reached.until_ms.map(|until_ms| ms < until_ms)
             }
         };
         // The keys struck and held are where they are, whatever the place says.
@@ -1022,6 +1103,7 @@ pub mod testing {
         let asks = Asks {
             playing,
             at_ms,
+            position_ms: at_ms,
             placed,
             goes_on: false,
             stretches: &[],
@@ -1093,6 +1175,7 @@ mod tests {
         Asks {
             playing: Playing::Right,
             at_ms,
+            position_ms: at_ms,
             placed: false,
             goes_on: true,
             stretches,
@@ -1141,12 +1224,7 @@ mod tests {
 
     #[test]
     fn the_finger_of_the_note_plays_until_the_note_ends_or_while_it_is_waited_for() {
-        let mut piece = two_places();
-        let short = piece.notes().iter().map(|note| Note {
-            off_ms: note.on_ms + 200.,
-            ..*note
-        });
-        piece = Timeline::new(short.collect(), vec![0.], piece.duration_ms());
+        let piece = short_notes();
         let mut hands = hands_of(&piece);
         let plays = |hands: &mut Hands, asks: &Asks| shown(hands, &piece, asks).plays;
         let index = [false, true, false, false, false];
@@ -1157,6 +1235,133 @@ mod tests {
             ..asks(500., &[])
         };
         assert_eq!(plays(&mut hands, &waits), index);
+    }
+
+    /// The piece at `position_ms`, the music waiting for each note: the next to strike is at `at_ms`.
+    fn waiting(position_ms: f64, at_ms: f64) -> Asks<'static> {
+        Asks {
+            position_ms,
+            goes_on: false,
+            ..asks(at_ms, &[])
+        }
+    }
+
+    /// The keys under the fingers that are lit, from the thumb.
+    fn lit(drawn: &Drawn) -> Vec<u8> {
+        let fingers = drawn.keys.into_iter().zip(drawn.plays);
+        let lit = fingers.filter_map(|(key, plays)| key.filter(|_| plays));
+        lit.collect()
+    }
+
+    #[test]
+    fn a_note_struck_early_does_not_light_the_finger_of_the_next() {
+        let piece = two_places();
+        let mut hands = hands_of(&piece);
+        let mut lit = |at, next| lit(&shown(&mut hands, &piece, &waiting(at, next)));
+        // The fourth finger's note, due at 1 500, was struck at 1 450: the little finger's is the next.
+        assert_eq!(lit(1_450., 2_000.), [64], "neither of them is due");
+        assert_eq!(lit(1_500., 2_000.), [65], "the one struck early is due");
+        assert_eq!(lit(1_990., 2_000.), [65], "the next is near, not due");
+        assert_eq!(lit(2_000., 2_000.), [67], "the next is due");
+    }
+
+    /// [`two_places`], each note let go 200 ms after it is struck.
+    fn short_notes() -> Timeline {
+        let piece = two_places();
+        let short = piece.notes().iter().map(|note| Note {
+            off_ms: note.on_ms + 200.,
+            ..*note
+        });
+        Timeline::new(short.collect(), vec![0.], piece.duration_ms())
+    }
+
+    #[test]
+    fn a_finger_is_lit_from_its_note_due_as_long_as_the_music_waits() {
+        let piece = short_notes();
+        let mut hands = hands_of(&piece);
+        let start = Instant::now();
+        let mut lit = |at, seconds| {
+            let asks = Asks {
+                now: start + Duration::from_secs(seconds),
+                ..waiting(at, 2_000.)
+            };
+            lit(&shown(&mut hands, &piece, &asks))
+        };
+        assert!(lit(1_990., 0).is_empty(), "waited for, but not due yet");
+        assert_eq!(lit(2_000., 1), [67], "due");
+        assert_eq!(lit(2_000., 60), [67], "still waited for");
+    }
+
+    #[test]
+    fn the_finger_before_goes_out_as_its_note_ends_or_as_the_next_is_due() {
+        let (short, held) = (short_notes(), two_places());
+        let lit = |piece: &Timeline, at| {
+            let asks = waiting(at, 2_000.);
+            lit(&shown(&mut hands_of(piece), piece, &asks))
+        };
+        assert_eq!(lit(&short, 1_690.), [65], "it sounds, though struck");
+        assert!(lit(&short, 1_710.).is_empty(), "it is over");
+        assert_eq!(lit(&held, 1_990.), [65], "held up to the next");
+        assert_eq!(lit(&held, 2_000.), [67], "the next is due");
+    }
+
+    #[test]
+    fn a_key_played_again_has_its_finger_go_out_in_between() {
+        let piece = tune(&[60, 60, 62, 60]);
+        let mut hands = hands_of(&piece);
+        let bar = [(0., 2_000.)];
+        let mut lit = |ms| lit(&shown(&mut hands, &piece, &asks(ms, &bar)));
+        assert_eq!(lit(370.), [60]);
+        for ms in [390., 490.] {
+            assert!(lit(ms).is_empty(), "at {ms}, before it is played again");
+        }
+        assert_eq!(lit(500.), [60]);
+        assert_eq!(lit(990.), [60], "another key is next, for another finger");
+        assert!(lit(1_900.).is_empty(), "the bar goes round to the same key");
+        assert_eq!(lit(0.), [60]);
+        // A finger of a chord that stays is not concerned.
+        let piece = line(Hand::Right, &[&[60, 64], &[60, 67]]);
+        let chord = shown(&mut hands_of(&piece), &piece, &asks(450., &[]));
+        assert_eq!(self::lit(&chord), [64]);
+    }
+
+    #[test]
+    fn the_hand_goes_ahead_and_the_fingers_of_its_chord_are_lit_together_when_due() {
+        let piece = two_places();
+        let mut hands = hands_of(&piece);
+        let start = Instant::now();
+        let mut at = |position, next, ms| {
+            let asks = Asks {
+                now: start + Duration::from_millis(ms),
+                ..waiting(position, next)
+            };
+            shown(&mut hands, &piece, &asks)
+        };
+        let before = at(3_500., 3_500., 0);
+        at(3_510., 4_000., 100);
+        let ahead = at(3_900., 4_000., 900);
+        assert!(middle(&ahead) > middle(&before) + FAR, "it has gone ahead");
+        assert_eq!(ahead.plays, before.plays, "its colour waits");
+        assert_eq!(lit(&at(4_000., 4_000., 1_100)), [72, 76, 79]);
+    }
+
+    #[test]
+    fn each_hand_lights_its_own_fingers() {
+        let piece = both(2. * BEAT);
+        let mut hands = hands_of(&piece);
+        let mut lit = |position| {
+            let asks = Asks {
+                playing: Playing::Both,
+                ..waiting(position, 3. * BEAT)
+            };
+            prepare(&mut hands, &asks);
+            let drawn = hands.frame(&asks, &piece);
+            drawn.iter().flat_map(lit).collect::<Vec<_>>()
+        };
+        // Their notes due at 1 000 were struck early.
+        assert_eq!(lit(950.), [62], "neither is due");
+        assert_eq!(lit(1_000.), [48, 64], "both are");
+        assert_eq!(lit(1_500.), [65], "the right one alone");
     }
 
     #[test]
@@ -1225,6 +1430,7 @@ mod tests {
     fn a_thumb_passes_under_no_farther_than_a_fourth() {
         let step = |place, finger, key| Step {
             on_ms: place as f64 * BEAT,
+            due_ms: place as f64 * BEAT,
             place,
             moment: Some(Moment {
                 hand: Hand::Right,

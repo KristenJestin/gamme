@@ -260,6 +260,10 @@ and its limits were approved on a mockup. What the play screen does with it is `
   the main thread and ahead of the music; until a hand is ready, it is not drawn, and nothing waits for it.
 - **Before playing**, the hand lies where the piece, or the bars repeated, start, with the names of its
   fingers, and the sentence says where to put it. While the music waits, it is on the keys asked.
+- **A finger is lit as its note reaches the keyboard**, never before, and as long as the music waits for it.
+  A key struck early sends the hand on, not the colour: the finger before keeps it until its note ends or
+  the next is due. A finger that plays twice in a row, or a key played twice, goes out in between, 120 ms
+  of the piece, or half the time between two faster notes. Before playing, the first note's finger is lit.
 - **A move is said three beats ahead**, taken as three quarters of the bar: a band over the keys to come, and
   the sentence. The hand slides just before the note is due; where the music waits, once it is sent there.
   With the system's reduced motion it does not slide.
