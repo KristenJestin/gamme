@@ -3,6 +3,10 @@
 //! (`learning.rs`). Under it, what a missing piano changes, the daily goal once a piece was played
 //! (`goal_card.rs`, and its page, `goal_page.rs`), the pieces played last and the ways to the others.
 //!
+//! An exercise prepared for the player (`exercises.rs`) takes the place of that piece, which is then one
+//! line under it (`exercise_card.rs`). One that arrives while the page shows is only said: it takes its
+//! place once asked for, or at the next visit.
+//!
 //! The lists, the imports and the downloads are a page of their own (`pieces_page.rs`); a file dropped
 //! here goes there.
 //!
@@ -20,6 +24,8 @@ use crate::daily;
 use crate::display::{self, Air, Display as _, Hello, surface};
 use crate::doc_page::OpenPiano;
 use crate::excerpt::ExcerptView;
+use crate::exercise_card::{self, Bars, Offered};
+use crate::exercises::{self, Change, Exercise};
 use crate::glow::glow;
 use crate::goal_card::goal_card;
 use crate::goal_page::GoalPage;
@@ -28,8 +34,11 @@ use crate::learning::{self, FIRST_ID, Learning, Standing, Wanted};
 use crate::library::Piece;
 use crate::main_button::MainButton;
 use crate::meter;
+use crate::offers::{self, Offers};
 use crate::piano_here::{self, NoPiano};
+use crate::piece_file::shown;
 use crate::piece_list::{self, YOURS};
+use crate::play_parts::Message;
 use crate::repository::LEVELS;
 use crate::run_end::star_icons;
 use crate::shelf::{Fetch, Row, Shelf};
@@ -37,6 +46,7 @@ use crate::shelf_view::{LEVEL_NAMES, is_narrow};
 use crate::top_bar::TopBar;
 use crate::update_view;
 use crate::updates::{State, Updates};
+use crate::way::Way;
 
 /// How many of the pieces played last are listed.
 const FEW: usize = 5;
@@ -58,6 +68,9 @@ pub struct OpenYours;
 
 /// The home screen asks for the piece played last to go on where it stopped, without its page.
 pub struct CarryOn(pub Piece);
+
+/// The home screen asks for the piece of an exercise, opened this way.
+pub struct StartExercise(pub Piece, pub Way);
 
 /// Files were dropped on the home screen, to be imported.
 pub struct Import(pub Vec<PathBuf>);
@@ -130,6 +143,17 @@ struct Said {
     why: Option<String>,
 }
 
+/// What the main card holds, from its top.
+struct Card {
+    title: String,
+    by: String,
+    /// What is to be played of it, when it is an exercise.
+    about: Option<AnyElement>,
+    bars: Option<Entity<ExcerptView>>,
+    buttons: AnyElement,
+    why: Option<String>,
+}
+
 pub struct Home {
     shelf: Entity<Shelf>,
     seen: Seen,
@@ -143,6 +167,21 @@ pub struct Home {
     /// The "⋯" at the top, where Help is while an update is offered.
     more: Entity<Menu>,
     goal: GoalPage,
+    /// The exercises of the window; none in a page tested alone.
+    offers: Option<Entity<Offers>>,
+    /// Those that have their place on the page, by their ids; none before they were first known.
+    taken: Option<Vec<String>>,
+    offered: Offered,
+    /// At which changes of the shelf and of the exercises that was looked for.
+    offered_at: Option<(usize, usize)>,
+    /// How many arrived since the page shows.
+    arrived: usize,
+    /// The one put aside last, until the page is left.
+    refused: Option<String>,
+    /// Whether all of them are shown.
+    all_exercises: bool,
+    exercise_bars: Entity<Bars>,
+    exercise_view: Entity<ExcerptView>,
 }
 
 impl EventEmitter<OpenSettings> for Home {}
@@ -152,6 +191,7 @@ impl EventEmitter<OpenPieces> for Home {}
 impl EventEmitter<OpenYours> for Home {}
 impl EventEmitter<Import> for Home {}
 impl EventEmitter<CarryOn> for Home {}
+impl EventEmitter<StartExercise> for Home {}
 
 /// What is done now, by what the shelf holds.
 fn now(shelf: &Shelf) -> Now {
@@ -285,6 +325,16 @@ impl Home {
             cx.notify();
         })
         .detach();
+        let offers = offers::current(cx);
+        if let Some(offers) = &offers {
+            cx.observe(offers, |this, _, cx| {
+                this.offer(cx);
+                cx.notify();
+            })
+            .detach();
+        }
+        let exercise_bars = cx.new(|_| Bars::default());
+        cx.observe(&exercise_bars, |_, _, cx| cx.notify()).detach();
         let learning = cx.new(|_| Learning::default());
         cx.observe(&learning, |_, _, cx| cx.notify()).detach();
         let this = cx.entity().downgrade();
@@ -308,6 +358,15 @@ impl Home {
             update_open: false,
             more,
             goal: GoalPage::default(),
+            offers,
+            taken: None,
+            offered: Offered::default(),
+            offered_at: None,
+            arrived: 0,
+            refused: None,
+            all_exercises: false,
+            exercise_bars,
+            exercise_view: cx.new(|_| ExcerptView::named("The music of the exercise")),
         };
         home.look_inside(true, cx);
         home.look(cx);
@@ -327,14 +386,87 @@ impl Home {
         self.away = true;
         self.look_inside(false, cx);
         self.learning.update(cx, |learning, _| learning.rest());
+        self.exercise_bars.update(cx, |bars, _| bars.rest());
     }
 
     /// It is shown again.
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         self.away = false;
         self.look_inside(true, cx);
+        self.take_exercises(cx);
         self.look(cx);
         cx.notify();
+    }
+
+    /// Every exercise that waits has its place on the page from now on.
+    fn take_exercises(&mut self, cx: &App) {
+        let offers = self.offers.as_ref().map(|offers| offers.read(cx));
+        self.taken = offers.filter(|offers| offers.is_loaded()).map(|offers| {
+            let waiting = offers.kept().iter().filter(|it| it.is_offered());
+            waiting.map(|it| it.id.clone()).collect()
+        });
+        self.offered_at = None;
+        self.refused = None;
+        self.all_exercises = false;
+    }
+
+    /// Looks for the exercises shown again, once they or the shelf changed.
+    fn offer(&mut self, cx: &mut Context<Self>) {
+        if self.away {
+            return;
+        }
+        if self.taken.is_none() {
+            self.take_exercises(cx);
+        }
+        let (Some(offers), Some(taken)) = (&self.offers, &self.taken) else {
+            return;
+        };
+        let (offers, shelf) = (offers.read(cx), self.shelf.read(cx));
+        let at = (shelf.changes(), offers.changes());
+        // The pieces are not there yet: none is said to be removed.
+        if self.offered_at == Some(at) || !shelf.loaded {
+            return;
+        }
+        let daily = daily::current(cx);
+        let is_today = |ms: u64| {
+            let daily = daily.as_ref();
+            daily.is_none_or(|daily| !daily.read(cx).before_today(ms / 1_000))
+        };
+        let offered = Offered::of(offers.kept(), taken, shelf, is_today);
+        let waiting = offers.kept().iter().filter(|it| it.is_offered());
+        self.arrived = waiting.filter(|it| !taken.contains(&it.id)).count();
+        let library = shelf.library().cloned();
+        self.offered = offered;
+        self.offered_at = Some(at);
+        let first = self.offered.ready.first().zip(library.as_ref());
+        let first = first.map(|((exercise, piece), library)| (exercise, piece, library));
+        self.exercise_bars
+            .update(cx, |bars, cx| bars.show(first, cx));
+    }
+
+    /// What the player does of the exercise `id` is kept.
+    fn mark(&self, id: &str, change: Change, cx: &mut Context<Self>) {
+        if let Some(offers) = &self.offers {
+            offers.update(cx, |offers, cx| offers.mark(id, change, cx));
+        }
+    }
+
+    /// Opens an exercise. One only listened to is not started.
+    fn start(&self, exercise: &Exercise, piece: &Piece, piano: bool, cx: &mut Context<Self>) {
+        let set = exercise.set();
+        let way = match piano {
+            true => {
+                self.mark(&exercise.id, Change::Started(exercises::now()), cx);
+                Way::Exercise(set)
+            }
+            false => Way::HearExercise(set),
+        };
+        cx.emit(StartExercise(piece.clone(), way));
+    }
+
+    fn refuse(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.refused = Some(id.to_owned());
+        self.mark(id, Change::PutAside(exercises::now()), cx);
     }
 
     /// Looks at the shelf again, and has the pieces shown read: where the player stands in each.
@@ -342,6 +474,7 @@ impl Home {
         if self.away {
             return;
         }
+        self.offer(cx);
         let shelf = self.shelf.read(cx);
         if self.seen.at != Some(shelf.changes()) {
             self.seen = Seen::of(shelf);
@@ -400,28 +533,33 @@ impl Home {
         top.child(self.more.clone())
     }
 
-    /// The piece and its button.
+    /// The main card: the piece and its button.
     fn hero(
         &self,
-        title: String,
-        said: &Said,
-        button: MainButton,
-        room: Option<(f32, f32)>,
+        card: Card,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let Card {
+            title,
+            by,
+            about,
+            bars,
+            buttons,
+            why,
+        } = card;
         let (p, air) = (palette(cx), Air::of(window));
         let light = glow("home-glow", px(27.), window, cx);
-        let by = (!said.by.is_empty()).then(|| {
+        let by = (!by.is_empty()).then(|| {
             div()
                 .id("home-by")
-                .aria_label(said.by.clone())
+                .aria_label(by.clone())
                 .mt(space::XS)
                 .text_color(p.mute)
-                .child(said.by.clone())
+                .child(by)
                 .test_support()
         });
-        let why = said.why.clone().map(|why| {
+        let why = why.map(|why| {
             div()
                 .id("home-why")
                 .aria_label(why.clone())
@@ -464,17 +602,303 @@ impl Home {
                             .test_support(),
                     )
                     .children(by)
+                    .children(about)
                     .child(
                         div()
                             .w_full()
                             .mt(px(air.pick([8., 10., 20., 20.])))
                             .mb(px(air.pick([10., 16., 24., 24.])))
-                            .when(room.is_some(), |div| div.child(self.bars.clone())),
+                            .children(bars),
                     )
-                    .child(button)
+                    .child(buttons)
                     .children(why),
             )
             .test_support()
+    }
+
+    /// "No thanks", which puts the exercise `id` aside.
+    fn no_thanks(button: String, id: &str, cx: &Context<Self>) -> Button {
+        let id = id.to_owned();
+        Button::quiet(SharedString::from(button), "No thanks")
+            .on_click(cx.listener(move |this, _, _, cx| this.refuse(&id, cx)))
+    }
+
+    /// What starts an exercise, or has it heard.
+    fn starts(
+        (exercise, piece): &(Exercise, Piece),
+        piano: bool,
+        cx: &Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> {
+        let (exercise, piece) = (exercise.clone(), piece.clone());
+        cx.listener(move |this, _: &ClickEvent, _, cx| this.start(&exercise, &piece, piano, cx))
+    }
+
+    /// The main card of an exercise.
+    fn exercise(
+        &self,
+        first: &(Exercise, Piece),
+        piano: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (exercise, piece) = first;
+        let air = Air::of(window);
+        let bars = self.exercise_bars.read(cx);
+        let (drawn, known) = (bars.drawn(), bars.is_known());
+        let room = Self::room(
+            air.pick([430., 560., 660., 800.]),
+            air.pick([70., 96., 132., 160.]),
+            window,
+        );
+        let has_bars = piece.kind.engraved() && (drawn.is_some() || !known);
+        let view = self.exercise_view.clone();
+        view.update(cx, |view, _| view.show(drawn, room));
+        let start = MainButton::new(
+            "exercise-start",
+            if piano {
+                "Start the exercise"
+            } else {
+                "Listen to it"
+            },
+        )
+        .on_click(Self::starts(first, piano, cx));
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .items_center()
+            .gap(px(10.))
+            .child(start)
+            .child(Self::no_thanks(
+                "exercise-refuse".to_owned(),
+                &exercise.id,
+                cx,
+            ));
+        let card = Card {
+            title: piece.shown_title(),
+            by: by(piece.composer.as_deref(), None),
+            about: Some(exercise_card::about(exercise, piano, air, &palette(cx))),
+            bars: has_bars.then_some(view),
+            buttons: buttons.into_any_element(),
+            why: None,
+        };
+        self.hero(card, window, cx).into_any_element()
+    }
+
+    /// What the page would offer without the exercise, on one line.
+    fn instead(
+        &self,
+        now: &Now,
+        said: &Said,
+        piano: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let button = |label: &'static str| Button::secondary("exercise-instead-go", label);
+        let (title, words, button) = match now {
+            Now::Begun(piece) => {
+                let standing = self.learning.read(cx).standing(&piece.id);
+                let learnt = standing.is_some_and(|standing| standing.next.is_none());
+                let next = standing.and_then(|standing| standing.next.as_ref());
+                let what = next.map(|next| match piano {
+                    true => format!(": {} of {}, {}", next.hands, next.bars, next.how),
+                    false => format!(": listen from {}", next.from),
+                });
+                let at = next.map_or(0., |next| next.at);
+                let (shelf, of) = (self.shelf.clone(), piece.clone());
+                let go = cx.listener(move |_, _: &ClickEvent, _, cx| match piano {
+                    true => cx.emit(CarryOn(of.clone())),
+                    false => shelf.update(cx, |shelf, cx| shelf.listen(&of.id, at, cx)),
+                });
+                let title = match learnt {
+                    true => "Or play a piece you know",
+                    false => "Or carry on where you stopped",
+                };
+                let words = format!("{}{}", piece.title, what.unwrap_or_default());
+                (title, words, button(said.button).on_click(go))
+            }
+            _ => {
+                let level = match now {
+                    Now::First(row) => row.level,
+                    _ => None,
+                };
+                let go = cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(OpenPieces(level)));
+                (
+                    "Or begin with a piece you like",
+                    "Pick one by its level, or open a file of yours.".to_owned(),
+                    button("Choose a piece").on_click(go),
+                )
+            }
+        };
+        let id = "exercise-instead".to_owned();
+        let (air, p) = (Air::of(window), palette(cx));
+        exercise_card::strip(id, None, title.to_owned(), words, vec![button], air, &p)
+    }
+
+    /// The exercises after the first.
+    fn others(&self, piano: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        let p = palette(cx);
+        let others = self.offered.ready.get(1..).unwrap_or_default();
+        if others.is_empty() {
+            return None;
+        }
+        let most = match self.all_exercises {
+            true => others.len(),
+            false => exercise_card::SHOWN - 1,
+        };
+        let rows = others.iter().take(most).enumerate().map(|(at, one)| {
+            let (exercise, piece) = one;
+            let label = if piano { "Start" } else { "Listen" };
+            let start = SharedString::from(format!("exercise-{}-start", exercise.id));
+            let start = Button::secondary(start, label).on_click(Self::starts(one, piano, cx));
+            let refuse = format!("exercise-{}-refuse", exercise.id);
+            let refuse = Self::no_thanks(refuse, &exercise.id, cx);
+            exercise_card::row(exercise, piece, at == 0, [refuse, start], &p)
+        });
+        let left = others.len().saturating_sub(most);
+        let more = (left > 0).then(|| {
+            let more = Button::quiet("exercises-more", format!("Show {left} more"));
+            div()
+                .flex()
+                .justify_center()
+                .p(space::SM)
+                .border_t_1()
+                .border_color(p.line)
+                .child(more.on_click(cx.listener(|this, _, _, cx| {
+                    this.all_exercises = true;
+                    cx.notify();
+                })))
+        });
+        let list = div()
+            .flex()
+            .flex_col()
+            .rounded(px(18.))
+            .bg(surface(&p))
+            .border_1()
+            .border_color(p.line)
+            .face(display::BODY)
+            .text_color(p.text)
+            .children(rows)
+            .children(more);
+        let title = match others.len() {
+            1 => "The other exercise",
+            _ => "The other exercises",
+        };
+        let title = title.to_owned();
+        Some(Self::section("home-exercises", title, None, list, cx))
+    }
+
+    /// The exercises whose piece was removed, then the one done today: a line for each.
+    fn lines(&self, piano: bool, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
+        let (air, p) = (Air::of(window), palette(cx));
+        let facts = |it: &Exercise| exercise_card::lower(&it.facts());
+        let gone = self.offered.gone.iter().map(|(exercise, place)| {
+            let id = format!("exercise-{}-gone", exercise.id);
+            let get = SharedString::from(format!("{id}-get"));
+            let what = format!("{}: {}.", shown(&exercise.title), facts(exercise));
+            let (words, button) = match place {
+                Some(place) => {
+                    let fetch = self.shelf.read(cx).fetch(place).cloned();
+                    let getting = matches!(fetch, Some(Fetch::Getting | Fetch::Waiting));
+                    let words = match fetch {
+                        Some(Fetch::Failed(why)) => why,
+                        _ => "Get the piece back to play it.".to_owned(),
+                    };
+                    let label = if getting {
+                        "Getting it…"
+                    } else {
+                        "Get it back"
+                    };
+                    let (shelf, place) = (self.shelf.clone(), place.clone());
+                    let button = Button::secondary(get, label).disabled(getting);
+                    let button = button.on_click(move |_, _, cx| {
+                        shelf.update(cx, |shelf, cx| shelf.download(&place, false, cx));
+                    });
+                    (words, button)
+                }
+                None => {
+                    let go = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(OpenPieces(None)));
+                    (
+                        "Add its file again to play it.".to_owned(),
+                        Button::secondary(get, "Add the file").on_click(go),
+                    )
+                }
+            };
+            let refuse = Self::no_thanks(format!("{id}-refuse"), &exercise.id, cx);
+            exercise_card::strip(
+                id,
+                Some((Icon::File, p.wait)),
+                "An exercise needs a piece you removed".to_owned(),
+                format!("{what} {words}"),
+                vec![button, refuse],
+                air,
+                &p,
+            )
+        });
+        let done = self.offered.done.as_ref().map(|one| {
+            let (exercise, piece) = one;
+            let id = exercise.id.clone();
+            let again = Button::secondary("exercise-again", "Do it again")
+                .on_click(Self::starts(one, piano, cx));
+            let hide = Button::quiet("exercise-hide", "Hide")
+                .on_click(cx.listener(move |this, _, _, cx| this.mark(&id, Change::Hidden, cx)));
+            let words = format!(
+                "{}: {}, three times in a row without a mistake.",
+                piece.shown_title(),
+                facts(exercise)
+            );
+            exercise_card::strip(
+                "exercise-done".to_owned(),
+                Some((Icon::Check, p.ok)),
+                "Exercise done today".to_owned(),
+                words,
+                vec![again, hide],
+                air,
+                &p,
+            )
+        });
+        gone.chain(done).collect()
+    }
+
+    /// What is said of the exercises over the page, which does not move for it.
+    fn messages(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let arrived = (self.arrived > 0).then(|| {
+            let this = cx.entity().downgrade();
+            let words = exercise_card::title(self.arrived);
+            Message::new("exercise-arrived", words).action("Show it", move |_, cx| {
+                this.update(cx, |this, cx| {
+                    this.take_exercises(cx);
+                    this.offer(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        let refused = self.refused.clone().map(|id| {
+            let this = cx.entity().downgrade();
+            let words = "This exercise will not be offered again";
+            Message::new("exercise-refused", words).action("Undo", move |_, cx| {
+                this.update(cx, |this, cx| {
+                    this.refused = None;
+                    this.mark(&id, Change::Offered, cx);
+                })
+                .ok();
+            })
+        });
+        (arrived.is_some() || refused.is_some()).then(|| {
+            div()
+                .absolute()
+                .bottom(space::XL)
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(space::SM)
+                .children(refused)
+                .children(arrived)
+                .into_any_element()
+        })
     }
 
     /// A title of the page, and what goes at the end of its line.
@@ -840,12 +1264,17 @@ impl Home {
         }
         let air = Air::of(window);
         let most: f32 = air.pick([480., 560., 660., 800.]);
-        // The page's sides and the card's.
-        let sides = 2. * (32. + air.pick([28., 36., 48., 48.]));
-        let wide = f32::from(window.viewport_size().width) - sides;
-        let room = (most.min(wide.max(1.)), air.pick([89., 108., 132., 160.]));
+        let room = Self::room(most, air.pick([89., 108., 132., 160.]), window);
         self.bars.update(cx, |view, _| view.show(bars, room));
         Some(room)
+    }
+
+    /// The room of the bars on the main card, `most` wide where the window lets them, and `high`.
+    fn room(most: f32, high: f32, window: &Window) -> (f32, f32) {
+        // The page's sides and the card's.
+        let sides = 2. * (32. + Air::of(window).pick([28., 36., 48., 48.]));
+        let wide = f32::from(window.viewport_size().width) - sides;
+        (most.min(wide.max(1.)), high)
     }
 }
 
@@ -855,7 +1284,12 @@ impl Render for Home {
         let (p, air) = (palette(cx), Air::of(window));
         let narrow = is_narrow(window);
         let tight = window.viewport_size().width < TIGHT;
-        let now = self.seen.now.clone();
+        // The exercises come with the rest, not after it.
+        let waits = self.offers.is_some() && self.taken.is_none();
+        let now = match waits {
+            true => Now::Unknown,
+            false => self.seen.now.clone(),
+        };
         // Not known yet, one is there: nothing is said of a piano that may be found at once.
         let piano = piano_here::is_here(cx).unwrap_or(true);
         let said = self.said(&now, piano, cx);
@@ -867,22 +1301,41 @@ impl Render for Home {
             _ => None,
         };
         let button = self.main(&now, &said, piano, cx);
-        let main = match title {
-            Some(title) => {
+        let first = self.offered.ready.first().cloned();
+        let first = first.filter(|_| now != Now::Unknown);
+        let main = match (&first, title) {
+            (Some(first), _) => Some(self.exercise(first, piano, window, cx)),
+            (None, Some(title)) => {
                 let room = self.place_bars(&now, window, cx);
-                Some(
-                    self.hero(title, &said, button, room, window, cx)
-                        .into_any_element(),
-                )
+                let card = Card {
+                    title,
+                    by: said.by.clone(),
+                    about: None,
+                    bars: room.map(|_| self.bars.clone()),
+                    buttons: button.into_any_element(),
+                    why: said.why.clone(),
+                };
+                Some(self.hero(card, window, cx).into_any_element())
             }
-            None => (now == Now::NoList && self.shelf.read(cx).library().is_some())
+            (None, None) => (now == Now::NoList && self.shelf.read(cx).library().is_some())
                 .then(|| div().mt(space::XL).child(button).into_any_element()),
         };
+        let instead = first
+            .is_some()
+            .then(|| self.instead(&now, &said, piano, window, cx));
+        let others = first.as_ref().and_then(|_| self.others(piano, cx));
+        let lines = match now {
+            Now::Unknown => Vec::new(),
+            _ => self.lines(piano, window, cx),
+        };
+        let messages = self.messages(cx);
         let level = match &now {
             Now::First(row) => row.level,
             _ => None,
         };
         let under = match now {
+            // The line of the exercise leads there.
+            _ if first.is_some() => None,
             Now::First(_) | Now::New(_) => Some((
                 "Not this one?",
                 self.link("home-choose", "Choose another first piece", level, cx),
@@ -950,10 +1403,17 @@ impl Render for Home {
             cx,
         );
         let lost = update_view::lost_before(self.updates.read(cx), cx);
-        let hello = (now != Now::Unknown).then(|| Hello::new(said.title, said.line));
+        let count = self.offered.ready.len();
+        let hello = (now != Now::Unknown).then(|| match first {
+            Some(_) => Hello::new(
+                exercise_card::title(count),
+                exercise_card::line(count, piano),
+            ),
+            None => Hello::new(said.title, said.line),
+        });
         let top = self.top(narrow, cx);
 
-        div()
+        let page = div()
             .id("home")
             .size_full()
             .bg(p.bg)
@@ -985,6 +1445,9 @@ impl Render for Home {
                             .children(lost.map(|lost| div().w_full().mb(space::LG).child(lost)))
                             .children(hello)
                             .children(main)
+                            .children(instead)
+                            .children(others)
+                            .children(lines)
                             .children(under)
                             .children(no_piano)
                             .children(goal)
@@ -994,7 +1457,9 @@ impl Render for Home {
             )
             .child(update)
             .children(goal_page)
-            .children(drawn)
+            .children(drawn);
+        // What is said over the page does not go with it when it is scrolled.
+        div().relative().size_full().child(page).children(messages)
     }
 }
 
@@ -1013,12 +1478,15 @@ mod tests {
         TestAppContext, VisualTestContext, Window, point, px, size,
     };
 
-    use super::{CarryOn, Home, Now, OpenHelp, OpenPieces, OpenSettings, OpenYours};
+    use super::{CarryOn, Home, Now, OpenHelp, OpenPieces, OpenSettings, OpenYours, StartExercise};
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
     use crate::doc_page::OpenPiano;
+    use crate::exercises::testing::exercise;
+    use crate::exercises::{self, Exercise, Origin, State};
     use crate::learning::Learning;
     use crate::library::Piece;
+    use crate::offers::{self, Offers};
     use crate::piano_here::{self, PianoHere};
     use crate::piece_list::LISTED;
     use crate::progress::Run;
@@ -1029,6 +1497,7 @@ mod tests {
     use crate::theme;
     use crate::update::testing::Fake;
     use crate::updates::Updates;
+    use crate::way::Way;
     use crate::web::Cancel;
 
     /// The sizes a page is tried at.
@@ -1162,6 +1631,28 @@ mod tests {
             let to = asked.clone();
             cx.subscribe(&home, move |_, CarryOn(piece), _| {
                 say(&to, format!("carry on with {}", piece.title));
+            })
+            .detach();
+            let to = asked.clone();
+            cx.subscribe(&home, move |_, StartExercise(piece, way), _| {
+                let (does, set) = match way {
+                    Way::Exercise(set) => ("start", set),
+                    Way::HearExercise(set) => ("hear", set),
+                    way => panic!("{way:?} is no exercise"),
+                };
+                let (first, last) = set.measures;
+                say(
+                    &to,
+                    format!(
+                        "{does} {} at {} to {}, {:?}, {} %, waits: {}",
+                        piece.title,
+                        first + 1,
+                        last + 1,
+                        set.playing,
+                        set.speed,
+                        set.wait
+                    ),
+                );
             })
             .detach();
             let to = asked.clone();
@@ -1929,6 +2420,343 @@ mod tests {
         fake.start_again();
         let mut after = home(&world, true, Some(&fake), cx);
         assert!(!says(&mut after), "the one after");
+    }
+
+    /// The folder of the exercises of `world`.
+    fn prepared_in(world: &World) -> std::path::PathBuf {
+        world.home.path().join("data/gamme/exercises")
+    }
+
+    /// The home screen of a window that knows the exercises of `world`.
+    fn offering<'a>(world: &World, piano: bool, cx: &'a mut TestAppContext) -> Shown<'a> {
+        let folder = prepared_in(world);
+        let offers = cx.new(|cx| Offers::new(Some(folder), cx));
+        cx.update(|cx| offers::share(offers, cx));
+        home(world, piano, None, cx)
+    }
+
+    /// Prepares an exercise on `piece`, as a command does, and gives its id.
+    fn prepare(world: &World, piece: &Piece, at: u64) -> String {
+        let one = exercise(piece, at);
+        exercises::add(&prepared_in(world), one).unwrap().id
+    }
+
+    fn state(world: &World, id: &str) -> State {
+        let kept = exercises::read(&prepared_in(world)).unwrap();
+        kept.find(id).expect("it is kept").state()
+    }
+
+    #[gpui_kit::test]
+    fn an_exercise_takes_the_main_card_and_the_piece_is_a_line_under_it(cx: &mut TestAppContext) {
+        for piano in [true, false] {
+            let world = World::new();
+            publish(&world);
+            let piece = begin(&world, TODAY - 60);
+            let id = prepare(&world, &piece, 1);
+            let mut shown = offering(&world, piano, cx);
+            shown.says_the_piano(piano);
+            shown.says_all(&[
+                "An exercise is ready for you",
+                &piece.title,
+                "Bars 5 to 8, right hand, half speed",
+                "Why: These bars go by too fast.",
+                "Or carry on where you stopped",
+            ]);
+            assert!(shown.has("excerpt-bars"), "its bars are not drawn");
+            let (instead, start) = match piano {
+                true => (
+                    "the left hand of bars 9 to 12, slowly",
+                    "Start the exercise",
+                ),
+                false => ("listen from bar 9", "Listen to it"),
+            };
+            shown.says_all(&[&format!("{}: {instead}", piece.title), start]);
+            for other in ["home-main", "home-exercises", "exercise-done"] {
+                assert!(!shown.has(other), "{other}");
+            }
+
+            shown.click("exercise-start");
+            let set = "5 to 8, Right, 50 %, waits: true";
+            let wanted = match piano {
+                true => format!("start {} at {set}", piece.title),
+                false => format!("hear {} at {set}", piece.title),
+            };
+            assert_eq!(shown.asked(), [wanted]);
+            shown.settle();
+            let wanted = if piano {
+                State::Started
+            } else {
+                State::Waiting
+            };
+            assert_eq!(state(&world, &id), wanted, "with a piano: {piano}");
+            shown.click("exercise-instead-go");
+            let wanted = match piano {
+                true => format!("carry on with {}", piece.title),
+                false => format!("listen to {} from its place", piece.title),
+            };
+            assert_eq!(shown.asked(), [wanted]);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn without_an_exercise_the_page_is_the_one_it_was(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        let places = |shown: &mut Shown| {
+            let ids = [
+                "hello-title",
+                "home-hero",
+                "home-main",
+                "home-pieces",
+                "home-levels",
+            ];
+            ids.map(|id| shown.cx.update(|window, _| window.find(id).bounds()))
+        };
+        let before = places(&mut home(&world, true, None, cx));
+        let mut shown = offering(&world, true, cx);
+        assert_eq!(places(&mut shown), before);
+        assert!(!shown.has("exercise-instead") && !shown.has("exercise-arrived"));
+    }
+
+    #[gpui_kit::test]
+    fn who_never_played_has_the_exercise_and_a_way_to_a_first_piece(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        let piece = world.library().import(&file()).unwrap();
+        prepare(&world, &piece, 1);
+        let mut shown = offering(&world, true, cx);
+        shown.says_all(&["An exercise is ready for you", "Choose a piece"]);
+        assert!(!shown.says("Play your first piece") && !shown.has("home-choose"));
+        shown.click("exercise-instead-go");
+        let asked = shown.asked();
+        assert!(asked[0].starts_with("pieces"), "{asked:?}");
+    }
+
+    #[gpui_kit::test]
+    fn the_first_prepared_is_first_and_three_are_shown(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        let piece = begin(&world, TODAY - 60);
+        let ids: Vec<_> = (0..5).map(|_| prepare(&world, &piece, 7)).collect();
+        let mut shown = offering(&world, true, cx);
+        let rows = |shown: &mut Shown| {
+            let there = ids.iter().filter(|id| {
+                let row = SharedString::from(format!("exercise-{id}"));
+                shown.has(row)
+            });
+            there.cloned().collect::<Vec<_>>()
+        };
+        shown.says_all(&["Five exercises are ready for you", "Show 2 more"]);
+        assert_eq!(rows(&mut shown), ids[1..3]);
+        shown.click("exercises-more");
+        assert_eq!(rows(&mut shown), ids[1..]);
+        assert!(!shown.has("exercises-more"));
+        let third = SharedString::from(format!("exercise-{}-refuse", ids[2]));
+        shown.click(third);
+        shown.settle();
+        assert_eq!(state(&world, &ids[2]), State::PutAside);
+        assert_eq!(state(&world, &ids[0]), State::Waiting);
+        assert_eq!(rows(&mut shown).len(), 3);
+        shown.click("exercise-start");
+        shown.settle();
+        assert_eq!(state(&world, &ids[0]), State::Started, "not the first one");
+    }
+
+    #[gpui_kit::test]
+    fn no_thanks_puts_it_aside_for_good_unless_undone(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        let piece = begin(&world, TODAY - 60);
+        let id = prepare(&world, &piece, 1);
+        let mut shown = offering(&world, true, cx);
+        shown.click("exercise-refuse");
+        shown.settle();
+        shown.says_all(&[
+            "Carry on where you stopped",
+            "This exercise will not be offered again",
+        ]);
+        assert!(!shown.has("exercise-start"));
+        assert_eq!(state(&world, &id), State::PutAside);
+
+        shown.click("exercise-refused-action");
+        shown.settle();
+        assert!(shown.has("exercise-start") && !shown.has("exercise-refused"));
+        assert_eq!(state(&world, &id), State::Waiting);
+
+        // Once the page is left, there is nothing to undo any more.
+        shown.click("exercise-refuse");
+        shown.settle();
+        shown.home.update(shown.cx, |home, cx| home.leave(cx));
+        shown.home.update(shown.cx, |home, cx| home.enter(cx));
+        shown.settle();
+        assert!(!shown.has("exercise-start") && !shown.has("exercise-refused"));
+    }
+
+    #[gpui_kit::test]
+    fn one_that_arrives_is_said_and_moves_nothing_until_it_is_asked_for(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        let piece = begin(&world, TODAY - 60);
+        let mut shown = offering(&world, true, cx);
+        let hero = |shown: &mut Shown| {
+            let main = |window: &mut Window, _: &mut App| window.find("home-main").bounds();
+            shown.cx.update(main)
+        };
+        let before = hero(&mut shown);
+        prepare(&world, &piece, 1);
+        shown.settle();
+        shown.says_all(&[
+            "Carry on where you stopped",
+            "An exercise is ready for you",
+            "Show it",
+        ]);
+        assert!(!shown.has("exercise-start"), "the page changed by itself");
+        assert_eq!(hero(&mut shown), before);
+        shown.click("exercise-arrived-action");
+        shown.settle();
+        assert!(shown.has("exercise-start") && !shown.has("exercise-arrived"));
+
+        // The next one has its place at the next visit, without a word.
+        prepare(&world, &piece, 2);
+        shown.settle();
+        assert!(shown.has("exercise-arrived") && !shown.has("home-exercises"));
+        shown.home.update(shown.cx, |home, cx| home.leave(cx));
+        shown.home.update(shown.cx, |home, cx| home.enter(cx));
+        shown.settle();
+        assert!(shown.has("home-exercises") && !shown.has("exercise-arrived"));
+    }
+
+    #[gpui_kit::test]
+    fn one_taken_back_by_a_command_is_not_offered_any_more(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        let piece = begin(&world, TODAY - 60);
+        let id = prepare(&world, &piece, 1);
+        let mut shown = offering(&world, true, cx);
+        assert!(shown.has("exercise-start"));
+        exercises::remove(&prepared_in(&world), &id).unwrap();
+        shown.settle();
+        assert!(!shown.has("exercise-start") && shown.has("home-main"));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_removed_since_is_said_with_the_way_to_get_it_back(cx: &mut TestAppContext) {
+        for listed in [true, false] {
+            let world = World::new();
+            publish(&world);
+            let piece = begin(&world, TODAY - 60);
+            let mut one = exercise(&piece, 1);
+            if listed {
+                let own = world.repositories.list().remove(0).id;
+                one.origin = Some(Origin {
+                    repository: own,
+                    key: "0".to_owned(),
+                });
+            }
+            exercises::add(&prepared_in(&world), one).unwrap();
+            world.library().remove(&piece.id).unwrap();
+            let mut shown = offering(&world, true, cx);
+            shown.says_all(&["An exercise needs a piece you removed"]);
+            assert!(!shown.has("exercise-start") && shown.has("home-main"));
+            shown.says_all(&[if listed {
+                "Get it back"
+            } else {
+                "Add the file"
+            }]);
+            shown.click("exercise-1-gone-get");
+            shown.settle();
+            if listed {
+                assert!(shown.has("exercise-start"), "the piece is back");
+                assert!(!shown.has("exercise-1-gone"));
+            } else {
+                assert_eq!(shown.asked(), ["pieces None"]);
+                shown.click("exercise-1-gone-refuse");
+                assert!(!shown.has("exercise-1-gone"));
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn one_done_today_is_a_line_that_offers_it_again_until_it_is_hidden(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        let piece = begin(&world, TODAY - 60);
+        for (at, done) in [(1, TODAY - 2 * DAY), (2, TODAY)] {
+            let one = Exercise {
+                finished: Some(done * 1_000),
+                ..exercise(&piece, at)
+            };
+            exercises::add(&prepared_in(&world), one).unwrap();
+        }
+        days(&world, 0, cx);
+        let mut shown = offering(&world, true, cx);
+        shown.says_all(&["Exercise done today", "Carry on where you stopped"]);
+        shown.says_all(&[&format!(
+            "{}: bars 5 to 8, right hand, half speed, three times in a row without a mistake.",
+            piece.title
+        )]);
+        shown.click("exercise-again");
+        assert!(shown.asked()[0].starts_with("start"));
+        shown.click("exercise-hide");
+        shown.settle();
+        assert!(!shown.has("exercise-done"), "another day's is shown, or it");
+        let mut again = offering(&world, true, cx);
+        assert!(!again.has("exercise-done"), "it comes back");
+    }
+
+    #[gpui_kit::test]
+    fn exercises_that_cannot_be_read_leave_the_page_as_it_was(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        begin(&world, TODAY - 60);
+        let folder = prepared_in(&world);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(exercises::file(&folder), "{ not json").unwrap();
+        let mut shown = offering(&world, true, cx);
+        assert!(shown.has("home-main") && !shown.has("exercise-start"));
+    }
+
+    #[gpui_kit::test]
+    fn a_refusal_that_cannot_be_kept_does_not_hide_the_exercise(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        let piece = begin(&world, TODAY - 60);
+        prepare(&world, &piece, 1);
+        let mut shown = offering(&world, true, cx);
+        // A folder where the new file is written first: nobody can write there, whoever runs this.
+        let beside = format!("exercises.json.{}.tmp", std::process::id());
+        std::fs::create_dir(prepared_in(&world).join(beside)).unwrap();
+        shown.click("exercise-refuse");
+        shown.settle();
+        assert!(shown.has("exercise-start"), "it is lost to the player");
+    }
+
+    /// Everything at its longest: the page scrolls to its last control, which can be used.
+    #[gpui_kit::test]
+    fn the_page_scrolls_to_its_last_control_with_five_long_exercises(cx: &mut TestAppContext) {
+        let world = World::new();
+        publish(&world);
+        let piece = begin(&world, TODAY - 60);
+        for at in 1..=5 {
+            let one = Exercise {
+                why: "Slowly ".repeat(28),
+                ..exercise(&piece, at)
+            };
+            exercises::add(&prepared_in(&world), one).unwrap();
+        }
+        for size in SIZES {
+            let mut shown = offering(&world, true, cx);
+            shown.resize(size);
+            for id in ["hello-title", "exercise-why", "exercise-start"] {
+                assert!(shown.sees(id), "{id} at {size:?}");
+            }
+            shown.turn(-10_000.);
+            shown.settle();
+            assert!(shown.sees("home-level-5"), "at {size:?}");
+            shown.click("home-level-5");
+            assert_eq!(shown.asked(), ["pieces Some(5)"], "at {size:?}");
+        }
     }
 
     /// The piece the page goes on with.

@@ -28,6 +28,23 @@ Under it are your daily goal once you have played (below), the pieces you played
 levels. A piece opens its page on a click; a level, "All your pieces" and "All pieces, or a file of yours" open
 the page of the pieces.
 
+### An exercise prepared for you
+
+An **exercise** is a few bars of one of your pieces, with a hand, a speed, the music waiting or not, and a sentence
+that says why. It is prepared from the command line ([`docs/cli.md`](docs/cli.md#preparing-an-exercise)),
+by you or by another program, and then takes the large card: **Start the exercise** opens the piece on
+those bars, and carrying on where you stopped is one line under it. Where you stand in the piece does
+not change. The bars you choose to repeat by yourself while you play are not an exercise.
+
+- **No thanks** puts it aside for good, with **Undo** until you leave the page. To keep it for later, do nothing.
+- With several, the first prepared comes first; three are shown, and **Show 2 more** the others.
+- One that arrives while you look at the page is said at the bottom, and nothing moves; one that arrives
+  while you play waits for you on the home screen.
+- When its piece was removed, a line says so, with **Get it back** or **Add the file**.
+- Without a piano, you can listen to it, which does not start it.
+
+Without any exercise, none of this shows.
+
 ## The page of a piece
 
 A piece you click, there or in a list, opens on its page, which shows the bars that come next, how many
@@ -413,10 +430,11 @@ gamme pieces add song.musicxml   # adds a file to the library
 gamme settings set touch heavy   # changes one setting
 ```
 
-`gamme history`, `pieces`, `progress`, `sessions`, `goal`, `settings`, `repositories` and `midi` read what Gamme
+`gamme history`, `pieces`, `progress`, `sessions`, `exercises`, `goal`, `settings`, `repositories` and `midi` read what Gamme
 knows, as text or as JSON, and change nothing. Others do from a terminal what the window does, but for the
 playing, even while it is open: add, download, update and remove pieces, add, check and remove repositories,
-change the settings and the daily goal, erase recorded sessions. [`docs/cli.md`](docs/cli.md) describes them all.
+change the settings and the daily goal, erase recorded sessions. `gamme exercises prepare` prepares an exercise
+for the home screen. [`docs/cli.md`](docs/cli.md) describes them all.
 
 The first piece opened unpacks Verovio's music fonts (about 1.3 MB) into `$XDG_CACHE_HOME/gamme`
 (`~/.cache/gamme`), once.

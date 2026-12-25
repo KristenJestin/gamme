@@ -77,6 +77,9 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `when.rs` | A moment as those commands take it (a date, a time, ms since the epoch) and say it |
 | `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help, the settings, the connection of a piano and About; the window's toasts |
 | `home.rs` | The home screen (design §8.1): one piece and one button, by what the library holds and whether a piano is there; the notice without one, the daily goal, the pieces played last, the levels; the update's button (Help goes in a "⋯" menu while one is offered) |
+| `exercises.rs` | The exercises prepared for the player (bars of a piece, a hand, a speed, the wait, why), kept in `$XDG_DATA_HOME/gamme/exercises`, changed in their turn among every window and command; what cannot be read of them is never lost. The word "exercise" on screen is for these alone |
+| `offers.rs` | Those exercises as the window knows them: their file looked at each second, what the player does of one shown at once, then written |
+| `exercise_card.rs` | What the home screen shows of them: which ones, the words of the main card, its bars, the rows of the others, the lines under it |
 | `pieces_page.rs` | "Choose a piece": the pieces by level, then the player's own, the last played first; adding a file (its dialog, the picker, a drop), keeping a level or all of Gamme's pieces here; a restart waits for its imports and the downloads |
 | `listening.rs` | A piece heard from its list, the page staying: read and played off the main thread, one at a time, downloaded first when it is not here, silenced as its row or the page goes; it writes nothing (no run, star, time or session) |
 | `piece_list.rs` | The pieces as the pages list them, each once in a list, with what was done of it in words; what a click on one does; the card in two columns that makes and draws only those in view, waiting to be in the kit |

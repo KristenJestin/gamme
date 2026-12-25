@@ -362,6 +362,184 @@ fn the_sessions_of_a_piece_or_all_are_erased_once_yes_is_said() {
     assert_eq!(home.has(STUDY), (true, true, false));
 }
 
+/// Eight bars; the left hand rests from the fifth on.
+const BARS: &[u8] = include_bytes!("fixtures/notes-to-read.musicxml");
+
+impl Home {
+    /// The piece [`SONG`], with the bars of [`BARS`].
+    fn with_bars(&self) {
+        self.piece(SONG, "Little Song", Value::Null);
+        self.write(&format!("data/gamme/library/{SONG}/score.musicxml"), BARS);
+    }
+
+    fn exercises(&self) -> PathBuf {
+        self.path("data/gamme/exercises/exercises.json")
+    }
+}
+
+/// An exercise on [`SONG`], but for what `change` puts in the place of an option's value.
+fn exercise<'a>(change: &[(&str, &'a str)]) -> Vec<&'a str> {
+    let mut args = vec!["exercises", "prepare", SONG];
+    for (option, value) in [
+        ("--bars", "2-4"),
+        ("--hands", "left"),
+        ("--speed", "75"),
+        ("--why", "The thumb comes late."),
+    ] {
+        let changed = change.iter().find(|(of, _)| *of == option);
+        args.extend([option, changed.map_or(value, |(_, value)| *value)]);
+    }
+    args
+}
+
+#[test]
+fn an_exercise_is_prepared_read_and_taken_back() {
+    let home = Home::new();
+    home.with_bars();
+    assert_eq!(home.json(&["exercises"], 0)["exercises"], json!([]));
+    let told = home.json(&exercise(&[]), 0)["exercise"].clone();
+    let id = told["exercise"].as_str().unwrap();
+    let mut wanted = json!({
+        "exercise": id, "piece": SONG, "title": "Little Song", "piece_here": true,
+        "first_bar": "2", "last_bar": "4", "hands": "left", "speed": 75, "wait": false,
+        "why": "The thumb comes late.", "state": "waiting", "prepared": told["prepared"],
+        "started": null, "finished": null, "put_aside": null, "sessions": [],
+    });
+    assert_eq!(told, wanted);
+    let waits = [exercise(&[("--bars", "3")]), vec!["--wait"]].concat();
+    let second = home.json(&waits, 0)["exercise"].clone();
+    assert_eq!(
+        (&second["wait"], &second["last_bar"]),
+        (&json!(true), &json!("3"))
+    );
+    let all = home.json(&["exercises"], 0);
+    assert_eq!(all["exercises"], json!([wanted, second]));
+
+    // What came of it is told, and its piece removed since.
+    let mut file = home.read("data/gamme/exercises/exercises.json");
+    let session = format!("{SONG}/1767225600000-1-0");
+    let one = &mut file["exercises"][0];
+    (one["started"], one["finished"]) = (json!(1_767_225_600_000u64), json!(1_767_225_660_000u64));
+    one["sessions"] = json!([session]);
+    home.write("data/gamme/exercises/exercises.json", file.to_string());
+    home.json(&["pieces", "remove", SONG, "--yes"], 0);
+    (wanted["started"], wanted["finished"]) =
+        (json!(1_767_225_600_000u64), json!(1_767_225_660_000u64));
+    (wanted["sessions"], wanted["state"]) = (json!([session]), json!("finished"));
+    wanted["piece_here"] = json!(false);
+    assert_eq!(home.json(&["exercises", "show", id], 0)["exercise"], wanted);
+    let text = home.run(&["exercises", "show", id]).out;
+    for words in [
+        "Bars 2 to 4, left hand, 75 % speed",
+        "Finished 2026-01-01",
+        &session,
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+
+    home.refuses(
+        &["exercises", "remove", id],
+        2,
+        &["Take back", "sessions", "--yes"],
+    );
+    let told = home.json(&["exercises", "remove", id, "--yes"], 0);
+    assert_eq!(told["removed"]["exercise"], id);
+    assert_eq!(
+        home.json(&["exercises"], 0)["exercises"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    for args in [
+        &["exercises", "remove", id, "--yes"][..],
+        &["exercises", "show", id],
+    ] {
+        home.refuses(args, 1, &["there is no exercise"]);
+    }
+}
+
+#[test]
+fn an_exercise_that_cannot_be_played_is_refused() {
+    let home = Home::new();
+    home.with_bars();
+    // The resources of the engraver are written once, whatever comes of the exercise.
+    home.run(&exercise(&[("--bars", "40")]));
+    let long = "a".repeat(201);
+    for (option, value, code, words) in [
+        ("--bars", "6-9", 1, ["no bars 6 to 9", "from 1 to 8"]),
+        ("--bars", "0-2", 1, ["no bars 0 to 2", "from 1 to 8"]),
+        ("--bars", "4-2", 1, ["no bars 4 to 2", "from 1 to 8"]),
+        ("--bars", "5-6", 1, ["the left hand", "nothing to play"]),
+        ("--bars", "-", 2, ["--bars", "5-8"]),
+        ("--speed", "0", 2, ["25, 50, 75 or 100", "not 0"]),
+        ("--speed", "900", 2, ["25, 50, 75 or 100", "not 900"]),
+        ("--hands", "feet", 2, ["right, left or both", "not feet"]),
+        ("--why", long.as_str(), 2, ["200", "201"]),
+        ("--why", " ", 2, ["--why", "sentence"]),
+    ] {
+        home.refuses(&exercise(&[(option, value)]), code, &words);
+    }
+    let mut unknown = exercise(&[]);
+    unknown[2] = STUDY;
+    home.refuses(&unknown, 1, &["there is no piece"]);
+    for option in [3, 5, 7, 9] {
+        let mut args = exercise(&[]);
+        let missing = args[option];
+        args.drain(option..option + 2);
+        home.refuses(&args, 2, &["needs", missing]);
+    }
+    assert!(!home.exercises().exists());
+}
+
+#[test]
+fn a_reason_is_kept_as_plain_text_and_does_nothing_to_the_terminal() {
+    let home = Home::new();
+    home.with_bars();
+    let why = "See\n<b>https://example.org</b>\u{1b}[2J now";
+    let told = home.json(&exercise(&[("--why", why)]), 0);
+    let kept = "See <b>https://example.org</b> [2J now";
+    assert_eq!(told["exercise"]["why"], kept);
+    let id = told["exercise"]["exercise"].as_str().unwrap();
+    let said = home.run(&["exercises", "show", id]).out;
+    assert!(said.contains(kept) && !said.contains('\u{1b}'), "{said:?}");
+}
+
+#[test]
+fn exercises_that_cannot_be_read_or_are_a_newer_gamme_s_stay_as_they_are() {
+    let home = Home::new();
+    home.with_bars();
+    home.json(&exercise(&[]), 0);
+    let good = fs::read_to_string(home.exercises()).unwrap();
+    let file = "data/gamme/exercises/exercises.json";
+    home.write(file, "{ not json");
+    home.refuses(&exercise(&[]), 1, &["not kept", "exercises.json"]);
+    home.refuses(&["exercises"], 1, &["exercises.json"]);
+    home.write(file, good.replace("\"version\": 1", "\"version\": 2"));
+    home.refuses(&exercise(&[]), 1, &["not kept", "newer Gamme"]);
+    let told = home.run(&["exercises", "--json"]);
+    assert_eq!(told.code, Some(0));
+    assert!(told.err.contains("newer Gamme"), "{}", told.err);
+    let told: Value = serde_json::from_str(&told.out).unwrap();
+    assert_eq!(told["exercises"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn an_exercise_that_cannot_be_kept_is_a_failure_that_is_said() {
+    let home = Home::new();
+    home.with_bars();
+    // A file where the folder should be: nobody can write in it, whoever runs the tests.
+    home.write("data/gamme/exercises", "");
+    let said = home.run(&exercise(&[]));
+    assert_eq!(said.code, Some(1), "{}", said.err);
+    assert!(
+        said.err.contains("the exercise was not kept"),
+        "{}",
+        said.err
+    );
+    assert_eq!(said.out, "");
+}
+
 #[test]
 fn a_folder_that_cannot_be_written_is_said() {
     let home = Home::new();
@@ -394,6 +572,11 @@ fn a_wrong_use_changes_nothing() {
         &["goal", "set"],
         &["sessions", "erase", "--yes"],
         &["sessions", "erase", SONG, "--all", "--yes"],
+        &["exercises", "prepare"],
+        &["exercises", "remove", "--yes"],
+        &["exercises", "remove", "1", "--bars", "1", "--yes"],
+        &["pieces", "remove", SONG, "--wait", "--yes"],
+        &["exercises", "show"],
     ] {
         home.refuses(args, 2, &["--help"]);
     }

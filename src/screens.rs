@@ -31,6 +31,7 @@ use crate::library::Piece;
 use crate::listening::Output;
 use crate::midi_in::MidiIn;
 use crate::midi_out::{Alsa, Ports};
+use crate::offers::{self, Offers};
 use crate::piano_here::{self, PianoHere};
 use crate::piece_page::{self, PiecePage};
 use crate::pieces_page::{self, PiecesPage};
@@ -44,7 +45,7 @@ use crate::soundfont::Font;
 use crate::update::Here;
 use crate::updates::Updates;
 use crate::way::Way;
-use crate::{config, effects, paths};
+use crate::{config, effects, exercises, paths};
 
 enum Screen {
     Home,
@@ -140,7 +141,7 @@ pub struct Screens {
     updates: Entity<Updates>,
     /// Where the settings are kept.
     folders: Folders,
-    _asked: [Subscription; 12],
+    _asked: [Subscription; 13],
 }
 
 impl Screens {
@@ -167,6 +168,8 @@ impl Screens {
         let listening = move || keyboard.listening_to_any();
         let daily = cx.new(|cx| Daily::new(Store::open(), Clock::local(), listening, cx));
         daily::share(daily, cx);
+        let offers = cx.new(|cx| Offers::new(exercises::folder(), cx));
+        offers::share(offers, cx);
         let mut screens = Self::with(shelf, updates, ports, midi_in, window, cx);
         settings_watch::start(&screens.folders, cx);
         if let Some(opening) = opening {
@@ -202,6 +205,13 @@ impl Screens {
             window,
             |this, _, home::CarryOn(piece), window, cx| {
                 this.play_piece(piece, Way::Guide, 0., window, cx);
+            },
+        );
+        let start_exercise = cx.subscribe_in(
+            &home,
+            window,
+            |this, _, home::StartExercise(piece, way), window, cx| {
+                this.play_piece(piece, *way, 0., window, cx);
             },
         );
         let open_pieces = cx.subscribe_in(
@@ -255,6 +265,7 @@ impl Screens {
                 play,
                 listen,
                 carry_on,
+                start_exercise,
                 open_pieces,
                 open_yours,
                 import,
@@ -743,8 +754,12 @@ mod tests {
     };
 
     use super::{Screen, Screens};
+    use crate::exercises::testing::exercise;
+    use crate::exercises::{self, Exercise};
     use crate::midi_in::MidiIn;
     use crate::midi_out::testing::FakePorts;
+    use crate::offers::{self, Offers};
+    use crate::practice::Playing;
     use crate::repositories::OWN;
     use crate::repositories::testing::{World, score};
     use crate::settings::Folders;
@@ -754,6 +769,7 @@ mod tests {
     use crate::update::Here;
     use crate::update::testing::Fake;
     use crate::updates::Updates;
+    use crate::way::Way;
     use crate::{appearance, config, effects, paths, settings_watch, theme};
 
     /// The window on its home screen, on a library with nothing in it, as high as its pages: their
@@ -1245,6 +1261,64 @@ mod tests {
             }
             assert_eq!(shows(cx), "home-settings");
         }
+    }
+
+    #[gpui_kit::test]
+    fn an_exercise_opens_its_piece_with_its_bars_and_one_that_arrives_waits_at_home(
+        cx: &mut TestAppContext,
+    ) {
+        if !at_home("an_exercise_opens_its_piece_with_its_bars_and_one_that_arrives_waits_at_home")
+        {
+            return;
+        }
+        let (world, id) = world_with_a_piece();
+        let piece = world.library().piece(&id).unwrap();
+        let folder = world.home.path().join("data/gamme/exercises");
+        let one = Exercise {
+            first_bar: "2".to_owned(),
+            last_bar: "4".to_owned(),
+            measures: (1, 3),
+            hands: Playing::Left,
+            speed: 75,
+            wait: false,
+            ..exercise(&piece, 1)
+        };
+        let set = one.set();
+        exercises::add(&folder, one).unwrap();
+        let offers = cx.new(|cx| Offers::new(Some(folder.clone()), cx));
+        cx.update(|cx| offers::share(offers, cx));
+        let (screens, cx) = screens(&world, &["Stage Keys"], cx);
+        click_settled(cx, "exercise-start");
+        assert_eq!(shows(cx), "play-back");
+        let way = screens.read_with(cx, |screens, cx| match &screens.screen {
+            Screen::Play { screen, .. } => screen.read(cx).opening().way,
+            _ => None,
+        });
+        assert_eq!(way, Some(Way::Exercise(set)));
+        let since = Instant::now();
+        while !cx.update(|window, _| window.try_find("transport-speed").is_some()) {
+            assert!(since.elapsed() < Duration::from_secs(60), "it never opened");
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        let said = |cx: &mut VisualTestContext| {
+            ["play-sentence", "play-line", "transport-speed"].map(|id| label(cx, id))
+        };
+        let before = said(cx);
+        assert!(before[0].contains("bars 2 to 4"), "{before:?}");
+        assert!(before[1].contains("left hand"), "{before:?}");
+        assert!(before[2].contains("75"), "{before:?}");
+
+        // Nothing of the play screen is another for one that arrives.
+        exercises::add(&folder, exercise(&piece, 2)).unwrap();
+        for _ in 0..3 {
+            a_look(cx);
+        }
+        assert_eq!(said(cx), before);
+        assert!(cx.update(|window, _| window.try_find("exercise-arrived").is_none()));
+        click(cx, "play-back");
+        a_look(cx);
+        assert_eq!(label(cx, "hello-title"), "Two exercises are ready for you");
     }
 
     #[gpui_kit::test]

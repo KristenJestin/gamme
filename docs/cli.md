@@ -18,6 +18,8 @@ asked of the network. They can run while Gamme is open, and it never waits for t
 | `gamme progress show <piece>` | Its stars, best scores, parts learned, steps passed and runs | `gamme progress show 0123456789abcdef01234567` |
 | `gamme sessions` | The recorded sessions, the oldest first | `gamme sessions --piece 0123456789abcdef01234567 --since 2026-01-31` |
 | `gamme sessions show <session>` | One session summed up by bar and by hand; `--notes` adds each note | `gamme sessions show 0123456789abcdef01234567/1767200000000-77-0 --notes` |
+| `gamme exercises` | The exercises prepared for the player, in the order they were prepared, and what became of each | `gamme exercises --json` |
+| `gamme exercises show <exercise>` | One of them | `gamme exercises show 1767200000000` |
 | `gamme goal` | The daily goal, today, the streak and the week | `gamme goal` |
 | `gamme settings` | The settings | `gamme settings --json` |
 | `gamme repositories` | Gamme's own repository, then those added | `gamme repositories` |
@@ -26,7 +28,7 @@ asked of the network. They can run while Gamme is open, and it never waits for t
 - `<piece>` is what `gamme pieces` names a piece by: its id in the library (24 hex digits), or
   `<repository>/<key>` for one a list has. A piece removed since is still known by its id where its
   progress or its sessions are asked for.
-- `<session>` is what `gamme sessions` names it by.
+- `<session>` is what `gamme sessions` names it by, `<exercise>` what `gamme exercises` does.
 - `--since` takes a date (`2026-01-31`, from its first moment), a date and a time (`2026-01-31T18:05`,
   seconds if any), or ms since the epoch, as the JSON gives them. A time is the computer's own unless
   it ends with `Z` or `+01:00`. See [Catching up](#catching-up).
@@ -203,6 +205,26 @@ The same keys, and:
 - A note has the keys of [`sessions.md`](sessions.md) (`at`, `key`, `velocity`, `measure`, `run`,
   `pass`, `ms`, `hand`, `grade`, `offset`), `null` or 0 where the file leaves them out, and `bar`.
 
+### `gamme exercises`: `exercises`
+
+A list of what `gamme exercises show` gives, as `exercise`:
+
+| Key | What it is |
+|---|---|
+| `exercise` | What the commands name it by |
+| `piece`, `title` | The id of its piece, and its title when the exercise was prepared |
+| `piece_here` | Whether the piece is in the library still |
+| `first_bar`, `last_bar` | As the score prints them |
+| `hands` | `right`, `left`, `both` |
+| `speed` | In percent |
+| `wait` | Whether the music waits for each note |
+| `why` | The sentence the player reads |
+| `state` | `waiting`; `started`, opened and still offered; `finished`; `put_aside`, when the player does not want it |
+| `prepared`, `started`, `finished`, `put_aside` | When, `null` for what did not happen |
+| `sessions` | Those it was played in, as `gamme sessions` names them |
+
+All those that wait are kept, and the last 200 that are over.
+
 ### `gamme goal`: `goal`
 
 | Key | What it is |
@@ -263,6 +285,8 @@ does, with the same checks: the same files refused, the same public `https` addr
 | `gamme repositories remove <repository>` | Removes a repository. Its downloaded pieces stay; `--with-pieces` removes them, `--with-progress` them and all that was learned and recorded of them | `gamme repositories remove 0123456789abcdef01234567 --with-pieces` |
 | `gamme settings set <setting> <value>` | Changes one setting | `gamme settings set touch heavy` |
 | `gamme goal set <minutes>`, `gamme goal off` | Sets the daily goal (5, 10, 15, 20 or 30), or turns it off | `gamme goal set 15` |
+| `gamme exercises prepare <piece> --bars <first>-<last> --hands <hands> --speed <percent> [--wait] --why <sentence>` | Prepares an exercise, which the home page offers. See [below](#preparing-an-exercise) | `gamme exercises prepare 0123456789abcdef01234567 --bars 5-8 --hands right --speed 50 --wait --why "One hand alone, slowly."` |
+| `gamme exercises remove <exercise>` | Takes one back, with what became of it; the progress and the sessions stay | `gamme exercises remove 1767200000000` |
 | `gamme sessions erase <piece>`, `gamme sessions erase --all` | Erases the sessions recorded of a piece, or of all; the stars, the scores and the progress stay | `gamme sessions erase 0123456789abcdef01234567` |
 
 - **What removes or erases asks first**, and says what goes and what stays. `--yes` answers. Without a
@@ -276,6 +300,27 @@ does, with the same checks: the same files refused, the same public `https` addr
   `check`): what was done is given, and what failed too.
 - **Exit codes**: 0 done, or nothing to do; 1 when something failed, even one of several (a file that is no
   score, a list that does not answer, a folder that cannot be written); 2 wrong use, and nothing was changed.
+
+### Preparing an exercise
+
+The exercise takes the main card of the home page, and the player starts it when they like, or says "No
+thanks". A window that is open says that it is there, and moves nothing; one that plays a piece shows nothing
+before it is back at the home page. One that is closed offers it at its next start.
+
+- `<piece>` is one of the library: one that is only in a list is downloaded first (`gamme pieces download`).
+- `--bars` are the first and the last bar, as the score numbers them (`5-8`), or one alone (`5`). Where a
+  repeat plays bars again, they are played once.
+- `--hands` is `right`, `left` or `both`; `--speed` is 25, 50, 75 or 100, in percent.
+- `--wait` has the music wait for each note. Without it, the music keeps going.
+- `--why` is a sentence of 200 characters at most, shown to the player as it is: plain text, on one line, never
+  a link nor formatting.
+
+Bars the piece does not have, or where that hand has nothing to play, are refused, with exit code 1. At most 50
+exercises wait at once. The score is engraved to know its bars: that takes a moment, and writes
+Verovio's resources in Gamme's cache folder the first time.
+
+The exercises are one file, `$XDG_DATA_HOME/gamme/exercises/exercises.json`. One that cannot be read, or that
+a newer Gamme wrote, is left as it is: the command says so, and nothing is prepared.
 
 ### The settings
 
@@ -309,4 +354,6 @@ refused with those there are.
 | `repositories remove` | `removed`: `repository`, `name`, `downloaded` (how many of its pieces were here), `pieces_kept`, `progress_kept` |
 | `settings set` | `setting`: `name`, `value` as `gamme settings` gives it, and `waits_for_open_piece`, whether a piece that is open takes it only once it is opened again or come back to |
 | `goal set`, `goal off` | `goal`, as `gamme goal` |
+| `exercises prepare` | `exercise`, with the keys of `gamme exercises` |
+| `exercises remove` | `removed`: `exercise`, `piece`, `title` |
 | `sessions erase` | `erased`: `pieces`, the ids of those whose sessions are erased |
