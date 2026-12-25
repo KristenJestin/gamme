@@ -12137,7 +12137,12 @@ mod tests {
     /// Three staves, which leave too little to the keyboard in the lower windows.
     #[gpui_kit::test]
     fn a_tall_score_keeps_its_size_whatever_is_said_and_wherever_it_is(cx: &mut TestAppContext) {
-        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        dressed(cx);
+        let home = tempfile::tempdir().unwrap();
+        let library = Library::at(home.path().join("library"));
+        library.import(&fixture("three-staves.musicxml")).unwrap();
+        // An output that opens: why there is none is said in a line the falling notes make room for.
+        let mut table = Table::reopen_on(cx, home, Arc::new(Deviceless::default()));
         for (width, height) in SIZES {
             table.resize(width, height);
             table.click("play-guide");
@@ -12149,7 +12154,10 @@ mod tests {
                     "{what}, {width}x{height}: {line:?} in {view:?}"
                 );
                 let notes = table.bounds("play-notes").size.height;
-                assert!(notes >= px(NOTES_LEAST), "{what}, {width}x{height}");
+                assert!(
+                    notes >= px(NOTES_LEAST),
+                    "{what}, {width}x{height}: {notes:?}"
+                );
                 (view.size, table.bounds(("score-page", 0_usize)).size)
             };
             size(&mut table, "guided");
@@ -12164,6 +12172,7 @@ mod tests {
             assert_eq!(size(&mut table, "repeating"), before);
             table.press("l");
             table.press("space");
+            table.sounds();
             table.go_to(3. * MEASURE);
             table.settle();
             assert_eq!(size(&mut table, "playing"), before);
