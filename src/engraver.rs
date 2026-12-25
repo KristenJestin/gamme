@@ -1203,7 +1203,8 @@ mod tests {
 
     /// What the checks of a score may take, and its engraving as much, in seconds of the processor's
     /// work: the time that passes also counts the other tests, and a busy machine ended a score that
-    /// was only waiting for its turn (#359).
+    /// was only waiting for its turn (#359). Measured in CI, the longest that is let through takes 5 s
+    /// of it alone and 8 s beside as many others as there may be, when 41 s pass.
     const MOST_WORK: u64 = 20;
 
     /// How long a score may take when it does nothing: no measure of its work.
@@ -2321,8 +2322,7 @@ mod tests {
     }
 
     /// Links deep under elements of many attributes, none of which leads anywhere. As many as take a
-    /// third of the time given on a busy machine, and three times it were the names above each of them
-    /// looked for again.
+    /// tenth of [`MOST_WORK`] at most, and twice it were the names above each of them looked for again.
     #[test]
     fn links_to_nothing_are_read_at_once() {
         let attributes: String = (0..900).map(|n| format!(" a{n}=\"\"")).collect();
