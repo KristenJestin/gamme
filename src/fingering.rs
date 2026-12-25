@@ -1651,6 +1651,50 @@ mod tests {
         assert!(changed.is_empty(), "fingers changed: {changed:#?}");
     }
 
+    /// Throwaway: what each published piece plays, to weigh prices without the engraver.
+    #[test]
+    fn the_notes_of_the_published_pieces_are_said() {
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let mut out = std::io::stderr();
+        let mut names: Vec<String> = std::fs::read_dir(here("pieces/scores"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        for name in names {
+            let measured = TUNED_ON.contains(&&*name) || KEPT_APART.contains(&&*name);
+            let score = published_score(&name);
+            for times in [1., 0.5, 0.8, 1.5, 2.] {
+                if times != 1. && !(measured && score.contains("tempo=\"")) {
+                    continue;
+                }
+                let score = match times == 1. {
+                    true => score.clone(),
+                    false => at_tempo(&score, times),
+                };
+                let timeline = played(&engraver, score);
+                let hidden = suggested(timeline.notes());
+                for (part, notes) in timeline.notes().chunks(100).enumerate() {
+                    let mut line = format!("NOTES {name} {times}");
+                    for (index, note) in notes.iter().enumerate() {
+                        let number = hidden.finger(part * 100 + index).map_or(0, Finger::number);
+                        line += &format!(
+                            " {},{:.4},{:.4},{},{},{},{number}",
+                            note.key,
+                            note.on_ms,
+                            note.off_ms,
+                            u8::from(note.hand == Hand::Left),
+                            note.element.map_or(-1, i64::from),
+                            timeline.finger(note).unwrap_or(0),
+                        );
+                    }
+                    writeln!(out, "{line}").unwrap();
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_fingers_the_published_pieces_write_are_found_as_often_as_before() {
         let cache = tempfile::tempdir().unwrap();
