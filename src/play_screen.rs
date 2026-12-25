@@ -922,7 +922,7 @@ pub struct PlayScreen {
     hands_task: Task<()>,
     hands_board: Rc<Cell<Option<Board>>>,
     hands_over: Option<HandsOver>,
-    /// What the last frame of the falling notes worked out.
+    /// Where the last frame of the falling notes wrote the fingers.
     worked: falling::Worked,
     /// The number of the save that writes the practice the library was given last.
     kept: Arc<Kept<u64>>,
@@ -7630,25 +7630,25 @@ mod tests {
         table.press("space");
         table.tick();
         let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
+        if !wait {
+            // Else the notes come down between two keys, and those around are others.
+            table.clock().hold_time();
+        }
         let mut hands = 0;
         for (at, chord) in timeline.notes().chunks(8).enumerate().take(5) {
             table.go_to(chord[0].on_ms);
-            if at == 0 {
-                chord.iter().for_each(|note| table.strike(note.key));
-                continue;
-            }
             // Until the hands are there, their poses worked out.
             table.settle();
             table.settle();
             let (last, others) = chord.split_last().unwrap();
-            falling::work_done();
+            let first = falling::work_done();
+            assert!(first.fingers > 0, "no finger before the chord {at}");
             hand_view::testing::poses_worked();
             for note in others {
                 table.strike(note.key);
                 table.cx.run_until_parked();
                 let once = falling::Work {
                     paints: 1,
-                    outlines: 0,
                     fingers: 0,
                 };
                 let key = format!("the key {} of the chord {at}", note.key);
@@ -7671,12 +7671,12 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_key_works_out_neither_the_hands_nor_the_fingers_again(cx: &mut TestAppContext) {
+    fn a_key_works_out_no_pose_nor_finger_s_place_again(cx: &mut TestAppContext) {
         work_of_the_keys(cx, false);
     }
 
     #[gpui_kit::test]
-    fn a_key_waited_for_works_out_neither_the_hands_nor_the_fingers_again(cx: &mut TestAppContext) {
+    fn a_key_waited_for_works_out_no_pose_nor_finger_s_place_again(cx: &mut TestAppContext) {
         work_of_the_keys(cx, true);
     }
 

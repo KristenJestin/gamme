@@ -45,14 +45,17 @@ const QUICK_MS: f64 = 40.;
 
 /// The silence before a note from which the hand rests ([`rests`]): as a share of the time since the
 /// strike before, or of the note when it is shorter, down to [`REST_AT_LEAST`] of that time. A quarter
-/// rest after a dotted half is one, but before a note of more than three beats, and the third of a beat
-/// in a triplet.
-const REST: f64 = 0.3;
+/// rest after a dotted half is one, before a note of any length, and the third of a beat in a triplet.
+const REST: f64 = 0.24;
 const REST_AT_LEAST: f64 = 0.2;
 
-/// How many times longer than the silences beside it a rest is: a line of detached notes has none, nor
-/// has a lone note between two silences as long.
+/// How many times longer than the silences beside it a rest is, or the two around a lone note than those
+/// beside them: a line of detached notes has none.
 const STANDS_OUT: f64 = 1.5;
+
+/// How many times longer than the steps beside them the two around a lone note are, from a strike to the
+/// next: rests come on top of the notes, two detached notes in a line take nothing from its beat.
+const SPACED_OUT: f64 = 1.2;
 
 /// The widest a chord may be, in white keys from its first to its last: a tenth, and a black key more.
 const WIDEST: f64 = 9.5;
@@ -85,6 +88,8 @@ mod price {
     /// Two black keys side by side, one after the other, by the thumb and another finger or by one
     /// finger: two of the other four lie on them.
     pub const SIDE_BY_SIDE: f64 = 3.;
+    /// The thumb passed under a finger, or a finger over it, from a black key to another.
+    pub const CROSSED_ON_BLACK: f64 = 3.;
     /// What two fingers cost: in a line, from a chord to the next, and in one chord.
     pub const IN_LINE: f64 = 0.8;
     pub const FROM_CHORD: f64 = 0.05;
@@ -358,6 +363,8 @@ fn rests(notes: &[Note], moments: &[Vec<usize>]) -> Vec<bool> {
     let mut before = 0.;
     // The silence before each, and whether it is long enough.
     let mut silences: Vec<(f64, bool)> = Vec::with_capacity(moments.len());
+    // The time since the strike before each, which says nothing for the first.
+    let mut steps = Vec::with_capacity(moments.len());
     for moment in moments {
         let on_ms = notes[moment[0]].on_ms;
         let off_ms = moment
@@ -369,6 +376,7 @@ fn rests(notes: &[Note], moments: &[Vec<usize>]) -> Vec<bool> {
         let at_ms = if is_quick { off_ms } else { on_ms };
         let silence = (at_ms - released).max(0.);
         let step = at_ms - before;
+        steps.push(step);
         let beside = match is_quick {
             true => step,
             false => (off_ms - on_ms).clamp(step * REST_AT_LEAST / REST, step),
@@ -381,6 +389,19 @@ fn rests(notes: &[Note], moments: &[Vec<usize>]) -> Vec<bool> {
         before = on_ms;
     }
     let silence = |index: usize| silences.get(index).map_or(0., |silence| silence.0);
+    // Whether a note is alone between two rests, notes played on before them and after them. Not the
+    // second of a hand nor the last but one: nothing tells them from detached notes.
+    let is_alone = |index: usize| {
+        if index < 2 || index + 2 >= silences.len() {
+            return false;
+        }
+        let around = silence(index).min(silence(index + 1));
+        let spaced = f64::min(steps[index], steps[index + 1]);
+        silences[index].1
+            && silences[index + 1].1
+            && around >= STANDS_OUT * silence(index - 1).max(silence(index + 2))
+            && spaced >= SPACED_OUT * f64::max(steps[index - 1], steps[index + 2])
+    };
     (0..silences.len())
         .map(|index| {
             let (own, long) = silences[index];
@@ -388,7 +409,8 @@ fn rests(notes: &[Note], moments: &[Vec<usize>]) -> Vec<bool> {
                 0 => 0.,
                 _ => silence(index - 1).max(silence(index + 1)),
             };
-            long && own >= STANDS_OUT * beside
+            // No silence is before the first.
+            long && (own >= STANDS_OUT * beside || is_alone(index) || is_alone(index - 1))
         })
         .collect()
 }
@@ -562,6 +584,17 @@ fn side_by_side(from: (&Key, usize), to: (&Key, usize)) -> f64 {
     let is_at_ease = first != second && first != 0 && second != 0;
     match beside && !is_at_ease {
         true => price::SIDE_BY_SIDE,
+        false => 0.,
+    }
+}
+
+/// What it costs on top to cross the thumb and another finger `from` a black key `to` another.
+fn crossed_on_black(from: (&Key, usize), to: (&Key, usize)) -> f64 {
+    let ((from, first), (to, second)) = (from, to);
+    let by_thumb = first != second && (first == 0 || second == 0);
+    let crossed = from.pitch != to.pitch && (from.pitch < to.pitch) != (first < second);
+    match by_thumb && crossed && is_black(from.key) && is_black(to.key) {
+        true => price::CROSSED_ON_BLACK,
         false => 0.,
     }
 }
@@ -756,6 +789,7 @@ impl<'a> Come<'a> {
                     if to.struck {
                         cost += pair(first, second, to.pitch - from.pitch, false);
                         cost += side_by_side((from, first), (to, second));
+                        cost += crossed_on_black((from, first), (to, second));
                         pairs += 1;
                     } else if from.key == to.key && first != second {
                         changed += price::HELD_CHANGED;
@@ -1251,6 +1285,48 @@ mod tests {
         assert_eq!(said(&suggested(&notes)), "121345");
     }
 
+    /// Notes held for so many beats of half a second, each after a silence of so many.
+    fn with_silences(keys: &[u8], beats: &[(f64, f64)]) -> Vec<Note> {
+        let mut notes = melody(Hand::Right, keys);
+        let mut at = 0.;
+        for (note, (silent, held)) in notes.iter_mut().zip(beats) {
+            note.on_ms = at + silent * 500.;
+            note.off_ms = note.on_ms + held * 500.;
+            at = note.off_ms;
+        }
+        notes
+    }
+
+    #[test]
+    fn a_quarter_rest_after_a_dotted_half_is_one_before_a_whole_note() {
+        let beats = [(0., 1.), (0., 1.), (0., 3.), (1., 4.), (0., 1.), (0., 1.)];
+        let notes = with_silences(&[60, 62, 64, 72, 74, 76], &beats);
+        for times in [0.5, 1., 2.] {
+            let fingers = said(&suggested(&slower(&notes, times)));
+            assert_eq!(fingers, "123123", "{times} as slow");
+        }
+    }
+
+    #[test]
+    fn a_hand_rests_on_either_side_of_a_lone_note() {
+        let mut beats = [(0., 1.); 7];
+        (beats[3].0, beats[4].0) = (1., 1.);
+        let notes = with_silences(&[60, 62, 64, 72, 60, 62, 64], &beats);
+        for times in [0.5, 1., 2.] {
+            let fingers = said(&suggested(&slower(&notes, times)));
+            // 1, 2, 1, 5 when the hand cannot leave the E freely.
+            assert_eq!(fingers, "1233123", "{times} as slow");
+        }
+    }
+
+    #[test]
+    fn two_detached_notes_in_a_line_are_no_rests() {
+        let mut beats = [(0., 1.); 9];
+        (beats[2], beats[3], beats[4]) = ((0., 0.5), (0.5, 0.5), (0.5, 1.));
+        let notes = with_silences(&[67, 65, 64, 62, 60, 62, 64, 65, 67], &beats);
+        assert_eq!(said(&suggested(&notes)), "543212345");
+    }
+
     #[test]
     fn detached_notes_have_the_fingers_of_a_line() {
         for share in [0.4, 0.5, 0.75] {
@@ -1409,11 +1485,27 @@ mod tests {
         assert_eq!(said(&fingering), "54321");
     }
 
-    /// E flat, B flat, G, B flat, twice: 1, 5, 3, 5 is played too, what is held here is the price.
+    /// The three neighbours of C sharp, F sharp, G sharp, A sharp, D sharp, and of B, F sharp, G sharp,
+    /// A sharp: which finger takes the leap beside them is not held here.
     #[test]
-    fn the_little_finger_leaves_a_black_key_to_the_fourth() {
+    fn the_thumb_keeps_off_three_black_keys_beside_a_wide_leap() {
+        let right = said(&suggested(&melody(Hand::Right, &[61, 66, 68, 70, 75])));
+        assert_eq!(&right[1..4], "234", "the right hand's {right}");
+    }
+
+    #[test]
+    fn the_left_thumb_keeps_off_three_black_keys_after_a_wide_leap() {
+        let left = said(&suggested(&melody(Hand::Left, &[59, 66, 68, 70])));
+        assert_eq!(&left[1..], "432", "the left hand's {left}");
+    }
+
+    /// E flat, B flat, G, B flat, twice: both are played. Without the price of the little finger on a
+    /// black key, the thumb leaves the E flat: 2, 5, 3, 5.
+    #[test]
+    fn a_broken_chord_from_a_black_key_starts_with_the_thumb() {
         let broken = [63, 70, 67, 70, 63, 70, 67, 70];
-        assert_eq!(said(&suggested(&melody(Hand::Right, &broken))), "14241424");
+        let found = said(&suggested(&melody(Hand::Right, &broken)));
+        assert!(["14241424", "15351535"].contains(&&*found), "{found}");
     }
 
     /// E minor with its octave: from B to E, the fourth and the fifth finger are stretched.
@@ -1678,7 +1770,7 @@ mod tests {
         assert_in_order(&fingering);
 
         // Tuned on, then kept apart; single notes, then chords.
-        let least = [73.5, 81.6, 59.8, 68.];
+        let least = [73.7, 81.6, 59.8, 68.];
         assert!(
             percents
                 .iter()

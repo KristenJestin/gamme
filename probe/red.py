@@ -6,46 +6,34 @@ import sys
 from pathlib import Path
 
 FALLING, SCREEN = Path("src/falling.rs"), Path("src/play_screen.rs")
-FINGERS, OUTLINE, PART = "the_fingers_kept_are", "the_outline_kept_is", "a_part_of_a_hand_has"
-KEYS = "works_out_neither_the_hands"
+FINGERS, PART = "the_fingers_kept_are", "a_part_of_a_hand_has"
+PAINTED = "what_is_painted_does_not_depend_on"
+KEYS = "works_out_no_pose_nor"
 OF = "let of = |note: &Note| (note.key, note.on_ms, note.off_ms);"
 NOTIFY = "        cx.notify();\n    }\n\n    /// The transport hears the key that started a step"
 
 LOTS = [
-    ("what changes the room at the first key", [
-        (SCREEN, "            if at == 0 {\n                chord.iter()", "            if at == 99 {\n                chord.iter()"),
-        (SCREEN, "            falling::work_done();\n",
-         "            let said = |table: &mut Table<'_>| {\n"
-         "                let room = table.bounds(\"play-notes\");\n"
-         "                let line = table.label(\"play-line\");\n"
-         "                let sound = table.has(\"transport-sound\").then(|| table.label(\"transport-sound\"));\n"
-         "                format!(\"{room:?} {line:?} {sound:?}\")\n"
-         "            };\n"
-         "            let before = said(&mut table);\n"
-         "            falling::work_done();\n"),
-        (SCREEN, "                let once = falling::Work {\n",
-         "                eprintln!(\"SAID {at} {} before {before} after {}\", note.key, said(&mut table));\n"
-         "                let once = falling::Work {\n"),
-    ], [KEYS]),
-    ("the layout, the area of the outline, the bounds of a part", [
+    ("the layout, the bounds of a part", [
         (FALLING, "self.layout == Some(*layout)\n", "true\n"),
-        (FALLING, "kept.area == area && ", ""),
-        (FALLING, "        part.bounds = self.path.bounds;\n", ""),
-    ], [FINGERS, OUTLINE, PART]),
-    ("the start of a note, the origin of the outline, too few triangles", [
+        (FALLING, "    part.bounds = path.bounds;\n", ""),
+    ], [FINGERS, PAINTED, PART]),
+    ("the start of a note, too few triangles", [
         (FALLING, OF, OF.replace("note.on_ms", "0.")),
-        (FALLING, "kept.origin == origin && ", ""),
         (FALLING, "all(&|_, y| y > foot)", "all(&|_, y| y > top)"),
-    ], [FINGERS, OUTLINE, PART]),
-    ("the end of a note, the line of the outline, every triangle", [
+    ], [FINGERS, PART]),
+    ("the end of a note, every triangle", [
         (FALLING, OF, OF.replace("note.off_ms", "0.")),
-        (FALLING, " && kept.frame.line == frame.line", ""),
-        (FALLING, "            if !out {\n", "            if !out || true {\n"),
-    ], [FINGERS, OUTLINE, PART]),
-    ("the key of a note", [(FALLING, OF, OF.replace("note.key", "0"))], [FINGERS]),
+        (FALLING, "        if !out {\n", "        if !out || true {\n"),
+    ], [FINGERS, PART]),
+    ("the key of a note, what is just out of a part", [
+        (FALLING, OF, OF.replace("note.key", "0")),
+        (FALLING, "const MORE: f32 = 2.;", "const MORE: f32 = 0.;"),
+    ], [FINGERS, PART]),
     ("how many notes", [(FALLING, "            && self.notes.len() == notes.len()\n", "")], [FINGERS]),
-    ("the fingers kept", [(FALLING, "        if same {\n            return;", "        if same && false {\n            return;")], [KEYS]),
-    ("the outlines kept", [(FALLING, "        if !same {\n", "        if !same || true {\n")], [KEYS]),
+    ("everything the places are found from", [
+        (FALLING, "        if same {\n            return;", "        if same || self.found.len() >= notes.len() {\n            return;"),
+    ], [PAINTED]),
+    ("the places kept", [(FALLING, "        if same {\n            return;", "        if same && false {\n            return;")], [KEYS]),
     ("one lot of work for all the frames", [
         (SCREEN, "worked: self.worked.clone(),", "worked: falling::Worked::default(),"),
     ], [KEYS]),
@@ -76,7 +64,8 @@ def changed(lot):
 lots = [(name, changed(lot), tests) for name, lot, tests in LOTS]
 if "--check" in sys.argv:
     sys.exit(f"{len(lots)} lots apply")
-for name, texts, tests in [("nothing taken away", whole, [FINGERS, OUTLINE, PART, KEYS]), *lots]:
+subprocess.run(["cargo", "fetch", "--locked"], check=False)
+for name, texts, tests in [("nothing taken away", whole, [FINGERS, PAINTED, PART, KEYS]), *lots]:
     for path, text in texts.items():
         if path.read_text() != text:
             path.write_text(text)
@@ -85,7 +74,7 @@ for name, texts, tests in [("nothing taken away", whole, [FINGERS, OUTLINE, PART
         ["cargo", "test", "--locked", "--bin", "gamme", "--", "--nocapture", *tests],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
-    shown = re.compile(r"^(test .*(ok|FAILED)$|test result|error|  +--> |assertion|  left|  ?right|thread .*panicked|SAID|.* panicked at)")
+    shown = re.compile(r"^(test .*(ok|FAILED)$|test result|error|assertion|  left|  ?right|thread .*panicked|\d+ triangles|every triangle)")
     for line in run.stdout.splitlines():
-        if shown.search(line) or "SAID" in line:
-            print(line[:900], flush=True)
+        if shown.search(line):
+            print(line[:300], flush=True)
