@@ -2878,7 +2878,8 @@ mod tests {
             ended.send((written, held)).ok();
         });
         let end = end.recv_timeout(Duration::from_secs(60));
-        let (written, (turn, over)) = end.expect("Gamme never ends");
+        assert!(end.is_ok(), "Gamme never ends");
+        let (written, (turn, over)) = end.unwrap();
         assert!(!written, "the disk did not hang");
         assert!(past(&store, ID).sessions.is_empty());
         // Before its folder goes: it would be made again.
