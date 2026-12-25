@@ -477,11 +477,8 @@ impl Updates {
                     return;
                 };
                 this.chosen = true;
-                if this.is_busy() {
-                    this.following = Some(following);
-                } else {
-                    this.now_following(following, cx);
-                }
+                // Red: whether a build downloads or is in place is not asked.
+                this.now_following(following, cx);
                 cx.notify();
             })
             .ok();

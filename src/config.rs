@@ -37,7 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::effects::{Effects, Strength};
+use crate::effects::Effects;
 use crate::latency;
 use crate::midi_out::{MidiOut, Ports};
 use crate::paths;
@@ -140,15 +140,6 @@ struct Unread {
     key: &'static str,
     raw: Value,
     read_as: Value,
-}
-
-impl Unread {
-    /// Whether choosing the setting as it was read leaves `raw`: the effects are only turned on or off, and
-    /// one whose strength is known says which. What else it has (one a newer Gamme leaves out) was not chosen.
-    fn has_more_than_the_choice(&self) -> bool {
-        let strength = self.raw.get("strength").and_then(Value::as_str);
-        self.key == "effects" && strength.and_then(Strength::from_id).is_some()
-    }
 }
 
 /// A latency this version cannot take (a text, a value out of range, a file edited by hand) is
@@ -408,8 +399,8 @@ fn change_within(
     };
     let before = settings.clone();
     change(&mut settings);
-    // Chosen as what it was read as, it is written all the same.
-    let stays = |it: &Unread| chosen != Some(it.key) || it.has_more_than_the_choice();
+    // Red: the value not known stays, and what is left out of the effects does not.
+    let stays = |it: &Unread| chosen != Some(it.key) || it.key != "effects";
     settings.unread.retain(stays);
     let (was, is) = (
         serde_json::to_value(&before)?,
@@ -556,7 +547,7 @@ pub fn write_private(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effects::Effect;
+    use crate::effects::{Effect, Strength};
     use crate::midi_out::testing::FakePorts;
 
     /// A folder of its own in the temporary one, removed on drop: never the real config.

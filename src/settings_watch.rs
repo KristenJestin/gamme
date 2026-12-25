@@ -83,7 +83,8 @@ impl Seen {
     pub fn now(folders: &Folders) -> Self {
         let version = |file: Option<PathBuf>| file.map_or(Version(None), |file| Version::of(&file));
         Self {
-            settings: version(folders.config.as_deref().map(config::file)),
+            // Red: no file is this one, and the first look takes what it finds.
+            settings: Version(Some((0, 0, 0, 0))),
             colours: version(folders.state.as_deref().map(appearance::file)),
         }
     }
