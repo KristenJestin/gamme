@@ -35,6 +35,7 @@ mod instruction;
 mod judge;
 mod keyboard;
 mod ladder;
+mod last_writes;
 mod latency;
 mod learning;
 mod library;
@@ -249,7 +250,9 @@ fn play(opening: Option<play_screen::Opening>) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-/// Opens the window on what `build` makes, with the hit effects `effects`, or the settings'.
+/// Opens the window on what `build` makes, with the hit effects `effects`, or the settings'. It returns
+/// once the window is gone and what was played is written, or was waited for long enough
+/// (`last_writes.rs`): what comes next may end the process.
 fn window<V: Render>(
     effects: Option<effects::Effects>,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
@@ -284,6 +287,9 @@ fn window<V: Render>(
                 cx.quit();
             }
         });
+    if !last_writes::wait(last_writes::BOUND) {
+        eprintln!("gamme: the disk does not answer: what was played last may not be kept");
+    }
 }
 
 #[cfg(test)]

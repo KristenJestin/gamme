@@ -111,6 +111,11 @@ leads, nor any run of an older Gamme.
 The session is over, and nothing comes after it: the piece was left, or another session follows. `at` is
 when it was closed, which may be long after the last thing played.
 
+Gamme quitting, in the middle of a run too, writes what was played last and this mark together: its
+window goes at once, and its process stays until they are on the disk, for 5 seconds at most. The file is
+locked until then: a Gamme opened again meanwhile writes its own, and takes this one neither for cut nor
+for an old one.
+
 A file without it was **cut** (a crash, a power cut, Gamme stopped by the system or before a slow disk was
 done), but only when all three are true:
 
@@ -125,6 +130,16 @@ done), but only when all three are true:
 - A file whose `version` is above the one known is not read. Gamme itself leaves it as it is.
 - A file being written grows at its end, every two seconds, and holds a lock (`flock`). Read it as it
   is; never write in it.
+
+## What can still be lost
+
+- **A crash or a power cut** costs what was played since the last write: about two seconds, more on a
+  slow disk.
+- **Gamme quitting on a disk that does not answer within 5 seconds** (it hangs, it is full, another Gamme
+  keeps the folder) costs the same: what was not on the disk by then is lost, and the session is cut.
+- **The computer shutting down** may stop Gamme before these 5 seconds are over.
+
+What was written before is never touched by any of them.
 
 ## How long they are kept
 
