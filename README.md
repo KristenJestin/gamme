@@ -537,12 +537,14 @@ meanwhile, said as it happens: no piano yet, one found, a key of it heard, or un
 
 The choices apply at once and are kept in `$XDG_CONFIG_HOME/gamme/settings.json` (`~/.config/gamme`,
 the folder `0700`, the file `0600`, written atomically), except the colours, which stay in the state
-folder. `gamme play` uses them too.
+folder. `gamme play` uses them too. Changed by another window or by a command, they show here about a second
+later, or once the piece on screen is left.
 
 Saving never loses what this version does not understand: a key it does not know (one a newer
 Gamme wrote) is written back as it was, a `touch`, `latency_ms` or `effects` it cannot read stays as the file
 had it until you change that setting, and a file it cannot read at all (broken JSON, a port of the
-wrong type) is kept as `settings.json.unreadable` before a choice replaces it with the defaults.
+wrong type) is kept as `settings.json.unreadable` before a choice in the window
+replaces it with the defaults; `gamme settings set` leaves it and says so.
 
 ## Brand
 

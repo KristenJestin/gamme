@@ -955,9 +955,19 @@ mod tests {
             let got = done(download(&now(&world), &all));
             assert_eq!(titles(&got.told.json), ["Study a", "Study c"]);
             assert!(!got.failed);
-            let none = done(download(&now(&world), &all));
-            assert_eq!(none.told.json, json!([]));
-            assert!(!none.failed);
+            let none = download(&now(&world), &all);
+            if level {
+                // Gamme's own list, which was never read, may have others of that level.
+                let why = match none {
+                    Err(Fail::Failed(why)) => why,
+                    _ => panic!("it says that all of the level is here"),
+                };
+                assert!(why.contains("was not read yet"), "{why}");
+            } else {
+                let none = done(none);
+                assert_eq!(none.told.json, json!([]));
+                assert!(!none.failed);
+            }
         }
     }
 

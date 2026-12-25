@@ -316,6 +316,17 @@ fn a_setting_or_a_value_that_is_not_one_says_those_there_are() {
 }
 
 #[test]
+fn the_name_of_a_port_does_nothing_to_the_terminal() {
+    let home = Home::new();
+    let kept = json!({"midi_in": "Stage\u{1b}[2J Keys"});
+    home.write("config/gamme/settings.json", kept.to_string());
+    let said = home.run(&["settings", "set", "midi_in", "none"]);
+    assert_eq!(said.code, Some(2), "{}", said.err);
+    assert!(said.err.contains("Keys"), "{}", said.err);
+    assert!(!said.err.contains('\u{1b}'), "{:?}", said.err);
+}
+
+#[test]
 fn settings_that_cannot_be_read_are_left_as_they_are() {
     let home = Home::new();
     home.write("config/gamme/settings.json", "{ not json");

@@ -178,7 +178,8 @@ pub fn end(command: &str, told: Result<String, Fail>) -> ExitCode {
     match told {
         Ok(told) => print(&told),
         Err(Fail::Use(why)) => {
-            eprintln!("gamme: {why} (see gamme {command} --help)");
+            // It may name what was read, such as a piano's port.
+            warn(format!("{why} (see gamme {command} --help)"));
             ExitCode::from(2)
         }
         Err(Fail::Failed(why)) => {

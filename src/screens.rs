@@ -1690,7 +1690,7 @@ mod tests {
             "the colours wait for it"
         );
         // Another page covers it.
-        click(cx, "play-connect");
+        click(cx, "piano-chip");
         assert_eq!(shows(cx), "connect-back");
         a_look(cx);
         assert!(!lit(cx), "they wait for a piece that is covered");
