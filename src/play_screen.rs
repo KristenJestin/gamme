@@ -5547,6 +5547,7 @@ mod tests {
         /// A line of "More" is clicked; what it opens stays.
         fn more(&mut self, line: &'static str) {
             self.click("play-more");
+            self.in_reach(line, Some("play-more-list"));
             self.click(line);
             if self.has("play-more-list") {
                 self.shut();
@@ -5597,7 +5598,9 @@ mod tests {
         /// A step of the part practised is played, from the page of all the steps: the guide leads again.
         fn play_step(&mut self, step: usize) {
             self.more("more-steps");
-            self.click(ElementId::Name(format!("rail-step-{step}").into()));
+            let step = ElementId::Name(format!("rail-step-{step}").into());
+            self.in_reach(step.clone(), Some("play-steps"));
+            self.click(step);
         }
 
         /// What the game counted so far; none where nothing is.
@@ -6183,9 +6186,13 @@ mod tests {
         table.run(false);
         table.run(false);
         assert_eq!(table.clean(), 2);
-        table.run(true);
+        table.run_but_its_last_tick(true, Duration::ZERO);
+        let fault = "A mistake: the count is back to 0. ";
+        assert!(table.label("play-line").starts_with(fault));
+        table.tick();
         assert_eq!(table.clean(), 0);
-        assert!(table.says("One mistake, so again from bar 1. Your points stay."));
+        let line = table.label("play-line");
+        assert!(!line.starts_with(fault), "the round is over: {line}");
         for _ in 0..3 {
             assert!(table.playing());
             assert!(table.store.load(&table.id).ladder.is_empty());
@@ -10094,6 +10101,8 @@ mod tests {
     fn the_bars_are_counted_as_the_music_numbers_them(cx: &mut TestAppContext) {
         // Three bars, the first two repeated.
         let mut table = Table::open_fixture(cx, "five-fingers.musicxml", &[]);
+        assert_eq!(table.label("transport-position"), "Bar 1", "of a step");
+        table.click("play-whole");
         assert_eq!(table.label("transport-position"), "Bar 1 of 3");
     }
 
@@ -10150,12 +10159,19 @@ mod tests {
         assert!(said.starts_with("Press "), "{said}");
     }
 
-    /// Whether a piano is there, as the window's chip says it.
+    /// Whether a piano is there, as the window's chip says it: that none is, once it was looked for.
     fn chip(there: bool, cx: &mut VisualTestContext) {
         cx.update(|_, cx| {
             let here = cx.new(|cx| piano_here::PianoHere::new(move || there, cx));
             piano_here::share(here, cx);
         });
+        match there {
+            true => cx.run_until_parked(),
+            false => looked_for(cx),
+        }
+        assert_eq!(cx.update(|_, cx| piano_here::is_here(cx)), Some(there));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
     }
 
     /// The window looks for a piano, as many times as it takes to say that there is none.
@@ -11118,11 +11134,29 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn without_a_piano_the_screen_says_why_nothing_is_counted(cx: &mut TestAppContext) {
+    fn without_a_piano_the_screen_says_so_counts_nothing_and_leads_to_one(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
+        chip(false, table.cx);
         table.plug(false);
-        let why = "No piano is connected: this part is played for you, and nothing is counted.";
-        assert!(table.says(why));
+        let opened = asked_to_open(&mut table);
+        for whole in [false, true] {
+            if whole {
+                table.click("play-whole");
+            }
+            let learn = "Connect a piano to learn them yourself.";
+            assert_eq!(table.label("play-line") == learn, !whole);
+            for counted in ["play-points", "play-best", "play-tries"] {
+                assert!(!table.has(counted), "{counted}");
+            }
+            assert_eq!(table.label("piano-chip"), "No piano connected");
+            for (width, height) in SIZES {
+                table.resize(width, height);
+                table.in_reach("piano-chip", None);
+            }
+            table.click("piano-chip");
+            assert_eq!(opened.take(), [Open::Piano]);
+            table.come_back();
+        }
     }
 
     #[gpui_kit::test]
@@ -11186,7 +11220,8 @@ mod tests {
             )]
         );
         assert_eq!(table.label("play-back"), "Piece page");
-        let step = "Guided, step 1 of 8: bars 1 to 4, right hand";
+        // The three bars of the piece: the first two, which are repeated, are a part of their own.
+        let step = "Guided, step 1 of 8: bars 1 and 2, right hand";
         assert_eq!(table.label("play-sentence"), step);
         assert_eq!(table.label("transport-play"), "Start");
         assert_eq!(table.label("play-tries"), NONE_CLEAN);
@@ -11843,12 +11878,14 @@ mod tests {
         assert_eq!(table.label("transport-from"), "From bar 1");
         table.click("transport-from");
         assert!(table.playing());
+        assert_eq!(table.label("transport-play"), "Pause", "it started at once");
         assert_eq!((table.points(), table.clock().position_ms()), (0, 0.));
         // Gone back to it by himself, it is a start all the same.
         play_a_bar(&mut table, 0, false);
         table.press("space");
-        table.clock().seek_ms(0.);
-        table.tick();
+        assert_eq!(table.label("transport-play"), "Go on");
+        table.press("left");
+        assert_eq!(table.clock().position_ms(), 0.);
         assert_eq!(table.label("transport-play"), "Start");
         table.press("space");
         assert_eq!(table.points(), 0);
@@ -13569,9 +13606,13 @@ mod tests {
         once(&mut table, false);
         table.plug(false);
         table.plug(true);
-        // The new judge's count is shown from its first look.
+        // The new judge's count is shown from its first look: on the pause, then as he goes on.
         table.tick();
         assert!(in_the_exercise(&mut table));
+        let line = table.label("play-line");
+        assert!(line.ends_with("0 of 3 in a row."), "{line}");
+        table.press("space");
+        table.tick();
         assert_eq!(table.label("play-tries"), NO_TIME);
     }
 

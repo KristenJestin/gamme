@@ -1466,7 +1466,7 @@ mod tests {
         click(cx, "home-main");
         let piece = played(&screens, cx);
         assert!(piece.is_some());
-        click(cx, "piano-chip");
+        click_settled(cx, "piano-chip");
         assert_eq!(shows(cx), "connect-back");
         assert_eq!(label(cx, "connect-back"), "Piece");
         // On to the settings, then back the same way.
@@ -1500,7 +1500,7 @@ mod tests {
 
     /// The settings are opened over the piece, by the page that helps to connect a piano.
     fn settings_over_the_piece(cx: &mut VisualTestContext) {
-        click(cx, "piano-chip");
+        click_settled(cx, "piano-chip");
         click_settled(cx, "connect-settings");
         assert_eq!(shows(cx), "settings-back");
     }
