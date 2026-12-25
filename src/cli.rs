@@ -857,7 +857,7 @@ fn glance_json(piece: &str, title: Option<&str>, glance: &sessions::Glance, stat
         "started": glance.started,
         "ended": glance.ended,
         "recording": state.recording,
-        "closed": state.closed,
+        "closed": state.closed.or(Some(false)),
         "played_ms": glance.played,
         "hands": glance.hands,
         "speeds": glance.speeds,
@@ -929,9 +929,10 @@ fn settled(
     again: impl FnOnce() -> Result<Session, Unread>,
 ) -> Result<Session, Unread> {
     match read {
-        Ok(read) if read.was_closed(recording) == Some(false) => {
-            again().or(Ok(Session { ends: true, ..read }))
-        }
+        Ok(read) if read.was_closed(recording) == Some(false) => again().or(Ok(Session {
+            ends: false,
+            ..read
+        })),
         read => read,
     }
 }
@@ -1153,7 +1154,7 @@ fn learned_told(
             let id = format!("{passage}/{step}");
             let about = json!({"passage": passage, "step": step});
             let words = format!("step {} of bars {passage} passed", u64::from(*step) + 1);
-            let at = progress.step_at(passage, *step);
+            let at = progress.step_at(passage, *step).filter(|_| *step > 0);
             tell("step", id, at, about, words);
         }
     }

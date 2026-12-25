@@ -120,13 +120,7 @@ impl About {
     /// is there once.
     pub fn bars_of(&self, measures: impl IntoIterator<Item = u32>) -> Vec<String> {
         let firsts = self.firsts();
-        let first = |measure: u32| {
-            firsts
-                .get(measure as usize)
-                .copied()
-                .unwrap_or(measure)
-                .max(measure)
-        };
+        let first = |measure: u32| firsts.get(measure as usize).copied().unwrap_or(measure);
         let bars: BTreeSet<u32> = measures.into_iter().map(first).collect();
         bars.into_iter().map(|bar| self.bar(bar)).collect()
     }
@@ -404,7 +398,10 @@ pub struct Recorder {
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        self.say(Instant::now(), What::Left);
+        // Taken away by a panic, the session is cut.
+        if !std::thread::panicking() {
+            self.say(Instant::now(), What::Left);
+        }
     }
 }
 
@@ -757,7 +754,7 @@ impl Writer {
         if let Some(open) = self.open.as_mut().filter(|open| !open.is_erased()) {
             let mut lines = Vec::new();
             for said in &self.said[..count] {
-                let run = Some(said).filter(|said| matches!(said.what, What::Left));
+                let run = Some(said).filter(|said| matches!(said.what, What::Run { .. }));
                 if let Some(line) = run.and_then(|run| run.clone().line(open.began)) {
                     add_line(&mut lines, &line)?;
                 }
@@ -806,7 +803,6 @@ impl Writer {
                     return Ok(());
                 }
                 self.over.extend(self.open.take());
-                self.mark().ok();
                 // Until the file is there for an erase to find, none comes in between.
                 let turn = self.store.turn()?;
                 if let Some(erased) = self.store.erased()?.of(&self.about.piece) {

@@ -553,7 +553,7 @@ impl Progress {
         let best = self.reading.get(passage)?.get(hand)?;
         let kept = self.aside(["times", "reading", passage, hand])?;
         let (right, of, at): (u32, u32, u64) = serde_json::from_value(kept.clone()).ok()?;
-        (Best { right, of }.of == best.of).then_some(at)
+        (Best { right, of } == *best).then_some(at)
     }
 
     /// How the run at `index` of the history was played; none when it was not kept.
@@ -564,8 +564,11 @@ impl Progress {
         let ways = self.held.extra.get("ways")?.as_array()?;
         let ways: Vec<&Value> = ways.iter().filter(|way| is_of(way, run)).collect();
         // Of two runs no one could tell apart, only when each has its own.
+        if ways.len() != self.history.iter().filter(is_same).count() {
+            return None;
+        }
         let before = self.history[..index].iter().filter(is_same).count();
-        How::parse(ways.get(before)?)
+        How::parse(ways[before])
     }
 
     /// [`Progress::add`], with how the run was played when that is known.
@@ -607,7 +610,7 @@ impl Progress {
         let hands = self.reading.get(passage);
         let before = hands.and_then(|hands| hands.get(hand)).copied();
         let kept = self.read(passage, hand, read);
-        if before != Some(kept.best) || at.is_some() {
+        if before != Some(kept.best) {
             let at = at.map(|at| json!([read.right, read.of, at]));
             self.keep_aside(["times", "reading", passage, hand], at);
         }

@@ -397,6 +397,10 @@ impl Record {
                     self.refused = true;
                 } else if let Some(played) = self.days.get_mut(&day) {
                     let was_reached = played.reached();
+                    if was_reached && played.goal != minutes {
+                        // Chosen again, it was reached before, though not known when.
+                        played.reach(None);
+                    }
                     played.goal = minutes;
                     if played.reached() && !was_reached {
                         played.reach(Some(now + set));
@@ -424,7 +428,7 @@ impl Record {
                 if played.reached() && !was_reached && is_last {
                     let over = played.ms - u64::from(played.goal) * MINUTE;
                     if let Some(at) = back_from_the_end(&self.recent, over) {
-                        played.reach(Some(at));
+                        played.reach(Some(at + set));
                     }
                 }
             }
