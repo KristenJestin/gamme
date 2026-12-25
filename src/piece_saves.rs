@@ -237,3 +237,19 @@ pub fn keep_given(
     })
     .detach();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Anew;
+    use crate::repositories::Needs;
+
+    /// A repository whose list takes Gamme's name is named by its address, which is all there is to
+    /// add it back with.
+    #[test]
+    fn a_repository_named_by_its_address_is_said_whole() {
+        let address = "scores.example.org/someone/piano-studies/pieces";
+        let anew = Anew::Download(Needs::Repository(Some(address.into())));
+        let said = anew.then(None);
+        assert!(said.contains(&format!("“{address}”")), "{said}");
+    }
+}
