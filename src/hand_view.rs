@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use crate::fingering::Fingering;
 use crate::hand::{Board, Frame, Moment, Pose, Poses, Press, Shown, Steady, between, still};
 use crate::keyboard::is_black;
-use crate::practice::{Playing, chords_of};
+use crate::practice::Playing;
 use crate::timeline::{Hand, Timeline};
 
 /// How long a hand takes to its next place where the music does not say when to be there.
@@ -69,6 +69,19 @@ const AHEAD: usize = 24;
 const BATCH: usize = 8;
 
 type Keys = [Option<u8>; 5];
+
+/// The chords as the hand alone had them: 15 ms.
+fn chords_of(timeline: &Timeline, kept: impl Fn(Hand) -> bool) -> Vec<Vec<usize>> {
+    let notes = timeline.notes();
+    let mut chords: Vec<Vec<usize>> = Vec::new();
+    for (index, note) in notes.iter().enumerate().filter(|(_, it)| kept(it.hand)) {
+        match chords.last_mut() {
+            Some(chord) if note.on_ms - notes[chord[0]].on_ms <= 15. => chord.push(index),
+            _ => chords.push(vec![index]),
+        }
+    }
+    chords
+}
 
 /// What a hand plays together, and where it sits then.
 #[derive(Clone, Debug, PartialEq)]
