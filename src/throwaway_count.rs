@@ -88,6 +88,90 @@ fn throwaway_published_pieces() {
     say(&said);
 }
 
+/// How far each note of the Liszt starts from its engraved note in the timemap, before and after; then
+/// its passages, with the notes of each hand in them before the fix.
+#[test]
+fn throwaway_liszt() {
+    let folder = tempfile::tempdir().unwrap();
+    let engraver = Engraver::start(Some(folder.path().join("gamme")));
+    let name = "liszt-liebestraum-3.mxl";
+    let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+    let bytes = std::fs::read(scores.join(name)).unwrap();
+    let (read, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+    let score = String::from_utf8(score).unwrap();
+    let engraved = engraver.engrave_score(read.kind, score).unwrap();
+    let (before, after) = both(&engraved);
+    let mut starts: HashMap<&str, Vec<f64>> = HashMap::new();
+    for event in &engraved.events {
+        for id in &event.on {
+            starts.entry(id).or_default().push(event.tstamp);
+        }
+    }
+    let gap = |element: Option<&str>, on: f64| {
+        let starts = starts.get(element?)?.iter();
+        Some(starts.map(|at| (at - on).abs()).fold(f64::MAX, f64::min))
+    };
+    let gaps_before = before.notes().iter();
+    let gaps_before: Vec<_> = gaps_before
+        .map(|note| gap(before.element(note), note.on_ms))
+        .collect();
+    let gaps_after = after.notes().iter();
+    let gaps_after: Vec<_> = gaps_after
+        .map(|note| gap(after.element(note), note.on_ms))
+        .collect();
+    let mut said = String::from("\n");
+    for (when, gaps) in [("before", &gaps_before), ("after", &gaps_after)] {
+        let known: Vec<f64> = gaps.iter().copied().flatten().collect();
+        let most = known.iter().copied().fold(0., f64::max);
+        let mean = known.iter().sum::<f64>() / known.len() as f64;
+        writeln!(
+            said,
+            "LISZT {when}: {} notes, {} with their engraved note, {most:.4} ms from the timemap at \
+             most, {mean:.4} on average",
+            gaps.len(),
+            known.len(),
+        )
+        .unwrap();
+    }
+    let pairs = gaps_before.iter().zip(&gaps_after);
+    let pairs: Vec<(f64, f64)> = pairs.filter_map(|(a, b)| Some(((*a)?, (*b)?))).collect();
+    let nearer = pairs.iter().filter(|(a, b)| b + 1e-6 < *a).count();
+    let further: Vec<f64> = pairs.iter().map(|(a, b)| b - a).collect();
+    let further: Vec<f64> = further.into_iter().filter(|by| *by > 1e-6).collect();
+    let most = further.iter().copied().fold(0., f64::max);
+    writeln!(
+        said,
+        "LISZT {nearer} notes nearer, {} further, by {most:.4} ms at most",
+        further.len()
+    )
+    .unwrap();
+    let same = before.notes().iter().zip(after.notes()).all(|(a, b)| {
+        (a.key, a.measure, before.element(a)) == (b.key, b.measure, after.element(b))
+    });
+    writeln!(said, "LISZT same keys, measures and engraved notes: {same}").unwrap();
+    for (level, passages) in crate::passages::of_engraved(&engraved).iter().enumerate() {
+        for passage in passages {
+            let of = |hand| {
+                let notes = before.notes().iter().filter(|note| {
+                    note.hand == hand && passage.measures.contains(&(note.measure as usize))
+                });
+                notes.count()
+            };
+            let (right, left) = (
+                of(timeline_before::Hand::Right),
+                of(timeline_before::Hand::Left),
+            );
+            writeln!(
+                said,
+                "LISZT passage {level} {} {right} {left}",
+                passage.id()
+            )
+            .unwrap();
+        }
+    }
+    say(&said);
+}
+
 struct Random(u64);
 
 impl Random {
