@@ -451,8 +451,21 @@ impl Announcer {
     }
 
     /// The player struck a key.
-    pub fn key(&mut self, now: Moment, mut session: impl FnMut() -> Option<Receiver<String>>) {
-        for told in self.watch.key(now).into_iter().flatten() {
+    pub fn key(&mut self, now: Moment, session: impl FnOnce() -> Option<Receiver<String>>) {
+        let [ended, started] = self.watch.key(now);
+        if let Some((at, what)) = ended {
+            // This key may have begun another session: the one that ended is the practice's own, written
+            // long ago.
+            self.events.tell(Told {
+                at,
+                piece: self.piece.clone(),
+                of_last: true,
+                what,
+                session: None,
+                saved: None,
+            });
+        }
+        if let Some(told) = started {
             self.tell(told, session(), None);
         }
     }
@@ -778,6 +791,31 @@ mod tests {
     }
 
     #[test]
+    fn a_practice_ended_by_the_next_key_keeps_its_own_session() {
+        let written = |id: &str| {
+            let (written, session) = mpsc::channel();
+            written.send(format!("{PIECE}/{id}")).unwrap();
+            Some(session)
+        };
+        let heard = Heard::new();
+        let mut piece = heard.open();
+        piece.key(at(0), || written("evening"));
+        // The computer slept: the key begins another session before anything looked.
+        piece.key(at(4_000), || written("night"));
+        let told = heard.finish();
+        let sessions: Vec<_> = told[1..]
+            .iter()
+            .map(|(name, data)| (*name, data["session"].as_str().unwrap()))
+            .collect();
+        let expected = [
+            ("PracticeStarted", "example-minuet/evening"),
+            ("PracticeEnded", "example-minuet/evening"),
+            ("PracticeStarted", "example-minuet/night"),
+        ];
+        assert_eq!(sessions, expected);
+    }
+
+    #[test]
     fn a_piece_only_listened_to_is_only_opened() {
         let heard = Heard::new();
         let mut piece = heard.open();
@@ -1025,6 +1063,16 @@ mod tests {
     // What follows is on a bus of the test's own. The bus is named to a program by its environment, so
     // that what sends is another process: this very binary, running one of the `child_` tests.
 
+    /// Names the test's own bus to a `child_` test: run in any other way, it has none, and stops before
+    /// it sends or listens.
+    const OWN_BUS: &str = "GAMME_TEST_OWN_BUS";
+
+    /// Never the user's bus: only the one the parent test names.
+    fn on_its_own_bus() {
+        let own = std::env::var(OWN_BUS).expect("run by another test, on a bus of its own");
+        assert_eq!(std::env::var("DBUS_SESSION_BUS_ADDRESS"), Ok(own));
+    }
+
     struct Killed(Child);
 
     impl Drop for Killed {
@@ -1037,12 +1085,10 @@ mod tests {
     /// `program`, whose session has the bus `bus` and nothing of the user's.
     fn on_the_bus(program: impl AsRef<std::ffi::OsStr>, folder: &Path) -> Command {
         let mut command = Command::new(program);
-        let bus = folder.join("bus");
+        let bus = format!("unix:path={}", folder.join("bus").display());
         command
-            .env(
-                "DBUS_SESSION_BUS_ADDRESS",
-                format!("unix:path={}", bus.display()),
-            )
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus)
+            .env(OWN_BUS, &bus)
             .env("XDG_RUNTIME_DIR", folder)
             .env("HOME", folder);
         command
@@ -1062,10 +1108,7 @@ mod tests {
 
     /// Practises a little, and closes.
     fn practise() {
-        // Never the user's: only what the parent test names.
-        let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap();
-        let folder = std::env::var("XDG_RUNTIME_DIR").unwrap();
-        assert_eq!(bus, format!("unix:path={folder}/bus"));
+        on_its_own_bus();
         let events = Events::start();
         let mut piece = Announcer::opened(events.clone(), Some(PIECE.into()), Moment::now());
         piece.key(Moment::now(), session);
@@ -1093,6 +1136,7 @@ mod tests {
     #[test]
     #[ignore = "run by a_program_that_listens_hears_a_practice, on a bus of its own"]
     fn child_practises_and_listens() {
+        on_its_own_bus();
         let listening = within(NEVER, bugle::listen(SOURCE));
         let mut heard = listening.expect("the bus answers").unwrap();
         let started = Instant::now();
