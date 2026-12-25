@@ -231,6 +231,11 @@ impl Effects {
         self.level([0.25, 0.45, 0.65]) * (1. - ms / 90.)
     }
 
+    /// Whether a note glows while its key is held.
+    pub fn glows(self) -> bool {
+        self.draws(Effect::Glow)
+    }
+
     /// How many pixels a key held down stands above its lowest, `ms` after it was struck: it goes
     /// down at once, springs back, and settles.
     pub fn bounce(self, ms: Option<f32>) -> f32 {
@@ -583,7 +588,7 @@ pub fn draw(
     }
     // How high the light over a key is, how bright, and how long it lasts.
     let light = effects.level([(24., 0.35, 160.), (40., 0.5, 220.), (64., 0.65, 280.)]);
-    if effects.draws(Effect::Glow) {
+    if effects.glows() {
         let (high, peak, life) = light;
         let shown = |held: &&Held| layout.keyboard.shows(held.key);
         for held in flashes.held().iter().filter(shown) {
