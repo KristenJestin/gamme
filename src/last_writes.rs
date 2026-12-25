@@ -83,7 +83,8 @@ pub fn spawn<T: Send + 'static>(
 /// written.
 pub fn run(app: Application, start: impl FnOnce(&mut App) + 'static, bound: Duration) -> bool {
     app.run(start);
-    wait(bound)
+    // Broken on purpose: the process ends with GPUI.
+    wait(bound.min(Duration::ZERO))
 }
 
 /// Waits until nothing is being written, for `bound` at most: whether all is. Blocking: only once the
