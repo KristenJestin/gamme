@@ -7,6 +7,7 @@ use gpui_kit::{RenderImage, Rgba};
 use resvg::{tiny_skia, usvg};
 
 use crate::score::Score;
+use crate::score_fingers::Shown;
 
 /// The most an image is high, in pixels: what most graphics cards take. Nothing is drawn of an image
 /// higher than its card takes.
@@ -27,18 +28,30 @@ const HEAD: &str = "-head";
 /// `pages` of `score`, `width` device pixels wide, each on a thread of its own, drawn in `ink` on
 /// nothing: the page under it shows through, and the score takes the theme's colours. The notes of
 /// the staves that are `quiet` (from the top, one for each of the piece; empty for none) are fainter.
+/// The `fingers` suggested are drawn with them, in inks of their own.
 pub fn pages(
     score: &Score,
     pages: &[usize],
     width: u32,
     ink: Rgba,
     quiet: &[bool],
+    fingers: Option<&Shown>,
 ) -> Vec<Arc<RenderImage>> {
     std::thread::scope(|scope| {
         let pages: Vec<_> = pages
             .iter()
-            .map(|&at| &score.pages()[at])
-            .map(|tree| scope.spawn(move || quieted(tree, width, ink, quiet)))
+            .map(|&at| {
+                scope.spawn(move || {
+                    let tree = &score.pages()[at];
+                    let mut image = quieted(tree, width, ink, quiet);
+                    if let Some(fingers) = fingers {
+                        // As wide as the image came out, which may be less than asked.
+                        let scale = image.width() as f32 / tree.size().width();
+                        fingers.draw(at, scale, &mut image);
+                    }
+                    rendered(image)
+                })
+            })
             .collect();
         pages
             .into_iter()
@@ -66,11 +79,11 @@ pub fn weight(size: (f32, f32), width: u32) -> usize {
 /// One page, `width` device pixels wide, all of it as strong.
 #[cfg(test)]
 pub fn page(tree: &usvg::Tree, width: u32, ink: Rgba) -> RenderImage {
-    quieted(tree, width, ink, &[])
+    rendered(quieted(tree, width, ink, &[]))
 }
 
 /// One page, `width` device pixels wide, the notes of its `quiet` staves fainter.
-fn quieted(tree: &usvg::Tree, width: u32, ink: Rgba, quiet: &[bool]) -> RenderImage {
+fn quieted(tree: &usvg::Tree, width: u32, ink: Rgba, quiet: &[bool]) -> image::RgbaImage {
     let size = (tree.size().width(), tree.size().height());
     let (width, height) = image_size(size, width);
     let scale = width as f32 / size.0;
@@ -94,7 +107,7 @@ fn quieted(tree: &usvg::Tree, width: u32, ink: Rgba, quiet: &[bool]) -> RenderIm
     } else {
         resvg::render(tree, place, &mut pixmap.as_mut());
     }
-    inked(pixmap, ink)
+    coloured(pixmap, ink)
 }
 
 /// A page drawn in two: the notes of its quiet staves, and all the rest.
@@ -176,7 +189,7 @@ fn draw(node: &usvg::Node, place: tiny_skia::Transform, on: &mut tiny_skia::Pixm
     }
 }
 
-/// Draws what `path` covers: its colours do not count ([`inked`]).
+/// Draws what `path` covers: its colours do not count ([`coloured`]).
 fn draw_path(path: &usvg::Path, place: tiny_skia::Transform, on: &mut tiny_skia::Pixmap) {
     if !path.is_visible() {
         return;
@@ -205,15 +218,15 @@ fn draw_path(path: &usvg::Path, place: tiny_skia::Transform, on: &mut tiny_skia:
 }
 
 /// `ink` as an image has it: GPUI's are BGRA, not premultiplied.
-fn bgr(ink: Rgba) -> [u8; 3] {
+pub fn bgr(ink: Rgba) -> [u8; 3] {
     [ink.b, ink.g, ink.r].map(|c| (c.clamp(0., 1.) * 255.).round() as u8)
 }
 
-/// What `pixmap` covers, in `ink`.
-fn inked(pixmap: tiny_skia::Pixmap, ink: Rgba) -> RenderImage {
-    RenderImage::new(vec![image::Frame::new(coloured(pixmap, ink))])
+fn rendered(image: image::RgbaImage) -> RenderImage {
+    RenderImage::new(vec![image::Frame::new(image)])
 }
 
+/// What `pixmap` covers, in `ink`.
 fn coloured(pixmap: tiny_skia::Pixmap, ink: Rgba) -> image::RgbaImage {
     let (width, height) = (pixmap.width(), pixmap.height());
     // Verovio draws in one colour: what it covered is the ink, at that coverage.
@@ -428,7 +441,7 @@ mod tests {
             ..Rgba::default()
         };
         let strengths = |quiet: &[bool]| {
-            let image = quieted(&tree, 40, ink, quiet);
+            let image = rendered(quieted(&tree, 40, ink, quiet));
             let bytes = image.as_bytes(0).unwrap();
             // The first staff's line, clef, head and stem, then the second's line and head.
             [(35, 4), (6, 14), (16, 14), (26, 14), (35, 24), (16, 34)]
@@ -454,7 +467,7 @@ mod tests {
             a: 1.,
             ..Rgba::default()
         };
-        let page = quieted(&tree, 40, ink, &[true, false]);
+        let page = rendered(quieted(&tree, 40, ink, &[true, false]));
         let (part, _) = part(&page, [14., 12., 4., 4.], ink, 1. / QUIET).unwrap();
         assert!(part.as_bytes(0).unwrap()[3] >= 250);
     }
