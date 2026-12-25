@@ -18,11 +18,11 @@ use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::config;
 use crate::update::{
     Cancelled, ChannelChanged, Checked, DoesNotStart, Following, Here, Installed, Offer, Offline,
     Watch, WrongSum,
 };
+use crate::{config, last_writes};
 
 /// How often a newer build is looked for while the window stays open.
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
@@ -429,14 +429,16 @@ impl Updates {
         self.choosing = true;
         self.choices += 1;
         cx.notify();
+        // Gamme quitting waits for it.
+        let write = async move {
+            let kept = here.follow(channel).map_err(|error| error.to_string());
+            (kept, here.following())
+        };
+        let written = last_writes::spawn(write, cx);
         cx.spawn(async move |this, cx| {
-            let (kept, following) = cx
-                .background_executor()
-                .spawn(async move {
-                    let kept = here.follow(channel).map_err(|error| error.to_string());
-                    (kept, here.following())
-                })
-                .await;
+            let Ok((kept, following)) = written.recv().await else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 this.choosing = false;
                 this.chosen |= kept.is_ok();
@@ -721,11 +723,13 @@ pub fn mib(bytes: u64) -> String {
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::path::PathBuf;
+    use std::time::Duration;
 
     use gpui_kit::{App, AppContext as _, Entity, Global, TestAppContext};
 
     use super::{EVERY, State, Updates};
     use crate::config::{self, Settings};
+    use crate::last_writes::testing::{after_gpui, run_then_quit};
     use crate::update::testing::{Fake, archive};
 
     /// The binary a restart was asked for, in place of quitting.
@@ -1016,6 +1020,27 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(fake.here().following().channel, "beta");
         assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
+    }
+
+    #[test]
+    fn a_channel_chosen_just_before_the_quit_is_kept_on_a_slow_disk() {
+        let fake = Fake::new("0.3.0", "stable", "");
+        // Nothing is looked for meanwhile.
+        let mut off = Settings::default();
+        off.check_updates = false;
+        config::save(&fake.config(), &off).unwrap();
+        // Another update has its turn.
+        let slow = std::fs::File::open(fake.binary().parent().unwrap()).unwrap();
+        slow.lock().unwrap();
+        let (here, config) = (fake.here(), fake.config());
+        let start = move |cx: &mut App| {
+            let updates = cx.new(|cx| Updates::new(Some(here), Some(config), false, cx));
+            updates.update(cx, |updates, cx| updates.follow("beta", cx));
+            after_gpui(move || slow.unlock().unwrap(), cx);
+        };
+        run_then_quit(start, Duration::from_secs(60));
+        let kept = fake.here().following().channel;
+        assert_eq!(kept, "beta", "the channel chosen is lost");
     }
 
     #[gpui_kit::test]
