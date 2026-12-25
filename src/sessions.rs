@@ -77,7 +77,8 @@ const TRY_AGAIN: Duration = Duration::from_millis(100);
 
 /// How long a window waits for another that begins a file or erases, and how often it looks.
 const WAIT: Duration = Duration::from_secs(5);
-const LOOK: Duration = Duration::from_millis(2);
+/// Measured only: how often, in µs, none for 0.
+pub static LOOK_US: AtomicU64 = AtomicU64::new(2_000);
 
 /// The most a wait between two lines counts as time played, in ms: as for the daily goal.
 const KEEPS_GOING: u64 = 30_000;
@@ -1298,7 +1299,11 @@ impl Store {
                     "another Gamme does not finish with the sessions",
                 ));
             }
-            std::thread::sleep(LOOK);
+            match LOOK_US.load(Relaxed) {
+                // No retry: the system wakes it once the turn is given up.
+                0 => folder.lock()?,
+                us => std::thread::sleep(Duration::from_micros(us)),
+            }
         }
     }
 

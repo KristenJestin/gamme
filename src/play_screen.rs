@@ -7641,6 +7641,71 @@ mod tests {
         std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
     }
 
+    /// Measured only, one way each time it is started, by `GAMME_MEASURE`: not recorded (`plain`), recorded
+    /// (`free`), or the disk blocked, tried again every 2 ms (`retry`), every 100 ms (`late`) or never
+    /// (`still`).
+    #[gpui_kit::test]
+    #[ignore = "a measure"]
+    fn measure_a_key(cx: &mut TestAppContext) {
+        let way = std::env::var("GAMME_MEASURE").unwrap();
+        let look = match &*way {
+            "late" => 100_000,
+            "still" => 0,
+            _ => 2_000,
+        };
+        sessions::LOOK_US.store(look, std::sync::atomic::Ordering::Relaxed);
+        let is_blocked = matches!(&*way, "retry" | "late" | "still");
+        let blocked = is_blocked.then(held);
+        let mut table = Table::open_on(cx, &[], true, dense());
+        table.click("rail-leave");
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
+        table.cx.run_until_parked();
+        table.cx.executor().allow_parking();
+        if way != "plain" {
+            let store = table.sessions().waiting(Duration::from_secs(3_600));
+            table.screen.update(table.cx, |screen, cx| {
+                screen.sessions = Some(store);
+                screen.record("aa".into(), Vec::new(), cx);
+            });
+        }
+        table.press("space");
+        table.tick();
+        let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
+        let mut took = Vec::new();
+        for (at, chord) in timeline.notes().chunks(8).enumerate() {
+            table.go_to(chord[0].on_ms);
+            for note in chord {
+                let began = Instant::now();
+                table.strike(note.key);
+                took.push(began.elapsed());
+            }
+            if at == 0 {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            if at % 16 == 0 {
+                table.tick();
+            }
+        }
+        if let Some((_folder, turn)) = blocked {
+            let past = table.sessions().past(&table.id, None, |ms| ms).unwrap();
+            assert!(past.sessions.is_empty(), "the disk was not blocked");
+            turn.unlock().unwrap();
+        }
+        if way != "plain" {
+            let kept = table.sessions_played();
+            assert!(!kept.is_empty(), "nothing was recorded");
+        }
+        SESSIONS.set(None);
+        took.sort_unstable();
+        let us = |at: usize| took[at].as_micros();
+        let mean = took.iter().sum::<Duration>().as_micros() / took.len() as u128;
+        let (half, slow) = (us(took.len() / 2), us(took.len() * 99 / 100));
+        let worst = us(took.len() - 1);
+        let line = format!("MEASURE {way} {mean} {half} {slow} {worst}\n");
+        std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
+    }
+
     /// What each key of a few chords of [`dense`] has worked out, all of it handled and the window redrawn,
     /// what is played being recorded: the piece going on, or waiting for the player (`wait`).
     fn work_of_the_keys(cx: &mut TestAppContext, wait: bool) {
