@@ -20,7 +20,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gpui_design_system::{Button, Select, SelectOption, Toast, fade, toast};
 use gpui_kit::*;
@@ -150,9 +150,10 @@ pub fn keep_effects(folder: Option<PathBuf>, on: bool, cx: &mut App) {
         nowhere_to_keep(cx);
         return;
     };
+    let asked = SystemTime::now();
     // The switch alone: how strong they are may have been changed elsewhere.
     let switch = move |folder: &Path| {
-        config::change(folder, None, |settings| {
+        config::change_asked(asked, folder, None, |settings| {
             settings.effects = settings.effects.switched(on);
         })
     };
@@ -166,8 +167,10 @@ pub fn keep_hands(folder: Option<PathBuf>, shown: bool, cx: &mut App) {
         nowhere_to_keep(cx);
         return;
     };
-    let switch =
-        move |folder: &Path| config::change(folder, None, |settings| settings.hands = shown);
+    let asked = SystemTime::now();
+    let switch = move |folder: &Path| {
+        config::change_asked(asked, folder, None, |settings| settings.hands = shown)
+    };
     write(folder, switch, not_kept, cx);
 }
 
@@ -755,7 +758,8 @@ impl SettingsPage {
             return;
         };
         let shown = self.settings.clone();
-        let keep = move |folder: &Path| config::change(folder, Some(&shown), change);
+        let asked = SystemTime::now();
+        let keep = move |folder: &Path| config::change_asked(asked, folder, Some(&shown), change);
         write(folder, keep, not_kept, cx);
     }
 
@@ -1608,6 +1612,42 @@ mod tests {
             (kept.hands, kept.effects.on(), shade),
             (false, false, appearance::Shade::Light),
             "the hands, the effects or the colours chosen are lost"
+        );
+    }
+
+    /// Another window's, or a command's, made while the disk keeps this one's waiting.
+    #[gpui_kit::test]
+    fn a_choice_kept_late_does_not_replace_a_later_one(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = folder.path().join("config");
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        let off = Effects::default().switched(false);
+        config::change(&kept, None, |it| (it.hands, it.effects) = (false, off)).unwrap();
+        let slow = cx.update(|_, cx| hold_writes(cx));
+        cx.update(|_, cx| {
+            keep_hands(Some(kept.clone()), true, cx);
+            keep_effects(Some(kept.clone()), true, cx);
+        });
+        choose(cx, "settings-touch", "heavy");
+        // Later by the clock too, which counts in ms.
+        std::thread::sleep(Duration::from_millis(20));
+        for on in [true, false] {
+            let later = |it: &mut Settings| {
+                it.hands = on;
+                it.effects = it.effects.switched(on);
+                it.touch = Touch::Normal;
+            };
+            config::change(&kept, None, later).unwrap();
+        }
+        drop(slow);
+        cx.run_until_parked();
+        let now = config::read(&kept).unwrap();
+        assert_eq!(
+            (now.hands, now.effects.on(), now.touch),
+            (false, false, Touch::Normal),
+            "an older choice took the place of a later one"
         );
     }
 

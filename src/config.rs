@@ -11,7 +11,8 @@
 //! The file is written beside and renamed over the old one, the folder `0700` and the file `0600`.
 //! It is changed one setting at a time ([`change`]), each change in its turn among every window and
 //! every command: what another one chose meanwhile is not lost, and an open window sees it
-//! (`settings_watch.rs`).
+//! (`settings_watch.rs`). When each was last chosen is kept with them, for a choice written late (a slow
+//! disk) never to take the place of a later one ([`change_asked`]).
 //! Absent, or a key missing: the defaults (the small piano, no MIDI out, every input port, a light
 //! touch, no latency, medium effects, notes named C D E, their names on the piano's keys, the hands
 //! on them, new versions looked for).
@@ -25,12 +26,13 @@
 //! - a file it cannot read at all (not JSON, or a `piano`, `midi_out` or `midi_in` of the wrong
 //!   type) is put aside as `settings.json.unreadable` before the first save replaces it.
 
+use std::collections::BTreeMap;
 use std::fs::{File, TryLockError};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -82,6 +84,14 @@ pub struct Settings {
     /// that is not yes or no is no: nothing is asked of the network on a doubt.
     #[serde(default = "yes", deserialize_with = "yes_or_no")]
     pub check_updates: bool,
+    /// When each setting was last chosen, by its key, in ms since the epoch: none for one never chosen, or
+    /// by an older Gamme. What cannot be read there is none.
+    #[serde(
+        default,
+        deserialize_with = "moments_or_none",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    chosen_at: BTreeMap<String, u64>,
     /// The keys of the file this version does not know, as they were read: they are written
     /// back unchanged, so that an older Gamme does not undo what a newer one kept.
     #[serde(flatten)]
@@ -104,6 +114,7 @@ impl Default for Settings {
             key_names: true,
             hands: true,
             check_updates: true,
+            chosen_at: BTreeMap::new(),
             extra: Map::new(),
             unread: Vec::new(),
         }
@@ -139,6 +150,12 @@ fn latency_or_none<'de, D: serde::Deserializer<'de>>(read: D) -> Result<i32, D::
         .as_f64()
         .filter(|ms| ms.is_finite() && ms.abs() <= f64::from(latency::LIMIT_MS))
         .map_or(0, |ms| ms.round() as i32))
+}
+
+fn moments_or_none<'de, D: serde::Deserializer<'de>>(
+    read: D,
+) -> Result<BTreeMap<String, u64>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(read)?).unwrap_or_default())
 }
 
 fn yes() -> bool {
@@ -319,11 +336,29 @@ pub fn change(
     if_unreadable: Option<&Settings>,
     change: impl FnOnce(&mut Settings),
 ) -> io::Result<Settings> {
-    change_within(OTHERS, config, if_unreadable, change)
+    change_asked(SystemTime::now(), config, if_unreadable, change)
+}
+
+/// [`change`], of a choice made at `asked`: when it changes a setting chosen since, by another window or a
+/// command, nothing is.
+pub fn change_asked(
+    asked: SystemTime,
+    config: &Path,
+    if_unreadable: Option<&Settings>,
+    change: impl FnOnce(&mut Settings),
+) -> io::Result<Settings> {
+    change_within(OTHERS, asked, config, if_unreadable, change)
+}
+
+/// In ms since the epoch.
+fn in_ms(moment: SystemTime) -> u64 {
+    let since = moment.duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as u64)
 }
 
 fn change_within(
     wait: Duration,
+    asked: SystemTime,
     config: &Path,
     if_unreadable: Option<&Settings>,
     change: impl FnOnce(&mut Settings),
@@ -334,7 +369,23 @@ fn change_within(
         (Err(_), Some(shown)) => shown.clone(),
         (Err(why), None) => return Err(io::Error::other(why)),
     };
+    let before = settings.clone();
     change(&mut settings);
+    let (was, is) = (
+        serde_json::to_value(&before)?,
+        serde_json::to_value(&settings)?,
+    );
+    let (asked, now) = (in_ms(asked), in_ms(SystemTime::now()));
+    for (key, value) in is.as_object().into_iter().flatten() {
+        if was.get(key) == Some(value) {
+            continue;
+        }
+        // One after now is of a clock set back since.
+        let last = settings.chosen_at.insert(key.clone(), asked);
+        if last.is_some_and(|last| asked < last && last <= now) {
+            return Ok(before);
+        }
+    }
     save(config, &settings)?;
     Ok(settings)
 }
@@ -951,6 +1002,38 @@ mod tests {
     }
 
     #[test]
+    fn a_choice_written_late_leaves_a_later_one_and_no_other() {
+        let config = Temp::new("change-late");
+        let asked = SystemTime::now() - Duration::from_secs(3);
+        change(&config.0, None, |it| it.touch = Touch::Heavy).unwrap();
+        let late = change_asked(asked, &config.0, None, |it| it.touch = Touch::Normal).unwrap();
+        assert_eq!(late.touch, Touch::Heavy, "an older choice took its place");
+        assert_eq!(read(&config.0).unwrap(), late);
+        // Another setting was not chosen since.
+        change_asked(asked, &config.0, None, |it| it.latency_ms = 12).unwrap();
+        let now = read(&config.0).unwrap();
+        assert_eq!((now.touch, now.latency_ms), (Touch::Heavy, 12));
+        // Chosen by a clock since set back, a setting can still be changed.
+        let mut ahead = now;
+        let tomorrow = SystemTime::now() + Duration::from_secs(24 * 60 * 60);
+        ahead.chosen_at.insert("touch".into(), in_ms(tomorrow));
+        save(&config.0, &ahead).unwrap();
+        let now = change(&config.0, None, |it| it.touch = Touch::Normal).unwrap();
+        assert_eq!(now.touch, Touch::Normal);
+    }
+
+    #[test]
+    fn moments_that_cannot_be_read_lose_no_setting() {
+        let config = Temp::new("moments-damaged");
+        std::fs::create_dir_all(&config.0).unwrap();
+        let text = r#"{"touch":"heavy","chosen_at":"yesterday"}"#;
+        std::fs::write(file(&config.0), text).unwrap();
+        assert_eq!(read(&config.0).unwrap().touch, Touch::Heavy);
+        let now = change(&config.0, None, |it| it.latency_ms = 12).unwrap();
+        assert_eq!((now.touch, now.latency_ms), (Touch::Heavy, 12));
+    }
+
+    #[test]
     fn changes_made_at_once_are_all_kept() {
         let config = Temp::new("change-at-once");
         std::thread::scope(|scope| {
@@ -973,7 +1056,8 @@ mod tests {
         let other = File::open(&config.0).unwrap();
         other.lock().unwrap();
         let soon = Duration::from_millis(50);
-        let changed = change_within(soon, &config.0, None, |it| it.latency_ms = 30);
+        let now = SystemTime::now();
+        let changed = change_within(soon, now, &config.0, None, |it| it.latency_ms = 30);
         assert_eq!(
             changed.map_err(|error| error.kind()),
             Err(io::ErrorKind::TimedOut)
