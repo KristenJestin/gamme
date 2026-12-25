@@ -1023,6 +1023,7 @@ mod tests {
         for (slow, missed, line) in ends {
             let mut shown = page(&two(), true, cx);
             shown.change(|table| {
+                std::thread::sleep(SLOW + Duration::from_millis(500));
                 let mut at = Instant::now();
                 let warm = &mut table.warm;
                 if missed {

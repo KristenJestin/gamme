@@ -5778,6 +5778,8 @@ mod tests {
 
         /// The key of the note asked is struck, `after` it was asked, and the next one comes.
         fn find(&mut self, after: Duration) {
+            // A machine so slow that a note waits longer than a slow one's time.
+            std::thread::sleep(warm_up::SLOW + Duration::from_millis(500));
             let played = Played {
                 key: self.warm().note().key,
                 velocity: 90,
