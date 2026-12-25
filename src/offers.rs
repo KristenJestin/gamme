@@ -38,15 +38,15 @@ impl ToWrite {
         held(&self.done).push((id.to_owned(), change));
     }
 
-    /// Writes what is left once the write under way ended. It may wait: never on the main thread. Gives what
-    /// changed something, whoever asked for it.
-    fn write(&self, folder: &Path) -> io::Result<Vec<Made>> {
+    /// Writes what is left once the write under way ended. It may wait: never on the main thread. `tell` is
+    /// given what changed something, whoever asked for it, before the next write: it must not wait.
+    fn write(&self, folder: &Path, tell: impl FnMut(Made)) -> io::Result<()> {
         let _turn = held(&self.turn);
         let done = std::mem::take(&mut *held(&self.done));
-        match done.is_empty() {
-            true => Ok(Vec::new()),
-            false => exercises::mark(folder, &done),
+        if !done.is_empty() {
+            exercises::mark(folder, &done)?.into_iter().for_each(tell);
         }
+        Ok(())
     }
 }
 
@@ -215,14 +215,15 @@ impl Offers {
         let events = cx.try_global::<Events>().cloned();
         // The quit waits for all of it: the events close after the last write.
         let write = async move {
-            let made = to_write.write(&folder).inspect_err(|error| {
+            let tell = |made| {
+                if let Some(events) = &events {
+                    announce(events, made);
+                }
+            };
+            to_write.write(&folder, tell).inspect_err(|error| {
                 // The window may be gone, and nobody told.
                 eprintln!("gamme: what was done of an exercise was not kept: {error}");
-            })?;
-            if let Some(events) = events {
-                made.into_iter().for_each(|made| announce(&events, made));
-            }
-            io::Result::Ok(())
+            })
         };
         let written = last_writes::spawn(write, cx);
         cx.spawn(async move |this, cx| {

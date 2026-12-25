@@ -53,8 +53,8 @@ Every event has the first four keys:
 | `version` | `1`. A key may be added without changing it: ignore those you do not know. One renamed, removed or given another meaning raises it |
 | `at` | When it happened, in UTC (RFC 3339): the event may leave later |
 | `piece` | The piece's id in the library, which `gamme pieces show` takes; `null` for a file outside the library, or when no piece is open (a goal lowered to what was played) |
-| `exercise` | The exercise's id, as `gamme exercises show` takes it, which has the sessions it was played in |
 | `session` | The recorded session's id, whole, as `gamme sessions show` takes it: the piece's id, a `/`, then the session's own; `null` when nothing is recorded, or nothing could be written in time, and for an event about an exercise |
+| `exercise` | The exercise's id, as `gamme exercises show` takes it, which has the sessions it was played in |
 | `from_bar`, `to_bar` | The first and the last bar, numbered as on the score (12 for `12a`), counted from 1 where it has no numbers; `null` for a bar whose name does not begin with a number |
 | `hands` | Those the player played: `right`, `left` or `both` |
 | `speed` | In whole percent of the piece's own tempo, the slowest of the run; for bars repeated, that of their rounds |
@@ -70,7 +70,9 @@ user can send one under any name.
 ## What to expect
 
 - **They come in order**, but `GoalReached`: the minutes are saved every 15 seconds, so that it may come
-  after a `PracticeEnded` that was later. Their `at` tells.
+  after a `PracticeEnded` that was later. Those about an exercise come in order among themselves, not
+  among the others: `ExerciseFinished` may come before the `RunEnded` of the same bars, and
+  `ExerciseStarted` before `PieceOpened`. Their `at` tells.
 - **They come a little late**: what is played is written every 2 seconds, and an event waits for it.
 - **An event may be missing.** They are live: one that nobody was listening for is gone. Some are dropped
   when the bus does not answer (for 5 seconds each time) or when too many wait, and an event about

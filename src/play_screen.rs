@@ -3390,12 +3390,18 @@ impl PlayScreen {
     /// plays is his own, the same settings again too: only its tab takes him back, its rounds then counted
     /// from nothing, so that all three are of the exercise. Without a piano, nothing can be done of it.
     fn prepared(&self, cx: &App) -> Option<&Given> {
-        let given = self.opening.exercise.as_deref().filter(|it| it.is_on)?;
         let State::Ready(ready) = &self.state else {
             return None;
         };
         let keyboard = ready.transport.read(cx).practice().keyboard();
-        (keyboard && self.is_set(given, cx)).then_some(given)
+        self.given(cx).filter(|_| keyboard)
+    }
+
+    /// [`prepared`](Self::prepared), a piano there or not: once it is done, its page stays when the piano
+    /// goes.
+    fn given(&self, cx: &App) -> Option<&Given> {
+        let given = self.opening.exercise.as_deref().filter(|it| it.is_on)?;
+        self.is_set(given, cx).then_some(given)
     }
 
     /// Whether what is played is what `given` sets: its bars, its hand, its speed and its wait, until 3
@@ -3647,8 +3653,18 @@ impl PlayScreen {
             return;
         };
         let transport = ready.transport.clone();
+        let library = self.opening.library.as_ref();
+        let his = library.and_then(|(_, piece)| piece.practice);
+        let his = his.filter(|_| self.is_on_its_bars(cx));
         let stopped = transport.update(cx, Transport::stop_repeating);
         if let Some(repeat) = stopped {
+            // The hands and the wait of an exercise go with its bars.
+            if let Some(his) = his {
+                transport.update(cx, |transport, cx| {
+                    transport.set_playing(his.playing, cx);
+                    transport.set_wait(his.wait, cx);
+                });
+            }
             let bars = repeat.passages.words(transport.read(cx).names());
             let offer = format!("Repeat {bars} again");
             self.say("The whole piece is back.", Some((offer, repeat)), cx);
@@ -3853,7 +3869,7 @@ impl PlayScreen {
             cx.notify();
             return;
         }
-        if self.learned(cx) && self.prepared(cx).is_some() {
+        if self.learned(cx) && self.given(cx).is_some() {
             match what {
                 OnPassed::GoOn => self.go_on_from_the_exercise(cx),
                 OnPassed::Again => self.with_transport(Transport::exercise_again, cx),
@@ -4717,7 +4733,7 @@ impl PlayScreen {
             return None;
         };
         if let Some(earned) = ready.transport.read(cx).learned() {
-            if let Some(given) = self.prepared(cx) {
+            if let Some(given) = self.given(cx) {
                 return Some(self.exercise_done_shown(ready, given, earned, window, cx));
             }
             return self.learned_shown(ready, earned, window, cx);
@@ -13768,7 +13784,39 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_arrows_stay_in_the_bars_of_an_exercise(cx: &mut TestAppContext) {
+    fn the_hands_he_had_chosen_are_back_once_the_exercise_is_given_up(cx: &mut TestAppContext) {
+        let his = Choice {
+            playing: Playing::Both,
+            wait: false,
+        };
+        let mut table = on_an_exercise(cx, |_, piece| piece.practice = Some(his));
+        table.press("l");
+        table.settle();
+        let transport = table.transport();
+        transport.update(table.cx, |transport, cx| transport.set_wait(true, cx));
+        table.settle();
+        let library = Library::at(table.home.path().join("library"));
+        let kept = library.list().remove(0).practice;
+        assert_eq!(kept, Some(Choice { wait: true, ..his }));
+    }
+
+    #[gpui_kit::test]
+    fn the_page_of_an_exercise_done_stays_when_the_piano_goes(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.press("space");
+        for _ in 0..3 {
+            once(&mut table, false);
+        }
+        table.plug(false);
+        assert_eq!(table.label("passed-title"), "Exercise done");
+        let asked = asked_then(&mut table);
+        table.click("rail-go-on");
+        table.tick();
+        assert_eq!(*asked.borrow(), ["choose"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_arrows_stay_in_the_bars_of_a_prepared_exercise(cx: &mut TestAppContext) {
         let mut table = on_an_exercise(cx, |_, _| {});
         for (key, bar) in [("right", 3.), ("right", 3.), ("left", 2.), ("left", 2.)] {
             table.press(key);
