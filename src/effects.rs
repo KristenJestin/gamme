@@ -5,7 +5,7 @@
 //! - **Perfect**: the key whitens under a column of light, sparks burst from it (fewer for good
 //!   and late, in their colour), its word pops up and falls back.
 //! - **Held** (`hold.rs`): while a right key is held and earns its bonus, the column of light stays over it,
-//!   fainter, in the colour of its judgement. Still, it asks for no frame of its own.
+//!   fainter, in its hand's colour made lighter, as its note. Still, it asks for no frame of its own.
 //! - **Keys in a row**: at each step (10, 25, 50...) a wave runs along the keys from their middle; the
 //!   count is beside the sentence (`play_view.rs`), never over the notes. From the third on, each lights the edge of the keys, more as the row grows.
 //! - **Wrong and missed**: nothing. The key's colour and its word say it (`falling.rs`), and the row's
@@ -27,7 +27,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::config;
-use crate::falling::{LIP, Layout, Rect, Shape};
+use crate::falling::{LIP, Layout, Rect, Shape, held_color};
 use crate::flash::{Flash, Flashes, Inks, ROW};
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights};
@@ -599,7 +599,7 @@ pub fn draw(
                 held.key,
                 0.,
                 (high, peak * HELD, life),
-                inks.get(held.grade),
+                held_color(held.hand, false),
             );
         }
     }
@@ -643,6 +643,7 @@ mod tests {
     use crate::hold::Held;
     use crate::judge::{Expected, Judge, Judgement, Moment, Windows};
     use crate::tally::Tally;
+    use crate::timeline::Hand;
 
     const MS: Duration = Duration::from_millis(1);
     const ON: [Strength; 3] = [Strength::Light, Strength::Medium, Strength::Strong];
@@ -730,13 +731,9 @@ mod tests {
         let (off, lights) = (Effects::default().switched(false), Lights::default());
         for strength in ON {
             let mut flashes = Flashes::default();
-            for (grade, key) in RIGHT.into_iter().zip([60, 62, 200]) {
+            for (hand, key) in [(Hand::Right, 60), (Hand::Left, 62), (Hand::Right, 200)] {
                 let mut held = flashes.held().to_vec();
-                held.push(Held {
-                    note: 0,
-                    key,
-                    grade,
-                });
+                held.push(Held { note: 0, key, hand });
                 assert!(flashes.hold(held));
             }
             // Long after any flash, one for each key there is on the keyboard.
@@ -756,7 +753,7 @@ mod tests {
         flashes.hold(Vec::from([0, 1].map(|note| Held {
             note,
             key: 60,
-            grade: Grade::Perfect,
+            hand: Hand::Right,
         })));
         let (now, lights) = (Instant::now(), Lights::default());
         for strength in ON {

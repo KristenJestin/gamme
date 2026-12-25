@@ -1058,7 +1058,7 @@ impl Transport {
                     judged,
                     key: judgement.key,
                     note,
-                    grade: judgement.grade,
+                    hand: of.hand,
                     length_ms: of.off_ms - of.on_ms,
                 };
                 self.holds.start(held, played.at, now);

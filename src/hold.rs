@@ -18,7 +18,7 @@
 use std::time::Instant;
 
 use crate::clock::one_wrap;
-use crate::judge::Grade;
+use crate::timeline::Hand;
 
 /// A note held for its written length, in thousandths of it.
 pub const FULL: u32 = 1_000;
@@ -48,7 +48,7 @@ pub struct Struck {
     pub key: u8,
     /// Its place in the timeline.
     pub note: usize,
-    pub grade: Grade,
+    pub hand: Hand,
     /// Its written length, in ms of the piece.
     pub length_ms: f64,
 }
@@ -58,7 +58,7 @@ pub struct Struck {
 pub struct Held {
     pub note: usize,
     pub key: u8,
-    pub grade: Grade,
+    pub hand: Hand,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -160,7 +160,7 @@ impl Holds {
         held.map(|hold| Held {
             note: hold.of.note,
             key: hold.of.key,
-            grade: hold.of.grade,
+            hand: hold.of.hand,
         })
     }
 
@@ -221,7 +221,7 @@ mod tests {
                 judged: self.struck,
                 key,
                 note: 10 + self.struck,
-                grade: Grade::Good,
+                hand: Hand::Right,
                 length_ms,
             };
             self.struck += 1;
