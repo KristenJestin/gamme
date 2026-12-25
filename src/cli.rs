@@ -24,7 +24,7 @@ use crate::midi_out::{self, Alsa, PortInfo, Ports};
 use crate::piece_file::shown;
 use crate::piece_list::{Item, places};
 use crate::practice::Playing;
-use crate::progress::{self, Progress, Run};
+use crate::progress::{self, How, Progress, Run};
 use crate::repositories::{Repositories, begun_as};
 use crate::sessions::{self, Counts, Session, Unread};
 use crate::shelf::{Place, Row, Shelf, Stand};
@@ -849,19 +849,15 @@ fn hands_words(hands: &[Playing]) -> String {
     hands.iter().map(word).collect::<Vec<_>>().join(", ")
 }
 
-fn glance_json(
-    piece: &str,
-    title: Option<&str>,
-    glance: &sessions::Glance,
-    recording: Option<bool>,
-) -> Value {
+fn glance_json(piece: &str, title: Option<&str>, glance: &sessions::Glance, state: State) -> Value {
     json!({
         "session": session_name(piece, &glance.name),
         "piece": piece,
         "title": title,
         "started": glance.started,
         "ended": glance.ended,
-        "recording": recording,
+        "recording": state.recording,
+        "closed": state.closed,
         "played_ms": glance.played,
         "hands": glance.hands,
         "speeds": glance.speeds,
@@ -871,15 +867,22 @@ fn glance_json(
     })
 }
 
-fn glance_words(glance: &sessions::Glance, recording: Option<bool>) -> String {
+fn glance_words(glance: &sessions::Glance, state: State) -> String {
     let speeds = glance.speeds.iter().map(|speed| format!("{speed} %"));
     let words = [
         format!("{} played", length(glance.played)),
         hands_words(&glance.hands),
         speeds.collect::<Vec<_>>().join(", "),
         counts_words(&glance.counts),
-        match recording {
-            Some(true) => "being recorded".to_owned(),
+        match state {
+            State {
+                recording: Some(true),
+                ..
+            } => "being recorded".to_owned(),
+            State {
+                closed: Some(false),
+                ..
+            } => "cut short".to_owned(),
             _ => String::new(),
         },
     ];
@@ -906,6 +909,29 @@ fn titles() -> Result<HashMap<String, String>, Fail> {
     let pieces = library.list().into_iter();
     let titles = pieces.map(|piece| (piece.id.clone(), piece.shown_title()));
     Ok(titles.collect())
+}
+
+/// How a session stands; none for what cannot be known.
+#[derive(Clone, Copy)]
+struct State {
+    /// Whether it is being recorded.
+    recording: Option<bool>,
+    /// Whether Gamme ended it itself: false when something cut it ([`Session::was_closed`]).
+    closed: Option<bool>,
+}
+
+/// What a session says once it is known whether it is still recorded, `read` just before: its window may
+/// have ended it in between, and its mark would seem to miss. It is read `again` then, and nothing
+/// more is written of it.
+fn settled(
+    read: Result<Session, Unread>,
+    recording: Option<bool>,
+    again: impl FnOnce() -> Result<Session, Unread>,
+) -> Result<Session, Unread> {
+    match read {
+        Ok(read) if read.was_closed(recording) == Some(false) => again().or(Ok(read)),
+        read => read,
+    }
 }
 
 /// A session's file, and what there is to know of it.
@@ -945,6 +971,14 @@ impl Recorded {
         Some(glance)
     }
 
+    fn state(&self) -> State {
+        let session = self.session.as_ref().ok();
+        State {
+            recording: self.recording,
+            closed: session.and_then(|it| it.was_closed(self.recording)),
+        }
+    }
+
     /// When it was. One that cannot be read may have lasted until it was written last.
     fn span(&self) -> Option<Span> {
         let (from, to) = match &self.session {
@@ -957,8 +991,13 @@ impl Recorded {
                 (from, self.written.unwrap_or(from))
             }
         };
-        let name = self.file.clone();
-        Some(Span { name, from, to })
+        let runs = self.session.iter().flat_map(|it| &it.runs);
+        Some(Span {
+            name: self.file.clone(),
+            from,
+            to,
+            runs: runs.map(|(_, ended)| *ended).collect(),
+        })
     }
 }
 
@@ -974,9 +1013,11 @@ fn recorded(store: &sessions::Store, locks: &Locks, piece: &str) -> Vec<Recorded
     let folder = paths::sessions().unwrap_or_default().join(piece);
     let each = each.map(|(file, session)| {
         let path = folder.join(&file);
+        let recording = locks.is_recording(&path);
+        let session = settled(session, recording, || store.session(piece, &file));
         Recorded {
             written: history::written(&path),
-            recording: locks.is_recording(&path),
+            recording,
             file,
             session,
         }
@@ -1005,29 +1046,29 @@ fn sessions(piece: Option<&str>, since: Option<u64>) -> Result<Told, Fail> {
     for piece in pieces {
         for it in recorded(&store, &locks, &piece) {
             if let Some(glance) = it.since(&piece, since, &mut next) {
-                told.push((piece.clone(), it.recording, glance));
+                told.push((piece.clone(), it.state(), glance));
             }
         }
     }
     told.sort_by(|(_, _, a), (_, _, b)| (a.started, &a.name).cmp(&(b.started, &b.name)));
 
     let mut text = Text::default();
-    for (piece, recording, glance) in &told {
+    for (piece, state, glance) in &told {
         let title = titles.get(piece).map(|title| format!("{title} \u{b7} "));
         text.line(format!(
             "{}  {}{} \u{b7} {}",
             session_name(piece, &glance.name),
             title.unwrap_or_default(),
             when::shown(glance.started),
-            glance_words(glance, *recording)
+            glance_words(glance, *state)
         ));
     }
     if told.is_empty() {
         text.line("No session.");
     }
-    let json = told.iter().map(|(piece, recording, glance)| {
+    let json = told.iter().map(|(piece, state, glance)| {
         let title = titles.get(piece).map(String::as_str);
-        glance_json(piece, title, glance, *recording)
+        glance_json(piece, title, glance, *state)
     });
     Ok(Told {
         key: "sessions",
@@ -1073,6 +1114,60 @@ fn progressed(store: &progress::Store, next: &mut Next) -> Result<Vec<String>, F
     Ok(ids)
 }
 
+/// How many of `runs` ended in the same second as `run`.
+fn count_with(runs: &[Run], run: &Run) -> usize {
+    runs.iter().filter(|it| it.at == run.at).count()
+}
+
+/// What the history has of the steps passed and of the best results on the notes one by one: those kept
+/// with their time, each at its own. Whether there are others.
+fn learned_told(
+    piece: &str,
+    title: Option<&str>,
+    progress: &Progress,
+    is_told: impl Fn(u64) -> bool,
+    entries: &mut Vec<(u64, Value, String)>,
+) -> bool {
+    let of = title.unwrap_or(piece);
+    let mut is_undated = false;
+    let mut tell = |kind: &str, id: String, at: Option<u64>, about: Value, words: String| {
+        let Some(at) = at else {
+            is_undated = true;
+            return;
+        };
+        if !is_told(at) {
+            return;
+        }
+        let mut about = about;
+        about["piece"] = json!(piece);
+        about["title"] = json!(title);
+        let id = format!("{piece}/{id}");
+        let words = format!("{of} \u{b7} {words}");
+        entries.push((at, entry(kind, &id, Some(at), about), words));
+    };
+    for (passage, passed) in &progress.ladder {
+        for step in passed {
+            let id = format!("{passage}/{step}");
+            let about = json!({"passage": passage, "step": step});
+            let words = format!("step {} of bars {passage} passed", u64::from(*step) + 1);
+            let at = progress.step_at(passage, *step);
+            tell("step", id, at, about, words);
+        }
+    }
+    for (passage, hands) in &progress.reading {
+        for (hand, best) in hands {
+            let at = progress.reading_at(passage, hand);
+            // A better one later is another.
+            let id = format!("{passage}/{hand}/{}", at.unwrap_or(0));
+            let (right, of) = (best.right, best.of);
+            let about = json!({"passage": passage, "hand": hand, "right": right, "of": of});
+            let words = format!("notes of bars {passage} one by one: {right} of {of} right");
+            tell("reading", id, at, about, words);
+        }
+    }
+    is_undated
+}
+
 /// What the history has of a piece's runs: each with its session when one alone may have it, then what it
 /// won. A file saved since the moment asked is given whole: a run may have been saved long after it ended.
 fn runs_told(
@@ -1088,13 +1183,20 @@ fn runs_told(
     let won = history::won(progress);
     let mut before = None;
     for (n, run) in progress.history.iter().enumerate() {
-        let session = history::session_of(&spans, run.at).map(|it| it.name.as_str());
+        let count = count_with(&progress.history, run);
+        let session = history::session_of(&spans, run.at, count).map(|it| it.name.as_str());
         let file = recorded.iter().find(|it| Some(it.file.as_str()) == session);
         let way = file.and_then(|it| history::way(it.session.as_ref().ok()?, it.written, run.at));
         // Two runs are not the same one of a session.
         let one = way.as_ref().map(|way| (session, way.run));
         let way = way.filter(|_| one != before);
         before = one.or(before);
+        // What was kept with the run, or else what its session tells.
+        let way = way.map(|way| How {
+            hands: way.hands,
+            bars: way.bars,
+        });
+        let way = progress.how(n).or(way);
         if !is_told(run.at) {
             continue;
         }
@@ -1167,18 +1269,20 @@ fn history(since: Option<u64>) -> Result<Told, Fail> {
             let Some(glance) = it.since(piece, since, &mut next) else {
                 continue;
             };
-            let about = glance_json(piece, title, &glance, it.recording);
+            let about = glance_json(piece, title, &glance, it.state());
             let id = session_name(piece, &glance.name);
-            let words = glance_words(&glance, it.recording);
+            let words = glance_words(&glance, it.state());
             let words = format!("{} \u{b7} {words}", title.unwrap_or(piece));
             let at = glance.started;
             entries.push((at, entry("session", &id, Some(at), about), words));
         }
         let is_saved = is_saved(&format!("{piece}.json"));
         let progress = kept.load(piece);
+        let is_told = |at: u64| is_saved || is_since(at);
+        let is_undated = learned_told(piece, title, &progress, is_told, &mut entries);
         if is_saved {
             say_trouble(piece, &progress);
-            if !progress.ladder.is_empty() || !progress.reading.is_empty() {
+            if is_undated {
                 undated.push(piece);
             }
         }
@@ -1199,11 +1303,14 @@ fn history(since: Option<u64>) -> Result<Told, Fail> {
         }
         let about = json!({
             "date": day.date, "played_ms": day.ms, "minutes": (day.goal > 0).then_some(day.goal),
-            "reached": day.reached,
+            "reached": day.reached, "reached_at": day.reached_at,
         });
         let goal = match (day.goal, day.reached) {
             (0, _) => String::new(),
-            (goal, true) => format!(", the goal of {goal} min reached"),
+            (goal, true) => {
+                let at = day.reached_at.map(|at| format!(" at {}", when::shown(at)));
+                format!(", the goal of {goal} min reached{}", at.unwrap_or_default())
+            }
             (goal, false) => format!(", of a goal of {goal} min"),
         };
         let words = format!("The day of {}: {} played{goal}", day.date, length(day.ms));
@@ -1257,9 +1364,12 @@ fn runs_of(piece: &str, file: &str, recorded: &[Recorded]) -> Vec<Run> {
     let progress = progress.load(piece);
     say_trouble(piece, &progress);
     let spans: Vec<Span> = recorded.iter().filter_map(Recorded::span).collect();
-    let mut runs = progress.history;
-    runs.retain(|run| history::session_of(&spans, run.at).is_some_and(|it| it.name == file));
-    runs
+    let runs = &progress.history;
+    let is_its = |run: &&Run| {
+        let session = history::session_of(&spans, run.at, count_with(runs, run));
+        session.is_some_and(|it| it.name == file)
+    };
+    runs.iter().filter(is_its).cloned().collect()
 }
 
 fn session(piece: &str, name: &str, with_notes: bool) -> Result<Told, Fail> {
@@ -1273,7 +1383,7 @@ fn session(piece: &str, name: &str, with_notes: bool) -> Result<Told, Fail> {
             "there is no session {name}: `gamme sessions` names those there are"
         ))
     })?;
-    let recording = kept.recording;
+    let state = kept.state();
     let session = kept.session.as_ref();
     let session = session.map_err(|why| Fail::Failed(unread(&name, why)))?;
     let runs = runs_of(piece, &file, &recorded);
@@ -1290,7 +1400,7 @@ fn session(piece: &str, name: &str, with_notes: bool) -> Result<Told, Fail> {
     text.line(format!(
         "{} \u{b7} {}",
         when::shown(glance.started),
-        glance_words(&glance, recording)
+        glance_words(&glance, state)
     ));
     match runs.is_empty() {
         true => text.line("No run to the end is known, so no accuracy"),
@@ -1327,7 +1437,7 @@ fn session(piece: &str, name: &str, with_notes: bool) -> Result<Told, Fail> {
         ));
     }
 
-    let mut json = glance_json(piece, title.as_deref(), &glance, recording);
+    let mut json = glance_json(piece, title.as_deref(), &glance, state);
     json["runs"] = runs.iter().map(run_json).collect();
     let by_bar = bars.iter().map(|bar| {
         json!({
@@ -1676,6 +1786,28 @@ mod tests {
         };
         assert_eq!(next_bars(&next, true), Some("bars 1 to 4"));
         assert_eq!(next_bars(&next, false), None);
+    }
+
+    /// Its window ended it between the look at the file and the one at the locks.
+    #[test]
+    fn a_session_closed_while_it_is_read_is_not_said_to_be_cut() {
+        let read = |end: Option<u64>| Session {
+            ends: true,
+            end,
+            ..Session::default()
+        };
+        let closed = |recording: Option<bool>, again: Option<u64>| {
+            let session = settled(Ok(read(None)), recording, || Ok(read(again)));
+            session.unwrap().was_closed(recording)
+        };
+        assert_eq!(closed(Some(false), Some(9)), Some(true));
+        assert_eq!(closed(Some(false), None), Some(false));
+        for recording in [Some(true), None] {
+            assert_eq!(closed(recording, None), None, "it may go on");
+        }
+        // Erased since: what was read of it is given.
+        let gone = || Err(io::Error::from(io::ErrorKind::NotFound).into());
+        assert!(settled(Ok(read(None)), Some(false), gone).is_ok());
     }
 
     #[test]
