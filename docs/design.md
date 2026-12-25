@@ -332,7 +332,8 @@ Accuracy is the share of notes judged perfect or good; those played with wait on
 **A right key held** glows and earns a bonus while it stays down, up to the note's written length at the
 speed chosen, by the time it is held, where the music waits too. Held in full, it adds half of what its
 press earned; let go early, less. It is no judgement: the row, the accuracy, the stars and the hardest bars
-do not know of it, and the pedal is no key held. A note shorter than 400 ms at the speed played has none.
+do not know of it, and the pedal is no key held. A note shorter than 400 ms at the speed played has none,
+and the piece's end ends every hold: a last note struck late earns a little less than in full.
 Half, and 400 ms, are defaults to be judged by playing.
 
 The bonus is **kept apart from the points**: shown beside them, and on its own at the end of a run. The
