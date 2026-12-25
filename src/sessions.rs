@@ -13,7 +13,8 @@
 //!   does not say that it would ([`Head::ends`]).
 //! - **Two windows** write two files: neither waits for the other nor undoes it. A file is locked
 //!   (`flock`) for as long as it is written, so that none is taken for an old one. A lock that fails
-//!   as the file is made is tried again every [`SAVE_EVERY`], until it is had.
+//!   as the file is made is tried again every [`SAVE_EVERY`], until it is had, on a thread of its own:
+//!   a network folder may never answer, and what is played is written meanwhile ([`Open::hold`]).
 //! - **Nothing is judged here.** A note has the judgement the game gave (`judge.rs`), or none when
 //!   it gave none. While no piano is connected, or the player listens, the notes the piece went over
 //!   are nobody's: what is said missed then is not kept ([`Setting::judges`]), nor in the moment a
@@ -41,6 +42,7 @@ use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -90,9 +92,10 @@ const KEEPS_GOING: u64 = 30_000;
 
 const EXTENSION: &str = "jsonl";
 
-/// The names that begin with this number or a higher one are not followed ([`Store::name_after`]): no
-/// clock says so late a date, a file was named so by hand, or after one that was. Far below the highest
-/// number there is and far above any date, so that those named after a date never come to it.
+/// The names that begin with this number or a higher one are not followed ([`Store::name_after`]), but
+/// for those a Gamme gave ([`Head::place`]): no clock says so late a date, a file was named so by hand,
+/// or after one that was. Far above any date, so that those named after a date never come to it, and far
+/// below the highest number there is, so that those named after a file of just below it have room.
 const BEYOND: u64 = 1 << 62;
 
 /// How a file is locked, without waiting.
@@ -236,6 +239,10 @@ struct Head {
     /// mark says nothing.
     #[serde(default)]
     ends: bool,
+    /// What its name was made to begin with, from [`BEYOND`] on: the number alone does not tell such a
+    /// file from one named by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<u64>,
 }
 
 /// A line of a file.
@@ -603,13 +610,25 @@ impl Recorder {
     }
 }
 
+/// How a file being written stands with its lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    /// Not locked: another window may take it for an old one.
+    Free,
+    /// Not locked, and asked for: one request at a time.
+    Asked,
+    Held,
+    /// Nothing more is written in it: a lock that comes now is let go.
+    Over,
+}
+
 /// The file being written.
 struct Open {
     /// `<piece>/<file>`, without its extension.
     id: String,
     file: fs::File,
-    /// Whether it is locked. Until then, another window may take it for an old one.
-    held: bool,
+    /// Shared with the thread that asks for the lock, and never kept while it waits.
+    hold: Arc<Mutex<Hold>>,
     began: Instant,
     /// What is written of it for sure: what a write that failed left after it is written over.
     len: u64,
@@ -622,9 +641,36 @@ impl Open {
         self.file.metadata().is_ok_and(|file| file.nlink() == 0)
     }
 
-    /// Locks it, unless it is.
-    fn hold(&mut self, lock: Lock) {
-        self.held = self.held || lock(&self.file).is_ok();
+    fn is_held(&self) -> bool {
+        *now(&self.hold) == Hold::Held
+    }
+
+    /// Asks for its lock, unless it is had or asked for. It waits for no answer, nor does the end of
+    /// Gamme.
+    fn hold(&self, lock: Lock) {
+        let mut hold = now(&self.hold);
+        if *hold != Hold::Free {
+            return;
+        }
+        // The same file, and so the same lock.
+        let Ok(file) = self.file.try_clone() else {
+            return;
+        };
+        let asked = Arc::clone(&self.hold);
+        let ask = move || {
+            let is_had = lock(&file).is_ok();
+            let mut hold = now(&asked);
+            match (*hold, is_had) {
+                (Hold::Over, true) => _ = file.unlock(),
+                (Hold::Over, false) => {}
+                (_, true) => *hold = Hold::Held,
+                (_, false) => *hold = Hold::Free,
+            }
+        };
+        let thread = std::thread::Builder::new().name("session lock".into());
+        if thread.spawn(ask).is_ok() {
+            *hold = Hold::Asked;
+        }
     }
 
     fn add(&mut self, lines: &[u8]) -> io::Result<()> {
@@ -643,10 +689,17 @@ impl Open {
 
 impl Drop for Open {
     fn drop(&mut self) {
+        let hold = std::mem::replace(&mut *now(&self.hold), Hold::Over);
         // Not only closed, as for a [`Turn`]: the copy a program being started holds would keep it
         // locked, as if it were still recorded, and it would make no room.
-        self.file.unlock().ok();
+        if hold == Hold::Held {
+            self.file.unlock().ok();
+        }
     }
+}
+
+fn now(hold: &Mutex<Hold>) -> MutexGuard<'_, Hold> {
+    hold.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Writes what is told, in one file after another. Blocking.
@@ -715,7 +768,7 @@ impl Writer {
                     let settled = !self.left;
                     save(&mut self, settled);
                     // Nothing played for a while, a file not locked yet may be removed all the same.
-                    let is_held = self.open.as_ref().is_none_or(|open| open.held);
+                    let is_held = self.open.as_ref().is_none_or(Open::is_held);
                     let is_done = self.said.is_empty() && is_held;
                     due = (!is_done).then(|| Instant::now() + every);
                 }
@@ -822,9 +875,9 @@ impl Writer {
     /// Writes what was told, and puts it on the disk; then marks what is over, for which nothing played
     /// waits.
     fn save(&mut self) -> io::Result<()> {
-        // The last of it waits for no lock: a network folder may be long to answer.
+        // Once the piece is left, the files are over with this: none needs a lock any more.
         if !self.left {
-            for open in self.open.iter_mut().chain(&mut self.over) {
+            for open in self.open.iter().chain(&self.over) {
                 open.hold(self.store.lock);
             }
         }
@@ -1208,8 +1261,16 @@ fn head(line: Option<io::Result<Vec<u8>>>) -> Result<Head, Unread> {
     }
 }
 
+/// Whether a Gamme named the file at `path` so, `place` being what its name begins with: it says it.
+fn was_given(path: &Path, place: u64) -> bool {
+    // Opening a pipe would wait.
+    let is_file = fs::symlink_metadata(path).is_ok_and(|it| it.is_file());
+    let first = || lines(path).ok()?.next();
+    is_file && head(first()).is_ok_and(|head| head.place == Some(place))
+}
+
 /// The place of a file among those removed to make room, the lowest first: that of its name, or when
-/// its session began where the name is no date ([`BEYOND`]). None for one that may not be removed:
+/// its session began where that was given by hand ([`BEYOND`]). None for one that may not be removed:
 /// another version's, or one that does not say.
 fn place_to_go(kept: &Kept) -> Option<u64> {
     let first = lines(&kept.path).map(|mut lines| lines.next());
@@ -1219,7 +1280,7 @@ fn place_to_go(kept: &Kept) -> Option<u64> {
     };
     match head(first) {
         Err(Unread::Newer) => None,
-        Ok(head) if kept.place >= BEYOND => Some(head.started),
+        Ok(head) if kept.place >= BEYOND && head.place != Some(kept.place) => Some(head.started),
         _ => Some(kept.place),
     }
 }
@@ -1419,15 +1480,20 @@ impl Store {
     /// What the name of a file made now begins with: `epoch`, when its session begins, or right after
     /// the last of those there are, whatever their piece, when the clock says no later. It was wrong
     /// then or it is now: the names are in the order the files were made all the same. A name from
-    /// [`BEYOND`] on is not followed: nothing could come after the highest. A folder that cannot be
-    /// listed is passed over: what is played is kept before its place is.
+    /// [`BEYOND`] on is not followed, as nothing could come after the highest, unless a Gamme gave it: it
+    /// came there one by one, after a file named by hand just below. A folder that cannot be listed is
+    /// passed over: what is played is kept before its place is.
     fn name_after(&self, epoch: u64) -> u64 {
         let pieces = self.pieces().unwrap_or_default();
         let files = pieces.iter().filter_map(|piece| fs::read_dir(piece).ok());
         let files = files.flatten().filter_map(Result::ok);
-        let places = files.filter_map(|file| place(&file.path()));
-        let last = places.filter(|place| *place < BEYOND).max();
-        last.map_or(epoch, |last| epoch.max(last + 1))
+        let places = files.filter_map(|file| Some((place(&file.path())?, file.path())));
+        let mut places: Vec<(u64, PathBuf)> = places.collect();
+        places.sort_unstable();
+        // The last first: no more files are read than it takes to find it.
+        let mut places = places.into_iter().rev();
+        let last = places.find(|(place, path)| *place < BEYOND || was_given(path, *place));
+        last.map_or(epoch, |(last, _)| epoch.max(last.saturating_add(1)))
     }
 
     /// A file for a session that begins at `began`, made in the [`Store::turn`] of this window.
@@ -1437,7 +1503,7 @@ impl Store {
         config::private_folder(&self.root)?;
         config::private_folder(&folder)?;
         let place = self.name_after(began.epoch);
-        let (file, path, held) = loop {
+        let (file, path, hold) = loop {
             let count = CREATED.fetch_add(1, Relaxed);
             let process = std::process::id();
             let path = folder.join(format!("{place}-{process}-{count}.{EXTENSION}"));
@@ -1450,7 +1516,8 @@ impl Store {
                     let lock = (self.lock)(&file);
                     let taken = matches!(lock, Err(fs::TryLockError::WouldBlock));
                     if !taken && file.metadata()?.nlink() > 0 {
-                        break (file, path, lock.is_ok());
+                        let is_had = lock.is_ok();
+                        break (file, path, if is_had { Hold::Held } else { Hold::Free });
                     }
                     fs::remove_file(&path).ok();
                 }
@@ -1462,7 +1529,7 @@ impl Store {
         let mut open = Open {
             id: format!("{}/{name}", about.piece),
             file,
-            held,
+            hold: Arc::new(Mutex::new(hold)),
             began: began.at,
             len: 0,
             last: began,
@@ -1477,6 +1544,7 @@ impl Store {
             bars: about.bars.clone(),
             written: about.written.clone(),
             ends: true,
+            place: (place >= BEYOND).then_some(place),
         });
         add_line(&mut lines, &head)?;
         let setting = setting.clone();
@@ -2570,6 +2638,114 @@ mod tests {
         Err(fs::TryLockError::Error(error))
     }
 
+    /// Waits until `is_so`: whether it was within 20 s, far more than it takes.
+    fn soon(is_so: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !is_so() {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(LOOK);
+        }
+        true
+    }
+
+    #[test]
+    fn what_is_played_is_saved_though_the_lock_asked_for_again_never_comes() {
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        static ANSWERS: AtomicBool = AtomicBool::new(false);
+        let (_home, mut store) = store();
+        // The folder's comes, that of the file fails as it is made, then nothing answers.
+        store.lock = |file| match ASKED.fetch_add(1, Relaxed) {
+            0 => file.try_lock(),
+            1 => no_lock(),
+            _ => {
+                while !ANSWERS.load(Relaxed) {
+                    std::thread::sleep(LOOK);
+                }
+                no_lock()
+            }
+        };
+        let every = Duration::from_millis(10);
+        let recorder = Recorder::saving_every(every, store.clone(), about(ID), both());
+        let mut recorder = recorder.unwrap();
+        recorder.bar(0);
+        assert!(
+            soon(|| ASKED.load(Relaxed) > 2),
+            "it is not asked for again"
+        );
+        for measure in 1..4 {
+            recorder.bar(measure);
+            let written = recorder.written().recv_timeout(Duration::from_secs(20));
+            assert!(written.is_ok(), "what is played waits for the lock");
+        }
+        assert_eq!(ASKED.load(Relaxed), 3, "several are asked for at a time");
+        // As Gamme quits: the lock has not answered yet.
+        drop(recorder);
+        let is_over = last_writes::wait(Duration::from_secs(20));
+        assert!(is_over, "the end of Gamme waits for the lock");
+        ANSWERS.store(true, Relaxed);
+        let kept = only(&store, ID);
+        assert_eq!((kept.measures.len(), kept.end.is_some()), (4, true));
+    }
+
+    #[test]
+    fn a_lock_that_comes_once_its_file_is_over_is_let_go() {
+        static ANSWERS: AtomicBool = AtomicBool::new(false);
+        static HAD: AtomicBool = AtomicBool::new(false);
+        let (_home, mut store) = store();
+        store.lock = |_| no_lock();
+        let mut told = Told::to(&store, ID, HOUR);
+        told.note(0, note(60, 0, Some(Hand::Right), Some(Grade::Perfect)));
+        told.save();
+        let open = told.writer.open.as_ref().unwrap();
+        open.hold(|file| {
+            while !ANSWERS.load(Relaxed) {
+                std::thread::sleep(LOOK);
+            }
+            let had = file.try_lock();
+            HAD.store(had.is_ok(), Relaxed);
+            had
+        });
+        // What a program being started has of it: closing the file is not enough to let it go.
+        let copy = open.file.try_clone().unwrap();
+        drop(told);
+        ANSWERS.store(true, Relaxed);
+        assert!(soon(|| HAD.load(Relaxed)), "it never comes");
+        let file = fs::File::open(&files(&store, ID)[0]).unwrap();
+        let is_free = soon(|| file.try_lock().is_ok());
+        assert!(is_free, "the file that is over stays locked");
+        drop(copy);
+    }
+
+    #[test]
+    fn a_lock_that_failed_is_not_asked_for_again_once_the_piece_is_left() {
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        let (_home, mut store) = store();
+        store.lock = |_| {
+            ASKED.fetch_add(1, Relaxed);
+            no_lock()
+        };
+        let right = || note(60, 0, Some(Hand::Right), Some(Grade::Perfect));
+        let mut told = Told::to(&store, ID, HOUR);
+        told.note(0, right());
+        told.save();
+        // For the folder, then for the file.
+        assert_eq!(ASKED.load(Relaxed), 2);
+        told.save();
+        let open = told.writer.open.as_ref().unwrap();
+        assert!(soon(|| *now(&open.hold) == Hold::Free), "it never fails");
+        assert_eq!(ASKED.load(Relaxed), 3, "it is not asked for again");
+        told.note(100, right());
+        told.say(200, What::Left);
+        told.save();
+        // One asked for on another thread is counted a little later.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(ASKED.load(Relaxed), 3, "it is asked for as Gamme leaves");
+        let kept = only(&store, ID);
+        assert_eq!((kept.notes.len(), kept.end.is_some()), (2, true));
+    }
+
     #[test]
     fn a_session_whose_lock_failed_as_its_file_was_made_is_not_removed_while_recorded() {
         static FAILS: AtomicBool = AtomicBool::new(true);
@@ -2585,6 +2761,7 @@ mod tests {
         FAILS.store(false, Relaxed);
         // As its thread does every [`SAVE_EVERY`], nothing more played.
         told.save();
+        soon(|| told.writer.open.as_ref().is_some_and(Open::is_held));
         // Another window begins one.
         session(&store, OTHER, 2 * HOUR, 3);
         assert_eq!(
@@ -2652,6 +2829,78 @@ mod tests {
         let sessions = past(&store, ID).sessions;
         let right: Vec<_> = sessions.iter().map(|it| it.counts.right).collect();
         assert_eq!(right, [1, 2, 3, 9], "not in the order they were made");
+    }
+
+    /// Names the only file of a piece so that it begins with `place`, as by hand.
+    fn name_by_hand(store: &Store, piece: &str, place: u64) {
+        let file = files(store, piece).remove(0);
+        let name = format!("{place}-0-0.{EXTENSION}");
+        fs::rename(&file, file.with_file_name(name)).unwrap();
+    }
+
+    #[test]
+    fn the_files_made_after_one_named_just_below_the_limit_are_in_order() {
+        let (_home, store) = store();
+        session(&store, OTHER, HOUR, 9);
+        name_by_hand(&store, OTHER, BEYOND - 1);
+        let mut last = BEYOND - 1;
+        // The clock stands still: their names alone tell which came first.
+        for notes in 1..=4 {
+            session(&store, ID, HOUR, notes);
+            let made = files(&store, ID);
+            let place = made.iter().filter_map(|file| place(file)).max().unwrap();
+            assert!(place > last, "{place} is not after {last}, made before it");
+            last = place;
+            // An older Gamme reads it as any other: it leaves out a key it does not know.
+            let theirs = before::read(&fs::read(made.last().unwrap()).unwrap());
+            let read = (theirs.started, theirs.notes.len(), theirs.unread);
+            assert_eq!(read, (HOUR, usize::from(notes), 0));
+            // Those before it erased, it is followed all the same.
+            if notes == 2 {
+                fs::remove_dir_all(store.root.join(OTHER)).unwrap();
+                fs::remove_file(&made[0]).unwrap();
+            }
+        }
+        let sessions = past(&store, ID).sessions;
+        let right: Vec<_> = sessions.iter().map(|it| it.counts.right).collect();
+        assert_eq!(right, [2, 3, 4], "not in the order they were made");
+        // Any other is as it was.
+        fs::remove_dir_all(store.root.join(ID)).unwrap();
+        session(&store, ID, HOUR, 1);
+        assert!(!lines_of(&store, ID)[0].contains("\"place\""));
+    }
+
+    #[test]
+    fn a_file_made_past_the_limit_then_named_by_hand_is_not_followed() {
+        let (_home, store) = store();
+        session(&store, OTHER, HOUR, 9);
+        name_by_hand(&store, OTHER, BEYOND - 1);
+        session(&store, ID, HOUR, 9);
+        name_by_hand(&store, ID, u64::MAX);
+        for notes in 1..=3 {
+            session(&store, ID, HOUR, notes);
+        }
+        let sessions = past(&store, ID).sessions;
+        let right: Vec<_> = sessions.iter().map(|it| it.counts.right).collect();
+        assert_eq!(right, [1, 2, 3, 9], "a name given by hand is followed");
+    }
+
+    #[test]
+    fn the_files_made_past_the_limit_make_room_in_the_order_they_were_made() {
+        let (_home, mut store) = store();
+        session(&store, ID, 10 * HOUR, 10);
+        name_by_hand(&store, ID, BEYOND - 1);
+        // The clock is set back between the two.
+        session(&store, OTHER, 5 * HOUR, 10);
+        session(&store, OTHER, HOUR, 10);
+        // Room for all of them but one: one that begins is counted by its first lines.
+        let size = fs::metadata(&files(&store, ID)[0]).unwrap().len();
+        store.most = size * 5 / 2;
+        session(&store, ID, 6 * HOUR, 10);
+        let left = [ID, OTHER].map(|piece| past(&store, piece).sessions);
+        let mut left: Vec<_> = left.iter().flatten().map(|it| it.started / HOUR).collect();
+        left.sort_unstable();
+        assert_eq!(left, [1, 5, 6], "the first one made is not the one removed");
     }
 
     #[test]

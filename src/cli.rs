@@ -1060,7 +1060,8 @@ struct State {
 
 /// What a session says once it is known whether it is still recorded, `read` just before: its window may
 /// have ended it in between, and its mark would seem to miss. It is read `again` then, and nothing
-/// more is written of it. When it cannot be (it was erased), nothing is said of its end.
+/// more is written of it. When it cannot be (it was erased), nothing is said of its end. One that could
+/// not be read is read again too: it may have been made just then, its first line written since.
 fn settled(
     read: Result<Session, Unread>,
     recording: Option<bool>,
@@ -1071,6 +1072,7 @@ fn settled(
             ends: false,
             ..read
         })),
+        Err(Unread::Damaged(_)) => again(),
         read => read,
     }
 }
@@ -1081,6 +1083,8 @@ struct Recorded {
     written: Option<u64>,
     /// Whether it is being recorded; none when that cannot be known.
     recording: Option<bool>,
+    /// Whether there is nothing in it: a power cut left it as it was made, before anything was played.
+    is_empty: bool,
     session: Result<Session, Unread>,
 }
 
@@ -1133,6 +1137,39 @@ impl Recorded {
             says_all: self.state().closed == Some(true),
         })
     }
+
+    /// Whether what cannot be read of it may be a run that ended at `ended` (seconds since the epoch):
+    /// one of before its last write, and of after it began when that can be read. Its name is no date.
+    fn may_hide(&self, ended: u64) -> bool {
+        let written = self.written.unwrap_or(u64::MAX);
+        let from = match &self.session {
+            Ok(session) if session.unread == 0 => return false,
+            // Begun after it was written, it was dated by a wrong clock.
+            Ok(session) if session.started <= written => session.started,
+            Err(_) if self.is_empty => return false,
+            _ => 0,
+        };
+        (from / 1_000..=written / 1_000).contains(&ended)
+    }
+}
+
+/// The session of a run that ended at `ended` (seconds since the epoch), one of `count` kept that did:
+/// the one that says so, or else the one its time tells ([`history::session_of`]), unless it may be a
+/// run of another that cannot be read whole. `spans` are those of `recorded`.
+fn session_of<'a>(
+    recorded: &'a [Recorded],
+    spans: &[Span],
+    ended: u64,
+    count: usize,
+) -> Option<&'a Recorded> {
+    let name = &history::session_of(spans, ended, count)?.name;
+    let said = spans.iter().flat_map(|it| &it.runs);
+    let is_said = said.filter(|run| **run == ended).count() == count;
+    let mut others = recorded.iter().filter(|it| it.file != *name);
+    if !is_said && others.any(|it| it.may_hide(ended)) {
+        return None;
+    }
+    recorded.iter().find(|it| it.file == *name)
 }
 
 /// The sessions of a piece, the oldest first; that they cannot be read is said.
@@ -1148,10 +1185,13 @@ fn recorded(store: &sessions::Store, locks: &Locks, piece: &str) -> Vec<Recorded
     let each = each.map(|(file, session)| {
         let path = folder.join(&file);
         let recording = locks.is_recording(&path);
+        // Before it is read again: one found with something in it has its first line then.
+        let is_empty = std::fs::metadata(&path).is_ok_and(|it| it.len() == 0);
         let session = settled(session, recording, || store.session(piece, &file));
         Recorded {
             written: history::written(&path),
             recording,
+            is_empty,
             file,
             session,
         }
@@ -1318,8 +1358,8 @@ fn runs_told(
     let mut before = None;
     for (n, run) in progress.history.iter().enumerate() {
         let count = count_with(&progress.history, run);
-        let session = history::session_of(&spans, run.at, count).map(|it| it.name.as_str());
-        let file = recorded.iter().find(|it| Some(it.file.as_str()) == session);
+        let file = session_of(recorded, &spans, run.at, count);
+        let session = file.map(|it| it.file.as_str());
         let way = file.and_then(|it| history::way(it.session.as_ref().ok()?, it.written, run.at));
         // Two runs are not the same one of a session.
         let one = way.as_ref().map(|way| (session, way.run));
@@ -1500,8 +1540,8 @@ fn runs_of(piece: &str, file: &str, recorded: &[Recorded]) -> Vec<Run> {
     let spans: Vec<Span> = recorded.iter().filter_map(Recorded::span).collect();
     let runs = &progress.history;
     let is_its = |run: &&Run| {
-        let session = history::session_of(&spans, run.at, count_with(runs, run));
-        session.is_some_and(|it| it.name == file)
+        let session = session_of(recorded, &spans, run.at, count_with(runs, run));
+        session.is_some_and(|it| it.file == file)
     };
     runs.iter().filter(is_its).cloned().collect()
 }
@@ -1962,34 +2002,108 @@ mod tests {
     }
 
     #[test]
-    fn a_session_that_cannot_be_read_is_not_dated_by_its_name() {
-        let recorded = |file: &str, session: Result<Session, Unread>| Recorded {
+    fn a_session_begun_while_it_is_read_is_read_again() {
+        let empty = Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        let read = settled(empty, Some(true), || Ok(Session::default()));
+        assert!(read.is_ok(), "it is said to be damaged");
+    }
+
+    /// A session over, last written at `written`.
+    fn kept(file: &str, written: u64, session: Result<Session, Unread>) -> Recorded {
+        Recorded {
             file: file.to_owned(),
-            written: Some(9_000_000),
+            written: Some(written),
             recording: Some(false),
+            is_empty: false,
             session,
-        };
-        let damaged = io::Error::from(io::ErrorKind::InvalidData);
-        let read = Session {
-            started: 2_000_000,
+        }
+    }
+
+    /// One of a minute, of an older Gamme: it says none of its runs.
+    fn older(started: u64) -> Recorded {
+        let session = Session {
+            started,
             length: 60_000,
             ..Session::default()
         };
-        let all = [
-            recorded("1000000-77-0.jsonl", Err(damaged.into())),
-            recorded("2000000-77-1.jsonl", Ok(read)),
-        ];
-        let session_of = |recorded: &[Recorded], ended: u64| {
-            let spans: Vec<Span> = recorded.iter().filter_map(Recorded::span).collect();
-            history::session_of(&spans, ended, 1).map(|it| it.name.clone())
-        };
+        kept(
+            &format!("{started}-77-1.jsonl"),
+            started + 60_000,
+            Ok(session),
+        )
+    }
+
+    fn damaged(file: &str, written: u64) -> Recorded {
+        let error = io::Error::from(io::ErrorKind::InvalidData);
+        kept(file, written, Err(error.into()))
+    }
+
+    /// The file given the only run that ended at `ended`.
+    fn given(recorded: &[Recorded], ended: u64) -> Option<&str> {
+        let spans: Vec<Span> = recorded.iter().filter_map(Recorded::span).collect();
+        session_of(recorded, &spans, ended, 1).map(|it| it.file.as_str())
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_read_is_not_dated_by_its_name() {
+        let all = [damaged("1000000-77-0.jsonl", 9_000_000)];
         assert_eq!(
-            session_of(&all[..1], 3_000),
+            given(&all, 3_000),
             None,
             "a run is given to a session by the number of its name"
         );
-        let its = Some("2000000-77-1.jsonl".to_owned());
-        assert_eq!(session_of(&all, 2_030), its, "the other one is in doubt");
+        // Its name puts it after that run, which may be its own all the same.
+        let all = [older(2_000_000), damaged("3000000-77-2.jsonl", 9_000_000)];
+        assert_eq!(given(&all, 2_030), None, "its name is taken for a date");
+    }
+
+    #[test]
+    fn a_run_that_may_be_of_a_session_that_cannot_be_read_is_given_to_no_other() {
+        let its = Some("2000000-77-1.jsonl");
+        let mut all = [damaged("1000000-77-0.jsonl", 9_000_000), older(2_000_000)];
+        assert_eq!(given(&all, 2_030), None, "it is given to a neighbour");
+        // A session that says the run has it for sure.
+        all[1].session.as_mut().unwrap().runs = vec![(0, 2_030)];
+        assert_eq!(given(&all, 2_030), its, "what a session says is in doubt");
+        all[1] = older(2_000_000);
+        // Nothing was written of it since.
+        all[0].written = Some(2_029_000);
+        assert_eq!(given(&all, 2_030), its, "a run of after its last write");
+        all[0] = damaged("1000000-77-0.jsonl", 9_000_000);
+        all[0].is_empty = true;
+        assert_eq!(given(&all, 2_030), its, "an empty file has no run");
+    }
+
+    #[test]
+    fn a_session_cut_in_its_last_line_hides_no_run_of_before_it() {
+        let home = tempfile::tempdir().unwrap();
+        let piece = "0123456789abcdef01234567";
+        let file = "5000000-77-2.jsonl";
+        let store = sessions::Store::at(home.path().join("sessions"));
+        let folder = home.path().join("sessions").join(piece);
+        std::fs::create_dir_all(&folder).unwrap();
+        let head = json!({"session": {"version": 1, "piece": piece, "started": 5_000_000}});
+        let lines = format!("{head}\n{{\"bar\":{{\"at\":0,\"measure\":0}}}}\n{{\"run\":{{\"at\":");
+        std::fs::write(folder.join(file), lines).unwrap();
+        let cut = store.session(piece, file).unwrap();
+        assert_eq!((cut.started, cut.unread), (5_000_000, 1));
+
+        // Another window had one open, which the cut one was written after.
+        let mut all = [
+            older(2_000_000),
+            older(5_100_000),
+            kept(file, 5_200_000, Ok(cut)),
+        ];
+        let before = Some("2000000-77-1.jsonl");
+        assert_eq!(
+            given(&all, 2_030),
+            before,
+            "it hides one of before it began"
+        );
+        assert_eq!(given(&all, 5_140), None, "its run is given to a neighbour");
+        // A wrong clock says that it began after it was written: that is no date.
+        all[2].session.as_mut().unwrap().started = 9_000_000;
+        assert_eq!(given(&all, 2_030), None, "a wrong clock dates it");
     }
 
     #[test]
