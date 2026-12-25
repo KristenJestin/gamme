@@ -133,6 +133,7 @@ use crate::repeat::{Edge, FULL, Goal, Passages, Repeat};
 use crate::repositories::{self, Needs};
 use crate::run_end::{self, Summary};
 use crate::score::Score;
+use crate::score_fingers;
 use crate::score_view::{Bars, Playhead, ScoreView, timing};
 use crate::sessions;
 use crate::settings;
@@ -1735,6 +1736,12 @@ impl PlayScreen {
         self.hands_task = cx.spawn(async move |this, cx| {
             let plan = made.await;
             this.update(cx, |this, cx| {
+                if let State::Ready(ready) = &this.state
+                    && let Some(score) = &ready.score
+                {
+                    let (timeline, plan) = (ready.timeline.clone(), plan.clone());
+                    score.update(cx, |score, cx| score.suggest(timeline, plan, cx));
+                }
                 this.hands.set_plan(Some(plan));
                 cx.notify();
             })
@@ -1776,6 +1783,15 @@ impl PlayScreen {
             Playing::Listen if heard => Playing::Both,
             playing => playing,
         };
+        if let Some(score) = &ready.score {
+            let shown = self.settings.hands;
+            let has = |hand| shown && hand_view::hands(playing).any(|it| it == hand);
+            let hands = score_fingers::Hands {
+                right: has(Hand::Right),
+                left: has(Hand::Left),
+            };
+            score.update(cx, |score, cx| score.show_fingers(hands, cx));
+        }
         let plan = self.hands.plan().cloned();
         let lays = plan.as_ref().is_none_or(|plan| plan.lays(playing));
         let seen = self.view != View::Score && !self.crowded(ready, window);
