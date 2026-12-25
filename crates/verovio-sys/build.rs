@@ -17,12 +17,13 @@ const LIBS: [&str; 4] = [
     "verovio_brotli",
 ];
 
-/// What the tests count, by its name in the archives: two notes compared, and a MIDI event copied, over
-/// another or as a new one.
-const COUNTED: [&str; 3] = [
+/// What the tests count, by its name in the archives: two notes compared, a MIDI event copied, over
+/// another or as a new one, and one added to its track from the bytes of another.
+const COUNTED: [&str; 4] = [
     "_ZNK3vrv4Note16IsEnharmonicWithEPKS0_",
     "_ZN3smf9MidiEventaSERKS0_",
     "_ZN3smf9MidiEventC1ERKS0_",
+    "_ZN3smf8MidiFile8addEventEiiRSt6vectorIhSaIhEE",
 ];
 
 /// Where Verovio's headers are, below its sources.
