@@ -629,6 +629,11 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
         .figures
         .as_ref()
         .map(|figures| corners(figures, window, cx).map(|corner| corner.test_support()));
+    // Beside the line, what repeats bars would take it under the corners: it stays between them.
+    let beside = corners.is_some() && (coach.offers_repeat || title.is_some());
+    // The best score, said whole where there is room for it, is wider than the points.
+    let best = if narrow(window) { 0. } else { 40. };
+    let between = f32::from(window.viewport_size().width) - 2. * (corners_room(window) + best);
     let (over, under, side) = air.pick(COACH);
     // Where there is room for one row, a long line is on two before the step goes under it: over the music,
     // a row more takes from the keys the height the hands need.
@@ -656,6 +661,7 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
         .child(
             row.mt(px(air.pick(ROW_AWAY)))
                 .max_w_full()
+                .when(beside, |row| row.max_w(px(between)))
                 .items_center()
                 .justify_center()
                 .gap_x(px(22.))

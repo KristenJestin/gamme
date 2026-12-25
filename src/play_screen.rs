@@ -11363,6 +11363,7 @@ mod tests {
     #[gpui_kit::test]
     fn every_control_of_the_repeat_is_reached_and_clicked_at_every_size(cx: &mut TestAppContext) {
         let mut table = Table::open_fixture(cx, "exercise-in-c.musicxml", &[]);
+        table.plug(true);
         table.click("rail-leave");
         let click = |table: &mut Table<'_>, id: &'static str| {
             table.in_reach(id, None);
