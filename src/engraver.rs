@@ -2043,8 +2043,10 @@ mod tests {
         assert_eq!(found, wanted);
     }
 
-    /// These voices, and what comes after their measure, are struck so.
-    fn assert_voices_struck(scores: &[(&str, &[&str], &str, &[(i64, u8)])]) {
+    /// Its name, its voices, what comes after their measure, and when each key is struck.
+    type VoicesStruck<'a> = (&'a str, &'a [&'a str], &'a str, &'a [(i64, u8)]);
+
+    fn assert_voices_struck(scores: &[VoicesStruck]) {
         let mut wrong = Vec::new();
         for (name, voices, after, wanted) in scores {
             let voices: Vec<String> = voices.iter().map(|voice| voice.to_string()).collect();
