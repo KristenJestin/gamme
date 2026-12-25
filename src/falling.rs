@@ -680,6 +680,16 @@ fn judged(flashes: &Flashes, index: usize, due: f64, again: bool, now: Instant) 
     (!again || due <= early).then_some(found)
 }
 
+/// How much of its judgement's colour a note takes while its key is held, and how whole it shows.
+const HELD: f32 = 0.6;
+
+/// The judgement of the note at `index`, due in `due` ms, while its key is held (`hold.rs`). Where the bars
+/// come back (`again`), the note still to come is not the one held.
+fn held(flashes: &Flashes, index: usize, due: f64, again: bool) -> Option<Grade> {
+    let held = flashes.held().iter().find(|held| held.note == index)?;
+    (!again || due <= EARLY_MS).then_some(held.grade)
+}
+
 /// Something said beside a key.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bubble {
@@ -1863,11 +1873,22 @@ fn paint(
     }
     let again = stretches.len() > 1;
     let flash_on = |index: usize, note: &Note| judged(shown.flashes, index, due(note), again, now);
-    // A note's colour, its judgement flashing on it while it is near the keys.
+    // Its judgement and how strong: flashing on it while it is near the keys, then glowing while it is held.
+    let lit = |index: usize, note: &Note| {
+        let flash = flash_on(index, note).map(|f| (f.grade, f.strength(now)));
+        let held = held(shown.flashes, index, due(note), again);
+        match (flash, held.filter(|_| effects.glows())) {
+            (Some((grade, strength)), held) => {
+                Some((grade, strength.max(held.map_or(0., |_| HELD))))
+            }
+            (None, held) => held.map(|grade| (grade, HELD)),
+        }
+    };
+    // A note's colour, with that of its judgement.
     let color_of = |index: usize, note: &Note| {
         let color = Look::hand(note.hand, is_black(note.key));
-        match flash_on(index, note) {
-            Some(f) => mix(color, look.inks.get(f.grade), flash::TINT * f.strength(now)),
+        match lit(index, note) {
+            Some((grade, strength)) => mix(color, look.inks.get(grade), flash::TINT * strength),
             None => color,
         }
     };
@@ -1877,10 +1898,10 @@ fn paint(
         let mut shows = aid::shows(shown.strength, due, LOOKAHEAD_MS);
         shows.color *= closing.share(due);
         if shows.cover > 0.
-            && let Some(f) = flash_on(index, note)
+            && let Some((_, strength)) = lit(index, note)
         {
-            shows.color = shows.color.max(f.strength(now));
-            shows.cover = shows.cover.max(f.strength(now));
+            shows.color = shows.color.max(strength);
+            shows.cover = shows.cover.max(strength);
         }
         if quiet(note) {
             shows.color *= QUIET;
@@ -2986,19 +3007,20 @@ mod tests {
     };
 
     use super::{
-        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Fading, Guide, HandsOver,
+        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Fading, Guide, HELD, HandsOver,
         KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT,
         NAME_TEXT, PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST, Said, Seam,
         Stretch, TIPS, WRITTEN, Written, bars_on, beam_fill, faded, faded_over, falling, hand_fill,
-        judged, key_fill, lit_from_above, note_fill, notes_on, outline, quiet_fill, unrolled,
+        held, judged, key_fill, lit_from_above, note_fill, notes_on, outline, quiet_fill, unrolled,
         word_place, word_tall, word_under,
     };
     use crate::aid;
     use crate::clock::{Clock, Spans};
     use crate::effects::{Effects, Strength};
     use crate::engraver::Engraver;
-    use crate::flash::{self, FLASH, Flashes};
+    use crate::flash::{self, FLASH, Flashes, Inks};
     use crate::hand_view;
+    use crate::hold::Held;
     use crate::judge::{Grade, Judgement, Live};
     use crate::keyboard::{Keyboard, Lights, is_black};
     use crate::midi_in::{MidiIn, Played};
@@ -3628,6 +3650,59 @@ mod tests {
                 &p,
             ))
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_note_glows_while_its_key_is_held_and_not_with_the_effects_off(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let notes = vec![note(60, 0., 2_000.), note(64, 0., 2_000.)];
+        let (view, cx) = cx.add_window_view(|_, _| Weaker {
+            piece: Arc::new(Timeline::new(notes, vec![0.], 2_000.)),
+            position: 1_000.,
+            strength: aid::FULL,
+            lights: Lights::default(),
+            flashes: Flashes::default(),
+            now: Instant::now(),
+        });
+        cx.simulate_resize(size(px(580.), px(400.)));
+        let mut glows = |strength, held: Vec<Held>| {
+            cx.update(|_, cx| cx.set_global(Effects::new(strength)));
+            view.update(cx, |view, cx| {
+                view.flashes.hold(held);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let inks = Inks::of(&theme::nocturne(Shade::Dark));
+            let color = Look::hand(Hand::Right, false);
+            let lit = mix(color, inks.get(Grade::Good), flash::TINT * HELD);
+            let lit = note_fill(lit);
+            painted(cx).iter().filter(|(_, fill)| *fill == lit).count()
+        };
+        let held = Held {
+            note: 0,
+            key: 60,
+            grade: Grade::Good,
+        };
+        assert_eq!(glows(Strength::Medium, Vec::new()), 0);
+        assert_eq!(glows(Strength::Medium, vec![held]), 1, "it alone");
+        assert_eq!(glows(Strength::Off, vec![held]), 0);
+        assert_eq!(glows(Strength::Medium, Vec::new()), 0, "let go");
+    }
+
+    #[test]
+    fn a_note_that_comes_back_does_not_glow_for_the_one_held() {
+        let mut flashes = Flashes::default();
+        flashes.hold(vec![Held {
+            note: 3,
+            key: 60,
+            grade: Grade::Perfect,
+        }]);
+        let glows = |index, due, again| held(&flashes, index, due, again).is_some();
+        assert!(glows(3, -900., true) && glows(3, 40., true));
+        assert!(!glows(3, 1_500., true) && !glows(4, 0., true));
     }
 
     /// A piece held at a moment, with a guide.
