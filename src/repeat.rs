@@ -29,13 +29,6 @@ pub const FULL: &str =
 /// How many passages are named one by one: more are counted.
 const NAMED: usize = 4;
 
-/// An end of a passage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Edge {
-    From,
-    To,
-}
-
 /// The passages repeated, each its first and last bars, both in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Passages(Vec<(usize, usize)>);
@@ -91,7 +84,7 @@ impl Passages {
     }
 
     /// Without the passage at `at`.
-    pub fn without(&self, at: usize) -> Self {
+    fn without(&self, at: usize) -> Self {
         let mut left = self.0.clone();
         if at < left.len() {
             left.remove(at);
@@ -117,36 +110,6 @@ impl Passages {
             }
         };
         Some(toggled).filter(|it| it.0.len() <= MOST_PASSAGES)
-    }
-
-    /// Whether the `edge` of the passage at `at` can go a bar later, or earlier, in a piece of `bars`.
-    pub fn can_move(&self, at: usize, edge: Edge, later: bool, bars: usize) -> bool {
-        let Some(&(first, last)) = self.0.get(at) else {
-            return false;
-        };
-        match (edge, later) {
-            (Edge::From, false) => first > 0,
-            (Edge::From, true) | (Edge::To, false) => first < last,
-            (Edge::To, true) => last + 1 < bars,
-        }
-    }
-
-    /// The `edge` of the passage at `at` a bar later, or earlier, and where that passage is now: it may
-    /// have joined the one beside it. None where it cannot go.
-    pub fn moved(&self, at: usize, edge: Edge, later: bool, bars: usize) -> Option<(Self, usize)> {
-        if !self.can_move(at, edge, later, bars) {
-            return None;
-        }
-        let mut all = self.0.clone();
-        let end = match edge {
-            Edge::From => &mut all[at].0,
-            Edge::To => &mut all[at].1,
-        };
-        *end = if later { *end + 1 } else { *end - 1 };
-        let bar = all[at].0;
-        let moved = Self::of(all);
-        let at = moved.at(bar)?;
-        Some((moved, at))
     }
 
     /// "bars 2, 6 and 13", "bars 2 and 6 to 8", "bar 3", "6 passages", as the music prints them.
@@ -203,16 +166,6 @@ impl Goal {
             Goal::Rounds(1) => "Stops after 1 round, mistakes or not.".to_owned(),
             Goal::Rounds(count) => format!("Stops after {count} rounds, mistakes or not."),
             Goal::NoEnd => "Goes on until you stop it.".to_owned(),
-        }
-    }
-
-    /// Where the repeat is: `over` rounds were played, `clean` of the last ones without a mistake.
-    pub fn stands(self, over: u32, clean: u32) -> String {
-        match self {
-            Goal::Clean if clean == 0 => format!("Goal: {CLEAN_RUNS} without a mistake"),
-            Goal::Clean => format!("{clean} of {CLEAN_RUNS} without a mistake"),
-            Goal::Rounds(count) => format!("Round {} of {count}", (over + 1).min(count)),
-            Goal::NoEnd => format!("Round {}, no end", over + 1),
         }
     }
 }
@@ -331,28 +284,6 @@ mod tests {
     }
 
     #[test]
-    fn a_passage_is_made_longer_or_shorter_and_joins_the_one_it_reaches() {
-        let bars = 16;
-        let (longer, at) = apart().moved(1, Edge::To, true, bars).unwrap();
-        assert_eq!((longer.as_slice()[at], at), ((5, 6), 1));
-        let (back, _) = longer.moved(at, Edge::To, false, bars).unwrap();
-        assert_eq!(back, apart());
-        let near = Passages::of([(1, 1), (3, 3)]);
-        let (joined, at) = near.moved(1, Edge::From, false, bars).unwrap();
-        assert_eq!((joined.as_slice(), at), (&[(1, 3)][..], 0));
-    }
-
-    #[test]
-    fn a_passage_keeps_a_bar_and_stays_in_the_piece() {
-        let one = Passages::of([(0, 0)]);
-        assert!(one.moved(0, Edge::From, false, 1).is_none());
-        assert!(one.moved(0, Edge::From, true, 4).is_none());
-        assert!(one.moved(0, Edge::To, false, 4).is_none());
-        assert!(one.moved(0, Edge::To, true, 1).is_none());
-        assert!(one.can_move(0, Edge::To, true, 2));
-    }
-
-    #[test]
     fn the_passages_are_said_as_the_music_prints_them_and_counted_when_many() {
         let none: [&str; 0] = [];
         assert_eq!(apart().words(&none), "bars 2, 6 and 13");
@@ -375,10 +306,6 @@ mod tests {
     fn the_rounds_go_from_one_to_twenty() {
         assert_eq!(Goal::rounds(0), Goal::Rounds(1));
         assert_eq!(Goal::rounds(21), Goal::Rounds(20));
-        assert_eq!(Goal::Rounds(5).stands(1, 0), "Round 2 of 5");
-        assert_eq!(Goal::NoEnd.stands(6, 0), "Round 7, no end");
-        assert_eq!(Goal::Clean.stands(4, 0), "Goal: 3 without a mistake");
-        assert_eq!(Goal::Clean.stands(4, 2), "2 of 3 without a mistake");
     }
 
     #[test]

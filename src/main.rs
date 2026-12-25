@@ -95,6 +95,7 @@ mod shelf_view;
 mod soundfont;
 mod spelling;
 mod stars;
+mod strip;
 mod tally;
 mod theme;
 mod timeline;

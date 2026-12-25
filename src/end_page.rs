@@ -39,8 +39,10 @@ pub enum Do {
     AtSpeed(u32),
     /// The piece again, these hands heard.
     Hear(Playing),
+    /// The whole piece, stopped at its start.
+    Whole,
     /// Leave the piece.
-    Finish,
+    Back,
     /// The chip of the piano.
     Piano,
     Connect,
@@ -505,7 +507,7 @@ impl EndPage {
         move |_, window, cx| on(what, window, cx)
     }
 
-    /// The row of what can be done now: the main thing, another, and leaving the piece.
+    /// The row of what can be done now: the main thing, another, and the way out.
     fn acts(on: &On, main: (Do, String), second: Option<(Do, String)>) -> Div {
         div()
             .flex()
@@ -517,7 +519,10 @@ impl EndPage {
             .children(second.map(|(what, words)| {
                 MainButton::beside("end-second", words).on_click(Self::asks(on, what))
             }))
-            .child(MainButton::beside("end-finish", "Finish").on_click(Self::asks(on, Do::Finish)))
+            .child(
+                MainButton::beside("end-whole", "Back to the whole piece")
+                    .on_click(Self::asks(on, Do::Whole)),
+            )
     }
 
     /// The stars won, a lock for each still to win, and what they are beside them.
@@ -781,7 +786,7 @@ impl RenderOnce for EndPage {
             .back(
                 Button::quiet("end-back", back)
                     .leading(Icon::Previous)
-                    .on_click(Self::asks(&on, Do::Finish)),
+                    .on_click(Self::asks(&on, Do::Back)),
             )
             .children(piano_here::chip(
                 false,
@@ -1226,15 +1231,15 @@ mod tests {
         let end = move || End::Played(Box::new(ends(&run(0.5, &faults), Some(score - 100), 0)));
         let (asked, cx) = shown(end, cx);
         for size in sizes() {
-            click_the_last(cx, size, "end-finish");
+            click_the_last(cx, size, "end-whole");
             for (id, what) in [("end-main", Do::Practise), ("end-second", Do::AtSpeed(75))] {
                 cx.update(|window, cx| window.click(id, cx));
                 assert_eq!(asked.borrow().last(), Some(&what), "{size:?}");
             }
             assert!(there(cx, "end-new-best") && there(cx, "end-hard"));
         }
-        assert_eq!(asked.borrow()[0], Do::Finish);
-        one_height(cx, &["end-main", "end-second", "end-finish"]);
+        assert_eq!(asked.borrow()[0], Do::Whole);
+        one_height(cx, &["end-main", "end-second", "end-whole"]);
     }
 
     #[gpui_kit::test]
@@ -1305,7 +1310,7 @@ mod tests {
             cx.simulate_resize(gpui_kit::size(px(size.0), px(size.1)));
             cx.run_until_parked();
             let places = |cx: &mut VisualTestContext| {
-                ["end-title", "end-hard", "end-main", "end-finish"]
+                ["end-title", "end-hard", "end-main", "end-whole"]
                     .map(|id| cx.update(|window, _| window.find(id).bounds()))
             };
             let before = places(cx);
@@ -1332,13 +1337,15 @@ mod tests {
             both: true,
         };
         let (asked, cx) = shown(end, cx);
+        cx.update(|window, cx| window.click("end-back", cx));
+        assert_eq!(asked.borrow().last(), Some(&Do::Back));
         for size in sizes() {
             click_the_last(cx, size, "no-piano-connect");
             assert_eq!(asked.borrow().last(), Some(&Do::Connect));
             for (id, what) in [
                 ("end-main", Do::Hear(Playing::Right)),
                 ("end-second", Do::Again),
-                ("end-finish", Do::Finish),
+                ("end-whole", Do::Whole),
             ] {
                 cx.update(|window, cx| window.click(id, cx));
                 assert_eq!(asked.borrow().last(), Some(&what), "{size:?}");

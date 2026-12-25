@@ -278,7 +278,7 @@ pub struct HandsOver {
     /// Whose hands are shown.
     pub playing: Playing,
     pub drawn: Vec<Drawn>,
-    /// Where they are laid before anything is played, for the sentence.
+    /// Where they are laid before anything is played, for what is said beside the key.
     pub laid: Vec<Placed>,
     /// The wrong key struck last, while it is said.
     pub wrong: Option<u8>,
@@ -805,18 +805,10 @@ pub struct Bubble {
     pub title: SharedString,
     /// Smaller, under the title.
     pub line: Option<SharedString>,
-    pub of: Said,
+    /// The hand that plays it, which gives its colour.
+    pub of: Hand,
     /// At the key's left, where the canvas has the room.
     pub before: bool,
-}
-
-/// What a bubble is about, which gives its colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Said {
-    /// A key that hand plays.
-    Hand(Hand),
-    /// A key struck that was not to be.
-    Wrong,
 }
 
 /// The names of an octave's keys, in letters then in syllables; empty for a black one. Made once.
@@ -888,11 +880,8 @@ impl Look {
     }
 
     /// What a bubble is filled with, and the ink that reads on it.
-    fn bubble(&self, of: Said) -> (Hsla, Hsla) {
-        let fill = match of {
-            Said::Hand(hand) => Self::hand(hand, false),
-            Said::Wrong => self.inks.get(Grade::Wrong),
-        };
+    fn bubble(of: Hand) -> (Hsla, Hsla) {
+        let fill = Self::hand(of, false);
         (fill, readable(Self::ink_on(fill), fill, TEXT_CONTRAST))
     }
 
@@ -2394,13 +2383,6 @@ fn paint(
         let (low, _) = layout.key(word.low);
         let (high, high_width) = layout.key(word.high);
         let middle = (low + high + high_width) / 2.;
-        // Said better beside the key.
-        let of_a_bubble = |bubble: &Bubble| {
-            bubble.of == Said::Wrong && (word.low..=word.high).contains(&bubble.key)
-        };
-        if word.grade == Grade::Wrong && guide.bubbles.iter().any(of_a_bubble) {
-            continue;
-        }
         let text = SharedString::from(word.flash.says());
         let strength = word.flash.strength(now);
         let ink = readable(look.inks.get(word.grade), look.ground, TEXT_CONTRAST);
@@ -2432,7 +2414,7 @@ fn paint(
     if !guide.bubbles.is_empty() {
         placed = bubbles(guide, &swept, &layout, &look, &style, origin, window, cx);
     }
-    if let Some(hands) = &guide.hands {
+    if guide.hands.is_some() {
         if guide.passage {
             let (wide, tall) = PASSAGE_ROOM;
             placed.push(Rect::new((layout.wide - wide) / 2., 0., wide, tall));
@@ -2449,10 +2431,6 @@ fn paint(
                 window,
                 cx,
             );
-        }
-        for hand in hands.drawn.iter().filter(|hand| hand.placed) {
-            let written = finger_names(hand, &placed, &layout, &look, &style, origin, window, cx);
-            placed.extend(written);
         }
     }
     keyboard
@@ -2981,54 +2959,6 @@ fn hand_numbers(
     }
 }
 
-/// The names of the fingers over their keys, before anything is played, each where it hides nothing of
-/// `placed`: its number says it otherwise, as does the sentence. Gives where they are.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a part of one canvas's paint: what it draws, and where"
-)]
-fn finger_names(
-    hand: &Drawn,
-    placed: &[Rect],
-    layout: &Layout,
-    look: &Look,
-    style: &TextStyle,
-    origin: Point<Pixels>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Vec<Rect> {
-    let mut written = Vec::new();
-    const SHORT: [&str; 5] = ["thumb", "index", "middle", "ring", "little"];
-    let lowest = hand.keys.iter().copied().flatten().min();
-    let accent = readable(Look::hand(hand.hand, false), look.ground, TEXT_CONTRAST);
-    for number in &hand.frame.numbers {
-        let finger = usize::from(number.finger) - 1;
-        let first = hand.keys[finger].is_some() && hand.keys[finger] == lowest;
-        let (ink, weight) = match first {
-            true => (accent, FontWeight::SEMIBOLD),
-            false => (look.text, FontWeight::MEDIUM),
-        };
-        let text = SharedString::new_static(SHORT[finger]);
-        let words = Lettering::new(style, text, NAME_LIT - 1., weight, ink, window);
-        // One in two higher: side by side they would touch.
-        let up = if finger.is_multiple_of(2) { 16. } else { 40. };
-        let x = number.at[0];
-        let tall = 17.;
-        let top = layout.area - up - 2. - tall;
-        let name = Rect::new(x - words.wide() / 2., top, words.wide(), tall);
-        let lead = Rect::new((x - 0.75).round(), layout.area - up, 1., up);
-        let hides = |rect: &Rect| placed.iter().any(|other| other.touches(rect));
-        if top < 0. || name.x < 0. || name.x + name.w > layout.wide || hides(&name) || hides(&lead)
-        {
-            continue;
-        }
-        Shape::plain(lead, accent.opacity(0.6)).paint(origin, window);
-        words.write((name.x, name.y), tall, origin, window, cx);
-        written.extend([name, lead]);
-    }
-    written
-}
-
 /// Paints what is said beside the keys, over everything else, each with its point toward its key, away
 /// from the notes where they are `swept`.
 #[expect(
@@ -3056,7 +2986,7 @@ fn bubbles(
         if !layout.keyboard.shows(bubble.key) {
             continue;
         }
-        let (fill, ink) = look.bubble(bubble.of);
+        let (fill, ink) = Look::bubble(bubble.of);
         let (text, weight) = (bubble.title.clone(), FontWeight::SEMIBOLD);
         let title = Lettering::new(style, text, title_size, weight, ink, window);
         let line = bubble
@@ -3121,7 +3051,7 @@ mod tests {
         APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Fading, FingerPlaces, Guide,
         HandsOver, KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look,
         NAME_LIT, NAME_TEXT, PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST,
-        Said, Seam, Stretch, TIPS, WRITTEN, Worked, Written, bars_on, beam_fill, faded, faded_over,
+        Seam, Stretch, TIPS, WRITTEN, Worked, Written, bars_on, beam_fill, faded, faded_over,
         falling, glowing, hand_fill, held_color, judged, key_fill, lit_from_above, note_fill,
         notes_on, outline, part_of, quiet_fill, unrolled, word_place, word_tall, word_under,
         work_done,
@@ -4217,7 +4147,7 @@ mod tests {
         for size in CANVASES {
             for placed in [true, false] {
                 let guide = with_hands(&piece, own, size, Playing::Both, 0., placed);
-                let [drawn] = guided(cx, (piece.clone(), own, 0.), None, size, [guide]);
+                guided(cx, (piece.clone(), own, 0.), None, size, [guide]);
                 let tips = TIPS.with_borrow(Vec::clone);
                 let of = |hand| tips.iter().filter(move |tip| tip.hand == hand);
                 assert_eq!(tips.iter().filter(|tip| tip.finger == 1).count(), 2);
@@ -4226,8 +4156,6 @@ mod tests {
                 {
                     assert!(!left.at.touches(&right.at), "{size:?}: {left:?}, {right:?}");
                 }
-                let thumbs = drawn.texts.iter().filter(|text| &*text.text == "thumb");
-                assert!(thumbs.count() <= 1, "{size:?}: one over the other");
             }
         }
     }
@@ -4246,7 +4174,7 @@ mod tests {
         assert!(tips.iter().all(|tip| tip.hand == Hand::Right));
     }
 
-    /// The left hand starts on the key next to its lowest one, by which the sentence lays it; the right
+    /// The left hand starts on the key next to its lowest one, by which it is said where to lay it; the right
     /// hand comes in a bar later.
     #[gpui_kit::test]
     fn before_playing_only_the_finger_of_the_lit_key_is_told_from_the_others(
@@ -4280,39 +4208,26 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_names_of_the_fingers_and_a_move_said_hide_no_note(cx: &mut TestAppContext) {
+    fn a_move_said_hides_no_note(cx: &mut TestAppContext) {
         let own = Keyboard::fit(48, 83);
-        const WORDS: [&str; 6] = [
-            "thumb",
-            "index",
-            "middle",
-            "ring",
-            "little",
-            "right hand slides right →",
-        ];
-        let (mut fingers, mut moves) = (0, 0);
+        let mut moves = 0;
         for size in CANVASES {
-            for (at_ms, placed) in [(0., true), (2_500., false), (3_000., false)] {
+            for at_ms in [2_500., 3_000.] {
                 let piece = two_places();
-                let guide = with_hands(&piece, own, size, Playing::Right, at_ms, placed);
+                let guide = with_hands(&piece, own, size, Playing::Right, at_ms, false);
                 let [drawn] = guided(cx, (piece, own, at_ms), None, size, [guide]);
                 let notes = [Hand::Right, Hand::Left].map(|hand| Look::hand(hand, false));
                 let notes = notes.map(|color| drawn.rects(note_fill(color))).concat();
                 assert!(!notes.is_empty());
-                for text in &drawn.texts {
-                    let Some(word) = WORDS.iter().position(|word| *word == &*text.text) else {
-                        continue;
-                    };
-                    match word {
-                        5 => moves += 1,
-                        _ => fingers += 1,
-                    }
+                let said = |text: &&Lettered| &*text.text == "right hand slides right →";
+                for text in drawn.texts.iter().filter(said) {
+                    moves += 1;
                     let hidden = notes.iter().find(|note| note.touches(&text.at));
                     assert_eq!(hidden, None, "{size:?}, {at_ms}: {}", text.text);
                 }
             }
         }
-        assert!(fingers >= 8 && moves >= 2, "{fingers}, {moves}");
+        assert!(moves >= 2, "{moves}");
     }
 
     #[gpui_kit::test]
@@ -4636,13 +4551,11 @@ mod tests {
     fn the_texts_of_the_guide_read_in_both_shades() {
         for shade in [Shade::Dark, Shade::Light] {
             let look = Look::of(&theme::nocturne(shade));
-            let bubble = |of| look.bubble(of);
             for (what, (on, ink)) in [
                 ("a bar", (look.ground, look.faint)),
                 ("a key", (look.white, look.name)),
-                ("the right hand", bubble(Said::Hand(Hand::Right))),
-                ("the left hand", bubble(Said::Hand(Hand::Left))),
-                ("a wrong key", bubble(Said::Wrong)),
+                ("the right hand", Look::bubble(Hand::Right)),
+                ("the left hand", Look::bubble(Hand::Left)),
             ] {
                 let ratio = contrast(ink, on);
                 assert!(ratio >= 4.5, "{shade:?}: {what} is {ratio:.2}");
@@ -5285,7 +5198,7 @@ mod tests {
 
     /// "D is here" of the right hand beside `key`, said until the piece is at `until`.
     fn said_of(key: u8, before: bool, until: f64) -> Guide {
-        let of = Said::Hand(Hand::Right);
+        let of = Hand::Right;
         Guide {
             bubbles: Arc::from([Bubble {
                 key,
@@ -5301,8 +5214,7 @@ mod tests {
 
     /// The only bubble drawn of the right hand.
     fn bubble_in(drawn: &Drawn) -> Rect {
-        let look = Look::of(&theme::nocturne(Shade::Dark));
-        let (fill, _) = look.bubble(Said::Hand(Hand::Right));
+        let (fill, _) = Look::bubble(Hand::Right);
         let found = drawn.rects(fill.into());
         assert_eq!(found.len(), 1, "{found:?}");
         found[0]
@@ -5356,8 +5268,8 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_wrong_key_is_said_near_the_keys_whatever_falls_over_them(cx: &mut TestAppContext) {
-        // D4 asked beside a chord, E4 struck, and a melody that comes down over the bubbles.
+    fn two_keys_are_said_near_the_keys_whatever_falls_over_them(cx: &mut TestAppContext) {
+        // D4 asked beside a chord, E4 of the other hand, and a melody that comes down over the bubbles.
         let bar = |from: f64| [55, 59, 60].map(|key| note(key, from, from + 1_900.));
         let melody = [(62, 3_500.), (67, 4_500.), (71, 5_000.), (72, 5_500.)];
         let melody = melody.map(|(key, on_ms)| note(key, on_ms, on_ms + 450.));
@@ -5365,14 +5277,14 @@ mod tests {
         let bubble = |key, title: &'static str, of, before| Bubble {
             key,
             title: title.into(),
-            line: (of != Said::Wrong).then(|| "Right hand, lower".into()),
+            line: (of == Hand::Right).then(|| "Right hand, lower".into()),
             of,
             before,
         };
         let said = Guide {
             bubbles: Arc::from([
-                bubble(62, "D is here", Said::Hand(Hand::Right), true),
-                bubble(64, "You pressed E", Said::Wrong, false),
+                bubble(62, "Press D", Hand::Right, true),
+                bubble(64, "Press E", Hand::Left, false),
             ]),
             said_ms: Some((3_000., 3_500.)),
             ..Guide::default()
@@ -5382,9 +5294,8 @@ mod tests {
             let own = Keyboard::fit(48, 83);
             let guides = [said.clone()];
             let [drawn] = guided(cx, (piece, own, 3_500.), None, size, guides);
-            let look = Look::of(&theme::nocturne(Shade::Dark));
-            let (wrong, _) = look.bubble(Said::Wrong);
-            let (rects, asked) = (drawn.rects(wrong.into()), bubble_in(&drawn));
+            let (other, _) = Look::bubble(Hand::Left);
+            let (rects, asked) = (drawn.rects(other.into()), bubble_in(&drawn));
             let [rect] = rects[..] else {
                 panic!("{rects:?}");
             };
@@ -5423,7 +5334,7 @@ mod tests {
             key,
             title: "Right hand, lower".into(),
             line: Some("right ring finger (4)".into()),
-            of: Said::Hand(Hand::Right),
+            of: Hand::Right,
             before,
         };
         let said = |passage| Guide {
@@ -5441,8 +5352,7 @@ mod tests {
             PASSAGE_ROOM.0,
             PASSAGE_ROOM.1,
         );
-        let look = Look::of(&theme::nocturne(Shade::Dark));
-        let (fill, _) = look.bubble(Said::Hand(Hand::Right));
+        let (fill, _) = Look::bubble(Hand::Right);
         assert!(!plain.rects(fill.into()).is_empty(), "once it is gone");
         for rect in named.rects(fill.into()) {
             assert!(!rect.touches(&name), "{rect:?}");
@@ -5458,24 +5368,23 @@ mod tests {
             of,
             before,
         };
-        let right = Said::Hand(Hand::Right);
+        let (right, left) = (Hand::Right, Hand::Left);
         let said = Guide {
             bubbles: Arc::from([
-                bubble(65, "F is here", Some("right ring finger (4)"), right, true),
-                bubble(69, "You pressed A", None, Said::Wrong, false),
-                bubble(10, "Out of the keys", None, Said::Wrong, false),
+                bubble(65, "Press F", Some("Right hand, lower"), right, true),
+                bubble(69, "Press A", None, left, false),
+                bubble(10, "Out of the keys", None, left, false),
             ]),
             ..Guide::default()
         };
         let piece = (piece([60]), Keyboard::fit(48, 71), -1.);
         let [plain, drawn] = guided(cx, piece, None, (1_100., 300.), [Guide::default(), said]);
-        let texts = ["F is here", "right ring finger (4)", "You pressed A"];
+        let texts = ["Press F", "Right hand, lower", "Press A"];
         assert_eq!(drawn.says(), texts);
         assert_eq!(drawn.quads.len(), plain.quads.len() + 2);
-        let look = Look::of(&theme::nocturne(Shade::Dark));
-        let of = [(right, &drawn.texts[..2]), (Said::Wrong, &drawn.texts[2..])];
+        let of = [(right, &drawn.texts[..2]), (left, &drawn.texts[2..])];
         for (said, texts) in of {
-            let (fill, ink) = look.bubble(said);
+            let (fill, ink) = Look::bubble(said);
             let quad = drawn.quads.iter().rfind(|quad| quad.1 == fill.into());
             let quad = quad.expect("the bubble is filled").0;
             for text in texts {
