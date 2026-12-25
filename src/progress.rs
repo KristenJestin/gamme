@@ -28,7 +28,7 @@
 //!     first time. Never lowered, and as the ladder for a version that does not know it. It is no run,
 //!     and no star. What is there in another shape, a later version's (the whole of it, a passage's
 //!     or a hand's), stays as it was: a warm-up whose place it has is not kept
-//!     ([`Store::keep_readings`]). Two whole numbers that cannot be a result, for one of those
+//!     ([`Store::keep_readings_at`]). Two whole numbers that cannot be a result, for one of those
 //!     hands, are no other shape but damage: what cannot be read.
 //!   - `times` is when each step was passed, `{"steps": {"1-4": {"0": 1767200000000}}}`, and each best
 //!     warm-up set, `{"reading": {"1-4": {"right": [7, 8, 1767200000000]}}}`, in ms since the epoch. A
@@ -67,7 +67,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, Once};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -261,7 +261,14 @@ impl Best {
     }
 }
 
+/// Now, in ms since the epoch.
+pub fn now_ms() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as u64)
+}
+
 /// The warm-ups to keep, by the passage's id and the hand read.
+#[cfg(test)]
 pub type Readings = BTreeMap<(String, &'static str), Best>;
 
 /// What a warm-up did to what was kept.
@@ -887,24 +894,27 @@ impl Store {
             .collect()
     }
 
-    /// Adds a run to a piece's progress and keeps it: what it did to the progress as the file had
-    /// it then, whichever process wrote it. Blocking.
+    /// [`Store::record_played`], how it was played being unknown.
+    #[cfg(test)]
     pub fn record(&self, id: &str, run: Run) -> io::Result<Outcome> {
         self.record_played(id, run, None)
     }
 
-    /// [`Store::record`], with how the run was played when that is known.
-    fn record_played(&self, id: &str, run: Run, how: Option<&How>) -> io::Result<Outcome> {
+    /// Adds a run to a piece's progress and keeps it, with how it was played when that is known: what it
+    /// did to the progress as the file had it then, whichever process wrote it. Blocking.
+    pub fn record_played(&self, id: &str, run: Run, how: Option<&How>) -> io::Result<Outcome> {
         self.change(id, |progress| progress.add_played(run, how))
     }
 
-    /// Keeps that these steps, each of its passage, are passed, with those kept before. Blocking.
+    /// [`Store::pass_steps_at`], no time being known.
+    #[cfg(test)]
     pub fn pass_steps(&self, id: &str, steps: &BTreeSet<(String, u32)>) -> io::Result<()> {
         self.pass_steps_at(id, steps.iter().map(|step| (step, None)))
     }
 
-    /// [`Store::pass_steps`], each with when it was passed (ms since the epoch) when that is known.
-    fn pass_steps_at<'a>(
+    /// Keeps that these steps, each of its passage, are passed, with those kept before, and when (ms
+    /// since the epoch) if that is known. Blocking.
+    pub fn pass_steps_at<'a>(
         &self,
         id: &str,
         steps: impl IntoIterator<Item = (&'a (String, u32), Option<u64>)>,
@@ -916,10 +926,8 @@ impl Store {
         })
     }
 
-    /// Keeps these warm-ups, unless better ones are: what each did to what was kept. One whose
-    /// place has what this version does not know is not among them; none kept is an error. Not one
-    /// left out beside others: it would be said of those kept, for it comes back with each of them.
-    /// Who asks says it of the one that just ended. Blocking.
+    /// [`Store::keep_readings_at`], no time being known.
+    #[cfg(test)]
     pub fn keep_readings(
         &self,
         id: &str,
@@ -929,8 +937,12 @@ impl Store {
         self.keep_readings_at(id, readings.collect())
     }
 
-    /// [`Store::keep_readings`], each with when it was read (ms since the epoch) when that is known.
-    fn keep_readings_at(
+    /// Keeps these warm-ups, each with when it was read (ms since the epoch) if that is known, unless
+    /// better ones are: what each did to what was kept. One whose place has what this version does not
+    /// know is not among them; none kept is an error. Not one left out beside others: it would be said
+    /// of those kept, for it comes back with each of them. Who asks says it of the one that just ended.
+    /// Blocking.
+    pub fn keep_readings_at(
         &self,
         id: &str,
         readings: Vec<(&(String, &'static str), Best, Option<u64>)>,
@@ -1100,7 +1112,6 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
     use crate::judge::{Grade, Judgement};

@@ -365,6 +365,16 @@ pub struct Over {
     pub how: Option<How>,
 }
 
+impl Over {
+    /// Now, nothing being recorded.
+    pub fn unrecorded() -> Self {
+        Self {
+            at: Stamp::of(Instant::now()).epoch / 1_000,
+            how: None,
+        }
+    }
+}
+
 /// Records a piece being played, on the window's thread: each call hands one thing to the thread that
 /// writes. Dropped, what was told is still written ([`Recorder::close`] says when), and the session is
 /// marked as over.
@@ -540,7 +550,6 @@ impl Recorder {
 
     /// The run judged last is over, the piece played to its end: told before anything of the next one is
     /// judged, and before another judge is made. It waits for nothing.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the play screen calls it last"))]
     pub fn run_over(&mut self) -> Over {
         let now = Instant::now();
         let at = Stamp::of(now).epoch / 1_000;
