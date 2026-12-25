@@ -1,0 +1,821 @@
+//! The notes of a piece in time, per hand, each with the measure it starts in and, for an engraved
+//! piece, the engraved note it is.
+//!
+//! Times are milliseconds of the piece **at its own tempo** (speed 100 %): the clock (`clock.rs`)
+//! scales real time into them, so nothing here knows the speed.
+//!
+//! - An engraved piece's timeline ([`Timeline::from_engraved`]) is read from Verovio's MIDI output
+//!   (one track per staff, ties joined, repeats played through), and each of its notes is found
+//!   again among the notes the timemap starts at the same moment on the same staff: the timemap
+//!   names them by their engraved ids (`engraver.rs` maps a repeat's copies back), so a note
+//!   played twice by a repeat is the same engraved note twice. Verovio's own
+//!   `midi_values_for_element` would say it directly, but renders the whole timemap at each call.
+//! - A MIDI file's ([`Timeline::from_smf`]) has its tracks, and the channels of a track, as parts.
+//!
+//! A note's finger is its engraved note's ([`Timeline::finger`]): written by the score, never
+//! computed. A MIDI file writes none.
+//!
+//! Hands are given by parts: one staff, one hand, the upper staves the right; for a MIDI file, by
+//! the names of its parts or their pitch. It is a guess the player can correct
+//! ([`Timeline::with_hands`]), kept with the piece in the library.
+
+use std::collections::HashMap;
+
+use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
+use serde::{Deserialize, Serialize};
+
+use crate::engraver::Event;
+
+/// The key a single part is split at when it is played by both hands: the middle C goes to the
+/// right hand.
+const MIDDLE_C: u8 = 60;
+
+/// How far a note of Verovio's MIDI and the timemap's moment it starts at may be apart: both come
+/// from the same score times, rounded differently (whole ms, whole MIDI ticks).
+const SAME_MOMENT_MS: f64 = 30.;
+
+/// How long before the timemap's start of a measure a note may sound and still be one that starts
+/// it. Far less than a grace note before the barline (Verovio's sounds 29 ms before) or the
+/// shortest note written.
+pub const BARLINE_MS: f64 = 10.;
+
+/// `ms` as the clock holds it, in whole microseconds (`clock.rs`): sent to a barline or stopped on
+/// a note, it stands exactly there, neither just before nor just after.
+fn on_the_clock(ms: f64) -> f64 {
+    (ms * 1e3).round() / 1e3
+}
+
+/// Which hand plays a note: the upper staff is the right hand, the lower one the left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hand {
+    Right,
+    Left,
+}
+
+/// Which hand plays a part: one hand, or both, split at the middle C.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PartHand {
+    Right,
+    Left,
+    Split,
+}
+
+impl PartHand {
+    fn hand(self, key: u8) -> Hand {
+        match self {
+            PartHand::Right => Hand::Right,
+            PartHand::Left => Hand::Left,
+            PartHand::Split if key >= MIDDLE_C => Hand::Right,
+            PartHand::Split => Hand::Left,
+        }
+    }
+}
+
+/// What the hands are given by: a staff of an engraved piece, a track (or one channel of a track)
+/// of a MIDI file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// "Staff 2", or a track's name ("Track 3" when it has none).
+    pub name: String,
+    pub hand: PartHand,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Note {
+    /// MIDI key, 0–127 (60 is the middle C).
+    pub key: u8,
+    pub velocity: u8,
+    pub on_ms: f64,
+    pub off_ms: f64,
+    pub hand: Hand,
+    /// Its part, in [`Timeline::parts`].
+    pub part: u16,
+    /// The measure it starts in, in the order of play (see [`Timeline::measure_at`]).
+    pub measure: u32,
+    /// The engraved note it is ([`Timeline::element`]); none for a MIDI file.
+    pub element: Option<u32>,
+}
+
+/// What an engraved note is: its staff (`@n`, from 1) and the key its score has it played on, its
+/// accidental and an 8va counted, which is how the notes of a chord are told apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Written {
+    pub staff: u16,
+    pub key: Option<u8>,
+    /// How many keys more an 8va that `key` does not count may move it (fewer when negative); 0 for
+    /// none. What is played says whether it does.
+    pub octave: i8,
+}
+
+impl Written {
+    /// The key of `pname` (`c` to `b`) in `oct` (4 holds the middle C), without accidental.
+    pub fn key(pname: &str, oct: &str) -> Option<u8> {
+        let step = match pname {
+            "c" => 0,
+            "d" => 2,
+            "e" => 4,
+            "f" => 5,
+            "g" => 7,
+            "a" => 9,
+            "b" => 11,
+            _ => return None,
+        };
+        let oct: i32 = oct.parse().ok()?;
+        u8::try_from(12 * (oct + 1) + step)
+            .ok()
+            .filter(|&key| key < 128)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Timeline {
+    /// Sorted by `on_ms`.
+    notes: Vec<Note>,
+    /// Start of each measure, in order; never empty, the first is 0.
+    measures: Vec<f64>,
+    duration_ms: f64,
+    parts: Vec<Part>,
+    /// The engraved notes' ids, by [`Note::element`].
+    elements: Vec<String>,
+    /// The engraved notes' fingers, by [`Note::element`]; empty when the score writes none.
+    fingers: Vec<Option<u8>>,
+}
+
+impl Timeline {
+    /// `notes` in any order, `measures` the start of each measure (a measure starting at 0 is
+    /// added when none does), `duration_ms` at least as long as the last note. Each note's
+    /// measure is found here. Every time is rounded as the clock holds it.
+    pub fn new(notes: Vec<Note>, measures: Vec<f64>, duration_ms: f64) -> Self {
+        Self::with_parts(notes, measures, duration_ms, Vec::new(), Vec::new())
+    }
+
+    fn with_parts(
+        mut notes: Vec<Note>,
+        mut measures: Vec<f64>,
+        duration_ms: f64,
+        parts: Vec<Part>,
+        elements: Vec<String>,
+    ) -> Self {
+        for note in &mut notes {
+            note.on_ms = on_the_clock(note.on_ms);
+            note.off_ms = on_the_clock(note.off_ms);
+        }
+        for start in &mut measures {
+            *start = on_the_clock(*start);
+        }
+        notes.sort_by(|a, b| a.on_ms.total_cmp(&b.on_ms).then(a.key.cmp(&b.key)));
+        measures.sort_by(f64::total_cmp);
+        if measures.first().is_none_or(|&first| first > 0.) {
+            measures.insert(0, 0.);
+        }
+        let last = notes.iter().map(|note| note.off_ms).fold(0., f64::max);
+        let mut timeline = Self {
+            notes,
+            measures,
+            duration_ms: on_the_clock(duration_ms).max(last),
+            parts,
+            elements,
+            fingers: Vec::new(),
+        };
+        for index in 0..timeline.notes.len() {
+            let measure = timeline.measure_at(timeline.notes[index].on_ms);
+            timeline.notes[index].measure = u32::try_from(measure).unwrap_or(u32::MAX);
+        }
+        timeline
+    }
+
+    pub fn notes(&self) -> &[Note] {
+        &self.notes
+    }
+
+    pub fn duration_ms(&self) -> f64 {
+        self.duration_ms
+    }
+
+    pub fn measure_count(&self) -> usize {
+        self.measures.len()
+    }
+
+    /// Where measure `index` (0 is the first) starts.
+    pub fn measure_start_ms(&self, index: usize) -> Option<f64> {
+        self.measures.get(index).copied()
+    }
+
+    /// The measure `ms` falls in: the last one starting at or before it.
+    pub fn measure_at(&self, ms: f64) -> usize {
+        self.measures
+            .partition_point(|&start| start <= ms)
+            .saturating_sub(1)
+    }
+
+    /// The parts the hands are given by, in the order of the score or the file.
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// The id of the engraved note `note` is, for an engraved piece.
+    pub fn element(&self, note: &Note) -> Option<&str> {
+        self.elements
+            .get(note.element? as usize)
+            .map(String::as_str)
+    }
+
+    /// The same piece with the fingers its score writes (`Engraved::fingers`), by the ids of its
+    /// engraved notes.
+    pub fn with_fingers(mut self, fingers: &HashMap<String, u8>) -> Self {
+        self.fingers = self
+            .elements
+            .iter()
+            .map(|id| fingers.get(id).copied())
+            .collect();
+        self
+    }
+
+    /// The finger the score writes on `note`, 1 (the thumb) to 5, if it writes one. A note played
+    /// again by a repeat has the same; notes tied are one, with the finger of the first.
+    pub fn finger(&self, note: &Note) -> Option<u8> {
+        *self.fingers.get(note.element? as usize)?
+    }
+
+    /// Each part's hand, in the order of [`Timeline::parts`].
+    pub fn hands(&self) -> Vec<PartHand> {
+        self.parts.iter().map(|part| part.hand).collect()
+    }
+
+    /// The same piece with its parts given to `hands` (one per part, in order); a list that does
+    /// not fit the parts (a file changed since it was made) changes nothing.
+    pub fn with_hands(&self, hands: &[PartHand]) -> Self {
+        let mut timeline = self.clone();
+        if hands.len() != timeline.parts.len() {
+            return timeline;
+        }
+        for (part, &hand) in timeline.parts.iter_mut().zip(hands) {
+            part.hand = hand;
+        }
+        for note in &mut timeline.notes {
+            if let Some(part) = timeline.parts.get(usize::from(note.part)) {
+                note.hand = part.hand.hand(note.key);
+            }
+        }
+        timeline
+    }
+
+    /// Reads a Standard MIDI File, a piece of its own.
+    ///
+    /// - Tempo changes and time signatures of every track count (the measures follow them).
+    /// - Each track holding notes is a part, each of its channels one when it has several (a
+    ///   piano on one track, its hands on two channels). Their hands are guessed: a track named
+    ///   for a hand is that hand; the others are split where their average keys are furthest
+    ///   apart, the higher ones the right hand. A file with one part is split at the middle C.
+    /// - The pedal and the drums (channel 10) are ignored.
+    pub fn from_smf(bytes: &[u8]) -> Result<Self, String> {
+        let read = Read::parse(bytes)?;
+        let mut keys: Vec<(usize, u8)> = read.notes.iter().map(|n| (n.track, n.channel)).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut tracks: Vec<usize> = keys.iter().map(|&(track, _)| track).collect();
+        tracks.dedup();
+        let names: Vec<Option<String>> = keys
+            .iter()
+            .map(|&(track, channel)| {
+                let several = keys.iter().filter(|key| key.0 == track).count() > 1;
+                let name = read.names.get(&track).cloned();
+                match (name, several) {
+                    (Some(name), false) => Some(name),
+                    (Some(name), true) => Some(format!("{name}, channel {}", channel + 1)),
+                    (None, _) => None,
+                }
+            })
+            .collect();
+        let part_of = |note: &Raw| {
+            keys.binary_search(&(note.track, note.channel))
+                .expect("every note's part is listed") as u16
+        };
+        let means: Vec<f64> = (0..keys.len())
+            .map(|part| {
+                let (sum, count) = read
+                    .notes
+                    .iter()
+                    .filter(|note| usize::from(part_of(note)) == part)
+                    .fold((0., 0.), |(sum, count), note| {
+                        (sum + f64::from(note.key), count + 1.)
+                    });
+                sum / count
+            })
+            .collect();
+        let hands = guess_hands(&names, &means);
+        let parts: Vec<Part> = keys
+            .iter()
+            .zip(names)
+            .zip(&hands)
+            .map(|((&(track, channel), name), &hand)| Part {
+                name: name.unwrap_or_else(|| {
+                    let ordinal = tracks.iter().position(|&t| t == track).unwrap_or(0) + 1;
+                    let several = keys.iter().filter(|key| key.0 == track).count() > 1;
+                    match several {
+                        true => format!("Track {ordinal}, channel {}", channel + 1),
+                        false => format!("Track {ordinal}"),
+                    }
+                }),
+                hand,
+            })
+            .collect();
+
+        let notes = read
+            .notes
+            .iter()
+            .map(|note| {
+                let part = part_of(note);
+                Note {
+                    key: note.key,
+                    velocity: note.velocity,
+                    on_ms: read.tempo.ms(note.start),
+                    off_ms: read.tempo.ms(note.end),
+                    hand: hands[usize::from(part)].hand(note.key),
+                    part,
+                    measure: 0,
+                    element: None,
+                }
+            })
+            .collect();
+
+        // The piece ends with its last note, not with a track's trailing silence.
+        let last_note_tick = read.notes.iter().map(|note| note.end).max().unwrap_or(0);
+        let measures = measure_ticks(
+            read.ticks_per_beat,
+            read.signatures.clone(),
+            last_note_tick.max(1),
+        )?
+        .into_iter()
+        .map(|tick| read.tempo.ms(tick))
+        .collect();
+        Ok(Self::with_parts(
+            notes,
+            measures,
+            read.tempo.ms(read.end_tick),
+            parts,
+            Vec::new(),
+        ))
+    }
+
+    /// The timeline of an engraved piece: `midi` is Verovio's MIDI output for it, `events` its
+    /// timemap (ids mapped back to the engraved notes), `written` what each engraved note is
+    /// written as. The measures are the timemap's, in the order of play.
+    pub fn from_engraved(
+        midi: &[u8],
+        events: &[Event],
+        written: &HashMap<String, Written>,
+    ) -> Result<Self, String> {
+        let read = Read::parse(midi).map_err(|error| format!("Verovio's MIDI: {error}"))?;
+        // Verovio writes staff n on track n.
+        let mut staves: Vec<usize> = read.notes.iter().map(|note| note.track).collect();
+        staves.sort_unstable();
+        staves.dedup();
+        let mean = {
+            let keys: Vec<f64> = read.notes.iter().map(|n| f64::from(n.key)).collect();
+            keys.iter().sum::<f64>() / keys.len().max(1) as f64
+        };
+        let parts: Vec<Part> = staves
+            .iter()
+            .enumerate()
+            .map(|(index, staff)| Part {
+                name: format!("Staff {staff}"),
+                hand: staff_hand(index, staves.len(), mean),
+            })
+            .collect();
+
+        // The engraved notes each moment of the timemap starts.
+        let mut elements: Vec<String> = Vec::new();
+        let mut element_of: HashMap<&str, u32> = HashMap::new();
+        let mut onsets: Vec<Onset> = Vec::new();
+        // Those an 8va may move, with where to.
+        let mut movable: Vec<(usize, Option<u8>)> = Vec::new();
+        // The onset each engraved note sounding now came from.
+        let mut held: HashMap<&str, usize> = HashMap::new();
+        for event in events {
+            for id in &event.off {
+                if let Some(onset) = held.remove(id.as_str()) {
+                    onsets[onset].until = Some(event.tstamp);
+                }
+            }
+            for id in &event.on {
+                let Some(found) = written.get(id) else {
+                    continue;
+                };
+                let element = *element_of.entry(id).or_insert_with(|| {
+                    elements.push(id.clone());
+                    (elements.len() - 1) as u32
+                });
+                held.insert(id, onsets.len());
+                if found.octave != 0 {
+                    let moved = found
+                        .key
+                        .and_then(|key| key.checked_add_signed(found.octave));
+                    movable.push((onsets.len(), moved));
+                }
+                onsets.push(Onset {
+                    at: event.tstamp,
+                    until: None,
+                    staff: usize::from(found.staff),
+                    key: found.key,
+                    element,
+                });
+            }
+        }
+
+        // Verovio cuts the times of its MIDI to the tick before, but not those of its timemap. A
+        // barline may fall between two ticks, past a repeat sign inside a measure (on a 64th note,
+        // say): its notes are then up to a tick early, which in a slow piece is more than
+        // `BARLINE_MS`. They are put back on it.
+        let barlines: Vec<(f64, f64)> = events
+            .iter()
+            .filter(|event| event.measure_on.is_some())
+            .map(|event| (event.qstamp * read.ticks_per_beat as f64, event.tstamp))
+            .collect();
+        let struck_at = |note: &Raw| {
+            let tick = note.start;
+            let on = read.tempo.ms(tick);
+            let next = barlines.partition_point(|&(at, _)| at < tick as f64);
+            let Some(&(at, barline)) = barlines.get(next) else {
+                return on;
+            };
+            // A whole tick before is another moment: a grace note, in the slowest pieces.
+            let cut = at - (tick as f64) < 1. - 1e-6;
+            let early = barline - on;
+            // Where the two do not tell the same time (the tempo changed on such a barline, and is
+            // cut with it), no more than a tick and the timemap's rounding is made up for.
+            let most = read.tempo.ms(tick + 1) - on + 1.;
+            // The shortest notes may be over by then.
+            let sounds = barline < read.tempo.ms(note.end);
+            match cut && early > BARLINE_MS && early <= most && sounds {
+                true => barline,
+                false => on,
+            }
+        };
+        let times: Vec<(f64, f64)> = read
+            .notes
+            .iter()
+            .map(|note| (struck_at(note), read.tempo.ms(note.end)))
+            .collect();
+        let struck = |onset: &Onset, key: Option<u8>| {
+            read.notes.iter().zip(&times).any(|(note, &(on, _))| {
+                note.track == onset.staff
+                    && Some(note.key) == key
+                    && (on - onset.at).abs() <= SAME_MOMENT_MS
+            })
+        };
+        // Whether an 8va moves its notes is read from what is struck: those of a moment move
+        // together when some are struck where it puts them, and no fewer than are as written.
+        let mut votes: HashMap<(u64, usize), (u32, u32)> = HashMap::new();
+        for &(index, moved) in &movable {
+            let onset = &onsets[index];
+            let vote = votes.entry((onset.at.to_bits(), onset.staff)).or_default();
+            vote.0 += u32::from(struck(onset, moved));
+            vote.1 += u32::from(struck(onset, onset.key));
+        }
+        for (index, moved) in movable {
+            let onset = &mut onsets[index];
+            let (there, written) = votes[&(onset.at.to_bits(), onset.staff)];
+            if there > 0 && there >= written {
+                onset.key = moved;
+            }
+        }
+        onsets.sort_by(|a, b| a.at.total_cmp(&b.at));
+
+        // Every pairing of a MIDI note with an engraved note of its staff starting with it, the
+        // nearest in pitch first: a note tied from before starts in the timemap but not in the
+        // MIDI, and must not take a chord's other note. Two voices on one key are told apart by how
+        // long they hold it.
+        let mut pairs: Vec<(u32, u64, u64, usize, usize)> = Vec::new();
+        for (index, (note, &(on, off))) in read.notes.iter().zip(&times).enumerate() {
+            let from = onsets.partition_point(|onset| onset.at < on - SAME_MOMENT_MS);
+            for (at, onset) in onsets.iter().enumerate().skip(from) {
+                if onset.at > on + SAME_MOMENT_MS {
+                    break;
+                }
+                if onset.staff != note.track {
+                    continue;
+                }
+                let pitch = onset
+                    .key
+                    .map_or(u32::from(u8::MAX), |key| u32::from(key.abs_diff(note.key)));
+                let apart = ((onset.at - on).abs() * 1e3) as u64;
+                let held = onset
+                    .until
+                    .map_or(u64::MAX, |until| ((until - off).abs() * 1e3) as u64);
+                pairs.push((pitch, apart, held, index, at));
+            }
+        }
+        pairs.sort_unstable();
+        let mut element_of_note: Vec<Option<u32>> = vec![None; read.notes.len()];
+        let mut taken = vec![false; onsets.len()];
+        for (_, _, _, note, onset) in pairs {
+            if element_of_note[note].is_none() && !taken[onset] {
+                element_of_note[note] = Some(onsets[onset].element);
+                taken[onset] = true;
+            }
+        }
+
+        // A measure starts with the first of the notes on its barline: the timemap's moment, rounded
+        // apart from theirs, may come just after, and they would be of the measure before.
+        let mut struck: Vec<f64> = times.iter().map(|&(on, _)| on).collect();
+        struck.sort_by(f64::total_cmp);
+        let measures = events
+            .iter()
+            .filter(|event| event.measure_on.is_some())
+            .map(|event| {
+                let near = struck.partition_point(|&on| on < event.tstamp - BARLINE_MS);
+                struck
+                    .get(near)
+                    .map_or(event.tstamp, |&on| on.min(event.tstamp))
+            })
+            .collect();
+
+        let notes = read
+            .notes
+            .iter()
+            .zip(&times)
+            .zip(element_of_note)
+            .map(|((note, &(on_ms, off_ms)), element)| {
+                let part = staves
+                    .binary_search(&note.track)
+                    .expect("every note's staff is listed");
+                Note {
+                    key: note.key,
+                    velocity: note.velocity,
+                    on_ms,
+                    off_ms,
+                    hand: parts[part].hand.hand(note.key),
+                    part: part as u16,
+                    measure: 0,
+                    element,
+                }
+            })
+            .collect();
+        let duration = events.last().map_or(0., |event| event.tstamp);
+        Ok(Self::with_parts(notes, measures, duration, parts, elements))
+    }
+}
+
+/// An engraved note starting at a moment of the timemap.
+struct Onset {
+    at: f64,
+    /// When it stops, if the timemap says.
+    until: Option<f64>,
+    staff: usize,
+    key: Option<u8>,
+    element: u32,
+}
+
+/// The hand of the staff at `index` of `count`: the upper half of the staves is the right hand
+/// (the middle one too, when there is one); a lone staff is the hand its notes lie under.
+fn staff_hand(index: usize, count: usize, mean_key: f64) -> PartHand {
+    match count {
+        1 if mean_key >= f64::from(MIDDLE_C) => PartHand::Right,
+        1 => PartHand::Left,
+        _ if index < count.div_ceil(2) => PartHand::Right,
+        _ => PartHand::Left,
+    }
+}
+
+/// The hand a part's name says, if it says one ("Piano RH", "Left hand", "Bass").
+fn named_hand(name: &str) -> Option<PartHand> {
+    let lower = name.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    // "R.H." is two words.
+    let pairs: Vec<String> = words.windows(2).map(|pair| pair.concat()).collect();
+    let says = |names: &[&str]| {
+        words.iter().any(|word| names.contains(word))
+            || pairs.iter().any(|pair| names.contains(&pair.as_str()))
+    };
+    if says(&["right", "rh", "treble"]) {
+        Some(PartHand::Right)
+    } else if says(&["left", "lh", "bass"]) {
+        Some(PartHand::Left)
+    } else {
+        None
+    }
+}
+
+/// The hands of a MIDI file's parts, from their names when they say one, from their average
+/// keys otherwise (see [`Timeline::from_smf`]).
+fn guess_hands(names: &[Option<String>], means: &[f64]) -> Vec<PartHand> {
+    if means.len() == 1 {
+        return vec![
+            names[0]
+                .as_deref()
+                .and_then(named_hand)
+                .unwrap_or(PartHand::Split),
+        ];
+    }
+    let mut order: Vec<usize> = (0..means.len()).collect();
+    order.sort_by(|&a, &b| means[a].total_cmp(&means[b]));
+    // The rank in `order` the right hand starts at: after the widest gap.
+    let split = (1..order.len())
+        .max_by(|&a, &b| {
+            let gap = |i: usize| means[order[i]] - means[order[i - 1]];
+            gap(a).total_cmp(&gap(b))
+        })
+        .unwrap_or(0);
+    (0..means.len())
+        .map(|part| {
+            let by_pitch = match order.iter().position(|&p| p == part) {
+                Some(rank) if rank >= split => PartHand::Right,
+                _ => PartHand::Left,
+            };
+            names[part]
+                .as_deref()
+                .and_then(named_hand)
+                .unwrap_or(by_pitch)
+        })
+        .collect()
+}
+
+/// A Standard MIDI File's notes, by track and channel, with what times them.
+struct Read {
+    notes: Vec<Raw>,
+    tempo: TempoMap,
+    ticks_per_beat: u64,
+    signatures: Vec<(u64, u32, u32)>,
+    end_tick: u64,
+    /// Each track's name, by its index in the file.
+    names: HashMap<usize, String>,
+}
+
+struct Raw {
+    /// Its index in the file.
+    track: usize,
+    channel: u8,
+    key: u8,
+    velocity: u8,
+    start: u64,
+    end: u64,
+}
+
+impl Read {
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let smf = Smf::parse(bytes).map_err(|e| format!("not a MIDI file: {e}"))?;
+        let Timing::Metrical(ticks_per_beat) = smf.header.timing else {
+            return Err("MIDI files timed in SMPTE frames are not supported".into());
+        };
+        let ticks_per_beat = u64::from(ticks_per_beat.as_int());
+        if ticks_per_beat == 0 {
+            return Err("MIDI file with no ticks per beat".into());
+        }
+
+        // Format 2 holds independent songs: only the first is read.
+        let tracks = match smf.header.format {
+            Format::Sequential => &smf.tracks[..smf.tracks.len().min(1)],
+            _ => &smf.tracks[..],
+        };
+
+        let mut tempi: Vec<(u64, u32)> = Vec::new();
+        let mut signatures: Vec<(u64, u32, u32)> = Vec::new();
+        let mut notes: Vec<Raw> = Vec::new();
+        let mut names = HashMap::new();
+        let mut end_tick = 0;
+        for (index, track) in tracks.iter().enumerate() {
+            let mut tick = 0u64;
+            let mut open: Vec<(u8, u8, u64, u8)> = Vec::new(); // (channel, key, tick, velocity)
+            for event in track {
+                tick += u64::from(event.delta.as_int());
+                match event.kind {
+                    TrackEventKind::Meta(MetaMessage::Tempo(micros)) => {
+                        tempi.push((tick, micros.as_int().max(1)));
+                    }
+                    // A power above 15 would overflow, and no music needs it.
+                    TrackEventKind::Meta(MetaMessage::TimeSignature(num, power, _, _))
+                        if num > 0 && power <= 15 =>
+                    {
+                        signatures.push((tick, u32::from(num), 1 << power));
+                    }
+                    TrackEventKind::Meta(MetaMessage::TrackName(name)) => {
+                        let name = String::from_utf8_lossy(name).trim().to_owned();
+                        if !name.is_empty() {
+                            names.entry(index).or_insert(name);
+                        }
+                    }
+                    TrackEventKind::Midi {
+                        channel,
+                        message: MidiMessage::NoteOn { key, vel },
+                    } if vel.as_int() > 0 && channel.as_int() != 9 => {
+                        open.push((channel.as_int(), key.as_int(), tick, vel.as_int()));
+                    }
+                    TrackEventKind::Midi {
+                        channel,
+                        message: MidiMessage::NoteOff { key, .. } | MidiMessage::NoteOn { key, .. },
+                    } => {
+                        // The oldest note still sounding on this key ends.
+                        let found = open
+                            .iter()
+                            .position(|o| o.0 == channel.as_int() && o.1 == key.as_int());
+                        if let Some(at) = found {
+                            let (channel, key, start, velocity) = open.remove(at);
+                            notes.push(Raw {
+                                track: index,
+                                channel,
+                                key,
+                                velocity,
+                                start,
+                                end: tick,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // A note never released ends with its track.
+            for (channel, key, start, velocity) in open {
+                notes.push(Raw {
+                    track: index,
+                    channel,
+                    key,
+                    velocity,
+                    start,
+                    end: tick,
+                });
+            }
+            end_tick = end_tick.max(tick);
+        }
+        notes.retain(|note| note.end > note.start);
+        Ok(Self {
+            notes,
+            tempo: TempoMap::new(ticks_per_beat, tempi),
+            ticks_per_beat,
+            signatures,
+            end_tick,
+            names,
+        })
+    }
+}
+
+/// Ticks to milliseconds, through the tempo changes.
+struct TempoMap {
+    ticks_per_beat: u64,
+    /// `(tick, ms at that tick, microseconds per beat from it)`, by tick.
+    segments: Vec<(u64, f64, u32)>,
+}
+
+impl TempoMap {
+    fn new(ticks_per_beat: u64, mut tempi: Vec<(u64, u32)>) -> Self {
+        tempi.sort_by_key(|&(tick, _)| tick);
+        let mut segments = vec![(0, 0., 500_000)]; // 120 beats a minute until told otherwise
+        for (tick, micros) in tempi {
+            let &(from, ms, current) = segments.last().expect("one segment at least");
+            let at = ms + (tick - from) as f64 * f64::from(current) / ticks_per_beat as f64 / 1e3;
+            if tick == from {
+                segments.pop();
+            }
+            segments.push((tick, at, micros));
+        }
+        Self {
+            ticks_per_beat,
+            segments,
+        }
+    }
+
+    fn ms(&self, tick: u64) -> f64 {
+        let at = self.segments.partition_point(|s| s.0 <= tick) - 1;
+        let (from, ms, micros) = self.segments[at];
+        ms + (tick - from) as f64 * f64::from(micros) / self.ticks_per_beat as f64 / 1e3
+    }
+}
+
+/// More measures than any piece has: a file that asks for more (a tiny measure over a long
+/// silence) is refused rather than filling the memory.
+const MAX_MEASURES: usize = 100_000;
+
+/// The tick each measure starts at, up to the one holding `end`. A time signature takes effect at
+/// the barline that follows it, as scores are written.
+fn measure_ticks(
+    ticks_per_beat: u64,
+    mut signatures: Vec<(u64, u32, u32)>,
+    end: u64,
+) -> Result<Vec<u64>, String> {
+    signatures.sort_by_key(|&(tick, ..)| tick);
+    let (mut num, mut den) = (4, 4);
+    let mut next_signature = 0;
+    let mut starts = vec![0];
+    let mut tick = 0;
+    loop {
+        while let Some(&(at, n, d)) = signatures.get(next_signature)
+            && at <= tick
+        {
+            (num, den) = (n, d);
+            next_signature += 1;
+        }
+        tick += (ticks_per_beat * 4 * u64::from(num) / u64::from(den)).max(1);
+        if tick >= end {
+            return Ok(starts);
+        }
+        if starts.len() >= MAX_MEASURES {
+            return Err(format!("more than {MAX_MEASURES} measures"));
+        }
+        starts.push(tick);
+    }
+}

@@ -93,7 +93,12 @@ mod spelling;
 mod stars;
 mod tally;
 mod theme;
+#[cfg(test)]
+mod throwaway_count;
 mod timeline;
+#[cfg(test)]
+#[allow(dead_code, reason = "never merged")]
+mod timeline_before;
 mod top_bar;
 mod touch;
 mod transport;
