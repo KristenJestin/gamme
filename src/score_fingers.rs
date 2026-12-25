@@ -120,13 +120,6 @@ impl Hands {
     }
 }
 
-/// Never merged: whether two looks alike are taken for others, by turns, so that the drawing ends.
-fn again() -> bool {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static TURN: AtomicUsize = AtomicUsize::new(0);
-    broken("again") && TURN.fetch_add(1, Ordering::Relaxed) / 40 % 2 == 0
-}
-
 /// Never merged.
 pub fn broken(rule: &str) -> bool {
     std::env::var("GAMME_BREAK").is_ok_and(|it| it == rule)
@@ -668,8 +661,7 @@ pub struct Shown {
 
 impl PartialEq for Shown {
     fn eq(&self, other: &Self) -> bool {
-        !again()
-            && Arc::ptr_eq(&self.numbers, &other.numbers)
+        Arc::ptr_eq(&self.numbers, &other.numbers)
             && (self.hands, self.inks) == (other.hands, other.inks)
     }
 }

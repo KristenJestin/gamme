@@ -1550,7 +1550,11 @@ impl Render for ScoreView {
         }
         let page_width = self.page_width(window);
         let look = Look {
-            width: (page_width * window.scale_factor()).round() as u32,
+            width: (page_width * window.scale_factor()).round() as u32
+                + match crate::score_fingers::broken("again") {
+                    true => self.playhead.position() as u32 % 5,
+                    false => 0,
+                },
             // The ink the theme heads to: a theme's fade is not rasterized frame by frame.
             ink: target_palette(cx).text.to_rgb(),
             quiet: self.quiet_staves.clone(),
