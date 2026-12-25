@@ -225,6 +225,13 @@ impl Opening {
     /// `gamme <piece> [--at <seconds>] [--play] [--view both|falling|score]`.
     pub fn parse(piece: String, mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut opening = Self::file(piece);
+        // For captures only: a piece of the library.
+        if std::env::var_os("GAMME_LED").is_some()
+            && let Some(library) = Library::open()
+            && let Ok(piece) = library.import(&opening.piece)
+        {
+            opening = Self::piece(library, piece);
+        }
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--play" => opening.play = true,
@@ -2939,6 +2946,7 @@ impl PlayScreen {
             return;
         }
         match key {
+            "x" => self.set_the_scene(cx),
             "space" => self.play_or_pause(cx),
             "left" | "right" => {
                 transport.update(cx, |transport, cx| {
@@ -3256,6 +3264,74 @@ impl PlayScreen {
         })
         .detach();
         cx.notify();
+    }
+
+    /// For captures only: what is repeated, and what is open, as the environment asks.
+    fn set_the_scene(&mut self, cx: &mut Context<Self>) {
+        let asked = |name: &str| std::env::var(name).unwrap_or_default();
+        let show = asked("GAMME_SHOW");
+        if show == "exercise" {
+            self.play_or_pause(cx);
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let done = this.update(cx, |this, cx| {
+                        let State::Ready(ready) = &this.state else {
+                            return false;
+                        };
+                        let transport = ready.transport.clone();
+                        let ended = transport.read(cx).rework_at_hand().is_some();
+                        if ended {
+                            transport.update(cx, Transport::rework);
+                        }
+                        ended
+                    });
+                    if done.unwrap_or(true) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            return;
+        }
+        self.out_of_the_guide(
+            move |this, cx| {
+                if show == "choose" {
+                    this.edit_repeat(Edit::Choose, cx);
+                    return;
+                }
+                let bars = asked("GAMME_BARS");
+                let bars = bars.split(',').filter_map(|it| {
+                    let (first, last) = it.split_once('-').unwrap_or((it, it));
+                    Some((
+                        first.parse::<usize>().ok()? - 1,
+                        last.parse::<usize>().ok()? - 1,
+                    ))
+                });
+                let passages = Passages::of(bars);
+                let goal = match asked("GAMME_GOAL").as_str() {
+                    "clean" => Goal::Clean,
+                    count => count.parse().map_or(Goal::NoEnd, Goal::rounds),
+                };
+                if !passages.is_empty() {
+                    this.with_transport(
+                        |transport, cx| transport.edit(Some(Repeat { passages, goal }), None, cx),
+                        cx,
+                    );
+                }
+                let (what, at) = show.split_once(':').unwrap_or((&show, "0"));
+                let at = at.parse().unwrap_or(0);
+                match what {
+                    "passage" => this.open(Panel::Passage(at), cx),
+                    "bars" => this.open(Panel::Bars, cx),
+                    "rounds" => this.open(Panel::Rounds, cx),
+                    "out" => this.edit_repeat(Edit::TakeOut(at), cx),
+                    "stop" => this.stop_repeating(cx),
+                    _ => {}
+                }
+            },
+            cx,
+        );
     }
 
     /// What he repeats is changed, at once.
