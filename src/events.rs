@@ -492,6 +492,48 @@ impl Announcer {
 }
 
 #[cfg(test)]
+pub mod testing {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use serde_json::Value;
+
+    use super::{Events, WAITING};
+
+    /// Far longer than anything a test does takes: only what never comes lasts as long.
+    pub const NEVER: Duration = Duration::from_secs(120);
+
+    /// Events sent to nobody but the test.
+    pub struct Heard {
+        pub events: Events,
+        all: Arc<Mutex<Vec<(&'static str, Value)>>>,
+    }
+
+    impl Heard {
+        pub fn new() -> Self {
+            let all = Arc::new(Mutex::new(Vec::new()));
+            let heard = all.clone();
+            let events = Events::sending(WAITING, NEVER, move |name, data| {
+                heard.lock().unwrap().push((name, data.clone()));
+            });
+            Self { events, all }
+        }
+
+        /// All that was sent, once everything told is, however long the disk takes: closing would give
+        /// up on a slow machine.
+        pub fn finish(self) -> Vec<(&'static str, Value)> {
+            drop(self.events.0.queue.lock().unwrap().take());
+            assert!(self.events.wait_for_the_end(NEVER), "the thread goes on");
+            std::mem::take(&mut *self.all.lock().unwrap())
+        }
+
+        pub fn names(self) -> Vec<&'static str> {
+            self.finish().into_iter().map(|(name, _)| name).collect()
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
     use std::os::unix::net::UnixListener;
@@ -503,11 +545,9 @@ mod tests {
 
     use serde_json::{Value, json};
 
+    use super::testing::{Heard, NEVER};
     use super::{Announcer, Bars, Events, Goal, Moment, SOURCE, Told, WAITING, What, Why};
     use crate::practice::Playing;
-
-    /// Far longer than anything here takes: only what never comes lasts as long.
-    const NEVER: Duration = Duration::from_secs(120);
 
     /// 2027-01-05T18:42:10Z.
     const EVENING: u64 = 1_799_174_530_000;
@@ -523,33 +563,7 @@ mod tests {
         }
     }
 
-    /// Events sent to nobody but the test.
-    struct Heard {
-        events: Events,
-        all: Arc<Mutex<Vec<(&'static str, Value)>>>,
-    }
-
     impl Heard {
-        fn new() -> Self {
-            let all = Arc::new(Mutex::new(Vec::new()));
-            let heard = all.clone();
-            let events = Events::sending(WAITING, NEVER, move |name, data| {
-                heard.lock().unwrap().push((name, data.clone()));
-            });
-            Self { events, all }
-        }
-
-        /// All that was sent, once the thread is over: closing may give up on a slow machine.
-        fn finish(self) -> Vec<(&'static str, Value)> {
-            self.events.close();
-            assert!(self.events.wait_for_the_end(NEVER), "the thread goes on");
-            std::mem::take(&mut *self.all.lock().unwrap())
-        }
-
-        fn names(self) -> Vec<&'static str> {
-            self.finish().into_iter().map(|(name, _)| name).collect()
-        }
-
         fn open(&self) -> Announcer {
             Announcer::opened(self.events.clone(), Some(PIECE.into()), at(0))
         }
@@ -894,7 +908,11 @@ mod tests {
         let (disk, session) = mpsc::channel();
         piece.over(at(2), Why::Closed, || Some(session));
         // It gives up on the disk long before the patience of an event is over.
-        let told = ends(move || heard.names()).expect("closing waited for the disk");
+        let told = ends(move || {
+            heard.events.close();
+            heard.names()
+        });
+        let told = told.expect("closing waited for the disk");
         assert_eq!(told, ["PieceOpened", "PracticeStarted", "PracticeEnded"]);
         drop(disk);
     }
@@ -903,6 +921,7 @@ mod tests {
     fn nothing_told_once_closed_is_sent_nor_waited_for() {
         let heard = Heard::new();
         let events = heard.events.clone();
+        events.close();
         assert!(heard.finish().is_empty());
         events.tell(told(run()));
         events.close();
