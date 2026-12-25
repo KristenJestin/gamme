@@ -309,6 +309,16 @@ struct Owed {
     index: usize,
     due: f64,
     pass: u32,
+    /// Not struck, it is no miss: its bar was taken out of the loop while it was still to be struck.
+    forgiven: bool,
+}
+
+/// The notes still to be struck as the loop is edited, their moments as the piece counts them, and where
+/// it stood ([`Judge::hold_open`]).
+#[derive(Clone, Debug, Default)]
+struct Held {
+    owed: Vec<Owed>,
+    ms: f64,
 }
 
 /// Where the notes owed are made next: the next of the judge's notes, the shift of its pass's
@@ -362,6 +372,8 @@ pub struct Judge {
     owed: VecDeque<Owed>,
     /// The notes struck lately, for a key the wait asks to be struck again.
     struck: VecDeque<Owed>,
+    /// See [`Judge::hold_open`]; none but between the two moments around an edit.
+    held: Held,
     next: Next,
     /// Whether each of `expected` was judged in this run.
     said: Vec<bool>,
@@ -411,6 +423,7 @@ impl Judge {
             shift: 0.,
             owed: VecDeque::new(),
             struck: VecDeque::new(),
+            held: Held::default(),
             next: Next {
                 index: 0,
                 shift: 0.,
@@ -531,6 +544,63 @@ impl Judge {
         if looped != self.looped {
             self.looped = looped;
             self.loop_changed = true;
+        }
+    }
+
+    /// The rounds of the loop are counted from nothing, from the one under way unless the count starts
+    /// `midway` in it. What was judged stays as it is.
+    pub fn count_again(&mut self, midway: bool) {
+        let under_way = self.laps.pop().filter(|_| !midway);
+        self.laps.clear();
+        self.laps.extend(under_way);
+        self.held = Held::default();
+    }
+
+    /// The loop is about to be edited at `moment`, the last one seen, while it plays: a note whose window
+    /// is open then stays to be struck, once, wherever the piece goes on from. The wait times nothing,
+    /// and asks its chord again by itself.
+    pub fn hold_open(&mut self, moment: &Moment) {
+        self.held = Held::default();
+        if moment.wait || !moment.playing || self.ended {
+            return;
+        }
+        let early = (self.windows.good_ms + self.latency_ms.max(0.)) * moment.speed;
+        let open = |owed: &&Owed| owed.due - self.shift <= moment.ms + early;
+        self.held = Held {
+            owed: self.owed.iter().filter(open).copied().collect(),
+            ms: moment.ms,
+        };
+        for owed in &mut self.held.owed {
+            owed.due -= self.shift;
+        }
+    }
+
+    /// The pass under way is the last one: nothing after it is owed.
+    fn owe_no_more(&mut self) {
+        let pass = self.pass;
+        self.owed.retain(|owed| owed.pass <= pass);
+        self.next.index = self.expected.len();
+        self.next.span = None;
+    }
+
+    /// The notes held open are owed again, in the pass before the edit. The piece stands in the measure that
+    /// starts at `start`, `sent` there or going on. Those still to come, of a bar kept, are owed anew by the
+    /// pass that starts, from `from`: never twice.
+    fn owe_the_held(&mut self, sent: bool, start: f64, from: f64) {
+        let Held { owed, ms } = std::mem::take(&mut self.held);
+        for mut owed in owed {
+            let on = self.expected[owed.index].on_ms;
+            let within = |&(start, end): &(f64, f64)| (start..end).contains(&on);
+            let kept = self.looped.iter().any(within);
+            if kept && owed.due >= if sent { ms } else { from } {
+                continue;
+            }
+            owed.forgiven = !kept;
+            if sent {
+                owed.due += start - ms;
+            }
+            owed.pass = owed.pass.min(self.pass.saturating_sub(1));
+            self.owed.push_back(owed);
         }
     }
 
@@ -687,7 +757,7 @@ impl Judge {
             }
             self.owed.pop_front();
             // The loop's next pass, owed ahead: cleared since, it is never played.
-            if ended && first.pass > self.pass {
+            if (ended && first.pass > self.pass) || first.forgiven {
                 continue;
             }
             self.judge(first, Grade::Missed, None, moment);
@@ -756,6 +826,7 @@ impl Judge {
     }
 
     fn restart(&mut self, moment: &Moment, slack: f64) {
+        let sent = self.seeks != Some(moment.seeks);
         self.close();
         if self.ended || self.loop_changed {
             self.laps.clear();
@@ -801,6 +872,7 @@ impl Judge {
             span: self.span,
         };
         self.lap(moment, false);
+        self.owe_the_held(sent, measure_start, from);
     }
 
     fn first_from(&self, ms: f64) -> usize {
@@ -823,7 +895,12 @@ impl Judge {
                 // Only once the loop changed ([`Judge::go_on`]).
                 let struck = |owed: &Owed| owed.index == index && owed.pass == pass;
                 if !self.struck.iter().any(struck) {
-                    self.owed.push_back(Owed { index, due, pass });
+                    self.owed.push_back(Owed {
+                        index,
+                        due,
+                        pass,
+                        forgiven: false,
+                    });
                 }
             }
             let Some((span, (start, end), seam)) = self.next.span.and_then(|span| self.after(span))
@@ -1013,6 +1090,19 @@ impl Live {
         self.judge.rounds()
     }
 
+    /// See [`Judge::count_again`].
+    pub fn count_again(&mut self, midway: bool) {
+        self.judge.count_again(midway);
+    }
+
+    /// The loop is about to be edited ([`Judge::hold_open`]).
+    pub fn hold_open(&mut self, clock: &Clock) {
+        self.follow_loop(clock);
+        let moment = Self::moment(clock, clock.now());
+        self.judge.at(moment);
+        self.judge.hold_open(&moment);
+    }
+
     /// See [`Judge::leave`].
     pub fn leave(&mut self) {
         self.judge.leave();
@@ -1072,6 +1162,25 @@ impl Live {
             wait: by.wait,
             playing: false,
         });
+    }
+
+    /// A key struck after the last round was stopped at `stopped`, a little before its end: for a note still
+    /// open then, timed as if the piece had gone on; any other is for nothing.
+    pub fn key_after(
+        &mut self,
+        played: Played,
+        clock: &Clock,
+        stopped: Instant,
+    ) -> Option<Judgement> {
+        if played.velocity == 0 {
+            return None;
+        }
+        self.judge.owe_no_more();
+        let mut moment = Self::moment(clock, played.at.min(stopped));
+        let after = played.at.saturating_duration_since(stopped);
+        moment.ms += after.as_secs_f64() * 1e3 * moment.speed;
+        moment.playing = true;
+        self.judge.strike_as(played.key, moment, true)
     }
 
     /// A key from MIDI in: its judgement when it is struck while the piece plays; `changing` whether one
@@ -1490,6 +1599,142 @@ mod tests {
             (Grade::Missed, Some(1), 1)
         );
         assert!(run.iter().all(|judgement| judgement.note != Some(2)));
+    }
+
+    /// Two hands together at 2.1 s and 3.9 s, one note at 4 s; the loop of measure 1, 2 s to 4 s, played to
+    /// 3.95 s with nothing struck at 3.9 s.
+    fn before_an_edit() -> Judge {
+        let notes = [
+            (60, 2_100.),
+            (48, 2_100.),
+            (64, 3_900.),
+            (52, 3_900.),
+            (67, 4_000.),
+        ];
+        let mut judge = judge_of(&notes, 0.);
+        judge.set_loop(judge.loop_ms(1, 1));
+        judge.at(at(2_000.));
+        hit(&mut judge, 60, at(2_100.));
+        hit(&mut judge, 48, at(2_100.));
+        judge.at(at(3_950.));
+        judge.hold_open(&at(3_950.));
+        judge
+    }
+
+    #[test]
+    fn a_key_struck_just_after_its_bar_is_kept_by_an_edit_is_for_its_note_once() {
+        let mut judge = before_an_edit();
+        // The bar after it is added.
+        judge.set_loop(judge.loop_ms(1, 2));
+        judge.at(at(3_955.));
+        for (key, note) in [(64, 2), (52, 3)] {
+            let struck = hit(&mut judge, key, at(3_960.));
+            assert_eq!((struck.grade, struck.note), (Grade::Good, Some(note)));
+            assert_eq!(struck.offset_ms, Some(60.));
+        }
+        // The next one is owed as before, and the same key again is for nothing.
+        assert_eq!(hit(&mut judge, 67, at(4_000.)).grade, Grade::Perfect);
+        assert_eq!(hit(&mut judge, 64, at(4_010.)).grade, Grade::Wrong);
+        judge.at(at(5_900.));
+        assert_eq!(judge.run().count(Grade::Missed), 0);
+        // The next time round it is asked again, once.
+        judge.at(pass(1, 2_050.));
+        judge.at(pass(1, 5_900.));
+        assert_eq!(judge.run().count(Grade::Missed), 5);
+    }
+
+    #[test]
+    fn a_note_of_a_bar_kept_by_an_edit_and_not_struck_is_missed_once() {
+        let mut judge = before_an_edit();
+        judge.set_loop(judge.loop_ms(1, 2));
+        judge.at(at(3_955.));
+        judge.at(at(4_800.));
+        let missed = |note| {
+            let run = judge.run().judgements().iter();
+            run.filter(|it| (it.grade, it.note) == (Grade::Missed, Some(note)))
+                .count()
+        };
+        assert_eq!([missed(2), missed(3), missed(4)], [1, 1, 1]);
+    }
+
+    #[test]
+    fn a_note_still_owed_of_a_bar_taken_out_is_no_miss_and_struck_in_time_it_counts() {
+        for struck in [false, true] {
+            let mut judge = before_an_edit();
+            // Sent to measure 4, 8 s, its bar gone.
+            judge.set_loop(judge.loop_ms(4, 4));
+            judge.at(pass(2, 8_000.));
+            if struck {
+                let hit = hit(&mut judge, 64, pass(2, 8_010.));
+                assert_eq!((hit.grade, hit.note), (Grade::Good, Some(2)));
+            }
+            judge.at(pass(2, 9_500.));
+            assert_eq!(judge.run().count(Grade::Missed), 0, "struck: {struck}");
+            assert_eq!(judge.run().judgements().len(), 2 + usize::from(struck));
+        }
+    }
+
+    #[test]
+    fn the_first_note_of_the_passage_sent_to_is_owed_once() {
+        // Measure 1 taken out right before its end, the first note of measure 4 owed ahead already.
+        let mut judge = judge_of(&[(60, 2_100.), (72, 8_000.)], 0.);
+        let spans = |judge: &Judge, of: &[usize]| -> Vec<(f64, f64)> {
+            of.iter().filter_map(|&at| judge.loop_ms(at, at)).collect()
+        };
+        judge.set_loop(spans(&judge, &[1, 4, 6]));
+        judge.at(at(2_000.));
+        hit(&mut judge, 60, at(2_100.));
+        judge.at(at(3_950.));
+        judge.hold_open(&at(3_950.));
+        judge.set_loop(spans(&judge, &[4, 6]));
+        judge.at(pass(2, 8_000.));
+        assert_eq!(hit(&mut judge, 72, pass(2, 8_000.)).grade, Grade::Perfect);
+        judge.at(pass(2, 9_000.));
+        assert_eq!(judge.run().count(Grade::Missed), 0);
+    }
+
+    #[test]
+    fn a_key_struck_early_for_a_passage_just_taken_out_is_not_wrong() {
+        let mut judge = judge_of(&[(60, 2_100.), (72, 8_000.)], 0.);
+        let spans = |judge: &Judge, of: &[usize]| -> Vec<(f64, f64)> {
+            of.iter().filter_map(|&at| judge.loop_ms(at, at)).collect()
+        };
+        judge.set_loop(spans(&judge, &[1, 4, 6]));
+        judge.at(at(2_000.));
+        hit(&mut judge, 60, at(2_100.));
+        judge.at(at(3_950.));
+        judge.hold_open(&at(3_950.));
+        judge.set_loop(spans(&judge, &[1, 6]));
+        judge.at(at(3_955.));
+        let early = hit(&mut judge, 72, at(3_960.));
+        assert_eq!((early.grade, early.note), (Grade::Perfect, Some(1)));
+    }
+
+    #[test]
+    fn the_count_of_the_rounds_starts_again_and_what_was_judged_stays() {
+        let mut judge = looping(&[(60, 2_000.), (62, 5_000.)]);
+        judge.at(at(2_000.));
+        let round = |judge: &mut Judge, seeks| {
+            hit(judge, 60, pass(seeks, 2_000.));
+            hit(judge, 62, pass(seeks, 5_000.));
+            judge.at(pass(seeks, 5_990.));
+            judge.at(pass(seeks + 1, 2_000. + GRACE_MS + 1.));
+        };
+        round(&mut judge, 0);
+        round(&mut judge, 1);
+        assert_eq!(judge.rounds().clean, 2);
+        let before = judge.run().judgements().to_vec();
+        judge.count_again(true);
+        assert_eq!(judge.rounds(), Rounds::default());
+        assert_eq!(judge.run().judgements(), before);
+        // The one under way is none; the next one is.
+        hit(&mut judge, 60, pass(2, 2_050.));
+        hit(&mut judge, 62, pass(2, 5_000.));
+        judge.at(pass(2, 5_990.));
+        judge.at(pass(3, 2_000. + GRACE_MS + 1.));
+        assert_eq!(judge.rounds().clean, 0);
+        round(&mut judge, 3);
+        assert_eq!(judge.rounds().clean, 1);
     }
 
     #[test]
