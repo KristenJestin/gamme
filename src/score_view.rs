@@ -36,7 +36,8 @@ use gpui_kit::*;
 use crate::clock::Spans;
 use crate::flash::{self, Flash, Inks};
 use crate::hand_view::Plan;
-use crate::raster;
+use crate::piece_file::Kind;
+use crate::raster::{self, Sheet};
 use crate::score::{Area, Cursor, Measure, Moment, Placed, Score};
 use crate::score_fingers::{Hands, Numbers, Shown};
 use crate::theme;
@@ -360,8 +361,30 @@ fn frames(score: &Score, (first, last): (usize, usize)) -> Vec<Placed> {
 
 /// A page's image, and what it was drawn for.
 struct Drawn {
-    image: Arc<RenderImage>,
+    sheet: Sheet,
     look: Look,
+}
+
+/// `sheet` over the whole of its page. The parts of a page cut in several are one under another,
+/// each its share of the height.
+fn printed(sheet: &Sheet) -> Vec<AnyElement> {
+    if let [whole] = &sheet.parts[..] {
+        return vec![img(whole.clone()).size_full().into_any_element()];
+    }
+    let all = sheet.size().1 as f32;
+    let part = |(at, part): (usize, &Arc<RenderImage>)| {
+        let share = part.size(0).height.0 as f32 / all;
+        div()
+            .id(("score-part", at))
+            .flex_none()
+            .w_full()
+            .h(relative(share))
+            // Fitted, it could leave a line between two.
+            .child(img(part.clone()).size_full().object_fit(ObjectFit::Fill))
+            .test_support()
+            .into_any_element()
+    };
+    sheet.parts.iter().enumerate().map(part).collect()
 }
 
 /// Where the pages are down the score, from top to bottom, the room over the first and under the
@@ -373,10 +396,14 @@ struct Layout {
 }
 
 impl Layout {
+    /// The height of all of it.
+    fn high(&self) -> f32 {
+        self.pages.last().map_or(0., |last| last.end) + self.edge
+    }
+
     /// How far down the view goes at most.
     fn foot(&self) -> f32 {
-        let last = self.pages.last().map_or(0., |last| last.end);
-        (last + self.edge - self.view).max(0.)
+        (self.high() - self.view).max(0.)
     }
 
     /// The pages seen while the view is scrolled from `from` to `to`.
@@ -431,6 +458,8 @@ pub struct ScoreView {
     staves: Vec<PartHand>,
     /// The hand of each note, by its head.
     hands: HashMap<HeadKey, Hand>,
+    /// The other hand of a note both play, one of a beam that is stood for on another staff.
+    others: HashMap<HeadKey, Hand>,
     /// The hand the player does not play.
     quiet: Option<Hand>,
     /// Whether that hand does not sound either.
@@ -478,6 +507,7 @@ impl ScoreView {
             strip: false,
             staves: Vec::new(),
             hands: HashMap::new(),
+            others: HashMap::new(),
             quiet: None,
             silent: false,
             quiet_staves: Arc::default(),
@@ -523,8 +553,17 @@ impl ScoreView {
         cx: &mut Context<Self>,
     ) {
         self.staves = staves;
-        let notes = notes.into_iter();
-        self.hands = notes.map(|(head, hand)| (head_key(head), hand)).collect();
+        // In any other score, two hands in one place are two notes drawn there: it is the last one's.
+        let source = self.score.source();
+        let stands = source.is_some_and(|it| it.0 == Kind::Mei && it.1.contains("sameas"));
+        self.hands.clear();
+        self.others.clear();
+        for (head, hand) in notes {
+            let before = self.hands.insert(head_key(head), hand);
+            if let Some(before) = before.filter(|&before| stands && before != hand) {
+                self.others.insert(head_key(head), before);
+            }
+        }
         self.quiet_staves = quiet_staves(&self.staves, self.quiet);
         cx.notify();
     }
@@ -733,13 +772,13 @@ impl ScoreView {
     /// in its units. None when the page is not drawn.
     fn inked(&self, at: Placed, ink: Rgba) -> Option<(Arc<RenderImage>, [f32; 4])> {
         let page = self.images.get(at.page)?.as_ref()?;
-        let k = page.image.size(0).width.0 as f32 / self.score.page_size(at.page).0;
+        let k = page.sheet.size().0 as f32 / self.score.page_size(at.page).0;
         let a = at.area;
         let area = [a.left, a.top, a.width(), a.height()].map(|at| at * k);
         let hand = self.hands.get(&head_key(at)).copied();
         let faint = !page.look.quiet.is_empty() && hand.is_some() && hand == self.quiet;
         let gain = if faint { 1. / raster::QUIET } else { 1. };
-        let (image, place) = raster::part(&page.image, area, ink, gain)?;
+        let (image, place) = raster::part(&page.sheet, area, ink, gain)?;
         Some((Arc::new(image), place.map(|at| at / k)))
     }
 
@@ -753,9 +792,12 @@ impl ScoreView {
                 continue;
             };
             let look = page.look.clone();
-            let hand = self.hands.get(&head_key(head)).copied();
+            let mut hand = self.hands.get(&head_key(head)).copied();
             if self.silent && hand.is_some() && hand == self.quiet {
-                continue;
+                let Some(&other) = self.others.get(&head_key(head)) else {
+                    continue;
+                };
+                hand = Some(other);
             }
             let ink = LitInk::from(hand.unwrap_or(Hand::Right)).of(&p).to_rgb();
             let same = |it: &Struck| it.head == head && it.ink == ink && it.look == look;
@@ -785,7 +827,7 @@ impl ScoreView {
     #[cfg(test)]
     pub fn images(&self) -> Vec<Arc<RenderImage>> {
         let drawn = self.images.iter().flatten();
-        drawn.map(|drawn| drawn.image.clone()).collect()
+        drawn.flat_map(|drawn| drawn.sheet.parts.clone()).collect()
     }
 
     /// Draws what is lit, unless it is drawn already, where its page is.
@@ -1041,16 +1083,16 @@ impl ScoreView {
                     cx.on_release(|this, cx| {
                         let mut images = this.unlit();
                         let pages = this.images.drain(..).flatten();
-                        images.extend(pages.map(|drawn| drawn.image));
+                        images.extend(pages.flat_map(|drawn| drawn.sheet.parts));
                         give_back(images, cx);
                     })
                     .detach();
                 }
                 let mut old = Vec::new();
-                for (page, image) in images {
+                for (page, sheet) in images {
                     let look = look.clone();
-                    let drawn = Drawn { image, look };
-                    old.extend(this.images[page].replace(drawn).map(|drawn| drawn.image));
+                    let before = this.images[page].replace(Drawn { sheet, look });
+                    old.extend(before.into_iter().flat_map(|drawn| drawn.sheet.parts));
                 }
                 // Not at the next frame: the score may be hidden since, and draw none for long.
                 give_back(old, cx);
@@ -1224,7 +1266,7 @@ impl ScoreView {
         let left = pages
             .filter(|(_, kept)| !kept)
             .filter_map(|(it, _)| it.take());
-        let left: Vec<_> = left.map(|drawn| drawn.image).collect();
+        let left: Vec<_> = left.flat_map(|drawn| drawn.sheet.parts).collect();
         if !left.is_empty() {
             give_back(left, cx);
         }
@@ -1311,8 +1353,8 @@ impl ScoreView {
             && self.begun
             && (self.playhead.moving() || !self.shown)
         {
-            // The first jump is tried again until it lands: while the pages fade in, the
-            // room they take grows, and an offset beyond it is cut short.
+            // The first jump is tried again until it lands: what stands around the score may still
+            // change its room, and an offset beyond it is cut short.
             let there = self.follow(cursor, &layout, !self.shown);
             self.shown |= there;
             if std::mem::take(&mut self.settling) {
@@ -1378,11 +1420,11 @@ impl ScoreView {
             .iter()
             .enumerate()
             .map(|(page, drawn)| {
-                let image = drawn.as_ref().map(|drawn| &drawn.image);
+                let sheet = drawn.as_ref().map(|drawn| &drawn.sheet);
                 let (width, height) = score.page_size(page);
                 let k = page_width / width;
                 // Where the player scrolls faster than the pages are drawn.
-                let waiting = (image.is_none() && seen.contains(&page))
+                let waiting = (sheet.is_none() && seen.contains(&page))
                     .then(|| Skeleton::new(("score-skeleton", page)))
                     .map(|skeleton| skeleton.w(px(page_width)).h(px(height * k)));
                 let place = |left: f32, top: f32, w: f32, h: f32| {
@@ -1523,7 +1565,7 @@ impl ScoreView {
                 });
                 let printed = div()
                     .size_full()
-                    .children(image.map(|it| img(it.clone()).size_full()))
+                    .children(sheet.into_iter().flat_map(printed))
                     .children(waiting);
                 div()
                     .id(("score-page", page))
@@ -1591,10 +1633,23 @@ impl Render for ScoreView {
             window.request_animation_frame();
         }
         let pending = pages.is_empty();
-        let skeleton = div().flex().flex_col().items_center().py(PAGE_GAP).child(
-            Skeleton::new("score-skeleton")
-                .w(px(page_width))
-                .h(px(page_width * 1.3)),
+        let high = self.layout(page_width, window).high();
+        // No higher than a score of a few systems, which would cut it as it fades in.
+        let room = (high - 2. * f32::from(PAGE_GAP)).max(0.);
+        let block = Skeleton::new("score-skeleton")
+            .w(px(page_width))
+            .h(px((page_width * 1.3).min(room)));
+        // As high as the pages that take its place, and where the view is: they have all their room as
+        // soon as they fade in, and a score opened far down is not seen going there.
+        let skeleton = div().relative().w_full().h(px(high)).child(
+            div()
+                .absolute()
+                .top(px(self.scrolled()) + PAGE_GAP)
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(block),
         );
         let content = div()
             .flex()
@@ -1666,8 +1721,8 @@ mod tests {
     use crate::engraver::Engraver;
     use crate::hand_view::Plan;
     use crate::piece_file::Kind;
-    use crate::raster;
-    use crate::score::{Cursor, Placed, Score};
+    use crate::raster::{self, Sheet};
+    use crate::score::{Cursor, Placed, Score, pages_read_here};
     use crate::score_fingers::{self, Hands};
     use crate::theme;
     use crate::timeline::{Hand, PartHand, Timeline, testing};
@@ -1707,16 +1762,25 @@ mod tests {
         head: Box<dyn Playhead>,
         cx: &mut TestAppContext,
     ) -> (Entity<Host>, &mut VisualTestContext) {
+        let (host, cx) = opening(score, head, cx);
+        settle(cx);
+        (host, cx)
+    }
+
+    /// A window that shows `score`, at its first frame.
+    fn opening(
+        score: Arc<Score>,
+        head: Box<dyn Playhead>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Host>, &mut VisualTestContext) {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
         });
-        let (host, cx) = cx.add_window_view(|_, cx| Host {
+        cx.add_window_view(|_, cx| Host {
             score: Some(cx.new(|_| ScoreView::new(score, head))),
             shown: true,
-        });
-        settle(cx);
-        (host, cx)
+        })
     }
 
     /// Frames enough for the pages to fade in.
@@ -1844,9 +1908,13 @@ mod tests {
         head: &Sent,
         cx: &'a mut TestAppContext,
     ) -> (Entity<ScoreView>, Arc<Score>, &'a mut VisualTestContext) {
+        shown(long_score(), head, cx)
+    }
+
+    fn long_score() -> Arc<Score> {
         static SCORE: OnceLock<Arc<Score>> = OnceLock::new();
         let score = SCORE.get_or_init(|| Arc::new(engraved(long_song(1_000))));
-        shown(score.clone(), head, cx)
+        score.clone()
     }
 
     fn shown<'a>(
@@ -1876,6 +1944,180 @@ mod tests {
             };
             (0..count).filter(is_seen).collect()
         })
+    }
+
+    /// The pages a part of which was painted at the last frame: neither out of view, nor cut off by
+    /// what they fade in.
+    fn painted(view: &Entity<ScoreView>, cx: &mut VisualTestContext) -> Vec<usize> {
+        let count = view.read_with(cx, |view, _| view.score.pages().len());
+        cx.update(|window, _| {
+            let bounds = |id: &'static str| window.find(id).bounds();
+            let within = bounds("score-scroll").intersect(&bounds("score-pages"));
+            let is_painted = |page: &usize| {
+                let page = window.find(("score-page", *page)).bounds();
+                page.top() < within.bottom() && page.bottom() > within.top()
+            };
+            (0..count).filter(is_painted).collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn no_page_is_painted_blank_as_a_long_score_opened_in_its_middle_fades_in(
+        cx: &mut TestAppContext,
+    ) {
+        let score = long_score();
+        let head = Sent::default();
+        head.at.set(score.duration() * 0.5);
+        let middle = score.at(head.at.get()).cursor.unwrap().page;
+        let (host, cx) = opening(score, Box::new(head), cx);
+        let view = host.read_with(cx, |host, _| host.score.clone().unwrap());
+        cx.run_until_parked();
+        assert!(is_drawn(&view, middle, cx), "its first images are there");
+        let (mut blank, mut away) = (Vec::new(), Vec::new());
+        // 280 ms, and some more.
+        for frame in 0..30 {
+            cx.executor().advance_clock(Duration::from_millis(17));
+            cx.update(|window, _| window.refresh());
+            let painted = painted(&view, cx);
+            if !painted.contains(&middle) {
+                let room = cx.update(|window, _| window.find("score-pages").bounds());
+                away.push((frame, painted.clone(), room.size.height));
+            }
+            let is_blank = |page: &usize| !is_drawn(&view, *page, cx);
+            blank.extend(painted.into_iter().filter(is_blank).map(|it| (frame, it)));
+            if frame % 4 == 3 {
+                cx.run_until_parked();
+            }
+        }
+        // With the height the pages had then: less than theirs, it cuts the way to the middle short.
+        let said = format!("off page {middle}, (frame, pages, height of them all): {away:?}");
+        assert!(blank.is_empty(), "(frame, page) blank: {blank:?}, {said}");
+        assert!(away.is_empty(), "{said}");
+    }
+
+    /// A score of one page, 100 wide and `high`, all ink.
+    fn one_page(high: usize) -> Arc<Score> {
+        let mut engraved = testing::engraved_apart();
+        engraved.pages = vec![format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="{high}"><path d="M0 0 L100 0 L100 {high} L0 {high} Z"/></svg>"#
+        )];
+        Arc::new(Score::place(engraved).unwrap())
+    }
+
+    #[gpui_kit::test]
+    fn what_waits_for_a_short_score_is_no_higher_than_its_page(cx: &mut TestAppContext) {
+        let (_, cx) = opening(one_page(40), Box::new(Still), cx);
+        let (block, room) = cx.update(|window, _| {
+            let bounds = |id: &'static str| window.find(id).bounds();
+            (bounds("score-skeleton"), bounds("score-pages"))
+        });
+        assert!(
+            block.bottom() <= room.bottom(),
+            "{block:?} is cut by {room:?}"
+        );
+    }
+
+    /// On a screen that draws at twice the size.
+    #[gpui_kit::test]
+    fn a_page_higher_than_a_card_takes_is_shown_whole_and_sharp(cx: &mut TestAppContext) {
+        let (host, cx) = hosting(one_page(800), Box::new(Still), cx);
+        cx.simulate_resize(size(px(864.), px(900.)));
+        settle(cx);
+        let view = host.read_with(cx, |host, _| host.score.clone().unwrap());
+        let parts: Vec<(f32, f32)> = view.read_with(cx, |view, _| {
+            let sizes = view.images().into_iter().map(|part| part.size(0));
+            sizes
+                .map(|it| (it.width.0 as f32, it.height.0 as f32))
+                .collect()
+        });
+        for (_, high) in &parts {
+            assert!(*high <= 8_192., "an image is {high} pixels high");
+        }
+        assert!(parts.len() > 1, "the page is not that high: {parts:?}");
+        let (scale, page, shown) = cx.update(|window, _| {
+            let part = |part: usize| window.find(("score-part", part)).bounds();
+            let shown: Vec<_> = (0..parts.len()).map(part).collect();
+            let page = window.find(("score-page", 0usize)).bounds();
+            (window.scale_factor(), page, shown)
+        });
+        let mut top = page.top();
+        for ((wide, high), at) in parts.into_iter().zip(shown) {
+            assert_eq!(at.top(), top, "nothing is between two");
+            top = at.bottom();
+            // A pixel of the image for each of the screen.
+            let there = at.size.map(|side| f32::from(side) * scale);
+            let near = (there.width - wide).abs() < 1.5 && (there.height - high).abs() < 1.5;
+            assert!(near, "{wide} by {high} pixels in {there:?}");
+        }
+        assert_eq!(top, page.bottom(), "all of the page");
+    }
+
+    #[gpui_kit::test]
+    fn the_shapes_of_a_long_score_are_kept_for_a_few_pages(cx: &mut TestAppContext) {
+        let head = Sent::default();
+        let (_, score, cx) = long(&head, cx);
+        for share in [0., 0.5, 1.] {
+            head.at.set((score.duration() - 1.) * share);
+            settle(cx);
+            let (kept, pages) = (score.shapes_kept().len(), score.pages().len());
+            assert!(kept <= 8, "the shapes of {kept} pages of {pages} are kept");
+        }
+    }
+
+    /// Sent to the end of `score`, then scrolled back by the player to its first page, let go since.
+    fn back_to_a_page_let_go(
+        view: &Entity<ScoreView>,
+        score: &Score,
+        head: &Sent,
+        cx: &mut VisualTestContext,
+    ) {
+        head.at.set(score.duration() - 1.);
+        settle(cx);
+        assert!(!is_drawn(view, 0, cx), "the first page is still there");
+        view.update(cx, |view, cx| {
+            view.scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_page_let_go_is_never_empty_when_the_player_comes_back_to_it(cx: &mut TestAppContext) {
+        let head = Sent::default();
+        let (view, score, cx) = long(&head, cx);
+        back_to_a_page_let_go(&view, &score, &head, cx);
+        let mut waited = false;
+        for frame in 0..12 {
+            cx.update(|window, _| window.refresh());
+            for page in painted(&view, cx) {
+                let drawn = is_drawn(&view, page, cx);
+                let waits = ("score-skeleton", page);
+                let waits = cx.update(|window, _| window.try_find(waits).is_some());
+                assert!(drawn || waits, "page {page} is empty at frame {frame}");
+                waited |= waits;
+            }
+            if frame % 4 == 3 {
+                cx.run_until_parked();
+            }
+        }
+        assert!(waited, "it was there at once");
+        assert!(is_drawn(&view, 0, cx), "it is not drawn again");
+    }
+
+    #[gpui_kit::test]
+    fn a_page_let_go_is_read_again_off_the_thread_of_the_interface(cx: &mut TestAppContext) {
+        // Its own: no other test has its pages read.
+        let score = Arc::new(engraved(long_song(1_000)));
+        let head = Sent::default();
+        let (view, score, cx) = shown(score, &head, cx);
+        head.at.set(score.duration() - 1.);
+        settle(cx);
+        let kept = score.shapes_kept();
+        assert!(!kept.contains(&0), "nothing is to be read again: {kept:?}");
+        let before = pages_read_here();
+        back_to_a_page_let_go(&view, &score, &head, cx);
+        settle(cx);
+        assert!(is_drawn(&view, 0, cx), "it is not drawn again");
+        assert_eq!(pages_read_here() - before, 0, "pages read here");
     }
 
     /// Frame after frame, no page in view is blank; the cursor is in view at the end.
@@ -2291,11 +2533,11 @@ mod tests {
     }
 
     /// How much ink there is at `head` on the image of its page.
-    fn coverage(image: &RenderImage, score: &Score, head: Placed) -> f32 {
-        let k = image.size(0).width.0 as f32 / score.page_size(head.page).0;
+    fn coverage(sheet: &Sheet, score: &Score, head: Placed) -> f32 {
+        let k = sheet.size().0 as f32 / score.page_size(head.page).0;
         let a = head.area;
         let area = [a.left, a.top, a.width(), a.height()].map(|at| at * k);
-        let (part, _) = raster::part(image, area, Rgba::default(), 1.).unwrap();
+        let (part, _) = raster::part(sheet, area, Rgba::default(), 1.).unwrap();
         let alphas = part.as_bytes(0).unwrap().iter().skip(3).step_by(4);
         alphas.map(|alpha| f32::from(*alpha)).sum()
     }
@@ -2305,7 +2547,7 @@ mod tests {
         let (score, notes) = exercise();
         let (view, _, cx) = shown(score.clone(), &Sent::default(), cx);
         let image = |cx: &mut VisualTestContext| {
-            view.read_with(cx, |view, _| view.images[0].as_ref().unwrap().image.clone())
+            view.read_with(cx, |view, _| view.images[0].as_ref().unwrap().sheet.clone())
         };
         let whole = image(cx);
         view.update(cx, |view, cx| {
@@ -2315,7 +2557,8 @@ mod tests {
             let before = image(cx);
             view.update(cx, |view, cx| view.set_quiet(Some(quiet), cx));
             cx.update(|window, _| window.refresh());
-            assert!(Arc::ptr_eq(&before, &image(cx)), "the old one meanwhile");
+            let same = Arc::ptr_eq(&before.parts[0], &image(cx).parts[0]);
+            assert!(same, "the old one meanwhile");
             settle(cx);
             let now = image(cx);
             for (head, hand) in notes.iter().filter(|(head, _)| head.page == 0) {
@@ -2328,7 +2571,7 @@ mod tests {
         }
         view.update(cx, |view, cx| view.set_quiet(None, cx));
         settle(cx);
-        assert_eq!(image(cx).as_bytes(0), whole.as_bytes(0));
+        assert_eq!(image(cx).parts[0].as_bytes(0), whole.parts[0].as_bytes(0));
     }
 
     #[test]
@@ -2391,6 +2634,46 @@ mod tests {
             });
             assert_eq!(lit, [true, !silent]);
         }
+    }
+
+    /// The beam is the right hand's, and what stands for it, two beats later, is the silent left hand's: its
+    /// first note is lit on its own beat, in the right hand's ink.
+    #[gpui_kit::test]
+    fn a_note_the_silent_hand_plays_too_is_lit_for_the_other(cx: &mut TestAppContext) {
+        let dance = include_str!("../tests/fixtures/short-dance.mei");
+        let (start, rest) = dance.split_once("<layer n=\"1\">").unwrap();
+        let (_, end) = rest.split_once("</staff>").unwrap();
+        let staff = r#"<staffDef n="1" lines="5" clef.shape="G" clef.line="2"/>"#;
+        let staves = format!("{staff}{}", staff.replace("n=\"1\"", "n=\"2\""));
+        let bar = r##"<layer n="1"><beam xml:id="o"><note xml:id="p" pname="d" oct="4" dur="8"/><note xml:id="q" pname="f" oct="4" dur="8"/></beam></layer></staff><staff n="2"><layer n="1"><space dur="2"/><beam sameas="#o"/></layer></staff>"##;
+        let piece = format!("{}{bar}{end}", start.replace(staff, &staves));
+        let folder = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(folder.path().join("gamme")));
+        let engraved = engraver.engrave_score(Kind::Mei, piece).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let score = Arc::new(Score::place(engraved).unwrap());
+        let first = score.head("p").unwrap();
+        let notes = timeline.notes().iter();
+        let notes: Vec<_> = notes
+            .filter_map(|note| Some((score.head(timeline.element(note)?)?, note.hand)))
+            .collect();
+        assert!(notes.contains(&(first, Hand::Left)));
+
+        let (view, _, cx) = shown(score, &Sent::default(), cx);
+        view.update(cx, |view, cx| {
+            view.set_hands(timeline.hands(), notes, cx);
+            view.set_quiet(Some(Hand::Left), cx);
+            view.set_silent(true, cx);
+        });
+        settle(cx);
+        let lit = view.read_with(cx, |view, cx| {
+            let right = LitInk::from(Hand::Right).of(&target_palette(cx)).to_rgb();
+            let struck = view.struck.iter();
+            let lit = struck.map(|struck| (struck.head == first, struck.ink == right));
+            lit.collect::<Vec<_>>()
+        });
+        assert_eq!(lit, [(true, true)]);
     }
 
     /// The piece's title, and the systems before and after, in the room over and under it.
@@ -2466,7 +2749,7 @@ mod tests {
     fn first_page(view: &Entity<ScoreView>, cx: &mut VisualTestContext) -> Vec<u8> {
         view.read_with(cx, |view, _| {
             let page = view.images[0].as_ref().unwrap();
-            page.image.as_bytes(0).unwrap().to_vec()
+            page.sheet.parts[0].as_bytes(0).unwrap().to_vec()
         })
     }
 
@@ -2555,8 +2838,8 @@ mod tests {
         settle(cx);
         let page = |cx: &mut VisualTestContext| {
             view.read_with(cx, |view, _| {
-                let image = view.images[0].as_ref().unwrap().image.clone();
-                (image, view.fingers.clone().unwrap())
+                let sheet = &view.images[0].as_ref().unwrap().sheet;
+                (sheet.parts[0].clone(), view.fingers.clone().unwrap())
             })
         };
         let (image, placed) = page(cx);

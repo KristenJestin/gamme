@@ -492,8 +492,22 @@ fn document(mei: &str) -> Result<roxmltree::Document<'_>> {
         .map_err(|error| format!("Verovio's MEI cannot be read: {error}"))
 }
 
+/// The `@n` of the staff something of an MEI document is written on.
+fn staff_of(node: roxmltree::Node) -> Option<u16> {
+    let mut above = node.ancestors();
+    let staff = above.find(|above| above.tag_name().name() == "staff")?;
+    staff.attribute("n")?.parse().ok()
+}
+
+/// The name [`Engraved::written`] has a note by on a staff it is not written on, but played on: with a
+/// blank, which no id has.
+pub fn on_staff(id: &str, staff: usize) -> String {
+    format!("{id} {staff}")
+}
+
 /// Each note of an MEI document, by its id: the `@n` of its staff, and the key it is played on, as
-/// Verovio's MIDI has it.
+/// Verovio's MIDI has it. Those of a beam that is stood for on another staff are there too
+/// ([`on_staff`]).
 fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
     let octaves = octaves(document);
     let mut written = HashMap::new();
@@ -504,11 +518,7 @@ fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
         let Some(id) = note.attribute((XML, "id")) else {
             continue;
         };
-        let staff = note
-            .ancestors()
-            .find(|above| above.tag_name().name() == "staff")
-            .and_then(|staff| staff.attribute("n")?.parse().ok());
-        let Some(staff) = staff else {
+        let Some(staff) = staff_of(note) else {
             continue;
         };
         let key = note
@@ -519,7 +529,55 @@ fn written(document: &roxmltree::Document) -> HashMap<String, Written> {
         let octave = octaves.get(id).copied().unwrap_or(0);
         written.insert(id.to_owned(), Written { staff, key, octave });
     }
+    stood_for(document, &mut written);
     written
+}
+
+/// Adds to `written` the notes of the beams and the tuplets that others stand for (`@sameas`) on another
+/// staff: they are played there, by its hand.
+fn stood_for(document: &roxmltree::Document, written: &mut HashMap<String, Written>) {
+    let groups = document
+        .descendants()
+        .filter(|node| matches!(node.tag_name().name(), "beam" | "fTrem" | "tuplet"));
+    let standing: Vec<_> = groups
+        .clone()
+        .filter(|group| group.has_attribute("sameas"))
+        .collect();
+    if standing.is_empty() {
+        return;
+    }
+    let mut named = HashMap::new();
+    for group in groups {
+        if let Some(id) = group.attribute((XML, "id")) {
+            named.entry(id).or_insert(group);
+        }
+    }
+    let what = |node: roxmltree::Node| {
+        let link = node.attribute("sameas")?;
+        named.get(link.rsplit('#').next()?).copied()
+    };
+    // Each is looked into once for a staff, whatever leads to it.
+    let mut seen = HashSet::new();
+    for one in standing {
+        let Some(staff) = staff_of(one) else {
+            continue;
+        };
+        let mut left = Vec::from_iter(what(one));
+        while let Some(group) = left.pop() {
+            if !seen.insert((staff, group.id())) {
+                continue;
+            }
+            for below in group.descendants() {
+                left.extend(what(below));
+                let id = below.attribute((XML, "id"));
+                let of = id.and_then(|id| Some((id, *written.get(id)?)));
+                if let Some((id, of)) = of.filter(|(_, of)| of.staff != staff) {
+                    let there = Written { staff, ..of };
+                    written.insert(on_staff(id, usize::from(staff)), there);
+                }
+            }
+        }
+    }
 }
 
 /// How each note of an MEI document is spelled, by its id.
@@ -5009,6 +5067,114 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// The dance on two staves, `first` on the upper one, and `second` on the lower one from the third
+    /// quarter on.
+    fn on_two(first: &str, second: &str) -> String {
+        let defined = r#"<staffDef n="1" lines="5" clef.shape="G" clef.line="2"/>"#;
+        let both = format!("{defined}{}", defined.replace("n=\"1\"", "n=\"2\""));
+        let second = format!(
+            "</staff><staff n=\"2\"><layer n=\"1\"><space dur=\"2\"/>{second}</layer></staff>"
+        );
+        voiced(&[first.to_owned()])
+            .replacen(defined, &both, 1)
+            .replacen("</staff>", &second, 1)
+    }
+
+    /// When each note is struck, its key, its hand and the engraved note that lights up.
+    fn lit(timeline: &Timeline) -> Vec<(i64, u8, Hand, Option<&str>)> {
+        let notes = timeline.notes().iter();
+        notes
+            .map(|note| {
+                let at = note.on_ms.round() as i64;
+                (at, note.key, note.hand, timeline.element(note))
+            })
+            .collect()
+    }
+
+    /// The beam is the right hand's, and what stands for it, two beats later, is the left hand's: the notes
+    /// of the beam light up both times. So do they for what stands for the one that stands for it.
+    #[test]
+    fn a_beam_stood_for_on_another_staff_lights_up_there_too() {
+        let first = format!(r#"{NAMED}<note xml:id="g" pname="g" oct="4" dur="4"/>"#);
+        let second = r##"<beam xml:id="s" sameas="#o"/><beam sameas="#s"/>"##;
+        let (_, timeline) = played_mei(on_two(&first, second));
+        let wanted = [
+            (0, 62, Hand::Right, Some("p")),
+            (250, 65, Hand::Right, Some("q")),
+            (500, 67, Hand::Right, Some("g")),
+            (1000, 62, Hand::Left, Some("p")),
+            (1250, 65, Hand::Left, Some("q")),
+            (1500, 62, Hand::Left, Some("p")),
+            (1750, 65, Hand::Left, Some("q")),
+        ];
+        assert_eq!(lit(&timeline), wanted);
+    }
+
+    /// The left hand strikes a key the right hand holds, a tie's second note, and its own engraved note is
+    /// not known: it does not light the right hand's, though a beam of that one is stood for just before.
+    #[test]
+    fn a_note_that_stands_for_none_is_not_lit_on_another_staff() {
+        let c = |id: &str| format!(r#"<note xml:id="{id}" pname="c" oct="5" dur="4"/>"#);
+        let first = format!("{NAMED}<space dur=\"4\"/>{}{}", c("a"), c("z"));
+        let score = on_two(&first, &format!("{SAME}{}", c("b")));
+        let tie = r##"<tie startid="#a" endid="#z"/></measure>"##;
+        let (mut engraved, _) = played_mei(score.replacen("</measure>", tie, 1));
+        engraved.written.remove("b").unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let wanted = [
+            (0, 62, Hand::Right, Some("p")),
+            (250, 65, Hand::Right, Some("q")),
+            (1000, 62, Hand::Left, Some("p")),
+            (1000, 72, Hand::Right, Some("a")),
+            (1250, 65, Hand::Left, Some("q")),
+            (1500, 72, Hand::Left, None),
+        ];
+        assert_eq!(lit(&timeline), wanted);
+    }
+
+    /// The right hand holds a key into the beam as the left hand strikes it: the left hand's own note
+    /// lights up, not the beam's, which the left hand plays a beat later.
+    #[test]
+    fn a_note_lights_up_before_one_of_a_beam_stood_for_on_its_staff() {
+        let note = |id: &str, pname: &str, dur: u8| {
+            format!(r#"<note xml:id="{id}" pname="{pname}" oct="4" dur="{dur}"/>"#)
+        };
+        let first = format!("<space dur=\"4\"/>{}{NAMED}", note("g", "d", 4));
+        let second = format!("{}{}{SAME}", note("x", "d", 8), note("y", "e", 8));
+        let tie = r##"<tie startid="#g" endid="#p"/></measure>"##;
+        let (_, timeline) = played_mei(on_two(&first, &second).replacen("</measure>", tie, 1));
+        let wanted = [
+            (500, 62, Hand::Right, Some("g")),
+            (1000, 62, Hand::Left, Some("x")),
+            (1250, 64, Hand::Left, Some("y")),
+            (1250, 65, Hand::Right, Some("q")),
+            (1500, 62, Hand::Left, Some("p")),
+            (1750, 65, Hand::Left, Some("q")),
+        ];
+        assert_eq!(lit(&timeline), wanted);
+    }
+
+    /// The line goes over the beam and on to the note the right hand strikes with what stands for it: the
+    /// left hand plays the beam's chord as it is written, and each of its keys lights up its own note.
+    #[test]
+    fn an_octave_line_moves_no_light_of_a_beam_stood_for_on_another_staff() {
+        let first = r#"<beam xml:id="o"><chord xml:id="c" dur="8"><note xml:id="p" pname="d" oct="4"/><note xml:id="h" pname="a" oct="4"/></chord><note xml:id="q" pname="f" oct="4" dur="8"/></beam><space dur="4"/><note xml:id="y" pname="g" oct="4" dur="2"/>"#;
+        let line =
+            r##"<octave staff="1" startid="#c" endid="#y" dis="8" dis.place="above"/></measure>"##;
+        let (_, timeline) = played_mei(on_two(first, SAME).replacen("</measure>", line, 1));
+        let wanted = [
+            (0, 74, Hand::Right, Some("p")),
+            (0, 81, Hand::Right, Some("h")),
+            (250, 77, Hand::Right, Some("q")),
+            (1000, 62, Hand::Left, Some("p")),
+            (1000, 69, Hand::Left, Some("h")),
+            (1000, 79, Hand::Right, Some("y")),
+            (1250, 65, Hand::Left, Some("q")),
+        ];
+        assert_eq!(lit(&timeline), wanted);
+    }
+
     /// The copies of a section played again have names of their own.
     #[test]
     fn a_tempo_on_a_note_is_on_it_each_time_its_section_is_played() {
@@ -5496,58 +5662,6 @@ mod tests {
         assert!(count > 0, "no piece");
         missing.sort();
         assert!(missing.is_empty(), "{missing:#?}");
-    }
-
-    /// For a comparison between two builds: writes the pages of each published piece below the folder
-    /// `GAMME_PAGES`, as the digests took them (`drawn`), the same without the ids in the classes of what
-    /// goes on over a line break (`blank`), and as Verovio draws them when its ids are fixed (`seeded`).
-    #[test]
-    fn pages_of_the_published_pieces() {
-        let folder = PathBuf::from(std::env::var_os("GAMME_PAGES").expect("GAMME_PAGES"));
-        for kind in ["drawn", "blank", "seeded"] {
-            std::fs::create_dir_all(folder.join(kind)).unwrap();
-        }
-        let write = move || {
-            let cache = tempfile::tempdir().unwrap();
-            let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
-            let mut count = 0;
-            for piece in std::fs::read_dir(scores).unwrap() {
-                let piece = piece.unwrap().path();
-                let name = piece.file_name().unwrap().to_str().unwrap();
-                let bytes = std::fs::read(&piece).unwrap();
-                let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
-                let score = String::from_utf8(score).unwrap();
-                let pages = |seed: Option<&str>| {
-                    let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
-                    if let Some(seed) = seed {
-                        assert!(ffi::set_options(toolkit.0.pin_mut(), seed));
-                    }
-                    toolkit.engrave(Kind::MusicXml, &score).unwrap().pages
-                };
-                let drawn = drawn(&pages(None));
-                let blank = drawn.iter().map(|text| {
-                    let words = text.split(' ').map(|word| match word.starts_with("id-") {
-                        true => "id-",
-                        false => word,
-                    });
-                    words.collect::<Vec<_>>().join(" ")
-                });
-                let blank = blank.collect::<Vec<_>>().join("\n");
-                let seeded = pages(Some(r#"{"xmlIdSeed": 1}"#)).join("\n");
-                for (kind, text) in [
-                    ("drawn", drawn.join("\n")),
-                    ("blank", blank),
-                    ("seeded", seeded),
-                ] {
-                    std::fs::write(folder.join(kind).join(name), text + "\n").unwrap();
-                }
-                count += 1;
-            }
-            assert_eq!(count, 63);
-        };
-        // As much as the process of a score has.
-        let thread = std::thread::Builder::new().stack_size(32 * 1024 * 1024);
-        thread.spawn(write).unwrap().join().unwrap();
     }
 
     #[test]

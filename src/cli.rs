@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::config::{self, Settings};
 use crate::daily::{self, plural};
 use crate::effects::Effect;
+use crate::exercises::{self, Exercise};
 use crate::history::{self, Locks, Next, Span, Won};
 use crate::library::{self, Library, Piece};
 use crate::midi_out::{self, Alsa, PortInfo, Ports};
@@ -45,24 +46,28 @@ pub const USAGE: &str = "usage: gamme history [--since <when>] [--json]
        gamme progress show <piece> [--json]
        gamme sessions [--piece <piece>] [--since <when>] [--json]
        gamme sessions show <session> [--notes] [--json]
+       gamme exercises [--json]
+       gamme exercises show <exercise> [--json]
        gamme goal [--json]
        gamme settings [--json]
        gamme repositories [--json]
        gamme midi [--json]
 
 Read what Gamme knows, without a window: nothing is changed, and nothing is asked of the network.
-A <piece> is what `gamme pieces` names it by, a <session> what `gamme sessions` does. <when> is a date
+A <piece> is what `gamme pieces` names it by, a <session> what `gamme sessions` does, an
+<exercise> what `gamme exercises` does. <when> is a date
 (2026-01-31), a date and a time (2026-01-31T18:05, with Z or +01:00 for another place than here), or
 milliseconds since 1970: what was played, or written, since then.
 --json is for programs, and docs/cli.md describes it. What cannot be read is said on the error
 output, and the rest is given. The exit code is 0 done, 1 failed, 2 wrong use.";
 
 /// The words that are commands here: a file named so is opened by its path, `./goal`.
-const COMMANDS: [&str; 8] = [
+const COMMANDS: [&str; 9] = [
     "history",
     "pieces",
     "progress",
     "sessions",
+    "exercises",
     "goal",
     "settings",
     "repositories",
@@ -100,6 +105,8 @@ enum Asked {
         name: String,
         notes: bool,
     },
+    Exercises,
+    Exercise(String),
     Goal,
     Settings,
     Repositories,
@@ -163,6 +170,8 @@ pub fn run(command: &str, args: Vec<String>) -> ExitCode {
             Asked::Progress(piece) => progress(&piece)?,
             Asked::Sessions { piece, since } => sessions(piece.as_deref(), since)?,
             Asked::Session { piece, name, notes } => session(&piece, &name, notes)?,
+            Asked::Exercises => exercises_told()?,
+            Asked::Exercise(id) => exercise_told(&id)?,
             Asked::Goal => goal()?,
             Asked::Settings => settings(),
             Asked::Repositories => repositories()?,
@@ -261,6 +270,11 @@ fn parse(command: &str, args: Vec<String>) -> Result<(Asked, bool), Fail> {
         },
         ("sessions", Some("show"), None) => {
             return wrong("gamme sessions show needs a session".to_owned());
+        }
+        ("exercises", None, _) => Asked::Exercises,
+        ("exercises", Some("show"), Some(id)) => Asked::Exercise(id),
+        ("exercises", Some("show"), None) => {
+            return wrong("gamme exercises show needs an exercise".to_owned());
         }
         ("goal", None, _) => Asked::Goal,
         ("settings", None, _) => Asked::Settings,
@@ -705,6 +719,110 @@ pub fn player<'a>(shelf: &'a Shelf, name: &str) -> Result<Player<'a>, Fail> {
     Err(no_piece(name))
 }
 
+/// The exercises prepared, those that cannot be read said.
+fn kept_exercises() -> Result<exercises::Kept, Fail> {
+    let folder = exercises::folder().ok_or_else(homeless)?;
+    let kept = exercises::read(&folder).map_err(Fail::Failed)?;
+    if kept.is_newer {
+        warn("a newer Gamme keeps the exercises: what can be read of them is given");
+    }
+    match kept.unread() {
+        0 => {}
+        count => warn(format!(
+            "{} cannot be read: left out",
+            plural(count, "exercise")
+        )),
+    }
+    Ok(kept)
+}
+
+/// Why the exercise `id` is not found in `kept`.
+pub fn no_exercise(kept: &exercises::Kept, id: &str) -> Fail {
+    Fail::Failed(match kept.is_unread(id) {
+        true => format!("the exercise {id} cannot be read: it is left as it is"),
+        false => format!("there is no exercise {id}: `gamme exercises` names those there are"),
+    })
+}
+
+pub fn exercise_json(exercise: &Exercise, pieces: &[Piece]) -> Value {
+    json!({
+        "exercise": exercise.id,
+        "piece": exercise.piece,
+        "title": exercise.title,
+        "piece_here": exercise.piece_in(pieces).is_some(),
+        "first_bar": exercise.first_bar,
+        "last_bar": exercise.last_bar,
+        "hands": exercise.hands,
+        "speed": exercise.speed,
+        "wait": exercise.wait,
+        "why": exercise.why,
+        "state": exercise.state().id(),
+        "prepared": exercise.prepared,
+        "started": exercise.started,
+        "finished": exercise.finished,
+        "put_aside": exercise.put_aside,
+        "sessions": exercise.sessions,
+    })
+}
+
+/// What became of it, in words.
+fn became(exercise: &Exercise) -> String {
+    let at = |words: &str, at: Option<u64>| format!("{words} {}", when::shown(at.unwrap_or(0)));
+    match exercise.state() {
+        exercises::State::Waiting => "waiting".to_owned(),
+        exercises::State::Started => at("started", exercise.started),
+        exercises::State::Finished => at("finished", exercise.finished),
+        exercises::State::PutAside => at("put aside", exercise.put_aside),
+    }
+}
+
+fn exercises_told() -> Result<Told, Fail> {
+    let (kept, shelf) = (kept_exercises()?, shelf()?);
+    let mut text = Text::default();
+    for it in kept.exercises() {
+        let (id, facts) = (&it.id, it.facts());
+        text.line(format!(
+            "{id}  {} \u{b7} {facts} \u{b7} {}",
+            it.title,
+            became(it)
+        ));
+    }
+    if kept.exercises().next().is_none() {
+        text.line("No exercise is prepared.");
+    }
+    let all = kept.exercises();
+    Ok(Told {
+        key: "exercises",
+        json: all.map(|it| exercise_json(it, &shelf.pieces)).collect(),
+        text,
+        more: Vec::new(),
+    })
+}
+
+fn exercise_told(id: &str) -> Result<Told, Fail> {
+    let (kept, shelf) = (kept_exercises()?, shelf()?);
+    let it = kept.find(id).ok_or_else(|| no_exercise(&kept, id))?;
+    let mut text = Text::default();
+    text.line(&it.title);
+    text.line(it.facts());
+    text.line(it.waits());
+    text.line(format!("Why: {}", it.why));
+    text.line(format!("Prepared {}", when::shown(it.prepared)));
+    text.line(run_end::capitalised(&became(it)));
+    if it.piece_in(&shelf.pieces).is_none() {
+        text.line("Its piece was removed");
+    }
+    for session in &it.sessions {
+        text.line(format!("Session {session}"));
+    }
+    Ok(Told {
+        key: "exercise",
+        json: exercise_json(it, &shelf.pieces),
+        text,
+        more: Vec::new(),
+    })
+}
+
 fn run_json(run: &Run) -> Value {
     json!({
         "ended": ms(run.at),
@@ -1002,23 +1120,15 @@ impl Recorded {
         }
     }
 
-    /// When it was. One that cannot be read may have lasted until it was written last.
+    /// When it was; none when it cannot be read. The number its name begins with is its place among
+    /// the others, which may be no date.
     fn span(&self) -> Option<Span> {
-        let (from, to) = match &self.session {
-            Ok(session) => (
-                session.started,
-                session.started.saturating_add(session.length),
-            ),
-            Err(_) => {
-                let from = self.file.split('-').next()?.parse().ok()?;
-                (from, self.written.unwrap_or(from))
-            }
-        };
-        let runs = self.session.iter().flat_map(|it| &it.runs);
+        let session = self.session.as_ref().ok()?;
+        let runs = session.runs.iter();
         Some(Span {
             name: self.file.clone(),
-            from,
-            to,
+            from: session.started,
+            to: session.started.saturating_add(session.length),
             runs: runs.map(|(_, ended)| *ended).collect(),
             says_all: self.state().closed == Some(true),
         })
@@ -1849,6 +1959,37 @@ mod tests {
         let gone = || Err(io::Error::from(io::ErrorKind::NotFound).into());
         let kept = settled(Ok(read(None)), Some(false), gone).unwrap();
         assert_eq!(kept.was_closed(Some(false)), None);
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_read_is_not_dated_by_its_name() {
+        let recorded = |file: &str, session: Result<Session, Unread>| Recorded {
+            file: file.to_owned(),
+            written: Some(9_000_000),
+            recording: Some(false),
+            session,
+        };
+        let damaged = io::Error::from(io::ErrorKind::InvalidData);
+        let read = Session {
+            started: 2_000_000,
+            length: 60_000,
+            ..Session::default()
+        };
+        let all = [
+            recorded("1000000-77-0.jsonl", Err(damaged.into())),
+            recorded("2000000-77-1.jsonl", Ok(read)),
+        ];
+        let session_of = |recorded: &[Recorded], ended: u64| {
+            let spans: Vec<Span> = recorded.iter().filter_map(Recorded::span).collect();
+            history::session_of(&spans, ended, 1).map(|it| it.name.clone())
+        };
+        assert_eq!(
+            session_of(&all[..1], 3_000),
+            None,
+            "a run is given to a session by the number of its name"
+        );
+        let its = Some("2000000-77-1.jsonl".to_owned());
+        assert_eq!(session_of(&all, 2_030), its, "the other one is in doubt");
     }
 
     #[test]

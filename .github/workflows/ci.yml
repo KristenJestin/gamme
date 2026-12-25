@@ -18,10 +18,14 @@ jobs:
       contents: read
     env:
       CARGO_INCREMENTAL: 0
+      # `dev` before the correction.
+      OLD: cccb0492017e1efc2165deb7b49ce13afa4ac6ef
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          # The old code is taken from the history.
+          fetch-depth: 0
           persist-credentials: false
       - name: The toolchain
         run: |
@@ -35,7 +39,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libasound2-dev
-      # The old Verovio is the one `dev` keeps, by the tree of crates/verovio-sys at 8feed04.
+      # The old Verovio is the one `dev` keeps, by the tree of crates/verovio-sys at OLD.
       - name: Verovio's sources, and where it is kept
         id: verovio
         run: |
@@ -47,18 +51,26 @@ jobs:
         with:
           path: ${{ runner.temp }}/verovio-libs
           key: ${{ steps.verovio.outputs.key }}
+      # Everything but what is compared is the same: the pieces, the dependencies, Verovio's own sources.
+      - name: What changed
+        run: |
+          git diff --stat "$OLD" HEAD
+          git diff --quiet "$OLD" HEAD -- pieces Cargo.toml Cargo.lock crates/verovio-sys/verovio
       - name: The old code, twice
         run: |
-          cp crates/verovio-sys/build.rs "$RUNNER_TEMP/new-build.rs"
-          cp .github/old-build.rs crates/verovio-sys/build.rs
-          sha256sum crates/verovio-sys/build.rs
+          git checkout "$OLD" -- crates/verovio-sys src
+          git diff --cached --quiet "$OLD" -- crates/verovio-sys src
+          printf '%s\n' '#[cfg(test)]' '#[path = "../.github/published.rs"]' 'mod published;' >> src/engraver.rs
+          sha256sum crates/verovio-sys/build.rs src/engraver.rs src/timeline.rs
           for run in old-1 old-2; do
-            GAMME_PAGES="$RUNNER_TEMP/pages/$run" cargo test --locked --bin gamme pages_of_the_published_pieces
+            GAMME_PIECES="$RUNNER_TEMP/pieces/$run" cargo test --locked --bin gamme what_the_published_pieces_come_to -- --nocapture
           done
       - name: The corrected code
         run: |
-          cp "$RUNNER_TEMP/new-build.rs" crates/verovio-sys/build.rs
-          sha256sum crates/verovio-sys/build.rs
-          GAMME_PAGES="$RUNNER_TEMP/pages/new" cargo test --locked --bin gamme pages_of_the_published_pieces
+          git checkout HEAD -- crates/verovio-sys src
+          git diff --cached --quiet HEAD -- crates/verovio-sys src
+          printf '%s\n' '#[cfg(test)]' '#[path = "../.github/published.rs"]' 'mod published;' >> src/engraver.rs
+          sha256sum crates/verovio-sys/build.rs src/engraver.rs src/timeline.rs
+          GAMME_PIECES="$RUNNER_TEMP/pieces/new" cargo test --locked --bin gamme what_the_published_pieces_come_to -- --nocapture
       - name: Compare
-        run: bash .github/compare-pages.sh "$RUNNER_TEMP/pages"
+        run: bash .github/compare-pieces.sh "$RUNNER_TEMP/pieces"

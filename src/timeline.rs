@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 use serde::{Deserialize, Serialize};
 
-use crate::engraver::Event;
+use crate::engraver::{Event, on_staff};
 
 /// The key a single part is split at when it is played by both hands: the middle C goes to the
 /// right hand.
@@ -368,7 +368,7 @@ impl Timeline {
         events: &[Event],
         written: &HashMap<String, Written>,
     ) -> Result<Self, String> {
-        let read = Read::parse(midi).map_err(|error| format!("Verovio's MIDI: {error}"))?;
+        let mut read = Read::parse(midi).map_err(|error| format!("Verovio's MIDI: {error}"))?;
         // Verovio writes staff n on track n.
         let mut staves: Vec<usize> = read.notes.iter().map(|note| note.track).collect();
         staves.sort_unstable();
@@ -434,6 +434,7 @@ impl Timeline {
             .filter(|event| event.measure_on.is_some())
             .map(|event| (event.qstamp * read.ticks_per_beat as f64, event.tstamp))
             .collect();
+        read.tempo = read.tempo.on_barlines(&barlines);
         let struck_at = |note: &Raw| {
             let tick = note.start;
             let on = read.tempo.ms(tick);
@@ -444,8 +445,7 @@ impl Timeline {
             // A whole tick before is another moment: a grace note, in the slowest pieces.
             let cut = at - (tick as f64) < 1. - 1e-6;
             let early = barline - on;
-            // Where the two do not tell the same time (the tempo changed on such a barline, and is
-            // cut with it), no more than a tick and the timemap's rounding is made up for.
+            // No more than a tick and the timemap's rounding is made up for.
             let most = read.tempo.ms(tick + 1) - on + 1.;
             // The shortest notes may be over by then.
             let sounds = barline < read.tempo.ms(note.end);
@@ -487,31 +487,38 @@ impl Timeline {
         // Every pairing of a MIDI note with an engraved note of its staff starting with it, the
         // nearest in pitch first: a note tied from before starts in the timemap but not in the
         // MIDI, and must not take a chord's other note. Two voices on one key are told apart by how
-        // long they hold it.
-        let mut pairs: Vec<(u32, u64, u64, usize, usize)> = Vec::new();
+        // long they hold it. A beam that is stood for on another staff is played there too, from the
+        // same notes: they come after those of that staff on the same key.
+        let mut pairs: Vec<(u32, bool, u64, u64, usize, usize)> = Vec::new();
         for (index, (note, &(on, off))) in read.notes.iter().zip(&times).enumerate() {
             let from = onsets.partition_point(|onset| onset.at < on - SAME_MOMENT_MS);
             for (at, onset) in onsets.iter().enumerate().skip(from) {
                 if onset.at > on + SAME_MOMENT_MS {
                     break;
                 }
-                if onset.staff != note.track {
-                    continue;
-                }
-                let pitch = onset
-                    .key
-                    .map_or(u32::from(u8::MAX), |key| u32::from(key.abs_diff(note.key)));
+                let elsewhere = onset.staff != note.track;
+                let key = if elsewhere {
+                    let id = &elements[onset.element as usize];
+                    let Some(there) = written.get(&on_staff(id, note.track)) else {
+                        continue;
+                    };
+                    // As it is written: an 8va moves the notes of its own staff alone.
+                    there.key
+                } else {
+                    onset.key
+                };
+                let pitch = key.map_or(u32::from(u8::MAX), |key| u32::from(key.abs_diff(note.key)));
                 let apart = ((onset.at - on).abs() * 1e3) as u64;
                 let held = onset
                     .until
                     .map_or(u64::MAX, |until| ((until - off).abs() * 1e3) as u64);
-                pairs.push((pitch, apart, held, index, at));
+                pairs.push((pitch, elsewhere, apart, held, index, at));
             }
         }
         pairs.sort_unstable();
         let mut element_of_note: Vec<Option<u32>> = vec![None; read.notes.len()];
         let mut taken = vec![false; onsets.len()];
-        for (_, _, _, note, onset) in pairs {
+        for (_, _, _, _, note, onset) in pairs {
             if element_of_note[note].is_none() && !taken[onset] {
                 element_of_note[note] = Some(onsets[onset].element);
                 taken[onset] = true;
@@ -757,17 +764,26 @@ impl Read {
 /// Ticks to milliseconds, through the tempo changes.
 struct TempoMap {
     ticks_per_beat: u64,
-    /// `(tick, ms at that tick, microseconds per beat from it)`, by tick.
-    segments: Vec<(u64, f64, u32)>,
+    /// `(tick, ms at that tick, microseconds per beat from it)`, by tick; one may be between two
+    /// ([`TempoMap::on_barlines`]).
+    segments: Vec<(f64, f64, u32)>,
 }
 
 impl TempoMap {
     fn new(ticks_per_beat: u64, mut tempi: Vec<(u64, u32)>) -> Self {
         tempi.sort_by_key(|&(tick, _)| tick);
-        let mut segments = vec![(0, 0., 500_000)]; // 120 beats a minute until told otherwise
+        let tempi = tempi
+            .into_iter()
+            .map(|(tick, micros)| (tick as f64, micros));
+        Self::of(ticks_per_beat, tempi)
+    }
+
+    /// `tempi` in order.
+    fn of(ticks_per_beat: u64, tempi: impl Iterator<Item = (f64, u32)>) -> Self {
+        let mut segments = vec![(0., 0., 500_000)]; // 120 beats a minute until told otherwise
         for (tick, micros) in tempi {
             let &(from, ms, current) = segments.last().expect("one segment at least");
-            let at = ms + (tick - from) as f64 * f64::from(current) / ticks_per_beat as f64 / 1e3;
+            let at = ms + (tick - from) * f64::from(current) / ticks_per_beat as f64 / 1e3;
             if tick == from {
                 segments.pop();
             }
@@ -779,10 +795,36 @@ impl TempoMap {
         }
     }
 
+    /// The map with the tempi that change on `barlines` (their ticks and their times in the timemap)
+    /// put back on them. Verovio cuts them to the tick before, but not those of its timemap: the two
+    /// would tell different times from there on. A piece timed again by `engraver.rs` has them cut in
+    /// both: the map kept is the one that tells the barlines' times best.
+    fn on_barlines(self, barlines: &[(f64, f64)]) -> Self {
+        let changes = self.segments.iter().map(|&(tick, _, micros)| {
+            let next = barlines.partition_point(|&(at, _)| at < tick);
+            let cut = barlines.get(next).filter(|&&(at, _)| at - tick < 1. - 1e-6);
+            (cut.map_or(tick, |&(at, _)| at), micros)
+        });
+        let put_back = Self::of(self.ticks_per_beat, changes);
+        let apart = |map: &Self| -> f64 {
+            let apart = barlines.iter().map(|&(at, ms)| (map.ms_at(at) - ms).abs());
+            apart.sum()
+        };
+        match apart(&put_back) < apart(&self) {
+            true => put_back,
+            false => self,
+        }
+    }
+
     fn ms(&self, tick: u64) -> f64 {
-        let at = self.segments.partition_point(|s| s.0 <= tick) - 1;
-        let (from, ms, micros) = self.segments[at];
-        ms + (tick - from) as f64 * f64::from(micros) / self.ticks_per_beat as f64 / 1e3
+        self.ms_at(tick as f64)
+    }
+
+    /// `tick` may be between two.
+    fn ms_at(&self, tick: f64) -> f64 {
+        let after = self.segments.partition_point(|s| s.0 <= tick);
+        let (from, ms, micros) = self.segments[after.max(1) - 1];
+        ms + (tick - from) * f64::from(micros) / self.ticks_per_beat as f64 / 1e3
     }
 }
 
@@ -841,13 +883,38 @@ pub mod testing {
 
     /// `slow-upbeat.musicxml`: a repeat sign inside a measure, on a very short note of a slow piece.
     pub fn cut_inside_a_measure() -> Timeline {
+        timeline_of(include_str!("../tests/fixtures/slow-upbeat.musicxml"))
+    }
+
+    /// `tempo-between-ticks.musicxml`: the same measures, the tempo changing on barlines that fall
+    /// between two ticks.
+    pub fn tempo_between_ticks() -> Timeline {
+        timeline_of(include_str!(
+            "../tests/fixtures/tempo-between-ticks.musicxml"
+        ))
+    }
+
+    /// `tempo-between-ticks.musicxml` with a tempo inside its first measure too: `engraver.rs` times it
+    /// again, each tempo from the tick before its barline.
+    pub fn engraved_timed_again() -> Engraved {
+        let score = include_str!("../tests/fixtures/tempo-between-ticks.musicxml");
+        let second = "<note><pitch><step>D</step><octave>5</octave></pitch>";
+        let slower = r#"<direction><direction-type><words>slower</words></direction-type><sound tempo="30"/></direction>"#;
+        assert_eq!(score.matches(second).count(), 1);
+        engraved_of(&score.replace(second, &format!("{slower}{second}")))
+    }
+
+    fn timeline_of(score: &str) -> Timeline {
+        let engraved = engraved_of(score);
+        Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap()
+    }
+
+    fn engraved_of(score: &str) -> Engraved {
         let folder = tempfile::tempdir().unwrap();
-        let piece = folder.path().join("slow-upbeat.musicxml");
-        let score = include_str!("../tests/fixtures/slow-upbeat.musicxml");
+        let piece = folder.path().join("score.musicxml");
         std::fs::write(&piece, score).unwrap();
         let engraver = Engraver::start(Some(folder.path().join("gamme")));
-        let engraved = engraver.engrave(&piece).unwrap();
-        Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap()
+        engraver.engrave(&piece).unwrap()
     }
 
     pub fn rounded_apart() -> Timeline {
@@ -1349,7 +1416,17 @@ mod tests {
     /// sign, both again, the upbeat after the sign, then 3. Each plays the notes written in it.
     #[test]
     fn a_repeat_sign_inside_a_measure_leaves_each_note_in_its_measure() {
-        let timeline = testing::cut_inside_a_measure();
+        each_note_is_in_its_measure(&testing::cut_inside_a_measure());
+    }
+
+    /// The same measures, at 60, 20 and 90 quarters a minute: the tempo changes between two ticks,
+    /// at the repeat and at measure 3.
+    #[test]
+    fn a_tempo_that_changes_between_two_ticks_leaves_each_note_in_its_measure() {
+        each_note_is_in_its_measure(&testing::tempo_between_ticks());
+    }
+
+    fn each_note_is_in_its_measure(timeline: &Timeline) {
         let played: Vec<Vec<u8>> = (0..timeline.measure_count())
             .map(|measure| {
                 let of = |note: &&Note| note.measure as usize == measure;
@@ -1368,6 +1445,94 @@ mod tests {
             vec![53, 81],
         ];
         assert_eq!(played, wanted);
+    }
+
+    /// Two measures, the second starting 0.92 tick after a tick, where the tempo goes from 10 quarters
+    /// a minute (12.5 ms a tick) to 120: a grace note two ticks before the barline, a note on it and
+    /// one a quarter later. The MIDI changes its tempo on the tick; `barline` and `later` are when the
+    /// timemap has the two last ones. Each note's key, start and measure.
+    fn slow_then_fast(barline: f64, later: f64) -> Vec<(u8, f64, u32)> {
+        let beat = u32::from(PPQ);
+        let conductor = vec![meta(0, tempo(6_000_000)), meta(beat, tempo(500_000))];
+        let upper = vec![
+            note(0, 72, true),
+            note(beat - 2, 72, false),
+            note(0, 73, true),
+            note(2, 73, false),
+            note(0, 74, true),
+            note(beat, 74, false),
+            note(0, 76, true),
+            note(beat, 76, false),
+        ];
+        let midi = smf(vec![conductor, upper]);
+        let place = |quarters: f64, event: Event| Event {
+            qstamp: quarters + 0.92 / f64::from(PPQ),
+            ..event
+        };
+        let events = [
+            event(0., &[], Some("m1")),
+            place(1., event(barline, &[], Some("m2"))),
+            place(2., event(later, &[], Some("m3"))),
+        ];
+        let timeline = Timeline::from_engraved(&midi, &events, &HashMap::new()).unwrap();
+        let notes = timeline.notes().iter();
+        notes.map(|n| (n.key, n.on_ms, n.measure)).collect()
+    }
+
+    /// Verovio's timemap changes the tempo on the barline itself, 11.5 ms after the tick: the
+    /// notes follow it, and the grace note stays before.
+    #[test]
+    fn a_tempo_cut_to_its_tick_is_put_back_on_its_barline() {
+        assert_eq!(
+            slow_then_fast(6012., 6512.),
+            [
+                (72, 0., 0),
+                (73, 5975., 0),
+                (74, 6012., 1),
+                (76, 6510.542, 2)
+            ]
+        );
+    }
+
+    /// The timemap of a piece timed again by `engraver.rs` changes the tempo on the tick, as its MIDI
+    /// does: the notes are left where they are.
+    #[test]
+    fn a_tempo_the_timemap_changes_on_the_tick_too_is_left_there() {
+        assert_eq!(
+            slow_then_fast(6000.958, 6500.958),
+            [(72, 0., 0), (73, 5975., 0), (74, 6000., 1), (76, 6500., 2)]
+        );
+    }
+
+    /// The same of a whole score: each note is where the MIDI has it, or on its barline.
+    #[test]
+    fn the_tempi_of_a_score_timed_again_are_left_on_their_ticks() {
+        let engraved = testing::engraved_timed_again();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        each_note_is_in_its_measure(&timeline);
+        let read = Read::parse(&engraved.midi).unwrap();
+        let starts: Vec<f64> = read.notes.iter().map(|n| read.tempo.ms(n.start)).collect();
+        for note in timeline.notes() {
+            let barline = timeline.measure_start_ms(note.measure as usize);
+            let there = starts.contains(&note.on_ms) || barline == Some(note.on_ms);
+            assert!(there, "{note:?}");
+        }
+    }
+
+    /// One barline may be nearer with the tempo put back and the others without: all of them say.
+    #[test]
+    fn a_tempo_is_put_back_only_when_the_barlines_are_nearer_in_all() {
+        // At 10 quarters a minute, then 120 from the tick 480 or from the barline 0.92 tick later.
+        let changes_at = |[first, second, third]: [f64; 3]| {
+            let map = TempoMap::new(480, vec![(0, 6_000_000), (480, 500_000)]);
+            let barlines = [(480.92, first), (960.92, second), (1440.92, third)];
+            map.on_barlines(&barlines).segments[1].0
+        };
+        let (cut, put_back) = ([6000.958, 6500.958, 7000.958], [6011.5, 6511.5, 7011.5]);
+        assert_eq!(changes_at([put_back[0], cut[1], cut[2]]), 480.);
+        assert_eq!(changes_at([put_back[0], put_back[1], cut[2]]), 480.92);
+        assert_eq!(changes_at([cut[0], put_back[1], put_back[2]]), 480.92);
     }
 
     /// At 10 quarters a minute a tick lasts 12.5 ms: a note of one tick, cut from a barline almost a
@@ -1392,6 +1557,78 @@ mod tests {
         for note in timeline.notes() {
             assert!(note.off_ms > note.on_ms, "{note:?}");
         }
+    }
+
+    /// The one published piece whose times moved with its tempi put back on their barlines (#140), by
+    /// 1.5 ms at most. What a player had learnt of it is kept by passage and hand, never by a time:
+    /// each passage and its notes are those of before, and the steps kept are found.
+    #[test]
+    fn what_was_learnt_of_a_piece_whose_times_moved_is_still_there() {
+        // The passages of before, with the notes of the right hand and of the left.
+        let before = [
+            ("1-5", 45, 11),
+            ("6-9", 42, 16),
+            ("10-13", 42, 20),
+            ("14-17", 44, 14),
+            ("18-21", 45, 16),
+            ("22-25", 24, 28),
+            ("26-29", 153, 86),
+            ("30-33", 53, 45),
+            ("34-37", 46, 43),
+            ("38-41", 42, 46),
+            ("42-45", 60, 56),
+            ("46-49", 53, 52),
+            ("50-53", 49, 55),
+            ("54-57", 60, 39),
+            ("58-61", 76, 84),
+            ("62-65", 79, 9),
+            ("66-69", 54, 31),
+            ("70-73", 51, 30),
+            ("74-77", 44, 32),
+            ("78-80", 29, 21),
+            ("81-84", 24, 24),
+            ("85-89", 18, 15),
+        ];
+        let joined = "1-9 10-17 18-25 26-33 34-41 42-49 50-57 58-65 66-73 74-80 81-89 1-17 18-33 \
+                      34-49 50-65 66-80 1-33 34-65 66-89 1-65 1-89";
+
+        let folder = tempfile::tempdir().unwrap();
+        let name = "liszt-liebestraum-3.mxl";
+        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let bytes = std::fs::read(scores.join(name)).unwrap();
+        let (read, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+        let score = String::from_utf8(score).unwrap();
+        let engraver = crate::engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let engraved = engraver.engrave_score(read.kind, score).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let levels = crate::passages::of_engraved(&engraved);
+        let now: Vec<_> = levels[0]
+            .iter()
+            .map(|passage| {
+                let of = |hand: Hand| {
+                    let its = |note: &&Note| {
+                        note.hand == hand && passage.measures.contains(&(note.measure as usize))
+                    };
+                    timeline.notes().iter().filter(its).count()
+                };
+                (passage.id(), of(Hand::Right), of(Hand::Left))
+            })
+            .collect();
+        assert_eq!(
+            now,
+            before.map(|(id, right, left)| (id.into(), right, left))
+        );
+
+        let store = crate::progress::Store::at(folder.path());
+        let id = "0123456789abcdef01234567";
+        let ids = before.iter().map(|(id, ..)| *id);
+        let kept = ids.chain(joined.split_whitespace());
+        let kept = kept.flat_map(|id| (0..8).map(move |step| (id.to_owned(), step)));
+        store.pass_steps(id, &kept.collect()).unwrap();
+        let passed = store.load(id).ladder;
+        let ladder = crate::ladder::Ladder::new(&levels, &timeline, &passed).unwrap();
+        assert!(ladder.learnt(), "left: {:?}", ladder.standing());
     }
 
     #[test]
