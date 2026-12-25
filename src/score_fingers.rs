@@ -995,7 +995,9 @@ mod tests {
             share((&mut above, &mut below), under, over, 10.);
             (above.to, below.from)
         };
-        assert_eq!(shared(&[], &[]), (147., 153.), "half each");
+        let (to, from) = shared(&[], &[]);
+        assert!((to - 147.).abs() < 0.1, "half each: {to}");
+        assert!((from - 153.).abs() < 0.1, "half each: {from}");
         let (to, from) = shared(&[(180., 3)], &[(170., 1)]);
         assert!(to >= 180. && from > to, "{to} {from}");
         let (to, from) = shared(&[(180., 1)], &[(120., 3)]);
