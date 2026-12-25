@@ -1,8 +1,11 @@
-# The commands that read
+# The command line
 
 What Gamme knows can be read from the command line, by a person or by another program: the pieces, the
 progress, the recorded sessions, the daily goal, the settings, the repositories and the MIDI ports.
-`src/cli.rs` has these commands.
+`src/cli.rs` has these commands. Those that change something, in `src/manage.rs`, are
+[further down](#the-commands-that-change).
+
+## The commands that read
 
 **They change nothing.** No window opens, no file is made nor written, no lock is taken, and nothing is
 asked of the network. They can run while Gamme is open, and it never waits for them.
@@ -222,7 +225,9 @@ A day ends at four in the morning.
 | `effects` | `strength` (`off`, `light`, `medium`, `strong`), and those left out (`without`) |
 | `note_names` | `letters` (C D E) or `syllables` (do ré mi) |
 | `key_names` | Whether the piano's keys carry their names |
+| `hands` | Whether the hands are shown on the keys |
 | `check_updates` | Whether Gamme looks for new versions |
+| `channel` | Where new versions come from: `stable`, `beta` or `alpha`; `null` for a Gamme built by hand |
 | `colours`, `shade` | `gamme` or `omarchy`; `light` or `dark` |
 
 ### `gamme repositories`: `repositories`
@@ -239,3 +244,69 @@ them are here).
 | `outputs` | The ports a piece may sound on: `name`, and `chosen` |
 
 Both are `null` when the system's MIDI cannot be asked. The ports are listed, never opened.
+
+## The commands that change
+
+What the window manages can be managed without it, but for the playing. Each command does what the window
+does, with the same checks: the same files refused, the same public `https` addresses, the same limits.
+
+| Command | What it does | Example |
+|---|---|---|
+| `gamme pieces add <file>...` | Adds files to the library | `gamme pieces add song.musicxml` |
+| `gamme pieces download <piece>` | Downloads a piece a list has | `gamme pieces download 0123456789abcdef01234567/study-1` |
+| `gamme pieces download --level <1 to 5>` | All that is missing of a level, or has a new file | `gamme pieces download --level 2` |
+| `gamme pieces download --repository <repository>` | The same, of a repository | `gamme pieces download --repository 0123456789abcdef01234567` |
+| `gamme pieces update [<piece>]` | Takes the new file of a piece, or of every piece that has one | `gamme pieces update` |
+| `gamme pieces remove <piece>` | Removes a piece; its progress and its sessions stay | `gamme pieces remove 0123456789abcdef01234567` |
+| `gamme repositories add <address>` | Adds a repository, and says how many pieces it has; none is downloaded | `gamme repositories add https://example.org/scores/` |
+| `gamme repositories check [<repository>]` | Reads its list again, or every list | `gamme repositories check` |
+| `gamme repositories remove <repository>` | Removes a repository. Its downloaded pieces stay; `--with-pieces` removes them, `--with-progress` them and all that was learned and recorded of them | `gamme repositories remove 0123456789abcdef01234567 --with-pieces` |
+| `gamme settings set <setting> <value>` | Changes one setting | `gamme settings set touch heavy` |
+| `gamme goal set <minutes>`, `gamme goal off` | Sets the daily goal (5, 10, 15, 20 or 30), or turns it off | `gamme goal set 15` |
+| `gamme sessions erase <piece>`, `gamme sessions erase --all` | Erases the sessions recorded of a piece, or of all; the stars, the scores and the progress stay | `gamme sessions erase 0123456789abcdef01234567` |
+
+- **What removes or erases asks first**, and says what goes and what stays. `--yes` answers. Without a
+  terminal, or with `--json`, nobody is asked: without `--yes` nothing is done, and the exit code is 2.
+- **They can run while Gamme is open.** Each change waits for its turn among the Gammes open, and gives
+  up after a short wait, with nothing changed, when another does not give it. A window sees the change within
+  a second or two, 15 seconds for the goal. While a piece is played, it takes the settings once the
+  piece is left; a piece that is open plays with the new ones once it is opened again or come back to,
+  and the command says so.
+- **One that fails stops none of the others** when several are asked for (`add`, `download`, `update`,
+  `check`): what was done is given, and what failed too.
+- **Exit codes**: 0 done, or nothing to do; 1 when something failed, even one of several (a file that is no
+  score, a list that does not answer, a folder that cannot be written); 2 wrong use, and nothing was changed.
+
+### The settings
+
+`gamme settings set` names them as `gamme settings --json` does. Another name, or another value, is
+refused with those there are.
+
+| Setting | What it takes |
+|---|---|
+| `piano` | The id of a sound: `upright-piano-small`, `salamander-grand`. It is downloaded when a piece is played |
+| `midi_out`, `midi_in` | A port, as `gamme midi` names it, that is there or is chosen already; `none` for the built-in piano, `any` for every keyboard |
+| `touch` | `light`, `normal`, `heavy`, `fixed` |
+| `latency_ms` | From -250 to 250. The window measures it |
+| `effects` | `on`, `off`: turned on, they are as strong as they were |
+| `note_names` | `letters`, `syllables` |
+| `key_names`, `hands`, `check_updates` | `on`, `off` |
+| `channel` | `stable`, `beta`: "Try new things early" in the window |
+| `colours` | `gamme`, `omarchy`. Where the desktop has no Omarchy theme, Gamme's own are shown |
+| `shade` | `light`, `dark`: that of Gamme's own colours |
+
+### What their JSON has
+
+`failed` is a list, empty when all went well, of what was not done: `why`, and what names it.
+
+| Command | Keys |
+|---|---|
+| `pieces add` | `added`, a list of `file`, `piece`, `title`; `failed`, of `file`, `why` |
+| `pieces download`, `pieces update` | `downloaded`, a list of `piece`, `title`, `repository`, `key`; `failed`, of `repository`, `key`, `title`, `why` |
+| `pieces remove` | `removed`: `piece`, `title` |
+| `repositories add` | `repository`, with the keys of `gamme repositories` |
+| `repositories check` | `checked`, a list of `repository`, `name`, `pieces` and `changed`, whether the list is another than before; `failed`, of `repository`, `name`, `why` |
+| `repositories remove` | `removed`: `repository`, `name`, `downloaded` (how many of its pieces were here), `pieces_kept`, `progress_kept` |
+| `settings set` | `setting`: `name`, `value` as `gamme settings` gives it, and `waits_for_open_piece`, whether a piece that is open takes it only once it is opened again or come back to |
+| `goal set`, `goal off` | `goal`, as `gamme goal` |
+| `sessions erase` | `erased`: `pieces`, the ids of those whose sessions are erased |

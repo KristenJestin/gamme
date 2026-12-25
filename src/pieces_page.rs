@@ -34,7 +34,7 @@ use crate::meter;
 use crate::notice::Notice;
 use crate::piano_here;
 use crate::piece_list::{self, Item, Pieces, YOURS, is_tight};
-use crate::shelf::{Listen, Place, Play, Row, Shelf, Stand};
+use crate::shelf::{Listen, Place, Play, Row, Shelf};
 use crate::shelf_view::{LEVEL_NAMES, is_narrow, job_card, megabytes};
 use crate::top_bar::TopBar;
 use crate::updates::Updates;
@@ -401,10 +401,7 @@ impl PiecesPage {
 
     /// The pieces listed at a level that are missing or changed: those its button keeps here.
     fn to_keep(&self, level: usize) -> impl Iterator<Item = &Row> {
-        self.places[level].iter().filter_map(|item| match item {
-            Item::Row(row) if !matches!(row.stand, Stand::Here(_)) => Some(row),
-            _ => None,
-        })
+        piece_list::to_keep(&self.places[level])
     }
 
     /// The ways to more pieces, and to keep some here.

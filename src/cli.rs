@@ -8,6 +8,8 @@
 //!   (`shelf.rs`, `piece_list.rs`), the ladder (`learning.rs`), the end of a run (`run_end.rs`), the
 //!   daily goal (`daily.rs`), the recorded sessions (`sessions.rs`).
 //! - **What cannot be read** is said on the error output, and the rest is given.
+//!
+//! Those that change something are in `manage.rs`: [`run`] hands them over.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, Write as _};
@@ -25,12 +27,13 @@ use crate::piece_file::shown;
 use crate::piece_list::{Item, places};
 use crate::practice::Playing;
 use crate::progress::{self, How, Progress, Run};
-use crate::repositories::{Repositories, begun_as};
+use crate::repositories::{Repositories, Repository, begun_as};
 use crate::sessions::{self, Counts, Session, Unread};
 use crate::shelf::{Place, Row, Shelf, Stand};
 use crate::spelling::{NoteNames, key_name};
+use crate::update::Here;
 use crate::week::DayMark;
-use crate::{appearance, learning, midi_in, paths, run_end, when};
+use crate::{appearance, learning, manage, midi_in, paths, run_end, when};
 
 /// The format of the JSON. Keys may be added to it: another number is for a change that a program
 /// reading this one would not understand.
@@ -71,7 +74,8 @@ pub fn is_command(word: &str) -> bool {
 }
 
 /// Why a command gives nothing.
-enum Fail {
+#[derive(Debug)]
+pub enum Fail {
     /// It was not asked as it should be.
     Use(String),
     Failed(String),
@@ -103,22 +107,37 @@ enum Asked {
 }
 
 /// What a command says, both ways.
-struct Told {
+pub struct Told {
     /// What the JSON names it by.
-    key: &'static str,
-    json: Value,
-    text: Text,
+    pub key: &'static str,
+    pub json: Value,
+    pub text: Text,
     /// What the JSON has beside it.
-    more: Vec<(&'static str, Value)>,
+    pub more: Vec<(&'static str, Value)>,
+}
+
+impl Told {
+    /// What is written of it.
+    pub fn said(self, as_json: bool) -> String {
+        if !as_json {
+            return self.text.0;
+        }
+        let mut file = json!({"version": FORMAT});
+        file[self.key] = self.json;
+        for (key, value) in self.more {
+            file[key] = value;
+        }
+        format!("{file:#}\n")
+    }
 }
 
 /// Lines for a person: what does not show in them, or would act on a terminal, is taken out, for a
 /// title or a name may come from outside.
 #[derive(Default)]
-struct Text(String);
+pub struct Text(String);
 
 impl Text {
-    fn line(&mut self, words: impl AsRef<str>) {
+    pub fn line(&mut self, words: impl AsRef<str>) {
         self.0.push_str(&shown(words.as_ref()));
         self.0.push('\n');
     }
@@ -132,9 +151,12 @@ impl Text {
 
 /// Runs `command`, one of [`COMMANDS`].
 pub fn run(command: &str, args: Vec<String>) -> ExitCode {
+    if manage::is_asked(command, &args) {
+        return manage::run(command, args);
+    }
     let told = parse(command, args).and_then(|(asked, as_json)| {
         let told = match asked {
-            Asked::Help => return Ok(format!("{USAGE}\n")),
+            Asked::Help => return Ok(format!("{USAGE}\n\n{}\n", manage::USAGE)),
             Asked::History { since } => history(since)?,
             Asked::Pieces => pieces()?,
             Asked::Piece(piece) => piece_told(&piece)?,
@@ -146,20 +168,18 @@ pub fn run(command: &str, args: Vec<String>) -> ExitCode {
             Asked::Repositories => repositories()?,
             Asked::Midi => midi_told(&Alsa::default(), &kept_settings()),
         };
-        if !as_json {
-            return Ok(told.text.0);
-        }
-        let mut file = json!({"version": FORMAT});
-        file[told.key] = told.json;
-        for (key, value) in told.more {
-            file[key] = value;
-        }
-        Ok(format!("{file:#}\n"))
+        Ok(told.said(as_json))
     });
+    end(command, told)
+}
+
+/// Writes what a command says, or why it says nothing: how it ends.
+pub fn end(command: &str, told: Result<String, Fail>) -> ExitCode {
     match told {
         Ok(told) => print(&told),
         Err(Fail::Use(why)) => {
-            eprintln!("gamme: {why} (see gamme {command} --help)");
+            // It may name what was read, such as a piano's port.
+            warn(format!("{why} (see gamme {command} --help)"));
             ExitCode::from(2)
         }
         Err(Fail::Failed(why)) => {
@@ -183,7 +203,7 @@ fn print(text: &str) -> ExitCode {
 }
 
 /// Says what is left out, on the error output.
-fn warn(words: impl AsRef<str>) {
+pub fn warn(words: impl AsRef<str>) {
     eprintln!("gamme: {}", shown(words.as_ref()));
 }
 
@@ -267,7 +287,7 @@ fn parse(command: &str, args: Vec<String>) -> Result<(Asked, bool), Fail> {
 
 /// A piece as the commands name it: its id in the library, or `<repository>/<key>` for one that a
 /// list has.
-fn piece_name(name: String) -> Result<String, Fail> {
+pub fn piece_name(name: String) -> Result<String, Fail> {
     let plain = |key: &str| {
         let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
         !key.is_empty() && key.bytes().all(plain)
@@ -279,7 +299,7 @@ fn piece_name(name: String) -> Result<String, Fail> {
     Err(Fail::Use(format!("{name} is not a piece")))
 }
 
-fn homeless() -> Fail {
+pub fn homeless() -> Fail {
     Fail::Failed("HOME is not set: there is no library to read".to_owned())
 }
 
@@ -294,7 +314,7 @@ fn library_unread() -> Option<String> {
 }
 
 /// The shelf of the window, read once; what in it cannot be read is said.
-fn shelf() -> Result<Shelf, Fail> {
+pub fn shelf() -> Result<Shelf, Fail> {
     let library = Library::open().ok_or_else(homeless)?;
     if let Some(why) = library_unread() {
         return Err(Fail::Failed(why));
@@ -330,13 +350,13 @@ fn say_lists_unread(shelf: &Shelf) {
 }
 
 /// A piece of the library or of a list, once whatever has it.
-struct Listed<'a> {
-    piece: Option<&'a Piece>,
-    title: String,
+pub struct Listed<'a> {
+    pub piece: Option<&'a Piece>,
+    pub title: String,
     composer: Option<String>,
     level: Option<u8>,
     /// Its rows in the lists; one that is not here has one at least, the one it is got from first.
-    rows: Vec<&'a Row>,
+    pub rows: Vec<&'a Row>,
     /// The id its progress and its sessions are kept under; none when it is not here and was never
     /// begun.
     id: Option<String>,
@@ -421,7 +441,7 @@ fn kept_as(shelf: &Shelf, (repository, key): &Place) -> Option<String> {
 
 /// The library, the last played first, then what the lists have that is not here, by level. Which list
 /// gives a piece its level and its title is said by the pages' own [`places`].
-fn listed(shelf: &Shelf) -> Vec<Listed<'_>> {
+pub fn listed(shelf: &Shelf) -> Vec<Listed<'_>> {
     let mut here: HashMap<String, Item> = HashMap::new();
     let mut away: Vec<Row> = Vec::new();
     let mut seen: HashSet<Place> = HashSet::new();
@@ -566,7 +586,7 @@ fn pieces() -> Result<Told, Fail> {
 }
 
 /// The one of `listed` that is named so, by its id or its place in a list.
-fn find<'a, 'b>(listed: &'b [Listed<'a>], name: &str) -> Option<&'b Listed<'a>> {
+pub fn find<'a, 'b>(listed: &'b [Listed<'a>], name: &str) -> Option<&'b Listed<'a>> {
     let is_place = |row: &&Row| {
         name.split_once('/')
             .is_some_and(|(id, key)| (row.place.0.as_str(), row.place.1.as_str()) == (id, key))
@@ -576,7 +596,7 @@ fn find<'a, 'b>(listed: &'b [Listed<'a>], name: &str) -> Option<&'b Listed<'a>> 
     })
 }
 
-fn no_piece(name: &str) -> Fail {
+pub fn no_piece(name: &str) -> Fail {
     Fail::Failed(format!(
         "there is no piece {name}: `gamme pieces` names those there are"
     ))
@@ -657,13 +677,13 @@ fn piece_told(name: &str) -> Result<Told, Fail> {
 
 /// A piece whose progress or sessions are asked for: the id they are kept under, none when nothing is,
 /// and its title. One removed since is known by its id alone.
-struct Player<'a> {
-    id: Option<String>,
-    title: Option<String>,
+pub struct Player<'a> {
+    pub id: Option<String>,
+    pub title: Option<String>,
     piece: Option<&'a Piece>,
 }
 
-fn player<'a>(shelf: &'a Shelf, name: &str) -> Result<Player<'a>, Fail> {
+pub fn player<'a>(shelf: &'a Shelf, name: &str) -> Result<Player<'a>, Fail> {
     if let Some(found) = find(&listed(shelf), name) {
         return Ok(Player {
             id: found.id.clone(),
@@ -1029,7 +1049,7 @@ fn recorded(store: &sessions::Store, locks: &Locks, piece: &str) -> Vec<Recorded
     each.collect()
 }
 
-fn sessions_unread(error: io::Error) -> Fail {
+pub fn sessions_unread(error: io::Error) -> Fail {
     Fail::Failed(format!("the sessions cannot be read: {error}"))
 }
 
@@ -1526,7 +1546,7 @@ fn say_daily(kept: &daily::Kept) {
     }
 }
 
-fn goal() -> Result<Told, Fail> {
+pub fn goal() -> Result<Told, Fail> {
     let store = progress::Store::open().ok_or_else(homeless)?;
     let kept = daily::Kept::read(&store, &daily::Clock::local());
     say_daily(&kept);
@@ -1578,7 +1598,13 @@ fn kept_settings() -> Settings {
     config::load().0
 }
 
-fn settings() -> Told {
+/// The channel new versions come from: none for a build made by hand, which follows none.
+fn channel() -> Option<String> {
+    let here = Here::new().filter(|here| !here.is_local())?;
+    Some(here.following().channel)
+}
+
+pub fn settings() -> Told {
     let settings = kept_settings();
     for (key, read_as) in settings.read_otherwise() {
         warn(format!("settings.json: {key} is read as {read_as}"));
@@ -1604,7 +1630,9 @@ fn settings() -> Told {
         "effects": {"strength": effects.strength.id(), "without": without},
         "note_names": settings.note_names.id(),
         "key_names": settings.key_names,
+        "hands": settings.hands,
         "check_updates": settings.check_updates,
+        "channel": channel(),
         "colours": colours.colours,
         "shade": colours.shade,
     });
@@ -1621,10 +1649,14 @@ fn settings() -> Told {
     text.line(format!("Light and sparks: {}", effects.strength.id()));
     text.line(format!("Notes named: {}", settings.note_names.name()));
     text.line(format!("Names on the keys: {}", yes(settings.key_names)));
+    text.line(format!("Hands on the keys: {}", yes(settings.hands)));
     text.line(format!(
         "Look for new versions: {}",
         yes(settings.check_updates)
     ));
+    if let Some(channel) = json["channel"].as_str() {
+        text.line(format!("Channel of the new versions: {channel}"));
+    }
     let of = |key: &str| json[key].as_str().unwrap_or_default().to_owned();
     text.line(format!("Colours: {}, {}", of("colours"), of("shade")));
     Told {
@@ -1638,7 +1670,6 @@ fn settings() -> Told {
 fn repositories() -> Result<Told, Fail> {
     let shelf = shelf()?;
     let mut text = Text::default();
-    let mut json = Vec::new();
     for source in &shelf.sources {
         let read = source.list.is_some();
         let (here, count) = shelf.count(&source.id);
@@ -1652,23 +1683,28 @@ fn repositories() -> Result<Told, Fail> {
                 false => "its list was not read yet".to_owned(),
             }
         ));
-        json.push(json!({
-            "repository": source.id,
-            "name": source.name(),
-            "address": source.address.as_str(),
-            "own": source.own(),
-            // Gamme's own is there without being added.
-            "added": (source.added_at > 0).then(|| ms(source.added_at)),
-            "read": source.read_at.map(ms),
-            "pieces": read.then_some(count),
-            "downloaded": here,
-        }));
     }
+    let sources = shelf.sources.iter();
     Ok(Told {
         key: "repositories",
-        json: json.into(),
+        json: sources.map(|it| repository_json(&shelf, it)).collect(),
         text,
         more: Vec::new(),
+    })
+}
+
+pub fn repository_json(shelf: &Shelf, source: &Repository) -> Value {
+    let (here, count) = shelf.count(&source.id);
+    json!({
+        "repository": source.id,
+        "name": source.name(),
+        "address": source.address.as_str(),
+        "own": source.own(),
+        // Gamme's own is there without being added.
+        "added": (source.added_at > 0).then(|| ms(source.added_at)),
+        "read": source.read_at.map(ms),
+        "pieces": source.list.is_some().then_some(count),
+        "downloaded": here,
     })
 }
 
