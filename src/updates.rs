@@ -1214,7 +1214,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_channel_chosen_elsewhere_leaves_the_build_in_place(cx: &mut TestAppContext) {
         let fake = Fake::new("0.3.0", "stable", "");
-        fake.release("0.4.0", "");
+        fake.release("0.4.0", "- Slow a loop down. (#7)");
         let updates = updates(&fake, false, cx);
         updates.update(cx, |updates, cx| updates.download(cx));
         cx.run_until_parked();
@@ -1223,6 +1223,36 @@ mod tests {
         look_at_channel(&updates, cx);
         assert_eq!(channel(&updates, cx), "beta");
         assert_eq!(button(&updates, cx).as_deref(), Some("Update ready"));
+        assert_eq!(fake.requests(), before, "it looks for another");
+        // Looked for again, it would be found in place, without them.
+        updates.read_with(cx, |updates, _| match updates.state() {
+            State::Ready { notes, .. } => {
+                assert_eq!(notes, &["Slow a loop down."], "its notes are gone");
+            }
+            other => panic!("{other:?}"),
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_chosen_elsewhere_leaves_the_download_under_way(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        let updates = updates(&fake, false, cx);
+        // As `download` leaves it. Asked for here, it would be over before the look is: they share the
+        // tests' one thread, which it keeps to its end.
+        updates.update(cx, |updates, _| match updates.state.clone() {
+            State::Available(offer) => updates.state = State::Downloading(offer),
+            other => panic!("{other:?}"),
+        });
+        fake.here().follow("beta").unwrap();
+        let before = fake.requests();
+        look_at_channel(&updates, cx);
+        assert_eq!(channel(&updates, cx), "beta");
+        assert_eq!(
+            button(&updates, cx).as_deref(),
+            Some("Downloading 0 %"),
+            "the download is no longer shown"
+        );
         assert_eq!(fake.requests(), before, "it looks for another");
     }
 
