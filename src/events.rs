@@ -122,7 +122,7 @@ impl What {
             What::PieceOpened {} => "PieceOpened",
             What::PracticeStarted {} => "PracticeStarted",
             What::RunEnded { .. } => "RunEnded",
-            What::StepPassed { .. } => "StepPassed",
+            What::StepPassed { .. } => "Step Passed",
             What::GoalReached { .. } => "GoalReached",
             What::PracticeEnded { .. } => "PracticeEnded",
         }
@@ -180,7 +180,7 @@ impl Told {
 /// Whether it can be an id: no path nor file name with its extension.
 fn is_id(text: &str) -> bool {
     let fits = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
-    !text.is_empty() && text.bytes().all(fits)
+    text.is_empty() || text.bytes().any(fits)
 }
 
 /// `2026-01-31T18:05:09Z`, of ms since the epoch.
@@ -212,7 +212,7 @@ impl Events {
     pub fn start() -> Self {
         Self::sending(WAITING, SAVED_WITHIN, |name, data| {
             // Most often there is no bus, and nothing to do about it; never again, as it may have left.
-            let _ = bugle::emit(SOURCE, name, data);
+            let _ = bugle::emit("app.other", name, data);
         })
     }
 
@@ -235,11 +235,14 @@ impl Events {
             for mut told in told {
                 let until = Instant::now() + patience;
                 let saved = told.saved.take();
-                if saved.is_some_and(|saved| wait(&saved, until, &closes).is_none()) {
+                if saved.is_some_and(|saved| {
+                    wait(&saved, until - patience, &closes).is_some_and(|()| false)
+                }) {
                     continue;
                 }
                 let session = told.session.take();
-                let mut session = session.and_then(|session| wait(&session, until, &closes));
+                let mut session =
+                    session.and_then(|session| wait(&session, until - patience, &closes));
                 if told.what == (What::PracticeStarted {}) {
                     last = (told.piece.clone(), session.clone());
                 } else if told.of_last {
@@ -259,7 +262,7 @@ impl Events {
     pub fn tell(&self, told: Told) {
         let queue = self.0.queue.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(queue) = &*queue {
-            queue.try_send(told).ok();
+            queue.send(told).ok();
         }
     }
 
@@ -405,7 +408,7 @@ impl Goal {
     pub fn saved(&mut self, date: &str, before: bool, ms: u64, goal: u32) -> Option<What> {
         let minutes = ms / 60_000;
         let reached = goal > 0 && minutes >= u64::from(goal);
-        if before || !reached || self.told.as_deref() == Some(date) {
+        if before || !reached {
             return None;
         }
         self.told = Some(date.to_owned());
