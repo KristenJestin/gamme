@@ -654,6 +654,9 @@ fn mei_makes_sense(document: &Document) -> bool {
     const MAX_CROWD: usize = 10_000;
     /// The last number of a staff, and of a track: each number up to it takes room.
     const LAST: i64 = 1_000;
+    /// The most slashes that repeat a beat: all that is played before one is looked through for it. As
+    /// many as are written for a MusicXML score (`build.rs` of verovio-sys).
+    const MAX_REPEATED: usize = 10_000;
 
     /// Whether Verovio can count with what an attribute says.
     fn holds(element: &str, attribute: &str, value: &str) -> bool {
@@ -704,7 +707,7 @@ fn mei_makes_sense(document: &Document) -> bool {
         .flat_map(|node| node.descendants())
         .map(|node| node.id())
         .collect();
-    let (mut notes, mut measures) = (0, 0);
+    let (mut notes, mut measures, mut repeated) = (0, 0, 0);
     // What each expansion plays, by its id, and what they all do.
     let mut expansions: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut played = Vec::new();
@@ -715,6 +718,10 @@ fn mei_makes_sense(document: &Document) -> bool {
             "note" => {
                 notes += 1;
                 true
+            }
+            "beatRpt" => {
+                repeated += 1;
+                repeated <= MAX_REPEATED
             }
             "measure" => {
                 measures += 1;
