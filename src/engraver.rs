@@ -5122,8 +5122,57 @@ mod tests {
         engraved.written.remove("b").unwrap();
         let timeline =
             Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
-        let last = lit(&timeline).pop();
-        assert_eq!(last, Some((1500, 72, Hand::Left, None)));
+        let wanted = [
+            (0, 62, Hand::Right, Some("p")),
+            (250, 65, Hand::Right, Some("q")),
+            (1000, 62, Hand::Left, Some("p")),
+            (1000, 72, Hand::Right, Some("a")),
+            (1250, 65, Hand::Left, Some("q")),
+            (1500, 72, Hand::Left, None),
+        ];
+        assert_eq!(lit(&timeline), wanted);
+    }
+
+    /// The right hand holds a key into the beam as the left hand strikes it: the left hand's own note
+    /// lights up, not the beam's, which the left hand plays a beat later.
+    #[test]
+    fn a_note_lights_up_before_one_of_a_beam_stood_for_on_its_staff() {
+        let note = |id: &str, pname: &str, dur: u8| {
+            format!(r#"<note xml:id="{id}" pname="{pname}" oct="4" dur="{dur}"/>"#)
+        };
+        let first = format!("<space dur=\"4\"/>{}{NAMED}", note("g", "d", 4));
+        let second = format!("{}{}{SAME}", note("x", "d", 8), note("y", "e", 8));
+        let tie = r##"<tie startid="#g" endid="#p"/></measure>"##;
+        let (_, timeline) = played_mei(on_two(&first, &second).replacen("</measure>", tie, 1));
+        let wanted = [
+            (500, 62, Hand::Right, Some("g")),
+            (1000, 62, Hand::Left, Some("x")),
+            (1250, 64, Hand::Left, Some("y")),
+            (1250, 65, Hand::Right, Some("q")),
+            (1500, 62, Hand::Left, Some("p")),
+            (1750, 65, Hand::Left, Some("q")),
+        ];
+        assert_eq!(lit(&timeline), wanted);
+    }
+
+    /// The line goes over the beam and on to the note the right hand strikes with what stands for it: the
+    /// left hand plays the beam's chord as it is written, and each of its keys lights up its own note.
+    #[test]
+    fn an_octave_line_moves_no_light_of_a_beam_stood_for_on_another_staff() {
+        let first = r#"<beam xml:id="o"><chord xml:id="c" dur="8"><note xml:id="p" pname="d" oct="4"/><note xml:id="h" pname="a" oct="4"/></chord><note xml:id="q" pname="f" oct="4" dur="8"/></beam><space dur="4"/><note xml:id="y" pname="g" oct="4" dur="2"/>"#;
+        let line =
+            r##"<octave staff="1" startid="#c" endid="#y" dis="8" dis.place="above"/></measure>"##;
+        let (_, timeline) = played_mei(on_two(first, SAME).replacen("</measure>", line, 1));
+        let wanted = [
+            (0, 74, Hand::Right, Some("p")),
+            (0, 81, Hand::Right, Some("h")),
+            (250, 77, Hand::Right, Some("q")),
+            (1000, 62, Hand::Left, Some("p")),
+            (1000, 69, Hand::Left, Some("h")),
+            (1000, 79, Hand::Right, Some("y")),
+            (1250, 65, Hand::Left, Some("q")),
+        ];
+        assert_eq!(lit(&timeline), wanted);
     }
 
     /// The copies of a section played again have names of their own.

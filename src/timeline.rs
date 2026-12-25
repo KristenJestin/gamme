@@ -487,35 +487,38 @@ impl Timeline {
         // Every pairing of a MIDI note with an engraved note of its staff starting with it, the
         // nearest in pitch first: a note tied from before starts in the timemap but not in the
         // MIDI, and must not take a chord's other note. Two voices on one key are told apart by how
-        // long they hold it.
-        let mut pairs: Vec<(u32, u64, u64, usize, usize)> = Vec::new();
+        // long they hold it. A beam that is stood for on another staff is played there too, from the
+        // same notes: they come after those of that staff on the same key.
+        let mut pairs: Vec<(u32, bool, u64, u64, usize, usize)> = Vec::new();
         for (index, (note, &(on, off))) in read.notes.iter().zip(&times).enumerate() {
             let from = onsets.partition_point(|onset| onset.at < on - SAME_MOMENT_MS);
             for (at, onset) in onsets.iter().enumerate().skip(from) {
                 if onset.at > on + SAME_MOMENT_MS {
                     break;
                 }
-                // A beam that is stood for on another staff is played there too, from the same notes.
-                if onset.staff != note.track
-                    && !written
-                        .contains_key(&on_staff(&elements[onset.element as usize], note.track))
-                {
-                    continue;
-                }
-                let pitch = onset
-                    .key
-                    .map_or(u32::from(u8::MAX), |key| u32::from(key.abs_diff(note.key)));
+                let elsewhere = onset.staff != note.track;
+                let key = if elsewhere {
+                    let id = &elements[onset.element as usize];
+                    let Some(there) = written.get(&on_staff(id, note.track)) else {
+                        continue;
+                    };
+                    // As it is written: an 8va moves the notes of its own staff alone.
+                    there.key
+                } else {
+                    onset.key
+                };
+                let pitch = key.map_or(u32::from(u8::MAX), |key| u32::from(key.abs_diff(note.key)));
                 let apart = ((onset.at - on).abs() * 1e3) as u64;
                 let held = onset
                     .until
                     .map_or(u64::MAX, |until| ((until - off).abs() * 1e3) as u64);
-                pairs.push((pitch, apart, held, index, at));
+                pairs.push((pitch, elsewhere, apart, held, index, at));
             }
         }
         pairs.sort_unstable();
         let mut element_of_note: Vec<Option<u32>> = vec![None; read.notes.len()];
         let mut taken = vec![false; onsets.len()];
-        for (_, _, _, note, onset) in pairs {
+        for (_, _, _, _, note, onset) in pairs {
             if element_of_note[note].is_none() && !taken[onset] {
                 element_of_note[note] = Some(onsets[onset].element);
                 taken[onset] = true;
