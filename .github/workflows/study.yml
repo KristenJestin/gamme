@@ -139,6 +139,27 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: '!cancelled()'
         with: { name: results, path: results.tgz, retention-days: 5 }
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: actions/download-artifact@v4
+        with: { name: audio, run-id: 51791265798, github-token: "${{ github.token }}" }
+      - run: |
+          tar xf audio.tar
+          pip install "numpy<2" "setuptools<80" soundfile librosa pretty_midi mido scipy onnx onnxruntime
+          pip install torch==2.5.1 torchaudio==2.5.1 --index-url "$TORCH_INDEX"
+          pip install "git+https://github.com/nctamer/rubato-transcription.git@v1.0.1"
+          curl -fsSL -o work/rubato.ckpt https://github.com/nctamer/rubato-transcription/releases/download/v1/rubato.ckpt
+          echo "131649ff95b80713bd327b63d37b2771e1175b3c1c9aa4242a783c67bf27b1fc  work/rubato.ckpt" | sha256sum -c
+          python study/export.py work/rubato.ckpt work/audio/chopin-prelude-4.wav onnx >export.log 2>&1 || true
+          cut -c1-300 export.log | grep -v Warning | tail -40
+          cd study/rust && cargo build --release 2>&1 | tail -3; ls -l target/release/listen
+          for kind in "" .int8; do echo "== onnx$kind"; ./target/release/listen ../../onnx "$kind" || true; done
   again:
     runs-on: ubuntu-latest
     timeout-minutes: 20

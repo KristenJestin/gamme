@@ -9,7 +9,7 @@ from rubato.audio import load_audio
 ckpt, wav, out = sys.argv[1:]
 out = Path(out); out.mkdir(exist_ok=True)
 r = Rubato.load(ckpt, device="cpu")
-m, NEG = r.model, -10000.0
+m, NEG = r.model.requires_grad_(False), -10000.0
 dec = m.transf_decoder
 layers, nh = list(dec._decoder.layers), dec.n_heads
 hd = layers[0].first_sub_layer.query_net.out_features // nh
