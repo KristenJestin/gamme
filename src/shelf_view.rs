@@ -330,6 +330,24 @@ impl PieceDialogs {
     }
 }
 
+/// What the removal of a piece does: whether it was `downloaded`, and is `offered` again.
+pub fn removal_words(downloaded: bool, offered: bool) -> &'static str {
+    match (downloaded, offered) {
+        (true, true) => {
+            "Its file leaves this computer. Its stars and progress are kept, and it can be downloaded \
+             again."
+        }
+        (true, false) => {
+            "Its file leaves this computer, and it cannot be downloaded again: the list it came from \
+             was removed, or no longer has it. Its stars and progress are kept."
+        }
+        (false, _) => {
+            "The piece leaves Gamme, with its copy of the file. The file you added it from is not \
+             touched."
+        }
+    }
+}
+
 impl Render for PieceDialogs {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
@@ -359,21 +377,7 @@ impl Render for PieceDialogs {
                 ..
             }) => (
                 format!("Remove “{title}”?"),
-                match (downloaded, offered) {
-                    (true, true) => {
-                        "Its file leaves this computer. Its stars and progress are kept, and it \
-                         can be downloaded again."
-                    }
-                    (true, false) => {
-                        "Its file leaves this computer, and it cannot be downloaded again: the \
-                         list it came from was removed, or no longer has it. Its stars and progress are \
-                         kept."
-                    }
-                    (false, _) => {
-                        "The piece leaves Gamme, with its copy of the file. The file you added it \
-                         from is not touched."
-                    }
-                },
+                removal_words(*downloaded, *offered),
             ),
             None => (String::new(), ""),
         };

@@ -20,7 +20,8 @@ use crate::library::{Library, Piece, Version};
 use crate::piece_file;
 use crate::progress::{Glance, Store};
 use crate::repositories::{
-    Found, Leaving, ListError, PieceError, Repositories, Repository, Standing, Step, begun_as,
+    Found, Leaving, ListError, Lists, PieceError, Repositories, Repository, Standing, Step,
+    begun_as,
 };
 use crate::repository::{Entry, LEVELS};
 use crate::web::{self, Cancel};
@@ -30,6 +31,10 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// A piece of a repository: the repository's id, and the piece's name in its list.
 pub type Place = (String, String);
+
+/// What to download of a repository: the names of its pieces in its list, each with the piece it is the new
+/// file of.
+pub type Part = (Repository, Vec<(String, Option<String>)>);
 
 /// Where a piece of a repository stands, as its row shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,6 +147,8 @@ struct Read {
     changed_at: Option<SystemTime>,
     /// [`Library::versions`], just before them too.
     versions: BTreeMap<OsString, Version>,
+    /// [`Repositories::versions`], just before the lists were read.
+    lists: Lists,
     pieces: Vec<Piece>,
     glances: HashMap<String, Glance>,
     begun: HashSet<Place>,
@@ -154,12 +161,14 @@ impl Read {
     fn now(library: &Library, repositories: Option<&Repositories>, store: Option<&Store>) -> Self {
         // Before the pieces: a change made as they are read is seen at the next look.
         let (changed_at, versions) = (library.changed_at(), library.versions());
+        let lists = repositories.map(Repositories::versions).unwrap_or_default();
         let mut pieces = library.list();
         pieces.iter_mut().for_each(clean);
         let repositories = repositories.map(|all| all.list()).unwrap_or_default();
         Self {
             changed_at,
             versions,
+            lists,
             begun: store
                 .map(|store| begun(store, &repositories, &pieces))
                 .unwrap_or_default(),
@@ -231,6 +240,8 @@ pub struct Shelf {
     changed_at: Option<SystemTime>,
     /// Which metadata its pieces had, as of that answer.
     versions: BTreeMap<OsString, Version>,
+    /// Which files the repositories had, as of that answer.
+    lists: Lists,
     /// Whether what another window does inside a piece is looked for too ([`Shelf::look_inside`]).
     looks_inside: bool,
     /// How many pieces a download put in place: an answer asked for before one may not know it.
@@ -334,6 +345,7 @@ impl Shelf {
             answered: 0,
             changed_at: None,
             versions: BTreeMap::new(),
+            lists: Lists::new(),
             looks_inside: false,
             arrivals: 0,
             lists_due: true,
@@ -345,6 +357,7 @@ impl Shelf {
     fn put(&mut self, read: Read) {
         self.changed_at = read.changed_at;
         self.versions = read.versions;
+        self.lists = read.lists;
         self.pieces = read.pieces;
         self.glances = read.glances;
         self.begun = read.begun;
@@ -354,24 +367,27 @@ impl Shelf {
         self.settle();
     }
 
-    /// Reads the library again each time its folder is no longer as it was read: another window put a
-    /// piece there, or removed one. What it did inside a piece counts only while a page wants it.
+    /// Reads the library again each time its folder is no longer as it was read: another window, or a
+    /// command (`manage.rs`), put a piece there, or removed one. So it is with the repositories. What it did
+    /// inside a piece counts only while a page wants it.
     fn look(&self, cx: &mut Context<Self>) {
         let Some(library) = self.library.clone() else {
             return;
         };
+        let repositories = self.repositories.clone();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOOK_EVERY).await;
                 let Ok(inside) = this.update(cx, |this, _| this.looks_inside) else {
                     break;
                 };
-                let library = library.clone();
-                let (changed_at, versions) = cx
+                let (library, repositories) = (library.clone(), repositories.clone());
+                let (changed_at, versions, lists) = cx
                     .background_executor()
                     .spawn(async move {
                         let versions = inside.then(|| library.versions());
-                        (library.changed_at(), versions)
+                        let lists = repositories.map(|all| all.versions()).unwrap_or_default();
+                        (library.changed_at(), versions, lists)
                     })
                     .await;
                 let looked = this.update(cx, |this, cx| {
@@ -379,7 +395,7 @@ impl Shelf {
                     // never be the last.
                     let inside = versions
                         .is_some_and(|versions| this.looks_inside && this.versions != versions);
-                    let changed = this.changed_at != changed_at || inside;
+                    let changed = this.changed_at != changed_at || this.lists != lists || inside;
                     if this.answered == this.asked && changed {
                         this.refresh(cx);
                     }
@@ -998,28 +1014,13 @@ impl Shelf {
         // One just stopped has its own download again, as when it is asked for alone.
         let stopped = rows.clone().filter(|row| self.stopped(&row.place));
         let stopped: Vec<Place> = stopped.map(|row| row.place.clone()).collect();
-        let rows = rows.filter(|row| !self.busy(&row.place));
-        // With the piece each is the new file of: gone by its turn, it was removed.
-        let mut wanted: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
-        for row in rows {
-            let (id, key) = row.place.clone();
-            let piece = row.stand.piece().map(str::to_owned);
-            wanted.entry(id).or_default().push((key, piece));
-        }
+        let parts = self.parts(rows.filter(|row| !self.busy(&row.place)));
         for place in &stopped {
             self.download_to(place, Then::Nothing, cx);
         }
-        if wanted.is_empty() {
+        if parts.is_empty() {
             return;
         }
-        let parts: Vec<_> = self
-            .sources
-            .iter()
-            .filter_map(|source| {
-                let wanted = wanted.remove(&source.id)?;
-                Some((source.clone(), wanted))
-            })
-            .collect();
         let mut due = HashSet::new();
         for (source, wanted) in &parts {
             for (key, _) in wanted {
@@ -1093,6 +1094,23 @@ impl Shelf {
             this.update(cx, |this, cx| this.finished(number, cx)).ok();
         })
         .detach();
+    }
+
+    /// What to download for these rows, a repository after the other.
+    pub fn parts<'a>(&self, rows: impl Iterator<Item = &'a Row>) -> Vec<Part> {
+        // With the piece each is the new file of: gone by its turn, it was removed.
+        let mut wanted: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
+        for row in rows {
+            let (id, key) = row.place.clone();
+            let piece = row.stand.piece().map(str::to_owned);
+            wanted.entry(id).or_default().push((key, piece));
+        }
+        let sources = self.sources.iter();
+        let parts = sources.filter_map(|source| {
+            let wanted = wanted.remove(&source.id)?;
+            Some((source.clone(), wanted))
+        });
+        parts.collect()
     }
 
     fn stepped(&mut self, number: usize, id: String, step: Step, cx: &mut Context<Self>) {
@@ -1438,14 +1456,7 @@ impl Shelf {
                         );
                     }
                     Err(error) => {
-                        let why = match error.kind() {
-                            // The system has an error of this kind too, which says something else.
-                            io::ErrorKind::TimedOut if error.raw_os_error().is_none() => {
-                                "Nothing was removed. Close the other Gamme window, then try again."
-                                    .to_owned()
-                            }
-                            _ => error.to_string(),
-                        };
+                        let why = not_removed(&error);
                         toast(Toast::failure("The list was not removed").detail(why), cx)
                     }
                 }
@@ -1471,8 +1482,19 @@ fn here(rows: &[Row]) -> impl Iterator<Item = Place> {
     here.map(|row| row.place.clone())
 }
 
+/// Why a list was not removed.
+pub fn not_removed(error: &io::Error) -> String {
+    match error.kind() {
+        // The system has an error of this kind too, which says something else.
+        io::ErrorKind::TimedOut if error.raw_os_error().is_none() => {
+            "Nothing was removed. Close the other Gamme window, then try again.".to_owned()
+        }
+        _ => error.to_string(),
+    }
+}
+
 /// Why a piece did not come, as a sentence, with what to look at.
-fn said(error: &PieceError) -> String {
+pub fn said(error: &PieceError) -> String {
     match error {
         PieceError::Web(web::Error::NoAnswer(_)) => {
             "Its address does not answer: check the network. The pieces already here still play."

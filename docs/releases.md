@@ -381,8 +381,8 @@ sum checked before anything is replaced, no downgrade. `src/updates.rs` says whe
   cannot be written) is said beside the update that is ready, in the dialog and in Settings: the
   update worked, and Beta is to be chosen again after the restart, or stable is followed. **The next
   start says it too**, once, on the main screen (after the piece, when it opens on one) and in
-  Settings, until Gamme is closed or a channel is chosen (elsewhere, it is seen on the way back from
-  a piece or at a check). As the state folder is the one that failed, the update leaves
+  Settings, until Gamme is closed or a channel is chosen (elsewhere, it is seen about a second
+  later, or on the way back from a piece). As the state folder is the one that failed, the update leaves
   a note in `$XDG_DATA_HOME/gamme/update-channel-lost.json`, which names the very file it put in
   place (its inode and when it last changed). The note is removed as it is read, and says nothing in
   doubt: when that file is not the one that runs (Gamme was installed again since), when a channel is

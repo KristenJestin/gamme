@@ -340,7 +340,16 @@ pub fn known(cx: &App) -> Option<Effects> {
     cx.try_global::<Effects>().copied()
 }
 
-/// Uses the effects the settings keep, read off the main thread.
+/// Uses `effects` from now on, unless they are used already.
+pub fn take(effects: Effects, cx: &mut App) {
+    if known(cx) != Some(effects) {
+        cx.set_global(effects);
+        // Nothing looks at the global but the next paint, which may be long to come.
+        cx.refresh_windows();
+    }
+}
+
+/// Uses the effects the settings keep, read off the main thread; but not over a choice made meanwhile.
 pub fn restore(cx: &mut App) {
     cx.spawn(async move |cx| {
         let kept = cx
@@ -348,9 +357,9 @@ pub fn restore(cx: &mut App) {
             .spawn(async { config::load().0.effects })
             .await;
         cx.update(|cx| {
-            cx.set_global(kept);
-            // Nothing looks at the global but the next paint, which may be long to come.
-            cx.refresh_windows();
+            if known(cx).is_none() {
+                take(kept, cx);
+            }
         });
     })
     .detach();
