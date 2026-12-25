@@ -59,6 +59,7 @@ mod piano_here;
 mod piece_file;
 mod piece_list;
 mod piece_page;
+mod piece_saves;
 mod pieces_page;
 mod play_panels;
 mod play_parts;

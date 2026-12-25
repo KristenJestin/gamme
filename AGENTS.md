@@ -86,6 +86,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `piece_list.rs` | The pieces as the pages list them, each once in a list, with what was done of it in words; what a click on one does; the card in two columns that makes and draws only those in view, waiting to be in the kit |
 | `choice_bar.rs`, `notice.rs` | A bar of a few choices, a plain notice with one button: waiting to be in the kit |
 | `piece_page.rs` | The page of a piece, before it is played: be guided, choose the hands or listen, with what was learned of it, its best scores and its stars |
+| `piece_saves.rs` | What is kept of a piece as it is written off the main thread: the saves on their way, and what is said of one that failed, with what the player can do |
 | `way.rs` | The ways into a piece, pure: what each has the play screen do as it opens (the ladder, the hands, the speed, the bars looped, whether it plays) |
 | `learning.rs` | Where the player stands in the pieces a page shows, without opening them: parts learnt, what comes next, in the words of the redesign; read off the main thread, one piece at a time, nothing while a piece is open |
 | `excerpt.rs` | A few bars of a score, engraved apart on one line, or cut out of its page after the clefs of their line, drawn off the main thread at the size of their room; those of the notes to see again, marked |
