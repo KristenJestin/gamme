@@ -40,6 +40,7 @@ mod learning;
 mod library;
 mod listening;
 mod main_button;
+mod manage;
 mod meter;
 mod midi_in;
 mod midi_out;
@@ -82,6 +83,7 @@ mod screens;
 )]
 mod sessions;
 mod settings;
+mod settings_watch;
 mod shelf;
 mod shelf_view;
 mod soundfont;
@@ -112,6 +114,8 @@ const USAGE: &str = "usage: gamme
        gamme update [--channel stable|beta|alpha] [--branch <name>] [--version X.Y.Z[-pre]] [--force]
        gamme history | gamme pieces | gamme progress | gamme sessions
        gamme goal | gamme settings | gamme repositories | gamme midi
+       gamme pieces add|download|update|remove | gamme repositories add|check|remove
+       gamme settings set | gamme goal set|off | gamme sessions erase
        gamme --version
 
 Learn the piano: the score at the centre, falling notes as a help that fades with mastery.
@@ -126,7 +130,7 @@ wrong, combo, key or run, at a strength (the settings' choice), one effect only 
 moment held still with --at.
 `gamme update` replaces this binary with the channel's latest build (`gamme update --help`).
 `gamme pieces` and those beside it read what Gamme knows, as text or as JSON, without a window
-(`gamme pieces --help`).";
+(`gamme pieces --help`). `gamme pieces add` and those beside it change it, as the window does.";
 
 /// What `--version` prints: the version, the channel and the commit (`build.rs`).
 fn version() -> String {

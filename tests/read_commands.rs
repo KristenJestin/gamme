@@ -1337,7 +1337,7 @@ fn the_settings_are_told() {
     let kept = json!({
         "piano": "salamander-grand", "midi_out": "Digital Piano MIDI 1", "touch": "heavy", "latency_ms": 25,
         "effects": {"strength": "strong", "without": ["wave"]}, "note_names": "syllables",
-        "key_names": false, "check_updates": false, "of_a_later_version": 1,
+        "key_names": false, "hands": false, "check_updates": false, "of_a_later_version": 1,
     });
     home.write("config/gamme/settings.json", kept.to_string());
     let colours = r#"{"colours": "gamme", "shade": "light"}"#;
@@ -1352,6 +1352,10 @@ fn the_settings_are_told() {
     assert_eq!(told("effects"), effects);
     assert_eq!(told("note_names"), "syllables");
     assert_eq!(told("key_names"), false);
+    assert_eq!(told("hands"), false);
+    // A build made by hand follows none, CI's own follow theirs.
+    let channel = settings.get("channel").expect("it is told");
+    assert!(channel.is_null() || channel.is_string(), "{channel}");
     assert_eq!(told("check_updates"), false);
     assert_eq!(told("colours"), "gamme");
     assert_eq!(told("shade"), "light");

@@ -111,8 +111,42 @@ fn licences(source: &[Entry]) -> String {
     }
 }
 
+/// What the removal of a list does.
+pub const REMOVAL: &str = "This list leaves Gamme. You can add it again by its address.";
+
+/// What becomes of the `count` pieces downloaded from a list that is removed: the choice, and what it means.
+pub fn leaving_words(leaving: Leaving, count: usize) -> (String, &'static str) {
+    match (leaving, count) {
+        (Leaving::All, 1) => (
+            "Keep its downloaded piece".to_owned(),
+            "It stays on this computer, with its stars and progress.",
+        ),
+        (Leaving::All, count) => (
+            format!("Keep its {count} downloaded pieces"),
+            "They stay on this computer, with their stars and progress.",
+        ),
+        (Leaving::Progress, 1) => (
+            "Remove the piece, keep its progress".to_owned(),
+            "Its stars come back if you download it again.",
+        ),
+        (Leaving::Progress, _) => (
+            "Remove the pieces, keep their progress".to_owned(),
+            "Their stars come back if you download them again.",
+        ),
+        // Short: the kit does not wrap it in a narrow window.
+        (Leaving::Nothing, 1) => (
+            "Remove the piece and its progress".to_owned(),
+            "Stars, best scores and practice are lost for good.",
+        ),
+        (Leaving::Nothing, _) => (
+            "Remove the pieces and their progress".to_owned(),
+            "Stars, best scores and practice are lost for good.",
+        ),
+    }
+}
+
 /// Why an address was not added, in the words of the page.
-fn why(error: &ListError) -> String {
+pub fn why(error: &ListError) -> String {
     match error {
         ListError::Address(AddressError::Empty) => "Paste the address of a list first.".to_owned(),
         ListError::Address(AddressError::NotAnAddress) => {
@@ -713,38 +747,13 @@ impl RepositoriesPage {
         };
         let this = cx.entity().downgrade();
         let choose = this.clone();
+        let (keep, kept) = leaving_words(Leaving::All, count);
+        let (remove, removed) = leaving_words(Leaving::Progress, count);
+        let (lose, lost) = leaving_words(Leaving::Nothing, count);
         let choices = RadioChoices::new("removal-choice", "What becomes of its pieces")
-            .choice(
-                "keep",
-                match count {
-                    1 => "Keep its downloaded piece".to_owned(),
-                    count => format!("Keep its {count} downloaded pieces"),
-                },
-                match count {
-                    1 => "It stays on this computer, with its stars and progress.",
-                    _ => "They stay on this computer, with their stars and progress.",
-                },
-            )
-            .choice(
-                "pieces",
-                match count {
-                    1 => "Remove the piece, keep its progress",
-                    _ => "Remove the pieces, keep their progress",
-                },
-                match count {
-                    1 => "Its stars come back if you download it again.",
-                    _ => "Their stars come back if you download them again.",
-                },
-            )
-            .choice(
-                "all",
-                match count {
-                    1 => "Remove the piece and its progress",
-                    _ => "Remove the pieces and their progress",
-                },
-                // Short: the kit does not wrap it in a narrow window.
-                "Stars, best scores and practice are lost for good.",
-            )
+            .choice("keep", keep, kept)
+            .choice("pieces", remove, removed)
+            .choice("all", lose, lost)
             .chosen(
                 LEAVINGS
                     .iter()
@@ -763,7 +772,7 @@ impl RepositoriesPage {
             });
         let cancel = this.clone();
         let confirm = Confirm::new("remove-repository", format!("Remove “{name}”?"))
-            .sentence("This list leaves Gamme. You can add it again by its address.")
+            .sentence(REMOVAL)
             .action(action)
             .open(open)
             .on_confirm(move |_, cx| {

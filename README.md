@@ -409,10 +409,14 @@ gamme update --channel beta
 gamme update --channel alpha --branch feat/2-play
 gamme pieces               # the library, without a window
 gamme sessions --since 2026-01-31 --json   # what was played since, for a program
+gamme pieces add song.musicxml   # adds a file to the library
+gamme settings set touch heavy   # changes one setting
 ```
 
 `gamme history`, `pieces`, `progress`, `sessions`, `goal`, `settings`, `repositories` and `midi` read what Gamme
-knows, as text or as JSON, and change nothing: [`docs/cli.md`](docs/cli.md) describes them.
+knows, as text or as JSON, and change nothing. Others do from a terminal what the window does, but for the
+playing, even while it is open: add, download, update and remove pieces, add, check and remove repositories,
+change the settings and the daily goal, erase recorded sessions. [`docs/cli.md`](docs/cli.md) describes them all.
 
 The first piece opened unpacks Verovio's music fonts (about 1.3 MB) into `$XDG_CACHE_HOME/gamme`
 (`~/.cache/gamme`), once.

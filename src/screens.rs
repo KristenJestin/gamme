@@ -13,7 +13,8 @@
 //! pieces: it never takes the place of the one being played.
 //!
 //! The toasts are the window's: one stack above whichever screen shows; MIDI in (`midi_in.rs`)
-//! too, which listens to the keyboards for as long as the window is open, whichever screen shows.
+//! too, which listens to the keyboards for as long as the window is open, whichever screen shows. So is
+//! what looks for the settings changed elsewhere (`settings_watch.rs`).
 
 use std::sync::Arc;
 
@@ -37,12 +38,13 @@ use crate::play_screen::{self, Opening, PlayScreen};
 use crate::progress::Store;
 use crate::repositories_page::{self, RepositoriesPage};
 use crate::settings::{self, Folders, SettingsPage};
+use crate::settings_watch::{self, Input};
 use crate::shelf::{Listen, Play, Shelf};
 use crate::soundfont::Font;
 use crate::update::Here;
 use crate::updates::Updates;
 use crate::way::Way;
-use crate::{config, paths};
+use crate::{config, effects, paths};
 
 enum Screen {
     Home,
@@ -154,12 +156,19 @@ impl Screens {
         let shelf = cx.new(Shelf::new);
         let ports: Arc<dyn Ports> = Arc::new(Alsa::default());
         // The settings are a file read: on MIDI in's own thread.
-        let midi_in = MidiIn::start(ports.clone(), || config::load().0.midi_in);
+        let input = Input::default();
+        cx.set_global(input.clone());
+        let midi_in = MidiIn::start(ports.clone(), move || {
+            let chosen = config::load().0.midi_in;
+            input.set(chosen.clone());
+            chosen
+        });
         let keyboard = midi_in.clone();
         let listening = move || keyboard.listening_to_any();
         let daily = cx.new(|cx| Daily::new(Store::open(), Clock::local(), listening, cx));
         daily::share(daily, cx);
         let mut screens = Self::with(shelf, updates, ports, midi_in, window, cx);
+        settings_watch::start(&screens.folders, cx);
         if let Some(opening) = opening {
             screens.play(opening, window, cx);
         }
@@ -257,6 +266,43 @@ impl Screens {
                 open_piano,
             ],
         }
+    }
+
+    /// Whether a piece is on screen: not one another page covers.
+    pub fn is_on_a_piece(&self) -> bool {
+        matches!(self.screen, Screen::Play { .. })
+    }
+
+    /// The settings' page, shown or under those opened from it.
+    fn settings_page(&self) -> Option<&Entity<SettingsPage>> {
+        let mut pages = std::iter::successors(Some(&self.screen), |page| page.from());
+        pages.find_map(|page| match page {
+            Screen::Settings { screen, .. } => Some(screen),
+            _ => None,
+        })
+    }
+
+    /// Uses the settings as they are kept now, changed elsewhere (`settings_watch.rs`). Those a piece is
+    /// made with are read as it opens, or comes back.
+    pub fn take_settings(&mut self, settings: config::Settings, cx: &mut Context<Self>) {
+        let input = cx.default_global::<Input>().clone();
+        if input.is_other(settings.midi_in.as_deref()) {
+            input.set(settings.midi_in.clone());
+            self.midi_in.choose(settings.midi_in.clone());
+        }
+        effects::take(settings.effects, cx);
+        let checks = settings.check_updates;
+        self.updates
+            .update(cx, |updates, cx| updates.set_checks(checks, cx));
+        if let Some(page) = self.settings_page() {
+            page.update(cx, |page, cx| page.take(settings, cx));
+        }
+    }
+
+    /// [`Updates::look_at_channel`].
+    pub fn look_at_channel(&self, cx: &mut Context<Self>) -> Task<()> {
+        self.updates
+            .update(cx, |updates, cx| updates.look_at_channel(cx))
     }
 
     /// Opens the page of a piece, over the list it was asked from.
@@ -705,8 +751,10 @@ mod tests {
     use crate::settings::testing::hold_writes;
     use crate::shelf::Shelf;
     use crate::touch::Touch;
+    use crate::update::Here;
+    use crate::update::testing::Fake;
     use crate::updates::Updates;
-    use crate::{config, effects, paths, theme};
+    use crate::{appearance, config, effects, paths, settings_watch, theme};
 
     /// The window on its home screen, on a library with nothing in it, as high as its pages: their
     /// ends are reached without scrolling.
@@ -738,6 +786,18 @@ mod tests {
         ports: Arc<FakePorts>,
         cx: &'a mut TestAppContext,
     ) -> (Entity<Screens>, &'a mut VisualTestContext) {
+        // Nothing of the player's is read or written.
+        screens_of(world, ports, None, Folders::default(), cx)
+    }
+
+    /// The same, of this build, the settings kept in these folders, watched if there are any.
+    fn screens_of<'a>(
+        world: &World,
+        ports: Arc<FakePorts>,
+        here: Option<Here>,
+        folders: Folders,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Screens>, &'a mut VisualTestContext) {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
@@ -745,12 +805,16 @@ mod tests {
         let (library, store) = (world.library().clone(), world.store().clone());
         let repositories = world.repositories.clone();
         let shelf = cx.new(|cx| Shelf::with(Some(library), Some(repositories), Some(store), cx));
-        let updates = cx.new(|cx| Updates::new(None, None, false, cx));
+        let config = folders.config.clone();
+        let updates = cx.new(|cx| Updates::new(here, config, false, cx));
         let midi_in = MidiIn::start(ports.clone(), || None);
+        let input = settings_watch::Input::default();
+        input.set(None);
+        cx.update(|cx| cx.set_global(input));
         let (screens, cx) = cx.add_window_view(|window, cx| {
             let mut screens = Screens::with(shelf, updates, ports, midi_in, window, cx);
-            // Nothing of the player's is read or written.
-            screens.folders = Folders::default();
+            screens.folders = folders;
+            settings_watch::start(&screens.folders, cx);
             screens
         });
         cx.simulate_resize(size(px(1_100.), px(4_000.)));
@@ -1384,6 +1448,263 @@ mod tests {
         assert_eq!(shows(cx), "play-back");
         let ready = cx.update(|window, _| window.try_find("transport-play").is_some());
         assert!(ready, "the piece waits for a write that failed");
+    }
+
+    /// The folders of the settings of a test, in `folder`.
+    fn folders_in(folder: &std::path::Path) -> Folders {
+        Folders {
+            config: Some(folder.join("config")),
+            data: Some(folder.join("data")),
+            state: Some(folder.join("state")),
+        }
+    }
+
+    /// The window with its settings in `folder`, once it has looked at them: what is written there from
+    /// then on is changed elsewhere, as by a command in a terminal.
+    fn watching<'a>(
+        world: &World,
+        folder: &std::path::Path,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Screens>, &'a mut VisualTestContext) {
+        let ports = Arc::new(FakePorts::new(&[], &[]));
+        let (screens, cx) = screens_of(world, ports, None, folders_in(folder), cx);
+        a_look(cx);
+        (screens, cx)
+    }
+
+    /// The time of one look at the files.
+    fn a_look(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.executor().advance_clock(settings_watch::EVERY);
+        cx.run_until_parked();
+    }
+
+    /// Whether "Light and sparks" is on in the window.
+    fn lit(cx: &mut VisualTestContext) -> bool {
+        cx.update(|_, cx| effects::current(cx)).on()
+    }
+
+    /// The colours the window shows, as they are kept.
+    fn shows_shade(cx: &mut VisualTestContext, shade: appearance::Shade) -> bool {
+        let kept = appearance::Kept {
+            shade,
+            ..appearance::Kept::default()
+        };
+        cx.update(|_, cx| gpui_design_system::appearance::shown(cx)) == kept.appearance()
+    }
+
+    /// What the settings' page has, shown or under another.
+    fn on_the_page(screens: &Entity<Screens>, cx: &VisualTestContext) -> config::Settings {
+        screens.read_with(cx, |screens, cx| {
+            let page = screens.settings_page().expect("the settings are open");
+            page.read(cx).settings().clone()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn what_is_changed_elsewhere_is_used_without_a_restart(cx: &mut TestAppContext) {
+        const STAGE: &str = "Stage Keys MIDI 1 40:0";
+        const OLD: &str = "Old Keys MIDI 1 44:0";
+        let (world, folder) = (World::new(), tempfile::tempdir().unwrap());
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let folders = folders_in(folder.path());
+        let (config, state) = (folders.config.clone(), folders.state.clone());
+        let (config, state) = (config.unwrap(), state.unwrap());
+        let ports = Arc::new(FakePorts::new(&[], &[STAGE, OLD]));
+        let (screens, cx) = screens_of(&world, ports.clone(), Some(fake.here()), folders, cx);
+        // MIDI in connects on a thread of its own.
+        let listens_to = |wanted: &[&str], connections: u32| {
+            let started = Instant::now();
+            while ports.listened() != wanted || ports.input_connections() != connections {
+                let now = (ports.listened(), ports.input_connections());
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "{now:?} are listened to, not {wanted:?}, connected {connections} times"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        listens_to(&[STAGE, OLD], 2);
+        click_settled(cx, "home-settings");
+        a_look(cx);
+        let updates = screens.read_with(cx, |screens, _| screens.updates.clone());
+        assert!(lit(cx) && updates.read_with(cx, |updates, _| updates.checks()));
+
+        config::change(&config, None, |it| {
+            it.midi_in = Some("Stage Keys MIDI 1".into());
+            it.effects = it.effects.switched(false);
+            it.check_updates = false;
+            it.hands = false;
+        })
+        .unwrap();
+        appearance::change(&state, |it| it.shade = appearance::Shade::Light).unwrap();
+        fake.here().follow("beta").unwrap();
+        a_look(cx);
+        assert!(!lit(cx), "the effects are those of before");
+        let checks = updates.read_with(cx, |updates, _| updates.checks());
+        assert!(!checks, "new versions are looked for still");
+        let channel = updates.read_with(cx, |updates, _| updates.following().cloned());
+        assert_eq!(channel.unwrap().channel, "beta");
+        assert!(
+            shows_shade(cx, appearance::Shade::Light),
+            "the colours are those of before"
+        );
+        assert_eq!(on_the_page(&screens, cx), config::read(&config).unwrap());
+        listens_to(&[STAGE], 3);
+
+        // Something else is changed: the keyboard is not connected to again, but for the choice below.
+        config::change(&config, None, |it| it.touch = Touch::Heavy).unwrap();
+        a_look(cx);
+        assert_eq!(on_the_page(&screens, cx).touch, Touch::Heavy);
+        screens.read_with(cx, |screens, _| {
+            screens.midi_in.choose(Some("Old Keys MIDI 1".into()));
+        });
+        listens_to(&[OLD], 4);
+    }
+
+    #[gpui_kit::test]
+    fn the_settings_under_another_page_have_what_was_changed_elsewhere(cx: &mut TestAppContext) {
+        let (world, folder) = (World::new(), tempfile::tempdir().unwrap());
+        let config = folder.path().join("config");
+        let (screens, cx) = watching(&world, folder.path(), cx);
+        click_settled(cx, "home-settings");
+        click_settled(cx, "settings-about");
+        assert_eq!(page_shown(cx), "about-back");
+        config::change(&config, None, |it| it.touch = Touch::Heavy).unwrap();
+        a_look(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(page_shown(cx), "settings-back");
+        assert_eq!(on_the_page(&screens, cx).touch, Touch::Heavy);
+    }
+
+    #[gpui_kit::test]
+    fn a_choice_on_its_way_to_the_file_is_not_undone_by_a_look(cx: &mut TestAppContext) {
+        let (world, folder) = (World::new(), tempfile::tempdir().unwrap());
+        let config = folder.path().join("config");
+        let (screens, cx) = watching(&world, folder.path(), cx);
+        click_settled(cx, "home-settings");
+        let hold = cx.update(|_, cx| hold_writes(cx));
+        click(cx, "settings-key-names");
+        config::change(&config, None, |it| it.latency_ms = 12).unwrap();
+        a_look(cx);
+        assert!(
+            !on_the_page(&screens, cx).key_names,
+            "what he chose is undone"
+        );
+        drop(hold);
+        a_look(cx);
+        let now = on_the_page(&screens, cx);
+        assert_eq!((now.key_names, now.latency_ms), (false, 12));
+        assert_eq!(config::read(&config).unwrap(), now);
+    }
+
+    #[gpui_kit::test]
+    fn a_choice_made_during_a_look_is_not_undone_by_it(cx: &mut TestAppContext) {
+        let (world, folder) = (World::new(), tempfile::tempdir().unwrap());
+        let config = folder.path().join("config");
+        let (_, cx) = watching(&world, folder.path(), cx);
+        click_settled(cx, "home-settings");
+        let first = cx.update(|_, cx| hold_writes(cx));
+        click(cx, "settings-key-names");
+        // The look waits for that write, and will read the file before the next one is made.
+        a_look(cx);
+        let second = cx.update(|_, cx| hold_writes(cx));
+        click(cx, "settings-effects");
+        assert!(!lit(cx));
+        drop(first);
+        cx.run_until_parked();
+        let between = config::read(&config).unwrap();
+        assert_eq!((between.key_names, between.effects.on()), (false, true));
+        assert!(!lit(cx), "what he just chose is undone");
+        drop(second);
+        a_look(cx);
+        assert!(!lit(cx) && !config::read(&config).unwrap().effects.on());
+    }
+
+    #[gpui_kit::test]
+    fn a_choice_that_could_not_be_kept_stays_in_the_window(cx: &mut TestAppContext) {
+        let (world, folder) = (World::new(), tempfile::tempdir().unwrap());
+        let config = folder.path().join("config");
+        let (_, cx) = watching(&world, folder.path(), cx);
+        click_settled(cx, "home-settings");
+        // A folder stands where the settings are written first.
+        let taken = format!("settings.json.{}.tmp", std::process::id());
+        std::fs::create_dir_all(config.join(taken)).unwrap();
+        click(cx, "settings-effects");
+        a_look(cx);
+        assert!(config::read(&config).unwrap().effects.on(), "it was kept");
+        assert!(!lit(cx), "what he chose is undone");
+    }
+
+    #[gpui_kit::test]
+    fn a_file_that_cannot_be_read_changes_nothing_in_the_window(cx: &mut TestAppContext) {
+        let (world, folder) = (World::new(), tempfile::tempdir().unwrap());
+        let (config, state) = (folder.path().join("config"), folder.path().join("state"));
+        let (_, cx) = watching(&world, folder.path(), cx);
+        config::change(&config, None, |it| it.effects = it.effects.switched(false)).unwrap();
+        appearance::change(&state, |it| it.shade = appearance::Shade::Light).unwrap();
+        a_look(cx);
+        assert!(!lit(cx) && shows_shade(cx, appearance::Shade::Light));
+        std::fs::write(config::file(&config), "not settings").unwrap();
+        std::fs::write(appearance::file(&state), "no colours").unwrap();
+        a_look(cx);
+        assert!(!lit(cx), "the defaults are used");
+        assert!(
+            shows_shade(cx, appearance::Shade::Light),
+            "the default colours are used"
+        );
+        // Repaired, it is used again.
+        std::fs::write(config::file(&config), "{}").unwrap();
+        a_look(cx);
+        assert!(lit(cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_settings_changed_elsewhere_wait_for_the_piece_on_screen(cx: &mut TestAppContext) {
+        if !at_home("the_settings_changed_elsewhere_wait_for_the_piece_on_screen") {
+            return;
+        }
+        let world = World::new();
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let file = file.join("tests/fixtures/a-tune.mid");
+        let piece = world.library().import(&file).unwrap();
+        world.library().mark_played(&piece.id, 1).unwrap();
+        let (config, state) = (paths::config().unwrap(), paths::state().unwrap());
+        let ports = Arc::new(FakePorts::new(&[], &[]));
+        let (_, cx) = screens_of(&world, ports, None, Folders::own(), cx);
+        a_look(cx);
+        assert!(lit(cx));
+        let switch = |on| {
+            config::change(&config, None, |it| it.effects = it.effects.switched(on)).unwrap();
+        };
+
+        click(cx, "home-main");
+        assert_eq!(shows(cx), "play-back");
+        switch(false);
+        appearance::change(&state, |it| it.shade = appearance::Shade::Light).unwrap();
+        a_look(cx);
+        assert!(lit(cx), "they change under the piece");
+        assert!(
+            shows_shade(cx, appearance::Shade::Light),
+            "the colours wait for it"
+        );
+        // Another page covers it.
+        click(cx, "play-connect");
+        assert_eq!(shows(cx), "connect-back");
+        a_look(cx);
+        assert!(!lit(cx), "they wait for a piece that is covered");
+
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "play-back");
+        switch(true);
+        a_look(cx);
+        assert!(!lit(cx), "they change under the piece");
+        // It is left.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "home-settings");
+        a_look(cx);
+        assert!(lit(cx), "they wait for a piece that is left");
     }
 
     #[gpui_kit::test]

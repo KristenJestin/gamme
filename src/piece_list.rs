@@ -204,8 +204,16 @@ pub fn places(shelf: &Shelf) -> (Lists, usize) {
     (lists, count)
 }
 
+/// Those of a list that are missing or changed: what keeping it on this computer downloads.
+pub fn to_keep(items: &[Item]) -> impl Iterator<Item = &Row> {
+    items.iter().filter_map(|item| match item {
+        Item::Row(row) if !matches!(row.stand, Stand::Here(_)) => Some(row),
+        _ => None,
+    })
+}
+
 /// The place of a level.
-fn place(level: u8) -> usize {
+pub fn place(level: u8) -> usize {
     usize::from(level.clamp(1, LEVELS)) - 1
 }
 
