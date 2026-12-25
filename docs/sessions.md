@@ -93,25 +93,27 @@ A key struck, or a note missed. When a key is let go is not kept.
 
 ### `run`
 
-The piece was played to its end: that run is over. It is in the file of its last notes.
+The piece was played to its end: that run is over. It is in the file that was written then, that of its
+last notes unless the piece went on after half an hour of pause without any.
 
 | Key | What it is |
 |---|---|
 | `run` | Which one, as the notes have it |
 | `ended` | When, in **seconds** since the epoch: the run that `gamme progress show` gives with that `ended` (there in ms) |
 
-One that the player stopped midway has no such line, nor has any of an older Gamme.
+One that the player stopped midway has no such line, nor has what is played while the practice ladder
+leads, nor any run of an older Gamme.
 
 ### `end`
 
 The session is over, and nothing comes after it: the piece was left, or another session follows. `at` is
 when it was closed, which may be long after the last thing played.
 
-A file without it was **cut** (a crash, a power cut, a disk that took no more), but only when all three are
-true:
+A file without it was **cut** (a crash, a power cut, Gamme stopped by the system or before a slow disk was
+done), but only when all three are true:
 
 - its first line has `"ends": true`: an older Gamme marked no end;
-- it is not being written: none holds its lock;
+- it is not being written: none holds its lock (where files cannot be locked, that says nothing);
 - it was read after that was known: it may have been closed just before.
 
 ## Reading

@@ -922,14 +922,17 @@ struct State {
 
 /// What a session says once it is known whether it is still recorded, `read` just before: its window may
 /// have ended it in between, and its mark would seem to miss. It is read `again` then, and nothing
-/// more is written of it.
+/// more is written of it. When it cannot be (it was erased), nothing is said of its end.
 fn settled(
     read: Result<Session, Unread>,
     recording: Option<bool>,
     again: impl FnOnce() -> Result<Session, Unread>,
 ) -> Result<Session, Unread> {
     match read {
-        Ok(read) if read.was_closed(recording) == Some(false) => again().or(Ok(read)),
+        Ok(read) if read.was_closed(recording) == Some(false) => again().or(Ok(Session {
+            ends: false,
+            ..read
+        })),
         read => read,
     }
 }
@@ -997,6 +1000,7 @@ impl Recorded {
             from,
             to,
             runs: runs.map(|(_, ended)| *ended).collect(),
+            says_all: self.state().closed == Some(true),
         })
     }
 }
@@ -1807,7 +1811,8 @@ mod tests {
         }
         // Erased since: what was read of it is given.
         let gone = || Err(io::Error::from(io::ErrorKind::NotFound).into());
-        assert!(settled(Ok(read(None)), Some(false), gone).is_ok());
+        let kept = settled(Ok(read(None)), Some(false), gone).unwrap();
+        assert_eq!(kept.was_closed(Some(false)), None);
     }
 
     #[test]

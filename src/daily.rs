@@ -16,7 +16,7 @@
 //!   a day is the one it had, so that a tick stays when the goal changes. `"reached": {"10":
 //!   1767200600000}`, in a day, is when each goal it had was reached, in ms since the epoch: the first
 //!   time, or when it was chosen, that much being played. One reached without its time being known (by an
-//!   older Gamme, which writes this back as it was, or by times saved late) has none. What cannot be read is put
+//!   older Gamme, which writes this back as it was, or by times saved late) has none, or `null`. What cannot be read is put
 //!   aside before it is replaced, the keys not known here are written back, and a file of a newer
 //!   format is shown but never written, as for a piece's progress.
 //! - **Two windows** hear the same keyboard: `recent`, the times counted in the last day (in ms since
@@ -197,11 +197,13 @@ impl Played {
         at.as_u64().filter(|_| self.reached())
     }
 
-    /// Its goal was reached at `at`, in ms since the epoch: the first time is kept.
-    fn reach(&mut self, at: i64) {
+    /// Its goal was reached at `at`, in ms since the epoch, or at a moment not known: the first time is
+    /// kept, known or not.
+    fn reach(&mut self, at: Option<i64>) {
         let reached = self.extra.entry(REACHED).or_insert_with(|| json!({}));
         // What another version has there stays.
-        if let (Value::Object(reached), Ok(at)) = (reached, u64::try_from(at)) {
+        if let Value::Object(reached) = reached {
+            let at = at.and_then(|at| u64::try_from(at).ok());
             reached.entry(self.goal.to_string()).or_insert(at.into());
         }
     }
@@ -395,9 +397,13 @@ impl Record {
                     self.refused = true;
                 } else if let Some(played) = self.days.get_mut(&day) {
                     let was_reached = played.reached();
+                    if was_reached && played.goal != minutes {
+                        // Chosen again, it was reached before, though not known when.
+                        played.reach(None);
+                    }
                     played.goal = minutes;
                     if played.reached() && !was_reached {
-                        played.reach(now + set);
+                        played.reach(Some(now + set));
                     }
                 }
             }
@@ -422,7 +428,7 @@ impl Record {
                 if played.reached() && !was_reached && is_last {
                     let over = played.ms - u64::from(played.goal) * MINUTE;
                     if let Some(at) = back_from_the_end(&self.recent, over) {
-                        played.reach(at + set);
+                        played.reach(Some(at + set));
                     }
                 }
             }
@@ -1819,6 +1825,21 @@ mod tests {
         let record = change(&store, &[played(0..2)], now).unwrap();
         assert!(record.days[&today].reached());
         assert_eq!(record.days[&today].reached_at(), None);
+        // Nor does it get one from a goal set higher, then back.
+        let goal = |minutes| Change::Goal {
+            minutes,
+            day: today,
+        };
+        let record = change(&store, &[goal(5)], now).unwrap();
+        assert_eq!(record.days[&today].reached_at(), None);
+        change(&store, &[goal(20)], now).unwrap();
+        let record = change(&store, &[goal(5)], now).unwrap();
+        assert!(record.days[&today].reached());
+        assert_eq!(
+            record.days[&today].reached_at(),
+            None,
+            "it was reached before"
+        );
     }
 
     #[test]
