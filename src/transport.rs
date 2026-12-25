@@ -1640,6 +1640,11 @@ pub mod testing {
         now + HELD_FOR.get()
     }
 
+    /// No key is held yet: a test before this one may have run on the same thread.
+    pub fn hold_nothing() {
+        HELD_FOR.set(Duration::ZERO);
+    }
+
     /// The keys down are held `ms` more.
     pub fn hold_for(ms: u64) {
         HELD_FOR.set(HELD_FOR.get() + Duration::from_millis(ms));
@@ -1730,6 +1735,7 @@ mod tests {
             measure: (on_ms / 2_000.) as u32,
             element: None,
         };
+        testing::hold_nothing();
         let notes = vec![note(60, 0.), note(62, 2_000.)];
         let timeline = Timeline::new(notes, vec![0., 2_000.], 4_000.);
         let (view, cx) = transport_playing(cx, Arc::new(Nothing), timeline);
