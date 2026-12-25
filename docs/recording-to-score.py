@@ -1,7 +1,7 @@
 """The measures of docs/recording-to-score.md, to run again (never on a computer in use: it is heavy).
 
   prepare WORK            the recordings: free ones fetched, easy pieces of pieces/ played by a program
-  transcribe MODEL WORK   audio to notes: basicpitch, bytedance or transkun
+  transcribe MODEL WORK   audio to notes: basicpitch, bytedance, transkun or rubato (its score too)
   score WORK              notes to MusicXML, by simple rules written here (beats heard by beat_this)
   measure WORK            both compared with the right scores, as tables
   levels WORK             the difficulty of docs/pdmx.md, section 3, computed again
@@ -42,9 +42,18 @@ PLAYED = {
     "schumann-wild-horseman": 150,
     "burgmuller-arabesque": 120,
 }
+# Made up here, so that no model learnt them: metre, sharps, minor, left hand, quarter notes a minute.
+MADE_UP = {
+    "invented-1": ("4/4", 0, False, "held", 96),
+    "invented-2": ("3/4", 1, False, "waltz", 120),
+    "invented-3": ("4/4", -1, False, "alberti", 108),
+    "invented-4": ("6/8", 2, False, "rocking", 99),
+    "invented-5": ("2/4", 0, True, "held", 80),
+    "invented-6": ("4/4", -2, False, "broken", 100),
+}
 # Heard again as through a telephone in a room.
 POOR = ["bach-bwv-846-prelude", "petzold-minuet-g"]
-MODELS = ["basicpitch", "bytedance", "transkun"]
+MODELS = ["basicpitch", "bytedance", "transkun", "rubato"]
 
 
 def read_score(path):
@@ -80,6 +89,76 @@ def read_score(path):
             notes[round(on, 3), note["pitch"]] = note
     notes = sorted(notes.values(), key=lambda n: (n["on"], n["pitch"]))
     return dict(notes=notes, bars=bars, metre=f"{beats}/{unit}", key=keys[0] if keys else 0)
+
+
+def right_score(piece, work):
+    return work / f"invented/{piece}.musicxml" if piece in MADE_UP else Path(f"pieces/scores/{piece}.mxl")
+
+
+def engrave(hands, metre, sharps, out):
+    """MusicXML of two hands, each {start: (pitches, end)} in quarter notes from the first bar."""
+    import music21 as m21
+
+    bar = m21.meter.TimeSignature(metre).barDuration.quarterLength
+    length = int(np.ceil(max(float(end) for hand in hands for _, end in hand.values()) / bar - 1e-6)) * bar
+    staves = []
+    for clef, hand in zip((m21.clef.TrebleClef(), m21.clef.BassClef()), hands):
+        staff = m21.stream.PartStaff()
+        for first in (clef, m21.key.KeySignature(sharps), m21.meter.TimeSignature(metre)):
+            staff.insert(0, first)
+        for on, (pitches, end) in sorted(hand.items()):
+            chord = m21.note.Note(pitches[0]) if len(pitches) == 1 else m21.chord.Chord(pitches)
+            chord.quarterLength = end - on
+            staff.insert(on, chord)
+        staff.makeRests(refStreamOrTimeRange=(0, length), fillGaps=True, inPlace=True)
+        staves.append(staff.makeNotation())
+    whole = m21.stream.Score(staves)
+    whole.insert(0, m21.layout.StaffGroup(staves, symbol="brace"))
+    whole.write("musicxml", str(out))
+
+
+def invent(seed, metre, sharps, minor, left, out):
+    """A beginner's piece of 16 bars: a tune by steps over the plainest chords, in phrases that come back."""
+    import music21 as m21
+
+    rng = np.random.default_rng(100 + seed)
+    scale = m21.key.KeySignature(sharps).asKey("minor" if minor else "major")
+    note = lambda step, octave: m21.pitch.Pitch(scale.pitchFromDegree(step % 7 + 1).name + str(octave + step // 7))
+    tonic = scale.tonic.pitchClass
+    low, high = (3 if tonic < 6 else 2), (5 if tonic < 6 else 4)
+    F = Fraction
+    bar, tunes = {
+        "4/4": (4, [[1, 1, 1, 1], [1, 1, 2], [F(3, 2), F(1, 2), 1, 1], [F(1, 2)] * 4 + [1, 1], [2, 1, F(1, 2), F(1, 2)]]),
+        "3/4": (3, [[1, 1, 1], [2, 1], [F(1, 2), F(1, 2), 1, 1], [F(3, 2), F(1, 2), 1]]),
+        "2/4": (2, [[1, 1], [F(1, 2)] * 4, [F(1, 4), F(1, 4), F(1, 2), 1], [F(3, 4), F(1, 4), 1]]),
+        "6/8": (3, [[F(3, 2), F(3, 2)], [1, F(1, 2)] * 2, [F(1, 2)] * 3 + [F(3, 2)], [1, F(1, 2), F(3, 2)]]),
+    }[metre]
+    lefts = {
+        "held": [(0, bar, (0, 2, 4))],
+        "waltz": [(0, 1, (0,)), (1, 1, (2, 4)), (2, 1, (2, 4))],
+        "alberti": [(F(i, 2), F(1, 2), (s,)) for i, s in enumerate((0, 4, 2, 4) * 2)],
+        "rocking": [(F(i, 2), F(1, 2), (s,)) for i, s in enumerate((0, 2, 4) * 2)],
+        "broken": [(i, 1, (s,)) for i, s in enumerate((0, 2, 4, 2))],
+    }[left]
+    chords = [0, 3, 4, 0, 5, 3, 4, 4, 0, 3, 4, 0, 3, 4, 0, 0]
+    rhythms = [tunes[i] for i in rng.integers(len(tunes), size=3)]
+    right_hand, left_hand, at = {}, {}, int(rng.integers(0, 5))
+    for b, root in enumerate(chords):
+        if b == 15:
+            right_hand[F(b * bar)] = ([note(0, high)], F((b + 1) * bar))
+            left_hand[F(b * bar)] = ([note(s, low) for s in (0, 2, 4)], F((b + 1) * bar))
+            break
+        for start, long, steps in lefts:
+            left_hand[F(b * bar) + start] = ([note(root % 7 - (7 if root > 3 else 0) + s, low) for s in steps], F(b * bar) + start + long)
+        on = F(b * bar)
+        for i, long in enumerate(rhythms[[0, 1, 0, 2][b % 4]]):
+            at += int(rng.choice([-2, -1, -1, 1, 1, 2]))
+            at = min(max(at, -1), 8)
+            if i == 0:  # a note of the chord on the first beat
+                at = min((s for s in range(-1, 9) if (s - root) % 7 in (0, 2, 4)), key=lambda s: abs(s - at))
+            right_hand[on] = ([note(at, high)], on + long)
+            on += long
+    engrave((right_hand, left_hand), metre, sharps, out)
 
 
 def write_midi(notes, path):
@@ -123,8 +202,11 @@ def prepare(work):
     for piece, address in REAL.items():
         urllib.request.urlretrieve(ARCHIVE + urllib.parse.quote(address), work / "raw.flac")
         subprocess.run([*ffmpeg, work / "raw.flac", "-ac", "1", "-ar", "44100", work / f"audio/{piece}.wav"], check=True)
-    for seed, (piece, bpm) in enumerate(PLAYED.items()):
-        write_midi(play(read_score(f"pieces/scores/{piece}.mxl"), bpm, seed), work / f"truth/{piece}.mid")
+    (work / "invented").mkdir(exist_ok=True)
+    for seed, (piece, (metre, sharps, minor, left, _)) in enumerate(MADE_UP.items()):
+        invent(seed, metre, sharps, minor, left, right_score(piece, work))
+    for seed, (piece, bpm) in enumerate({**PLAYED, **{piece: made[-1] for piece, made in MADE_UP.items()}}.items()):
+        write_midi(play(read_score(right_score(piece, work)), bpm, seed), work / f"truth/{piece}.mid")
         subprocess.run(["fluidsynth", "-ni", "-g", "0.7", "-r", "44100", "-F", work / "raw.wav",
                         next(work.glob("**/*.sf2")), work / f"truth/{piece}.mid"], check=True)
         subprocess.run([*ffmpeg, work / "raw.wav", "-ac", "1", work / f"audio/{piece}.wav"], check=True)
@@ -154,6 +236,25 @@ def transcribe(model, work):
         def run(wav):
             found = net.transcribe(librosa.load(wav, sr=16000)[0], None)["est_note_events"]
             return [(n["onset_time"], n["offset_time"], n["midi_note"], n["velocity"]) for n in found]
+    elif model == "rubato":
+        from rubato import Rubato
+        from rubato.convert import convert_file
+
+        net = Rubato.load(str(work / "rubato.ckpt"), device="cpu")
+        (work / "scores").mkdir(exist_ok=True)
+
+        def run(wav):
+            for mode, out in (("score", work / f"scores/{wav.stem}.audio.rubato.musicxml"), ("midi", work / "rubato/raw.mid")):
+                started = time.time()
+                text = work / f"rubato/{wav.stem}.{mode}.txt"
+                text.write_text(net.transcribe_file(str(wav), mode=mode) + "\n")
+                print(wav.stem, mode, round(time.time() - started, 1), "s", flush=True)
+                said.setdefault("by mode", {}).setdefault(mode, []).append(time.time() - started)
+                try:
+                    convert_file(str(text), str(out), mode)
+                except Exception as error:
+                    print("not converted", out, repr(error)[:300])
+            return read_midi(out)
     else:
         import moduleconf
         import torch
@@ -178,6 +279,7 @@ def transcribe(model, work):
         notes = run(wav)
         said[wav.stem] = [time.time() - began, soundfile.info(wav).duration]
         write_midi(notes, work / model / f"{wav.stem}.mid")
+        print(wav.stem, len(notes), "notes", said[wav.stem], flush=True)
     said["memory"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     (work / model / "time.json").write_text(json.dumps(said))
 
@@ -254,12 +356,8 @@ def to_score(notes, beats, downbeats, out, hands=None):
     spelt = pt.musicanalysis.estimate_spelling(table)
     names = {(on, p): (s["step"], int(s["alter"]), int(s["octave"])) for (on, p), s in zip(sorted(flat), spelt)}
     length = int(np.ceil(max(float(max(hand)) if hand else 0 for hand in held) / metre + 1e-6)) * metre
-    staves = []
-    for hand in held:
-        staff = m21.stream.PartStaff()
-        staff.insert(0, m21.clef.BassClef() if hand is held[1] else m21.clef.TrebleClef())
-        staff.insert(0, m21.key.KeySignature(key.sharps))
-        staff.insert(0, m21.meter.TimeSignature(f"{metre}/4"))
+    written = ({}, {})
+    for hand, lines in zip(held, written):
         order = sorted(hand)
         for on, after in zip(order, [*order[1:], Fraction(length)]):
             ends = max(snap(max(hand[on].values()), 4), on + Fraction(1, 4))
@@ -268,14 +366,8 @@ def to_score(notes, beats, downbeats, out, hands=None):
             for p in sorted(hand[on]):
                 step, alter, octave = names[float(on), p]
                 pitches.append(m21.pitch.Pitch(step=step, octave=octave, accidental=alter))
-            chord = m21.note.Note(pitches[0]) if len(pitches) == 1 else m21.chord.Chord(pitches)
-            chord.quarterLength = end - on
-            staff.insert(on, chord)
-        staff.makeRests(refStreamOrTimeRange=(0, length), fillGaps=True, inPlace=True)
-        staves.append(staff.makeNotation())
-    whole = m21.stream.Score(staves)
-    whole.insert(0, m21.layout.StaffGroup(staves, symbol="brace"))
-    whole.write("musicxml", str(out))
+            lines[on] = (pitches, end)
+    engrave(written, f"{metre}/4", key.sharps, out)
 
 
 def score(work):
@@ -293,7 +385,7 @@ def score(work):
         heard[wav.stem] = [list(map(float, x)) for x in listen(str(wav))]
     print("beats heard in", round(time.time() - began), "s")
     (work / "beats.json").write_text(json.dumps(heard))
-    for source in ["truth", *MODELS]:
+    for source in ["truth", *MODELS[:3]]:
         for midi in sorted((work / source).glob("*.mid")):
             notes = [tuple(map(float, n[:2])) + (int(n[2]), int(n[3])) for n in read_midi(midi)]
             by_model = None
@@ -396,10 +488,12 @@ def compare(right, made):
 
 
 def measure(work):
-    rights = {piece: read_score(f"pieces/scores/{piece}.mxl") for piece in [*REAL, *PLAYED]}
+    rights = {piece: read_score(right_score(piece, work)) for piece in [*REAL, *PLAYED, *MADE_UP]}
     print("\n## Speed\n\n| Model | Loading, s | Memory, MB | Seconds of work for one of music |\n|---|---:|---:|---|")
     for model in MODELS:
         said = json.loads((work / model / "time.json").read_text())
+        if "by mode" in said:
+            print(model, {mode: round(sum(s) / sum(v[1] for v in said.values() if isinstance(v, list)), 2) for mode, s in said["by mode"].items()})
         rates = [v[0] / v[1] for v in said.values() if isinstance(v, list)]
         print(f"| {model} | {said['load']:.1f} | {said['memory']:.0f} | {min(rates):.2f} to {max(rates):.2f}, mean {np.mean(rates):.2f} |")
     print("\n## Notes\n\n| Recording | Model | Notes in the score | Found | Missed | Added | F1 | Added, not an octave or a fifth over a true one | F1 against the notes played |\n|---|---|---:|---:|---:|---:|---:|---:|---:|")
@@ -412,7 +506,7 @@ def measure(work):
             hit, spare = len(pairs), [found[j] for j in set(range(len(found))) - set(pairs.values())]
             real = lambda n: not any(abs(n[0] - t) < 0.1 and n[1] - p in (12, 19, 24, 28, 31) for t, p in found)
             line = f"{2 * hit / (len(right) + len(found)):.3f} | {sum(map(real, spare))} | "
-            if piece in PLAYED:
+            if piece not in REAL:
                 played = [(n[0], n[2]) for n in read_midi(work / "truth" / f"{piece}.mid")]
                 near = sorted((abs(t - u), i, j) for i, (t, p) in enumerate(played) for j, (u, q) in enumerate(found) if p == q and abs(t - u) <= 0.05)
                 left, there = set(), set()
@@ -480,10 +574,11 @@ def levels(work):
     for path in sorted((work / "scores").glob("*.musicxml")):
         piece = path.name.split(".")[0]
         # The speed it was played at, so that only the notes and their writing differ.
-        right = level(f"pieces/scores/{piece}.mxl")
+        bpm = PLAYED.get(piece) or MADE_UP.get(piece, [None])[-1]
+        right = level(right_score(piece, work), bpm)
         try:
-            got = level(path)
-            print(f"| {path.name} | {listed[piece]} | {right[0]} | {got[0]} | {right[1]:.2f} | {got[1]:.2f} |")
+            got = level(path, bpm)
+            print(f"| {path.name} | {listed.get(piece, 'none')} | {right[0]} | {got[0]} | {right[1]:.2f} | {got[1]:.2f} |")
         except Exception as error:
             print(f"| {path.name} | failed: {repr(error)[:80]} |")
 

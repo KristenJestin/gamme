@@ -5,75 +5,120 @@ permissions:
 concurrency:
   group: study-${{ github.ref }}
   cancel-in-progress: true
+env:
+  PIP_QUIET: 1
+  TORCH_INDEX: https://download.pytorch.org/whl/cpu
 jobs:
-  measure:
+  prepare:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+        with: { persist-credentials: false }
       - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Tools
-        run: |
+        with: { python-version: "3.11" }
+      - run: |
           sudo apt-get update -q
-          sudo apt-get install -yq ffmpeg fluidsynth p7zip-full xvfb libopengl0 libegl1 libjack-jackd2-0 libpulse0 libnss3 libxcb-cursor0 libxkbcommon-x11-0 >/dev/null
-          lscpu | grep -E 'Model name|^CPU\(s\)'; free -h
-          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-          pip install -q "numpy<2" "setuptools<80" transkun piano_transcription_inference beat-this onnxruntime onnx soundfile librosa pretty_midi mido partitura music21 resampy mir_eval scikit-learn torchlibrosa
-          pip install -q --no-deps basic-pitch
-          git clone -q --depth 1 https://github.com/cheriell/PM2S "$RUNNER_TEMP/pm2s"
-          pip list 2>/dev/null | grep -iE 'torch|transkun|basic|piano|beat|onnx|partitura|music21|numpy'
-      - name: Recordings
-        run: |
+          sudo apt-get install -yq ffmpeg fluidsynth p7zip-full >/dev/null
+          pip install "numpy<2" partitura music21 pretty_midi "setuptools<80"
           mkdir -p work/sf && cd work/sf
           curl -fsSLO https://freepats.zenvoid.org/Piano/UprightPianoKW/UprightPianoKW-small-SF2-20190703.7z
           7z x -y *.7z >/dev/null; cd ../..
           python docs/recording-to-score.py prepare work
           ls -l work/audio work/truth
-      - name: Basic Pitch
-        if: '!cancelled()'
-        timeout-minutes: 15
-        run: python docs/recording-to-score.py transcribe basicpitch work
-      - name: ByteDance
-        if: '!cancelled()'
-        timeout-minutes: 25
-        run: python docs/recording-to-score.py transcribe bytedance work
-      - name: Transkun
-        if: '!cancelled()'
-        timeout-minutes: 25
-        run: python docs/recording-to-score.py transcribe transkun work
-      - name: Scores by rules
-        if: '!cancelled()'
-        timeout-minutes: 15
-        run: PYTHONPATH="$RUNNER_TEMP/pm2s" python docs/recording-to-score.py score work
-      - name: Scores by MuseScore
-        if: '!cancelled()'
-        timeout-minutes: 10
+          tar cf audio.tar work/audio work/truth work/invented
+      - uses: actions/upload-artifact@v4
+        with: { name: audio, path: audio.tar, retention-days: 3 }
+  transcribe:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [basicpitch, bytedance, transkun, rubato]
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: actions/download-artifact@v4
+        with: { name: audio }
+      - name: Tools
         run: |
-          cd "$RUNNER_TEMP"
+          tar xf audio.tar
+          lscpu | grep -E 'Model name|^CPU\(s\)'; free -h
+          sudo apt-get update -q; sudo apt-get install -yq ffmpeg >/dev/null
+          pip install "numpy<2" "setuptools<80" soundfile librosa pretty_midi mido
+          [ ${{ matrix.model }} = basicpitch ] || pip install torch torchaudio --index-url "$TORCH_INDEX"
+          case ${{ matrix.model }} in
+            basicpitch) pip install onnxruntime resampy mir_eval scikit-learn typing_extensions; pip install --no-deps basic-pitch ;;
+            bytedance) pip install piano_transcription_inference torchlibrosa ;;
+            transkun) pip install transkun ;;
+            rubato) pip install scipy "git+https://github.com/nctamer/rubato-transcription.git@v1.0.1"
+              curl -fsSL -o work/rubato.ckpt https://github.com/nctamer/rubato-transcription/releases/download/v1/rubato.ckpt
+              echo "131649ff95b80713bd327b63d37b2771e1175b3c1c9aa4242a783c67bf27b1fc  work/rubato.ckpt" | sha256sum -c ;;
+          esac
+          pip list 2>/dev/null | grep -iE 'torch|transkun|basic|piano|rubato|onnx|numpy'
+      - run: python docs/recording-to-score.py transcribe ${{ matrix.model }} work
+      - run: |
+          mkdir -p work/scores
+          tar cf ${{ matrix.model }}.tar work/${{ matrix.model }} work/scores
+      - uses: actions/upload-artifact@v4
+        with: { name: "notes-${{ matrix.model }}", path: "${{ matrix.model }}.tar", retention-days: 3 }
+  score:
+    needs: transcribe
+    if: '!cancelled()'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: actions/download-artifact@v4
+        with: { merge-multiple: true }
+      - name: Tools
+        run: |
+          for t in *.tar; do tar xf "$t"; done; ls work work/scores
+          sudo apt-get update -q
+          sudo apt-get install -yq ffmpeg xvfb libopengl0 libegl1 libjack-jackd2-0 libpulse0 libnss3 libxcb-cursor0 libxkbcommon-x11-0 >/dev/null
+          pip install torch torchaudio --index-url "$TORCH_INDEX"
+          pip install "numpy<2" "setuptools<80" beat-this soundfile pretty_midi mido partitura music21
+          git clone -q --depth 1 https://github.com/cheriell/PM2S "$RUNNER_TEMP/pm2s"
+          python -m venv "$RUNNER_TEMP/duet"
+          "$RUNNER_TEMP/duet/bin/pip" install torch --index-url "$TORCH_INDEX"
+          "$RUNNER_TEMP/duet/bin/pip" install git+https://github.com/wei-zeng98/DuET.git
+      - name: Rules
+        timeout-minutes: 20
+        run: PYTHONPATH="$RUNNER_TEMP/pm2s" python docs/recording-to-score.py score work
+      - name: MuseScore
+        if: '!cancelled()'
+        timeout-minutes: 12
+        run: |
+          here=$PWD; cd "$RUNNER_TEMP"
           curl -fsSLo ms https://github.com/musescore/MuseScore/releases/download/v4.7.8/MuseScore-Studio-4.7.8.261202124-x86_64.AppImage
           chmod +x ms && ./ms --appimage-extract >/dev/null
-          cd "$GITHUB_WORKSPACE"
-          for source in truth basicpitch bytedance transkun; do for f in work/$source/*.mid; do
+          cd "$here"
+          for source in truth transkun; do for f in work/$source/*.mid; do
             xvfb-run -a timeout 90 "$RUNNER_TEMP/squashfs-root/AppRun" -o "work/scores/$(basename "$f" .mid).$source.musescore.musicxml" "$f" >work/ms.log 2>&1 || { echo "failed $f"; tail -3 work/ms.log; }
+          done; done
+      - name: DuET
+        if: '!cancelled()'
+        timeout-minutes: 25
+        run: |
+          for source in truth transkun; do for f in work/$source/*.mid; do
+            name=$(basename "$f" .mid); began=$SECONDS
+            "$RUNNER_TEMP/duet/bin/duet" "$f" --device cpu -o "work/duet/$source/$name" >work/duet.log 2>&1 || { echo "failed $f"; tail -5 work/duet.log; continue; }
+            cp "work/duet/$source/$name/score.musicxml" "work/scores/$name.$source.duet.musicxml"; echo "$name $source $((SECONDS - began)) s"
           done; done
       - name: Measures
         if: '!cancelled()'
         run: |
-          python docs/recording-to-score.py measure work 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" work/measures.md
-          python docs/recording-to-score.py levels work 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" work/levels.md
+          python docs/recording-to-score.py measure work 2>work/err.log | tee work/measures.md || true
+          python docs/recording-to-score.py levels work 2>>work/err.log | tee work/levels.md || true
+          grep -A12 Traceback work/err.log | tail -30 || true
+          tar czf results.tgz work/scores work/invented work/truth work/*/*.mid work/*/time.json work/rubato/*.txt work/*.json work/*.md
       - uses: actions/upload-artifact@v4
         if: '!cancelled()'
-        with:
-          name: results
-          retention-days: 5
-          path: |
-            work/scores
-            work/truth
-            work/*/*.mid
-            work/*/time.json
-            work/*.json
-            work/*.md
+        with: { name: results, path: results.tgz, retention-days: 5 }
