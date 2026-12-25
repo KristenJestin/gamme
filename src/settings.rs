@@ -13,7 +13,8 @@
 //! the last click what was measured is kept, or nothing when too few keys came.
 //!
 //! A choice is used and kept at once, in `$XDG_CONFIG_HOME/gamme/settings.json` (`config.rs`)
-//! and, for the colours, in the state folder (`appearance.rs`). Listing the MIDI ports talks to the
+//! and, for the colours, in the state folder (`appearance.rs`). It alone is written, on what the file holds
+//! by then: what was changed elsewhere stays, and shows here (`settings_watch.rs`). Listing the MIDI ports talks to the
 //! system, so it is done off the main thread, when the page opens, when a piano comes or goes, and on
 //! "Look again".
 
@@ -32,6 +33,7 @@ use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{self, PortInfo, Ports};
 use crate::piano_here::{self, Ear};
 use crate::player::{Player, Sound};
+use crate::settings_watch::Input;
 use crate::soundfont::Font;
 use crate::spelling::NoteNames;
 use crate::touch::Touch;
@@ -52,21 +54,30 @@ const LIGHTING: Duration = Duration::from_millis(200);
 const SHORT: Pixels = px(160.);
 const LONG: Pixels = px(230.);
 
-/// The writes of the settings under way, in the order asked, each closed once it is over, whatever
-/// came of it. They outlive the page that asked for them.
+/// The writes of the settings and of the colours. They outlive the page that asked for them.
 #[derive(Default)]
-struct Writes(Vec<async_channel::Receiver<()>>);
+struct Writes {
+    /// Those under way, in the order asked, each closed once it is over, whatever came of it.
+    under_way: Vec<async_channel::Receiver<()>>,
+    /// How many were asked for since the start.
+    asked: u64,
+}
 
 impl Global for Writes {}
 
 /// Those under way now.
-fn under_way(cx: &mut App) -> Vec<async_channel::Receiver<()>> {
-    let writes = &mut cx.default_global::<Writes>().0;
+pub fn under_way(cx: &mut App) -> Vec<async_channel::Receiver<()>> {
+    let writes = &mut cx.default_global::<Writes>().under_way;
     writes.retain(|over| !over.is_closed());
     writes.clone()
 }
 
-async fn all_over(writes: Vec<async_channel::Receiver<()>>) {
+/// How many writes were asked for: another number, and something was chosen in this window since.
+pub fn asked(cx: &App) -> u64 {
+    cx.try_global::<Writes>().map_or(0, |writes| writes.asked)
+}
+
+pub async fn all_over(writes: Vec<async_channel::Receiver<()>>) {
     for over in writes {
         over.recv().await.ok();
     }
@@ -82,16 +93,19 @@ pub fn kept(cx: &mut App) -> Task<(Settings, Option<String>)> {
     })
 }
 
-/// Writes the settings of `folder` with `write`, off the main thread, once the writes asked for before
-/// are over: it finds there what they kept. A failure is said, whatever page shows by then.
-fn write(
+/// Writes in `folder` with `write`, off the main thread, once the writes asked for before are over: it
+/// finds there what they kept. A failure is told to `failed`, whatever page shows by then.
+pub fn write<T: Send + 'static>(
     folder: PathBuf,
-    write: impl FnOnce(&Path) -> std::io::Result<()> + Send + 'static,
+    write: impl FnOnce(&Path) -> std::io::Result<T> + Send + 'static,
+    failed: fn(&std::io::Error, &mut App),
     cx: &mut App,
 ) {
     let before = under_way(cx);
     let (writing, over) = async_channel::bounded::<()>(1);
-    cx.default_global::<Writes>().0.push(over);
+    let writes = cx.default_global::<Writes>();
+    writes.under_way.push(over);
+    writes.asked += 1;
     #[cfg(test)]
     let held = testing::held(cx);
     cx.spawn(async move |cx| {
@@ -106,7 +120,7 @@ fn write(
             })
             .await;
         if let Err(error) = saved {
-            cx.update(|cx| not_kept(&error, cx));
+            cx.update(|cx| failed(&error, cx));
         }
     })
     .detach();
@@ -137,12 +151,13 @@ pub fn keep_effects(folder: Option<PathBuf>, on: bool, cx: &mut App) {
         nowhere_to_keep(cx);
         return;
     };
+    // The switch alone: how strong they are may have been changed elsewhere.
     let switch = move |folder: &Path| {
-        let mut settings = config::read(folder).map_err(std::io::Error::other)?;
-        settings.effects = chosen;
-        config::save(folder, &settings)
+        config::change(folder, None, |settings| {
+            settings.effects = settings.effects.switched(on);
+        })
     };
-    write(folder, switch, cx);
+    write(folder, switch, not_kept, cx);
 }
 
 /// The hands on the keys shown or not, chosen over a piece: kept in `folder` as [`keep_effects`] keeps its
@@ -152,12 +167,9 @@ pub fn keep_hands(folder: Option<PathBuf>, shown: bool, cx: &mut App) {
         nowhere_to_keep(cx);
         return;
     };
-    let switch = move |folder: &Path| {
-        let mut settings = config::read(folder).map_err(std::io::Error::other)?;
-        settings.hands = shown;
-        config::save(folder, &settings)
-    };
-    write(folder, switch, cx);
+    let switch =
+        move |folder: &Path| config::change(folder, None, |settings| settings.hands = shown);
+    write(folder, switch, not_kept, cx);
 }
 
 /// The options of a select of ports, what each stands for, and the one chosen.
@@ -399,9 +411,20 @@ impl SettingsPage {
         }
     }
 
-    /// Reads the kept settings, off the main thread, once the writes under way are over: a change kept here
-    /// is written with all the others, as they were read. One that cannot be read is said, and the
-    /// defaults are shown.
+    /// The settings as they are kept now, changed elsewhere (`settings_watch.rs`).
+    pub fn take(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        self.settings = settings;
+        self.read = true;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Reads the kept settings, off the main thread, once the writes under way are over. Those that cannot
+    /// be read are said, and the defaults are shown.
     fn read_kept(&mut self, cx: &mut Context<Self>) {
         let Some(folder) = self.config.clone() else {
             self.read = true;
@@ -417,6 +440,10 @@ impl SettingsPage {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                // Changed elsewhere, and taken, meanwhile: what was read here is older.
+                if this.read {
+                    return;
+                }
                 match kept {
                     Ok(settings) => this.settings = settings,
                     Err(why) => {
@@ -479,7 +506,9 @@ impl SettingsPage {
     /// list.
     fn look_again(&mut self, cx: &mut Context<Self>) {
         if self.read {
-            self.midi_in.choose(self.settings.midi_in.clone());
+            let port = self.settings.midi_in.clone();
+            cx.default_global::<Input>().set(port.clone());
+            self.midi_in.choose(port);
         }
         self.look(cx);
     }
@@ -503,73 +532,68 @@ impl SettingsPage {
 
     fn choose_output(&mut self, port: Option<String>, cx: &mut Context<Self>) {
         if self.read && self.settings.midi_out != port {
-            self.settings.midi_out = port;
-            self.keep(cx);
+            self.keep(move |settings| settings.midi_out = port.clone(), cx);
         }
     }
 
     fn choose_input(&mut self, port: Option<String>, cx: &mut Context<Self>) {
         if self.read && self.settings.midi_in != port {
+            cx.default_global::<Input>().set(port.clone());
             self.midi_in.choose(port.clone());
-            self.settings.midi_in = port;
-            self.keep(cx);
+            self.keep(move |settings| settings.midi_in = port.clone(), cx);
         }
     }
 
     fn choose_piano(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.read && self.settings.piano != id {
-            self.settings.piano = id.to_owned();
-            self.keep(cx);
+            let id = id.to_owned();
+            self.keep(move |settings| settings.piano = id.clone(), cx);
         }
     }
 
     fn choose_touch(&mut self, touch: Touch, cx: &mut Context<Self>) {
         if self.read && self.settings.touch != touch {
-            self.settings.touch = touch;
-            self.keep(cx);
+            self.keep(move |settings| settings.touch = touch, cx);
         }
     }
 
     /// "Light and sparks", used at once by the piece played.
     fn choose_effects(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.read && self.settings.effects.on() != on {
-            self.settings.effects = self.settings.effects.switched(on);
+            let switch =
+                move |settings: &mut Settings| settings.effects = settings.effects.switched(on);
+            self.keep(switch, cx);
             cx.set_global(self.settings.effects);
-            self.keep(cx);
         }
     }
 
     /// The next piece opened names its notes so.
     fn choose_names(&mut self, names: NoteNames, cx: &mut Context<Self>) {
         if self.read && self.settings.note_names != names {
-            self.settings.note_names = names;
-            self.keep(cx);
+            self.keep(move |settings| settings.note_names = names, cx);
         }
     }
 
     /// Whether the keys of the piano carry their names: the piece open does so on the way back.
     fn choose_key_names(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.read && self.settings.key_names != shown {
-            self.settings.key_names = shown;
-            self.keep(cx);
+            self.keep(move |settings| settings.key_names = shown, cx);
         }
     }
 
     /// Whether newer versions are looked for: used at once, and kept.
     fn choose_checks(&mut self, checks: bool, cx: &mut Context<Self>) {
         if self.read {
-            self.settings.check_updates = checks;
             self.updates
                 .update(cx, |updates, cx| updates.set_checks(checks, cx));
-            self.keep(cx);
+            self.keep(move |settings| settings.check_updates = checks, cx);
         }
     }
 
     /// How late the player's keys land, as it was measured.
     fn choose_latency(&mut self, ms: i32, cx: &mut Context<Self>) {
         if self.read && self.settings.latency_ms != ms {
-            self.settings.latency_ms = ms;
-            self.keep(cx);
+            self.keep(move |settings| settings.latency_ms = ms, cx);
         }
     }
 
@@ -722,15 +746,18 @@ impl SettingsPage {
         }
     }
 
-    /// Keeps the settings, off the main thread; a failure is said.
-    fn keep(&mut self, cx: &mut Context<Self>) {
+    /// Makes one change of the settings shown, and of those kept, as they are by then, off the main thread;
+    /// a failure is said. A file that cannot be read is replaced by what the page shows.
+    fn keep(&mut self, change: impl Fn(&mut Settings) + Send + 'static, cx: &mut Context<Self>) {
+        change(&mut self.settings);
         cx.notify();
         let Some(folder) = self.config.clone() else {
             nowhere_to_keep(cx);
             return;
         };
-        let settings = self.settings.clone();
-        write(folder, move |folder| config::save(folder, &settings), cx);
+        let shown = self.settings.clone();
+        let keep = move |folder: &Path| config::change(folder, Some(&shown), change);
+        write(folder, keep, not_kept, cx);
     }
 
     /// A choice among ports, `<id>-<n>` each, none of them first.
@@ -1080,13 +1107,13 @@ mod tests {
     use super::testing::{hold_no_more, hold_writes};
     use super::{
         Back, Folders, LISTEN_EVERY, LIT, OpenAbout, OpenConnect, PortInfo, SettingsPage, delay,
-        keep_effects, mib, piano_line, port_choice,
+        keep_effects, keep_hands, mib, piano_line, port_choice,
     };
     use crate::config::Settings;
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
     use crate::doc_page::testing::{SIZES, click_the_last};
-    use crate::effects::{self, Effects};
+    use crate::effects::{self, Effects, Strength};
     use crate::midi_in::{Keys, MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
     use crate::progress::Store;
@@ -1495,6 +1522,63 @@ mod tests {
             (Touch::Heavy, false),
             "one of the two changes is lost"
         );
+    }
+
+    /// As a command in a terminal does, before the page writes, then after.
+    #[gpui_kit::test]
+    fn what_is_changed_elsewhere_is_kept_beside_what_the_page_changes(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = folder.path().join("config");
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        let grand = soundfont::CONCERT_GRAND.id;
+        config::change(&kept, None, |it| it.piano = grand.to_owned()).unwrap();
+        choose(cx, "settings-touch", "heavy");
+        let now = config::read(&kept).unwrap();
+        assert_eq!((now.piano.as_str(), now.touch), (grand, Touch::Heavy));
+
+        config::change(&kept, None, |it| it.latency_ms = 12).unwrap();
+        cx.update(|window, cx| window.click("settings-key-names", cx));
+        cx.run_until_parked();
+        let now = config::read(&kept).unwrap();
+        assert_eq!((now.piano.as_str(), now.touch), (grand, Touch::Heavy));
+        assert_eq!((now.latency_ms, now.key_names), (12, false));
+    }
+
+    #[gpui_kit::test]
+    fn light_and_sparks_and_the_hands_switched_over_a_piece_change_nothing_else(
+        cx: &mut TestAppContext,
+    ) {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = folder.path().join("config");
+        let strong = Effects::new(Strength::Strong);
+        config::change(&kept, None, |it| it.effects = strong).unwrap();
+        for on in [false, true] {
+            cx.update(|cx| {
+                keep_effects(Some(kept.clone()), on, cx);
+                keep_hands(Some(kept.clone()), on, cx);
+            });
+            cx.run_until_parked();
+            let now = config::read(&kept).unwrap();
+            assert_eq!((now.effects, now.hands), (strong.switched(on), on));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_choice_on_the_page_takes_the_place_of_a_file_that_cannot_be_read(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = folder.path().join("config");
+        let fake = Fake::new("0.3.0", "stable", "main");
+        fake.release("0.3.0", "");
+        let (_, _, cx) = page(folder.path(), &fake, (900., 4_000.), cx);
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(config::file(&kept), "not settings").unwrap();
+        choose(cx, "settings-touch", "heavy");
+        let now = config::read(&kept).map(|settings| settings.touch);
+        assert_eq!(now, Ok(Touch::Heavy));
+        let aside = std::fs::read_to_string(kept.join("settings.json.unreadable"));
+        assert_eq!(aside.unwrap(), "not settings");
     }
 
     #[gpui_kit::test]

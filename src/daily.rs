@@ -547,6 +547,15 @@ fn change(
     Ok(record)
 }
 
+/// Sets the goal kept, or turns it off (0), for who has no window: one that is open sees it at its next look.
+/// Blocking.
+pub fn keep_goal(store: &Store, clock: &Clock, minutes: u32) -> io::Result<()> {
+    let day = clock.today();
+    let goal = [Change::Goal { minutes, day }];
+    change(store, &goal, clock.boot.as_deref(), &*clock.now)?;
+    Ok(())
+}
+
 /// Makes `changes` as the app quits, tried again for [`LAST_TRY`]. Blocking.
 fn change_at_last(store: &Store, changes: &[Change], boot: Option<&str>, now: impl Fn() -> Moment) {
     let until = Instant::now() + LAST_TRY;

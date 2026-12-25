@@ -409,10 +409,14 @@ gamme update --channel beta
 gamme update --channel alpha --branch feat/2-play
 gamme pieces               # the library, without a window
 gamme sessions --since 2026-01-31 --json   # what was played since, for a program
+gamme pieces add song.musicxml   # adds a file to the library
+gamme settings set touch heavy   # changes one setting
 ```
 
 `gamme history`, `pieces`, `progress`, `sessions`, `goal`, `settings`, `repositories` and `midi` read what Gamme
-knows, as text or as JSON, and change nothing: [`docs/cli.md`](docs/cli.md) describes them.
+knows, as text or as JSON, and change nothing. Others do from a terminal what the window does, but for the
+playing, even while it is open: add, download, update and remove pieces, add, check and remove repositories,
+change the settings and the daily goal, erase recorded sessions. [`docs/cli.md`](docs/cli.md) describes them all.
 
 The first piece opened unpacks Verovio's music fonts (about 1.3 MB) into `$XDG_CACHE_HOME/gamme`
 (`~/.cache/gamme`), once.
@@ -533,12 +537,14 @@ meanwhile, said as it happens: no piano yet, one found, a key of it heard, or un
 
 The choices apply at once and are kept in `$XDG_CONFIG_HOME/gamme/settings.json` (`~/.config/gamme`,
 the folder `0700`, the file `0600`, written atomically), except the colours, which stay in the state
-folder. `gamme play` uses them too.
+folder. `gamme play` uses them too. Changed by another window or by a command, they show here about a second
+later, or once the piece on screen is left.
 
 Saving never loses what this version does not understand: a key it does not know (one a newer
 Gamme wrote) is written back as it was, a `touch`, `latency_ms` or `effects` it cannot read stays as the file
 had it until you change that setting, and a file it cannot read at all (broken JSON, a port of the
-wrong type) is kept as `settings.json.unreadable` before a choice replaces it with the defaults.
+wrong type) is kept as `settings.json.unreadable` before a choice in the window
+replaces it with the defaults; `gamme settings set` leaves it and says so.
 
 ## Brand
 
