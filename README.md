@@ -172,7 +172,9 @@ Where the score writes a **fingering**, the falling note carries it too, 1 (the 
 end that reaches the key. A note too short for its figure has it just above; when that would touch
 another note, as on a key struck again at once, the finger is on the score only. A note without a
 fingering has one **suggested** by Gamme, without the white circle of those the score writes, a MIDI
-piece too; the score itself shows its own only. A piece no hand can play as written has none.
+piece too. The score shows those suggested as well, small and in the hand's colour, over the staff for
+the right hand and under it for the left, where nothing is in their way; its own stay as they are
+printed. A piece no hand can play as written has none.
 
 **Your hands are drawn on the keys**, only those you play, with the number of each finger on its tip.
 Before you play, they lie where they start, and the sentence says where to put them. Then the finger
