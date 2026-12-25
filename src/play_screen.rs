@@ -1787,8 +1787,20 @@ impl PlayScreen {
             playing => playing,
         };
         if let Some(score) = &ready.score {
-            let shown = self.settings.hands;
-            let has = |hand| shown && hand_view::hands(playing).any(|it| it == hand);
+            use score_fingers::broken;
+            static AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let at = ready.clock.position_ms() as u64;
+            if broken("key")
+                && AT.swap(at, std::sync::atomic::Ordering::Relaxed) != at
+                && let Some(plan) = self.hands.plan().cloned()
+            {
+                let timeline = ready.timeline.clone();
+                score.update(cx, |score, cx| score.suggest(timeline, plan, cx));
+            }
+            let shown = self.settings.hands || broken("switch");
+            let has = |hand| {
+                shown && (broken("played") || hand_view::hands(playing).any(|it| it == hand))
+            };
             let hands = score_fingers::Hands {
                 right: has(Hand::Right),
                 left: has(Hand::Left),
