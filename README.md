@@ -14,7 +14,7 @@ waiting for you, or looping over a few measures), every note you play judged as 
 combo and a score, the end of a run with its stars and the measures to rework, and the machinery to
 publish, install and update the app, the stars and best scores kept per piece, the practice ladder,
 which teaches a piece a few measures at a time, its falling notes fading as you master them, and the
-fingerings of the score on the falling notes.
+fingerings of the score on the falling notes, with your hands drawn on the keys.
 
 ## The home screen
 
@@ -170,8 +170,17 @@ the piece plays it, with its name. The keyboard shows the piece's octaves, with 
 window has the room, up to the 88 of a piano.
 Where the score writes a **fingering**, the falling note carries it too, 1 (the thumb) to 5, at the
 end that reaches the key. A note too short for its figure has it just above; when that would touch
-another note, as on a key struck again at once, the finger is on the score only. Gamme never makes
-up a finger: a note without one shows none, and a MIDI piece has none.
+another note, as on a key struck again at once, the finger is on the score only. A note without a
+fingering has one **suggested** by Gamme, without the white circle of those the score writes, a MIDI
+piece too; the score itself shows its own only. A piece no hand can play as written has none.
+
+**Your hands are drawn on the keys**, only those you play, with the number of each finger on its tip.
+Before you play, they lie where they start, and the sentence says where to put them. Then the finger
+to use stands out, and the hand slides to its next place, said about three beats ahead: where it goes,
+or that the thumb passes under. Where a chord is too wide for the hand to be drawn, its numbers stay,
+with a bracket under the keys. With reduced motion asked for by the system, nothing slides. **More**,
+**Hands and fingers** hides all of it, and the choice is kept.
+
 Repeats are played through, and the score's cursor goes back with them. The piece slows down to 75,
 50 or 25 %, and moves by measure with the arrow keys. Until the
 piano is ready (its first download), or with no audio output, the piece goes on in silence.

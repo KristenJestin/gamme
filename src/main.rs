@@ -19,20 +19,13 @@ mod engraver;
 mod excerpt;
 mod falling;
 mod figures;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the screens that show the fingers read it (#311)")
-)]
 mod fingering;
 mod flash;
 mod glow;
 mod goal_card;
 mod goal_page;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the screens that show the hands paint it (#311)")
-)]
 mod hand;
+mod hand_view;
 mod help;
 mod history;
 mod home;

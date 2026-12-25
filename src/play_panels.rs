@@ -7,6 +7,7 @@
 
 use std::rc::Rc;
 
+use gpui_design_system::color::hex;
 use gpui_design_system::{
     Button, Icon, Palette, Type as _, hoverable, icon, open_overlay, palette, selectable,
 };
@@ -20,6 +21,7 @@ use crate::play_parts::{Choices, One, hand_mark, tries};
 use crate::play_view::{SPEEDS, hands_offered, hands_words, speed_words};
 use crate::practice::Playing;
 use crate::tally::grouped;
+use crate::theme;
 
 /// How wide "More" is, and the lists of the hands and of the speeds.
 const MORE: f32 = 372.;
@@ -42,6 +44,8 @@ pub enum More {
     MixedUp,
     /// The light and sparks of the keys, on or off.
     Effects,
+    /// The hands on the keys and the fingers suggested, shown or not.
+    Hands,
     Help,
     /// What is shown, by its place among the views.
     Show(usize),
@@ -72,6 +76,8 @@ pub struct Offers {
     pub mixed_up: bool,
     /// Whether the light and sparks are on; none where he presses no key.
     pub effects: Option<bool>,
+    /// Whether the hands are shown on the keys; none where the keys are not.
+    pub hands: Option<bool>,
 }
 
 type OnClick = Box<dyn Fn(&mut Window, &mut App)>;
@@ -220,6 +226,66 @@ fn over_the_bar(window: &Window) -> Pixels {
     px(Air::of(window).pick([64., 72., 82., 82.]))
 }
 
+/// The two ways a finger is written on a note, and what each means.
+fn whose_fingers(p: &Palette) -> AnyElement {
+    let sample = |plated: bool| {
+        let figure = div()
+            .size(px(18.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(plated, |plate| plate.bg(hex(theme::PAPER)))
+            .child("3");
+        div()
+            .flex_none()
+            .size(px(24.))
+            .rounded(px(6.))
+            .bg(hex(theme::ACCENT))
+            .flex()
+            .items_center()
+            .justify_center()
+            .face(Face(13., 18.))
+            .semibold()
+            .text_color(hex(theme::NIGHT))
+            .child(figure)
+    };
+    let one = |plated, words: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(sample(plated))
+            .child(words)
+    };
+    let words = "In a white circle: written in the music. Without: suggested by Gamme. \
+                 If your teacher says another finger, follow your teacher.";
+    div()
+        .id("more-whose-fingers")
+        .aria_label(words)
+        .flex_none()
+        .pl(px(48.))
+        .pr(px(12.))
+        .pb(px(8.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .face(Face(13., 18.))
+        .text_color(p.mute)
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x(px(20.))
+                .gap_y(px(6.))
+                .child(one(true, "written in the music"))
+                .child(one(false, "suggested by Gamme")),
+        )
+        .child("If your teacher says another finger, follow your teacher.")
+        .test_support()
+        .into_any_element()
+}
+
 /// "More".
 pub fn more(
     offers: &Offers,
@@ -362,6 +428,19 @@ pub fn more(
                 ))
                 .into_any_element(),
         );
+    }
+    if let Some(shown) = offers.hands {
+        lines.push(item(
+            "more-hands",
+            icons::HAND,
+            "Hands and fingers",
+            "Where your hands go, and which finger plays.",
+            Some(switch(shown, &p)),
+            More::Hands,
+        ));
+        if shown {
+            lines.push(whose_fingers(&p));
+        }
     }
     if offers.mixed_up {
         lines.push(item(
