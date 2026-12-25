@@ -135,6 +135,8 @@ pub struct Score {
     readings: HashMap<String, Reading>,
     /// Each note the timemap plays, by its engraved id: its head.
     heads: HashMap<String, Placed>,
+    /// The fingers it writes, on a note or not.
+    fingers: Vec<Placed>,
     measures: Vec<Measure>,
     steps: Vec<Step>,
     marks: Vec<Mark>,
@@ -192,6 +194,8 @@ impl Score {
         score.pages = pages;
         score.source = engraved.source;
         score.readings = parts.readings(&engraved.spelled, &score.heads, &placed);
+        let fingers = parts.fingers.iter();
+        score.fingers = fingers.filter_map(|id| placed.get(id).copied()).collect();
         Ok(score)
     }
 
@@ -261,6 +265,7 @@ impl Score {
         Self {
             pages: Vec::new(),
             readings: HashMap::new(),
+            fingers: Vec::new(),
             heads,
             measures,
             steps,
@@ -295,6 +300,11 @@ impl Score {
     /// How the engraved note `id` is read; none when its score does not name it.
     pub fn reading(&self, id: &str) -> Option<Reading> {
         self.readings.get(id).copied()
+    }
+
+    /// Where the fingers it writes are drawn, those too that are not known to be a note's.
+    pub fn printed_fingers(&self) -> &[Placed] {
+        &self.fingers
     }
 
     /// The measure `head` is in, across its system.
@@ -448,6 +458,8 @@ struct Parts {
     staves: HashMap<String, Staff>,
     /// The signs of the key signatures: their ids, each with its staff.
     signs: Vec<(String, Staff)>,
+    /// The ids of the fingers written.
+    fingers: Vec<String>,
 }
 
 /// The staff of one measure.
@@ -547,6 +559,8 @@ impl Parts {
                 if let Some(system) = system {
                     self.systems.insert(id.to_owned(), system.to_owned());
                 }
+            } else if is(node, "fing") {
+                self.fingers.push(id.to_owned());
             } else if is(node, "note") {
                 let Some(head) = node.descendants().find(|below| is(*below, "notehead")) else {
                     continue;
@@ -591,6 +605,7 @@ impl Parts {
             }
         }
         wanted.extend(self.signs.iter().map(|(id, _)| id.clone()));
+        wanted.extend(self.fingers.iter().cloned());
         wanted
     }
 

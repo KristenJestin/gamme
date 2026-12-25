@@ -11,8 +11,11 @@
 //! To learn the notes one by one (`warm_up.rs`) it is read, not played: the note asked in colour, its
 //! column under it ([`Reading`]).
 //!
+//! The fingers suggested on the notes the score writes none on ([`ScoreView::suggest`]) are part of the
+//! pages' images (`score_fingers.rs`): placed once, and nothing more at a frame.
+//!
 //! The pages are rasterized off the main thread, again when the window's width, the zoom, the quiet
-//! hand or the theme's ink changes; meanwhile the images already there
+//! hand, the hands whose fingers are shown or the theme's ink changes; meanwhile the images already there
 //! are drawn at the new size, so a resize never waits for them. Those of a long score are not all
 //! kept: the pages in view, those the play goes to, then those around, up to [`MOST`]. The view goes
 //! to a page once it is drawn, so that none is seen blank. The play screen passes on `+` and `-` (zoom out and back) and
@@ -32,10 +35,12 @@ use gpui_kit::*;
 
 use crate::clock::Spans;
 use crate::flash::{self, Flash, Inks};
+use crate::hand_view::Plan;
 use crate::raster;
 use crate::score::{Area, Cursor, Measure, Moment, Placed, Score};
+use crate::score_fingers::{Hands, Numbers, Shown};
 use crate::theme;
-use crate::timeline::{BARLINE_MS, Hand, PartHand};
+use crate::timeline::{BARLINE_MS, Hand, PartHand, Timeline};
 
 /// Around the pages and between them.
 const PAGE_GAP: Pixels = space::XL;
@@ -172,13 +177,14 @@ fn give_back(images: Vec<Arc<RenderImage>>, cx: &mut App) {
     });
 }
 
-/// What the pages are rasterized for: their width in device pixels, their ink, and the staves whose
-/// notes are faint (empty for none).
+/// What the pages are rasterized for: their width in device pixels, their ink, the staves whose notes
+/// are faint (empty for none), and the fingers suggested on them.
 #[derive(Clone, PartialEq)]
 struct Look {
     width: u32,
     ink: Rgba,
     quiet: Arc<[bool]>,
+    fingers: Option<Shown>,
 }
 
 /// The staves of `staves` that are the hand `quiet`'s alone; empty when there is none.
@@ -431,6 +437,10 @@ pub struct ScoreView {
     silent: bool,
     /// Its staves, as the pages are drawn for them.
     quiet_staves: Arc<[bool]>,
+    /// The fingers suggested, once they are placed, and the hands whose are shown.
+    fingers: Option<Arc<Numbers>>,
+    fingers_of: Hands,
+    placing: Option<Task<()>>,
     /// Half the width of a head, in the page's units.
     half_head: f32,
     /// The passages framed, but while others are being chosen, and the one played, by its place.
@@ -468,6 +478,9 @@ impl ScoreView {
             quiet: None,
             silent: false,
             quiet_staves: Arc::default(),
+            fingers: None,
+            fingers_of: Hands::default(),
+            placing: None,
             half_head,
             framed: Vec::new(),
             played: None,
@@ -529,6 +542,75 @@ impl ScoreView {
         self.quiet = quiet;
         self.quiet_staves = quiet_staves(&self.staves, quiet);
         cx.notify();
+    }
+
+    /// Has the fingers `plan` suggests for `timeline` on the notes the score writes none on, once they
+    /// are placed, off the main thread, for the hands [`ScoreView::show_fingers`] says.
+    #[allow(
+        dead_code,
+        reason = "the play screen asks for them once its file is free (#347)"
+    )]
+    pub fn suggest(&mut self, timeline: Arc<Timeline>, plan: Arc<Plan>, cx: &mut Context<Self>) {
+        self.fingers = None;
+        let score = self.score.clone();
+        let placed = cx.background_executor().spawn(async move {
+            let started = Instant::now();
+            let numbers = Numbers::of(&score, &timeline, plan.fingering());
+            timing(format_args!(
+                "placed the fingers of the score in {} ms",
+                started.elapsed().as_millis()
+            ));
+            Arc::new(numbers)
+        });
+        // One asked for before is given up.
+        self.placing = Some(cx.spawn(async move |this, cx| {
+            let numbers = placed.await;
+            this.update(cx, |this, cx| {
+                this.fingers = Some(numbers);
+                this.spread(cx);
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Shows the fingers suggested for `hands`, and no other.
+    #[allow(
+        dead_code,
+        reason = "the play screen asks for them once its file is free (#347)"
+    )]
+    pub fn show_fingers(&mut self, hands: Hands, cx: &mut Context<Self>) {
+        if self.fingers_of != hands {
+            self.fingers_of = hands;
+            self.spread(cx);
+        }
+    }
+
+    /// The systems take another room with the fingers on them: one shown whole is fitted again.
+    fn spread(&mut self, cx: &mut Context<Self>) {
+        if self.strip || self.whole_under.is_some() {
+            self.reveal(cx);
+        }
+        cx.notify();
+    }
+
+    /// The fingers the pages are drawn with, each hand's in its ink; none while none is shown.
+    fn fingers_drawn(&self, cx: &App) -> Option<Shown> {
+        let p = target_palette(cx);
+        let numbers = self.fingers.clone().filter(|_| self.fingers_of.any())?;
+        Some(Shown {
+            numbers,
+            hands: self.fingers_of,
+            inks: [LitInk::Right, LitInk::Left].map(|ink| ink.of(&p).to_rgb()),
+        })
+    }
+
+    /// The system of `page` from `top` to `bottom`, with the fingers shown on it.
+    fn span(&self, page: usize, (top, bottom): (f32, f32)) -> (f32, f32) {
+        match &self.fingers {
+            Some(fingers) => fingers.span(page, (top, bottom), self.fingers_of),
+            None => (top, bottom),
+        }
     }
 
     /// Frames passages, each from its first measure to its last, both in, by their places in
@@ -850,11 +932,13 @@ impl ScoreView {
 
     /// The height of the tallest system, for a page one wide.
     fn tallest(&self) -> f32 {
+        let fingers = self.fingers.as_ref();
+        let fingered = fingers.map_or(0., |it| it.tallest(&self.score, self.fingers_of));
         self.score
             .measures()
             .iter()
             .map(|measure| measure.area.height() / self.score.page_size(measure.page).0)
-            .fold(0., f32::max)
+            .fold(fingered, f32::max)
     }
 
     /// The width of a page at which the tallest system fits in the view, the cursor with it.
@@ -895,7 +979,9 @@ impl ScoreView {
             let images = cx
                 .background_executor()
                 .spawn(async move {
-                    let images = raster::pages(&score, &pages, of.width, of.ink, &of.quiet);
+                    let fingers = of.fingers.as_ref();
+                    let images =
+                        raster::pages(&score, &pages, of.width, of.ink, &of.quiet, fingers);
                     pages.into_iter().zip(images).collect::<Vec<_>>()
                 })
                 .await;
@@ -985,7 +1071,8 @@ impl ScoreView {
 
     /// Where the view goes for what is on `page` from `top` to `bottom`: a third of the way down it,
     /// or higher for the whole of it to be seen in a low one; in the middle of a strip.
-    fn target(&self, layout: &Layout, page: usize, (top, bottom): (f32, f32)) -> f32 {
+    fn target(&self, layout: &Layout, page: usize, system: (f32, f32)) -> f32 {
+        let (top, bottom) = self.span(page, system);
         let at = &layout.pages[page];
         let k = (at.end - at.start) / self.score.page_size(page).1;
         let view = layout.view;
@@ -1169,7 +1256,11 @@ impl ScoreView {
             self.followed = measure;
             self.shown &= self.playhead.moving();
         }
-        let cursor = moment.cursor;
+        // Over the fingers of its system too.
+        let cursor = moment.cursor.map(|at| {
+            let (top, bottom) = self.span(at.page, (at.top, at.bottom));
+            Cursor { top, bottom, ..at }
+        });
         let layout = self.layout(page_width, window);
         self.stay(&layout, page_width, window);
         if let Some(cursor) = cursor
@@ -1206,7 +1297,9 @@ impl ScoreView {
         // A bar a repeat plays again is framed once, as it is played when it is.
         let mut framed: Vec<(Placed, bool)> = Vec::new();
         for (at, &bars) in passages.iter().enumerate() {
-            for frame in frames(&score, bars) {
+            for mut frame in frames(&score, bars) {
+                let a = &mut frame.area;
+                (a.top, a.bottom) = self.span(frame.page, (a.top, a.bottom));
                 let now = played == Some(at);
                 let same = |it: &&mut (Placed, bool)| it.0 == frame;
                 match framed.iter_mut().find(same) {
@@ -1217,7 +1310,7 @@ impl ScoreView {
         }
         // A strip is the system played alone, unless the player looks elsewhere in the pages.
         let there = (self.scrolled() - self.placed).abs() < 1. && self.drag.is_none();
-        let alone = moment.cursor.filter(|_| self.strip && there);
+        let alone = cursor.filter(|_| self.strip && there);
         let past = if self.strip { STRIP_OVER } else { CURSOR_OVER };
         // The hand of the note asked, or the one played; the right one's for both.
         let asked = self.reading.as_ref().and_then(|reading| reading.at);
@@ -1342,7 +1435,7 @@ impl ScoreView {
                             .test_support(),
                     );
                 }
-                let line = moment.cursor.filter(|c| c.page == page).map(|c| {
+                let line = cursor.filter(|c| c.page == page).map(|c| {
                     div()
                         .id("score-cursor")
                         .absolute()
@@ -1430,6 +1523,7 @@ impl Render for ScoreView {
             // The ink the theme heads to: a theme's fade is not rasterized frame by frame.
             ink: target_palette(cx).text.to_rgb(),
             quiet: self.quiet_staves.clone(),
+            fingers: self.fingers_drawn(cx),
         };
         let pages = self.pages(page_width, look, window, cx);
         let fading = self
@@ -1513,9 +1607,11 @@ mod tests {
     };
     use crate::clock::Spans;
     use crate::engraver::Engraver;
+    use crate::hand_view::Plan;
     use crate::piece_file::Kind;
     use crate::raster;
     use crate::score::{Cursor, Placed, Score};
+    use crate::score_fingers::{self, Hands};
     use crate::theme;
     use crate::timeline::{Hand, PartHand, Timeline, testing};
 
@@ -2283,6 +2379,115 @@ mod tests {
             near(f32::from(line.top() - sheet.top()), top - 4.);
             near(f32::from(line.bottom() - sheet.top()), bottom + 4.);
         }
+    }
+
+    /// A song of a few systems in a strip, the fingers suggested on it placed, shown for no hand yet.
+    fn fingered<'a>(
+        head: &Sent,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ScoreView>, Arc<Score>, &'a mut VisualTestContext) {
+        let (score, timeline, _) = score_fingers::testing::numbered(
+            Kind::MusicXml,
+            include_str!("../tests/fixtures/exercise-in-c.musicxml").to_owned(),
+        );
+        let (view, score, cx) = shown(score, head, cx);
+        let plan = Arc::new(Plan::of(&timeline));
+        view.update(cx, |view, cx| {
+            view.set_strip(true, cx);
+            view.suggest(Arc::new(timeline), plan, cx);
+        });
+        cx.simulate_resize(size(px(1_100.), px(400.)));
+        settle(cx);
+        (view, score, cx)
+    }
+
+    const BOTH: Hands = Hands {
+        right: true,
+        left: true,
+    };
+
+    fn first_page(view: &Entity<ScoreView>, cx: &mut VisualTestContext) -> Vec<u8> {
+        view.read_with(cx, |view, _| {
+            let page = view.images[0].as_ref().unwrap();
+            page.image.as_bytes(0).unwrap().to_vec()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_fingers_suggested_are_on_the_score_while_they_are_shown(cx: &mut TestAppContext) {
+        let (view, _, cx) = fingered(&Sent::default(), cx);
+        view.update(cx, |view, cx| view.set_strip(false, cx));
+        settle(cx);
+        let none = first_page(&view, cx);
+        let shown = |hands: Hands, cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| view.show_fingers(hands, cx));
+            settle(cx);
+            first_page(&view, cx)
+        };
+        let both = shown(BOTH, cx);
+        assert!(both != none, "they are drawn");
+        let right = Hands {
+            left: false,
+            ..BOTH
+        };
+        let right = shown(right, cx);
+        assert!(right != both && right != none, "those of one hand");
+        assert!(shown(Hands::default(), cx) == none, "no more");
+    }
+
+    #[gpui_kit::test]
+    fn a_strip_shows_the_fingers_of_its_system_whole(cx: &mut TestAppContext) {
+        let head = Sent::default();
+        let (view, score, cx) = fingered(&head, cx);
+        view.update(cx, |view, cx| view.show_fingers(BOTH, cx));
+        let mut past = 0;
+        for measure in score.measures().iter().step_by(4) {
+            head.at.set(measure.at);
+            settle(cx);
+            let own = (measure.area.top, measure.area.bottom);
+            let (top, bottom) = view.read_with(cx, |view, _| view.span(measure.page, own));
+            past += usize::from((top, bottom) != own);
+            let (sheet, over, under, all) = cx.update(|window, _| {
+                let hidden = |part| window.find(("score-hidden", 2 * measure.page + part));
+                (
+                    window.find(("score-page", measure.page)).bounds(),
+                    hidden(0).bounds().bottom(),
+                    hidden(1).bounds().top(),
+                    window.find("score-scroll").bounds(),
+                )
+            });
+            let k = f32::from(sheet.size.width) / score.page_size(measure.page).0;
+            let down = |y: f32| sheet.top() + px(y * k);
+            assert!(over <= down(top) + px(1.), "{}", measure.name);
+            assert!(under >= down(bottom) - px(1.), "{}", measure.name);
+            assert!(down(top) >= all.top() - px(1.), "{}", measure.name);
+            assert!(down(bottom) <= all.bottom() + px(1.), "{}", measure.name);
+        }
+        assert!(past > 0, "some go past their system");
+    }
+
+    #[gpui_kit::test]
+    fn a_frame_draws_no_finger_again(cx: &mut TestAppContext) {
+        let head = Sent::default();
+        let (view, score, cx) = fingered(&head, cx);
+        view.update(cx, |view, cx| view.show_fingers(BOTH, cx));
+        settle(cx);
+        let page = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let image = view.images[0].as_ref().unwrap().image.clone();
+                (image, view.fingers.clone().unwrap())
+            })
+        };
+        let (image, placed) = page(cx);
+        head.moving.set(true);
+        for part in 0..8 {
+            head.at.set(score.measures()[1].at * f64::from(part) / 8.);
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let (again, still) = page(cx);
+        assert!(Arc::ptr_eq(&image, &again), "the image of the page");
+        assert!(Arc::ptr_eq(&placed, &still), "where they are");
     }
 
     #[test]

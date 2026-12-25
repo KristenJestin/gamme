@@ -219,7 +219,8 @@ so that the hand learns them from the start.
 Most scores write few fingers, or none. For the notes they leave without one, Gamme computes a finger
 (`src/fingering.rs`), **always marked as a suggestion**: it is one good way to play, not the only one.
 On the falling notes a written finger is on a white plate, a suggested one has none, and **More** says which
-is which. The score engraved shows its own fingers only.
+is which. On the score engraved, its own fingers are as it prints them, and those suggested are in the
+window's letters and the hand's colour, only where the page has room (`src/score_fingers.rs`).
 
 - **How**: each hand takes the cheapest way through the whole piece. It stays in place while it can,
   and moves as a whole when it must, rather than stretch the thumb far from its fingers. The fingers
