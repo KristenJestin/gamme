@@ -10,6 +10,8 @@
 //!   first look once it is left or covered. The piece reads them by itself then (`play_screen.rs`). The
 //!   colours change at once.
 //! - A file that cannot be read changes nothing, and is said once.
+//!
+//! The exercises are looked at the same way, by `offers.rs`.
 
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
@@ -47,7 +49,7 @@ impl Input {
 /// Which file is at a path, told from another put there: each write makes a new one
 /// ([`config::write_private`]). None when there is none, or it cannot be known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Version(Option<(u64, i64, i64, u64)>);
+pub struct Version(Option<(u64, i64, i64, u64)>);
 
 impl Version {
     fn of(file: &Path) -> Self {
@@ -57,7 +59,7 @@ impl Version {
 }
 
 /// The file as it is now and what `read` finds in it; none when it is still the one `seen`.
-fn look<T>(
+pub fn look<T>(
     file: &Path,
     seen: Option<Version>,
     read: impl FnOnce() -> Result<T, String>,

@@ -260,6 +260,10 @@ and its limits were approved on a mockup. What the play screen does with it is `
   the main thread and ahead of the music; until a hand is ready, it is not drawn, and nothing waits for it.
 - **Before playing**, the hand lies where the piece, or the bars repeated, start, with the names of its
   fingers, and the sentence says where to put it. While the music waits, it is on the keys asked.
+- **A finger is lit as its note reaches the keyboard**, never before, and as long as the music waits for it.
+  A key struck early sends the hand on, not the colour: the finger before keeps it until its note ends or
+  the next is due. A finger that plays twice in a row, or a key played twice, goes out in between, 120 ms
+  of the piece, or half the time between two faster notes. Before playing, the first note's finger is lit.
 - **A move is said three beats ahead**, taken as three quarters of the bar: a band over the keys to come, and
   the sentence. The hand slides just before the note is due; where the music waits, once it is sent there.
   With the system's reduced motion it does not slide.
@@ -346,7 +350,7 @@ would fade. Never in that of its judgement, which would grey the left hand's; th
 ### 5.3 The end of a run
 
 A page in the place of the piece: the points beside the best score, the stars, and **the measures most
-missed**, with a loop on them, slowed, as the thing to do next. That loop is a guided exercise: it says why
+missed**, with a loop on them, slowed, as the thing to do next. That loop is guided: it says why
 these bars, ends after 3 times in a row without a mistake, moves no step of the ladder, and leads back to
 this page, the player's own choices given back. Heard without a piano, it says why nothing
 was counted. Stars per piece: one at 50 % speed, two at 75 %, three at 100 % with the aid
@@ -429,7 +433,9 @@ screen follow them; the others do as their issues are done.
 
 **Without a piano**, every screen says so at the same place (the chip at the top), and the pages one
 starts from say it in full, once, with what can be done now (`piano_here.rs`). The main button
-changes its words, and does what they say: nothing waits, nothing is marked.
+changes its words, and does what they say: nothing waits, nothing is marked. On the home screen, that
+button only listens, so it is not filled: it has the look of those beside a main one. What a piano is
+needed for is right under it, with the way to connect one, and is said nowhere else on the page.
 
 **Sizes** follow the window (`display.rs`): a low window has the same things with less air, a large
 one the same page larger.

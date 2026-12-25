@@ -109,6 +109,8 @@ use crate::end_page::{self, Do, End, EndPage};
 use crate::engraver::{self, Engraved};
 use crate::events::{self, Announcer, Events, Moment, What, Why};
 use crate::excerpt::{Excerpt, ExcerptView};
+use crate::exercise_card::{self, Given, Instead};
+use crate::exercises::{self, Change, Exercise};
 use crate::falling::{self, Bubble, Guide, HandsOver, Said as Of, faded};
 use crate::hand::Board;
 use crate::hand_view::{self, Hands, Move, Plan};
@@ -122,9 +124,10 @@ use crate::library::{self, Library, Piece};
 use crate::midi_in::{self, Attached, MidiIn, Pedal, Played};
 use crate::midi_out::{PortInfo, Ports};
 use crate::notes_view::{self, Want};
+use crate::offers;
 use crate::passages::{self, Passage};
 use crate::paths;
-use crate::piece_file::Kind;
+use crate::piece_file::{Kind, shown};
 use crate::play_panels::{self, Done, More, Offers, OnBar, OnPassed, OnSteps};
 use crate::play_parts::Message;
 use crate::play_view::{self, Act, Edit, Figures, OnAct, Panel};
@@ -199,6 +202,8 @@ pub struct Opening {
     pub repeat: Option<Repeat>,
     /// The notes he was learning one by one when it is opened again.
     pub notes: Option<Asked>,
+    /// The exercise it is opened for; `way` starts it.
+    pub exercise: Option<Box<Given>>,
 }
 
 impl Opening {
@@ -215,6 +220,7 @@ impl Opening {
             again: None,
             repeat: None,
             notes: None,
+            exercise: None,
         }
     }
 
@@ -295,6 +301,17 @@ impl Opening {
 /// The play screen asks to go back to where it was opened from.
 pub struct Back;
 
+/// What the end of an exercise leads to, in the place of the piece.
+#[derive(Clone, Debug)]
+pub enum Then {
+    /// Another exercise.
+    Exercise(Box<(Exercise, Piece)>),
+    /// The piece he had stopped in, led by the guide.
+    CarryOn(Box<Piece>),
+    /// He never played: a first piece is to be chosen.
+    Choose,
+}
+
 /// The play screen asks for another page, to come back from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
@@ -309,6 +326,10 @@ pub enum Open {
 
 /// How long a message stays, with what it offers.
 const MESSAGE_SHOWN: Duration = Duration::from_secs(7);
+
+/// How long after the session was named for an exercise it is asked again: less than the pause that ends
+/// one (`sessions.rs`).
+const ASKED_AGAIN: Duration = Duration::from_secs(10 * 60);
 
 /// How far under the top of the notes the name of a passage is, while a message is there.
 const UNDER_A_MESSAGE: Pixels = px(64.);
@@ -922,6 +943,16 @@ pub struct PlayScreen {
     /// The music of the next step, and the passage it is of.
     next_music: Entity<ExcerptView>,
     next_bars: Option<(usize, Option<Arc<Excerpt>>)>,
+    /// The exercise offered once this one is done, chosen as it is: what comes later changes nothing here.
+    /// Its bars are engraved then.
+    then: Option<(Exercise, Piece)>,
+    then_bars: Entity<exercise_card::Bars>,
+    /// Whether the page that says an exercise is done, or a repeat over, was there at the last look.
+    was_learned: bool,
+    /// When the session was last asked its name for the exercise, and how many judgements there were at the
+    /// last look.
+    session_asked: Option<Instant>,
+    judged: usize,
     /// Whether the hands of the parts are shown, to be changed.
     hands_open: bool,
     /// Whether the hands kept with the piece do not fit it, and are not used.
@@ -1084,6 +1115,7 @@ fn session(state: &State, cx: &App) -> Option<Receiver<String>> {
 
 impl EventEmitter<Back> for PlayScreen {}
 impl EventEmitter<Open> for PlayScreen {}
+impl EventEmitter<Then> for PlayScreen {}
 
 impl PlayScreen {
     pub fn new(
@@ -1183,6 +1215,8 @@ impl PlayScreen {
             arrived,
         });
         let attached = midi_in.attach(struck.clone());
+        let then_bars = cx.new(|_| exercise_card::Bars::default());
+        cx.observe(&then_bars, |_, _, cx| cx.notify()).detach();
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |this, cx| {
@@ -1254,6 +1288,11 @@ impl PlayScreen {
             wrong: None,
             next_music: cx.new(|_| ExcerptView::default()),
             next_bars: None,
+            then: None,
+            then_bars,
+            was_learned: false,
+            session_asked: None,
+            judged: 0,
             hands_open: false,
             hands_unfit: false,
             hands: Hands::default(),
@@ -1624,6 +1663,9 @@ impl PlayScreen {
         if let Some(Free { heard, looped, .. }) = free {
             practice = practice.opened(heard, looped);
         }
+        if let (Some(Way::Exercise(set)), None) = (self.opening.way, again) {
+            practice = practice.repeating(Some(set.repeat()));
+        }
         if again.is_some() {
             practice = practice.repeating(self.opening.repeat.clone());
         }
@@ -1642,6 +1684,7 @@ impl PlayScreen {
         // asks for its own frames only once it sees the clock move or a judgement fade.
         let observe = cx.observe(&transport, |this, _, cx| {
             this.see_playing(cx);
+            this.tell_exercise(cx);
             this.tell_rail(cx);
             this.tell_keyboard(cx);
             this.tell_music(cx);
@@ -1662,7 +1705,10 @@ impl PlayScreen {
             cx.notify();
         });
         let keep = cx.subscribe(&transport, |this, _, choice: &Choice, cx| {
-            this.keep_practice(*choice, cx);
+            // On the bars of an exercise, what he plays is not his choice for the piece.
+            if !this.is_on_its_bars(cx) {
+                this.keep_practice(*choice, cx);
+            }
         });
         let ended = cx.subscribe(&transport, |this, _, ended: &Ended, cx| {
             let saved = this.keep_run(&ended.0, &ended.1, cx);
@@ -1957,9 +2003,13 @@ impl PlayScreen {
         let starts = stretches.iter().map(|(from, _)| *from);
         let starts = starts.chain(stretches.is_empty().then_some(0.));
         let mut starts = starts.map(|from| (position - from).abs() < SLACK_MS);
+        let at_ms = asked.map_or(position, |(at, _)| at);
+        // Stopped out of the bars to play, none of them has begun: what is asked first is shown.
+        let begun = plays || hand_view::inside(position, &stretches);
         let asks = hand_view::Asks {
             playing,
-            at_ms: asked.map_or(position, |(at, _)| at),
+            at_ms,
+            position_ms: if begun { position } else { at_ms },
             placed: !plays && starts.any(|at| at),
             goes_on: plays && !waits,
             stretches: &stretches,
@@ -2860,6 +2910,8 @@ impl PlayScreen {
             ready.rail = rail;
             ready._rail = rail_heard;
         }
+        // Other notes are his: its tab takes the exercise up with them.
+        self.leave_the_exercise();
         self.tell_hands(cx);
         self.plan_hands(cx);
         self.place_ladder(cx);
@@ -3149,9 +3201,17 @@ impl PlayScreen {
         match key {
             "space" => self.play_or_pause(cx),
             "left" | "right" => {
+                // An exercise is held in its bars, as a step of the guide is.
+                let held = self.prepared(cx).map(|given| given.set.measures);
                 transport.update(cx, |transport, cx| {
-                    match key {
-                        "left" => transport.previous_measure(cx),
+                    let player = transport.player();
+                    let at = player.clock.measure(&player.timeline);
+                    match (key, held) {
+                        ("left", Some((first, _))) if at <= first => {
+                            player.seek_measure(first);
+                        }
+                        ("right", Some((_, last))) if at >= last => {}
+                        ("left", _) => transport.previous_measure(cx),
                         _ => transport.next_measure(cx),
                     }
                     cx.notify();
@@ -3199,6 +3259,13 @@ impl PlayScreen {
         match act {
             Act::Back => self.go_back(cx),
             Act::Guide => self.be_guided(cx),
+            Act::Exercise => self.take_up_the_exercise(cx),
+            // The same: he repeats them until he stops.
+            Act::Choose if self.prepared(cx).is_some() => {
+                self.close(cx);
+                self.leave_the_exercise();
+                self.with_transport(|transport, cx| transport.set_goal(Goal::NoEnd, cx), cx);
+            }
             // The bars stay: they are his from now on.
             Act::Choose if self.exercising(cx) => {
                 self.close(cx);
@@ -3317,6 +3384,160 @@ impl PlayScreen {
         }
     }
 
+    /// The exercise the piece was opened for, while he is in it. Once he changed what it sets, what he
+    /// plays is his own, the same settings again too: only its tab takes him back, its rounds then counted
+    /// from nothing, so that all three are of the exercise. Without a piano, nothing can be done of it.
+    fn prepared(&self, cx: &App) -> Option<&Given> {
+        let State::Ready(ready) = &self.state else {
+            return None;
+        };
+        let keyboard = ready.transport.read(cx).practice().keyboard();
+        self.given(cx).filter(|_| keyboard)
+    }
+
+    /// [`prepared`](Self::prepared), a piano there or not: once it is done, its page stays when the piano
+    /// goes.
+    fn given(&self, cx: &App) -> Option<&Given> {
+        let given = self.opening.exercise.as_deref().filter(|it| it.is_on)?;
+        self.is_set(given, cx).then_some(given)
+    }
+
+    /// Whether what is played is what `given` sets: its bars, its hand, its speed and its wait, until 3
+    /// times in a row without a mistake.
+    fn is_set(&self, given: &Given, cx: &App) -> bool {
+        let State::Ready(ready) = &self.state else {
+            return false;
+        };
+        let practice = ready.transport.read(cx).practice();
+        !self.laddered(cx)
+            && practice.choice() == given.set.choice()
+            && practice.repeat() == Some(&given.set.repeat())
+            && ready.clock.speed().percent() == given.set.speed
+    }
+
+    /// He is out of the exercise, until its tab takes him back.
+    fn leave_the_exercise(&mut self) {
+        if let Some(given) = &mut self.opening.exercise {
+            given.is_on = false;
+        }
+    }
+
+    /// Whether the bars of the exercise are what goes round, however he plays them: the hands and the wait
+    /// are then not his choice for the piece.
+    fn is_on_its_bars(&self, cx: &App) -> bool {
+        let (Some(given), State::Ready(ready)) = (&self.opening.exercise, &self.state) else {
+            return false;
+        };
+        let repeat = ready.transport.read(cx).practice().repeat();
+        repeat.is_some_and(|repeat| repeat.passages == given.set.repeat().passages)
+    }
+
+    /// Back to the exercise he was given, whatever he plays: all of it as it was prepared, from its first
+    /// bar. The guide keeps its place.
+    fn take_up_the_exercise(&mut self, cx: &mut Context<Self>) {
+        if self.prepared(cx).is_some() {
+            self.close(cx);
+            return;
+        }
+        let (Some(given), State::Ready(ready)) = (&self.opening.exercise, &self.state) else {
+            return;
+        };
+        let (set, id, hand) = (given.set, given.exercise.id.clone(), given.exercise.hand());
+        // The parts may have been given to other hands since.
+        let bars = set.measures.0..=set.measures.1;
+        let has_notes = ready.timeline.notes().iter().any(|note| {
+            bars.contains(&(note.measure as usize)) && warm_up::plays(set.playing, note.hand)
+        });
+        if !has_notes {
+            let words = format!("{hand}: nothing to play in the bars of the exercise any more.");
+            self.say(words, None, cx);
+            return;
+        }
+        // Only listened to so far, it starts now.
+        if let Some(offers) = offers::current(cx) {
+            let kept = offers.read(cx).kept();
+            if kept.iter().any(|it| it.id == id && it.started.is_none()) {
+                let change = Change::Started(exercises::now());
+                offers.update(cx, |offers, cx| offers.mark(&id, change, cx));
+            }
+        }
+        (self.held_up, self.message) = (false, None);
+        self.out_of_the_guide(
+            move |this, cx| {
+                this.with_transport(
+                    |transport, cx| {
+                        transport.set_playing(set.playing, cx);
+                        transport.set_wait(set.wait, cx);
+                        transport.set_speed(set.speed, cx);
+                        transport.edit(Some(set.repeat()), Some(set.measures.0), cx);
+                        // As when it is opened: nothing sounds before the first key.
+                        if set.wait && !transport.player().wants_to_play() {
+                            transport.toggle(cx);
+                        }
+                    },
+                    cx,
+                );
+                if let Some(given) = &mut this.opening.exercise {
+                    given.is_on = true;
+                }
+                this.music.framed.clear();
+                this.tell_music(cx);
+            },
+            cx,
+        );
+    }
+
+    /// What became of the exercise is kept as it is played: that it is done, once, and the sessions its
+    /// notes are in. He is out of it once what it sets was changed.
+    fn tell_exercise(&mut self, cx: &mut Context<Self>) {
+        let given = self.opening.exercise.as_ref();
+        if given.is_some_and(|given| given.is_on && !self.is_set(given, cx)) {
+            self.leave_the_exercise();
+        }
+        let learned = self.learned(cx);
+        let is_over = learned && !self.was_learned;
+        self.was_learned = learned;
+        let Some(given) = self.prepared(cx) else {
+            return;
+        };
+        let id = given.exercise.id.clone();
+        let offers = offers::current(cx);
+        let kept = offers.as_ref().map(|offers| offers.read(cx).kept());
+        let kept = kept.unwrap_or_default();
+        if is_over {
+            let is_offered =
+                |it: &Exercise| kept.iter().any(|of| of.id == it.id && of.is_offered());
+            let mut others = given.others.iter();
+            let then = others.find(|(it, _)| is_offered(it)).cloned();
+            let is_first = kept.iter().any(|it| it.id == id && it.finished.is_none());
+            self.then = then;
+            let library = self.opening.library.as_ref().map(|(library, _)| library);
+            let bars = self.then.as_ref().zip(library);
+            let bars = bars.map(|((exercise, piece), library)| (exercise, piece, library));
+            self.then_bars.update(cx, |view, cx| view.show(bars, cx));
+            if let Some(offers) = offers.as_ref().filter(|_| is_first) {
+                let change = Change::Finished(exercises::now());
+                offers.update(cx, |offers, cx| offers.mark(&id, change, cx));
+            }
+        }
+        let (State::Ready(ready), Some(offers)) = (&self.state, offers) else {
+            return;
+        };
+        // There is none before something is played, and it may be another after a long pause.
+        let transport = ready.transport.read(cx);
+        let judged = transport.judged().map_or(0, |(_, said, _)| said.len());
+        let before = std::mem::replace(&mut self.judged, judged);
+        let asked = self.session_asked;
+        if judged > 0
+            && judged != before
+            && asked.is_none_or(|asked| asked.elapsed() >= ASKED_AGAIN)
+            && let Some(session) = transport.session()
+        {
+            offers.read(cx).played_in(&id, session);
+            self.session_asked = Some(Instant::now());
+        }
+    }
+
     /// The way back: out of an exercise, to the end it was started from; from the end of a repeat of his, to
     /// its bars; else out of the piece.
     fn go_back(&mut self, cx: &mut Context<Self>) {
@@ -3430,8 +3651,18 @@ impl PlayScreen {
             return;
         };
         let transport = ready.transport.clone();
+        let library = self.opening.library.as_ref();
+        let his = library.and_then(|(_, piece)| piece.practice);
+        let his = his.filter(|_| self.is_on_its_bars(cx));
         let stopped = transport.update(cx, Transport::stop_repeating);
         if let Some(repeat) = stopped {
+            // The hands and the wait of an exercise go with its bars.
+            if let Some(his) = his {
+                transport.update(cx, |transport, cx| {
+                    transport.set_playing(his.playing, cx);
+                    transport.set_wait(his.wait, cx);
+                });
+            }
             let bars = repeat.passages.words(transport.read(cx).names());
             let offer = format!("Repeat {bars} again");
             self.say("The whole piece is back.", Some((offer, repeat)), cx);
@@ -3636,6 +3867,15 @@ impl PlayScreen {
             cx.notify();
             return;
         }
+        if self.learned(cx) && self.given(cx).is_some() {
+            match what {
+                OnPassed::GoOn => self.go_on_from_the_exercise(cx),
+                OnPassed::Again => self.with_transport(Transport::exercise_again, cx),
+                OnPassed::Stop => self.leave(cx),
+            }
+            cx.notify();
+            return;
+        }
         if self.learned(cx) {
             // A repeat of his is over.
             match what {
@@ -3664,6 +3904,19 @@ impl PlayScreen {
             OnPassed::Again => rail.update(cx, |rail, cx| rail.play_again(cx)),
             OnPassed::Stop => self.leave(cx),
         }
+    }
+
+    /// The next exercise, or the piece he had stopped in. What just ended is kept first, as when he leaves.
+    fn go_on_from_the_exercise(&mut self, cx: &mut Context<Self>) {
+        let instead = self.opening.exercise.as_ref();
+        let instead = instead.and_then(|given| given.instead.as_ref());
+        let then = match (&self.then, instead) {
+            (Some(next), _) => Then::Exercise(Box::new(next.clone())),
+            (None, Some(instead)) => Then::CarryOn(Box::new(instead.piece.clone())),
+            (None, None) => Then::Choose,
+        };
+        self.look_at_the_end(cx);
+        cx.emit(then);
     }
 
     // ---- What is shown.
@@ -3737,8 +3990,12 @@ impl PlayScreen {
         self.asked_from(ready, playing, self.part_start(ready, cx), cx)
     }
 
-    /// Where the guide's part starts, in ms; 0 out of it.
+    /// Where the guide's part starts, or the exercise, in ms; 0 out of them.
     fn part_start(&self, ready: &Ready, cx: &App) -> f64 {
+        if let Some(given) = self.prepared(cx) {
+            let start = ready.timeline.measure_start_ms(given.set.measures.0);
+            return start.unwrap_or(0.);
+        }
         let Some(rail) = ready.rail.as_ref().map(|rail| rail.read(cx)) else {
             return 0.;
         };
@@ -3790,7 +4047,25 @@ impl PlayScreen {
                 first: self.progress.ladder.is_empty() && said.is_empty() && step == 0,
                 again: (after && (at - first).abs() < 1.).then(|| rail.first_bar()),
                 fault: rail.fault().filter(|_| !waits),
+                exercise: false,
             }
+        });
+        let fault = transport.rounds().and_then(|rounds| {
+            let (grade, measure) = rounds.fault?;
+            Some(rail::fault_words(
+                grade,
+                measure as usize,
+                transport.names(),
+            ))
+        });
+        // An exercise is said as a step of the guide is.
+        let guided = guided.or_else(|| {
+            self.prepared(cx).map(|_| Guided {
+                waits,
+                exercise: true,
+                fault: fault.clone().filter(|_| !waits),
+                ..Guided::default()
+            })
         });
         let plays = transport.player().wants_to_play();
         let has = |hand| ready.timeline.notes().iter().any(|note| note.hand == hand);
@@ -3810,14 +4085,7 @@ impl PlayScreen {
             repeating: self.repeating(transport),
             missed_most: practice.exercising(),
             tries: practice.exercising() || practice.goal() == Some(Goal::Clean),
-            fault: transport.rounds().and_then(|rounds| {
-                let (grade, measure) = rounds.fault?;
-                Some(rail::fault_words(
-                    grade,
-                    measure as usize,
-                    transport.names(),
-                ))
-            }),
+            fault,
             waits,
             ready: step.is_none() && !plays && clock.position_ms() < 1.,
             two_hands: has(Hand::Right) && has(Hand::Left),
@@ -3881,8 +4149,11 @@ impl PlayScreen {
     }
 
     /// The title of what he repeats, in which he changes it; none while the guide leads, or gave him an
-    /// exercise.
+    /// exercise, nor in one prepared for him.
     fn title_shown(&self, ready: &Ready, cx: &App) -> Option<play_view::Title> {
+        if self.prepared(cx).is_some() {
+            return None;
+        }
         let transport = ready.transport.read(cx);
         let practice = transport.practice();
         let repeat = practice.repeat().filter(|_| !self.laddered(cx))?;
@@ -4051,6 +4322,7 @@ impl PlayScreen {
             // Those of a repeat of his are in its own row.
             tries: tries.filter(|_| title.is_none()),
             step,
+            why: self.prepared(cx).is_some(),
             repeating: free && (now.repeating.is_some() || half),
             change: practice.exercising(),
             offers_repeat: free && now.repeating.is_none() && !half,
@@ -4089,6 +4361,7 @@ impl PlayScreen {
                 false => now.playing,
             },
             guided: now.guided.is_some(),
+            exercise: now.guided.as_ref().is_some_and(|guided| guided.exercise),
             piano: now.piano,
             speed: match self.step(cx) {
                 Some(step) => STEPS[step].speed,
@@ -4365,6 +4638,11 @@ impl PlayScreen {
                 });
                 play_panels::steps(steps, on, window, cx)
             }
+            Panel::Why => {
+                let exercise = &self.prepared(cx)?.exercise;
+                let (facts, why) = (exercise.facts(), shown(&exercise.why));
+                play_panels::why(facts, &why, close, window, cx)
+            }
             Panel::More => {
                 let offers = self.offers(ready, window, cx);
                 let on = Rc::new(move |what, window: &mut Window, cx: &mut App| {
@@ -4381,7 +4659,8 @@ impl PlayScreen {
                     };
                     act(asks, window, cx)
                 });
-                play_panels::hands(piano, on, close, window, cx)
+                let exercise = self.prepared(cx).is_some();
+                play_panels::hands(piano, exercise, on, close, window, cx)
             }
             Panel::Speed => {
                 let speed = match self.step(cx) {
@@ -4452,6 +4731,9 @@ impl PlayScreen {
             return None;
         };
         if let Some(earned) = ready.transport.read(cx).learned() {
+            if let Some(given) = self.given(cx) {
+                return Some(self.exercise_done_shown(ready, given, earned, window, cx));
+            }
             return self.learned_shown(ready, earned, window, cx);
         }
         let rail = ready.rail.as_ref()?.read(cx);
@@ -4498,6 +4780,78 @@ impl PlayScreen {
             stop: "Stop for today",
         };
         Some(play_panels::passed(passed, on, window, cx))
+    }
+
+    /// The page of the exercise `given` once it is done, which gave `earned`: what comes next is another one,
+    /// or the piece he had stopped in.
+    fn exercise_done_shown(
+        &self,
+        ready: &Ready,
+        given: &Given,
+        earned: Counted,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let exercise = &given.exercise;
+        let id = self.opening.library.as_ref().map(|(_, piece)| &*piece.id);
+        let id = id.unwrap_or_default();
+        let mut music = None;
+        let (next, go_on) = match (&self.then, &given.instead) {
+            (Some((next, piece)), _) => {
+                let bars = self.then_bars.read(cx);
+                if piece.kind.engraved() && (bars.drawn().is_some() || !bars.is_known()) {
+                    music = Some(bars.drawn());
+                }
+                let title = format!("Next exercise: {}", piece.shown_title());
+                (Some((title, next.facts())), "Start the next exercise")
+            }
+            (None, Some(instead)) => {
+                let bars = self.stopped_at(ready, instead, cx);
+                music = bars.map(|bars| Some(Arc::new(bars)));
+                let (title, more, button) = instead.words(id);
+                (Some((title, more)), button)
+            }
+            (None, None) => (None, "Choose a piece"),
+        };
+        let room = crate::display::Air::of(window).pick(NEXT_MUSIC);
+        let music = music.map(|bars| {
+            self.next_music.update(cx, |view, _| view.show(bars, room));
+            self.next_music.clone().into_any_element()
+        });
+        let facts = exercise_card::lower(&exercise.facts());
+        let passed = play_panels::Passed {
+            title: "Exercise done".to_owned(),
+            line: format!("{}: {facts}.", self.piece_title()),
+            done: Done::Clean,
+            counted: true,
+            points: earned.points,
+            longest: earned.longest,
+            next,
+            music,
+            go_on,
+            again: "Play the exercise again".to_owned(),
+            stop: "Stop for today",
+        };
+        play_panels::passed(passed, self.on_a_pause(cx), window, cx)
+    }
+
+    /// The piece's title as it is said.
+    fn piece_title(&self) -> String {
+        match &self.opening.library {
+            Some((_, piece)) => piece.shown_title(),
+            None => self.title.to_string(),
+        }
+    }
+
+    /// The bars where the guide stands, when he had stopped in this very piece.
+    fn stopped_at(&self, ready: &Ready, instead: &Instead, cx: &App) -> Option<Excerpt> {
+        let (_, piece) = self.opening.library.as_ref()?;
+        if instead.piece.id != piece.id || instead.learnt {
+            return None;
+        }
+        let ladder = ready.rail.as_ref()?.read(cx).coach().ladder();
+        let measures = ladder.climbs()[ladder.standing().0].measures.clone();
+        Excerpt::of("next", ready.score.as_ref()?.read(cx).score(), measures)
     }
 
     /// The page of an exercise learned, or of a repeat that is over, which gave `earned`, over the piece.
@@ -4627,6 +4981,13 @@ impl PlayScreen {
                 .rail
                 .as_ref()
                 .map(|_| self.laddered(cx) || self.exercising(cx)),
+            // Without a piano, it can only be listened to.
+            exercise: self
+                .opening
+                .exercise
+                .as_ref()
+                .filter(|_| said.piano)
+                .map(|_| self.prepared(cx).is_some()),
         };
         let top = play_view::top(top, &act, window, cx);
         let coach = play_view::coach(self.coach_shown(ready, &said, cx), &act, window, cx);
@@ -5087,7 +5448,7 @@ mod tests {
 
     use super::{
         Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MESSAGE_SHOWN, MakePlayer,
-        NOTES_LEAST, Open, Opening, PlayScreen, State, Strayed, Unsaved, View, kept_progress,
+        NOTES_LEAST, Open, Opening, PlayScreen, State, Strayed, Then, Unsaved, View, kept_progress,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
@@ -5099,6 +5460,9 @@ mod tests {
     use crate::end_page::Do;
     use crate::engraver::{Engraved, Engraver};
     use crate::events::testing::{Heard, NEVER};
+    use crate::exercise_card::{Given, Instead};
+    use crate::exercises::testing::{exercise as prepared_on, piece as listed_piece};
+    use crate::exercises::{self, Exercise};
     use crate::falling::{
         self, PASSAGE_ROOM, fingers_written, hands_written, key_fill, key_names_written, note_fill,
     };
@@ -5106,9 +5470,10 @@ mod tests {
     use crate::instruction::Press;
     use crate::judge::Grade;
     use crate::last_writes;
-    use crate::library::{self, Library};
+    use crate::library::{self, Library, Piece};
     use crate::midi_in::{MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
+    use crate::offers::{self, Offers};
     use crate::piano::{self, Hands, Renderer, Sink};
     use crate::piece_file::Kind;
     use crate::player::{Audio, Player, Sound};
@@ -11572,6 +11937,40 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn while_the_music_waits_a_finger_is_lit_only_as_its_note_is_due(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        table.clock().hold_time();
+        table.click("transport-hands");
+        table.click("hands-right");
+        table.more("more-wait");
+        table.settle();
+        let lit = |table: &mut Table<'_>| {
+            for _ in 0..3 {
+                table.cx.update(|window, _| window.refresh());
+                table.cx.run_until_parked();
+            }
+            table.screen.read_with(table.cx, |screen, _| {
+                let drawn = &screen.hands_over.as_ref().expect("the hands").drawn[0];
+                let fingers = drawn.keys.into_iter().zip(drawn.plays);
+                let lit = fingers.filter(|(_, plays)| *plays);
+                lit.filter_map(|(key, _)| key).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(lit(&mut table), [73], "where to put the hand");
+        table.click("transport-play");
+        table.go_to(500.);
+        assert_eq!(lit(&mut table), [73], "the music waits for it");
+        table.strike(73);
+        assert_eq!(lit(&mut table), [73], "it sounds, the next is not due");
+        // Over at 900. The next, due at 1 000, is struck a little early.
+        table.go_to(950.);
+        table.strike(74);
+        assert!(lit(&mut table).is_empty(), "neither is due");
+        table.go_to(1_000.);
+        assert_eq!(lit(&mut table), [74], "the one struck early is due");
+    }
+
+    #[gpui_kit::test]
     fn more_is_scrolled_to_its_last_line_and_clicked_at_every_size(cx: &mut TestAppContext) {
         // With all "More" can have: it is longer than the lower windows.
         let passed: &[(&str, &[u32])] = &[("1-4", &[0, 1, 2, 3, 4])];
@@ -13048,6 +13447,590 @@ mod tests {
         assert_eq!(backs.get(), 0);
         table.press("escape");
         assert_eq!((backs.get(), runs_kept(&table)), (1, 1));
+    }
+
+    /// [`piece`], opened for an exercise prepared on its bars 3 and 4: the right hand at half speed, the
+    /// music not waiting. `change` has a word first.
+    fn on_an_exercise<'a>(
+        cx: &'a mut TestAppContext,
+        change: impl FnOnce(&mut Given, &mut Piece),
+    ) -> Table<'a> {
+        on_an_exercise_of(cx, piece(8), change)
+    }
+
+    /// [`on_an_exercise`], of another piece.
+    fn on_an_exercise_of<'a>(
+        cx: &'a mut TestAppContext,
+        timeline: Timeline,
+        change: impl FnOnce(&mut Given, &mut Piece),
+    ) -> Table<'a> {
+        dressed(cx);
+        let home = tempfile::tempdir().unwrap();
+        let library = Library::at(home.path().join("library"));
+        let mut listing = library.import(&fixture("a-tune.mid")).unwrap();
+        let prepared = Exercise {
+            first_bar: "3".to_owned(),
+            last_bar: "4".to_owned(),
+            measures: (2, 3),
+            wait: false,
+            ..prepared_on(&listing, 1)
+        };
+        let mut given = Given {
+            set: prepared.set(),
+            exercise: prepared,
+            is_on: true,
+            others: Vec::new(),
+            instead: None,
+        };
+        change(&mut given, &mut listing);
+        let folder = home.path().join("exercises");
+        let others = given.others.iter().map(|(exercise, _)| exercise);
+        for one in std::iter::once(&given.exercise).chain(others) {
+            exercises::add(&folder, one.clone()).unwrap();
+        }
+        let offers = cx.new(|cx| Offers::new(Some(folder), cx));
+        cx.update(|cx| offers::share(offers, cx));
+        let id = listing.id.clone();
+        let opening = Opening {
+            way: Some(Way::Exercise(given.set)),
+            exercise: Some(Box::new(given)),
+            ..Opening::piece(library, listing)
+        };
+        let loaded = Loaded {
+            score: None,
+            passages: Arc::new(passages::of_midi(&timeline)),
+            timeline,
+            unfit: false,
+            file: String::new(),
+            written: Vec::new(),
+        };
+        let mut table = Table::seat(cx, home, opening, id, loaded, Arc::new(Nothing));
+        table.clock().hold_time();
+        table.tick();
+        table
+    }
+
+    /// The exercise as its file has it.
+    fn exercise_kept(table: &Table<'_>) -> Exercise {
+        let kept = exercises::read(&table.home.path().join("exercises")).unwrap();
+        kept.find("1").expect("it is kept").clone()
+    }
+
+    /// Whether what is played is the exercise.
+    fn in_the_exercise(table: &mut Table<'_>) -> bool {
+        table
+            .screen
+            .read_with(table.cx, |screen, cx| screen.prepared(cx).is_some())
+    }
+
+    /// These bars once, side by side, by the hands whose first keys are given; a wrong key first when
+    /// `wrong`.
+    fn once_round(table: &mut Table<'_>, bars: &[usize], hands: &[u8], wrong: bool) {
+        for &bar in bars {
+            for beat in 1..4 {
+                table.go_to((bar * 4 + beat) as f64 * 500.);
+                if wrong && beat == 1 && bar == bars[0] {
+                    table.strike(100);
+                }
+                for key in hands {
+                    table.strike(key + beat as u8);
+                }
+            }
+            table.tick();
+        }
+        table.go_to((bars[bars.len() - 1] + 1) as f64 * MEASURE + 150.);
+        table.tick();
+    }
+
+    const NO_TIME: &str = "These 2 bars, 3 times without a mistake";
+
+    /// The exercise as it was prepared, once.
+    fn once(table: &mut Table<'_>, wrong: bool) {
+        once_round(table, &[2, 3], &[72], wrong);
+    }
+
+    #[gpui_kit::test]
+    fn an_exercise_prepared_has_its_own_tab_and_says_why(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        assert!(table.has("play-exercise") && in_the_exercise(&mut table));
+        assert_eq!(table.label("play-sentence"), "Play along, right hand");
+        assert_eq!(table.label("play-tries"), NO_TIME);
+        // Nothing of the guide, nor of the bars he repeats by himself.
+        for id in [
+            "play-step",
+            "play-stop-repeating",
+            "repeat-rounds",
+            "repeat-choose",
+        ] {
+            assert!(!table.has(id), "{id}");
+        }
+        table.click("exercise-why-this");
+        assert_eq!(
+            table.label("why-facts"),
+            "Bars 3 and 4, right hand, half speed"
+        );
+        assert_eq!(table.label("why-reason"), "Why: These bars go by too fast.");
+        assert_eq!(
+            table.label("why-done"),
+            "It is done when you play it 3 times in a row without a mistake."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_opened_without_an_exercise_has_no_tab_for_one(cx: &mut TestAppContext) {
+        let mut table = Table::open(cx, &[], true);
+        assert!(table.has("play-guide") && !table.has("play-exercise"));
+    }
+
+    #[gpui_kit::test]
+    fn an_exercise_is_done_after_three_times_in_a_row_and_not_before(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.press("space");
+        once(&mut table, false);
+        once(&mut table, false);
+        assert_eq!(table.label("play-tries"), "2 of 3 times without a mistake");
+        once(&mut table, true);
+        assert_eq!(table.label("play-tries"), NO_TIME);
+        once(&mut table, false);
+        once(&mut table, false);
+        assert_eq!(
+            exercise_kept(&table).finished,
+            None,
+            "four times, not in a row"
+        );
+        assert!(!table.has("play-passed"));
+        once(&mut table, false);
+        assert!(table.has("play-passed") && !table.playing());
+        assert_eq!(table.label("passed-title"), "Exercise done");
+        let line = table.label("passed-line");
+        assert!(
+            line.ends_with(": bars 3 and 4, right hand, half speed."),
+            "{line}"
+        );
+        assert_eq!(exercise_kept(&table).state(), exercises::State::Finished);
+    }
+
+    /// `change` made after two times without a mistake, then `bars` played by `hands`: the exercise does not
+    /// finish. Back in its tab, it does, from nothing.
+    fn changed_it_is_not_the_exercise(
+        cx: &mut TestAppContext,
+        bars: &[usize],
+        hands: &[u8],
+        change: impl FnOnce(&mut Transport, &mut gpui_kit::Context<Transport>),
+    ) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.press("space");
+        once(&mut table, false);
+        once(&mut table, false);
+        let transport = table.transport();
+        transport.update(table.cx, change);
+        table.tick();
+        for _ in 0..5 {
+            if !table.has("play-passed") {
+                once_round(&mut table, bars, hands, false);
+            }
+        }
+        assert!(table.has("play-passed"), "these are over too");
+        assert_eq!(
+            exercise_kept(&table).finished,
+            None,
+            "it was not the exercise"
+        );
+        assert_eq!(table.label("passed-title"), "Learned");
+        table.click("passed-stop");
+        table.tick();
+        table.click("play-exercise");
+        table.tick();
+        assert!(in_the_exercise(&mut table), "it is not back");
+        assert_eq!(table.label("play-tries"), NO_TIME);
+        assert_eq!(table.clock().position_ms(), 2. * MEASURE);
+        table.press("space");
+        once(&mut table, false);
+        once(&mut table, false);
+        assert_eq!(exercise_kept(&table).finished, None);
+        once(&mut table, false);
+        assert_eq!(exercise_kept(&table).state(), exercises::State::Finished);
+    }
+
+    #[gpui_kit::test]
+    fn with_another_hand_the_exercise_does_not_finish(cx: &mut TestAppContext) {
+        changed_it_is_not_the_exercise(cx, &[2, 3], &[72, 48], |transport, cx| {
+            transport.set_playing(Playing::Both, cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn at_another_speed_the_exercise_does_not_finish(cx: &mut TestAppContext) {
+        changed_it_is_not_the_exercise(cx, &[2, 3], &[72], |transport, cx| {
+            transport.set_speed(25, cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn with_the_music_waiting_the_exercise_does_not_finish(cx: &mut TestAppContext) {
+        changed_it_is_not_the_exercise(cx, &[2, 3], &[72], |transport, cx| {
+            transport.set_wait(true, cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn on_other_bars_the_exercise_does_not_finish(cx: &mut TestAppContext) {
+        changed_it_is_not_the_exercise(cx, &[2], &[72], |transport, cx| {
+            let repeat = Repeat {
+                passages: Passages::of([(2, 2)]),
+                goal: Goal::Clean,
+            };
+            transport.edit(Some(repeat), None, cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_exercise_done_and_played_again_stays_done(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.press("space");
+        for _ in 0..3 {
+            once(&mut table, false);
+        }
+        let done = exercise_kept(&table).finished;
+        assert!(done.is_some());
+        std::thread::sleep(Duration::from_millis(5));
+        table.click("passed-again");
+        table.tick();
+        assert!(table.playing() && in_the_exercise(&mut table));
+        assert_eq!(table.label("play-tries"), NO_TIME);
+        once(&mut table, true);
+        assert_eq!(exercise_kept(&table).finished, done, "a mistake changed it");
+        for _ in 0..3 {
+            once(&mut table, false);
+        }
+        assert!(table.has("play-passed"));
+        assert_eq!(exercise_kept(&table).finished, done);
+    }
+
+    #[gpui_kit::test]
+    fn the_bars_he_takes_for_his_own_are_no_exercise(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.press("space");
+        table.click("rail-leave");
+        assert!(!in_the_exercise(&mut table));
+        assert_eq!(table.label("play-sentence"), "Repeating bars 3 and 4");
+        assert!(!table.has("exercise-why-this"));
+        for _ in 0..4 {
+            once(&mut table, false);
+        }
+        assert!(table.playing() && !table.has("play-passed"));
+        assert_eq!(exercise_kept(&table).finished, None);
+    }
+
+    #[gpui_kit::test]
+    fn the_guide_and_the_piece_keep_what_they_had_through_an_exercise(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.press("space");
+        once(&mut table, false);
+        table.click("play-guide");
+        table.tick();
+        assert!(!in_the_exercise(&mut table));
+        table.stands_at("1-4", 1, "Right hand", "Half speed");
+        table.click("play-exercise");
+        table.tick();
+        assert!(in_the_exercise(&mut table));
+        assert_eq!(table.clock().position_ms(), 2. * MEASURE);
+        assert!(table.store.load(&table.id).ladder.is_empty());
+        let library = Library::at(table.home.path().join("library"));
+        let kept = library.list().remove(0).practice;
+        assert_eq!(kept, None, "the hand of the exercise is kept as his choice");
+    }
+
+    #[gpui_kit::test]
+    fn without_a_piano_there_is_no_tab_for_the_exercise(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.plug(false);
+        assert!(table.has("rail-leave") && !table.has("play-exercise"));
+        table.plug(true);
+        assert!(table.has("play-exercise"));
+    }
+
+    /// Three times without a mistake, on the settings of the exercise but out of it.
+    fn not_done_by(table: &mut Table<'_>) {
+        assert!(!in_the_exercise(table), "he did not press its tab");
+        for _ in 0..4 {
+            if !table.has("play-passed") {
+                once(table, false);
+            }
+        }
+        assert_eq!(exercise_kept(table).finished, None);
+    }
+
+    #[gpui_kit::test]
+    fn the_same_settings_put_back_by_hand_are_not_the_exercise(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.press("space");
+        let transport = table.transport();
+        for speed in [75, 50] {
+            transport.update(table.cx, |transport, cx| transport.set_speed(speed, cx));
+            table.tick();
+        }
+        not_done_by(&mut table);
+    }
+
+    #[gpui_kit::test]
+    fn three_times_he_asked_for_himself_are_not_the_exercise(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.press("space");
+        table.click("rail-leave");
+        let transport = table.transport();
+        transport.update(table.cx, |transport, cx| {
+            transport.set_goal(Goal::Clean, cx);
+        });
+        table.tick();
+        not_done_by(&mut table);
+    }
+
+    #[gpui_kit::test]
+    fn out_of_the_guide_he_chooses_and_is_not_in_the_exercise(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.click("play-guide");
+        table.tick();
+        table.click("rail-leave");
+        table.tick();
+        assert!(!in_the_exercise(&mut table));
+    }
+
+    #[gpui_kit::test]
+    fn a_wait_changed_on_the_bars_of_an_exercise_is_not_kept_with_the_piece(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        let transport = table.transport();
+        transport.update(table.cx, |transport, cx| transport.set_wait(true, cx));
+        table.settle();
+        let library = Library::at(table.home.path().join("library"));
+        assert_eq!(library.list().remove(0).practice, None);
+        // On the whole piece, it is his choice.
+        transport.update(table.cx, |transport, cx| {
+            transport.edit(None, None, cx);
+            transport.set_playing(Playing::Both, cx);
+        });
+        table.settle();
+        assert!(library.list().remove(0).practice.is_some());
+    }
+
+    #[gpui_kit::test]
+    fn the_hands_he_had_chosen_are_back_once_the_exercise_is_given_up(cx: &mut TestAppContext) {
+        let his = Choice {
+            playing: Playing::Both,
+            wait: false,
+        };
+        let mut table = on_an_exercise(cx, |_, piece| piece.practice = Some(his));
+        table.press("l");
+        table.settle();
+        let transport = table.transport();
+        transport.update(table.cx, |transport, cx| transport.set_wait(true, cx));
+        table.settle();
+        let library = Library::at(table.home.path().join("library"));
+        let kept = library.list().remove(0).practice;
+        assert_eq!(kept, Some(Choice { wait: true, ..his }));
+    }
+
+    #[gpui_kit::test]
+    fn the_page_of_an_exercise_done_stays_when_the_piano_goes(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.press("space");
+        for _ in 0..3 {
+            once(&mut table, false);
+        }
+        table.plug(false);
+        assert_eq!(table.label("passed-title"), "Exercise done");
+        let asked = asked_then(&mut table);
+        table.click("rail-go-on");
+        table.tick();
+        assert_eq!(*asked.borrow(), ["choose"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_arrows_stay_in_the_bars_of_a_prepared_exercise(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        for (key, bar) in [("right", 3.), ("right", 3.), ("left", 2.), ("left", 2.)] {
+            table.press(key);
+            assert_eq!(table.clock().position_ms(), bar * MEASURE, "{key}");
+        }
+        assert!(in_the_exercise(&mut table));
+    }
+
+    #[gpui_kit::test]
+    fn times_before_the_piano_was_unplugged_do_not_count(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        table.press("space");
+        once(&mut table, false);
+        once(&mut table, false);
+        table.plug(false);
+        table.plug(true);
+        // The new judge's count is shown from its first look.
+        table.tick();
+        assert!(in_the_exercise(&mut table));
+        assert_eq!(table.label("play-tries"), NO_TIME);
+    }
+
+    #[gpui_kit::test]
+    fn one_listened_to_starts_by_its_tab(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |given, _| given.is_on = false);
+        assert!(!in_the_exercise(&mut table));
+        assert_eq!(exercise_kept(&table).started, None);
+        table.click("play-exercise");
+        table.tick();
+        assert!(in_the_exercise(&mut table));
+        assert_eq!(exercise_kept(&table).state(), exercises::State::Started);
+    }
+
+    #[gpui_kit::test]
+    fn parts_given_to_other_hands_leave_the_exercise_until_its_tab(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise_of(cx, piece_in_parts(8), |_, _| {});
+        assert!(in_the_exercise(&mut table));
+        table.screen.update(table.cx, |screen, cx| {
+            screen.give_hand(0, PartHand::Left, cx);
+        });
+        table.tick();
+        assert!(!in_the_exercise(&mut table), "other notes are his");
+        // Nothing is left to the right hand.
+        table.click("play-exercise");
+        assert!(!in_the_exercise(&mut table));
+        assert_eq!(
+            table.label("play-message"),
+            "Right hand: nothing to play in the bars of the exercise any more."
+        );
+    }
+
+    /// What the end of an exercise asked for.
+    fn asked_then(table: &mut Table<'_>) -> Rc<RefCell<Vec<String>>> {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let (to, screen) = (asked.clone(), table.screen.clone());
+        table.cx.update(|_, cx| {
+            cx.subscribe(&screen, move |_, then: &Then, _| {
+                to.borrow_mut().push(match then {
+                    Then::Exercise(next) => format!("exercise {}", next.0.id),
+                    Then::CarryOn(piece) => format!("carry on with {}", piece.title),
+                    Then::Choose => "choose".to_owned(),
+                });
+            })
+            .detach();
+        });
+        asked
+    }
+
+    #[gpui_kit::test]
+    fn an_exercise_done_leads_to_the_next_that_still_waits(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |given, _| {
+            let other = listed_piece();
+            let one = |at| (prepared_on(&other, at), other.clone());
+            given.others = vec![one(2), one(3)];
+        });
+        let asked = asked_then(&mut table);
+        table.press("space");
+        once(&mut table, false);
+        // One was put aside since the piece was opened.
+        table.cx.update(|_, cx| {
+            let offers = offers::current(cx).unwrap();
+            let aside = exercises::Change::PutAside(5);
+            offers.update(cx, |offers, cx| offers.mark("2", aside, cx));
+        });
+        once(&mut table, false);
+        once(&mut table, false);
+        assert_eq!(table.label("passed-next"), "Next exercise: Little Song");
+        table.press("space");
+        assert_eq!(asked.take(), ["exercise 3"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_last_exercise_done_leads_back_to_the_piece_he_had_stopped_in(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |given, _| {
+            given.instead = Some(Instead {
+                piece: listed_piece(),
+                next: None,
+                learnt: false,
+            });
+        });
+        let (asked, backs) = (asked_then(&mut table), backs(&mut table));
+        table.press("space");
+        for _ in 0..3 {
+            once(&mut table, false);
+        }
+        assert_eq!(table.label("passed-next"), "Next: back to Little Song");
+        table.click("rail-go-on");
+        assert_eq!(asked.take(), ["carry on with Little Song"]);
+        assert_eq!(backs.get(), 0);
+        table.click("passed-stop");
+        assert_eq!((asked.take().len(), backs.get()), (0, 1));
+    }
+
+    #[gpui_kit::test]
+    fn who_never_played_is_led_from_the_exercise_to_a_first_piece(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {});
+        let asked = asked_then(&mut table);
+        table.press("space");
+        for _ in 0..3 {
+            once(&mut table, false);
+        }
+        assert!(!table.has("passed-next"));
+        table.click("rail-go-on");
+        assert_eq!(asked.take(), ["choose"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_longest_exercise_is_whole_and_its_last_control_in_reach(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |given, piece| {
+            let long = "Twelve Small Studies for the Evening, Op. 214 No. 7: The Stream under the \
+                        Old Bridge, for two hands";
+            piece.title = long.to_owned();
+            given.exercise.why = "slowly ".repeat(29)[..exercises::MOST_WHY].to_owned();
+            let mut other = listed_piece();
+            other.title = long.to_owned();
+            given.others = vec![(prepared_on(&other, 2), other)];
+        });
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            table.settle();
+            let (pill, notes) = (
+                table.bounds("exercise-why-this"),
+                table.bounds("play-notes"),
+            );
+            assert!(pill.right() <= px(width) && pill.bottom() <= notes.top());
+            table.click("exercise-why-this");
+            table.settle();
+            table.in_reach("why-done", Some("play-why"));
+            table.shut();
+            assert!(!table.has("play-why"), "it does not close");
+        }
+        table.press("space");
+        for _ in 0..3 {
+            once(&mut table, false);
+        }
+        let backs = backs(&mut table);
+        for (at, (width, height)) in SIZES.into_iter().enumerate() {
+            table.resize(width, height);
+            table.settle();
+            for id in ["passed-title", "passed-next", "rail-go-on", "passed-stop"] {
+                table.in_reach(id, Some("play-passed"));
+            }
+            table.click("passed-stop");
+            assert_eq!(backs.get() as usize, at + 1, "{width}x{height}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_session_an_exercise_is_played_in_is_kept_with_it(cx: &mut TestAppContext) {
+        let mut table = on_an_exercise(cx, |_, _| {}).recorded();
+        assert!(exercise_kept(&table).sessions.is_empty());
+        table.press("space");
+        once(&mut table, false);
+        let since = Instant::now();
+        while exercise_kept(&table).sessions.is_empty() {
+            assert!(since.elapsed() < Duration::from_secs(60), "it is not named");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let named = exercise_kept(&table).sessions;
+        let past = table.sessions().past(&table.id, None, |ms| ms).unwrap();
+        let file = past.sessions[0].name.trim_end_matches(".jsonl");
+        assert_eq!(named, [format!("{}/{file}", table.id)]);
     }
 
     /// A melody around G4 to D5 with one D4 beside the chord of the other hand, which lasts each of its

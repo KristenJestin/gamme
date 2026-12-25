@@ -510,7 +510,7 @@ fn place(
     columns: &[Column],
     space: f32,
 ) -> (Vec<Number>, Vec<System>, usize) {
-    let Some(mut ink) = Ink::of(&score.pages()[page], space) else {
+    let Some(mut ink) = Ink::of(&score.pages()[page].tree(), space) else {
         return Default::default();
     };
     let mut systems = systems(score, page, &ink, space);
@@ -928,10 +928,10 @@ mod tests {
             let count: usize = numbers.pages.iter().map(Vec::len).sum();
             // All of those of one are printed.
             assert!(count > 0 || name.contains("stacked"), "{name}");
-            for (page, tree) in score.pages().iter().enumerate() {
+            for (page, own) in score.pages().iter().enumerate() {
                 let scale = 2.;
                 let width = (score.page_size(page).0 * scale) as u32;
-                let before = raster::page(tree, width, BLACK);
+                let before = raster::page(own, width, BLACK);
                 let bytes = before.as_bytes(0).unwrap();
                 let wide = before.size(0).width.0 as usize;
                 for number in numbers.on(page) {
@@ -1067,7 +1067,7 @@ mod tests {
                 inks: [RED, green],
             };
             let images = raster::pages(&score, &[0], 1_100, BLACK, &[], Some(&shown));
-            let pixels = images[0].as_bytes(0).unwrap().chunks(4);
+            let pixels = images[0].parts[0].as_bytes(0).unwrap().chunks(4);
             let mut there = (false, false);
             for pixel in pixels.filter(|pixel| pixel[3] > 200) {
                 there.0 |= pixel[..3] == [0, 0, 255];

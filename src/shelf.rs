@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, EventEmitter};
 
+use crate::last_writes;
 use crate::library::{Library, Piece, Version};
 use crate::piece_file;
 use crate::progress::{Glance, Store};
@@ -147,6 +148,8 @@ struct Read {
     changed_at: Option<SystemTime>,
     /// [`Library::versions`], just before them too.
     versions: BTreeMap<OsString, Version>,
+    /// [`Store::changed_at`], just before the progress was read.
+    progress_at: Option<SystemTime>,
     /// [`Repositories::versions`], just before the lists were read.
     lists: Lists,
     pieces: Vec<Piece>,
@@ -161,6 +164,7 @@ impl Read {
     fn now(library: &Library, repositories: Option<&Repositories>, store: Option<&Store>) -> Self {
         // Before the pieces: a change made as they are read is seen at the next look.
         let (changed_at, versions) = (library.changed_at(), library.versions());
+        let progress_at = store.and_then(Store::changed_at);
         let lists = repositories.map(Repositories::versions).unwrap_or_default();
         let mut pieces = library.list();
         pieces.iter_mut().for_each(clean);
@@ -168,6 +172,7 @@ impl Read {
         Self {
             changed_at,
             versions,
+            progress_at,
             lists,
             begun: store
                 .map(|store| begun(store, &repositories, &pieces))
@@ -240,6 +245,8 @@ pub struct Shelf {
     changed_at: Option<SystemTime>,
     /// Which metadata its pieces had, as of that answer.
     versions: BTreeMap<OsString, Version>,
+    /// When a progress was last written, as of that answer.
+    progress_at: Option<SystemTime>,
     /// Which files the repositories had, as of that answer.
     lists: Lists,
     /// Whether what another window does inside a piece is looked for too ([`Shelf::look_inside`]).
@@ -345,6 +352,7 @@ impl Shelf {
             answered: 0,
             changed_at: None,
             versions: BTreeMap::new(),
+            progress_at: None,
             lists: Lists::new(),
             looks_inside: false,
             arrivals: 0,
@@ -357,6 +365,7 @@ impl Shelf {
     fn put(&mut self, read: Read) {
         self.changed_at = read.changed_at;
         self.versions = read.versions;
+        self.progress_at = read.progress_at;
         self.lists = read.lists;
         self.pieces = read.pieces;
         self.glances = read.glances;
@@ -374,7 +383,7 @@ impl Shelf {
         let Some(library) = self.library.clone() else {
             return;
         };
-        let repositories = self.repositories.clone();
+        let (repositories, store) = (self.repositories.clone(), self.store.clone());
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOOK_EVERY).await;
@@ -382,19 +391,24 @@ impl Shelf {
                     break;
                 };
                 let (library, repositories) = (library.clone(), repositories.clone());
-                let (changed_at, versions, lists) = cx
+                let store = store.clone();
+                let (changed_at, inside, lists) = cx
                     .background_executor()
                     .spawn(async move {
-                        let versions = inside.then(|| library.versions());
+                        // The progress too: a Gamme that quits may still be writing its last stars.
+                        let progress_at = || store.as_ref().and_then(Store::changed_at);
+                        let inside = inside.then(|| (library.versions(), progress_at()));
                         let lists = repositories.map(|all| all.versions()).unwrap_or_default();
-                        (library.changed_at(), versions, lists)
+                        (library.changed_at(), inside, lists)
                     })
                     .await;
                 let looked = this.update(cx, |this, cx| {
                     // An answer on its way is waited for: asked for again each time, a slow one would
                     // never be the last.
-                    let inside = versions
-                        .is_some_and(|versions| this.looks_inside && this.versions != versions);
+                    let inside = inside.is_some_and(|(versions, progress_at)| {
+                        this.looks_inside
+                            && (this.versions != versions || this.progress_at != progress_at)
+                    });
                     let changed = this.changed_at != changed_at || this.lists != lists || inside;
                     if this.answered == this.asked && changed {
                         this.refresh(cx);
@@ -408,8 +422,8 @@ impl Shelf {
         .detach();
     }
 
-    /// Whether what another window does inside a piece (it plays it, or gets its new file) is seen at
-    /// once too. Only for a page that lists pieces, while it shows: each time the shelf changes, the
+    /// Whether what another window does inside a piece (it plays it, wins stars, or gets its new file) is
+    /// seen at once too. Only for a page that lists pieces, while it shows: each time the shelf changes, the
     /// page of a piece reads it again, even under the play screen.
     pub fn look_inside(&mut self, looks: bool) {
         self.looks_inside = looks;
@@ -1297,11 +1311,12 @@ impl Shelf {
         let Some(repositories) = self.repositories.clone() else {
             return;
         };
+        // Gamme quitting waits for it.
+        let adding = last_writes::spawn(async move { repositories.add(&found) }, cx);
         cx.spawn(async move |this, cx| {
-            let added = cx
-                .background_executor()
-                .spawn(async move { repositories.add(&found) })
-                .await;
+            let Ok(added) = adding.recv().await else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 let added = added.map(|source| {
                     toast(Toast::success("Added ").quoted_title(source.name()), cx);
@@ -1343,17 +1358,19 @@ impl Shelf {
                 gone.lock().unwrap().extend(places);
             }
         };
+        let title = piece.title.clone();
+        // Gamme quitting waits for it.
+        let remove = async move {
+            match repositories {
+                Some(repositories) => repositories.remove_piece(&piece.id, stop),
+                None => library.remove_then(&piece.id, stop),
+            }
+        };
+        let removing = last_writes::spawn(remove, cx);
         cx.spawn(async move |this, cx| {
-            let title = piece.title.clone();
-            let removed = cx
-                .background_executor()
-                .spawn(async move {
-                    match repositories {
-                        Some(repositories) => repositories.remove_piece(&piece.id, stop),
-                        None => library.remove_then(&piece.id, stop),
-                    }
-                })
-                .await;
+            let Ok(removed) = removing.recv().await else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 match removed {
                     Ok(()) => toast(Toast::success("Removed ").quoted_title(&title), cx),
@@ -1428,12 +1445,14 @@ impl Shelf {
         }
         self.fetches.retain(|(of, _), _| of != id);
         let count = self.downloaded(id);
+        let name = source.name().to_owned();
+        // Gamme quitting waits for it.
+        let remove = async move { repositories.remove(&source, leaving) };
+        let removing = last_writes::spawn(remove, cx);
         cx.spawn(async move |this, cx| {
-            let name = source.name().to_owned();
-            let removed = cx
-                .background_executor()
-                .spawn(async move { repositories.remove(&source, leaving) })
-                .await;
+            let Ok(removed) = removing.recv().await else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 match removed {
                     Ok(()) => {
@@ -1519,6 +1538,8 @@ mod tests {
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
 
     use super::*;
+    use crate::last_writes::testing::{after_gpui, run_then_quit};
+    use crate::progress::Run;
     use crate::repositories::testing::{ADDRESS, Apart, World, score, until};
 
     fn shelf(world: &World, cx: &mut TestAppContext) -> Entity<Shelf> {
@@ -2075,6 +2096,131 @@ mod tests {
             Stand::Missing,
             "removed by another window, it is still here"
         );
+    }
+
+    /// The Gamme closed just before may still be writing them.
+    #[gpui_kit::test]
+    fn stars_another_gamme_writes_late_are_shown(cx: &mut TestAppContext) {
+        let world = World::new();
+        own(&world, &["1"]);
+        let mine = import_one(&world);
+        let shelf = shelf(&world, cx);
+        shelf.update(cx, |shelf, _| shelf.look_inside(true));
+        stands_later(&shelf, cx);
+        let run = Run {
+            at: 1_767_200_000,
+            speed: 100,
+            score: 900,
+            accuracy: Some(95),
+            best_combo: 12,
+            stars: 2,
+            waited: false,
+            aided: false,
+            whole: true,
+            both: Some(true),
+        };
+        world.store().record(&mine.id, run).unwrap();
+        stands_later(&shelf, cx);
+        let stars = shelf.read_with(cx, |shelf, _| {
+            shelf.glances.get(&mine.id).map(|glance| glance.stars)
+        });
+        assert_eq!(stars, Some(2), "the stars shown are the old ones");
+    }
+
+    /// Gamme quits right after `act`, while another one has the turn of `folder`, which it lets go of
+    /// once GPUI waits no more.
+    fn quit_after(
+        world: &World,
+        folder: &str,
+        act: impl FnOnce(&mut Shelf, &mut Context<Shelf>) + 'static,
+    ) {
+        let folder = world.home.path().join("data/gamme").join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let other = std::fs::File::open(folder).unwrap();
+        other.lock().unwrap();
+        let (library, store) = (world.library().clone(), world.store().clone());
+        let repositories = world.repositories.clone();
+        let start = move |cx: &mut App| {
+            let shelf = cx.new(|_| Shelf::still(library, Some(repositories), Some(store)));
+            shelf.update(cx, act);
+            after_gpui(move || other.unlock().unwrap(), cx);
+        };
+        run_then_quit(start, Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_piece_removed_just_before_the_quit_is_removed_on_a_slow_disk() {
+        let world = World::new();
+        let mine = import_one(&world).id;
+        quit_after(&world, "library", move |shelf, cx| {
+            shelf.remove_piece(&mine, cx);
+        });
+        assert!(
+            world.library().list().is_empty(),
+            "the piece removed is back"
+        );
+    }
+
+    #[test]
+    fn a_repository_added_just_before_the_quit_is_kept_on_a_slow_disk() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let found = world.repositories.check(ADDRESS, &Cancel::default());
+        let found = found.unwrap();
+        quit_after(&world, "repositories", move |shelf, cx| {
+            shelf.add(found, |_, _| {}, cx);
+        });
+        let added = world.repositories.list().iter().any(|it| !it.own());
+        assert!(added, "the repository added is lost");
+    }
+
+    #[test]
+    fn a_repository_removed_just_before_the_quit_is_removed_whole_on_a_slow_disk() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1"))]);
+        let list = world.add();
+        world.all(&list);
+        assert_eq!(world.library().list().len(), 1);
+        quit_after(&world, "library", move |shelf, cx| {
+            shelf.remove_source(&list.id, Leaving::Progress, cx);
+        });
+        let there = world.repositories.list().iter().any(|it| !it.own());
+        let pieces = world.library().list().len();
+        assert_eq!(
+            (there, pieces),
+            (false, 0),
+            "the repository removed is back"
+        );
+    }
+
+    /// A download is not waited for: the web keeps it for 10 s, and says then that it was held.
+    #[test]
+    fn gamme_quits_without_the_downloads_and_nothing_is_left_of_them() {
+        let mut world = World::new();
+        world.publish(ADDRESS, &[("1", &score("1")), ("2", &score("2"))]);
+        let list = world.add();
+        let slow = world.slow_down();
+        let before = world.files();
+        let (library, store) = (world.library().clone(), world.store().clone());
+        let repositories = world.repositories.clone();
+        // On threads of their own, as in the window.
+        web::APART.set(true);
+        let start = move |cx: &mut App| {
+            let shelf = cx.new(|_| Shelf::still(library, Some(repositories), Some(store)));
+            shelf.update(cx, |shelf, cx| {
+                shelf.download(&(list.id.clone(), "1".into()), false, cx);
+                shelf.download_all(&list.id, cx);
+            });
+        };
+        run_then_quit(start, Duration::from_secs(60));
+        web::APART.set(false);
+        let held = slow.held.load(Relaxed);
+        let after = world.files();
+        // What still waits gets nothing.
+        world.lose_network();
+        slow.answer();
+        assert!(!held, "the quit waited for the downloads");
+        assert!(after == before, "something is left of the downloads");
     }
 
     /// An older Gamme got the new file of a piece begun as a file of the player's, and noted nothing;
