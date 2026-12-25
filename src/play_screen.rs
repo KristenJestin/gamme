@@ -12152,19 +12152,21 @@ mod tests {
                 assert!(notes >= px(NOTES_LEAST), "{what}, {width}x{height}");
                 (view.size, table.bounds(("score-page", 0_usize)).size)
             };
-            let guided = size(&mut table, "guided");
+            size(&mut table, "guided");
+            // The fingers of other hands take another height: the same ones from here.
             table.click("rail-leave");
+            table.click("transport-hands-both");
             table.settle();
-            assert_eq!(size(&mut table, "on his own"), guided);
+            let before = size(&mut table, "on his own");
             table.press("a");
             table.press("b");
             table.settle();
-            assert_eq!(size(&mut table, "repeating"), guided);
+            assert_eq!(size(&mut table, "repeating"), before);
             table.press("l");
             table.press("space");
             table.go_to(3. * MEASURE);
             table.settle();
-            assert_eq!(size(&mut table, "playing"), guided);
+            assert_eq!(size(&mut table, "playing"), before);
             table.press("space");
             assert!(!table.playing());
         }
