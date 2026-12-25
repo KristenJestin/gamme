@@ -13,6 +13,7 @@
 
 use crate::ladder::{Ladder, STEPS};
 use crate::practice::{Choice, Playing};
+use crate::repeat::{Goal, Passages, Repeat};
 use crate::timeline::Hand;
 
 /// The speed of a piece chosen or listened to, in percent: the player changes it as it plays.
@@ -27,6 +28,23 @@ pub struct Set {
     /// In percent.
     pub speed: u32,
     pub wait: bool,
+}
+
+impl Set {
+    /// What goes round: its bars, until they are played 3 times in a row without a mistake.
+    pub fn repeat(self) -> Repeat {
+        Repeat {
+            passages: Passages::of([self.measures]),
+            goal: Goal::Clean,
+        }
+    }
+
+    pub fn choice(self) -> Choice {
+        Choice {
+            playing: self.playing,
+            wait: self.wait,
+        }
+    }
 }
 
 /// How a piece is opened.
@@ -126,10 +144,7 @@ impl Way {
             (Way::Play(playing), _) => play(playing, SPEED),
             (Way::Hear(heard), _) => hear(heard, SPEED, None),
             (Way::Exercise(set), _) => Start::Free(Free {
-                choice: Choice {
-                    playing: set.playing,
-                    wait: set.wait,
-                },
+                choice: set.choice(),
                 heard: None,
                 speed: set.speed,
                 looped: Some(set.measures),

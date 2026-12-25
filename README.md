@@ -44,6 +44,12 @@ not change. The bars you choose to repeat by yourself while you play are not an 
   updated, the exercise opens on the bars it names, or says that it cannot be played any more.
 - Without a piano, you can listen to it, which does not start it.
 
+On the play screen, it has a tab of its own beside **Guide me** and **I’ll choose**, and **Why this?** says
+what it is, why, and when it is done: once you play it **three times in a row without a mistake**, with its
+bars, its hand, its speed and its wait. Change one of them and you play for yourself, the exercise waiting:
+its tab puts everything back, and the three times start from nothing. Once it is done, a page says so and
+offers the next exercise, or the piece you had stopped in. Played again, it stays done.
+
 Without any exercise, none of this shows.
 
 ## The page of a piece

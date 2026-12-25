@@ -329,6 +329,11 @@ impl Transport {
         }
     }
 
+    /// The recorded session's id, once what was played so far is on the disk ([`Recorder::written`]).
+    pub fn session(&self) -> Option<std::sync::mpsc::Receiver<String>> {
+        self.recorder.as_ref().map(Recorder::written)
+    }
+
     /// Ends the recording, all of it written.
     #[cfg(test)]
     pub fn stop_recording(&mut self) {

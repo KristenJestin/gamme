@@ -6,18 +6,19 @@
 //! a look**: a look made while something is still to be written is forgotten, and the next one finds it in
 //! the file. What could not be written is said, and the window shows what is in the file again.
 //!
-//! What is still to be written as Gamme quits is written then, after the write under way. GPUI gives that
-//! 200 ms: when another Gamme holds the folder for longer, the last choice is lost, and the exercise is
-//! offered again.
+//! What is still to be written as Gamme quits is waited for with all the rest (`last_writes.rs`), within
+//! its one bound.
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gpui_design_system::{Toast, toast};
 use gpui_kit::*;
 
 use crate::exercises::{self, Change, Exercise, Kept};
+use crate::last_writes;
 use crate::settings_watch::{EVERY, Version, look};
 
 /// What the player did, still to be written, in order. One write at a time takes all there is.
@@ -106,18 +107,6 @@ impl Offers {
                 cx.background_executor().timer(EVERY).await;
             }
         });
-        cx.on_app_quit(|this, cx| {
-            let (folder, left) = (this.folder.clone(), this.to_write.clone());
-            let last = cx
-                .background_executor()
-                .spawn(async move { folder.map(|folder| left.write(&folder)) });
-            async move {
-                if let Some(Err(error)) = last.await {
-                    eprintln!("gamme: the last choice about an exercise was not kept: {error}");
-                }
-            }
-        })
-        .detach();
         Self {
             loaded: folder.is_none(),
             folder,
@@ -185,7 +174,7 @@ impl Offers {
     /// The player did this of the exercise `id`.
     pub fn mark(&mut self, id: &str, change: Change, cx: &mut Context<Self>) {
         for exercise in self.kept.iter_mut().filter(|it| it.id == id) {
-            exercise.take(change);
+            exercise.take(&change);
         }
         self.done += 1;
         self.changes += 1;
@@ -200,11 +189,20 @@ impl Offers {
         };
         self.writing += 1;
         let to_write = self.to_write.clone();
+        let write = async move {
+            let written = to_write.write(&folder);
+            // The window may be gone, and nobody told.
+            if let Err(error) = &written {
+                eprintln!("gamme: what was done of an exercise was not kept: {error}");
+            }
+            // #298: once here, it is on the disk, and is announced: started, finished, put aside, put back.
+            written
+        };
+        let written = last_writes::spawn(write, cx);
         cx.spawn(async move |this, cx| {
-            let written = cx
-                .background_executor()
-                .spawn(async move { to_write.write(&folder) })
-                .await;
+            let Ok(written) = written.recv().await else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 this.writing -= 1;
                 if let Err(error) = written {
@@ -218,16 +216,39 @@ impl Offers {
         })
         .detach();
     }
+
+    /// Notes of the exercise `id` are in the session that `named` gives, once it is on the disk: kept by a
+    /// thread of its own, which waits for it. The next look finds it.
+    pub fn played_in(&self, id: &str, named: Receiver<String>) {
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        let (id, writing) = (id.to_owned(), last_writes::writing());
+        let keep = move || {
+            let _writing = writing;
+            if let Ok(session) = named.recv()
+                && let Err(error) = exercises::mark(&folder, &[(id, Change::PlayedIn(session))])
+            {
+                eprintln!("gamme: the session of an exercise was not kept: {error}");
+            }
+        };
+        if let Err(error) = std::thread::Builder::new().spawn(keep) {
+            eprintln!("gamme: the session of an exercise is not kept: {error}");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
-    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use std::time::Duration;
+
+    use gpui_kit::{App, AppContext as _, Entity, TestAppContext};
 
     use super::Offers;
     use crate::exercises::testing::{exercise, piece};
     use crate::exercises::{self, Change, State};
+    use crate::last_writes::testing::{after_gpui, run_then_quit};
     use crate::settings_watch::look;
 
     /// A window that knows the one exercise kept in `folder`.
@@ -259,23 +280,29 @@ mod tests {
         assert_eq!(kept.find("1").unwrap().state(), State::PutAside);
     }
 
-    #[gpui_kit::test]
-    fn what_was_done_just_before_quitting_is_kept_in_order(cx: &mut TestAppContext) {
+    /// Another Gamme holds the folder for longer than GPUI waits for a quit.
+    #[test]
+    fn what_was_done_just_before_quitting_is_kept_in_order_though_another_gamme_writes() {
         let folder = tempfile::tempdir().unwrap();
-        let offers = window(folder.path(), cx);
-        offers.update(cx, |offers, cx| {
-            for change in [
-                Change::Started(2),
-                Change::PutAside(3),
-                Change::Offered,
-                Change::Hidden,
-            ] {
-                offers.mark("1", change, cx);
-            }
-        });
-        // Its bounded wait is a number of steps here: enough for a write.
-        cx.executor().set_block_on_ticks(1000..=1000);
-        cx.update(|cx| cx.shutdown());
+        exercises::add(folder.path(), exercise(&piece(), 1)).unwrap();
+        let other = std::fs::File::open(folder.path()).unwrap();
+        other.lock().unwrap();
+        let its = folder.path().to_owned();
+        let start = move |cx: &mut App| {
+            let offers = cx.new(|cx| Offers::new(Some(its), cx));
+            offers.update(cx, |offers, cx| {
+                for change in [
+                    Change::Started(2),
+                    Change::PutAside(3),
+                    Change::Offered,
+                    Change::Hidden,
+                ] {
+                    offers.mark("1", change, cx);
+                }
+            });
+            after_gpui(move || drop(other), cx);
+        };
+        assert!(run_then_quit(start, Duration::from_secs(60)));
         let kept = exercises::read(folder.path()).unwrap();
         let one = kept.find("1").unwrap();
         assert_eq!((one.state(), one.hidden), (State::Started, true));

@@ -26,7 +26,7 @@ use crate::daily;
 use crate::display::{self, Air, Display as _, Hello, surface};
 use crate::doc_page::OpenPiano;
 use crate::excerpt::ExcerptView;
-use crate::exercise_card::{self, Bars, Offered};
+use crate::exercise_card::{self, Bars, Given, Instead, Offered};
 use crate::exercises::{self, Change, Exercise};
 use crate::glow::glow;
 use crate::goal_card::goal_card;
@@ -72,7 +72,7 @@ pub struct OpenYours;
 pub struct CarryOn(pub Piece);
 
 /// The home screen asks for the piece of an exercise, opened this way.
-pub struct StartExercise(pub Piece, pub Way);
+pub struct StartExercise(pub Piece, pub Way, pub Box<Given>);
 
 /// Files were dropped on the home screen, to be imported.
 pub struct Import(pub Vec<PathBuf>);
@@ -453,15 +453,16 @@ impl Home {
         }
     }
 
-    /// Opens an exercise. When its piece has another file since, its bars are looked for again first, off
-    /// the main thread.
-    fn start(&self, exercise: &Exercise, piece: &Piece, piano: bool, cx: &mut Context<Self>) {
+    /// Opens an exercise, from here or from the end of another. When its piece has another file since, its
+    /// bars are looked for again first, off the main thread.
+    pub fn start(&self, exercise: &Exercise, piece: &Piece, piano: bool, cx: &mut Context<Self>) {
         let library = self.shelf.read(cx).library().cloned();
         let Some(library) = library.filter(|_| !exercise.is_on(piece)) else {
-            self.open(&exercise.id, piece, exercise.set(), piano, cx);
+            self.open(exercise, piece, exercise.set(), piano, cx);
             return;
         };
         let (exercise, piece) = (exercise.clone(), piece.clone());
+        let away = self.away;
         cx.spawn(async move |this, cx| {
             let of = (exercise.clone(), piece.clone());
             let set = cx
@@ -470,8 +471,8 @@ impl Home {
                 .await;
             this.update(cx, |this, cx| match set {
                 // The player went on to something else.
-                _ if this.away => {}
-                Ok(set) => this.open(&exercise.id, &piece, set, piano, cx),
+                _ if this.away != away => {}
+                Ok(set) => this.open(&exercise, &piece, set, piano, cx),
                 Err(why) => {
                     let said = Toast::failure("This exercise cannot be played any more");
                     toast(said.detail(why), cx);
@@ -482,16 +483,46 @@ impl Home {
         .detach();
     }
 
-    /// Opens `piece` on what the exercise `id` sets. One only listened to is not started.
-    fn open(&self, id: &str, piece: &Piece, set: Set, piano: bool, cx: &mut Context<Self>) {
+    /// Opens `piece` on what `exercise` sets. One only listened to is not started.
+    fn open(
+        &self,
+        exercise: &Exercise,
+        piece: &Piece,
+        set: Set,
+        piano: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let others = self.offered.ready.iter();
+        let given = Given {
+            exercise: exercise.clone(),
+            set,
+            others: others
+                .filter(|(it, _)| it.id != exercise.id)
+                .cloned()
+                .collect(),
+            instead: self.stopped(cx),
+        };
         let way = match piano {
             true => {
-                self.mark(id, Change::Started(exercises::now()), cx);
+                self.mark(&exercise.id, Change::Started(exercises::now()), cx);
                 Way::Exercise(set)
             }
             false => Way::HearExercise(set),
         };
-        cx.emit(StartExercise(piece.clone(), way));
+        cx.emit(StartExercise(piece.clone(), way, Box::new(given)));
+    }
+
+    /// The piece played last, before the exercises, and where the player stands in it.
+    fn stopped(&self, cx: &App) -> Option<Instead> {
+        let Now::Begun(piece) = &self.seen.now else {
+            return None;
+        };
+        let standing = self.learning.read(cx).standing(&piece.id);
+        Some(Instead {
+            piece: piece.clone(),
+            next: standing.and_then(|standing| standing.next.clone()),
+            learnt: standing.is_some_and(|standing| standing.next.is_none()),
+        })
     }
 
     fn refuse(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1683,7 +1714,7 @@ mod tests {
             })
             .detach();
             let to = asked.clone();
-            cx.subscribe(&home, move |_, StartExercise(piece, way), _| {
+            cx.subscribe(&home, move |_, StartExercise(piece, way, _), _| {
                 let (does, set) = match way {
                     Way::Exercise(set) => ("start", set),
                     Way::HearExercise(set) => ("hear", set),

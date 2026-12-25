@@ -16,12 +16,13 @@ use crate::display::{self, Air, Display as _, Face, surface};
 use crate::engraver::Layout;
 use crate::excerpt::Excerpt;
 use crate::exercises::Exercise;
-use crate::learning;
+use crate::learning::{self, Next};
 use crate::library::{self, Piece};
 use crate::piece_file::shown;
 use crate::play_parts::hand_mark;
 use crate::score_process::Left;
 use crate::shelf::{Place, Shelf};
+use crate::way::Set;
 
 /// How many are shown before "Show 2 more".
 pub const SHOWN: usize = 3;
@@ -66,6 +67,48 @@ impl Offered {
             });
         }
         offered
+    }
+}
+
+/// An exercise as the play screen is given it, with what it offers once it is done.
+#[derive(Clone, Debug)]
+pub struct Given {
+    pub exercise: Exercise,
+    /// What it sets, on the piece as it is now.
+    pub set: Set,
+    /// Those that waited beside it on the home screen, the first prepared first.
+    pub others: Vec<(Exercise, Piece)>,
+    /// What the home screen would go on with; none for who never played.
+    pub instead: Option<Instead>,
+}
+
+/// The piece the player would go on with, and where he stands in it.
+#[derive(Clone, Debug)]
+pub struct Instead {
+    pub piece: Piece,
+    /// None once it is learnt, or when it could not be read.
+    pub next: Option<Next>,
+    pub learnt: bool,
+}
+
+impl Instead {
+    /// What the page of an exercise done says comes next, on a piece with the id `id`: a title, more about
+    /// it, and the words of its button.
+    pub fn words(&self, id: &str) -> (String, String, &'static str) {
+        let title = self.piece.shown_title();
+        if self.learnt {
+            let title = format!("Next: {title}, which you know");
+            return (title, "The whole piece".to_owned(), "Play it again");
+        }
+        let title = match self.piece.id == id {
+            true => "Next: back to where you stopped".to_owned(),
+            false => format!("Next: back to {title}"),
+        };
+        let next = self.next.as_ref().map(|next| {
+            let hands = next.hands.trim_start_matches("the ");
+            crate::run_end::capitalised(&format!("{hands}, {}", next.bars))
+        });
+        (title, next.unwrap_or_default(), "Carry on")
     }
 }
 
@@ -367,8 +410,10 @@ mod tests {
     use gpui_design_system::color::{TEXT_CONTRAST, contrast};
     use gpui_design_system::theme::Shade;
 
-    use super::{line, title};
+    use super::{Instead, line, title};
     use crate::display::surface;
+    use crate::exercises::testing::piece;
+    use crate::learning::Next;
     use crate::theme::nocturne;
 
     #[test]
@@ -378,6 +423,41 @@ mod tests {
         assert_eq!(title(12), "12 exercises are ready for you");
         assert_ne!(line(1, true), line(2, true));
         assert!(line(1, false).starts_with("Listen"));
+    }
+
+    #[test]
+    fn what_comes_after_the_last_one_is_where_the_player_had_stopped() {
+        let next = Next {
+            hands: "the left hand",
+            bars: "bars 9 to 12".to_owned(),
+            from: "bar 9".to_owned(),
+            how: "slowly".to_owned(),
+            waits: true,
+            at: 0.,
+        };
+        let mut instead = Instead {
+            piece: piece(),
+            next: Some(next),
+            learnt: false,
+        };
+        let said = |instead: &Instead, id: &str| {
+            let (title, more, button) = instead.words(id);
+            format!("{title} | {more} | {button}")
+        };
+        let id = piece().id;
+        assert_eq!(
+            said(&instead, &id),
+            "Next: back to where you stopped | Left hand, bars 9 to 12 | Carry on"
+        );
+        assert_eq!(
+            said(&instead, "another"),
+            "Next: back to Little Song | Left hand, bars 9 to 12 | Carry on"
+        );
+        (instead.next, instead.learnt) = (None, true);
+        assert_eq!(
+            said(&instead, &id),
+            "Next: Little Song, which you know | The whole piece | Play it again"
+        );
     }
 
     #[test]
