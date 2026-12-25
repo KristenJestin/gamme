@@ -5,8 +5,10 @@
 //!   small, so slurs, ledger lines, the fingers written and all else it holds keep their room. One that
 //!   finds none near its note is left out.
 //! - **The right hand's are over its staff, the left hand's under it**, on the other side when there is no
-//!   room there; those of a chord one over the other, the highest note's on top, all of them or none.
-//! - **They belong to their system**: never past half the way to the next one, nor on the title's lines.
+//!   room there; those of a chord one over the other, the highest note's on top, or some over the staff and
+//!   the others under it, all of them or none.
+//! - **They belong to their system**: what is between two is shared where the most numbers have room, and
+//!   none is on the title's lines.
 //! - **A finger written says it all**: its note has no other, nor have those of a chord whose written
 //!   fingers could not be told apart (`engraver.rs`). Beside a written one, the others of its chord are only
 //!   where they still read in the order of the notes.
@@ -40,7 +42,7 @@ const CLEAR: f32 = 0.2;
 const NEAR: f32 = 0.4;
 const FAR: f32 = 4.;
 const STEP: f32 = 0.25;
-/// What is kept free on this side of the half way to the next system, or of what is printed there.
+/// What is kept free on this side of where the next system has its own, or of what is printed there.
 const APART: f32 = 0.3;
 const UNDER_TITLE: f32 = 0.7;
 /// Two things this near across the page are at the same moment.
@@ -320,22 +322,22 @@ impl Ink {
     }
 }
 
-/// The systems of `page`, from the top, with where each may have its numbers.
+/// The systems of `page`, from the top, with where each may have its numbers: what is between two is
+/// still both's ([`share`]).
 fn systems(score: &Score, page: usize, ink: &Ink, space: f32) -> Vec<System> {
     let measures = score.measures().iter().filter(|it| it.page == page);
     let mut boxes: Vec<(f32, f32)> = measures.map(|it| (it.area.top, it.area.bottom)).collect();
     boxes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     boxes.dedup();
-    let half = |above: f32, below: f32| (above + below) / 2.;
     let system = |at: usize| {
         let (top, bottom) = boxes[at];
         // Its own lines go a hair past its box.
         let from = match at.checked_sub(1) {
-            Some(before) => half(boxes[before].1, top) + APART * space,
+            Some(before) => boxes[before].1 + APART * space,
             None => ink.rows_around(top - APART * space).0 + UNDER_TITLE * space,
         };
         let to = match boxes.get(at + 1) {
-            Some(next) => half(bottom, next.0) - APART * space,
+            Some(next) => next.0 - APART * space,
             None => ink.rows_around(bottom + APART * space).1 - UNDER_TITLE * space,
         };
         System {
@@ -376,6 +378,37 @@ fn room(
         let within = area.top >= system.from && area.bottom <= system.to;
         (within && ink.is_free(around(area, CLEAR * space))).then_some(area)
     })
+}
+
+/// Shares what is between the systems `above` and `below` where the most numbers have their room: the
+/// feet of those `under` the first and the tops of those `over` the second, each with how many it is.
+fn share(
+    (above, below): (&mut System, &mut System),
+    under: &[(f32, usize)],
+    over: &[(f32, usize)],
+    space: f32,
+) {
+    /// For the roundings, in the page's units.
+    const HAIR: f32 = 0.01;
+    let apart = APART * space;
+    let middle = (above.bottom + below.top) / 2.;
+    let has = |at: f32| -> usize {
+        let under = under.iter().filter(|(foot, _)| *foot <= at - apart + HAIR);
+        let over = over.iter().filter(|(top, _)| *top >= at + apart - HAIR);
+        under.chain(over).map(|(_, count)| count).sum()
+    };
+    let feet = under.iter().map(|(foot, _)| foot + apart);
+    let tops = over.iter().map(|(top, _)| top - apart);
+    let between = |at: &f32| (above.bottom..=below.top).contains(at);
+    let mut best = (has(middle), middle);
+    for at in feet.chain(tops).filter(between) {
+        let (count, far) = (has(at), (at - middle).abs());
+        if count > best.0 || (count == best.0 && far < (best.1 - middle).abs()) {
+            best = (count, at);
+        }
+    }
+    above.to = (best.1 - apart + HAIR).max(above.bottom);
+    below.from = (best.1 + apart - HAIR).min(below.top);
 }
 
 /// `area`, `by` larger on each side.
@@ -508,7 +541,42 @@ fn place(
         stacks.map(move |(fingers, sides)| (column, system, fingers, sides))
     });
     let mut left: Vec<_> = stacks.collect();
+    // What each would take on its own side, by system.
+    let mut wants = vec![(Vec::new(), Vec::new()); systems.len()];
+    for (column, system, fingers, sides) in &left {
+        let (over, under) = &mut wants[*system];
+        let count = fingers.len();
+        match room(column, count, sides[0], &systems[*system], &ink, space) {
+            Some(area) if sides[0] == Side::Over => over.push((area.top, count)),
+            Some(area) => under.push((area.bottom, count)),
+            None => {}
+        }
+    }
+    for below in 1..systems.len() {
+        let (first, second) = systems.split_at_mut(below);
+        let two = (&mut first[below - 1], &mut second[0]);
+        share(two, &wants[below - 1].1, &wants[below].0, space);
+    }
     let mut numbers = Vec::new();
+    let mut put =
+        |column: &Column, system: &mut System, fingers: &[u8], area: Area, ink: &mut Ink| {
+            ink.take(area);
+            let reach = &mut system.reach[side_of(column.hand)];
+            *reach = (reach.0.min(area.top), reach.1.max(area.bottom));
+            numbers.extend(fingers.iter().enumerate().map(|(at, &finger)| {
+                let top = area.top + at as f32 * LINE * space;
+                let bottom = top + HIGH * space;
+                Number {
+                    finger,
+                    hand: column.hand,
+                    area: Area {
+                        top,
+                        bottom,
+                        ..area
+                    },
+                }
+            }));
+        };
     // Each on its own side first: one on the other takes only what is left there.
     for side in 0..2 {
         left.retain(|(column, system, fingers, sides)| {
@@ -519,24 +587,34 @@ fn place(
             let Some(area) = room(column, fingers.len(), side, system, &ink, space) else {
                 return true;
             };
-            ink.take(area);
-            let reach = &mut system.reach[side_of(column.hand)];
-            *reach = (reach.0.min(area.top), reach.1.max(area.bottom));
-            numbers.extend(fingers.iter().enumerate().map(|(at, &finger)| {
-                let top = area.top + at as f32 * LINE * space;
-                Number {
-                    finger,
-                    hand: column.hand,
-                    area: Area {
-                        top,
-                        bottom: top + HIGH * space,
-                        ..area
-                    },
-                }
-            }));
+            put(column, system, fingers, area, &mut ink);
             false
         });
     }
+    // Then a chord on both, its highest notes over the staff: in the order of its notes still.
+    left.retain(|(column, system, fingers, sides)| {
+        let system = &mut systems[*system];
+        let mut parts: Vec<usize> = match sides.len() {
+            2 => (1..fingers.len()).collect(),
+            _ => Vec::new(),
+        };
+        // The most on the hand's own side.
+        if column.hand == Hand::Right {
+            parts.reverse();
+        }
+        let found = parts.into_iter().find_map(|part| {
+            let (over, under) = (part, fingers.len() - part);
+            let over = room(column, over, Side::Over, system, &ink, space)?;
+            let under = room(column, under, Side::Under, system, &ink, space)?;
+            Some((part, over, under))
+        });
+        let Some((part, over, under)) = found else {
+            return true;
+        };
+        put(column, system, &fingers[..part], over, &mut ink);
+        put(column, system, &fingers[part..], under, &mut ink);
+        false
+    });
     let without = left.iter().map(|(_, _, fingers, _)| fingers.len()).sum();
     (numbers, systems, without)
 }
@@ -843,7 +921,8 @@ mod tests {
     fn nothing_of_the_page_is_changed_nor_touched() {
         for (name, score, numbers) in pieces() {
             let count: usize = numbers.pages.iter().map(Vec::len).sum();
-            assert!(count > 0, "{name}");
+            // All of those of one are printed.
+            assert!(count > 0 || name.contains("stacked"), "{name}");
             for (page, tree) in score.pages().iter().enumerate() {
                 let scale = 2.;
                 let width = (score.page_size(page).0 * scale) as u32;
@@ -893,13 +972,34 @@ mod tests {
                 // Their boxes may meet, never the numbers past them.
                 if foot > two[0].bottom || top < two[1].top {
                     most += 1;
-                    let half = (two[0].bottom + two[1].top) / 2.;
-                    assert!(foot <= half.max(two[0].bottom), "{name}: {two:?}");
-                    assert!(top >= half.min(two[1].top), "{name}: {two:?}");
+                    let apart = APART * numbers.space;
+                    assert!(foot + apart <= top + 0.1, "{name}: {two:?}");
                 }
             }
         }
         assert!(most > 0, "some go past their system");
+    }
+
+    #[test]
+    fn what_is_between_two_systems_goes_where_the_most_numbers_are() {
+        let system = |top: f32, bottom: f32| System {
+            page: 0,
+            top,
+            bottom,
+            from: 0.,
+            to: 300.,
+            reach: [(top, bottom); 2],
+        };
+        let shared = |under: &[(f32, usize)], over: &[(f32, usize)]| {
+            let (mut above, mut below) = (system(0., 100.), system(200., 300.));
+            share((&mut above, &mut below), under, over, 10.);
+            (above.to, below.from)
+        };
+        assert_eq!(shared(&[], &[]), (147., 153.), "half each");
+        let (to, from) = shared(&[(180., 3)], &[(170., 1)]);
+        assert!(to >= 180. && from > to, "{to} {from}");
+        let (to, from) = shared(&[(180., 1)], &[(120., 3)]);
+        assert!(from <= 120. && from > to, "{to} {from}");
     }
 
     #[test]
