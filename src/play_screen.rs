@@ -7648,8 +7648,8 @@ mod tests {
                     fingers: 0,
                 };
                 let key = format!("the key {} of the chord {at}", note.key);
-                assert_eq!(falling::work_done(), once, "{key}");
                 assert_eq!(hand_view::testing::poses_worked(), 0, "{key}");
+                assert_eq!(falling::work_done(), once, "{key}");
             }
             hands += table.screen.read_with(table.cx, |screen, _| {
                 let over = screen.hands_over.as_ref().expect("the hands are shown");
