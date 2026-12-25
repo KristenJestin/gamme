@@ -363,7 +363,14 @@ impl Transport {
             bars: Bars::of(self.names(), bars.0, bars.1),
             hands: self.judge.as_ref()?.playing(),
             // Another speed counts the rounds again: it is that of them all.
-            speed: self.player.clock.speed().percent(),
+            speed: self
+                .judge
+                .as_ref()?
+                .run()
+                .judgements()
+                .iter()
+                .map(percent)
+                .min()?,
             accuracy: self.accuracy_of_rounds(last),
         })
     }
