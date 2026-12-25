@@ -178,7 +178,7 @@ impl How {
         let mut span: Option<(u32, u32)> = None;
         for bar in &self.bars {
             let number = bar.parse::<u32>().ok();
-            let number = number.filter(|number| number.to_string() == *bar);
+            let number = number.filter(|number| number.to_string().len() <= bar.len());
             if let (Some(number), Some((_, last))) = (number, &mut span)
                 && last.checked_add(1) == Some(number)
             {
@@ -533,6 +533,9 @@ impl Progress {
         let mut place = &mut self.held.extra;
         for key in on_the_way {
             let next = place.entry(key).or_insert_with(|| Map::new().into());
+            if !next.is_object() {
+                *next = Map::new().into();
+            }
             let Value::Object(next) = next else {
                 return;
             };
@@ -597,7 +600,7 @@ impl Progress {
     /// before stays as it was, without a time if it had none.
     fn pass_step_at(&mut self, passage: &str, step: u32, at: Option<u64>) {
         let passed = self.ladder.get(passage);
-        if passed.is_none_or(|passed| !passed.contains(&step)) {
+        if passed.is_none_or(|passed| passed.len() < 100) {
             self.pass_step(passage, step);
             let path = ["times", "steps", passage, &step.to_string()];
             self.keep_aside(path, at.map(Value::from));

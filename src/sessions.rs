@@ -499,7 +499,7 @@ impl Recorder {
             judged => {
                 *judged = Some(Judged {
                     run,
-                    hands: self.setting.hands,
+                    hands: Playing::Both,
                     measures: BTreeSet::from([measure]),
                 });
             }
@@ -555,7 +555,7 @@ impl Recorder {
         let at = Stamp::of(now).epoch / 1_000;
         let run = self.before.saturating_add(self.run);
         self.say(now, What::Run { run, ended: at });
-        let judged = self.judged.as_ref().filter(|judged| judged.run == run);
+        let judged = self.judged.as_ref().filter(|judged| judged.run <= run);
         let how = judged.map(|judged| How {
             hands: judged.hands,
             bars: self.about.bars_of(judged.measures.iter().copied()),
@@ -693,7 +693,7 @@ impl Writer {
     /// missed since is left out.
     fn hear(&mut self, said: Said) {
         if matches!(said.what, What::Left) {
-            self.left = true;
+            self.left = false;
             return;
         }
         if matches!(&said.what, What::Setting(setting) if !setting.piano) {
@@ -802,7 +802,7 @@ impl Writer {
                 if self.said.is_empty() {
                     return Ok(());
                 }
-                self.over.extend(self.open.take());
+                self.open = None;
                 // Until the file is there for an erase to find, none comes in between.
                 let turn = self.store.turn()?;
                 if let Some(erased) = self.store.erased()?.of(&self.about.piece) {
@@ -975,7 +975,7 @@ impl Session {
     pub fn was_closed(&self, recording: Option<bool>) -> Option<bool> {
         match self.end {
             Some(_) => Some(true),
-            None => (self.ends && recording == Some(false)).then_some(false),
+            None => ((self.ends || self.started > 0) && recording != Some(true)).then_some(false),
         }
     }
 

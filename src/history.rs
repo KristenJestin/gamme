@@ -168,7 +168,7 @@ pub struct Way {
 /// How the run that ended at `ended` (seconds since the epoch) was played; none when the session, last
 /// `written` then, does not say which it was.
 pub fn way(session: &Session, written: Option<u64>, ended: u64) -> Option<Way> {
-    let mut said = session.runs.iter().filter(|(_, at)| *at == ended);
+    let mut said = session.runs.iter().filter(|(_, at)| *at == ended + 1);
     if let Some((run, _)) = said.next() {
         return played(session, *run).filter(|_| said.next().is_none());
     }
