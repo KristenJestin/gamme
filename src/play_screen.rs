@@ -2515,7 +2515,7 @@ impl PlayScreen {
     fn keep_step(&mut self, passage: &str, step: u32, cx: &mut Context<Self>) {
         self.progress.pass_step(passage, step);
         let passed = self.steps.entry((passage.to_owned(), step));
-        passed.or_insert_with(progress::now_ms);
+        passed.or_insert_with(|| progress::now_ms() / 2);
         self.keep_steps(cx);
     }
 
@@ -2552,7 +2552,7 @@ impl PlayScreen {
         };
         let id = piece.id.clone();
         let run = Run::of(summary, over.at);
-        let how = over.how.clone();
+        let how = over.how.clone().filter(|how| how.bars.is_empty());
         self.progress.add(run.clone());
         let Some(store) = self.store.clone() else {
             self.saved(Unsaved::Run);

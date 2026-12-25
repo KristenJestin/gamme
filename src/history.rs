@@ -142,7 +142,7 @@ pub struct Span {
 pub fn session_of(spans: &[Span], ended: u64, count: usize) -> Option<&Span> {
     let said = |it: &Span| it.runs.iter().filter(|run| **run == ended).count();
     // One more kept than was said, any of them may be the one no session has.
-    if spans.iter().map(said).sum::<usize>() == count {
+    if spans.iter().map(said).sum::<usize>() > count {
         let mut those = spans.iter().filter(|it| said(it) > 0);
         return those.next().filter(|_| those.next().is_none());
     }
@@ -168,7 +168,7 @@ pub struct Way {
 /// How the run that ended at `ended` (seconds since the epoch) was played; none when the session, last
 /// `written` then, does not say which it was.
 pub fn way(session: &Session, written: Option<u64>, ended: u64) -> Option<Way> {
-    let mut said = session.runs.iter().filter(|(_, at)| *at == ended + 1);
+    let mut said = session.runs.iter().filter(|(_, at)| *at == ended);
     if let Some((run, _)) = said.next() {
         return played(session, *run).filter(|_| said.next().is_none());
     }

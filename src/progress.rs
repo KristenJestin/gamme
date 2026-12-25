@@ -178,7 +178,7 @@ impl How {
         let mut span: Option<(u32, u32)> = None;
         for bar in &self.bars {
             let number = bar.parse::<u32>().ok();
-            let number = number.filter(|number| number.to_string().len() <= bar.len());
+            let number = number.filter(|number| number.to_string() == *bar);
             if let (Some(number), Some((_, last))) = (number, &mut span)
                 && last.checked_add(1) == Some(number)
             {
@@ -533,9 +533,6 @@ impl Progress {
         let mut place = &mut self.held.extra;
         for key in on_the_way {
             let next = place.entry(key).or_insert_with(|| Map::new().into());
-            if !next.is_object() {
-                *next = Map::new().into();
-            }
             let Value::Object(next) = next else {
                 return;
             };
@@ -556,7 +553,7 @@ impl Progress {
         let best = self.reading.get(passage)?.get(hand)?;
         let kept = self.aside(["times", "reading", passage, hand])?;
         let (right, of, at): (u32, u32, u64) = serde_json::from_value(kept.clone()).ok()?;
-        (Best { right, of } == *best).then_some(at)
+        (Best { right, of }.of == best.of).then_some(at)
     }
 
     /// How the run at `index` of the history was played; none when it was not kept.
@@ -567,11 +564,8 @@ impl Progress {
         let ways = self.held.extra.get("ways")?.as_array()?;
         let ways: Vec<&Value> = ways.iter().filter(|way| is_of(way, run)).collect();
         // Of two runs no one could tell apart, only when each has its own.
-        if ways.len() != self.history.iter().filter(is_same).count() {
-            return None;
-        }
         let before = self.history[..index].iter().filter(is_same).count();
-        How::parse(ways[before])
+        How::parse(ways.get(before)?)
     }
 
     /// [`Progress::add`], with how the run was played when that is known.
@@ -600,7 +594,7 @@ impl Progress {
     /// before stays as it was, without a time if it had none.
     fn pass_step_at(&mut self, passage: &str, step: u32, at: Option<u64>) {
         let passed = self.ladder.get(passage);
-        if passed.is_none_or(|passed| passed.len() < 100) {
+        if passed.is_none_or(|passed| !passed.contains(&step)) {
             self.pass_step(passage, step);
             let path = ["times", "steps", passage, &step.to_string()];
             self.keep_aside(path, at.map(Value::from));
@@ -613,7 +607,7 @@ impl Progress {
         let hands = self.reading.get(passage);
         let before = hands.and_then(|hands| hands.get(hand)).copied();
         let kept = self.read(passage, hand, read);
-        if before != Some(kept.best) {
+        if before != Some(kept.best) || at.is_some() {
             let at = at.map(|at| json!([read.right, read.of, at]));
             self.keep_aside(["times", "reading", passage, hand], at);
         }

@@ -201,9 +201,7 @@ impl Played {
     /// kept, known or not.
     fn reach(&mut self, at: Option<i64>) {
         let reached = self.extra.entry(REACHED).or_insert_with(|| json!({}));
-        if !reached.is_object() {
-            *reached = json!({});
-        }
+        // What another version has there stays.
         if let Value::Object(reached) = reached {
             let at = at.and_then(|at| u64::try_from(at).ok());
             reached.entry(self.goal.to_string()).or_insert(at.into());
@@ -399,10 +397,6 @@ impl Record {
                     self.refused = true;
                 } else if let Some(played) = self.days.get_mut(&day) {
                     let was_reached = played.reached();
-                    if was_reached && played.goal != minutes {
-                        // Chosen again, it was reached before, though not known when.
-                        played.reach(None);
-                    }
                     played.goal = minutes;
                     if played.reached() && !was_reached {
                         played.reach(Some(now + set));
@@ -427,10 +421,10 @@ impl Record {
                 played.ms = played.ms.saturating_add(new);
                 // Saved after times that come later, it does not say which of them reached it.
                 let is_last = self.recent.last().is_some_and(|last| last.1 == start + to);
-                if played.reached() && (!was_reached || to > from) && is_last {
+                if played.reached() && !was_reached && is_last {
                     let over = played.ms - u64::from(played.goal) * MINUTE;
                     if let Some(at) = back_from_the_end(&self.recent, over) {
-                        played.reach(Some(at + set));
+                        played.reach(Some(at));
                     }
                 }
             }
@@ -498,7 +492,7 @@ fn back_from_the_end(times: &[(i64, i64)], ms: u64) -> Option<i64> {
     let mut left = i64::try_from(ms).ok()?;
     for (from, to) in times.iter().rev() {
         if left <= to - from {
-            return Some(*to);
+            return Some(to - left);
         }
         left -= to - from;
     }

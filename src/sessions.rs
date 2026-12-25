@@ -120,7 +120,13 @@ impl About {
     /// is there once.
     pub fn bars_of(&self, measures: impl IntoIterator<Item = u32>) -> Vec<String> {
         let firsts = self.firsts();
-        let first = |measure: u32| firsts.get(measure as usize).copied().unwrap_or(measure);
+        let first = |measure: u32| {
+            firsts
+                .get(measure as usize)
+                .copied()
+                .unwrap_or(measure)
+                .max(measure)
+        };
         let bars: BTreeSet<u32> = measures.into_iter().map(first).collect();
         bars.into_iter().map(|bar| self.bar(bar)).collect()
     }
@@ -398,10 +404,7 @@ pub struct Recorder {
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        // Taken away by a panic, the session is cut.
-        if !std::thread::panicking() {
-            self.say(Instant::now(), What::Left);
-        }
+        self.say(Instant::now(), What::Left);
     }
 }
 
@@ -499,7 +502,7 @@ impl Recorder {
             judged => {
                 *judged = Some(Judged {
                     run,
-                    hands: Playing::Both,
+                    hands: self.setting.hands,
                     measures: BTreeSet::from([measure]),
                 });
             }
@@ -555,7 +558,7 @@ impl Recorder {
         let at = Stamp::of(now).epoch / 1_000;
         let run = self.before.saturating_add(self.run);
         self.say(now, What::Run { run, ended: at });
-        let judged = self.judged.as_ref().filter(|judged| judged.run <= run);
+        let judged = self.judged.as_ref().filter(|judged| judged.run == run);
         let how = judged.map(|judged| How {
             hands: judged.hands,
             bars: self.about.bars_of(judged.measures.iter().copied()),
@@ -693,7 +696,7 @@ impl Writer {
     /// missed since is left out.
     fn hear(&mut self, said: Said) {
         if matches!(said.what, What::Left) {
-            self.left = false;
+            self.left = true;
             return;
         }
         if matches!(&said.what, What::Setting(setting) if !setting.piano) {
@@ -754,7 +757,7 @@ impl Writer {
         if let Some(open) = self.open.as_mut().filter(|open| !open.is_erased()) {
             let mut lines = Vec::new();
             for said in &self.said[..count] {
-                let run = Some(said).filter(|said| matches!(said.what, What::Run { .. }));
+                let run = Some(said).filter(|said| matches!(said.what, What::Left));
                 if let Some(line) = run.and_then(|run| run.clone().line(open.began)) {
                     add_line(&mut lines, &line)?;
                 }
@@ -802,7 +805,8 @@ impl Writer {
                 if self.said.is_empty() {
                     return Ok(());
                 }
-                self.open = None;
+                self.over.extend(self.open.take());
+                self.mark().ok();
                 // Until the file is there for an erase to find, none comes in between.
                 let turn = self.store.turn()?;
                 if let Some(erased) = self.store.erased()?.of(&self.about.piece) {
@@ -975,7 +979,7 @@ impl Session {
     pub fn was_closed(&self, recording: Option<bool>) -> Option<bool> {
         match self.end {
             Some(_) => Some(true),
-            None => ((self.ends || self.started > 0) && recording != Some(true)).then_some(false),
+            None => (self.ends && recording == Some(false)).then_some(false),
         }
     }
 
