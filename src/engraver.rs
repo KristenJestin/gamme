@@ -1877,6 +1877,85 @@ mod tests {
         ]);
     }
 
+    /// Where the line of the only glissando of a page starts and ends, then the heads of its notes `a`
+    /// and `b`.
+    fn slid(page: &str) -> [(f64, f64); 4] {
+        let point = |text: &str| {
+            let mut numbers = text
+                .split([' ', ','])
+                .filter(|number| !number.is_empty())
+                .map(|number| number.parse::<f64>().unwrap());
+            (numbers.next().unwrap(), numbers.next().unwrap())
+        };
+        let page = roxmltree::Document::parse(page).unwrap();
+        let below = |from: roxmltree::Node, name: &str| -> String {
+            let node = from.descendants().find(|node| node.has_attribute(name));
+            node.unwrap().attribute(name).unwrap().to_owned()
+        };
+        let is = |node: &roxmltree::Node, class: &str| {
+            let classes = node.attribute("class").unwrap_or_default();
+            classes.split(' ').any(|one| one == class)
+        };
+        let line = page.descendants().find(|node| is(node, "gliss")).unwrap();
+        let line = below(line, "d");
+        let (from, to) = line.strip_prefix('M').unwrap().split_once('L').unwrap();
+        let head = |id: &str| {
+            let mut nodes = page.descendants();
+            let note = nodes.find(|node| node.attribute("id") == Some(id));
+            let mut nodes = note.unwrap().descendants();
+            let place = below(
+                nodes.find(|node| is(node, "notehead")).unwrap(),
+                "transform",
+            );
+            point(
+                place
+                    .strip_prefix("translate(")
+                    .unwrap()
+                    .split_once(')')
+                    .unwrap()
+                    .0,
+            )
+        };
+        [point(from), point(to), head("a"), head("b")]
+    }
+
+    /// From beside its first note to beside its second, before the sign of that one or up to its head. A
+    /// space of the staff is 180 of the page's units, and a head somewhat wider.
+    #[test]
+    fn a_glissando_of_an_mei_goes_from_its_first_note_to_its_second() {
+        let slide = |from: &str, to: &str, sign: &str| {
+            let between = r#"<note pname="c" oct="4" dur="16"/>"#;
+            let layer = format!(
+                r#"<note xml:id="a" pname="{from}" oct="4" dur="16"/>{between}<note xml:id="b" pname="{to}" oct="5" dur="16">{sign}</note>"#
+            );
+            danced(&layer, r##"<gliss staff="1" startid="#a" endid="#b"/>"##)
+        };
+        let mut wrong = Vec::new();
+        for (name, score, before) in [
+            ("to a note", slide("g", "c", ""), 0.0..=200.0),
+            (
+                "to a note with a sign",
+                slide("g", "c", r#"<accid accid="s"/>"#),
+                200.0..=500.0,
+            ),
+            (
+                "to a note with a sign over the staff",
+                slide("g", "c", r#"<accid accid="s" func="edit"/>"#),
+                0.0..=200.0,
+            ),
+        ] {
+            let (engraved, _) = played_mei(score);
+            let [from, to, a, b] = slid(&engraved.pages[0]);
+            let starts = (200.0..=450.0).contains(&(from.0 - a.0)) && (from.1 - a.1).abs() <= 200.0;
+            let ends = before.contains(&(b.0 - to.0)) && (to.1 - b.1).abs() <= 270.0;
+            // Up is less on a page.
+            if !(starts && ends && from.1 > to.1) {
+                wrong.push((name, from, to, a, b));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
     /// Hairpins from or to nothing, of every short length: one of them starts and ends at the same place
     /// on the page.
     fn short_hairpins(form: &str) -> String {
@@ -1962,6 +2041,103 @@ mod tests {
         let wanted = [60, 64, 64, 64, 64, 64, 64, 64];
         let wanted: Vec<_> = (0..).step_by(250).zip(wanted).collect();
         assert_eq!(found, wanted);
+    }
+
+    /// These voices, and what comes after their measure, are struck so.
+    fn assert_voices_struck(scores: &[(&str, &[&str], &str, &[(i64, u8)])]) {
+        let mut wrong = Vec::new();
+        for (name, voices, after, wanted) in scores {
+            let voices: Vec<String> = voices.iter().map(|voice| voice.to_string()).collect();
+            let after = format!("</measure>{after}");
+            let score = voiced(&voices).replacen("</measure>", &after, 1);
+            let found = struck(&played_mei(score));
+            if found != *wanted {
+                wrong.push((name, found));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// Not the beat of the voice written before it, but for what the two share.
+    #[test]
+    fn a_voice_of_an_mei_repeats_its_own_beat() {
+        let first = r#"<note pname="c" oct="5" dur="4"/><note pname="d" oct="5" dur="4"/><note pname="e" oct="5" dur="2"/>"#;
+        let second =
+            r#"<note pname="c" oct="4" dur="4"/><beatRpt/><note pname="a" oct="4" dur="2"/>"#;
+        let beam = format!("{BEAM}{LAST}");
+        let same = format!("{SAME}<beatRpt/>");
+        let note = format!(r#"<note xml:id="o" pname="c" oct="5" dur="4"/>{LAST}"#);
+        let same_note = r##"<note sameas="#o"/><beatRpt/>"##;
+        assert_voices_struck(&[
+            (
+                "its own",
+                &[first, second],
+                "",
+                &[
+                    (0, 60),
+                    (0, 72),
+                    (500, 60),
+                    (500, 74),
+                    (1000, 69),
+                    (1000, 76),
+                ],
+            ),
+            (
+                "a beam it shares",
+                &[&beam, &same],
+                "",
+                &[(0, 62), (250, 65), (500, 62), (500, 67), (750, 65)],
+            ),
+            (
+                "a note it shares",
+                &[&note, same_note],
+                "",
+                &[(0, 72), (500, 67), (500, 72)],
+            ),
+        ]);
+    }
+
+    /// The beat of the one it stands for, at its own time, and once for two voices.
+    #[test]
+    fn a_repeated_beat_of_an_mei_that_stands_for_another_plays_its_beat() {
+        let c = r#"<note pname="c" oct="4" dur="4"/>"#;
+        let d = r#"<note pname="d" oct="4" dur="4"/>"#;
+        let named = r#"<beatRpt xml:id="r"/>"#;
+        let same = r##"<beatRpt sameas="#r"/>"##;
+        let next = format!(
+            "<measure n=\"2\"><staff n=\"1\"><layer n=\"1\">{d}{same}</layer></staff></measure>"
+        );
+        let three: [(i64, u8); 3] = [(0, 60), (500, 60), (1000, 62)];
+        assert_voices_struck(&[
+            (
+                "after it",
+                &[&format!("{c}{named}{d}{same}")],
+                "",
+                &[&three[..], &[(1500, 60)]].concat(),
+            ),
+            // It is not known yet: as any other.
+            (
+                "before it",
+                &[&format!("{c}{same}{d}{named}")],
+                "",
+                &[&three[..], &[(1500, 62)]].concat(),
+            ),
+            (
+                "in the next measure",
+                &[&format!("{c}{named}{d}{d}")],
+                &next,
+                &[&three[..], &[(1500, 62), (2000, 62), (2500, 60)]].concat(),
+            ),
+            (
+                "in another voice, then repeated",
+                &[
+                    &format!("{c}{named}{LAST}"),
+                    &format!("<space dur=\"4\"/>{same}<beatRpt/>"),
+                ],
+                "",
+                &[(0, 60), (500, 60), (1000, 60), (1000, 67)],
+            ),
+        ]);
     }
 
     #[test]
