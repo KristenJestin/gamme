@@ -6,11 +6,12 @@
 //! its ladder. That is slow, and done off the main thread, one piece at a time, the first asked first.
 //! The bars shown are then engraved apart, in a second process, for those said to be those drawn; when
 //! that fails, the rest is said without them.
-//! What the file gives is kept while the window is open; the progress is read again each time, and the
-//! bars are engraved again only when others come next.
+//! What the file gives is kept while the window is open, whatever hands its parts are given then; the
+//! progress is read again each time, and the bars are engraved again only when others come next.
 //!
 //! Its words are those of the redesign (design §2): a bar, a part.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -29,7 +30,7 @@ use crate::progress::Store;
 use crate::run_end::measure_name;
 use crate::score::Score;
 use crate::score_process::{Fault, Left};
-use crate::timeline::{Hand, PartHand, Timeline};
+use crate::timeline::{Part, PartHand, Timeline};
 
 /// The file of the piece a new player starts with, Gamme's own first one: its bars are drawn before it
 /// is downloaded. It is the one the list of `pieces/` names, held to its sum.
@@ -71,6 +72,8 @@ pub struct Standing {
     pub count: usize,
     /// Whether the right hand has notes, then the left.
     pub hands: [bool; 2],
+    /// Its staves, or the tracks of a MIDI file, each with the hand that plays it.
+    pub rows: Vec<Part>,
     /// None once the whole piece is learnt.
     pub next: Option<Next>,
     /// The bars of what comes next, when the piece has a score and its bars were asked for.
@@ -79,6 +82,7 @@ pub struct Standing {
 
 /// What a file gives, whatever was played of it.
 struct Read {
+    /// The hands of its parts as they are guessed.
     timeline: Timeline,
     passages: Vec<Vec<Passage>>,
     /// The bars as the score prints them, in the order of play.
@@ -127,9 +131,9 @@ impl Wanted {
         }
     }
 
-    /// Whether what was read for `kept` does for this one.
+    /// Whether what was read for `kept` does for this one, be its parts given to other hands.
     fn is_met_by(&self, kept: &Wanted) -> bool {
-        self.hands == kept.hands && (kept.bars || !self.bars)
+        kept.bars || !self.bars
     }
 }
 
@@ -192,7 +196,7 @@ impl Read {
         wanted: &Wanted,
         left: &Left,
     ) -> Result<Self, String> {
-        let mut read = match kind {
+        let read = match kind {
             Kind::Midi => {
                 let timeline = Timeline::from_smf(&score)?;
                 Self {
@@ -220,10 +224,15 @@ impl Read {
                 }
             }
         };
-        if let Some(hands) = &wanted.hands {
-            read.timeline = read.timeline.with_hands(hands);
-        }
         Ok(read)
+    }
+
+    /// The notes, the parts given to `hands` when the player chose them.
+    fn played(&self, hands: Option<&[PartHand]>) -> Cow<'_, Timeline> {
+        match hands {
+            Some(hands) => Cow::Owned(self.timeline.with_hands(hands)),
+            None => Cow::Borrowed(&self.timeline),
+        }
     }
 
     /// The bars `measures` of the piece `id` engraved apart, or the first ones of them. Blocking.
@@ -246,15 +255,17 @@ impl Read {
         bars
     }
 
-    /// Where the player stands in the piece `id`, with the steps passed that `passed` keeps. None for
-    /// a piece with nothing to play. Blocking.
+    /// Where the player stands in the piece `id`, its parts given to `hands_given`, with the steps passed
+    /// that `passed` keeps. None for a piece with nothing to play. Blocking.
     fn standing(
         &self,
         id: &str,
+        hands_given: Option<&[PartHand]>,
         passed: &BTreeMap<String, BTreeSet<u32>>,
         left: &Left,
     ) -> Option<Standing> {
-        let ladder = Ladder::new(&self.passages, &self.timeline, passed)?;
+        let timeline = self.played(hands_given);
+        let ladder = Ladder::new(&self.passages, &timeline, passed)?;
         let climbs = ladder.climbs();
         // A part a repeat plays again is one part.
         let parts: BTreeSet<usize> = ladder.levels().first()?.iter().copied().collect();
@@ -278,21 +289,20 @@ impl Read {
             from: format!("bar {}", measure_name(measures.start, &self.names)),
             how: how(step),
             waits: STEPS[step].wait,
-            at: self
-                .timeline
+            at: timeline
                 .measure_start_ms(measures.start)
                 .unwrap_or_default(),
         });
         let count = match self.names.is_empty() {
-            true => self.timeline.measure_count(),
+            true => timeline.measure_count(),
             false => self.names.iter().collect::<BTreeSet<_>>().len(),
         };
-        let notes = self.timeline.notes();
         Some(Standing {
             learnt: parts.iter().filter(|&&at| climbs[at].learnt()).count(),
             parts: parts.len(),
             count,
-            hands: [Hand::Right, Hand::Left].map(|hand| notes.iter().any(|note| note.hand == hand)),
+            hands: timeline.hands_with_notes(),
+            rows: timeline.parts().to_vec(),
             next,
             bars: excerpt,
         })
@@ -345,7 +355,7 @@ pub fn standing_in(
     }
     let left = Left::default();
     let read = Read::made_of(score, &Wanted::piece(library, piece, true), &left)?;
-    let standing = read.standing(&piece.id, passed, &left);
+    let standing = read.standing(&piece.id, piece.hands.as_deref(), passed, &left);
     // A MIDI file has no bars to draw: all those of the part are named.
     let is_drawn = |it: &Standing| read.source.is_none() || it.bars.is_some();
     Ok(standing.map(|it| {
@@ -361,7 +371,8 @@ pub fn made_of(
     piece: &Piece,
 ) -> Result<(Timeline, Vec<String>), String> {
     let read = Read::of(&Wanted::piece(library, piece, false), &Left::default())?;
-    Ok((read.timeline, read.names))
+    let timeline = read.played(piece.hands.as_deref()).into_owned();
+    Ok((timeline, read.names))
 }
 
 impl Learning {
@@ -409,8 +420,14 @@ impl Learning {
         let kept = self.known.get(&wanted.id);
         let kept = kept.filter(|known| wanted.is_met_by(&known.wanted));
         let read = kept.map(|known| known.read.clone());
-        // What the known one was read with stays true of it.
-        let wanted = kept.map_or(wanted, |known| known.wanted.clone());
+        // What the known one was read with stays true of it, but the hands.
+        let wanted = match kept {
+            Some(known) => Wanted {
+                hands: wanted.hands,
+                ..known.wanted.clone()
+            },
+            None => wanted,
+        };
         self.readings += 1;
         let number = self.readings;
         let left = Left::default();
@@ -425,7 +442,8 @@ impl Learning {
                     let store = store.filter(|_| matches!(wanted.file, File::At(_)));
                     let passed = store.map(|store| store.load(&wanted.id).ladder);
                     let standing = read.as_ref().and_then(|read| {
-                        read.standing(&wanted.id, &passed.unwrap_or_default(), &left)
+                        let (hands, passed) = (wanted.hands.as_deref(), passed.unwrap_or_default());
+                        read.standing(&wanted.id, hands, &passed, &left)
                     });
                     let id = wanted.id.clone();
                     let known = Known {
@@ -462,6 +480,7 @@ mod tests {
     use crate::piece_file::Kind;
     use crate::score::Score;
     use crate::score_process::Left;
+    use crate::timeline::PartHand;
 
     /// The steps before `passed` of each passage are passed.
     fn kept(passed: &[(&str, u32)]) -> BTreeMap<String, BTreeSet<u32>> {
@@ -552,7 +571,7 @@ mod tests {
             let drawn = on_the_line(source, asked);
             assert_eq!(drawn.len() == 4, all, "{notes} notes a bar: {drawn:?}");
             let left = Left::default();
-            let standing = read.standing("a", &BTreeMap::new(), &left).unwrap();
+            let standing = read.standing("a", None, &BTreeMap::new(), &left).unwrap();
             assert_eq!(standing.bars.as_ref().unwrap().measures, 0..drawn.len());
             let said = match drawn.last().unwrap().as_str() {
                 "1" => "bar 1".to_owned(),
@@ -567,13 +586,13 @@ mod tests {
         let mut read = Read::of(&Wanted::first(), &Left::default()).unwrap();
         read.source = Some((Kind::MusicXml, "<score-partwise/>".to_owned()));
         let left = Left::default();
-        let standing = read.standing("a", &BTreeMap::new(), &left).unwrap();
+        let standing = read.standing("a", None, &BTreeMap::new(), &left).unwrap();
         assert!(standing.bars.is_none());
         assert_eq!(says(&standing), "the right hand of bars 1 to 4, slowly");
         // Given up, they may be drawn the next time.
         let read = Read::of(&Wanted::first(), &Left::default()).unwrap();
         left.leave();
-        let standing = |left: &Left| read.standing("a", &BTreeMap::new(), left).unwrap();
+        let standing = |left: &Left| read.standing("a", None, &BTreeMap::new(), left).unwrap();
         assert!(standing(&left).bars.is_none());
         assert!(standing(&Left::default()).bars.is_some());
     }
@@ -582,14 +601,14 @@ mod tests {
     fn a_piece_says_what_comes_next_and_shows_its_bars() {
         let left = Left::default();
         let first = Read::of(&Wanted::first(), &left).unwrap();
-        let new = first.standing("a", &BTreeMap::new(), &left).unwrap();
+        let new = first.standing("a", None, &BTreeMap::new(), &left).unwrap();
         assert_eq!((new.learnt, new.parts), (0, 6));
         assert_eq!(says(&new), "the right hand of bars 1 to 4, slowly");
         assert_eq!(new.next.as_ref().unwrap().at, 0.);
         assert!(new.bars.is_some());
 
         let begun = kept(&[("1-4", 8), ("5-8", 8), ("9-12", 1)]);
-        let begun = first.standing("a", &begun, &left).unwrap();
+        let begun = first.standing("a", None, &begun, &left).unwrap();
         assert_eq!((begun.learnt, begun.parts), (2, 6));
         assert_eq!(says(&begun), "the left hand of bars 9 to 12, slowly");
         let bars = begun.bars.as_ref().unwrap();
@@ -612,16 +631,34 @@ mod tests {
             ..Read::of(&Wanted::first(), &Left::default()).unwrap()
         };
         let passed = kept(&[("1-4", 8), ("5-8", 8), ("9-12", 1)]);
-        let unseen = unseen.standing("a", &passed, &left).unwrap();
+        let unseen = unseen.standing("a", None, &passed, &left).unwrap();
         assert_eq!(says(&unseen), "the left hand of bars 9 to 12, slowly");
 
         let all = first.passages.iter().flatten();
         let all: Vec<_> = all.map(|passage| passage.id()).collect();
         let learnt: Vec<_> = all.iter().map(|id| (id.as_str(), 8)).collect();
-        let learnt = first.standing("a", &kept(&learnt), &left).unwrap();
+        let learnt = first.standing("a", None, &kept(&learnt), &left).unwrap();
         assert_eq!((learnt.learnt, learnt.parts), (6, 6));
         assert_eq!(learnt.next, None);
         assert!(learnt.bars.is_some());
+    }
+
+    /// What was read once does for whatever hands the player gives after.
+    #[test]
+    fn the_rows_have_the_hands_they_are_given_and_those_that_do_not_fit_change_nothing() {
+        use PartHand::{Left as L, Right as R};
+        let read = Read::of(&Wanted::first(), &Left::default()).unwrap();
+        let rows = |hands: Option<&[PartHand]>| {
+            let standing = read.standing("a", hands, &BTreeMap::new(), &Left::default());
+            let standing = standing.unwrap();
+            let rows: Vec<_> = standing.rows.iter().map(|row| row.hand).collect();
+            (rows, standing.hands)
+        };
+        let guess = (vec![R, L], [true, true]);
+        assert_eq!(rows(None), guess);
+        assert_eq!(rows(Some(&[L, L])), (vec![L, L], [false, true]));
+        assert_eq!(rows(Some(&[PartHand::Split])), guess);
+        assert_eq!(rows(None), guess, "the guess is still there");
     }
 
     #[test]

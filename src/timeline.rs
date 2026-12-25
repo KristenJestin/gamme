@@ -141,6 +141,8 @@ pub struct Timeline {
     elements: Vec<String>,
     /// The engraved notes' fingers, by [`Note::element`]; empty when the score writes none.
     fingers: Vec<Option<u8>>,
+    /// From when each length of a beat is, by time, in ms; empty when nothing says one.
+    beats: Vec<(f64, f64)>,
 }
 
 impl Timeline {
@@ -178,6 +180,7 @@ impl Timeline {
             parts,
             elements,
             fingers: Vec::new(),
+            beats: Vec::new(),
         };
         for index in 0..timeline.notes.len() {
             let measure = timeline.measure_at(timeline.notes[index].on_ms);
@@ -210,6 +213,22 @@ impl Timeline {
             .saturating_sub(1)
     }
 
+    /// How long a beat is at `ms`, in ms, as the bar there is counted; none when nothing says it.
+    pub fn beat_ms(&self, ms: f64) -> Option<f64> {
+        // A bar may start a little before what it changes.
+        let next = self
+            .beats
+            .partition_point(|&(from, _)| from <= ms + BARLINE_MS);
+        let &(_, beat) = self.beats.get(next.saturating_sub(1))?;
+        Some(beat)
+    }
+
+    /// The same piece, its beats as long as `beats` says, from when.
+    pub fn with_beats(mut self, beats: Vec<(f64, f64)>) -> Self {
+        self.beats = beats;
+        self
+    }
+
     /// The parts the hands are given by, in the order of the score or the file.
     pub fn parts(&self) -> &[Part] {
         &self.parts
@@ -237,6 +256,11 @@ impl Timeline {
     /// again by a repeat has the same; notes tied are one, with the finger of the first.
     pub fn finger(&self, note: &Note) -> Option<u8> {
         *self.fingers.get(note.element? as usize)?
+    }
+
+    /// Which hands have notes: the right one, the left one.
+    pub fn hands_with_notes(&self) -> [bool; 2] {
+        [Hand::Right, Hand::Left].map(|hand| self.notes.iter().any(|note| note.hand == hand))
     }
 
     /// Each part's hand, in the order of [`Timeline::parts`].
@@ -357,7 +381,8 @@ impl Timeline {
             read.tempo.ms(read.end_tick),
             parts,
             Vec::new(),
-        ))
+        )
+        .with_beats(read.beats()))
     }
 
     /// The timeline of an engraved piece: `midi` is Verovio's MIDI output for it, `events` its
@@ -555,7 +580,8 @@ impl Timeline {
             })
             .collect();
         let duration = events.last().map_or(0., |event| event.tstamp);
-        Ok(Self::with_parts(notes, measures, duration, parts, elements))
+        let timeline = Self::with_parts(notes, measures, duration, parts, elements);
+        Ok(timeline.with_beats(read.beats()))
     }
 }
 
@@ -752,6 +778,36 @@ impl Read {
             names,
         })
     }
+
+    /// From when each length of a beat is, in ms: it changes with the tempo and the time signature.
+    fn beats(&self) -> Vec<(f64, f64)> {
+        let mut signatures = self.signatures.clone();
+        signatures.sort_by_key(|&(tick, ..)| tick);
+        let changes = self.tempo.segments.iter().map(|&(tick, ..)| tick);
+        let mut changes: Vec<u64> = changes
+            .chain(signatures.iter().map(|&(tick, ..)| tick))
+            .collect();
+        changes.sort_unstable();
+        changes.dedup();
+        let beat = |tick: u64| {
+            let signed = signatures.partition_point(|&(at, ..)| at <= tick);
+            let signed = signed.checked_sub(1).map(|at| signatures[at]);
+            let (num, den) = signed.map_or((4, 4), |(_, num, den)| (num, den));
+            (
+                self.tempo.ms(tick),
+                self.tempo.quarter_ms(tick) * quarters(num, den),
+            )
+        };
+        changes.into_iter().map(beat).collect()
+    }
+}
+
+/// How many quarter notes a beat of the time signature `num` over `den` is: 6/8, 9/8 and their like are
+/// counted by three of their notes.
+fn quarters(num: u32, den: u32) -> f64 {
+    let by_three = num > 3 && num.is_multiple_of(3) && den >= 8;
+    let notes = if by_three { 3. } else { 1. };
+    notes * 4. / f64::from(den)
 }
 
 /// Ticks to milliseconds, through the tempo changes.
@@ -818,6 +874,12 @@ impl TempoMap {
         let after = self.segments.partition_point(|s| s.0 <= tick);
         let (from, ms, micros) = self.segments[after.max(1) - 1];
         ms + (tick - from) * f64::from(micros) / self.ticks_per_beat as f64 / 1e3
+    }
+
+    /// How long a quarter note is at `tick`.
+    fn quarter_ms(&self, tick: u64) -> f64 {
+        let at = self.segments.partition_point(|s| s.0 <= tick) - 1;
+        f64::from(self.segments[at].2) / 1e3
     }
 }
 
@@ -908,6 +970,36 @@ pub mod testing {
         std::fs::write(&piece, score).unwrap();
         let engraver = Engraver::start(Some(folder.path().join("gamme")));
         engraver.engrave(&piece).unwrap()
+    }
+
+    /// Measures of 2 s, each hand on a track of its own: its parts can be given to other hands. The right
+    /// one plays 73, 74 and 75 on the last three beats of each, the left one two octaves lower.
+    pub fn in_parts(measures: usize) -> Timeline {
+        // 480 ticks a beat, of 500 ms; each delta on two bytes.
+        let delta = |ticks: u16| [0x80 | (ticks >> 7) as u8, (ticks & 0x7f) as u8];
+        let mut file = b"MThd\0\0\0\x06\0\x01\0\x02\x01\xe0".to_vec();
+        for key in [72, 48] {
+            let mut track = Vec::new();
+            let mut wait = 0;
+            for beat in 0..measures * 4 {
+                if beat % 4 == 0 {
+                    wait += 480;
+                    continue;
+                }
+                let key = key + (beat % 4) as u8;
+                track.extend(delta(wait));
+                track.extend([0x90, key, 90]);
+                track.extend(delta(384));
+                track.extend([0x80, key, 0]);
+                wait = 96;
+            }
+            track.extend(delta(wait));
+            track.extend([0xff, 0x2f, 0]);
+            file.extend(b"MTrk");
+            file.extend((track.len() as u32).to_be_bytes());
+            file.extend(track);
+        }
+        Timeline::from_smf(&file).unwrap()
     }
 
     pub fn rounded_apart() -> Timeline {
@@ -1182,6 +1274,42 @@ mod tests {
             .map(|i| timeline.measure_start_ms(i).unwrap())
             .collect();
         assert_eq!(starts, [0., 1500., 3000.]);
+    }
+
+    #[test]
+    fn a_beat_follows_the_tempo_and_the_time_signature() {
+        let beat = u32::from(PPQ);
+        let bytes = smf(vec![vec![
+            meta(0, tempo(500_000)),
+            meta(0, MetaMessage::TimeSignature(3, 2, 24, 8)),
+            note(0, 60, true),
+            note(beat * 3, 60, false),
+            // Six eighths, counted by three.
+            meta(0, MetaMessage::TimeSignature(6, 3, 24, 8)),
+            note(0, 62, true),
+            note(beat * 3, 62, false),
+            meta(0, MetaMessage::TimeSignature(3, 3, 24, 8)),
+            meta(0, tempo(1_000_000)),
+            note(0, 64, true),
+            note(beat * 3, 64, false),
+        ]]);
+        let timeline = Timeline::from_smf(&bytes).unwrap();
+        assert_eq!(timeline.measure_start_ms(2), Some(3_000.));
+        let beats = [0., 1_500., 3_000., 9_000.].map(|ms| timeline.beat_ms(ms));
+        assert_eq!(beats, [500., 750., 500., 500.].map(Some));
+        // A file that says nothing is in 4/4 at 120.
+        let bytes = smf(vec![vec![note(0, 60, true), note(beat, 60, false)]]);
+        let said = Timeline::from_smf(&bytes).unwrap().beat_ms(0.);
+        assert_eq!(said, Some(500.));
+        assert_eq!(Timeline::new(vec![], vec![], 1.).beat_ms(0.), None);
+    }
+
+    /// Verovio's MIDI says both.
+    #[test]
+    fn a_score_says_how_long_its_beat_is() {
+        // 116 quarters a minute.
+        let beat = testing::rounded_apart().beat_ms(0.).unwrap();
+        assert!((beat - 60_000. / 116.).abs() < 0.1, "{beat}");
     }
 
     #[test]

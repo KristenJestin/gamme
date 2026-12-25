@@ -25,6 +25,7 @@ use crate::progress::Outcome;
 use crate::run_end::{Faults, MOST_MISSED, Summary, measure_name};
 use crate::stars;
 use crate::tally::grouped;
+use crate::timeline::Hand;
 use crate::top_bar::TopBar;
 
 /// What the page asks.
@@ -38,8 +39,10 @@ pub enum Do {
     AtSpeed(u32),
     /// The piece again, these hands heard.
     Hear(Playing),
+    /// The whole piece, stopped at its start.
+    Whole,
     /// Leave the piece.
-    Finish,
+    Back,
     /// The chip of the piano.
     Piano,
     Connect,
@@ -156,22 +159,27 @@ fn hard(summary: &Summary, names: &[impl AsRef<str>]) -> Option<(Hard, usize)> {
     Some((Hard { title, share }, bars.len()))
 }
 
-/// The line under the points: what they are beside the best score, or why they are not.
+/// The line under the points: what they are beside the best score of the same hand and speed, or why they
+/// are not.
 fn line(summary: &Summary, kept: Option<&Outcome>) -> String {
     let (score, speed) = (summary.standing.score, at_speed(summary.feat.speed));
     let Some(kept) = kept else {
         return format!("You played it {speed}.");
     };
-    if !kept.counted {
+    let Some(compared) = kept.compared() else {
         return match () {
             () if score == 0 => "Play it again whenever you like.",
             () if summary.feat.waited => "A best score is kept when the music does not wait.",
-            () if !summary.both => "A best score is kept when you play both hands.",
             () => "A best score is kept for the whole piece, from its first note.",
         }
         .to_owned();
-    }
-    match kept.before {
+    };
+    let speed = match compared.hand {
+        Some(Hand::Right) => format!("{speed} with the right hand"),
+        Some(Hand::Left) => format!("{speed} with the left hand"),
+        None => speed,
+    };
+    match compared.before {
         None => format!("Your first score {speed}."),
         Some(best) if score > best => format!(
             "{} more than your last best, {speed}.",
@@ -278,7 +286,9 @@ impl Played {
         }
 
         // The star after the one this run earned, at the speed it asks.
-        let beaten = kept.is_none_or(|kept| kept.before.is_none_or(|best| score > best));
+        let compared = kept.and_then(Outcome::compared);
+        let before = compared.and_then(|compared| compared.before);
+        let beaten = before.is_none_or(|best| score > best);
         let next = (summary.stars > 0 && summary.stars == stars && stars < reward.most)
             .then(|| stars::SPEEDS[usize::from(stars)]);
         let faster = next
@@ -312,7 +322,7 @@ impl Played {
         };
         Self {
             stars: reward,
-            new_best: kept.is_some_and(|kept| kept.new_best),
+            new_best: compared.is_some_and(|compared| compared.new_best),
             title: match score {
                 0 => "That was the whole piece".to_owned(),
                 score => format!("{} points", grouped(score)),
@@ -497,7 +507,7 @@ impl EndPage {
         move |_, window, cx| on(what, window, cx)
     }
 
-    /// The row of what can be done now: the main thing, another, and leaving the piece.
+    /// The row of what can be done now: the main thing, another, and the way out.
     fn acts(on: &On, main: (Do, String), second: Option<(Do, String)>) -> Div {
         div()
             .flex()
@@ -509,7 +519,10 @@ impl EndPage {
             .children(second.map(|(what, words)| {
                 MainButton::beside("end-second", words).on_click(Self::asks(on, what))
             }))
-            .child(MainButton::beside("end-finish", "Finish").on_click(Self::asks(on, Do::Finish)))
+            .child(
+                MainButton::beside("end-whole", "Back to the whole piece")
+                    .on_click(Self::asks(on, Do::Whole)),
+            )
     }
 
     /// The stars won, a lock for each still to win, and what they are beside them.
@@ -773,7 +786,7 @@ impl RenderOnce for EndPage {
             .back(
                 Button::quiet("end-back", back)
                     .leading(Icon::Previous)
-                    .on_click(Self::asks(&on, Do::Finish)),
+                    .on_click(Self::asks(&on, Do::Back)),
             )
             .children(piano_here::chip(
                 false,
@@ -842,10 +855,11 @@ mod tests {
     use crate::judge::{Grade, Judgement};
     use crate::main_button::testing::one_height;
     use crate::practice::Playing;
-    use crate::progress::Outcome;
+    use crate::progress::{Compared, Outcome};
     use crate::run_end::Summary;
     use crate::stars;
     use crate::theme;
+    use crate::timeline::Hand;
 
     use Grade::{Late, Missed, Perfect, Wrong};
 
@@ -890,6 +904,7 @@ mod tests {
             counted: true,
             before,
             stars: stars.max(summary.stars),
+            one_hand: None,
         }
     }
 
@@ -930,6 +945,44 @@ mod tests {
         );
     }
 
+    /// Beside the best of that hand, though both hands have another.
+    #[test]
+    fn one_hand_alone_is_compared_with_its_own_best() {
+        let mut summary = summary(&run(0.5, &[(10, Missed), (12, Missed)]));
+        summary.both = false;
+        let score = summary.standing.score;
+        let end = |hand, before: Option<u64>| {
+            let kept = Outcome {
+                before: Some(1),
+                one_hand: Some(Compared {
+                    hand: Some(hand),
+                    before,
+                    new_best: before.is_some_and(|best| score > best),
+                }),
+                ..Outcome::default()
+            };
+            Played::of(&summary, &names(), Some(&kept), 0, None)
+        };
+        let first = end(Hand::Left, None);
+        assert!(!first.new_best);
+        assert_eq!(
+            first.line,
+            "Your first score at half speed with the left hand."
+        );
+        let beaten = end(Hand::Right, Some(score - 10));
+        assert!(beaten.new_best);
+        assert_eq!(
+            beaten.line,
+            "10 more than your last best, at half speed with the right hand."
+        );
+        let not = end(Hand::Right, Some(score + 10));
+        assert!(!not.new_best);
+        assert!(
+            not.line
+                .starts_with("Your best at half speed with the right hand is still ")
+        );
+    }
+
     #[test]
     fn a_run_no_best_score_is_kept_of_says_why() {
         let run = run(0.5, &[]);
@@ -941,7 +994,6 @@ mod tests {
             Played::of(&summary, &names(), Some(&none), 0, None).line
         };
         assert!(line(&|it| it.feat.waited = true).contains("does not wait"));
-        assert!(line(&|it| it.both = false).contains("both hands"));
         assert!(line(&|it| it.feat.whole = false).contains("the whole piece"));
         // A file opened from elsewhere: nothing is kept of it.
         let end = Played::of(&whole, &names(), None, 0, None);
@@ -1179,15 +1231,15 @@ mod tests {
         let end = move || End::Played(Box::new(ends(&run(0.5, &faults), Some(score - 100), 0)));
         let (asked, cx) = shown(end, cx);
         for size in sizes() {
-            click_the_last(cx, size, "end-finish");
+            click_the_last(cx, size, "end-whole");
             for (id, what) in [("end-main", Do::Practise), ("end-second", Do::AtSpeed(75))] {
                 cx.update(|window, cx| window.click(id, cx));
                 assert_eq!(asked.borrow().last(), Some(&what), "{size:?}");
             }
             assert!(there(cx, "end-new-best") && there(cx, "end-hard"));
         }
-        assert_eq!(asked.borrow()[0], Do::Finish);
-        one_height(cx, &["end-main", "end-second", "end-finish"]);
+        assert_eq!(asked.borrow()[0], Do::Whole);
+        one_height(cx, &["end-main", "end-second", "end-whole"]);
     }
 
     #[gpui_kit::test]
@@ -1258,7 +1310,7 @@ mod tests {
             cx.simulate_resize(gpui_kit::size(px(size.0), px(size.1)));
             cx.run_until_parked();
             let places = |cx: &mut VisualTestContext| {
-                ["end-title", "end-hard", "end-main", "end-finish"]
+                ["end-title", "end-hard", "end-main", "end-whole"]
                     .map(|id| cx.update(|window, _| window.find(id).bounds()))
             };
             let before = places(cx);
@@ -1285,13 +1337,15 @@ mod tests {
             both: true,
         };
         let (asked, cx) = shown(end, cx);
+        cx.update(|window, cx| window.click("end-back", cx));
+        assert_eq!(asked.borrow().last(), Some(&Do::Back));
         for size in sizes() {
             click_the_last(cx, size, "no-piano-connect");
             assert_eq!(asked.borrow().last(), Some(&Do::Connect));
             for (id, what) in [
                 ("end-main", Do::Hear(Playing::Right)),
                 ("end-second", Do::Again),
-                ("end-finish", Do::Finish),
+                ("end-whole", Do::Whole),
             ] {
                 cx.update(|window, cx| window.click(id, cx));
                 assert_eq!(asked.borrow().last(), Some(&what), "{size:?}");

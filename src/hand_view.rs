@@ -153,12 +153,11 @@ pub struct Move {
     pub key: u8,
 }
 
-/// Where a hand is laid before it plays: its lowest key and its highest, with their fingers.
+/// Where a hand is laid before it plays: its lowest key, with the finger that goes there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placed {
     pub hand: Hand,
     pub low: (u8, u8),
-    pub high: (u8, u8),
     /// Whether they are five white keys side by side.
     pub neighbours: bool,
 }
@@ -558,14 +557,13 @@ impl Plan {
         let keys = self.keys(hand, self.target(hand, ms, true, stretches)?)?;
         let mut under: Vec<(u8, u8)> = (1..).zip(keys).filter_map(|(f, k)| Some((f, k?))).collect();
         under.sort_by_key(|&(_, key)| key);
-        let (&low, &high) = (under.first()?, under.last()?);
+        let &low = under.first()?;
         let whites = under.len() == 5 && under.iter().all(|&(_, key)| !is_black(key));
         let touch =
             |two: &[(u8, u8)]| (two[0].1 + 1..two[1].1).all(is_black) && two[1].1 - two[0].1 <= 2;
         Some(Placed {
             hand,
             low,
-            high,
             neighbours: whites && under.windows(2).all(touch),
         })
     }
@@ -670,7 +668,6 @@ pub struct Drawn {
     /// The key under each finger, and which fingers play now: those lit, though their hand may be gone on.
     pub keys: Keys,
     pub plays: [bool; 5],
-    pub placed: bool,
     pub ahead: Option<Ahead>,
 }
 
@@ -1023,7 +1020,6 @@ impl Hands {
             frame: Arc::new(frame),
             keys,
             plays,
-            placed: asks.placed,
             ahead,
         })
     }
@@ -1218,7 +1214,7 @@ mod tests {
         assert_eq!(drawn.frame.numbers.len(), 5);
         assert_eq!(drawn.frame.hand, 1.);
         let laid = hands.plan().unwrap().placed(Hand::Right, 0., &[]).unwrap();
-        assert_eq!((laid.low, laid.high), ((1, 60), (5, 67)));
+        assert_eq!(laid.low, (1, 60));
         assert!(laid.neighbours);
     }
 

@@ -20,7 +20,7 @@ use crate::ladder::{Ladder, News, STEPS, Step};
 /// Where the player is with the ladder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// The piece was opened, or the ladder came back: nothing is played yet.
+    /// The piece was opened: nothing is played yet.
     Opening,
     Climbing,
     /// Out of the ladder.
@@ -137,21 +137,11 @@ impl Coach {
         }
     }
 
-    /// Out of the ladder: the run being played counts for nothing.
+    /// Out of the ladder, which goes back to where the player stands: the run being played counts for nothing.
     pub fn leave(&mut self) {
-        self.stand();
-        self.mode = Mode::Free;
-    }
-
-    /// Back in the ladder, where the player stands.
-    pub fn come_back(&mut self) {
-        self.stand();
-        self.mode = Mode::Opening;
-    }
-
-    fn stand(&mut self) {
         self.ladder.go_on();
         self.forget();
+        self.mode = Mode::Free;
     }
 
     fn forget(&mut self) {
@@ -495,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn out_of_the_ladder_nothing_is_counted_until_he_comes_back() {
+    fn out_of_the_ladder_nothing_is_counted_until_he_goes_on() {
         let timeline = piece(8);
         let mut coach = coach(&timeline, &[]);
         let mut played = Played::of(coach.go_on(), &timeline);
@@ -503,10 +493,7 @@ mod tests {
         coach.leave();
         assert_eq!((coach.mode(), coach.said()), (Mode::Free, None));
         assert_eq!(played.run(&mut coach, false), Heard::default());
-        coach.come_back();
-        assert_eq!(coach.mode(), Mode::Opening);
         assert_eq!(coach.ladder().clean(), 0);
-        assert_eq!(played.run(&mut coach, false), Heard::default());
         assert_eq!(coach.go_on().step, STEPS[0]);
     }
 }

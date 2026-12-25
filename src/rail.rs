@@ -1,6 +1,6 @@
-//! The guide (design §4.1): it leads the player up the practice ladder, and says where he is. It is on
-//! screen as one line near the music; its steps open on demand, and a full pause comes between two of
-//! them (`play_panels.rs` draws both, from what is said here).
+//! The guide (design §4.1): it leads the player up the practice ladder, and says where he is. The strip
+//! over the music names its step (`strip.rs`); all of them open on demand, and a full pause comes between two
+//! of them (`play_panels.rs` draws both, from what is said here).
 //!
 //! - It holds its [`Coach`] and passes on what comes of it: what to play, keep or pause is an
 //!   [`Ask`], an event the play screen answers. The transport tells it what the judge said, at each
@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use crate::coach::{Coach, Drive, Heard, Mode, Said};
 use crate::instruction::bars;
-use crate::judge::{Grade, Judgement};
+use crate::judge::Judgement;
 use crate::ladder::{CLEAN_RUNS, STEPS};
 use crate::play_panels::{Part, StepLine, Steps};
 use crate::run_end::{capitalised, measure_name};
@@ -47,9 +47,7 @@ pub enum Ask {
     Pause,
     /// `step` of `passage` was passed for the first time: it is kept.
     Keep { passage: String, step: u32 },
-    /// Play the whole piece, out of the guide.
-    Whole,
-    /// Out of the guide, paused, the player's own settings back.
+    /// Out of the guide: the whole piece is back, stopped, with the player's own settings.
     Leave,
 }
 
@@ -85,16 +83,6 @@ fn the(hands: &str) -> String {
         "both hands" => hands.to_owned(),
         hand => format!("the {hand}"),
     }
-}
-
-/// "A missed note in bar 3": a mistake and its measure, `names` those of the piece.
-pub fn fault_words(grade: Grade, measure: usize, names: &[impl AsRef<str>]) -> String {
-    let what = match grade {
-        Grade::Wrong => "A wrong key",
-        Grade::Late => "A late note",
-        _ => "A missed note",
-    };
-    format!("{what} in bar {}", measure_name(measure, names))
 }
 
 /// How a step is played, after what it plays.
@@ -175,23 +163,14 @@ impl Rail {
         self.shown() && waits
     }
 
-    /// Whether what play gives next is the whole piece, out of the guide: every part is learnt.
-    pub fn whole_next(&self) -> bool {
-        let again = matches!(self.coach.said(), Some(Said::Passed { again: true, .. }));
-        self.waits() && self.coach.ladder().learnt() && !again
-    }
-
-    /// What play does when it is asked for while the guide waits for the player: starts the step,
-    /// goes on, or plays the whole piece once it is learnt. False when it waits for nothing.
+    /// What play does when it is asked for while the guide waits for the player: starts the step, or goes on.
+    /// False when it waits for nothing.
     pub fn play(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.waits() {
-            return false;
+        let waits = self.waits();
+        if waits {
+            self.go_on(cx);
         }
-        match self.whole_next() {
-            true => self.whole(cx),
-            false => self.go_on(cx),
-        }
-        true
+        waits
     }
 
     fn go_on(&mut self, cx: &mut Context<Self>) {
@@ -232,11 +211,16 @@ impl Rail {
         cx.notify();
     }
 
-    fn whole(&mut self, cx: &mut Context<Self>) {
+    /// The step practised, from its first bar, at once. Its count stays.
+    pub fn start_over(&mut self, cx: &mut Context<Self>) {
         self.catch_up(cx);
+        // What just ended may have passed it.
+        if self.coach.ladder().waiting() {
+            return;
+        }
         self.looking = None;
-        self.coach.leave();
-        cx.emit(Ask::Whole);
+        let drive = self.coach.same_again();
+        cx.emit(Ask::Drive(drive));
         cx.notify();
     }
 
@@ -245,14 +229,6 @@ impl Rail {
         self.looking = None;
         self.coach.leave();
         cx.emit(Ask::Leave);
-        cx.notify();
-    }
-
-    /// Back in the guide, where the player stands; nothing is played yet.
-    pub fn come_back(&mut self, cx: &mut Context<Self>) {
-        self.looking = None;
-        self.coach.come_back();
-        cx.emit(Ask::Pause);
         cx.notify();
     }
 
@@ -286,17 +262,10 @@ impl Rail {
         ladder.climbs()[ladder.practised().0].measures.start
     }
 
-    /// The bar the part practised starts at.
-    pub fn first_bar(&self) -> String {
-        measure_name(self.start(), &self.names)
-    }
-
-    /// "Missed note in bar 3", when the last thing said is a mistake.
-    pub fn fault(&self) -> Option<String> {
-        let Some(Said::Fault { grade, measure }) = self.coach.said() else {
-            return None;
-        };
-        Some(fault_words(grade, measure as usize, &self.names))
+    /// Whether a mistake was made in the time under way: the count is back to 0, and it is said until that
+    /// time is over.
+    pub fn at_fault(&self) -> bool {
+        self.coach.lost() > 0
     }
 
     /// What a passage has come to, in a few words.
@@ -325,7 +294,8 @@ impl Rail {
             shown: passage == shown,
         });
         let steps = NAMES.iter().enumerate().map(|(step, &(words, means))| {
-            let now = ladder.practised() == (shown, step);
+            // Out of the guide none is, and the one he stands at can be taken up again.
+            let now = self.shown() && ladder.practised() == (shown, step);
             let means = match () {
                 () if now && ladder.clean() > 0 => format!(
                     "Now. {} of {CLEAN_RUNS} times without a mistake.",
@@ -519,18 +489,7 @@ mod tests {
             !led.does(|rail, cx| rail.play(cx)),
             "play is the transport's"
         );
-        assert_eq!(led.does(|rail, _| rail.first_bar()), "5");
-    }
-
-    #[gpui_kit::test]
-    fn a_piece_learnt_is_played_whole(cx: &mut TestAppContext) {
-        let mut led = led(cx, &[("1-4", 8), ("5-8", 8), ("1-8", 8)]);
-        assert!(led.does(|rail, cx| rail.play(cx)));
-        assert_eq!(led.asked(), [Ask::Whole]);
-        assert!(!led.does(|rail, _| rail.shown()));
-        // Back: where he stands, nothing played.
-        led.does(|rail, cx| rail.come_back(cx));
-        assert_eq!(led.asked(), [Ask::Pause]);
+        assert_eq!(led.does(|rail, _| rail.start()), 4);
     }
 
     #[gpui_kit::test]
@@ -539,13 +498,12 @@ mod tests {
         led.does(|rail, cx| rail.play(cx));
         led.runs(2);
         assert_eq!(led.does(|rail, _| rail.coach().ladder().clean()), 2);
-        assert_eq!(led.does(|rail, _| rail.fault()), None);
+        assert!(!led.does(|rail, _| rail.at_fault()));
         let means = led.does(|rail, _| rail.steps().steps[0].means.clone());
         assert_eq!(means, "Now. 2 of 3 times without a mistake.");
         led.judged(2, true);
         assert_eq!(led.does(|rail, _| rail.coach().ladder().clean()), 0);
-        let said = led.does(|rail, _| rail.fault());
-        assert_eq!(said.as_deref(), Some("A wrong key in bar 1"));
+        assert!(led.does(|rail, _| rail.at_fault()));
     }
 
     #[gpui_kit::test]
@@ -587,7 +545,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_part_learned_leads_to_the_next_and_the_last_to_the_whole_piece(cx: &mut TestAppContext) {
+    fn a_part_learned_leads_to_the_next_and_the_last_to_none(cx: &mut TestAppContext) {
         let mut led = led(cx, &[("1-4", 7), ("5-8", 8), ("1-8", 7)]);
         led.does(|rail, cx| rail.play(cx));
         led.runs(3);
@@ -600,9 +558,6 @@ mod tests {
         assert_eq!(led.asked(), [Ask::Drive(drive(0..8, 7))]);
         led.runs(3);
         assert_eq!(led.does(|rail, _| rail.passed()).unwrap().next, None);
-        led.asked();
-        led.does(|rail, cx| rail.play(cx));
-        assert_eq!(led.asked(), [Ask::Whole]);
     }
 
     #[gpui_kit::test]
@@ -648,13 +603,16 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_step_is_heard_first_and_its_count_stays(cx: &mut TestAppContext) {
+    fn a_step_is_heard_first_or_started_again_and_its_count_stays(cx: &mut TestAppContext) {
         let mut led = led(cx, &[]);
         led.does(|rail, cx| rail.play(cx));
         led.runs(1);
         led.asked();
         led.does(|rail, cx| rail.hear_first(cx));
         assert_eq!(led.asked(), [Ask::Hear(drive(0..4, 0))]);
+        assert_eq!(led.does(|rail, _| rail.coach().ladder().clean()), 1);
+        led.does(|rail, cx| rail.start_over(cx));
+        assert_eq!(led.asked(), [Ask::Drive(drive(0..4, 0))]);
         assert_eq!(led.does(|rail, _| rail.coach().ladder().clean()), 1);
     }
 
@@ -668,5 +626,10 @@ mod tests {
         assert_eq!(led.does(|rail, _| rail.coach().mode()), Mode::Free);
         led.judged(1, false);
         assert!(led.asked().is_empty());
+        // The step he stands at is not played any more: it can be, again.
+        let step = led.does(|rail, _| rail.steps()).steps.remove(5);
+        assert!(step.open && !step.now);
+        led.does(|rail, cx| rail.practise(5, cx));
+        assert_eq!(led.asked(), [Ask::Drive(drive(0..4, 5))]);
     }
 }

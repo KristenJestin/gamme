@@ -18,13 +18,18 @@ pub const UPDATE: Icon = Icon::Lucide("circle-arrow-down");
 pub const HELP: Icon = Icon::Lucide("circle-question-mark");
 pub const KEYBOARD: Icon = Icon::Lucide("keyboard-music");
 pub const PLUG: Icon = Icon::Lucide("plug");
-pub const DOWN: Icon = Icon::Lucide("chevron-down");
 pub const LISTEN: Icon = Icon::Lucide("headphones");
 pub const OPTIONS: Icon = Icon::Lucide("sliders-horizontal");
 pub const GUIDE: Icon = Icon::Lucide("eye");
 pub const HAND: Icon = Icon::Lucide("hand");
 pub const SHOW: Icon = Icon::Lucide("book-open");
 pub const BOOK: Icon = Icon::Lucide("book");
+/// Bars that rise like stairs: the guide's steps.
+pub const STEPS: Icon = Icon::Lucide("chart-no-axes-column-increasing");
+pub const EXERCISE: Icon = Icon::Lucide("file-check");
+pub const AGAIN: Icon = Icon::Lucide("rotate-ccw");
+/// Back to the first bar.
+pub const FIRST: Icon = Icon::Lucide("skip-back");
 
 gpui_kit::assets::icon_assets!(
     Lucide,
@@ -41,13 +46,16 @@ gpui_kit::assets::icon_assets!(
         CircleQuestionMark,
         KeyboardMusic,
         Plug,
-        ChevronDown,
         Headphones,
         SlidersHorizontal,
         Eye,
         Hand,
         BookOpen,
-        Book
+        Book,
+        ChartNoAxesColumnIncreasing,
+        FileCheck,
+        RotateCcw,
+        SkipBack
     ]
 );
 

@@ -5,8 +5,9 @@
 //! button goes on with the piece played last without it. The way back of each (or Escape) comes home,
 //! whose library is read again (the piece played is now first); that of the repositories, to the page of
 //! the pieces; that of a piece's page, of the help, of the settings, of the connection and of About, to
-//! where each was opened from; and that of a piece played from its page, to that page. A piece they were
-//! opened over is there again as it was left.
+//! where each was opened from; and that of a piece played, to its page, wherever it was opened from: a file
+//! that is not in the library has none, and comes home. A piece they were opened over is there again as it
+//! was left.
 //!
 //! The library and the repositories (`shelf.rs`) are one for the window: a download goes on
 //! whichever screen shows. A piece downloaded to be played opens only from the screens that list
@@ -344,8 +345,13 @@ impl Screens {
             &screen,
             window,
             |this, page, piece_page::Open(way), window, cx| {
-                let piece = page.read(cx).piece().clone();
-                this.play_piece(&piece, *way, 0., None, window, cx);
+                let page = page.read(cx);
+                let (piece, own) = (page.piece().clone(), page.own());
+                // As the page shows it, though it could not be saved.
+                if let Some(opening) = this.opening(&piece, *way, cx) {
+                    let own = Some(own);
+                    this.play(Opening { own, ..opening }, window, cx);
+                }
             },
         );
         self.screen = Screen::Piece {
@@ -414,15 +420,23 @@ impl Screens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(library) = self.shelf.read(cx).library().cloned() {
+        if let Some(opening) = self.opening(piece, way, cx) {
             let opening = Opening {
                 at,
-                way: Some(way),
                 exercise,
-                ..Opening::piece(library, piece.clone())
+                ..opening
             };
             self.play(opening, window, cx);
         }
+    }
+
+    /// What opens a piece of the library this way.
+    fn opening(&self, piece: &Piece, way: Way, cx: &App) -> Option<Opening> {
+        let library = self.shelf.read(cx).library().cloned()?;
+        Some(Opening {
+            way: Some(way),
+            ..Opening::piece(library, piece.clone())
+        })
     }
 
     /// The page of the pieces, at a level or not.
@@ -515,8 +529,6 @@ impl Screens {
             Screen::Play { from, .. } => from,
             _ => Box::new(Screen::Home),
         };
-        let from_page = matches!(*from, Screen::Piece { .. });
-        screen.update(cx, |screen, _| screen.set_from_page(from_page));
         self.screen = Screen::Play {
             screen,
             from,
@@ -525,7 +537,7 @@ impl Screens {
         cx.notify();
     }
 
-    /// Back from a piece, to its page when it was opened from there.
+    /// Back from a piece, to its page: the one it was opened from, or its own over the home screen.
     fn leave_play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match std::mem::replace(&mut self.screen, Screen::Home) {
             Screen::Play { screen, from, .. } if matches!(*from, Screen::Piece { .. }) => {
@@ -534,8 +546,15 @@ impl Screens {
                 self.played(saving, cx);
             }
             played => {
+                let piece = match &played {
+                    Screen::Play { screen, .. } => screen.read(cx).opening().library,
+                    _ => None,
+                };
                 self.screen = played;
                 self.home(cx);
+                if let Some((_, piece)) = piece {
+                    self.piece(&piece, window, cx);
+                }
             }
         }
     }
@@ -784,7 +803,7 @@ mod tests {
     use crate::midi_out::testing::FakePorts;
     use crate::offers::{self, Offers};
     use crate::play_screen;
-    use crate::practice::Playing;
+    use crate::practice::{Choice, Playing};
     use crate::repositories::OWN;
     use crate::repositories::testing::{World, score};
     use crate::settings::testing::hold_writes;
@@ -936,9 +955,12 @@ mod tests {
             ("home-settings", "settings-back"),
             ("settings-about", "about-back"),
         );
-        for button in ["no-piano-connect", "piano-chip"] {
-            let connect = (button, "connect-back");
-            there_and_back(cx, &[connect]);
+        for (home, page) in [
+            ("no-piano-connect", "piece-connect"),
+            ("piano-chip", "piano-chip"),
+        ] {
+            there_and_back(cx, &[(home, "connect-back")]);
+            let connect = (page, "connect-back");
             there_and_back(cx, &[(piece.as_str(), "piece-back"), connect]);
         }
         for button in ["settings-connect", "piano-chip"] {
@@ -1264,7 +1286,7 @@ mod tests {
         for escape in [true, false] {
             click(cx, "piece-guide");
             assert_eq!(shows(cx), "play-back");
-            assert_eq!(label(cx, "play-back"), "The piece");
+            assert_eq!(label(cx, "play-back"), "Piece page");
             match escape {
                 true => cx.simulate_keystrokes("escape"),
                 false => click(cx, "play-back"),
@@ -1275,9 +1297,97 @@ mod tests {
         assert_eq!(shows(cx), "home-settings");
     }
 
+    /// From the list to the music: the hand, the speed, then Start; and what it was set to is on its page on
+    /// the way back.
+    /// The piece asked for is read, and its score drawn.
+    #[track_caller]
+    fn until_opened(cx: &mut VisualTestContext) {
+        let since = Instant::now();
+        while !cx.update(|window, _| window.try_find("transport-play").is_some()) {
+            assert!(since.elapsed() < Duration::from_secs(60), "it never opened");
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+    }
+
+    /// The disk takes nothing: a toast says so, and the piece is played as the page shows it.
     #[gpui_kit::test]
-    fn a_piece_carried_on_goes_back_home(cx: &mut TestAppContext) {
-        if !at_home("a_piece_carried_on_goes_back_home") {
+    fn a_piece_starts_as_its_page_shows_it_though_that_was_not_saved(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        if !at_home("a_piece_starts_as_its_page_shows_it_though_that_was_not_saved") {
+            return;
+        }
+        let (world, id) = world_with_a_piece();
+        let library = world.library().clone();
+        let file = library.file(&library.piece(&id).unwrap());
+        let folder = file.parent().unwrap();
+        let allow = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(folder, mode).unwrap();
+        };
+        let (screens, cx) = screens(&world, &[], cx);
+        click_settled(cx, &format!("home-piece-{id}"));
+        click(cx, "piece-both");
+        cx.run_until_parked();
+        let both = Choice {
+            playing: Playing::Both,
+            ..Choice::FIRST
+        };
+        assert_eq!(library.piece(&id).unwrap().practice, Some(both));
+        allow(0o500);
+        for id in ["piece-left", "piece-speed-75", "piece-start"] {
+            click(cx, id);
+        }
+        until_opened(cx);
+        allow(0o700);
+        let kept = library.piece(&id).unwrap().practice;
+        assert_eq!(kept, Some(both), "the rest is saved");
+        let played = screens.read_with(cx, |screens, cx| match &screens.screen {
+            Screen::Play { screen, .. } => screen.read(cx).set_as(cx),
+            _ => panic!("no piece is shown"),
+        });
+        let shown = Choice {
+            playing: Playing::Left,
+            wait: false,
+            speed: 75,
+        };
+        assert_eq!(played, Some(shown), "not what the page showed");
+    }
+
+    #[gpui_kit::test]
+    fn the_whole_piece_starts_from_its_page_as_it_is_set_there(cx: &mut TestAppContext) {
+        if !at_home("the_whole_piece_starts_from_its_page_as_it_is_set_there") {
+            return;
+        }
+        let (world, id) = world_with_a_piece();
+        let (screens, cx) = screens(&world, &[], cx);
+        click_settled(cx, &format!("home-piece-{id}"));
+        assert_eq!(shows(cx), "piece-back");
+        for id in ["piece-left", "piece-speed-75", "piece-start"] {
+            click(cx, id);
+        }
+        assert_eq!(shows(cx), "play-back");
+        until_opened(cx);
+        let set = Choice {
+            playing: Playing::Left,
+            wait: false,
+            speed: 75,
+        };
+        let opening = screens.read_with(cx, |screens, cx| match &screens.screen {
+            Screen::Play { screen, .. } => screen.read(cx).opening(),
+            _ => panic!("no piece is shown"),
+        });
+        assert_eq!(opening.way, Some(Way::Whole));
+        assert_eq!(opening.library.unwrap().1.practice, Some(set));
+        assert_eq!(label(cx, "play-sentence"), "Whole piece: listen");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "piece-back");
+        assert_eq!(world.library().piece(&id).unwrap().practice, Some(set));
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_carried_on_goes_back_to_its_page_then_home(cx: &mut TestAppContext) {
+        if !at_home("a_piece_carried_on_goes_back_to_its_page_then_home") {
             return;
         }
         let world = World::new();
@@ -1285,11 +1395,14 @@ mod tests {
         for escape in [true, false] {
             click(cx, "home-main");
             assert_eq!(shows(cx), "play-back");
-            assert_eq!(label(cx, "play-back"), "Home");
+            assert_eq!(label(cx, "play-back"), "Piece page");
             match escape {
                 true => cx.simulate_keystrokes("escape"),
                 false => click(cx, "play-back"),
             }
+            assert_eq!(shows(cx), "piece-back");
+            assert_eq!(label(cx, "piece-back"), "Home");
+            cx.simulate_keystrokes("escape");
             assert_eq!(shows(cx), "home-settings");
         }
     }
@@ -1327,19 +1440,16 @@ mod tests {
         });
         assert_eq!(way, Some(Way::Exercise(set)));
         let since = Instant::now();
-        while !cx.update(|window, _| window.try_find("transport-speed").is_some()) {
+        while !cx.update(|window, _| window.try_find("transport-set").is_some()) {
             assert!(since.elapsed() < Duration::from_secs(60), "it never opened");
             std::thread::sleep(Duration::from_millis(10));
             cx.run_until_parked();
         }
-        let said = |cx: &mut VisualTestContext| {
-            ["play-sentence", "play-line", "transport-speed"].map(|id| label(cx, id))
-        };
+        let said =
+            |cx: &mut VisualTestContext| ["play-sentence", "transport-set"].map(|id| label(cx, id));
         let before = said(cx);
-        assert_eq!(before[0], "Play along, left hand");
-        assert!(cx.update(|window, _| window.try_find("play-exercise").is_some()));
-        assert!(before[1].starts_with("Put your left "), "{before:?}");
-        assert!(before[2].contains("75"), "{before:?}");
+        assert_eq!(before[0], "Exercise: bars 2 to 4, left hand");
+        assert_eq!(before[1], "Left hand, 75 % speed, set by the exercise");
 
         // Nothing of the play screen is another for one that arrives.
         exercises::add(&folder, exercise(&piece, 2)).unwrap();
@@ -1349,6 +1459,7 @@ mod tests {
         assert_eq!(said(cx), before);
         assert!(cx.update(|window, _| window.try_find("exercise-arrived").is_none()));
         click(cx, "play-back");
+        click(cx, "piece-back");
         a_look(cx);
         assert_eq!(label(cx, "hello-title"), "Two exercises are ready for you");
     }
@@ -1410,7 +1521,7 @@ mod tests {
         assert!(started("2"));
         ends(play_screen::Then::CarryOn(Box::new(piece)), cx);
         assert_eq!(opened(cx), (None, Some(Way::Guide)));
-        assert_eq!(label(cx, "play-back"), "Home");
+        assert_eq!(label(cx, "play-back"), "Piece page");
         ends(play_screen::Then::Choose, cx);
         let pieces = screens.read_with(cx, |it, _| matches!(it.screen, Screen::Pieces));
         assert!(pieces, "the pieces are not shown");
@@ -1426,7 +1537,7 @@ mod tests {
         click(cx, "home-main");
         let piece = played(&screens, cx);
         assert!(piece.is_some());
-        click(cx, "play-connect");
+        click_settled(cx, "piano-chip");
         assert_eq!(shows(cx), "connect-back");
         assert_eq!(label(cx, "connect-back"), "Piece");
         // On to the settings, then back the same way.
@@ -1443,6 +1554,8 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert_eq!(played(&screens, cx), piece, "the same, as it was left");
         cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "piece-back");
+        cx.simulate_keystrokes("escape");
         assert_eq!(shows(cx), "home-settings");
     }
 
@@ -1458,7 +1571,7 @@ mod tests {
 
     /// The settings are opened over the piece, by the page that helps to connect a piano.
     fn settings_over_the_piece(cx: &mut VisualTestContext) {
-        click(cx, "play-connect");
+        click_settled(cx, "piano-chip");
         click_settled(cx, "connect-settings");
         assert_eq!(shows(cx), "settings-back");
     }
@@ -1611,6 +1724,8 @@ mod tests {
         assert_eq!(said, ["The settings were not kept"]);
 
         // Nothing waits for that write any more.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shows(cx), "piece-back");
         cx.simulate_keystrokes("escape");
         assert_eq!(shows(cx), "home-settings");
         click(cx, "home-main");
@@ -1902,7 +2017,7 @@ mod tests {
         assert!(!lit(cx), "they change under the piece");
         // It is left.
         cx.simulate_keystrokes("escape");
-        assert_eq!(shows(cx), "home-settings");
+        assert_eq!(shows(cx), "piece-back");
         a_look(cx);
         assert!(lit(cx), "they wait for a piece that is left");
     }

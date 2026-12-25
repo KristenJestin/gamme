@@ -527,12 +527,13 @@ impl<S: Sink> Renderer<S> {
         let frame_of =
             |offset: u64| (((offset as f64 - carry) / us_per_frame).max(0.) as usize).min(frames);
         let mut rendered = 0;
-        let first = |at: u64| frame_of(at.saturating_sub(step.from_us));
+        let first = |at: u64| frame_of(step.lead_us + at.saturating_sub(step.from_us));
         self.play_until(step.to_us, first, &mut rendered, left, right);
         if let Some((start, to)) = step.wrapped {
             // The seam of the loop: what the piece sounds is let go at B's end, and the notes
             // from A's start are struck from the same frame on, none twice.
-            let seam = frame_of(step.to_us - step.from_us);
+            let before = step.lead_us + step.to_us - step.from_us;
+            let seam = frame_of(before);
             if seam > rendered {
                 self.sink
                     .render(&mut left[rendered..seam], &mut right[rendered..seam]);
@@ -541,7 +542,6 @@ impl<S: Sink> Renderer<S> {
             self.forget_struck();
             self.sink.release_at_seam();
             self.next = self.events.partition_point(|event| event.at_us < start);
-            let before = step.to_us - step.from_us;
             let after = |at: u64| frame_of(before + at.saturating_sub(start));
             self.play_until(to, after, &mut rendered, left, right);
         }
@@ -885,6 +885,21 @@ mod tests {
         // Two seconds of sound, one of the piece.
         assert_eq!(renderer.sink.frames, 2000);
         assert_eq!(clock.snapshot().position_us, 1_000_000);
+    }
+
+    /// Silence, then the first note at its frame, in the middle of a buffer.
+    #[test]
+    fn what_comes_before_the_first_note_is_silent_and_the_note_is_at_its_frame() {
+        let (mut renderer, clock, _) = rig(vec![note(60, 0., 500., Hand::Right)]);
+        clock.set_speed(Speed::new(50));
+        clock.set_lead(125.);
+        clock.play();
+        run(&mut renderer, 20, 100);
+        assert_eq!(
+            renderer.sink.calls,
+            [Call::On(60, 250), Call::Off(60, 1_250)]
+        );
+        assert_eq!(clock.snapshot().position_us, 875_000);
     }
 
     #[test]

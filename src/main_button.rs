@@ -4,7 +4,7 @@
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{HOVER, PRESSED};
-use gpui_design_system::{Type as _, fade, palette, pressable};
+use gpui_design_system::{Icon, Type as _, fade, icon, palette, pressable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -16,6 +16,7 @@ type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub struct MainButton {
     id: SharedString,
     label: SharedString,
+    leading: Option<Icon>,
     beside: bool,
     disabled: bool,
     on_click: Option<OnClick>,
@@ -26,6 +27,7 @@ impl MainButton {
         Self {
             id: id.into(),
             label: label.into(),
+            leading: None,
             beside: false,
             disabled: false,
             on_click: None,
@@ -38,6 +40,12 @@ impl MainButton {
             beside: true,
             ..Self::new(id, label)
         }
+    }
+
+    /// A sign before its words. The main one is then wide, however short they are.
+    pub fn leading(mut self, glyph: Icon) -> Self {
+        self.leading = Some(glyph);
+        self
     }
 
     /// Faded, and a click does nothing: what it asked is under way.
@@ -64,7 +72,8 @@ impl RenderOnce for MainButton {
             cx,
         );
         let on_click = self.on_click.filter(|_| !self.disabled);
-        let (label, beside) = (self.label.clone(), self.beside);
+        let (label, beside, leading) = (self.label.clone(), self.beside, self.leading);
+        let ink = if beside { p.text } else { p.on_acc };
         let button = div()
             .id(self.id)
             .aria_label(self.label)
@@ -80,7 +89,10 @@ impl RenderOnce for MainButton {
             .line_height(px(24.))
             .semibold()
             .whitespace_nowrap()
-            .text_color(if beside { p.text } else { p.on_acc })
+            .text_color(ink)
+            .when(leading.is_some() && !beside, |button| {
+                button.min_w(px(180.))
+            })
             .opacity(0.35 + 0.65 * enabled)
             .when_some(on_click, |button, on_click| {
                 button.cursor_pointer().on_click(on_click)
@@ -104,7 +116,15 @@ impl RenderOnce for MainButton {
                         .border_color(mix(p.line2, p.focus_line, hover)),
                     false => ground.bg(mix(p.acc, p.on_acc, 0.08 * hover)),
                 })
-                .child(div().relative().child(label))
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(px(9.))
+                        .children(leading.map(|glyph| icon(glyph).size(px(18.)).text_color(ink)))
+                        .child(label),
+                )
         })
     }
 }
