@@ -13,7 +13,10 @@
 //! - **The file** is `daily.json` in the progress folder (`progress.rs`), changed under that folder's
 //!   turn and written whole: `{"version": 1, "goal": 10, "refused": false, "recent":
 //!   [[1767200000000, 1767200620000]], "days": {"2025-12-31": {"ms": 620000, "goal": 10}}}`. `goal` is in minutes, 0 for none; that of
-//!   a day is the one it had, so that a tick stays when the goal changes. What cannot be read is put
+//!   a day is the one it had, so that a tick stays when the goal changes. `"reached": {"10":
+//!   1767200600000}`, in a day, is when each goal it had was reached, in ms since the epoch: the first
+//!   time, or when it was chosen, that much being played. One reached without its time being known (by an
+//!   older Gamme, which writes this back as it was, or by times saved late) has none, or `null`. What cannot be read is put
 //!   aside before it is replaced, the keys not known here are written back, and a file of a newer
 //!   format is shown but never written, as for a piece's progress.
 //! - **Two windows** hear the same keyboard: `recent`, the times counted in the last day (in ms since
@@ -39,7 +42,7 @@ use std::{fs, io};
 use gpui_design_system::{Toast, toast};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::progress::Store;
 use crate::week::{DayMark, WeekDay};
@@ -187,7 +190,28 @@ impl Played {
     fn reached(&self) -> bool {
         self.goal > 0 && self.ms >= u64::from(self.goal) * MINUTE
     }
+
+    /// When its goal was reached, in ms since the epoch; none when it was not, or that is not known.
+    fn reached_at(&self) -> Option<u64> {
+        let at = self.extra.get(REACHED)?.get(self.goal.to_string())?;
+        at.as_u64().filter(|_| self.reached())
+    }
+
+    /// Its goal was reached at `at`, in ms since the epoch, or at a moment not known: the first time is
+    /// kept, known or not.
+    fn reach(&mut self, at: Option<i64>) {
+        let reached = self.extra.entry(REACHED).or_insert_with(|| json!({}));
+        // What another version has there stays.
+        if let Value::Object(reached) = reached {
+            let at = at.and_then(|at| u64::try_from(at).ok());
+            reached.entry(self.goal.to_string()).or_insert(at.into());
+        }
+    }
 }
+
+/// The key of a day that says when its goals were reached. It is read from those not known: one that is
+/// damaged, or another version's, costs nothing of the day.
+const REACHED: &str = "reached";
 
 /// Something to keep.
 #[derive(Clone, Debug, PartialEq)]
@@ -347,8 +371,10 @@ impl Record {
     /// Makes `changes`, at `now`, the computer's start being `boot`.
     fn apply(&mut self, changes: &[Change], boot: Option<&str>, now: Moment) {
         let start = self.start(boot, now);
+        // What the computer's clock was set by since the start was kept: a moment is said by it.
+        let set = now.at - now.up - start;
         for change in changes {
-            self.make(change, start, start + now.up);
+            self.make(change, start, start + now.up, set);
         }
         // With no name for this start, the one kept is another.
         if let (Some(_), Some(known)) = (boot, &mut self.start) {
@@ -360,8 +386,9 @@ impl Record {
         }
     }
 
-    /// Makes `change`, at `now`, the computer having started at `start` (ms since the epoch).
-    fn make(&mut self, change: &Change, start: i64, now: i64) {
+    /// Makes `change`, at `now`, the computer having started at `start` (ms since the epoch), and its
+    /// clock being `set` ms ahead of these.
+    fn make(&mut self, change: &Change, start: i64, now: i64, set: i64) {
         match *change {
             Change::Goal { minutes, day } => {
                 self.goal = minutes;
@@ -369,7 +396,15 @@ impl Record {
                     // Turned off, it is not offered again.
                     self.refused = true;
                 } else if let Some(played) = self.days.get_mut(&day) {
+                    let was_reached = played.reached();
+                    if was_reached && played.goal != minutes {
+                        // Chosen again, it was reached before, though not known when.
+                        played.reach(None);
+                    }
                     played.goal = minutes;
+                    if played.reached() && !was_reached {
+                        played.reach(Some(now + set));
+                    }
                 }
             }
             Change::Refuse => self.refused = true,
@@ -384,9 +419,18 @@ impl Record {
                     return;
                 }
                 let played = self.days.entry(day).or_default();
-                played.ms = played.ms.saturating_add(new);
                 // Turned off since, the day keeps the goal it had.
                 played.goal = if self.goal > 0 { self.goal } else { goal };
+                let was_reached = played.reached();
+                played.ms = played.ms.saturating_add(new);
+                // Saved after times that come later, it does not say which of them reached it.
+                let is_last = self.recent.last().is_some_and(|last| last.1 == start + to);
+                if played.reached() && !was_reached && is_last {
+                    let over = played.ms - u64::from(played.goal) * MINUTE;
+                    if let Some(at) = back_from_the_end(&self.recent, over) {
+                        played.reach(Some(at + set));
+                    }
+                }
             }
         }
     }
@@ -445,6 +489,18 @@ impl Record {
         }
         best
     }
+}
+
+/// The moment after which `ms` of these times, apart from each other and the first first, went by.
+fn back_from_the_end(times: &[(i64, i64)], ms: u64) -> Option<i64> {
+    let mut left = i64::try_from(ms).ok()?;
+    for (from, to) in times.iter().rev() {
+        if left <= to - from {
+            return Some(to - left);
+        }
+        left -= to - from;
+    }
+    None
 }
 
 /// What is kept. Blocking.
@@ -774,6 +830,8 @@ pub struct KeptDay {
     /// The goal it had, in minutes, 0 for none, and whether it was reached.
     pub goal: u32,
     pub reached: bool,
+    /// When, in ms since the epoch; none when it was not, or that is not known.
+    pub reached_at: Option<u64>,
 }
 
 impl Kept {
@@ -807,6 +865,7 @@ impl Kept {
                     ms: played.ms,
                     goal: played.goal,
                     reached: played.reached(),
+                    reached_at: played.reached_at(),
                 })
                 .collect(),
             trouble: match record.foreign {
@@ -1572,7 +1631,7 @@ mod tests {
             minutes: 20,
             day: today,
         };
-        record.make(&goal, 0, 0);
+        record.make(&goal, 0, 0, 0);
         assert_eq!(week(&record, today)[..2], [Ticked, Today]);
         let look = Look::of(&record, today, true);
         assert_eq!(look.today, "10 of 20 minutes today");
@@ -1683,6 +1742,134 @@ mod tests {
         clock.pass(10);
         window.leave(cx);
         assert_eq!(kept(&store), [on("2026-03-02", 69)]);
+    }
+
+    /// When the goal of the first day kept was reached, in seconds after 18:00 on 2026-03-02.
+    fn reached(store: &Store, clock: &FakeClock) -> Option<i64> {
+        let kept = super::Kept::read(store, &clock.clock());
+        let at = i64::try_from(kept.days[0].reached_at?).unwrap();
+        let from = (day("2026-03-02").0 * 24 + 18) * 3_600_000;
+        assert_eq!((at - from) % 1_000, 0);
+        Some((at - from) / 1_000)
+    }
+
+    #[gpui_kit::test]
+    fn the_moment_the_goal_is_reached_is_kept_with_its_day(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(5, cx);
+        window.play(&clock, 240, 10, cx);
+        window.leave(cx);
+        assert_eq!(reached(&store, &clock), None, "a minute is left");
+        // An hour later, the minute left and twenty seconds more, saved at once.
+        clock.pass(3_600 - 240);
+        window.play(&clock, 80, 10, cx);
+        window.leave(cx);
+        assert_eq!(reached(&store, &clock), Some(3_600 + 60));
+        // It does not move with what is played next.
+        window.play(&clock, 60, 10, cx);
+        window.leave(cx);
+        assert_eq!(reached(&store, &clock), Some(3_600 + 60));
+    }
+
+    #[gpui_kit::test]
+    fn the_moment_the_goal_is_reached_is_of_the_computer_s_clock_as_it_is(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(5, cx);
+        window.play(&clock, 60, 10, cx);
+        window.leave(cx);
+        // It was two hours late.
+        clock.set(2);
+        window.play(&clock, 240, 10, cx);
+        window.leave(cx);
+        assert_eq!(reached(&store, &clock), Some(2 * 3_600 + 300));
+    }
+
+    #[gpui_kit::test]
+    fn another_goal_the_same_day_has_a_moment_of_its_own(cx: &mut TestAppContext) {
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(5, cx);
+        window.play(&clock, 360, 10, cx);
+        window.leave(cx);
+        assert_eq!(reached(&store, &clock), Some(300));
+        window.goal(10, cx);
+        assert_eq!(reached(&store, &clock), None, "not that one");
+        window.goal(5, cx);
+        assert_eq!(reached(&store, &clock), Some(300));
+        // Lowered to what was played already, it is reached there and then.
+        window.goal(20, cx);
+        clock.pass(40);
+        window.goal(6, cx);
+        assert_eq!(reached(&store, &clock), Some(400));
+    }
+
+    #[test]
+    fn a_goal_reached_by_minutes_saved_late_has_no_moment() {
+        let (_home, store) = state();
+        let minute = 60_000;
+        let today = day("2026-03-02");
+        let from = (today.0 * 24 + 18) * 60 * minute;
+        let played = |minutes: std::ops::Range<i64>| Change::Played {
+            day: today,
+            from: from + minutes.start * minute,
+            to: from + minutes.end * minute,
+            goal: 5,
+        };
+        let now = || from + 60 * minute;
+        change(&store, &[played(20..24)], now).unwrap();
+        let record = change(&store, &[played(0..2)], now).unwrap();
+        assert!(record.days[&today].reached());
+        assert_eq!(record.days[&today].reached_at(), None);
+        // Nor does it get one from a goal set higher, then back.
+        let goal = |minutes| Change::Goal {
+            minutes,
+            day: today,
+        };
+        let record = change(&store, &[goal(5)], now).unwrap();
+        assert_eq!(record.days[&today].reached_at(), None);
+        change(&store, &[goal(20)], now).unwrap();
+        let record = change(&store, &[goal(5)], now).unwrap();
+        assert!(record.days[&today].reached());
+        assert_eq!(
+            record.days[&today].reached_at(),
+            None,
+            "it was reached before"
+        );
+    }
+
+    #[test]
+    fn a_day_of_before_the_moments_keeps_all_it_had_and_is_given_none() {
+        let (_home, store) = state();
+        fs::create_dir_all(store.folder()).unwrap();
+        let first = json!({"ms": 600_000, "goal": 10});
+        let other = json!({"ms": 600_000, "goal": 10, "reached": 5, "x": 1});
+        let before = json!({
+            "version": 1, "goal": 10, "refused": false, "recent": [],
+            "days": {"2026-03-01": first, "2026-03-02": other},
+        });
+        fs::write(file(&store), before.to_string()).unwrap();
+        let today = day("2026-03-02");
+        let now = (today.0 * 24 + 18) * 3_600_000;
+        let played = Change::Played {
+            day: today,
+            from: now - 60_000,
+            to: now,
+            goal: 10,
+        };
+        let record = change(&store, &[played], || now).unwrap();
+        for day in [today, today.before(1)] {
+            assert!(record.days[&day].reached());
+            assert_eq!(record.days[&day].reached_at(), None, "no moment is made up");
+        }
+        let days = &read(&store)["days"];
+        assert_eq!(days["2026-03-01"], first);
+        let wanted = json!({"ms": 660_000, "goal": 10, "reached": 5, "x": 1});
+        assert_eq!(days["2026-03-02"], wanted);
     }
 
     #[gpui_kit::test]
