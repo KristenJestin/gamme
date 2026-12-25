@@ -1245,7 +1245,13 @@ impl ScoreView {
                         .h(px(h * k))
                 };
                 let frames = framed.iter().enumerate();
-                let frames = frames.filter(|(_, (at, _))| at.page == page);
+                // Those of the other lines are hidden with them.
+                let frames = frames.filter(|(_, (at, _))| {
+                    let middle = (at.area.top + at.area.bottom) / 2.;
+                    at.page == page
+                        && alone
+                            .is_none_or(|c| c.page == page && (c.top..c.bottom).contains(&middle))
+                });
                 let frames = frames.map(|(at, &(frame, now))| {
                     let a = frame.area;
                     let (edge, ground) = if now { (1., 0.07) } else { (0.4, 0.) };
@@ -2304,6 +2310,21 @@ mod tests {
             let is_there = |at: &usize| window.try_find(("score-frame", *at)).is_some();
             (0..10).filter(is_there).count()
         })
+    }
+
+    #[gpui_kit::test]
+    fn on_one_line_the_measures_of_the_others_are_not_framed(cx: &mut TestAppContext) {
+        let (score, _) = exercise();
+        let next = next_system(&score);
+        let (view, _, cx) = shown(score, &Sent::default(), cx);
+        view.update(cx, |view, cx| {
+            view.set_framed(vec![(0, 0), (next, next)], Some(0), cx);
+        });
+        settle(cx);
+        assert_eq!(framed(cx), 2);
+        view.update(cx, |view, cx| view.set_strip(true, cx));
+        settle(cx);
+        assert_eq!(framed(cx), 1);
     }
 
     #[gpui_kit::test]
