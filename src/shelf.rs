@@ -2264,6 +2264,56 @@ mod tests {
         });
     }
 
+    /// "a", of an added list, is still on its way when a later download, of Gamme's list alone, is over.
+    #[gpui_kit::test]
+    fn a_piece_that_fails_after_a_download_of_another_list_counts_its_own(cx: &mut TestAppContext) {
+        let mut world = World::new();
+        own(&world, &["1", "2"]);
+        world.publish(ADDRESS, &[("a", &score("a"))]);
+        let added = world.add();
+        // A window reads the list; the web is slow for the next one.
+        shelf(&world, cx);
+        for url in [
+            format!("{}scores/2.musicxml", crate::repositories::OWN),
+            format!("{ADDRESS}scores/a.musicxml"),
+        ] {
+            world.give(&url, Err(web::Error::Refused(500)));
+        }
+        let fast = world.repositories.clone();
+        let others = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let place = (added.id.clone(), "a".to_owned());
+        let both = HashSet::from([(id.clone(), "1".to_owned()), place.clone()]);
+        shelf.update(cx, |shelf, cx| shelf.keep(&both, cx));
+        until(cx, |_| others.waiting.load(Relaxed) == 1);
+        let its_own = world.slow_down();
+        shelf.update(cx, |shelf, cx| {
+            shelf.repositories = Some(world.repositories.clone());
+            shelf.open(&place, cx);
+        });
+        until(cx, |_| its_own.waiting.load(Relaxed) == 1);
+        others.answer();
+        until(cx, |cx| shelf.read_with(cx, |shelf, _| shelf.job.is_none()));
+        shelf.update(cx, |shelf, cx| {
+            shelf.repositories = Some(fast);
+            shelf.download_all(&id, cx);
+        });
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| failed(shelf) == ["Study 2"])
+        });
+        its_own.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        shelf.read_with(cx, |shelf, _| {
+            assert_eq!(failed(shelf), ["Study 2", "Study a"]);
+            let counted = shelf.count_of(shelf.job.as_ref().unwrap());
+            assert_eq!(counted, (1, 3), "its list is not counted");
+        });
+    }
+
     #[gpui_kit::test]
     fn a_piece_asked_for_on_its_way_does_not_open_once_the_others_are_stopped(
         cx: &mut TestAppContext,
