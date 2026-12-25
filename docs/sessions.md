@@ -14,7 +14,9 @@ variable is not set):
   later than the `<start>` of a file already there, of any piece, it is 1 more than the highest of them:
   the names sort the files in the order they were made, though the clock was wrong. A `<start>` of 2^62 or
   more is left out of this: no clock says it, a file was named so by hand, or by an older Gamme after
-  one that was, and it sorts after all the others. The date to show is `started`, in the file: `<start>` may be no date, and a file that cannot be
+  one that was, and it sorts after all the others. Only when the file says itself that it was named so (its
+  `place`) is it followed as any other: it was made after one named by hand just below. The date to show is
+  `started`, in the file: `<start>` may be no date, and a file that cannot be
   read has none. The rest of the name only keeps two of them apart.
 
 A session begins with the first thing played once a piece is opened, and ends when the piece is left.
@@ -50,6 +52,7 @@ began, the time the computer sleeps left out.
 | `bars` | The bars as the score prints them, in the order of play: a repeated bar is there each time. Empty when the piece prints none (a MIDI file): they are counted from 1 |
 | `written` | The bar of the written score each of `bars` is, from 0. A repeated bar has the same each time; two bars whose number is printed twice have not. Empty when nothing is repeated |
 | `ends` | Whether this Gamme marks the end of the sessions it closes (see `end`). Left out by an older one |
+| `place` | The `<start>` the file was given, when it is 2^62 or more. Left out for every other, and by an older Gamme |
 
 ### `setting`
 
@@ -150,10 +153,12 @@ What was written before is never touched by any of them.
 whatever their piece; one being recorded never is, and may go over by its own 8 MiB. The files of a
 newer format are neither counted nor removed. Where files cannot be locked (some network folders), it
 cannot be told which are being recorded: none is removed, and the limit does not hold. When the lock of a
-file fails only as the file is made, it is tried again every two seconds until it is had: only until then
-may another Gamme that makes room take that session for an old one.
+file fails only as the file is made, it is tried again every two seconds until it is had or the piece is left: only until then
+may another Gamme that makes room take that session for an old one. A network folder that does not answer
+that lock holds up neither what is written of the session nor Gamme quitting.
 
-The oldest is the one whose name has the lowest `<start>`, or `started` in its place from 2^62 on. A session dated in the future by a wrong clock
+The oldest is the one whose name has the lowest `<start>`, or `started` in its place from 2^62 on, unless the
+file has that `place`. A session dated in the future by a wrong clock
 is thus older than those played after it, and one dated in the past newer than those played before it.
 The files an older Gamme writes have the clock's word alone: a wrong date among them stays wrong, and one
 written once a file is dated in the future is taken for older than that one and those that follow it.
