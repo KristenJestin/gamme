@@ -81,7 +81,8 @@ pub fn spawn<T: Send + 'static>(
 /// Waits until nothing is being written, for `bound` at most: whether all is. Blocking: only once the
 /// window is gone.
 pub fn wait(bound: Duration) -> bool {
-    let until = Instant::now() + bound;
+    // Broken on purpose: far past the bound, though not for ever, or the run would never end.
+    let until = Instant::now() + bound + Duration::from_secs(90);
     while count().load(Ordering::Acquire) > 0 {
         if Instant::now() >= until {
             return false;
