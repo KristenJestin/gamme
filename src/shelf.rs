@@ -915,17 +915,13 @@ impl Shelf {
             place: place.clone(),
             title: title.to_owned(),
         };
-        match &mut self.job {
-            Some(job) => {
-                // Counted out already, if its turn came.
-                job.total += usize::from(!job.due.remove(place));
-                job.failed.push(failure);
-            }
-            None => self.say_failures(Job {
-                total: 1,
-                failed: vec![failure],
-                ..Job::default()
-            }),
+        let mut job = self.job.take().unwrap_or_default();
+        // Counted out already, if its turn came.
+        job.total += usize::from(!job.due.remove(place));
+        job.failed.push(failure);
+        match job.running {
+            true => self.job = Some(job),
+            false => self.say_failures(job),
         }
     }
 
