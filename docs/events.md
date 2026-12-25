@@ -17,7 +17,7 @@ Linux, each is a signal of the D-Bus session bus, of the path `/app/gamme` and t
 |---|---|---|
 | `PieceOpened` | A piece is opened. Alone, it does not mean that something was played | None |
 | `PracticeStarted` | The first key is struck on it, or the first one after a `PracticeEnded` that was `idle` | None |
-| `RunEnded` | A run reaches the end of the piece, or of the bars repeated once they are over; not each turn of a loop | `from_bar`, `to_bar`, `hands`, `speed`, `accuracy` |
+| `RunEnded` | A run reaches the end of the piece, or of the bars repeated once they are over; not each turn of a loop, and never for a loop with no end chosen | `from_bar`, `to_bar`, `hands`, `speed`, `accuracy` |
 | `StepPassed` | A step of the practice ladder is passed | `from_bar`, `to_bar`, `step` |
 | `GoalReached` | The daily goal is reached, once a day | `minutes`, `goal` |
 | `PracticeEnded` | The piece is left, Gamme closes, or no key was struck for five minutes | `minutes`, `reason` |
