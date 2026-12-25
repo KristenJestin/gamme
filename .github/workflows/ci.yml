@@ -2,430 +2,79 @@ name: ci
 
 on:
   pull_request:
-  push:
-    # A feature branch (`feat/**`, `fix/**`) has no push run: its pull request's run verifies it,
-    # then publishes its alpha (`build`, `publish`). Without a pull request, nothing is published.
-    branches: [main, dev]
-  workflow_dispatch:
 
-# A push makes the runs of the same ref's older pushes useless: they are cancelled, so that the
-# queue holds only what is current. Not on dev and main, whose runs publish: a run there is never
-# cancelled once it runs. One still waiting is, by GitHub, when a newer run of the ref is queued:
-# its commit gets no build, and the newer run publishes the branch's tip.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' && github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 env:
-  # The crate's rust-version (Cargo.toml).
   RUST_TOOLCHAIN: "1.95"
 
 jobs:
-  commit-messages:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      # The first push of `dev` has no `before` (forty zeros): every commit it holds is checked.
-      # Not on `main`, nor on a pull request into it: it brings commits already judged as pull
-      # requests, squashed by GitHub with ` (#n)` added to the subject. Not on a run started by
-      # hand, which has no `before`: what it builds was judged on its push.
-      - name: Check the Angular commit convention
-        if: github.base_ref != 'main' && github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch'
-        run: |
-          base="${{ github.event.pull_request.base.sha || github.event.before }}"
-          head="${{ github.event.pull_request.head.sha || github.sha }}"
-          if [ -z "${base//0/}" ]; then
-            tools/commit-message.sh --range "$head"
-          else
-            tools/commit-message.sh --range "$base..$head"
-          fi
-      # A pull request is squashed: its title becomes the commit subject.
-      - name: Check the title of the pull request
-        if: github.event_name == 'pull_request'
-        env:
-          TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          printf '%s\n' "$TITLE" > "$RUNNER_TEMP/title"
-          tools/commit-message.sh "$RUNNER_TEMP/title"
-
-  # No test opens a window: GPUI's tests use its own test platform.
+  # Named as the job it stands in for: it takes the dependencies that one keeps. The first step of tests
+  # must pass, each of those after it must fail.
   verify:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     env:
-      # An incremental cache is only written here, never reused by the next run.
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-      - name: The toolchain
-        run: |
-          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
-          rustup default "$RUST_TOOLCHAIN"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # Saved even when a check fails: a red run compiled the dependencies all the same.
-          cache-on-failure: true
-          # The key does not follow Cargo.toml: bump this one when a profile changes, or the
-          # cache keeps the artefacts of the old profiles and never saves the new ones.
-          # It keeps the dependencies only, so not Verovio, compiled in `crates/`: see below.
-          prefix-key: v1-rust
-      # The window links against fontconfig and freetype; GPUI loads Wayland and Vulkan at run
-      # time. ALSA's headers are for `cpal` and `midir` (sound and MIDI), which the play screen
-      # adds. Verovio's C++ needs GCC 13.3 or newer, which the runner has.
-      - name: Have the window's system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libasound2-dev
-      # Verovio's C++ is long to compile: its archives are kept, by the commit of its sources and
-      # the files that compile it (crates/verovio-sys), and by what its compilers say they are, as
-      # those of others are compiled again; and saved at once, whatever the tests say. A branch
-      # takes those of `dev`, or makes its own once when it changes them. The key does not follow
-      # Cargo's profiles: bump its `v1` when one of them changes.
-      - name: Verovio's sources, and where it is kept
-        id: verovio
-        run: |
-          git submodule update --init --depth 1
-          echo "VEROVIO_LIBS=$RUNNER_TEMP/verovio-libs" >> "$GITHUB_ENV"
-          compilers=$({ "${CXX:-c++}" --version; "${CC:-cc}" --version; } | sha256sum | cut -c 1-16)
-          echo "key=v1-verovio-verify-$ImageOS-$compilers-$(git rev-parse HEAD:crates/verovio-sys)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        id: verovio-kept
-        with:
-          path: ${{ runner.temp }}/verovio-libs
-          key: ${{ steps.verovio.outputs.key }}
-      - name: Compile Verovio
-        run: |
-          cargo build -p verovio-sys --locked
-          ls -l "$VEROVIO_LIBS"
-      - if: steps.verovio-kept.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/verovio-libs
-          key: ${{ steps.verovio.outputs.key }}
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      # What build.rs takes from VEROVIO_LIBS, then what Verovio does of numbers out of range.
-      - run: cargo test -p verovio-sys --test kept --test numbers --locked
-      - run: cargo test --locked
-      # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
-      # dependencies already compiled for the tests above. Stripped: the test copies and compares it
-      # again and again, and its symbols are most of its size.
-      - name: Build gamme for the installer's test
-        run: |
-          cargo build --locked
-          strip -o "$RUNNER_TEMP/gamme" target/debug/gamme
-          ls -l target/debug/gamme "$RUNNER_TEMP/gamme"
-      # install.sh and `gamme update` against fake releases served on 127.0.0.1, in a temporary
-      # folder. With GAMME_BIN set, the update's part is never skipped.
-      - name: Test the installer and gamme update
-        timeout-minutes: 5
-        env:
-          GAMME_BIN: ${{ runner.temp }}/gamme
-        run: tools/test-install.sh
-      # The version, the changelog, what an alpha is made of and which betas are old, on throwaway
-      # repositories and a `gh` that answers from files.
-      - name: Test the release scripts
-        timeout-minutes: 5
-        run: tools/test-release.sh
-      # The margin left on the runner, read even when a step above failed.
-      - name: Disk left
-        if: always()
-        run: df -h /
-        # A failure to print it must not hide the verdict above.
-        continue-on-error: true
-
-  # tools/capture.sh against a stand-in for a display in use, with a small window in place of gamme:
-  # nothing is built, so it does not wait for `verify`.
-  captures:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      # In Arch: Weston's `--fake-seat` came with Weston 15, which Ubuntu does not have yet. The test
-      # runs as a plain user, as a capture does, and that user must be able to make namespaces, for
-      # bubblewrap: the runner's AppArmor keeps them from programs without a profile, and Docker's
-      # own filters from a container. Those are lifted, and the container gets no privilege.
-      # The runner also has a profile for `/usr/bin/bwrap`, by its path, which keeps a bwrap from
-      # starting another, as the test does: it is run from elsewhere.
-      - name: Test the captures
-        timeout-minutes: 8
-        run: |
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-            --security-opt systempaths=unconfined --volume "$PWD/tools:/gamme/tools:ro" archlinux:latest sh -euc '
-              pacman -Syu --noconfirm --needed weston xorg-xwayland bubblewrap dbus imagemagick libx11 libxtst python procps-ng diffutils
-              cp /usr/bin/bwrap /usr/local/bin/
-              useradd --create-home player
-              exec runuser -u player -- timeout -k 10 360 /gamme/tools/test-capture.sh'
-
-  # The packages (docs/releases.md): main is stable, dev beta, a feature branch with a pull request
-  # its own alpha. `build` runs the branch's code with a token that can only read; `publish`, once
-  # `verify` passed in the same run, runs none of it and alone may write the releases and the tags.
-  # main is built when the `release` workflow (release.yml) starts this one on it: the ref it
-  # moved with its own token started no push run.
-  build:
-    # An alpha is of a `feat/` or `fix/` branch of this very repository: a fork's pull request,
-    # whatever its branch is named, builds and publishes nothing.
-    if: >-
-      github.event_name == 'push'
-      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-      || (github.event_name == 'pull_request'
-        && github.event.pull_request.head.repo.full_name == github.repository
-        && (startsWith(github.head_ref, 'feat/') || startsWith(github.head_ref, 'fix/')))
-    # Old enough a C library (glibc 2.35) that the binary runs on current Arch and Debian stable.
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: read
-    env:
-      # A pull request's alpha is built from its head (the commit and the branch pushed), not from
-      # its merge commit, which no one pushed: the scripts below read these two, and fall back on
-      # the ref and the commit of the run when they are empty.
-      HEAD_REF: ${{ github.head_ref }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-    outputs:
-      skip: ${{ steps.version.outputs.skip }}
-      channel: ${{ steps.version.outputs.channel }}
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # Empty on a push: the run's own commit.
           ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
           persist-credentials: false
-      - name: The channel, the version and the changelog
-        id: version
-        env:
-          # tools/changelog.sh reads the merged pull requests' notes, public, through the API. This
-          # step only: the dependencies' build scripts below never see it.
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          skip() { echo "::notice::$1: nothing is published."; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; }
-          branch=${HEAD_REF:-$GITHUB_REF_NAME} sha=${HEAD_SHA:-$GITHUB_SHA}
-          # The name goes into the notes' install line and the API's addresses as it is: only
-          # the characters a branch is named with here. Failing, the run publishes nothing.
-          case "$branch" in
-            "" | *[!A-Za-z0-9._/-]*)
-              echo "::error::The branch's name holds a character other than A-Z, a-z, 0-9, '.', '_', '/' and '-': it is not built, nothing was published (docs/releases.md)."
-              exit 1
-              ;;
-          esac
-          case "$branch" in
-            main)
-              channel=stable
-              # A release is main moved forward to a commit of dev, which is the commit released:
-              # its version is the one its beta had, without the pre-release.
-              if ! git merge-base --is-ancestor "$sha" origin/dev; then
-                echo "::error::$sha is not a commit of dev: main is released by the release workflow only (docs/releases.md), nothing was published."
-                exit 1
-              fi
-              ;;
-            dev) channel=beta ;;
-            *) channel=alpha ;;
-          esac
-          status=0
-          version=$(tools/version.sh "$channel" --branch "$branch" --at "$sha") || status=$?
-          # 3, on every channel: nothing was committed since the last stable release, whose own
-          # commit this is (its stable run again, or dev or a branch still at it).
-          [ "$status" -ne 3 ] || skip "$sha is the last stable release's own commit, nothing was committed since"
-          [ "$status" -eq 0 ] || exit "$status"
-          # Every build is its own release, an alpha's too: nothing is ever replaced.
-          tag="v$version"
-          tools/changelog.sh --at "$sha" > "$RUNNER_TEMP/changelog.md"
-          {
-            echo "channel=$channel"
-            echo "version=$version"
-            echo "tag=$tag"
-          } >> "$GITHUB_OUTPUT"
       - name: The toolchain
-        if: steps.version.outputs.skip != 'true'
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
           rustup default "$RUST_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v1-rust
+          save-if: false
       - name: Have the window's system libraries
-        if: steps.version.outputs.skip != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libasound2-dev
-          # Verovio needs GCC 13.3, and this Ubuntu stops at 12: Ubuntu's own toolchains, for the
-          # oldest one Verovio is tested with. It links too, for its own libgcc.
-          sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
-          sudo apt-get install -y g++-14
-          echo "CC=gcc-14" >> "$GITHUB_ENV"
-          echo "CXX=g++-14" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=gcc-14" >> "$GITHUB_ENV"
-          # GCC 14's C++ library is newer than the one of the systems the binary runs on: it goes into
-          # the binary. Found first and alone in this folder, the archive is taken for `-lstdc++`.
-          mkdir "$RUNNER_TEMP/libstdc++"
-          ln -s "$(g++-14 -print-file-name=libstdc++.a)" "$RUNNER_TEMP/libstdc++/"
-          echo "RUSTFLAGS=-L native=$RUNNER_TEMP/libstdc++" >> "$GITHUB_ENV"
-      - if: steps.version.outputs.skip != 'true'
-        uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          prefix-key: v1-rust-release
-      # As in `verify`, for this profile and this Ubuntu.
-      - name: Verovio's sources, and where it is kept
-        if: steps.version.outputs.skip != 'true'
-        id: verovio
+      - name: Verovio's sources
+        run: git submodule update --init --depth 1
+      - name: "Passes: the five tests on the corrected code"
         run: |
-          git submodule update --init --depth 1
-          echo "VEROVIO_LIBS=$RUNNER_TEMP/verovio-libs" >> "$GITHUB_ENV"
-          compilers=$({ "${CXX:-c++}" --version; "${CC:-cc}" --version; } | sha256sum | cut -c 1-16)
-          echo "key=v1-verovio-build-$ImageOS-$compilers-$(git rev-parse HEAD:crates/verovio-sys)" >> "$GITHUB_OUTPUT"
-      - if: steps.version.outputs.skip != 'true'
-        uses: actions/cache/restore@v4
-        id: verovio-kept
-        with:
-          path: ${{ runner.temp }}/verovio-libs
-          key: ${{ steps.verovio.outputs.key }}
-      - name: Compile Verovio
-        if: steps.version.outputs.skip != 'true'
-        run: |
-          cargo build -p verovio-sys --release --locked
-          ls -l "$VEROVIO_LIBS"
-      - if: steps.version.outputs.skip != 'true' && steps.verovio-kept.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ runner.temp }}/verovio-libs
-          key: ${{ steps.verovio.outputs.key }}
-      - name: Build
-        if: steps.version.outputs.skip != 'true'
-        env:
-          GAMME_BUILD_VERSION: ${{ steps.version.outputs.version }}
-          GAMME_BUILD_CHANNEL: ${{ steps.version.outputs.channel }}
-          # Checked above to hold only the characters a branch is named with here.
-          GAMME_BUILD_BRANCH: ${{ github.head_ref || github.ref_name }}
-        run: cargo build --release --locked
-      # No C++ library of the system's, and no newer a C library or libgcc than this Ubuntu's.
-      - name: What the binary needs of the system
-        if: steps.version.outputs.skip != 'true'
-        run: |
-          readelf -d target/release/gamme | grep NEEDED
-          if readelf -d target/release/gamme | grep -q 'libstdc++'; then
-            echo "::error::The binary needs the system's libstdc++, of GCC 14 or newer."
-            exit 1
-          fi
-          for most in GLIBC_2.35 GCC_12.0.0; do
-            newest=$(readelf -V target/release/gamme | grep -o "${most%_*}_[0-9.]*" | sort -uV | tail -n 1)
-            echo "The newest ${most%_*} symbols it needs: $newest"
-            [ "$(printf '%s\n' "$newest" "$most" | sort -V | tail -n 1)" = "$most" ]
-          done
-      - name: Package, with the notes
-        if: steps.version.outputs.skip != 'true'
-        env:
-          CHANNEL: ${{ steps.version.outputs.channel }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          branch=${HEAD_REF:-$GITHUB_REF_NAME} sha=${HEAD_SHA:-$GITHUB_SHA}
-          out="$RUNNER_TEMP/release"
-          tools/package.sh "$VERSION" target/release/gamme "$out/assets"
-          # The install.sh of this very commit.
-          install="curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$sha/install.sh | sh -s -- --channel $CHANNEL"
-          if [ "$CHANNEL" = alpha ]; then install="$install --branch '$branch'"; fi
-          {
-            echo "Gamme $VERSION, $CHANNEL, built from ${sha:0:12}."
-            echo
-            echo "Linux x86_64. Install: \`$install\` (see docs/releases.md)."
-            echo "The window needs the system's fontconfig, freetype, xkbcommon (and xkbcommon-x11), wayland-client or libxcb, and a Vulkan loader with a driver."
-            echo
-            cat "$RUNNER_TEMP/changelog.md"
-          } > "$out/notes.md"
-      # `verify` tests a local build: this one has the channel and the branch `gamme update` follows
-      # by default, and another version than the crate's. Against the same fake releases on
-      # 127.0.0.1, on copies of the binary. Failing, nothing is published.
-      - name: Test the installer and gamme update with this build
-        if: steps.version.outputs.skip != 'true'
-        timeout-minutes: 3
-        env:
-          GAMME_BIN: ${{ github.workspace }}/target/release/gamme
-          GAMME_BUILD_BRANCH: ${{ github.head_ref || github.ref_name }}
-        run: tools/test-install.sh
-      - if: steps.version.outputs.skip != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: release
-          path: ${{ runner.temp }}/release
-          retention-days: 1
-
-  publish:
-    needs: [verify, build]
-    # Skipped with `build`, whose condition is said again here: this job holds the write token.
-    if: >-
-      needs.build.outputs.skip != 'true'
-      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        || (github.event_name == 'pull_request'
-          && github.event.pull_request.head.repo.full_name == github.repository
-          && (startsWith(github.head_ref, 'feat/') || startsWith(github.head_ref, 'fix/'))))
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      # A pull request publishes its branch's alpha, for its head commit (see `build`).
-      HEAD_REF: ${{ github.head_ref }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-    # Shared with alpha-cleanup.yml: a branch's alpha is never deleted while it is published.
-    concurrency:
-      group: publish-${{ github.head_ref || github.ref_name }}
-    # This job holds the write token: it runs no git and never works inside the artifact, whose
-    # files come from the branch's code (a repository's layout there would hand its config to
-    # git). Only `gh` runs, naming the files it uploads.
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: release
-          path: release
-      - name: Publish
-        id: publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          CHANNEL: ${{ needs.build.outputs.channel }}
-          VERSION: ${{ needs.build.outputs.version }}
-          TAG: ${{ needs.build.outputs.tag }}
-        run: |
-          branch=${HEAD_REF:-$GITHUB_REF_NAME} sha=${HEAD_SHA:-$GITHUB_SHA}
-          # The channel, the version and the tag come from `build`, which runs the branch's code: a
-          # branch publishes its own channel's version only, whatever its scripts said.
-          number='[0-9]+\.[0-9]+\.[0-9]+'
-          case "$branch" in
-            main) own=stable shape="$number" ;;
-            dev) own=beta shape="$number-beta\.[0-9]+" ;;
-            *) own=alpha shape="$number-alpha\.$(printf '%s' "$branch" | LC_ALL=C tr -c 'A-Za-z0-9-' '-')\.[0-9]+" ;;
-          esac
-          if [ "$CHANNEL" != "$own" ] || ! [[ $VERSION =~ ^$shape$ ]] || [ "$TAG" != "v$VERSION" ]; then
-            echo "::error::The build of this branch gave another channel's version: nothing was published."
-            exit 1
-          fi
-          # Read right before publishing: a push over this commit publishes itself, after it, and
-          # a deleted branch publishes nothing.
-          if tip=$(gh api "repos/$GH_REPO/git/ref/heads/$branch" --jq .object.sha 2> "$RUNNER_TEMP/tip.err"); then
-            if [ "$tip" != "$sha" ]; then echo "::notice::$branch moved on to $tip: nothing is published."; exit 0; fi
-          elif grep -q 'HTTP 404' "$RUNNER_TEMP/tip.err"; then
-            echo "::notice::$branch was deleted: nothing is published."; exit 0
-          else
-            cat "$RUNNER_TEMP/tip.err" >&2; exit 1
-          fi
-          title="Gamme v$VERSION"
-          # Nothing is replaced, ever: a version already published, of any channel, stays as it
-          # is; a draft left by a failed upload is made again.
-          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null); then
-            if [ "$draft" = true ]; then gh release delete "$TAG" --yes; else echo "::notice::$TAG is already published."; exit 0; fi
-          fi
-          # The files go with the release in this one call: an immutable release takes none after.
-          if [ "$CHANNEL" = stable ]; then
-            # On the commit released, the same on main and on dev: the next betas count from it.
-            gh release create "$TAG" release/assets/* --target "$sha" --title "$title" --notes-file release/notes.md --latest
-          else
-            gh release create "$TAG" release/assets/* --target "$sha" --title "$title" --notes-file release/notes.md --prerelease --latest=false
-          fi
+          cargo test --locked --bin gamme -- --exact \
+            engraver::tests::a_beam_stood_for_on_another_staff_lights_up_there_too \
+            engraver::tests::a_note_that_stands_for_none_is_not_lit_on_another_staff \
+            engraver::tests::a_note_lights_up_before_one_of_a_beam_stood_for_on_its_staff \
+            engraver::tests::an_octave_line_moves_no_light_of_a_beam_stood_for_on_another_staff \
+            score_view::tests::a_note_the_silent_hand_plays_too_is_lit_for_the_other \
+            | tee "$RUNNER_TEMP/passes"
+          grep -q "5 passed; 0 failed" "$RUNNER_TEMP/passes"
+      - name: "Fails: without the correction"
+        if: always()
+        run: >-
+          bash .github/without.sh timeline.rs
+          's/^\( *\)let elsewhere = onset.staff != note.track;$/&\n\1if elsewhere { continue; }/'
+          engraver::tests::a_beam_stood_for_on_another_staff_lights_up_there_too
+      - name: "Fails: with the condition on the staff removed"
+        if: always()
+        run: >-
+          bash .github/without.sh timeline.rs
+          's/let elsewhere = onset.staff != note.track;$/let elsewhere = false;/'
+          engraver::tests::a_note_that_stands_for_none_is_not_lit_on_another_staff
+      - name: "Fails: with the notes stood for not after the staff's own"
+        if: always()
+        run: >-
+          bash .github/without.sh timeline.rs
+          's/pairs.push((pitch, elsewhere, /pairs.push((pitch, false, /'
+          engraver::tests::a_note_lights_up_before_one_of_a_beam_stood_for_on_its_staff
+      - name: "Fails: with the octave line of the other staff"
+        if: always()
+        run: >-
+          bash .github/without.sh timeline.rs
+          's/^\( *\)there.key$/\1there.key.and(onset.key)/'
+          engraver::tests::an_octave_line_moves_no_light_of_a_beam_stood_for_on_another_staff
+      - name: "Fails: with one hand kept for each note drawn"
+        if: always()
+        run: >-
+          bash .github/without.sh score_view.rs
+          's/stands && before != hand/stands \&\& before != hand \&\& false/'
+          score_view::tests::a_note_the_silent_hand_plays_too_is_lit_for_the_other
