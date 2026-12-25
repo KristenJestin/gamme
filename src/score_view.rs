@@ -1042,6 +1042,9 @@ impl ScoreView {
             return;
         }
         self.drawing = Some(look.clone());
+        for page in &pages {
+            self.score.pages()[*page].tree();
+        }
         let score = self.score.clone();
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
@@ -1550,7 +1553,7 @@ impl ScoreView {
                 let printed = div()
                     .size_full()
                     .children(sheet.into_iter().flat_map(printed))
-                    .children(waiting);
+                    .children(waiting.filter(|_| false));
                 div()
                     .id(("score-page", page))
                     .relative()
