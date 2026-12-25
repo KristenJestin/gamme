@@ -1587,6 +1587,7 @@ mod tests {
     use crate::player::{Audio, Player};
     use crate::practice::{Choice, Playing, Practice};
     use crate::progress::{self, Outcome, Run};
+    use crate::repeat::Goal;
     use crate::run_end::{Faults, Summary, rework};
     use crate::sessions;
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
@@ -1899,6 +1900,78 @@ mod tests {
             on(600);
             t.key(struck(&clock, 90), cx);
             assert_eq!(count(t), 2, "450 ms after it came");
+        });
+    }
+
+    /// A bar of 2 s whose last note is `before` ms from its end, asked for once, its first
+    /// note struck; another bar follows.
+    fn one_round_near_its_end(
+        cx: &mut TestAppContext,
+        before: f64,
+        wait: bool,
+    ) -> (Entity<Transport>, &mut VisualTestContext) {
+        let notes = [(60, 0.), (62, 2_000. - before), (64, 2_000.)];
+        let notes = notes.map(|(key, on_ms)| Note {
+            key,
+            velocity: 80,
+            on_ms,
+            off_ms: on_ms + 10.,
+            hand: Hand::Right,
+            part: 0,
+            measure: u32::from(on_ms >= 2_000.),
+            element: None,
+        });
+        let timeline = Timeline::new(notes.to_vec(), vec![0., 2_000.], 4_000.);
+        let (view, cx) = transport_playing(cx, Arc::new(Nothing), timeline);
+        view.update(cx, |t, cx| {
+            t.practice.set_keyboard(true, &t.player);
+            t.set_wait(wait, cx);
+            t.repeat((0, 0), cx);
+            t.set_goal(Goal::Rounds(1), cx);
+            t.player.clock.play();
+            t.look(cx);
+            let clock = t.player.clock.clone();
+            t.key(struck(&clock, 60), cx);
+        });
+        (view, cx)
+    }
+
+    #[gpui_kit::test]
+    fn a_note_struck_late_as_the_last_round_stops_is_still_judged(cx: &mut TestAppContext) {
+        let (view, cx) = one_round_near_its_end(cx, 100., false);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            assert!(clock.advance(&clock.snapshot(), 1_970_000));
+            t.look(cx);
+            assert!(!clock.playing(), "stopped a little before the end");
+            let judged = |t: &Transport| t.judge.as_ref().unwrap().run().judgements().len();
+            assert_eq!(judged(t), 1);
+            let late = |key| Played {
+                at: clock.now() + Duration::from_millis(20),
+                ..struck(&clock, key)
+            };
+            t.key(late(90), cx);
+            assert_eq!(judged(t), 1, "a key for nothing, once it is over");
+            t.key(late(62), cx);
+            assert_eq!(judged(t), 2);
+            let offset = t.judge.as_ref().unwrap().run().judgements()[1].offset_ms;
+            assert!((89. ..=91.).contains(&offset.unwrap()), "{offset:?}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn under_the_wait_the_last_round_is_not_over_before_its_last_chord(cx: &mut TestAppContext) {
+        let (view, cx) = one_round_near_its_end(cx, 20., true);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            assert!(clock.advance(&clock.snapshot(), 1_980_000));
+            t.look(cx);
+            assert!(clock.playing(), "it waits for the last chord");
+            assert_eq!(t.rounds_over(), 0);
+            t.key(struck(&clock, 62), cx);
+            t.look(cx);
+            assert!(!clock.playing(), "struck, the round is over");
+            assert_eq!(t.rounds_over(), 1);
         });
     }
 
