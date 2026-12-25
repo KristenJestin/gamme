@@ -7,7 +7,7 @@
 //! 2. The quit handlers tell what was played last to those who write it (`transport.rs` ends the
 //!    recording), and GPUI waits for them for its 200 ms.
 //! 3. GPUI returns to `main.rs`, its connection to the desktop closed.
-//! 4. [`wait`] waits until nothing is being written, for [`BOUND`] at most.
+//! 4. [`wait`] waits until nothing is being written, for [`BOUND`] at most, however many writes there are.
 //! 5. The process ends, or becomes the build a restart was asked for.
 //!
 //! Whoever writes holds a [`Writing`] from the moment it has something to write, or may have, until it is
@@ -177,6 +177,21 @@ mod tests {
         });
         assert!(wait(Duration::from_secs(60)));
         writer.join().unwrap();
+    }
+
+    /// The session, the progress, the day's time, the settings: a disk that hangs keeps them all.
+    #[test]
+    fn several_writes_that_hang_are_waited_for_once() {
+        let hang: Vec<_> = (0..20).map(|_| writing()).collect();
+        let asked = std::time::Instant::now();
+        assert!(!wait(Duration::from_secs(1)), "nothing hangs");
+        // One after the other, they would take 20 s.
+        let took = asked.elapsed();
+        assert!(
+            took < Duration::from_secs(15),
+            "their waits add up: {took:?}"
+        );
+        drop(hang);
     }
 
     #[test]
