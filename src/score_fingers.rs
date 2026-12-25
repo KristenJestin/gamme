@@ -477,6 +477,11 @@ impl Numbers {
         system.map_or((top, bottom), |it| it.span(hands))
     }
 
+    /// How far past the numbers of a system nothing of the next one is, in the pages' units.
+    pub fn beyond(&self) -> f32 {
+        CLEAR * self.space
+    }
+
     /// The height of the tallest system with the numbers of `hands`, for a page one wide.
     pub fn tallest(&self, score: &Score, hands: Hands) -> f32 {
         let high = self.systems.iter().map(|it| {

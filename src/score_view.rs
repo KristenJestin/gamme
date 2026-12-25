@@ -1318,7 +1318,19 @@ impl ScoreView {
         // A strip is the system played alone, unless the player looks elsewhere in the pages.
         let there = (self.scrolled() - self.placed).abs() < 1. && self.drag.is_none();
         let alone = cursor.filter(|_| self.strip && there);
-        let past = if self.strip { STRIP_OVER } else { CURSOR_OVER };
+        // Past the fingers the next system may be nearer still.
+        let beyond = self.fingers_on().map_or(0., |fingers| fingers.beyond());
+        let past = |k: f32| {
+            let of = |fingered: bool| match (self.strip, fingered) {
+                (true, true) => STRIP_OVER.min(beyond * k),
+                (true, false) => STRIP_OVER,
+                (false, _) => CURSOR_OVER,
+            };
+            let ends = cursor.zip(moment.cursor);
+            ends.map_or((0., 0.), |(with, own)| {
+                (of(with.top < own.top), of(with.bottom > own.bottom))
+            })
+        };
         // The hand of the note asked, or the one played; the right one's for both.
         let asked = self.reading.as_ref().and_then(|reading| reading.at);
         let hand = match (asked, self.quiet) {
@@ -1442,21 +1454,22 @@ impl ScoreView {
                             .test_support(),
                     );
                 }
+                let (up, down) = past(k);
                 let line = cursor.filter(|c| c.page == page).map(|c| {
                     div()
                         .id("score-cursor")
                         .absolute()
                         .left(px((c.x + self.half_head) * k - CURSOR_WIDE / 2.))
-                        .top(px(c.top * k - past))
+                        .top(px(c.top * k - up))
                         .w(px(CURSOR_WIDE))
-                        .h(px((c.bottom - c.top) * k + 2. * past))
+                        .h(px((c.bottom - c.top) * k + up + down))
                         .rounded(CURSOR_ROUND)
                         .bg(hex(hand).opacity(CURSOR_INK))
                         .test_support()
                 });
                 // The title, and the systems before and after.
                 let hidden = alone.map(|c| match c.page == page {
-                    true => [(0., c.top * k - past), (c.bottom * k + past, height * k)],
+                    true => [(0., c.top * k - up), (c.bottom * k + down, height * k)],
                     false => [(0., height * k), (0., 0.)],
                 });
                 let hidden = hidden.into_iter().flatten().enumerate();
@@ -2473,6 +2486,11 @@ mod tests {
             let down = |y: f32| sheet.top() + px(y * k);
             assert!(over <= down(top) + px(1.), "{}", measure.name);
             assert!(under >= down(bottom) - px(1.), "{}", measure.name);
+            // Nothing of the next system is.
+            let mut others = score.measures().iter();
+            let next = others.find(|it| it.page == measure.page && it.area.top > own.0);
+            let next = next.map_or(sheet.bottom(), |it| down(it.area.top));
+            assert!(under <= next.max(down(own.1) + px(4.)), "{}", measure.name);
             assert!(down(top) >= all.top() - px(1.), "{}", measure.name);
             assert!(down(bottom) <= all.bottom() + px(1.), "{}", measure.name);
         }
