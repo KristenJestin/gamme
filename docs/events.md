@@ -52,8 +52,8 @@ Every event has the first four keys:
 | `session` | The recorded session's id, whole, as `gamme sessions show` takes it: the piece's id, a `/`, then the session's own; `null` when nothing is recorded, or nothing could be written in time |
 | `from_bar`, `to_bar` | The first and the last bar, numbered as on the score (12 for `12a`), counted from 1 where it has no numbers; `null` for a bar whose name does not begin with a number |
 | `hands` | Those the player played: `right`, `left` or `both` |
-| `speed` | In whole percent of the piece's own tempo, the slowest of the run |
-| `accuracy` | In whole percent; `null` when nothing was timed |
+| `speed` | In whole percent of the piece's own tempo, the slowest of the run; for bars repeated, that of their rounds |
+| `accuracy` | In whole percent; `null` when nothing was timed. For bars repeated, over all their rounds and nothing played before them; for the piece, a note played again counts as it was the first time |
 | `step` | The step's place in the practice ladder, from 0, as `gamme progress show` has it |
 | `minutes` | Whole minutes played: today for `GoalReached`; in this practice for `PracticeEnded`, a wait between two keys counted for 30 seconds at most |
 | `goal` | The daily goal, in minutes |
