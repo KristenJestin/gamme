@@ -68,6 +68,13 @@ const REACH: f64 = 3.;
 
 /// What each thing costs, one against the other: only their ratios count.
 mod price {
+    pub fn broken(name: &str) -> bool {
+        static BROKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        BROKEN.get_or_init(|| std::env::var("GAMME_BROKEN").unwrap_or_default()) == name
+    }
+    pub fn told(name: &str, price: f64) -> f64 {
+        if broken(name) { 0. } else { price }
+    }
     /// Each half step two fingers are apart beyond what they do relaxed, closer than it when they do
     /// not cross the thumb and when they do, and beyond what is comfortable.
     pub const STRETCHED: f64 = 1.;
@@ -461,7 +468,7 @@ fn with_held(
     let mut held: Vec<Key> = before
         .iter()
         .flat_map(|before| &before.keys)
-        .filter(|key| key.off_ms > leads_to_ms + overlap)
+        .filter(|key| key.off_ms > (if price::broken("HELD_UNDER_GRACES") { on_ms } else { leads_to_ms }) + overlap)
         .filter(|key| keys.iter().all(|struck| struck.key != key.key))
         .map(|key| Key {
             struck: false,
@@ -522,11 +529,11 @@ fn pair(first: usize, second: usize, above: i32, at_once: bool) -> f64 {
     if first == second {
         return match above {
             0 => 0.,
-            _ => price::SAME_FINGER + (f64::from(above.abs()) / 2.).min(6.),
+            _ => price::told("SAME_FINGER", price::SAME_FINGER) + (f64::from(above.abs()) / 2.).min(6.),
         };
     }
     if above == 0 && !at_once {
-        return price::OTHER_FINGER;
+        return price::told("OTHER_FINGER", price::OTHER_FINGER);
     }
     let (low, high, above) = match first < second {
         true => (first, second, above),
@@ -535,21 +542,21 @@ fn pair(first: usize, second: usize, above: i32, at_once: bool) -> f64 {
     let [least, near, close, wide, far, most] = span(low, high);
     let over = |by: i32, price: f64| f64::from(by.max(0)) * price;
     let cramped = match low {
-        0 => price::THUMB_CRAMPED,
-        _ => price::CRAMPED,
+        0 => price::told("THUMB_CRAMPED", price::THUMB_CRAMPED),
+        _ => price::told("CRAMPED", price::CRAMPED),
     };
-    let mut cost = over(above - far, price::UNCOMFORTABLE)
-        + over(near - above, price::UNCOMFORTABLE)
-        + over(above - wide, price::STRETCHED)
+    let mut cost = over(above - far, price::told("UNCOMFORTABLE", price::UNCOMFORTABLE))
+        + over(near - above, price::told("UNCOMFORTABLE", price::UNCOMFORTABLE))
+        + over(above - wide, price::told("STRETCHED", price::STRETCHED))
         + over(close - above, cramped);
     if above > most || above < least {
         cost += match at_once {
-            true => price::TOO_FAR_AT_ONCE,
-            false => price::TOO_FAR,
+            true => price::told("TOO_FAR_AT_ONCE", price::TOO_FAR_AT_ONCE),
+            false => price::told("TOO_FAR", price::TOO_FAR),
         };
     }
     if (low, high) == (2, 3) && !at_once {
-        cost += price::THREE_FOUR;
+        cost += price::told("THREE_FOUR", price::THREE_FOUR);
     }
     cost
 }
@@ -559,9 +566,10 @@ fn pair(first: usize, second: usize, above: i32, at_once: bool) -> f64 {
 fn side_by_side(from: (&Key, usize), to: (&Key, usize)) -> f64 {
     let ((from, first), (to, second)) = (from, to);
     let beside = is_black(from.key) && is_black(to.key) && from.key.abs_diff(to.key) == 2;
-    let is_at_ease = first != second && first != 0 && second != 0;
+    let is_at_ease = (first != second || price::broken("SLIDE_ALLOWED"))
+        && (first != 0 && second != 0 || price::broken("THUMB_ALLOWED") && first != second);
     match beside && !is_at_ease {
-        true => price::SIDE_BY_SIDE,
+        true => price::told("SIDE_BY_SIDE", price::SIDE_BY_SIDE),
         false => 0.,
     }
 }
@@ -638,19 +646,19 @@ impl Moment {
             };
             if key.struck {
                 cost += match finger {
-                    3 => price::FOURTH,
-                    4 if chord => price::FIFTH_IN_CHORD,
-                    4 => price::FIFTH,
+                    3 => price::told("FOURTH", price::FOURTH),
+                    4 if chord => price::told("FIFTH_IN_CHORD", price::FIFTH_IN_CHORD),
+                    4 => price::told("FIFTH", price::FIFTH),
                     _ => 0.,
                 };
                 let black = match finger {
                     _ if !is_black(key.key) => 0.,
-                    0 => price::THUMB_ON_BLACK,
-                    4 => price::FIFTH_ON_BLACK,
+                    0 => price::told("THUMB_ON_BLACK", price::THUMB_ON_BLACK),
+                    4 => price::told("FIFTH_ON_BLACK", price::FIFTH_ON_BLACK),
                     _ => 0.,
                 };
                 cost += match chord {
-                    true => black * price::BLACK_IN_CHORD,
+                    true => black * price::told("BLACK_IN_CHORD", price::BLACK_IN_CHORD),
                     false => black,
                 };
             }
@@ -658,7 +666,7 @@ impl Moment {
                 if let Some(above) = *above
                     && (key.struck || other.struck)
                 {
-                    cost += price::IN_CHORD * pair(finger, above, other.pitch - key.pitch, true);
+                    cost += price::told("IN_CHORD", price::IN_CHORD) * pair(finger, above, other.pitch - key.pitch, true);
                 }
             }
         }
@@ -669,8 +677,8 @@ impl Moment {
     /// one of them does not reach its key.
     fn away(&self, way: usize, place: usize) -> Option<f64> {
         let each = match self.is_chord() {
-            true => price::AWAY * price::AWAY_IN_CHORD,
-            false => price::AWAY,
+            true => price::told("AWAY", price::AWAY) * price::told("AWAY_IN_CHORD", price::AWAY_IN_CHORD),
+            false => price::told("AWAY", price::AWAY),
         };
         let thumb = f64::from(self.lowest) + place as f64;
         let mut cost = 0.;
@@ -684,7 +692,7 @@ impl Moment {
             }
             if key.struck {
                 // Half a key is the way to a black one.
-                cost += each * (away - 0.5).max(0.) + price::FAR_AWAY * (away - 1.5).max(0.);
+                cost += each * (away - 0.5).max(0.) + price::told("FAR_AWAY", price::FAR_AWAY) * (away - 1.5).max(0.);
             }
         }
         Some(cost)
@@ -706,7 +714,7 @@ struct Come<'a> {
 impl<'a> Come<'a> {
     fn new(before: &'a Moment, now: &Moment, rested: bool) -> Self {
         let moving = match rested {
-            true => price::MOVE_AFTER_REST,
+            true => price::told("MOVE_AFTER_REST", price::MOVE_AFTER_REST),
             false => 1.,
         };
         let mut into = Vec::with_capacity(before.ways.len() * now.places);
@@ -718,7 +726,7 @@ impl<'a> Come<'a> {
                     let by = (now.lowest + place as i32 - before.lowest - from as i32).abs();
                     let moved = match by {
                         0 => 0.,
-                        _ => (price::MOVE + price::MOVE_KEY * f64::from(by.min(7))) * moving,
+                        _ => (price::told("MOVE", price::MOVE) + price::told("MOVE_KEY", price::MOVE_KEY) * f64::from(by.min(7))) * moving,
                     };
                     if cost + moved < best.0 {
                         best = (cost + moved, (way * before.places + from) as u16);
@@ -740,7 +748,7 @@ impl<'a> Come<'a> {
     fn steps(&self, now: &Moment, way: usize) -> Vec<f64> {
         let step = |fingers: &Fingers| {
             let reshaped = match self.same_shape && *fingers != now.ways[way] {
-                true => price::SAME_SHAPE,
+                true => price::told("SAME_SHAPE", price::SAME_SHAPE),
                 false => 0.,
             };
             // Nothing is held over a rest either.
@@ -758,13 +766,13 @@ impl<'a> Come<'a> {
                         cost += side_by_side((from, first), (to, second));
                         pairs += 1;
                     } else if from.key == to.key && first != second {
-                        changed += price::HELD_CHANGED;
+                        changed += price::told("HELD_CHANGED", price::HELD_CHANGED);
                     }
                 }
             }
             let each = match pairs {
-                0 | 1 => price::IN_LINE,
-                _ => price::FROM_CHORD,
+                0 | 1 => price::told("IN_LINE", price::IN_LINE),
+                _ => price::told("FROM_CHORD", price::FROM_CHORD),
             };
             each * cost / f64::from(pairs.max(1)).sqrt() + changed + reshaped
         };
@@ -1296,7 +1304,7 @@ mod tests {
             ];
             for (note, (on, off)) in notes.iter_mut().zip(times) {
                 note.on_ms = on;
-                note.off_ms = off - if off == end - 29. { 0. } else { beat / 120. };
+                note.off_ms = off - beat / 120.;
             }
             let fingers = said(&suggested(&notes));
             assert_eq!(fingers, "12345", "a beat of {beat} ms");
