@@ -1552,6 +1552,78 @@ mod tests {
         }
     }
 
+    /// The one published piece whose times moved with its tempi put back on their barlines (#140), by
+    /// 1.5 ms at most. What a player had learnt of it is kept by passage and hand, never by a time:
+    /// each passage and its notes are those of before, and the steps kept are found.
+    #[test]
+    fn what_was_learnt_of_a_piece_whose_times_moved_is_still_there() {
+        // The passages of before, with the notes of the right hand and of the left.
+        let before = [
+            ("1-5", 45, 11),
+            ("6-9", 42, 16),
+            ("10-13", 42, 20),
+            ("14-17", 44, 14),
+            ("18-21", 45, 16),
+            ("22-25", 24, 28),
+            ("26-29", 153, 86),
+            ("30-33", 53, 45),
+            ("34-37", 46, 43),
+            ("38-41", 42, 46),
+            ("42-45", 60, 56),
+            ("46-49", 53, 52),
+            ("50-53", 49, 55),
+            ("54-57", 60, 39),
+            ("58-61", 76, 84),
+            ("62-65", 79, 9),
+            ("66-69", 54, 31),
+            ("70-73", 51, 30),
+            ("74-77", 44, 32),
+            ("78-80", 29, 21),
+            ("81-84", 24, 24),
+            ("85-89", 18, 15),
+        ];
+        let joined = "1-9 10-17 18-25 26-33 34-41 42-49 50-57 58-65 66-73 74-80 81-89 1-17 18-33 \
+                      34-49 50-65 66-80 1-33 34-65 66-89 1-65 1-89";
+
+        let folder = tempfile::tempdir().unwrap();
+        let name = "liszt-liebestraum-3.mxl";
+        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let bytes = std::fs::read(scores.join(name)).unwrap();
+        let (read, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+        let score = String::from_utf8(score).unwrap();
+        let engraver = crate::engraver::Engraver::start(Some(folder.path().join("gamme")));
+        let engraved = engraver.engrave_score(read.kind, score).unwrap();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        let levels = crate::passages::of_engraved(&engraved);
+        let now: Vec<_> = levels[0]
+            .iter()
+            .map(|passage| {
+                let of = |hand: Hand| {
+                    let its = |note: &&Note| {
+                        note.hand == hand && passage.measures.contains(&(note.measure as usize))
+                    };
+                    timeline.notes().iter().filter(its).count()
+                };
+                (passage.id(), of(Hand::Right), of(Hand::Left))
+            })
+            .collect();
+        assert_eq!(
+            now,
+            before.map(|(id, right, left)| (id.into(), right, left))
+        );
+
+        let store = crate::progress::Store::at(folder.path());
+        let id = "0123456789abcdef01234567";
+        let ids = before.iter().map(|(id, ..)| *id);
+        let kept = ids.chain(joined.split_whitespace());
+        let kept = kept.flat_map(|id| (0..8).map(move |step| (id.to_owned(), step)));
+        store.pass_steps(id, &kept.collect()).unwrap();
+        let passed = store.load(id).ladder;
+        let ladder = crate::ladder::Ladder::new(&levels, &timeline, &passed).unwrap();
+        assert!(ladder.learnt(), "left: {:?}", ladder.standing());
+    }
+
     #[test]
     fn the_staves_give_the_hands() {
         assert_eq!(staff_hand(0, 2, 60.), PartHand::Right);
