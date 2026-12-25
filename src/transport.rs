@@ -2318,11 +2318,15 @@ mod tests {
         let (view, cx) = one_round_near_its_end(cx, 100., false);
         view.update(cx, |t, cx| {
             let clock = t.player.clock.clone();
+            // From the start again, its first note missed.
+            clock.seek_ms(0.);
+            let judge = t.new_judge();
+            t.judge_anew(judge);
             assert!(!t.has_repeat());
             assert!(clock.advance(&clock.snapshot(), 1_970_000));
             t.look(cx);
             assert!(t.has_repeat());
-            // 150 ms after its note, the round stopped meanwhile.
+            // Heard once the round stopped, for its other note.
             let late = Played {
                 at: clock.now() + Duration::from_millis(80),
                 ..struck(&clock, 62)
