@@ -7,13 +7,45 @@
 //!   best score asks (§5.4).
 //! - **Heard**, it plays by itself, and nothing is judged: a hand on its own, or both; or what the guide
 //!   would have the player play next, looped, when no piano is there to play it.
+//! - **An exercise** (`exercises.rs`) opens on its bars, with its hand, its speed and its wait, wherever
+//!   the guide would lead: the ladder is left, and stands where it stood. As a step of it, one whose
+//!   music waits starts at once.
 
 use crate::ladder::{Ladder, STEPS};
 use crate::practice::{Choice, Playing};
+use crate::repeat::{Goal, Passages, Repeat};
 use crate::timeline::Hand;
 
 /// The speed of a piece chosen or listened to, in percent: the player changes it as it plays.
 const SPEED: u32 = 50;
+
+/// What an exercise has the player play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Set {
+    /// Its first and last measures, in the order of play.
+    pub measures: (usize, usize),
+    pub playing: Playing,
+    /// In percent.
+    pub speed: u32,
+    pub wait: bool,
+}
+
+impl Set {
+    /// What goes round: its bars, until they are played 3 times in a row without a mistake.
+    pub fn repeat(self) -> Repeat {
+        Repeat {
+            passages: Passages::of([self.measures]),
+            goal: Goal::Clean,
+        }
+    }
+
+    pub fn choice(self) -> Choice {
+        Choice {
+            playing: self.playing,
+            wait: self.wait,
+        }
+    }
+}
 
 /// How a piece is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +58,19 @@ pub enum Way {
     Play(Playing),
     /// The whole piece is listened to: one hand on its own, or both.
     Hear(Option<Hand>),
+    /// An exercise prepared for the player.
+    Exercise(Set),
+    /// The same, listened to: no piano is there to play it.
+    HearExercise(Set),
+}
+
+/// The hand of `playing` when it is one alone.
+fn alone(playing: Playing) -> Option<Hand> {
+    match playing {
+        Playing::Right => Some(Hand::Right),
+        Playing::Left => Some(Hand::Left),
+        Playing::Both | Playing::Listen => None,
+    }
 }
 
 /// What the play screen does as it opens.
@@ -91,17 +136,21 @@ impl Way {
                 let (passage, step) = ladder.standing();
                 let measures = &ladder.climbs()[passage].measures;
                 let step = STEPS[step];
-                let heard = match step.playing {
-                    Playing::Right => Some(Hand::Right),
-                    Playing::Left => Some(Hand::Left),
-                    Playing::Both | Playing::Listen => None,
-                };
+                let heard = alone(step.playing);
                 let last = measures.end.saturating_sub(1).max(measures.start);
                 hear(heard, step.speed, Some((measures.start, last)))
             }
             (Way::HearNext, None) => hear(None, whole, None),
             (Way::Play(playing), _) => play(playing, SPEED),
             (Way::Hear(heard), _) => hear(heard, SPEED, None),
+            (Way::Exercise(set), _) => Start::Free(Free {
+                choice: set.choice(),
+                heard: None,
+                speed: set.speed,
+                looped: Some(set.measures),
+                plays: set.wait,
+            }),
+            (Way::HearExercise(set), _) => hear(alone(set.playing), set.speed, Some(set.measures)),
         }
     }
 }
@@ -172,6 +221,38 @@ mod tests {
         assert_eq!(hear(&[("1-4", 5)]), (None, 75, Some((0, 3))));
         let learnt = hear(&[("1-4", 8), ("5-8", 8), ("1-8", 8)]);
         assert_eq!(learnt, (None, 100, None));
+    }
+
+    #[test]
+    fn an_exercise_is_its_own_bars_hand_speed_and_wait_wherever_the_guide_stands() {
+        let set = Set {
+            measures: (2, 5),
+            playing: Playing::Left,
+            speed: 75,
+            wait: true,
+        };
+        for ladder in [None, Some(&ladder(&[])), Some(&ladder(&[("1-4", 8)]))] {
+            for wait in [true, false] {
+                let wanted = Free {
+                    choice: Choice {
+                        playing: Playing::Left,
+                        wait,
+                    },
+                    heard: None,
+                    speed: 75,
+                    looped: Some((2, 5)),
+                    plays: wait,
+                };
+                let way = Way::Exercise(Set { wait, ..set });
+                assert_eq!(way.start(ladder, Choice::default()), Start::Free(wanted));
+            }
+            let Start::Free(heard) = Way::HearExercise(set).start(ladder, KEPT) else {
+                panic!("it is listened to out of the guide");
+            };
+            assert_eq!(heard.choice.playing, Playing::Listen);
+            assert_eq!((heard.heard, heard.speed), (Some(Hand::Left), 75));
+            assert_eq!((heard.looped, heard.plays), (Some((2, 5)), true));
+        }
     }
 
     #[test]

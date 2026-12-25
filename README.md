@@ -28,6 +28,30 @@ Under it are your daily goal once you have played (below), the pieces you played
 levels. A piece opens its page on a click; a level, "All your pieces" and "All pieces, or a file of yours" open
 the page of the pieces.
 
+### An exercise prepared for you
+
+An **exercise** is a few bars of one of your pieces, with a hand, a speed, the music waiting or not, and a sentence
+that says why. It is prepared from the command line ([`docs/cli.md`](docs/cli.md#preparing-an-exercise)),
+by you or by another program, and then takes the large card: **Start the exercise** opens the piece on
+those bars, and carrying on where you stopped is one line under it. Where you stand in the piece does
+not change. The bars you choose to repeat by yourself while you play are not an exercise.
+
+- **No thanks** puts it aside for good, with **Undo** until you leave the page. To keep it for later, do nothing.
+- With several, the first prepared comes first; three are shown, and **Show 2 more** the others.
+- One that arrives while you look at the page is said at the bottom, and nothing moves; one that arrives
+  while you play waits for you on the home screen.
+- When its piece was removed, a line says so, with **Get it back** or **Add the file**. When the piece was
+  updated, the exercise opens on the bars it names, or says that it cannot be played any more.
+- Without a piano, you can listen to it, which does not start it.
+
+On the play screen, it has a tab of its own beside **Guide me** and **I’ll choose**, and **Why this?** says
+what it is, why, and when it is done: once you play it **three times in a row without a mistake**, with its
+bars, its hand, its speed and its wait. Change one of them and you play for yourself, the exercise waiting:
+its tab puts everything back, and the three times start from nothing. Once it is done, a page says so and
+offers the next exercise, or the piece you had stopped in. Played again, it stays done.
+
+Without any exercise, none of this shows.
+
 ## The page of a piece
 
 A piece you click, there or in a list, opens on its page, which shows the bars that come next, how many
@@ -376,13 +400,13 @@ what to do next (`Space`). **Finish**, or `Escape`, leaves the piece. A run that
   them, one that a repeat plays again named once, and drawn where there is a score.
 - **Practise these bars** loops them, slowed (100 % and 75 % to 50 %, 50 % to 25 %): measures 3 and 7
   play 3, 7, 3, 7… with no gap between them, measures side by side as one. It takes the loop's
-  place. It is a guided exercise, whatever you had chosen before: **Guide me** is lit, and the sentence
+  place. You are guided there, whatever you had chosen before: **Guide me** is lit, and the sentence
   says why these bars (“Where you missed the most”). The steps of the ladder do not move. Three times in
   a row without a mistake, and it pauses on a page that says they are learned: play the whole piece
   again (`Space`), practise them once more, or go back. That page, **Stop repeating** and `Escape` come back to
   the end of the run, with its figures, and your hands, wait and speed are what they were before it.
   **I’ll choose** keeps the bars and gives you the hand: they go round until you stop them, and the
-  slower speed stays. The hands or the wait changed during the exercise are not kept with the piece.
+  slower speed stays. The hands or the wait changed meanwhile are not kept with the piece.
   Without a mistake in the run, the large button offers the speed of the next
   star instead. **Play it all again** plays the piece from its start.
 
@@ -413,10 +437,11 @@ gamme pieces add song.musicxml   # adds a file to the library
 gamme settings set touch heavy   # changes one setting
 ```
 
-`gamme history`, `pieces`, `progress`, `sessions`, `goal`, `settings`, `repositories` and `midi` read what Gamme
+`gamme history`, `pieces`, `progress`, `sessions`, `exercises`, `goal`, `settings`, `repositories` and `midi` read what Gamme
 knows, as text or as JSON, and change nothing. Others do from a terminal what the window does, but for the
 playing, even while it is open: add, download, update and remove pieces, add, check and remove repositories,
-change the settings and the daily goal, erase recorded sessions. [`docs/cli.md`](docs/cli.md) describes them all.
+change the settings and the daily goal, erase recorded sessions. `gamme exercises prepare` prepares an exercise
+for the home screen. [`docs/cli.md`](docs/cli.md) describes them all.
 
 The first piece opened unpacks Verovio's music fonts (about 1.3 MB) into `$XDG_CACHE_HOME/gamme`
 (`~/.cache/gamme`), once.

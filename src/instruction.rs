@@ -84,6 +84,8 @@ pub struct Guided {
     pub fault: Option<String>,
     /// Every part is learnt: what play gives is the whole piece, its falling notes whole.
     pub whole: bool,
+    /// It is no step of the guide but an exercise prepared for the player, told in the same words.
+    pub exercise: bool,
 }
 
 /// What the screen knows.
@@ -462,6 +464,7 @@ fn said_of_the_guide(now: &Now, guided: &Guided) -> Said {
         let line = match (&guided.fault, guided.fades) {
             (Some(fault), _) => format!("{fault}. Your points stay. The 3 tries start again."),
             _ if place.is_some() => place.unwrap_or_default(),
+            _ if guided.exercise => "The music keeps going, even if you miss a note.".to_owned(),
             (None, true) => "The music no longer waits. The falling notes fade.".to_owned(),
             (None, false) => "The music no longer waits.".to_owned(),
         };
@@ -834,6 +837,12 @@ mod tests {
         assert_eq!(
             said.line,
             "The music no longer waits. The falling notes fade."
+        );
+        // It never waited in an exercise: nothing is said to have changed.
+        now.guided.as_mut().unwrap().exercise = true;
+        assert_eq!(
+            say(&now).line,
+            "The music keeps going, even if you miss a note."
         );
         now.guided.as_mut().unwrap().fault = Some("A missed note in bar 3".to_owned());
         assert_eq!(

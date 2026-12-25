@@ -33,6 +33,8 @@ pub enum Act {
     Guide,
     /// Leave the guide.
     Choose,
+    /// Back to the exercise he was given, as it was prepared.
+    Exercise,
     Open(Panel),
     /// Whatever is open over the piece closes.
     Close,
@@ -67,6 +69,8 @@ pub enum Edit {
 pub enum Panel {
     /// All the steps: where the player is.
     Steps,
+    /// What the exercise is, why, and when it is done.
+    Why,
     More,
     Hands,
     Speed,
@@ -151,6 +155,8 @@ pub struct Top {
     pub title: SharedString,
     /// Whether the piece has a guide, and whether it leads, or gave him an exercise; none without one.
     pub guided: Option<bool>,
+    /// Whether the exercise the piece was opened for is what he plays; none without one.
+    pub exercise: Option<bool>,
 }
 
 pub fn top(top: Top, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
@@ -176,23 +182,34 @@ pub fn top(top: Top, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
             .child(top.title)
             .test_support()
     });
-    let ways = top.guided.map(|guided| {
+    let ways = (top.guided.is_some() || top.exercise.is_some()).then(|| {
         let on = on.clone();
         let one = |id, label: &'static str| One {
             id,
             label: label.into(),
             hands: None,
         };
-        let ways = vec![
-            one("play-guide", "Guide me"),
-            one("rail-leave", "I\u{2019}ll choose"),
-        ];
+        let exercise = top
+            .exercise
+            .map(|_| (Act::Exercise, one("play-exercise", "Exercise")));
+        let guide = top
+            .guided
+            .map(|_| (Act::Guide, one("play-guide", "Guide me")));
+        let choose = (Act::Choose, one("rail-leave", "I\u{2019}ll choose"));
+        let ways = exercise.into_iter().chain(guide).chain([choose]);
+        let (acts, ways): (Vec<Act>, Vec<One>) = ways.unzip();
+        let now = match (top.exercise, top.guided) {
+            (Some(true), _) => Act::Exercise,
+            (_, Some(true)) => Act::Guide,
+            _ => Act::Choose,
+        };
+        let chosen = acts.iter().position(|act| *act == now);
         Choices::new(
             "play-way",
             "How you play the piece",
             ways,
-            usize::from(!guided),
-            move |at, window, cx| on([Act::Guide, Act::Choose][at], window, cx),
+            chosen.unwrap_or(0),
+            move |at, window, cx| on(acts[at], window, cx),
         )
     });
     let more = {
@@ -274,6 +291,8 @@ pub struct Coach {
     pub tries: Option<(u32, usize)>,
     /// The step played, from 0; none out of the guide.
     pub step: Option<usize>,
+    /// Whether he plays an exercise prepared for him, which can say why.
+    pub why: bool,
     /// Whether bars go round that he can only stop: those of an exercise, or one end chosen.
     pub repeating: bool,
     /// Whether they are an exercise, whose bars he can take for his own.
@@ -643,6 +662,12 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
             asks(on, Act::Open(Panel::Steps)),
         )
     });
+    // Short: beside the marks, a longer one would go under them, over the music.
+    let why = coach.why.then(|| {
+        let glyphs = (None, Some(icons::DOWN));
+        let go = asks(on, Act::Open(Panel::Why));
+        pill("exercise-why-this", "Why this?", glyphs, &p, go)
+    });
     let stop = coach.repeating.then(|| {
         let glyphs = (Some(Icon::Close), None);
         let go = asks(on, Act::StopRepeating);
@@ -742,6 +767,7 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
                 .children(connect)
                 .children(count)
                 .children(step)
+                .children(why)
                 .children(change)
                 .children(stop)
                 .children(again)
@@ -835,6 +861,8 @@ pub struct Bar {
     pub gone: f32,
     pub hands: Playing,
     pub guided: bool,
+    /// Whether an exercise says what to play, and not the guide.
+    pub exercise: bool,
     pub piano: bool,
     pub speed: u32,
 }
@@ -868,7 +896,7 @@ pub fn bar(bar: Bar, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
             hands_words(shown, false),
             asks(on, Act::Open(Panel::Hands)),
         )
-        .about(Some("Guided:"))
+        .about(Some(if bar.exercise { "You play" } else { "Guided:" }))
         .hands(shown)
         .into_any_element(),
         false => {
