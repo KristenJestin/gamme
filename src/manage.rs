@@ -927,7 +927,7 @@ fn set(name: &str, value: &str) -> Result<Outcome, Fail> {
     let now = config::read(&config).unwrap_or_default();
     match change(name, value, &now, &Alsa::default())? {
         Change::Settings(change) => {
-            config::change(&config, None, change).map_err(not_kept)?;
+            config::choose(name, &config, change).map_err(not_kept)?;
         }
         Change::Colours(colours) => {
             appearance::change(&state, |kept| kept.colours = colours).map_err(not_kept)?;

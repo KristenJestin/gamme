@@ -1584,6 +1584,32 @@ mod tests {
     use crate::practice::Choice;
     use crate::progress::Run;
 
+    /// Gamme may end between the two writes of a list read again, as a quit does not wait for them.
+    #[test]
+    fn a_list_not_kept_to_the_end_leaves_the_last_one_still_due() {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("One"))]);
+        let id = world.add().id;
+        let folder = world.repositories.root.join(&id);
+        let about = fs::read(folder.join(ABOUT)).unwrap();
+        let mut about: Value = serde_json::from_slice(&about).unwrap();
+        about["read_at"] = 1.into();
+        fs::write(folder.join(ABOUT), about.to_string()).unwrap();
+        world.publish(ADDRESS, &[("1", &score("One")), ("2", &score("Two"))]);
+        for (cut, pieces) in [(KEPT_LIST, 1), (ABOUT, 2)] {
+            // Nothing can be written there: the reading stops at this one.
+            let stuck = folder.join(format!("{cut}.{}.tmp", std::process::id()));
+            fs::create_dir(&stuck).unwrap();
+            let kept = world.repositories.read(&id).unwrap();
+            let read = world.repositories.refresh(&kept, &Cancel::default());
+            assert!(read.is_err(), "{cut} was written");
+            fs::remove_dir(&stuck).unwrap();
+            let kept = world.repositories.read(&id).unwrap();
+            assert_eq!(kept.entries().len(), pieces, "{cut}");
+            assert!(kept.due(now()), "it is not read again, cut at {cut}");
+        }
+    }
+
     /// What a piece needs is what the list of the repositories says, whatever their folders hold.
     #[test]
     fn a_piece_needs_its_repository_when_the_list_has_it_no_more() {
