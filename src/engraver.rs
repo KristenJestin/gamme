@@ -4721,6 +4721,325 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// For two voices at once, whichever comes first; what the tuplet holds beside the beam is heard too.
+    #[test]
+    fn a_tuplet_and_the_beam_it_holds_stood_for_at_once_are_heard_once() {
+        let short = |pname: &str| format!(r#"<note pname="{pname}" oct="5" dur="8"/>"#);
+        let tuplet = |beamed: &[&str], after: &[&str]| {
+            let [beamed, after] = [beamed, after].map(|names| {
+                let notes = names.iter().map(|name| short(name));
+                notes.collect::<String>()
+            });
+            format!(
+                r#"<tuplet xml:id="t" num="3" numbase="2"><beam xml:id="b">{beamed}</beam>{after}</tuplet>{QUARTER}"#
+            )
+        };
+        let whole = tuplet(&["c", "d", "e"], &[]);
+        let part = tuplet(&["c", "d"], &["e"]);
+        let of_tuplet = r##"<space dur="2"/><tuplet sameas="#t"/>"##;
+        let of_beam = r##"<space dur="2"/><beam sameas="#b"/>"##;
+        let wanted = [
+            (0, 72),
+            (167, 74),
+            (333, 76),
+            (500, 60),
+            (1000, 72),
+            (1167, 74),
+            (1333, 76),
+        ];
+        let mut wrong = Vec::new();
+        for (name, written, voices) in [
+            ("the tuplet first", &whole, [of_tuplet, of_beam]),
+            ("the beam first", &whole, [of_beam, of_tuplet]),
+            ("more than the beam", &part, [of_beam, of_tuplet]),
+        ] {
+            let voices = [written.as_str(), voices[0], voices[1]].map(str::to_owned);
+            let score = played_mei(voiced(&voices));
+            let found = struck(&score);
+            // The timemap has each of them once too.
+            let lit: usize = score.0.events.iter().map(|event| event.on.len()).sum();
+            if found != wanted || lit != wanted.len() {
+                wrong.push((name, found, lit));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// [`BEAM`], its two notes named.
+    const NAMED: &str = r#"<beam xml:id="o"><note xml:id="p" pname="d" oct="4" dur="8"/><note xml:id="q" pname="f" oct="4" dur="8"/></beam>"#;
+
+    /// A tie into the beam, or out of it, is of the notes around the one written; one inside it is heard
+    /// wherever the beam is.
+    #[test]
+    fn what_stands_for_a_beam_is_not_tied_to_the_notes_around_it() {
+        let quarter = |id: &str, pname: &str| {
+            format!(r#"<note xml:id="{id}" pname="{pname}" oct="4" dur="4"/>"#)
+        };
+        let g = quarter("g", "g");
+        let one_key = NAMED.replace("\"f\"", "\"d\"");
+        let mut wrong = Vec::new();
+        for (name, voice, [from, to], wanted) in [
+            (
+                "into it",
+                format!("{}{NAMED}{g}{SAME}", quarter("a", "d")),
+                ["a", "p"],
+                vec![
+                    (62, 0., 750.),
+                    (65, 750., 1000.),
+                    (67, 1000., 1500.),
+                    (62, 1500., 1750.),
+                    (65, 1750., 2000.),
+                ],
+            ),
+            (
+                "out of it",
+                format!("{NAMED}{}{SAME}{g}", quarter("a", "f")),
+                ["q", "a"],
+                vec![
+                    (62, 0., 250.),
+                    (65, 250., 1000.),
+                    (62, 1000., 1250.),
+                    (65, 1250., 1500.),
+                    (67, 1500., 2000.),
+                ],
+            ),
+            (
+                "inside it",
+                format!("{one_key}{g}{SAME}{QUARTER}"),
+                ["p", "q"],
+                vec![
+                    (62, 0., 500.),
+                    (67, 500., 1000.),
+                    (62, 1000., 1500.),
+                    (60, 1500., 2000.),
+                ],
+            ),
+        ] {
+            let tie = format!("<tie startid=\"#{from}\" endid=\"#{to}\"/>");
+            let (_, timeline) = played_mei(paced(&[voice], &tie, "120"));
+            let notes = timeline.notes().iter();
+            let found: Vec<_> = notes
+                .map(|note| (note.key, note.on_ms, note.off_ms))
+                .collect();
+            // A key is let go a tick early, 4 ms.
+            let near = |a: f64, b: f64| (a - b).abs() < 15.;
+            let same = found.len() == wanted.len()
+                && found.iter().zip(&wanted).all(|(found, wanted)| {
+                    found.0 == wanted.0 && near(found.1, wanted.1) && near(found.2, wanted.2)
+                });
+            if !same {
+                wrong.push((name, found));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// It moves the first note of the beam on the first beat of a measure, 29 ms, or where it is accented,
+    /// by half of that note: not what stands for the beam.
+    #[test]
+    fn a_grace_note_before_a_beam_does_not_move_what_stands_for_it() {
+        let grace = |kind: &str| format!(r#"<note pname="b" oct="4" dur="8" grace="{kind}"/>"#);
+        let (short, accented) = (grace("unacc"), grace("acc"));
+        let g = r#"<note pname="g" oct="4" dur="4"/>"#;
+        let chord = r#"<beam xml:id="o"><chord dur="8"><note pname="d" oct="4"/><note pname="a" oct="4"/></chord><note pname="f" oct="4" dur="8"/></beam>"#;
+        let mut wrong = Vec::new();
+        for (name, voice, wanted) in [
+            (
+                "on the first beat",
+                format!("{short}{BEAM}{g}{SAME}"),
+                vec![
+                    (0, 71),
+                    (29, 62),
+                    (250, 65),
+                    (500, 67),
+                    (1000, 62),
+                    (1250, 65),
+                ],
+            ),
+            (
+                "a chord",
+                format!("{short}{chord}{g}{SAME}"),
+                vec![
+                    (0, 71),
+                    (29, 62),
+                    (29, 69),
+                    (250, 65),
+                    (500, 67),
+                    (1000, 62),
+                    (1000, 69),
+                    (1250, 65),
+                ],
+            ),
+            (
+                "accented",
+                format!("{QUARTER}{accented}{BEAM}{SAME}"),
+                vec![
+                    (0, 60),
+                    (500, 71),
+                    (625, 62),
+                    (750, 65),
+                    (1000, 62),
+                    (1250, 65),
+                ],
+            ),
+        ] {
+            let found = struck(&played_mei(voiced(&[voice])));
+            if found != wanted {
+                wrong.push((name, found));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// What stands for a beam is moved by the line over its own place, not by the one over the beam; and
+    /// what follows it is moved as if it were not there.
+    #[test]
+    fn an_octave_line_moves_what_stands_for_a_beam_only_over_its_place() {
+        let quarter = |id: &str| format!(r#"<note xml:id="{id}" pname="g" oct="4" dur="4"/>"#);
+        let (a, z) = (quarter("a"), quarter("z"));
+        let mut wrong = Vec::new();
+        for (name, voice, [from, to], wanted) in [
+            (
+                "over the beam, right before",
+                format!("{NAMED}{SAME}{a}"),
+                ["p", "q"],
+                [(0, 74), (250, 77), (500, 62), (750, 65), (1000, 67)].to_vec(),
+            ),
+            (
+                "over the beam, after",
+                format!("{SAME}{a}{NAMED}{z}"),
+                ["p", "q"],
+                vec![
+                    (0, 62),
+                    (250, 65),
+                    (500, 67),
+                    (1000, 74),
+                    (1250, 77),
+                    (1500, 67),
+                ],
+            ),
+            (
+                "over what stands for it, the beam before",
+                format!("{NAMED}{a}{SAME}{z}"),
+                ["a", "z"],
+                vec![
+                    (0, 62),
+                    (250, 65),
+                    (500, 79),
+                    (1000, 74),
+                    (1250, 77),
+                    (1500, 79),
+                ],
+            ),
+            (
+                "over what stands for it, the beam after",
+                format!("{a}{SAME}{z}{NAMED}"),
+                ["a", "z"],
+                vec![
+                    (0, 79),
+                    (500, 74),
+                    (750, 77),
+                    (1000, 79),
+                    (1500, 62),
+                    (1750, 65),
+                ],
+            ),
+        ] {
+            let line = format!(
+                "<octave staff=\"1\" startid=\"#{from}\" endid=\"#{to}\" dis=\"8\" dis.place=\"above\"/>"
+            );
+            let found = struck(&played_mei(paced(&[voice], &line, "120")));
+            if found != wanted {
+                wrong.push((name, found));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// How far along a page the text of its only tempo starts, if it is drawn, and the heads of its notes
+    /// `a` and `z`.
+    fn tempo_drawn(page: &str) -> (Option<f64>, [f64; 2]) {
+        let page = roxmltree::Document::parse(page).unwrap();
+        let is = |node: &roxmltree::Node, class: &str| {
+            let classes = node.attribute("class").unwrap_or_default();
+            classes.split(' ').any(|one| one == class)
+        };
+        let tempo = page.descendants().find(|node| is(node, "tempo"));
+        let text = tempo.and_then(|tempo| tempo.descendants().find_map(|node| node.attribute("x")));
+        let heads = ["a", "z"].map(|id| {
+            let mut nodes = page.descendants();
+            let note = nodes.find(|node| node.attribute("id") == Some(id)).unwrap();
+            let head = note.descendants().find(|node| is(node, "notehead"));
+            let mut below = head.unwrap().descendants();
+            let place = below.find_map(|node| node.attribute("transform")).unwrap();
+            let place = place.strip_prefix("translate(").unwrap();
+            place.split([',', ' ']).next().unwrap().parse().unwrap()
+        });
+        (text.map(|x| x.parse().unwrap()), heads)
+    }
+
+    /// Whether it holds its notes, or stands for another written before.
+    #[test]
+    fn a_tempo_that_names_a_beam_is_drawn_at_its_place() {
+        let quarter = |id: &str| format!(r#"<note xml:id="{id}" pname="g" oct="4" dur="4"/>"#);
+        let (a, z) = (quarter("a"), quarter("z"));
+        let tuplet = format!("<tuplet xml:id=\"b\" num=\"2\" numbase=\"2\">{BEAM}</tuplet>");
+        let mut wrong = Vec::new();
+        for (name, voice) in [
+            (
+                "a beam",
+                format!("{a}{}{z}", BEAM.replace("\"o\"", "\"b\"")),
+            ),
+            ("a tuplet", format!("{a}{tuplet}{z}")),
+            (
+                "one that stands for another",
+                format!(
+                    "{BEAM}{a}{}{z}",
+                    SAME.replace("<beam", "<beam xml:id=\"b\"")
+                ),
+            ),
+        ] {
+            let slower = r##"<tempo staff="1" startid="#b" midi.bpm="60">x</tempo>"##;
+            let (engraved, _) = played_mei(paced(&[voice], slower, "120"));
+            let (tempo, [before, after]) = tempo_drawn(&engraved.pages[0]);
+            if !tempo.is_some_and(|tempo| before < tempo && tempo < after) {
+                wrong.push((name, tempo, before, after));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The beam is the right hand's, and what stands for it, two beats later, is the left hand's: the notes
+    /// of the beam light up both times.
+    #[test]
+    fn a_beam_stood_for_on_another_staff_lights_up_there_too() {
+        let defined = r#"<staffDef n="1" lines="5" clef.shape="G" clef.line="2"/>"#;
+        let both = format!("{defined}{}", defined.replace("n=\"1\"", "n=\"2\""));
+        let second = format!(
+            "</staff><staff n=\"2\"><layer n=\"1\"><space dur=\"2\"/>{SAME}</layer></staff>"
+        );
+        let first = format!(r#"{NAMED}<note xml:id="g" pname="g" oct="4" dur="4"/>"#);
+        let score = voiced(&[first])
+            .replacen(defined, &both, 1)
+            .replacen("</staff>", &second, 1);
+        let (_, timeline) = played_mei(score);
+        let notes = timeline.notes().iter();
+        let found: Vec<_> = notes
+            .map(|note| {
+                let at = note.on_ms.round() as i64;
+                (at, note.key, note.hand, timeline.element(note))
+            })
+            .collect();
+        let wanted = [
+            (0, 62, Hand::Right, Some("p")),
+            (250, 65, Hand::Right, Some("q")),
+            (500, 67, Hand::Right, Some("g")),
+            (1000, 62, Hand::Left, Some("p")),
+            (1250, 65, Hand::Left, Some("q")),
+        ];
+        assert_eq!(found, wanted);
+    }
+
     /// The copies of a section played again have names of their own.
     #[test]
     fn a_tempo_on_a_note_is_on_it_each_time_its_section_is_played() {
@@ -5208,6 +5527,87 @@ mod tests {
         assert!(count > 0, "no piece");
         missing.sort();
         assert!(missing.is_empty(), "{missing:#?}");
+    }
+
+    /// For a comparison between two commits: it always fails, with what each published piece comes to.
+    #[test]
+    fn digests_of_the_published_pieces() {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let digest = |what: String| {
+            let mut hasher = DefaultHasher::new();
+            what.hash(&mut hasher);
+            hasher.finish()
+        };
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let mut lines = Vec::new();
+        for piece in std::fs::read_dir(scores).unwrap() {
+            let piece = piece.unwrap().path();
+            let name = piece.file_name().unwrap().to_str().unwrap();
+            let bytes = std::fs::read(&piece).unwrap();
+            let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+            let score = String::from_utf8(score).unwrap();
+            let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
+            // Verovio makes its names anew each time: each is told by its place among them.
+            let drawn_ids = engraved.pages.iter().flat_map(|page| {
+                let ids = page.split(" id=\"").skip(1);
+                ids.filter_map(|id| id.split('"').next())
+            });
+            let events = engraved.events.iter();
+            let played_ids = events.flat_map(|event| event.on.iter().chain(&event.measure_on));
+            let mut places: HashMap<&str, usize> = HashMap::new();
+            for id in drawn_ids.chain(played_ids.map(String::as_str)) {
+                let next = places.len();
+                places.entry(id).or_insert(next);
+            }
+            let at = |id: &str| places.get(id).copied().unwrap_or(usize::MAX);
+            let sorted = |mut all: Vec<String>| {
+                all.sort();
+                all.concat()
+            };
+            let events = engraved.events.iter().map(|event| {
+                let ids = |ids: &[String]| ids.iter().map(|id| at(id)).collect::<Vec<_>>();
+                let measure = event.measure_on.as_deref().map(at);
+                let times = (event.tstamp.to_bits(), event.qstamp.to_bits());
+                format!(
+                    "{times:?}{:?}{:?}{measure:?};",
+                    ids(&event.on),
+                    ids(&event.off)
+                )
+            });
+            let events = events.collect::<String>();
+            let written = engraved
+                .written
+                .iter()
+                .map(|(id, it)| format!("{} {} {:?} {};", at(id), it.staff, it.key, it.octave));
+            let fingers = engraved.fingers.iter();
+            let fingers = fingers.map(|(id, finger)| format!("{} {finger};", at(id)));
+            let spelled = engraved.spelled.iter();
+            let spelled = spelled.map(|(id, it)| format!("{} {it:?};", at(id)));
+            let numbers = engraved.numbers.iter();
+            let numbers = numbers.map(|(id, number)| format!("{} {number};", at(id)));
+            let slurs = engraved.slurs.iter();
+            let slurs = slurs.map(|(from, to)| format!("{} {};", at(from), at(to)));
+            lines.push(format!(
+                "{name}: pages {:016x} events {:016x} midi {:016x} staves {:016x} fingers {:016x} spelled {:016x} numbers {:016x} slurs {:016x}",
+                digest(drawn(&engraved.pages).concat()),
+                digest(events),
+                digest(format!("{:?}", engraved.midi)),
+                digest(sorted(written.collect())),
+                digest(sorted(fingers.collect())),
+                digest(sorted(spelled.collect())),
+                digest(sorted(numbers.collect())),
+                digest(slurs.collect()),
+            ));
+        }
+        lines.sort();
+        let all = digest(lines.concat());
+        panic!(
+            "{} pieces, all {all:016x}\n{}",
+            lines.len(),
+            lines.join("\n")
+        );
     }
 
     #[test]
