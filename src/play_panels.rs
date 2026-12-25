@@ -1,5 +1,5 @@
 //! What opens over the piece on the play screen (design §8.1): the lists of its buttons ("More", the
-//! hands, the speed), all the steps ("Where you are"), and the full pause between two steps. As
+//! hands, the speed), the bars to repeat and how many rounds, all the steps ("Where you are"), and the full pause between two steps. As
 //! `play_view.rs`, it draws what it is given and says what is asked.
 //!
 //! "More" shows only what can be used now. The lists wait to be in the kit: its own have no second
@@ -17,9 +17,10 @@ use gpui_kit::*;
 use crate::display::{Air, BODY, Display as _, Face, SMALL, surface};
 use crate::icons;
 use crate::main_button::MainButton;
-use crate::play_parts::{Choices, One, hand_mark, tries};
-use crate::play_view::{SPEEDS, hands_offered, hands_words, speed_words};
+use crate::play_parts::{CELL_GAP, Cell, Choices, Chosen, CountChoice, One, hand_mark, tries};
+use crate::play_view::{SPEEDS, hands_offered, hands_words, speed_words, title_foot};
 use crate::practice::Playing;
+use crate::repeat::{Goal, MOST_ROUNDS};
 use crate::tally::grouped;
 use crate::theme;
 
@@ -33,7 +34,8 @@ const SPEED: f32 = 200.;
 pub enum More {
     /// The music waits for him, or not.
     Wait,
-    Repeat(Repeat),
+    /// Bars to repeat are to be chosen.
+    Repeat,
     /// The bars most missed of the run that ended.
     Rework,
     /// The notes of the part, one by one.
@@ -51,21 +53,12 @@ pub enum More {
     Show(usize),
 }
 
-/// How the bars to repeat are chosen: dragged over in the music, or, with no score, from the bar the
-/// piece is in, then to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Repeat {
-    Drag,
-    From,
-    To,
-}
-
 /// What "More" holds now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offers {
     /// Whether the music waits; none where it cannot.
     pub wait: Option<bool>,
-    pub repeat: Option<Repeat>,
+    pub repeat: bool,
     /// The speed the bars most missed are practised at, once a run ended.
     pub rework: Option<u32>,
     pub learn_notes: bool,
@@ -83,7 +76,7 @@ pub struct Offers {
 type OnClick = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// What is asked by a click, handed to the play screen.
-type On<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+pub type On<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 
 /// Closes what is open.
 type Close = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -160,6 +153,8 @@ enum Place {
     TopRight(Pixels),
     Bottom(Pixels),
     BottomRight(Pixels),
+    /// In the middle, under the title.
+    Top(Pixels),
 }
 
 /// A list over the piece, on a ground that takes the click that closes it.
@@ -214,6 +209,7 @@ fn list(
             Place::TopRight(top) => ground.items_start().justify_end().pt(top).pr(px(20.)),
             Place::Bottom(bottom) => ground.items_end().justify_center().pb(bottom),
             Place::BottomRight(bottom) => ground.items_end().justify_end().pb(bottom).pr(px(20.)),
+            Place::Top(top) => ground.items_start().justify_center().pt(top),
         })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx))
         .child(card)
@@ -329,19 +325,14 @@ pub fn more(
             More::Wait,
         ));
     }
-    if let Some(repeat) = offers.repeat {
-        let how = match repeat {
-            Repeat::Drag => "Drag over them, in the music.",
-            Repeat::From => "From the bar you are in.",
-            Repeat::To => "Up to the bar you are in.",
-        };
+    if offers.repeat {
         first.push(item(
             "more-repeat",
             icons::REPEAT,
             "Repeat a few bars",
-            how,
+            "Choose them, and how many rounds.",
             None,
-            More::Repeat(repeat),
+            More::Repeat,
         ));
     }
     if let Some(speed) = offers.rework {
@@ -568,6 +559,281 @@ pub fn speeds(speed: u32, on: On<u32>, close: Close, window: &Window, cx: &mut A
     let lines = rows.collect();
     let place = Place::BottomRight(over_the_bar(window));
     list("play-speed-list", SPEED, place, lines, close, window, cx)
+}
+
+/// How wide the grid of the bars is, and the choice of the rounds.
+const BARS: f32 = 720.;
+const ROUNDS: f32 = 484.;
+
+/// The top of a list that is changed in place: what it asks, and the button that is done with it.
+fn asked(
+    id: &'static str,
+    words: &'static str,
+    done: &'static str,
+    close: &Close,
+    p: &Palette,
+) -> AnyElement {
+    let close = close.clone();
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(
+            div()
+                .id(id)
+                .aria_label(words)
+                .flex_1()
+                .min_w_0()
+                .face(Face(18., 26.))
+                .semibold()
+                .text_color(p.text)
+                .child(words)
+                .test_support(),
+        )
+        .child(Button::primary(done, "Done").on_click(move |_, window, cx| close(window, cx)))
+        .into_any_element()
+}
+
+/// One of the bars of the piece, in the grid.
+pub struct Bar {
+    /// As the music prints it.
+    pub name: SharedString,
+    /// The same, told from another of that name: "3 (second time)".
+    pub whole: String,
+    /// "2nd time", where a repeat sign has it played again; none the first time.
+    pub time: Option<SharedString>,
+    /// Whether it is repeated.
+    pub on: bool,
+}
+
+/// The bars to repeat, by their numbers.
+pub struct Bars {
+    /// All of them, in the order of play.
+    pub bars: Vec<Bar>,
+    /// Why no other passage can be added; none while one can.
+    pub full: Option<&'static str>,
+    /// "Bars 6 and 7", and their music; none without a score.
+    pub look: Option<(SharedString, AnyElement)>,
+}
+
+/// How high the music under the grid is, by the room the window has.
+pub const LOOK: [f32; 4] = [84., 104., 124., 140.];
+
+/// What is asked of a bar: that it is added or taken out, or that its music is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnBar {
+    Click(usize),
+    Look(usize),
+}
+
+pub fn bars(bars: Bars, on: On<OnBar>, close: Close, window: &Window, cx: &mut App) -> AnyElement {
+    let (p, air) = (palette(cx), Air::of(window));
+    let view = window.viewport_size();
+    let wide = BARS.min(f32::from(view.width) - 40.);
+    // As the list has it: its padding, its edges, then what is around the grid.
+    let (edges, side) = (18., 10.);
+    let inside = wide - edges - 2. * side;
+    let across = if bars.bars.len() > 40 { 20 } else { 12 };
+    let gaps = CELL_GAP * (across - 1) as f32;
+    let cell = ((inside - gaps) / across as f32).floor();
+    let high = air.pick([28., 32., 32., 36.]);
+    let [top, _] = title_foot(window);
+    let top = top + 4.;
+    // What the grid leaves to the rest: the window's own bottom row stays in sight.
+    let look = bars.look.is_some();
+    let taken = 26. + 10. + 3. * 8. + 20. + if look { 24. + air.pick(LOOK) } else { 0. };
+    let most = f32::from(view.height) - top - edges - taken - air.pick([60., 66., 76., 76.]);
+    // The same numbers come again after a repeat sign: a word as wide as two cells says which time.
+    let mut column = 0;
+    let mut placed = Vec::with_capacity(bars.bars.len());
+    for (at, bar) in bars.bars.iter().enumerate() {
+        let before = at.checked_sub(1).and_then(|before| bars.bars.get(before));
+        let word = before.filter(|before| before.time != bar.time).map(|_| {
+            let first = SharedString::from("then");
+            bar.time.clone().unwrap_or(first)
+        });
+        if word.is_some() {
+            column = if column + 2 > across { 2 } else { column + 2 };
+        }
+        column = column % across + 1;
+        placed.push((word, column));
+    }
+    let tied_to_next = |at: usize| {
+        let next = placed.get(at + 1).zip(bars.bars.get(at + 1));
+        next.is_some_and(|((word, column), bar)| bar.on && word.is_none() && *column != 1)
+    };
+    let cells = bars.bars.iter().enumerate().flat_map(|(at, bar)| {
+        let (click, look) = (on.clone(), on.clone());
+        let tied = tied_to_next(at);
+        let says = match bar.on {
+            true => format!("Bar {}, repeated", bar.whole),
+            false => format!("Bar {}", bar.whole),
+        };
+        let word = placed[at].0.clone().map(|word| {
+            div()
+                .flex_none()
+                .w(px(2. * cell + CELL_GAP))
+                .h(px(high))
+                .flex()
+                .items_center()
+                .justify_center()
+                .whitespace_nowrap()
+                .face(Face(12.5, 18.))
+                .text_color(p.mute)
+                .child(word)
+                .into_any_element()
+        });
+        let cell = Cell::new(
+            format!("bar-{at}"),
+            bar.name.clone(),
+            says,
+            (cell, high),
+            move |window, cx| click(OnBar::Click(at), window, cx),
+        )
+        .on(bar.on, tied)
+        .on_hover(move |window, cx| look(OnBar::Look(at), window, cx));
+        word.into_iter().chain([cell.into_any_element()])
+    });
+    let grid = div()
+        .id("bars-grid")
+        .flex_none()
+        .w_full()
+        .max_h(px(most.max(2. * high + CELL_GAP)))
+        .overflow_y_scroll()
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(px(CELL_GAP))
+                .children(cells),
+        )
+        .test_support();
+    let hint = |words: &'static str, ink: Hsla| {
+        div()
+            .id("bars-why")
+            .aria_label(words)
+            .face(Face(13., 18.))
+            .text_color(ink)
+            .child(words)
+            .test_support()
+    };
+    let words = match bars.full {
+        Some(full) => hint(full, p.text),
+        None => hint("Click a chosen bar again to take it out.", p.mute),
+    };
+    let music = bars.look.map(|(name, music)| {
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .id("bars-look")
+                    .aria_label(name.clone())
+                    .face(Face(13., 18.))
+                    .text_color(p.mute)
+                    .child(name)
+                    .test_support(),
+            )
+            .child(music)
+    });
+    let content = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(side))
+        .py(px(4.))
+        .child(asked(
+            "bars-title",
+            "Click the bars to repeat",
+            "bars-done",
+            &close,
+            &p,
+        ))
+        .child(grid)
+        .child(words)
+        .children(music);
+    let lines = vec![content.into_any_element()];
+    list(
+        "play-bars",
+        wide,
+        Place::Top(px(top)),
+        lines,
+        close,
+        window,
+        cx,
+    )
+}
+
+/// How many rounds: `count` the number shown, chosen or not; `judged` whether a mistake can be heard.
+pub fn rounds(
+    goal: Goal,
+    count: u32,
+    judged: bool,
+    on: On<Goal>,
+    close: Close,
+    window: &Window,
+    cx: &mut App,
+) -> AnyElement {
+    let p = palette(cx);
+    let chosen = match goal {
+        Goal::Clean => Chosen::Before,
+        Goal::Rounds(count) => Chosen::Count(count),
+        Goal::NoEnd => Chosen::After,
+    };
+    let words = match count {
+        1 => "1 round".to_owned(),
+        count => format!("{count} rounds"),
+    };
+    let choice = CountChoice::new(
+        "rounds",
+        "How many rounds",
+        (judged.then_some("3 without a mistake"), "No end"),
+        chosen,
+        (count, MOST_ROUNDS, words),
+        move |what, window, cx| {
+            let goal = match what {
+                Chosen::Before => Goal::Clean,
+                Chosen::Count(count) => Goal::rounds(count),
+                Chosen::After => Goal::NoEnd,
+            };
+            on(goal, window, cx);
+        },
+    );
+    let means = SharedString::from(goal.means());
+    let content = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(10.))
+        .px(px(10.))
+        .py(px(4.))
+        .child(div().w_full().child(asked(
+            "rounds-title",
+            "How many rounds?",
+            "rounds-done",
+            &close,
+            &p,
+        )))
+        .child(choice)
+        .child(
+            div()
+                .id("rounds-means")
+                .aria_label(means.clone())
+                .face(Face(14., 20.))
+                .text_color(p.mute)
+                .child(means)
+                .test_support(),
+        );
+    let [_, row] = title_foot(window);
+    let lines = vec![content.into_any_element()];
+    let place = Place::Top(px(row + 4.));
+    list("play-rounds", ROUNDS, place, lines, close, window, cx)
 }
 
 /// A part of the piece, on the page of the steps.
@@ -835,6 +1101,15 @@ fn step_line(at: usize, step: StepLine, air: Air, on: &On<OnSteps>, p: &Palette)
     .into_any_element()
 }
 
+/// What a pause says is done, before the points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Done {
+    /// [`CLEAN_RUNS`](crate::ladder::CLEAN_RUNS) times in a row without a mistake.
+    Clean,
+    /// So many rounds, mistakes or not.
+    Rounds(u32),
+}
+
 /// The pause between two steps, or once an exercise is learned: what is learned, what it earned, what
 /// comes next.
 pub struct Passed {
@@ -842,6 +1117,9 @@ pub struct Passed {
     pub title: String,
     /// "Bars 1 to 4, slowly."
     pub line: String,
+    pub done: Done,
+    /// Whether anything was counted: without a piano, nothing is.
+    pub counted: bool,
     /// The points of the step, and its longest row.
     pub points: u64,
     pub longest: u32,
@@ -853,7 +1131,7 @@ pub struct Passed {
     pub go_on: &'static str,
     /// "Play the right hand again".
     pub again: String,
-    /// "Stop for today", "Back to your results".
+    /// "Stop for today", "Back to your results", "Change the bars".
     pub stop: &'static str,
 }
 
@@ -907,14 +1185,16 @@ pub fn passed(passed: Passed, on: On<OnPassed>, window: &Window, cx: &App) -> An
     let seal = px(air.pick([40., 54., 76., 92.]));
     let clean = crate::ladder::CLEAN_RUNS;
     let points = format!("+{}", grouped(passed.points));
-    let tiles = [
-        earned(
-            "passed-tries",
+    let done = match passed.done {
+        Done::Clean => (
             tries(clean, &p).into_any_element(),
             format!("{clean} times without a mistake"),
-            air,
-            &p,
         ),
+        Done::Rounds(1) => ("1".into_any_element(), "round".to_owned()),
+        Done::Rounds(count) => (count.to_string().into_any_element(), "rounds".to_owned()),
+    };
+    let tiles = [
+        earned("passed-tries", done.0, done.1, air, &p),
         earned(
             "passed-points",
             points.into_any_element(),
@@ -1026,7 +1306,7 @@ pub fn passed(passed: Passed, on: On<OnPassed>, window: &Window, cx: &App) -> An
                 .flex()
                 .justify_center()
                 .gap(px(14.))
-                .children(tiles),
+                .children(passed.counted.then_some(tiles).into_iter().flatten()),
         )
         .child(div().h(gap))
         .children(next)
@@ -1060,7 +1340,7 @@ mod tests {
         Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
     };
 
-    use super::{OnPassed, Passed, passed};
+    use super::{Done, OnPassed, Passed, passed};
     use crate::doc_page::testing::{SIZES, click_the_last};
     use crate::main_button::testing::one_height;
     use crate::theme;
@@ -1076,6 +1356,8 @@ mod tests {
             let step = Passed {
                 title: "Right hand learned".to_owned(),
                 line: "Bars 1 to 4, slowly.".to_owned(),
+                done: Done::Clean,
+                counted: true,
                 points: 1_200,
                 longest: 24,
                 next: Some((
@@ -1090,6 +1372,8 @@ mod tests {
             let exercise = Passed {
                 title: "Bars 2, 6 and 13 learned".to_owned(),
                 line: "Where you missed the most, at half speed.".to_owned(),
+                done: Done::Clean,
+                counted: true,
                 points: 4_200,
                 longest: 31,
                 next: None,
