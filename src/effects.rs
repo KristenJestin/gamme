@@ -5,7 +5,7 @@
 //! - **Perfect**: the key whitens under a column of light, sparks burst from it (fewer for good
 //!   and late, in their colour), its word pops up and falls back.
 //! - **Held** (`hold.rs`): while a right key is held and earns its bonus, the column of light stays over it,
-//!   fainter, in its hand's colour made lighter, as its note. Still, it asks for no frame of its own.
+//!   fainter, in the colour of its note held. Still, it asks for no frame of its own.
 //! - **Keys in a row**: at each step (10, 25, 50...) a wave runs along the keys from their middle; the
 //!   count is beside the sentence (`play_view.rs`), never over the notes. From the third on, each lights the edge of the keys, more as the row grows.
 //! - **Wrong and missed**: nothing. The key's colour and its word say it (`falling.rs`), and the row's
@@ -599,7 +599,7 @@ pub fn draw(
                 held.key,
                 0.,
                 (high, peak * HELD, life),
-                held_color(held.hand, false),
+                held_color(held.hand, false, inks.ground),
             );
         }
     }
