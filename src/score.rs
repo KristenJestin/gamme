@@ -131,7 +131,7 @@ struct Sign {
 
 /// How many pages keep their shapes: more than the longest piece Gamme publishes has, whose pages are
 /// thus read once.
-const KEPT: usize = 8;
+const KEPT: usize = 1_000;
 
 /// A page: its drawing as text, and its shapes, which weigh far more, while it is one of the [`KEPT`]
 /// read last.

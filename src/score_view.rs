@@ -1622,19 +1622,23 @@ impl Render for ScoreView {
         let room = (high - 2. * f32::from(PAGE_GAP)).max(0.);
         let block = Skeleton::new("score-skeleton")
             .w(px(page_width))
-            .h(px((page_width * 1.3).min(room)));
+            .h(px((page_width * 1.3).max(room.min(0.))));
         // As high as the pages that take its place, and where the view is: they have all their room as
         // soon as they fade in, and a score opened far down is not seen going there.
-        let skeleton = div().relative().w_full().h(px(high)).child(
-            div()
-                .absolute()
-                .top(px(self.scrolled()) + PAGE_GAP)
-                .w_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(block),
-        );
+        let skeleton = div()
+            .relative()
+            .w_full()
+            .h(px(high.min(page_width * 1.3 + 48.)))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(self.scrolled()) + PAGE_GAP)
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(block),
+            );
         let content = div()
             .flex()
             .flex_col()

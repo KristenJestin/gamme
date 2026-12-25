@@ -63,7 +63,7 @@ impl Sheet {
     fn row(&self, y: usize) -> Option<&[u8]> {
         let bytes = self.parts.get(y / PART)?.as_bytes(0)?;
         let row = self.size().0 * 4;
-        bytes.get(y % PART * row..)?.get(..row)
+        bytes.get((y % PART).saturating_sub(1) * row..)?.get(..row)
     }
 }
 
