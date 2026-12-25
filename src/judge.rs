@@ -477,15 +477,32 @@ impl Judge {
         )
     }
 
-    /// What was judged in the rounds counted, the first of them begun at the start of the loop; up to the
-    /// pass `last`, when one is given.
-    pub fn in_rounds(&self, last: Option<u32>) -> impl Iterator<Item = &Judgement> {
+    /// The pass being played.
+    pub fn pass(&self) -> u32 {
+        self.pass
+    }
+
+    /// Whether a pass is one of the rounds counted, the first of them begun at the start of the loop, up
+    /// to the pass `last`.
+    fn is_in_rounds(&self, last: u32) -> impl Fn(u32) -> bool + use<> {
         let first = self.laps.iter().find(|lap| lap.whole && lap.span == 0);
         let first = first.map(|lap| lap.pass);
+        move |pass| first.is_some_and(|first| (first..=last).contains(&pass))
+    }
+
+    /// What was judged in the rounds counted, up to the pass `last`.
+    pub fn in_rounds(&self, last: u32) -> impl Iterator<Item = &Judgement> {
+        let counts = self.is_in_rounds(last);
         let judgements = self.run.judgements.iter();
-        judgements.filter(move |one| {
-            first.is_some_and(|first| one.pass >= first) && last.is_none_or(|last| one.pass <= last)
-        })
+        judgements.filter(move |one| counts(one.pass))
+    }
+
+    /// How many notes of these rounds are still to be struck: the last ones, when the clock stopped as
+    /// the last round ended.
+    pub fn open_in_rounds(&self, last: u32) -> usize {
+        let counts = self.is_in_rounds(last);
+        let open = |owed: &&Owed| !owed.forgiven && counts(owed.pass);
+        self.owed.iter().filter(open).count()
     }
 
     /// The pass that starts, or goes on, at `moment` is one of the loop's.
@@ -1099,9 +1116,19 @@ impl Live {
         self.judge.runs()
     }
 
+    /// The pass being played, as of the last tick.
+    pub fn pass(&self) -> u32 {
+        self.judge.pass()
+    }
+
     /// See [`Judge::in_rounds`].
-    pub fn in_rounds(&self, last: Option<u32>) -> impl Iterator<Item = &Judgement> {
+    pub fn in_rounds(&self, last: u32) -> impl Iterator<Item = &Judgement> {
         self.judge.in_rounds(last)
+    }
+
+    /// See [`Judge::open_in_rounds`].
+    pub fn open_in_rounds(&self, last: u32) -> usize {
+        self.judge.open_in_rounds(last)
     }
 
     /// The pass of the run last played to the end of the loop ([`Judge::played`]).
