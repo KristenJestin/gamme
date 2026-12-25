@@ -16,6 +16,8 @@ mod effects;
 mod effects_preview;
 mod end_page;
 mod engraver;
+#[allow(dead_code, reason = "the play screen tells it what happens (#298)")]
+mod events;
 mod excerpt;
 mod falling;
 mod figures;
@@ -236,9 +238,14 @@ fn update_command(args: Vec<String>) -> std::process::ExitCode {
 fn play(opening: Option<play_screen::Opening>) -> std::process::ExitCode {
     // Before anything replaces the binary.
     let here = update::Here::new();
+    let events = events::Events::start();
+    let shared = events.clone();
     window(None, |window, cx| {
+        cx.set_global(shared);
         cx.new(|cx| screens::Screens::new(opening, here, window, cx))
     });
+    // Before the restart too, which would take its thread away.
+    events.close();
     if let Some(binary) = updates::restart_asked() {
         use std::os::unix::process::CommandExt as _;
         // It returns only when it fails.
