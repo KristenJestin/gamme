@@ -4,6 +4,8 @@
 //!
 //! - **Perfect**: the key whitens under a column of light, sparks burst from it (fewer for good
 //!   and late, in their colour), its word pops up and falls back.
+//! - **Held** (`hold.rs`): while a right key is held and earns its bonus, the column of light stays over it,
+//!   fainter, in its hand's colour made lighter, as its note. Still, it asks for no frame of its own.
 //! - **Keys in a row**: at each step (10, 25, 50...) a wave runs along the keys from their middle; the
 //!   count is beside the sentence (`play_view.rs`), never over the notes. From the third on, each lights the edge of the keys, more as the row grows.
 //! - **Wrong and missed**: nothing. The key's colour and its word say it (`falling.rs`), and the row's
@@ -25,7 +27,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::config;
-use crate::falling::{LIP, Layout, Rect, Shape};
+use crate::falling::{LIP, Layout, Rect, Shape, held_color};
 use crate::flash::{Flash, Flashes, Inks, ROW};
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights};
@@ -73,7 +75,7 @@ impl Strength {
 /// One effect. The settings page once left each out on its own: what was chosen there still holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// Perfect: light on the key.
+    /// Perfect, and any right key held: light on the key.
     Glow,
     /// Perfect, good, late: sparks.
     Burst,
@@ -226,6 +228,11 @@ impl Effects {
             return 0.;
         }
         self.level([0.25, 0.45, 0.65]) * (1. - ms / 90.)
+    }
+
+    /// Whether a note glows while its key is held.
+    pub fn glows(self) -> bool {
+        self.draws(Effect::Glow)
     }
 
     /// How many pixels a key held down stands above its lowest, `ms` after it was struck: it goes
@@ -383,6 +390,9 @@ fn roll(seed: u32, n: u32) -> f32 {
 
 /// [`ROW`] in ms.
 const ROW_MS: f32 = ROW.as_millis() as f32;
+
+/// How bright the light over a key held is, beside that of a perfect's first moment.
+const HELD: f32 = 0.6;
 
 /// How long a key struck moves and puffs, in ms.
 const STRUCK_MS: f32 = 220.;
@@ -575,6 +585,24 @@ pub fn draw(
         let ms = now.saturating_duration_since(at).as_secs_f32() * 1e3;
         brush.wave(effects, ms);
     }
+    // How high the light over a key is, how bright, and how long it lasts.
+    let light = effects.level([(24., 0.35, 160.), (40., 0.5, 220.), (64., 0.65, 280.)]);
+    if effects.glows() {
+        let (high, peak, life) = light;
+        for (n, held) in flashes.held().iter().enumerate() {
+            // One press may hold two notes, a unison: its key has one light.
+            let lit = flashes.held()[..n].iter().any(|it| it.key == held.key);
+            if lit || !layout.keyboard.shows(held.key) {
+                continue;
+            }
+            brush.column(
+                held.key,
+                0.,
+                (high, peak * HELD, life),
+                held_color(held.hand, false),
+            );
+        }
+    }
     for flash in flashes.newest(now) {
         if !layout.keyboard.shows(flash.key) {
             continue;
@@ -583,8 +611,6 @@ pub fn draw(
         match flash.grade {
             Grade::Perfect | Grade::Good | Grade::Late => {
                 if flash.light && effects.draws(Effect::Glow) {
-                    let light =
-                        effects.level([(24., 0.35, 160.), (40., 0.5, 220.), (64., 0.65, 280.)]);
                     brush.column(flash.key, ms, light, inks.get(flash.grade));
                 }
                 if effects.draws(Effect::Burst) {
@@ -614,8 +640,10 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     use crate::flash::FLASH;
+    use crate::hold::Held;
     use crate::judge::{Expected, Judge, Judgement, Moment, Windows};
     use crate::tally::Tally;
+    use crate::timeline::Hand;
 
     const MS: Duration = Duration::from_millis(1);
     const ON: [Strength; 3] = [Strength::Light, Strength::Medium, Strength::Strong];
@@ -694,6 +722,43 @@ mod tests {
                 assert_eq!(off.heat(flash, now), 0.);
                 assert_eq!(off.rise(flash, now), flash.rise(now));
             }
+        }
+    }
+
+    #[test]
+    fn a_key_held_keeps_its_light_until_it_is_let_go_and_none_with_the_effects_off() {
+        let now = Instant::now();
+        let (off, lights) = (Effects::default().switched(false), Lights::default());
+        for strength in ON {
+            let mut flashes = Flashes::default();
+            for (hand, key) in [(Hand::Right, 60), (Hand::Left, 62), (Hand::Right, 200)] {
+                let mut held = flashes.held().to_vec();
+                held.push(Held { note: 0, key, hand });
+                assert!(flashes.hold(held));
+            }
+            // Long after any flash, one for each key there is on the keyboard.
+            let shapes = drawn(Effects::new(strength), &flashes, &lights, now);
+            assert_eq!(shapes.len(), 2, "{strength:?}");
+            assert!(drawn(off, &flashes, &lights, now).is_empty());
+            let without = Effects::new(strength).toggled(Effect::Glow);
+            assert!(drawn(without, &flashes, &lights, now).is_empty());
+            flashes.hold(Vec::new());
+            assert!(drawn(Effects::new(strength), &flashes, &lights, now).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_key_held_for_two_notes_has_one_light() {
+        let mut flashes = Flashes::default();
+        flashes.hold(Vec::from([0, 1].map(|note| Held {
+            note,
+            key: 60,
+            hand: Hand::Right,
+        })));
+        let (now, lights) = (Instant::now(), Lights::default());
+        for strength in ON {
+            let shapes = drawn(Effects::new(strength), &flashes, &lights, now);
+            assert_eq!(shapes.len(), 1, "{strength:?}");
         }
     }
 

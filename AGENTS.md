@@ -145,6 +145,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `judge.rs` | The judge of every note (perfect, good, late, missed, wrong), pure, on the piece's time laid end to end across the loop's passes; `Live` feeds it from the clock, the run's judgements kept in order |
 | `latency.rs` | The latency calibration's clicks and its pure measure, the offset the judge takes away |
 | `tally.rs` | The run's score, combo and accuracy (design §5.2), pure, counted in the piece's order (a miss is said late) |
+| `hold.rs` | How long the right keys are held (design §5.2), pure: up to their notes' written lengths, across a pause and a seam; the bonus is the tally's, the judge knows nothing of it |
 | `stars.rs` | The stars a run earns (design §5.3), pure, from its `Feat` (slowest speed, accuracy, wait, whole piece, aid): for the end of a run and the progress (`progress.rs`) |
 | `sessions.rs` | The practice sessions note by note (#39): the file of each in `$XDG_DATA_HOME/gamme/sessions`, written by a thread of its own as the piece is played (`Recorder`), its format (`docs/sessions.md`), the past sessions of a piece summed up by day, bar and hand, erasing them, the room they take; `transport.rs` tells it what is played |
 | `progress.rs` | What a piece's runs earned (design §5.4): stars (never lowered), best score per speed, the last 200 runs, the ladder's steps passed and the best results on the notes per passage, one file per piece in `$XDG_STATE_HOME/gamme/progress`, read leniently and written atomically; the home screen's stars, the end's "New best" |

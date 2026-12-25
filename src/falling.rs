@@ -772,6 +772,25 @@ fn judged(flashes: &Flashes, index: usize, due: f64, again: bool, now: Instant) 
     (!again || due <= early).then_some(found)
 }
 
+/// How whole a note shows, at least, while its key is held.
+const HELD: f32 = 0.6;
+
+/// How much of white a note held takes.
+const HELD_LIGHT: f32 = 0.4;
+
+/// The colour of what glows for a key held: its hand's, made lighter. That of its judgement would put the
+/// left hand's out: the two make a grey.
+pub fn held_color(hand: Hand, black: bool) -> Hsla {
+    mix(Look::hand(hand, black), hex(0xFFFFFF), HELD_LIGHT)
+}
+
+/// Whether the key of the note at `index`, due in `due` ms, is held (`hold.rs`). Where the bars come back
+/// (`again`), the note still to come is not the one held.
+fn glowing(flashes: &Flashes, index: usize, due: f64, again: bool) -> bool {
+    let held = flashes.held().iter().any(|held| held.note == index);
+    held && (!again || due <= EARLY_MS)
+}
+
 /// Something said beside a key.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bubble {
@@ -1957,24 +1976,30 @@ fn paint(
     }
     let again = stretches.len() > 1;
     let flash_on = |index: usize, note: &Note| judged(shown.flashes, index, due(note), again, now);
-    // A note's colour, its judgement flashing on it while it is near the keys.
+    let glows = |index: usize, note: &Note| {
+        effects.glows() && glowing(shown.flashes, index, due(note), again)
+    };
+    // A note's colour, lighter while it is held, its judgement flashing on it while it is near the keys.
     let color_of = |index: usize, note: &Note| {
-        let color = Look::hand(note.hand, is_black(note.key));
+        let color = match glows(index, note) {
+            true => held_color(note.hand, is_black(note.key)),
+            false => Look::hand(note.hand, is_black(note.key)),
+        };
         match flash_on(index, note) {
             Some(f) => mix(color, look.inks.get(f.grade), flash::TINT * f.strength(now)),
             None => color,
         }
     };
-    // How a note shows: whole as its judgement flashes on it.
+    // How a note shows: whole as its judgement flashes on it, and nearly while it is held.
     let shows = |index: usize, note: &Note| {
         let due = due(note);
         let mut shows = aid::shows(shown.strength, due, LOOKAHEAD_MS);
         shows.color *= closing.share(due);
-        if shows.cover > 0.
-            && let Some(f) = flash_on(index, note)
-        {
-            shows.color = shows.color.max(f.strength(now));
-            shows.cover = shows.cover.max(f.strength(now));
+        if shows.cover > 0. {
+            let flash = flash_on(index, note).map_or(0., |f| f.strength(now));
+            let strength = flash.max(if glows(index, note) { HELD } else { 0. });
+            shows.color = shows.color.max(strength);
+            shows.cover = shows.cover.max(strength);
         }
         if quiet(note) {
             shows.color *= QUIET;
@@ -3090,8 +3115,9 @@ mod tests {
         HandsOver, KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look,
         NAME_LIT, NAME_TEXT, PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST,
         Said, Seam, Stretch, TIPS, WRITTEN, Worked, Written, bars_on, beam_fill, faded, faded_over,
-        falling, hand_fill, judged, key_fill, lit_from_above, note_fill, notes_on, outline,
-        part_of, quiet_fill, unrolled, word_place, word_tall, word_under,
+        falling, glowing, hand_fill, held_color, judged, key_fill, lit_from_above, note_fill,
+        notes_on, outline, part_of, quiet_fill, unrolled, word_place, word_tall, word_under,
+        work_done,
     };
     use crate::aid;
     use crate::clock::{Clock, Spans};
@@ -3099,6 +3125,7 @@ mod tests {
     use crate::engraver::Engraver;
     use crate::flash::{self, FLASH, Flashes};
     use crate::hand_view;
+    use crate::hold::Held;
     use crate::judge::{Grade, Judgement, Live};
     use crate::keyboard::{Keyboard, Lights, is_black};
     use crate::midi_in::{MidiIn, Played};
@@ -3730,12 +3757,164 @@ mod tests {
         }
     }
 
+    #[gpui_kit::test]
+    fn a_note_glows_while_its_key_is_held_and_not_with_the_effects_off(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let notes = vec![note(60, 0., 2_000.), note(64, 0., 2_000.)];
+        let (view, cx) = cx.add_window_view(|_, _| Weaker {
+            piece: Arc::new(Timeline::new(notes, vec![0.], 2_000.)),
+            position: 1_000.,
+            strength: aid::FULL,
+            lights: Lights::default(),
+            flashes: Flashes::default(),
+            now: Instant::now(),
+        });
+        cx.simulate_resize(size(px(580.), px(400.)));
+        let mut glows = |strength, held: Vec<Held>| {
+            cx.update(|_, cx| cx.set_global(Effects::new(strength)));
+            view.update(cx, |view, cx| {
+                view.flashes.hold(held);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let lit = note_fill(held_color(Hand::Right, false));
+            painted(cx).iter().filter(|(_, fill)| *fill == lit).count()
+        };
+        let held = Held {
+            note: 0,
+            key: 60,
+            hand: Hand::Right,
+        };
+        assert_eq!(glows(Strength::Medium, Vec::new()), 0);
+        assert_eq!(glows(Strength::Medium, vec![held]), 1, "it alone");
+        assert_eq!(glows(Strength::Off, vec![held]), 0);
+        assert_eq!(glows(Strength::Medium, Vec::new()), 0, "let go");
+    }
+
+    #[gpui_kit::test]
+    fn a_note_held_is_brighter_and_still_of_its_hand_in_both_themes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+            cx.set_global(Effects::new(Strength::Medium));
+        });
+        // A white key and a black one in each hand.
+        let of = |hand, key| Note {
+            hand,
+            ..note(key, 0., 2_000.)
+        };
+        let notes = [
+            (Hand::Left, 48),
+            (Hand::Left, 49),
+            (Hand::Right, 64),
+            (Hand::Right, 66),
+        ];
+        let notes = notes.map(|(hand, key)| of(hand, key)).to_vec();
+        let piece = Arc::new(Timeline::new(notes, vec![0.], 2_000.));
+        let (view, cx) = cx.add_window_view(|_, _| Weaker {
+            piece: piece.clone(),
+            position: 1_000.,
+            strength: aid::FULL,
+            lights: Lights::default(),
+            flashes: Flashes::default(),
+            now: Instant::now(),
+        });
+        cx.simulate_resize(size(px(580.), px(400.)));
+        let brightness = |color: Hsla| contrast(color, hex(0x000000));
+        for shade in [Shade::Dark, Shade::Light] {
+            cx.update(|_, cx| {
+                let source = Source::Theme(theme::ID.into());
+                appear(Appearance { source, shade }, cx);
+            });
+            cx.executor().advance_clock(Duration::from_secs(1));
+            for (index, note) in piece.notes().iter().enumerate() {
+                let (hand, black) = (note.hand, is_black(note.key));
+                let mut painted_in = |held: Vec<Held>, color: Hsla| {
+                    view.update(cx, |view, cx| {
+                        view.flashes.hold(held);
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    let fill = note_fill(color);
+                    painted(cx).iter().filter(|quad| quad.1 == fill).count()
+                };
+                let held = Held {
+                    note: index,
+                    key: note.key,
+                    hand,
+                };
+                let (rests, glows) = (Look::hand(hand, black), held_color(hand, black));
+                let at = format!("the key {} in {shade:?}", note.key);
+                assert_eq!(painted_in(Vec::new(), rests), 1, "{at}");
+                assert_eq!(painted_in(vec![held], rests), 0, "{at}");
+                assert_eq!(painted_in(vec![held], glows), 1, "{at}");
+                let brighter = brightness(glows) / brightness(rests);
+                assert!(brighter > 1.2, "{at} is {brighter} times as bright");
+                assert!((glows.h - rests.h).abs() < 0.02, "{at} has another hue");
+                assert!(glows.s > 0.33, "{at} is grey");
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_note_that_glows_has_no_finger_s_place_looked_for_again(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+            cx.set_global(Effects::new(Strength::Medium));
+        });
+        let (piece, keyboard, canvas) = (two_hands(), Keyboard::fit(48, 83), CANVASES[1]);
+        let (key, position) = (piece.notes()[0].key, 500.);
+        let guide = with_hands(&piece, keyboard, canvas, Playing::Both, position, false);
+        let (view, cx) = cx.add_window_view(|_, _| Guided {
+            piece: Arc::new(piece),
+            keyboard,
+            position,
+            lights: Lights::default(),
+            flashes: Flashes::default(),
+            guide,
+        });
+        cx.simulate_resize(size(px(canvas.0), px(canvas.1)));
+        assert!(work_done().fingers > 0);
+        let before = painted(cx);
+        view.update(cx, |view, cx| {
+            view.flashes.hold(vec![Held {
+                note: 0,
+                key,
+                hand: Hand::Left,
+            }]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(painted(cx) != before, "it glows");
+        let work = work_done();
+        assert!(work.paints > 0);
+        assert_eq!(work.fingers, 0);
+    }
+
+    #[test]
+    fn a_note_that_comes_back_does_not_glow_for_the_one_held() {
+        let mut flashes = Flashes::default();
+        flashes.hold(vec![Held {
+            note: 3,
+            key: 60,
+            hand: Hand::Right,
+        }]);
+        let glows = |index, due, again| glowing(&flashes, index, due, again);
+        assert!(glows(3, -900., true) && glows(3, 40., true));
+        assert!(!glows(3, 1_500., true) && !glows(4, 0., true));
+    }
+
     /// A piece held at a moment, with a guide.
     struct Guided {
         piece: Arc<Timeline>,
         keyboard: Keyboard,
         position: f64,
         lights: Lights,
+        flashes: Flashes,
         guide: Guide,
     }
 
@@ -3748,7 +3927,7 @@ mod tests {
                 self.position,
                 aid::FULL,
                 self.lights.clone(),
-                Flashes::default(),
+                self.flashes.clone(),
                 Instant::now(),
                 self.guide.clone(),
                 &p,
@@ -3812,6 +3991,7 @@ mod tests {
             keyboard,
             position,
             lights,
+            flashes: Flashes::default(),
             guide: Guide::default(),
         });
         cx.simulate_resize(size(px(wide), px(tall)));

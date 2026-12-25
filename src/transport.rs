@@ -16,7 +16,8 @@
 //! It holds the judge of the run too (`judge.rs`): each key from MIDI in goes to it with the
 //! instant it arrived, and each tick tells it time moved on. Hands changed, the run starts again.
 //! What the judge says is counted (`tally.rs`), the guide's steps one after the other,
-//! and flashed (`flash.rs`: drawn by the play screen on the notes and the keys).
+//! and flashed (`flash.rs`: drawn by the play screen on the notes and the keys). How long the right keys
+//! are held is followed here too (`hold.rs`): it adds a bonus to what is counted, and tells the judge nothing.
 //!
 //! When a run ends at the end of the piece, its end (`run_end.rs`) is made here, for the play
 //! screen to show over the piece (and to keep with it: [`Ended`]): what it says, its stars, its
@@ -48,10 +49,11 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
-use crate::clock::{Spans, Wait, one_wrap};
+use crate::clock::{Clock, Spans, Wait, one_wrap};
 use crate::coach::Drive;
 use crate::daily;
 use crate::flash::{self, Flashes};
+use crate::hold::{self, Holds};
 use crate::judge::{Grade, Judgement, Live, PlayedBy};
 use crate::midi_in::{MidiIn, Played};
 use crate::passage_change::{Change, Watch};
@@ -111,6 +113,8 @@ pub struct Transport {
     part_pass: Option<u32>,
     /// What the judge said, counted.
     tally: Tally,
+    /// The right keys still down.
+    holds: Holds,
     /// The judge's run the tally counts, and whether it is one of the guide's.
     tally_run: u64,
     tally_guided: bool,
@@ -170,8 +174,8 @@ pub fn unwritten(cx: &App) -> Vec<async_channel::Receiver<()>> {
 }
 
 /// A run ended and its end was made: said once, for the play screen to keep it with the piece
-/// (`progress.rs`).
-pub struct Ended(pub Summary);
+/// (`progress.rs`), as the recorder says it.
+pub struct Ended(pub Summary, pub sessions::Over);
 
 impl EventEmitter<Choice> for Transport {}
 impl EventEmitter<Ended> for Transport {}
@@ -257,6 +261,7 @@ impl Transport {
             judges: 0,
             part_pass: None,
             tally: Tally::default(),
+            holds: Holds::default(),
             tally_run: 0,
             tally_guided: false,
             banked: Counted::default(),
@@ -847,7 +852,7 @@ impl Transport {
         if self.end.as_ref().is_some_and(|end| end.run == run) || judge.run().is_empty() {
             return false;
         }
-        let summary = Summary::of(
+        let mut summary = Summary::of(
             judge.run().judgements(),
             judge.owed(),
             judge.both(),
@@ -856,7 +861,12 @@ impl Transport {
             &REWORK_SPEEDS,
         )
         .judged_in(judge.run());
-        cx.emit(Ended(summary.clone()));
+        // The judge knows nothing of it.
+        summary.standing.bonus = self.tally.standing().bonus;
+        // Before the next run, or another judge.
+        let recorder = self.recorder.as_mut();
+        let over = recorder.map_or_else(sessions::Over::unrecorded, Recorder::run_over);
+        cx.emit(Ended(summary.clone(), over));
         self.end = Some(End {
             summary,
             run,
@@ -1009,13 +1019,14 @@ impl Transport {
         &self.flashes
     }
 
-    /// Counts, records and flashes what the judge said since the last time, the key just `struck` if
-    /// one was; whether it said anything.
+    /// Counts, records and flashes what the judge said since the last time, the key just `struck`, or let
+    /// go, if one was; whether it said anything, or the keys held changed what is shown.
     fn catch_up(&mut self, struck: Option<Played>) -> bool {
         let run = self.judge.as_ref().map_or(self.tally_run, Live::runs);
         if run != self.tally_run {
             self.bank();
             self.tally_run = run;
+            self.holds = Holds::default();
         }
         let Some(judge) = &self.judge else {
             return false;
@@ -1033,12 +1044,50 @@ impl Transport {
                 recorder.judged(judgement, early, judge.runs(), hand, struck);
             }
         }
+        if let Some(played) = struck {
+            let now = hold_now(&self.player.clock);
+            if played.velocity == 0 {
+                self.holds.look(now);
+                self.holds.let_go(played.key, played.at);
+            }
+            let notes = self.player.timeline.notes();
+            for (judged, judgement) in (said.len() - new.len()..).zip(new) {
+                let right = !matches!(judgement.grade, Grade::Missed | Grade::Wrong);
+                let note = judgement.note.filter(|_| right);
+                let Some((note, of)) = note.and_then(|at| Some((at, notes.get(at)?))) else {
+                    continue;
+                };
+                let held = hold::Struck {
+                    judged,
+                    key: judgement.key,
+                    note,
+                    hand: of.hand,
+                    length_ms: of.off_ms - of.on_ms,
+                };
+                self.holds.start(held, played.at, now);
+            }
+        }
         let now = Instant::now();
         let mut flashes = self.flashes.borrow_mut();
         for judgement in new {
             flashes.add(judgement, now);
         }
-        !new.is_empty()
+        drop(flashes);
+        !new.is_empty() | self.count_the_held()
+    }
+
+    /// Counts what the keys held earn, and has their notes glow while the piece plays. Whether either
+    /// changed.
+    fn count_the_held(&mut self) -> bool {
+        let before = self.tally.standing().bonus;
+        let mut held = Vec::new();
+        if !self.holds.is_empty() {
+            let now = hold_now(&self.player.clock);
+            self.holds.look(now);
+            self.tally.hold(self.holds.tell());
+            held.extend(self.holds.held().filter(|_| now.playing));
+        }
+        self.flashes.borrow_mut().hold(held) | (self.tally.standing().bonus != before)
     }
 
     pub fn player(&self) -> &Player {
@@ -1247,6 +1296,8 @@ impl Transport {
         self.heard = None;
         self.judges += 1;
         self.tally = Tally::default();
+        self.holds = Holds::default();
+        self.flashes.borrow_mut().hold(Vec::new());
         self.rounds = None;
         self.count = self.new_count();
         self.aided_run = 0;
@@ -1409,6 +1460,21 @@ fn bar_of(player: &Player) -> usize {
     player.timeline.measure_at(placed.published_ms)
 }
 
+/// `clock` as the keys held are told it.
+fn hold_now(clock: &Clock) -> hold::Now {
+    let at = clock.now();
+    #[cfg(test)]
+    let at = testing::held_until(at);
+    let snapshot = clock.snapshot();
+    hold::Now {
+        at,
+        playing: snapshot.playing,
+        ms: clock.position_ms(),
+        speed: snapshot.speed.factor(),
+        seeks: snapshot.seeks,
+    }
+}
+
 /// Whether a passage has the bar `at`.
 fn holds((first, last): (usize, usize), at: usize) -> bool {
     (first..=last).contains(&at)
@@ -1418,6 +1484,8 @@ fn holds((first, last): (usize, usize), at: usize) -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counted {
     pub points: u64,
+    /// What the keys held earned, which is not in the points: no best score has it.
+    pub bonus: u64,
     /// The right keys in a row now, and the longest row.
     pub row: u32,
     pub longest: u32,
@@ -1443,6 +1511,7 @@ impl Transport {
         let standing = self.tally.standing();
         Counted {
             points: self.banked.points + standing.score,
+            bonus: self.banked.bonus + standing.bonus,
             row: standing.combo,
             longest: self.banked.longest.max(standing.best_combo),
         }
@@ -1477,6 +1546,7 @@ impl Transport {
         }
         let standing = self.tally.standing();
         self.banked.points += standing.score;
+        self.banked.bonus += standing.bonus;
         self.banked.longest = self.banked.longest.max(standing.best_combo);
     }
 
@@ -1558,6 +1628,32 @@ fn sound_text(
     }
 }
 
+/// The time the keys are held, as a test moves it: the clock's own stands still there.
+#[cfg(test)]
+pub mod testing {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        static HELD_FOR: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    }
+
+    /// `now`, the keys held so far.
+    pub fn held_until(now: Instant) -> Instant {
+        now + HELD_FOR.get()
+    }
+
+    /// No key is held yet: a test before this one may have run on the same thread.
+    pub fn hold_nothing() {
+        HELD_FOR.set(Duration::ZERO);
+    }
+
+    /// The keys down are held `ms` more.
+    pub fn hold_for(ms: u64) {
+        HELD_FOR.set(HELD_FOR.get() + Duration::from_millis(ms));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
@@ -1576,7 +1672,9 @@ mod tests {
         size,
     };
 
-    use super::{Counted, Ended, REFRESH, REWORK_SPEEDS, Sound, Stage, Transport, sound_text};
+    use super::{
+        Counted, Ended, REFRESH, REWORK_SPEEDS, Sound, Stage, Transport, sound_text, testing,
+    };
     use crate::clock::Clock;
     use crate::coach::Drive;
     use crate::judge::Grade;
@@ -1612,6 +1710,194 @@ mod tests {
         if let Some(clock) = clock {
             clock();
         }
+    }
+
+    /// The keys down are held `ms` more, and the transport looks.
+    fn hold_for(t: &mut Transport, ms: u64, cx: &mut Context<Transport>) {
+        testing::hold_for(ms);
+        t.look(cx);
+    }
+
+    /// `key` let go once held so far.
+    fn let_go(t: &mut Transport, key: u8, cx: &mut Context<Transport>) {
+        let at = testing::held_until(t.player.clock.now());
+        let velocity = 0;
+        t.key(Played { key, velocity, at }, cx);
+    }
+
+    /// A piece of two notes of 1 s, the first at 0 and the second at 2 s, 4 s long, playing; the first
+    /// key just struck.
+    fn holding(cx: &mut TestAppContext) -> (Entity<Transport>, &mut VisualTestContext) {
+        let note = |key, on_ms| Note {
+            key,
+            velocity: 80,
+            on_ms,
+            off_ms: on_ms + 1_000.,
+            hand: Hand::Right,
+            part: 0,
+            measure: (on_ms / 2_000.) as u32,
+            element: None,
+        };
+        testing::hold_nothing();
+        let notes = vec![note(60, 0.), note(62, 2_000.)];
+        let timeline = Timeline::new(notes, vec![0., 2_000.], 4_000.);
+        let (view, cx) = transport_playing(cx, Arc::new(Nothing), timeline);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            clock.play();
+            t.look(cx);
+            t.key(struck(&clock, 60), cx);
+            assert_eq!(glowing(t), [60]);
+        });
+        (view, cx)
+    }
+
+    /// The keys whose notes glow.
+    fn glowing(t: &Transport) -> Vec<u8> {
+        let flashes = t.flashes.borrow();
+        flashes.held().iter().map(|held| held.key).collect()
+    }
+
+    #[gpui_kit::test]
+    fn a_key_held_raises_the_bonus_to_half_its_press_and_nothing_else(cx: &mut TestAppContext) {
+        let (view, cx) = holding(cx);
+        view.update(cx, |t, cx| {
+            let press = t.earned();
+            assert_eq!((press.points, press.bonus), (100, 0));
+            for (bonus, glows) in [(25, 1), (50, 0), (50, 0)] {
+                hold_for(t, 500, cx);
+                assert_eq!(t.earned(), Counted { bonus, ..press });
+                assert_eq!(glowing(t).len(), glows, "at {bonus}");
+            }
+            assert_eq!(
+                t.judged().unwrap().1.len(),
+                1,
+                "the judge says nothing of it"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_key_let_go_early_is_no_mistake(cx: &mut TestAppContext) {
+        let (view, cx) = holding(cx);
+        view.update(cx, |t, cx| {
+            let press = t.earned();
+            hold_for(t, 500, cx);
+            let_go(t, 60, cx);
+            assert!(glowing(t).is_empty());
+            hold_for(t, 500, cx);
+            assert_eq!(t.earned(), Counted { bonus: 25, ..press });
+            assert_eq!(t.judged().unwrap().1.len(), 1);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_key_held_while_the_music_waits_earns_by_the_time_it_is_held(cx: &mut TestAppContext) {
+        let (view, cx) = holding(cx);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            clock.advance(&clock.snapshot(), 1_000_000);
+            let_go(t, 60, cx);
+            t.set_wait(true, cx);
+            // To the second note, where the music stands.
+            clock.advance(&clock.snapshot(), 2_000_000);
+            let before = t.earned().bonus;
+            assert!(clock.held());
+            t.key(struck(&clock, 62), cx);
+            assert_eq!(glowing(t), [62]);
+            let stands = clock.position_ms();
+            hold_for(t, 500, cx);
+            assert_eq!(clock.position_ms(), stands);
+            // Second in the row, under the wait: 100 for the press.
+            assert_eq!(t.earned().bonus - before, 25);
+            hold_for(t, 2_000, cx);
+            assert_eq!(t.earned().bonus - before, 50);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_bonus_goes_from_a_step_of_the_guide_to_the_next(cx: &mut TestAppContext) {
+        let (view, cx) = holding(cx);
+        view.update(cx, |t, cx| {
+            for (playing, points, bonus) in [(Playing::Right, 100, 25), (Playing::Both, 200, 50)] {
+                testing::hold_nothing();
+                let drive = Drive {
+                    measures: 0..1,
+                    step: Step {
+                        playing,
+                        speed: 100,
+                        wait: false,
+                    },
+                };
+                t.drive(&drive, cx);
+                let clock = t.player.clock.clone();
+                t.key(struck(&clock, 60), cx);
+                assert_eq!(glowing(t), [60]);
+                hold_for(t, 500, cx);
+                let_go(t, 60, cx);
+                let earned = t.earned();
+                assert_eq!(
+                    (earned.points, earned.bonus),
+                    (points, bonus),
+                    "{playing:?}"
+                );
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_pause_stops_the_glow_and_the_bonus_until_the_piece_goes_on(cx: &mut TestAppContext) {
+        let (view, cx) = holding(cx);
+        view.update(cx, |t, cx| {
+            hold_for(t, 250, cx);
+            let before = t.earned();
+            t.player.clock.pause();
+            hold_for(t, 5_000, cx);
+            assert_eq!((t.earned(), glowing(t)), (before, vec![]));
+            t.player.clock.play();
+            hold_for(t, 0, cx);
+            hold_for(t, 250, cx);
+            assert_eq!((t.earned().bonus, glowing(t)), (25, vec![60]));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_piano_unplugged_while_a_key_is_held_leaves_nothing_held(cx: &mut TestAppContext) {
+        let (view, cx) = holding(cx);
+        view.update(cx, |t, cx| {
+            hold_for(t, 250, cx);
+            t.keyboard_changed(false, cx);
+            assert!(glowing(t).is_empty() && t.holds.is_empty());
+            // Its keys are let go as it goes: said late, that is for nothing.
+            let_go(t, 60, cx);
+            t.keyboard_changed(true, cx);
+            t.player.clock.play();
+            hold_for(t, 0, cx);
+            hold_for(t, 500, cx);
+            assert_eq!((t.earned().bonus, glowing(t)), (0, vec![]));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_end_has_the_bonus_apart_from_the_score_it_keeps(cx: &mut TestAppContext) {
+        let (view, cx) = holding(cx);
+        view.update(cx, |t, cx| {
+            hold_for(t, 1_000, cx);
+            let clock = t.player.clock.clone();
+            clock.advance(&clock.snapshot(), 2_000_000);
+            t.look(cx);
+            clock.advance(&clock.snapshot(), 2_000_000);
+            t.look(cx);
+            let summary = t.end().expect("the piece has ended").0.clone();
+            assert_eq!((summary.standing.score, summary.standing.bonus), (100, 50));
+            // The rest, the stars and the hardest bars among it, is what the judgements alone say.
+            let run = t.judge.as_ref().unwrap().run();
+            let alone = Summary::of(run.judgements(), 2, true, t.aided, true, &REWORK_SPEEDS);
+            let mut without = summary.clone();
+            without.standing.bonus = 0;
+            assert_eq!(without, alone.judged_in(run));
+            assert_eq!(Run::of(&summary, 0).score, 100, "what is kept");
+        });
     }
 
     /// No sound and no download: these tests move the clock themselves.

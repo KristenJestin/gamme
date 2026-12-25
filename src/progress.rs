@@ -28,8 +28,20 @@
 //!     first time. Never lowered, and as the ladder for a version that does not know it. It is no run,
 //!     and no star. What is there in another shape, a later version's (the whole of it, a passage's
 //!     or a hand's), stays as it was: a warm-up whose place it has is not kept
-//!     ([`Store::keep_readings`]). Two whole numbers that cannot be a result, for one of those
+//!     ([`Store::keep_readings_at`]). Two whole numbers that cannot be a result, for one of those
 //!     hands, are no other shape but damage: what cannot be read.
+//!   - `times` is when each step was passed, `{"steps": {"1-4": {"0": 1767200000000}}}`, and each best
+//!     warm-up set, `{"reading": {"1-4": {"right": [7, 8, 1767200000000]}}}`, in ms since the epoch. A
+//!     best says its result again: an older version that keeps a better one leaves the time as it was,
+//!     which is then not that of the best there is. What was kept without its time has none there.
+//!   - `ways` is how the runs were played, each found by its `at`, `speed` and `score`: `{"at":
+//!     1767200000, "speed": 50, "score": 2300, "hands": "both", "bars": [[1, 32], "32a"]}`, the bars
+//!     something was judged in, as the score prints them, numbers that follow each other by the first
+//!     and the last. One goes with its run. Its session is not here: the session says it
+//!     (`sessions.rs`), and may be erased.
+//!   - Both are apart from what they tell of, for a version that does not know them: it writes them back
+//!     as they were, where a key added to a run would be lost. In another shape, they say nothing and
+//!     stay so.
 //! - **A change** reads the file, applies the run or the steps and writes it again, one at a time
 //!   whatever the process (`Store::change`): it holds a lock (`flock`) on the progress folder
 //!   itself, so no lock file is ever left, and the system frees it when its process dies. Reading
@@ -55,11 +67,12 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, Once};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
+use crate::practice::Playing;
 use crate::run_end::Summary;
 use crate::{config, library, paths, stars};
 
@@ -130,6 +143,70 @@ impl Run {
     }
 }
 
+/// How a run was played.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct How {
+    pub hands: Playing,
+    /// The bars something was judged in, as the player sees them, each once, in the order of the piece.
+    pub bars: Vec<String>,
+}
+
+/// The most bars a run is read to have: a damaged file may say any number.
+const MOST_BARS: usize = 10_000;
+
+impl How {
+    fn parse(way: &Value) -> Option<Self> {
+        let mut bars = Vec::new();
+        for bar in way.get("bars")?.as_array()? {
+            if let Some(bar) = bar.as_str() {
+                bars.push(bar.to_owned());
+                continue;
+            }
+            let (first, last): (u32, u32) = serde_json::from_value(bar.clone()).ok()?;
+            if last < first || (last - first) as usize >= MOST_BARS - bars.len().min(MOST_BARS) {
+                return None;
+            }
+            bars.extend((first..=last).map(|bar| bar.to_string()));
+        }
+        let hands = serde_json::from_value(way.get("hands")?.clone()).ok()?;
+        Some(Self { hands, bars })
+    }
+
+    /// The bars as they are kept: a piece may have hundreds, and each of its runs most of them.
+    fn packed(&self) -> Vec<Value> {
+        let mut packed = Vec::new();
+        let mut span: Option<(u32, u32)> = None;
+        for bar in &self.bars {
+            let number = bar.parse::<u32>().ok();
+            let number = number.filter(|number| number.to_string() == *bar);
+            if let (Some(number), Some((_, last))) = (number, &mut span)
+                && last.checked_add(1) == Some(number)
+            {
+                *last = number;
+                continue;
+            }
+            packed.extend(span.take().map(|span| json!(span)));
+            match number {
+                Some(number) => span = Some((number, number)),
+                None => packed.push(json!(bar)),
+            }
+        }
+        packed.extend(span.map(|span| json!(span)));
+        packed
+    }
+}
+
+/// Whether `way`, one of `ways`, may be that of `run`.
+fn is_of(way: &Value, run: &Run) -> bool {
+    let of = [
+        ("at", run.at),
+        ("speed", run.speed.into()),
+        ("score", run.score),
+    ];
+    of.iter()
+        .all(|(key, value)| way.get(key).and_then(Value::as_u64) == Some(*value))
+}
+
 /// What a run did to the progress it was added to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -184,7 +261,14 @@ impl Best {
     }
 }
 
+/// Now, in ms since the epoch.
+pub fn now_ms() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as u64)
+}
+
 /// The warm-ups to keep, by the passage's id and the hand read.
+#[cfg(test)]
 pub type Readings = BTreeMap<(String, &'static str), Best>;
 
 /// What a warm-up did to what was kept.
@@ -430,6 +514,107 @@ impl Progress {
             file.insert("reading".into(), reading);
         }
         serde_json::to_vec_pretty(&Value::Object(file))
+    }
+
+    /// What is kept beside the rest at `path`, in the objects there.
+    fn aside(&self, path: [&str; 4]) -> Option<&Value> {
+        let [first, path @ ..] = path;
+        let first = self.held.extra.get(first)?;
+        path.iter().try_fold(first, |place, key| place.get(key))
+    }
+
+    /// Puts `value` at `path`, nothing in the place of what is there when there is none. Where another
+    /// version has something else on the way, it stays and nothing is kept.
+    fn keep_aside(&mut self, path: [&str; 4], value: Option<Value>) {
+        if value.is_none() && self.aside(path).is_none() {
+            return;
+        }
+        let [on_the_way @ .., last] = path;
+        let mut place = &mut self.held.extra;
+        for key in on_the_way {
+            let next = place.entry(key).or_insert_with(|| Map::new().into());
+            let Value::Object(next) = next else {
+                return;
+            };
+            place = next;
+        }
+        place.insert(last.to_owned(), value.unwrap_or(Value::Null));
+    }
+
+    /// When `step` of `passage` was passed, in ms since the epoch; none when it was not kept.
+    pub fn step_at(&self, passage: &str, step: u32) -> Option<u64> {
+        self.aside(["times", "steps", passage, &step.to_string()])?
+            .as_u64()
+    }
+
+    /// When the best warm-up of `passage` with `hand` was set, in ms since the epoch; none when it was not
+    /// kept.
+    pub fn reading_at(&self, passage: &str, hand: &str) -> Option<u64> {
+        let best = self.reading.get(passage)?.get(hand)?;
+        let kept = self.aside(["times", "reading", passage, hand])?;
+        let (right, of, at): (u32, u32, u64) = serde_json::from_value(kept.clone()).ok()?;
+        (Best { right, of } == *best).then_some(at)
+    }
+
+    /// How the run at `index` of the history was played; none when it was not kept.
+    pub fn how(&self, index: usize) -> Option<How> {
+        let run = self.history.get(index)?;
+        let is_same =
+            |other: &&Run| (other.at, other.speed, other.score) == (run.at, run.speed, run.score);
+        let ways = self.held.extra.get("ways")?.as_array()?;
+        let ways: Vec<&Value> = ways.iter().filter(|way| is_of(way, run)).collect();
+        // Of two runs no one could tell apart, only when each has its own.
+        if ways.len() != self.history.iter().filter(is_same).count() {
+            return None;
+        }
+        let before = self.history[..index].iter().filter(is_same).count();
+        How::parse(ways[before])
+    }
+
+    /// [`Progress::add`], with how the run was played when that is known.
+    fn add_played(&mut self, run: Run, how: Option<&How>) -> Outcome {
+        let way = how.map(|how| {
+            json!({
+                "at": run.at, "speed": run.speed, "score": run.score,
+                "hands": how.hands, "bars": how.packed(),
+            })
+        });
+        let outcome = self.add(run);
+        if let Some(way) = way {
+            let ways = self.held.extra.entry("ways");
+            if let Value::Array(ways) = ways.or_insert_with(|| json!([])) {
+                ways.push(way);
+                // Those of the runs that are gone.
+                ways.retain(|way| {
+                    way.get("at").is_none() || self.history.iter().any(|run| is_of(way, run))
+                });
+            }
+        }
+        outcome
+    }
+
+    /// [`Progress::pass_step`], `at` a moment in ms since the epoch when it is known. A step passed
+    /// before stays as it was, without a time if it had none.
+    fn pass_step_at(&mut self, passage: &str, step: u32, at: Option<u64>) {
+        let passed = self.ladder.get(passage);
+        if passed.is_none_or(|passed| !passed.contains(&step)) {
+            self.pass_step(passage, step);
+            let path = ["times", "steps", passage, &step.to_string()];
+            self.keep_aside(path, at.map(Value::from));
+        }
+    }
+
+    /// [`Progress::read`], `at` a moment in ms since the epoch when it is known: that of the best there is
+    /// now, when it is this one.
+    fn read_at(&mut self, passage: &str, hand: &str, read: Best, at: Option<u64>) -> BestKept {
+        let hands = self.reading.get(passage);
+        let before = hands.and_then(|hands| hands.get(hand)).copied();
+        let kept = self.read(passage, hand, read);
+        if before != Some(kept.best) {
+            let at = at.map(|at| json!([read.right, read.of, at]));
+            self.keep_aside(["times", "reading", passage, hand], at);
+        }
+        kept
     }
 
     /// `step` of `passage` is passed, with those that were.
@@ -709,41 +894,72 @@ impl Store {
             .collect()
     }
 
-    /// Adds a run to a piece's progress and keeps it: what it did to the progress as the file had
-    /// it then, whichever process wrote it. Blocking.
+    /// [`Store::record_played`], how it was played being unknown.
+    #[cfg(test)]
     pub fn record(&self, id: &str, run: Run) -> io::Result<Outcome> {
-        self.change(id, |progress| progress.add(run))
+        self.record_played(id, run, None)
     }
 
-    /// Keeps that these steps, each of its passage, are passed, with those kept before. Blocking.
+    /// Adds a run to a piece's progress and keeps it, with how it was played when that is known: what it
+    /// did to the progress as the file had it then, whichever process wrote it. Blocking.
+    pub fn record_played(&self, id: &str, run: Run, how: Option<&How>) -> io::Result<Outcome> {
+        self.change(id, |progress| progress.add_played(run, how))
+    }
+
+    /// [`Store::pass_steps_at`], no time being known.
+    #[cfg(test)]
     pub fn pass_steps(&self, id: &str, steps: &BTreeSet<(String, u32)>) -> io::Result<()> {
+        self.pass_steps_at(id, steps.iter().map(|step| (step, None)))
+    }
+
+    /// Keeps that these steps, each of its passage, are passed, with those kept before, and when (ms
+    /// since the epoch) if that is known. Blocking.
+    pub fn pass_steps_at<'a>(
+        &self,
+        id: &str,
+        steps: impl IntoIterator<Item = (&'a (String, u32), Option<u64>)>,
+    ) -> io::Result<()> {
         self.change(id, |progress| {
-            for (passage, step) in steps {
-                progress.pass_step(passage, *step);
+            for ((passage, step), at) in steps {
+                progress.pass_step_at(passage, *step, at);
             }
         })
     }
 
-    /// Keeps these warm-ups, unless better ones are: what each did to what was kept. One whose
-    /// place has what this version does not know is not among them; none kept is an error. Not one
-    /// left out beside others: it would be said of those kept, for it comes back with each of them.
-    /// Who asks says it of the one that just ended. Blocking.
+    /// [`Store::keep_readings_at`], no time being known.
+    #[cfg(test)]
     pub fn keep_readings(
         &self,
         id: &str,
         readings: &Readings,
     ) -> io::Result<BTreeMap<(String, &'static str), BestKept>> {
+        let readings = readings.iter().map(|(of, best)| (of, *best, None));
+        self.keep_readings_at(id, readings.collect())
+    }
+
+    /// Keeps these warm-ups, each with when it was read (ms since the epoch) if that is known, unless
+    /// better ones are: what each did to what was kept. One whose place has what this version does not
+    /// know is not among them; none kept is an error. Not one left out beside others: it would be said
+    /// of those kept, for it comes back with each of them. Who asks says it of the one that just ended.
+    /// Blocking.
+    pub fn keep_readings_at(
+        &self,
+        id: &str,
+        readings: Vec<(&(String, &'static str), Best, Option<u64>)>,
+    ) -> io::Result<BTreeMap<(String, &'static str), BestKept>> {
+        let is_none = readings.is_empty();
         let kept: BTreeMap<_, _> = self.change(id, |progress| {
-            let keep = |((passage, hand), best): (&(String, &'static str), &Best)| {
-                if progress.holds_unknown(passage, hand) {
-                    return None;
-                }
-                let kept = progress.read(passage, hand, *best);
-                Some(((passage.clone(), *hand), kept))
-            };
-            readings.iter().filter_map(keep).collect()
+            let keep =
+                |((passage, hand), best, at): (&(String, &'static str), Best, Option<u64>)| {
+                    if progress.holds_unknown(passage, hand) {
+                        return None;
+                    }
+                    let kept = progress.read_at(passage, hand, best, at);
+                    Some(((passage.clone(), *hand), kept))
+                };
+            readings.into_iter().filter_map(keep).collect()
         })?;
-        if kept.is_empty() && !readings.is_empty() {
+        if kept.is_empty() && !is_none {
             return Err(unknown_shape());
         }
         Ok(kept)
@@ -896,7 +1112,6 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
     use crate::judge::{Grade, Judgement};
@@ -965,6 +1180,230 @@ mod tests {
         );
         // Another piece has its own.
         assert_eq!(again.load(OTHER), Progress::default());
+    }
+
+    /// 2026-01-01T00:00:00Z, in ms.
+    const NEW_YEAR: u64 = 1_767_225_600_000;
+
+    fn how(hands: Playing, bars: &[&str]) -> How {
+        How {
+            hands,
+            bars: bars.iter().map(|bar| (*bar).to_owned()).collect(),
+        }
+    }
+
+    fn step(passage: &str, step: u32) -> (String, u32) {
+        (passage.to_owned(), step)
+    }
+
+    #[test]
+    fn when_a_step_was_passed_is_there_after_a_restart_and_never_moves() {
+        let (home, store) = state();
+        let (first, second) = (step("1-4", 0), step("1-4", 1));
+        store
+            .pass_steps(ID, &BTreeSet::from([second.clone()]))
+            .unwrap();
+        store.pass_steps_at(ID, [(&first, Some(NEW_YEAR))]).unwrap();
+        // Both are passed again, a day later.
+        let later = Some(NEW_YEAR + 86_400_000);
+        store
+            .pass_steps_at(ID, [(&first, later), (&second, later)])
+            .unwrap();
+        let progress = Store::at(&home.path().join("state/gamme")).load(ID);
+        assert_eq!(progress.ladder["1-4"], BTreeSet::from([0, 1]));
+        assert_eq!(progress.step_at("1-4", 0), Some(NEW_YEAR));
+        assert_eq!(progress.step_at("1-4", 1), None, "no time is made up");
+        assert_eq!(progress.trouble(), None);
+    }
+
+    #[test]
+    fn when_a_best_result_on_the_notes_was_set_is_that_of_the_best_there_is() {
+        let (home, store) = state();
+        let of = ("1-4".to_owned(), "right");
+        let read = |right: u32, at: Option<u64>| {
+            let best = Best { right, of: 8 };
+            store.keep_readings_at(ID, vec![(&of, best, at)]).unwrap();
+            let progress = Store::at(&home.path().join("state/gamme")).load(ID);
+            assert_eq!(progress.trouble(), None);
+            let best = progress.reading["1-4"]["right"].right;
+            (best, progress.reading_at("1-4", "right"))
+        };
+        assert_eq!(read(6, Some(NEW_YEAR)), (6, Some(NEW_YEAR)));
+        // As good, or worse, later.
+        assert_eq!(read(6, Some(NEW_YEAR + 1)), (6, Some(NEW_YEAR)));
+        assert_eq!(read(5, Some(NEW_YEAR + 2)), (6, Some(NEW_YEAR)));
+        assert_eq!(read(7, Some(NEW_YEAR + 3)), (7, Some(NEW_YEAR + 3)));
+        // A better one whose time is not known has not that of the one before.
+        assert_eq!(read(8, None), (8, None));
+    }
+
+    #[test]
+    fn how_a_run_was_played_is_there_after_a_restart_and_goes_with_it() {
+        let (home, store) = state();
+        let printed = ["0", "1", "2", "3", "3a", "4", "5", "1", "007", "9"];
+        let left = how(Playing::Left, &printed);
+        store
+            .record_played(ID, run(50, 2_300, 1), Some(&left))
+            .unwrap();
+        store.record(ID, run(50, 2_400, 1)).unwrap();
+        let both = how(Playing::Both, &["1"]);
+        store
+            .record_played(ID, run(75, 900, 1), Some(&both))
+            .unwrap();
+        let load = || Store::at(&home.path().join("state/gamme")).load(ID);
+        let progress = load();
+        assert_eq!(progress.how(0), Some(left));
+        assert_eq!(progress.how(1), None, "it was not kept");
+        assert_eq!(progress.how(2), Some(both.clone()));
+        assert_eq!(progress.history.len(), 3);
+        for score in 0..HISTORY as u64 {
+            store
+                .record_played(ID, run(100, score, 1), Some(&both))
+                .unwrap();
+        }
+        let ways = load().held.extra["ways"].as_array().unwrap().len();
+        assert_eq!(ways, HISTORY, "those of the runs that are gone go too");
+    }
+
+    #[test]
+    fn two_runs_no_one_can_tell_apart_have_how_they_were_played_only_when_both_do() {
+        let (_home, store) = state();
+        let ways = [how(Playing::Left, &["1"]), how(Playing::Right, &["2"])];
+        for way in &ways {
+            store.record_played(ID, run(50, 100, 1), Some(way)).unwrap();
+        }
+        let progress = store.load(ID);
+        assert_eq!([0, 1].map(|at| progress.how(at).unwrap()), ways);
+        store.record(ID, run(50, 100, 1)).unwrap();
+        let progress = store.load(ID);
+        assert_eq!([0, 1, 2].map(|at| progress.how(at)), [None, None, None]);
+    }
+
+    /// A progress as Gamme 0.5 wrote it, before the times were kept.
+    fn as_before() -> Value {
+        json!({
+            "version": 1, "stars": 2, "best": {"50": 2_300},
+            "history": [{
+                "at": 1_700_000_000, "speed": 50, "score": 2_300, "accuracy": 95, "best_combo": 12,
+                "stars": 2, "waited": false, "aided": true, "whole": true, "both": true,
+            }],
+            "ladder": {"1-4": [0, 1]}, "reading": {"1-4": {"right": [7, 8]}},
+        })
+    }
+
+    fn put(store: &Store, holds: &Value) {
+        config::private_folder(&store.folder).unwrap();
+        fs::write(file(store, ID), holds.to_string()).unwrap();
+    }
+
+    fn held(store: &Store) -> Value {
+        serde_json::from_slice(&fs::read(file(store, ID)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_progress_of_before_the_times_loses_nothing_and_is_given_none() {
+        let (_home, store) = state();
+        put(&store, &as_before());
+        let progress = store.load(ID);
+        assert_eq!(progress.trouble(), None);
+        assert_eq!((progress.stars, progress.history.len()), (2, 1));
+        assert_eq!(progress.step_at("1-4", 1), None);
+        assert_eq!(progress.reading_at("1-4", "right"), None);
+        assert_eq!(progress.how(0), None);
+        // Something new is kept beside it.
+        let new = step("1-4", 2);
+        store.pass_steps_at(ID, [(&new, Some(NEW_YEAR))]).unwrap();
+        let mut wanted = as_before();
+        wanted["ladder"]["1-4"] = json!([0, 1, 2]);
+        wanted["times"] = json!({"steps": {"1-4": {"2": NEW_YEAR}}});
+        assert_eq!(held(&store), wanted);
+    }
+
+    /// What Gamme 0.5 writes of a file it changes: a run as it knows it, and at the top the keys it does
+    /// not know as they were. Not to be changed.
+    fn written_by_the_one_before(mut holds: Value) -> Value {
+        let known = [
+            "at",
+            "speed",
+            "score",
+            "accuracy",
+            "best_combo",
+            "stars",
+            "waited",
+            "aided",
+            "whole",
+            "both",
+        ];
+        for run in holds["history"].as_array_mut().unwrap() {
+            let run = run.as_object_mut().unwrap();
+            run.retain(|key, _| known.contains(&key.as_str()));
+        }
+        holds
+    }
+
+    #[test]
+    fn an_older_gamme_that_writes_the_file_loses_no_time_and_makes_none_up() {
+        let (_home, store) = state();
+        let of = ("1-4".to_owned(), "right");
+        let passed = step("1-4", 0);
+        let left = how(Playing::Left, &["1", "2"]);
+        store
+            .pass_steps_at(ID, [(&passed, Some(NEW_YEAR))])
+            .unwrap();
+        let best = Best { right: 6, of: 8 };
+        store
+            .keep_readings_at(ID, vec![(&of, best, Some(NEW_YEAR))])
+            .unwrap();
+        store
+            .record_played(ID, run(50, 2_300, 1), Some(&left))
+            .unwrap();
+        let mut written = written_by_the_one_before(held(&store));
+        put(&store, &written);
+        let progress = store.load(ID);
+        assert_eq!(progress.step_at("1-4", 0), Some(NEW_YEAR));
+        assert_eq!(progress.reading_at("1-4", "right"), Some(NEW_YEAR));
+        assert_eq!(progress.how(0), Some(left));
+        // It keeps a step and a better result of its own.
+        written["ladder"]["1-4"] = json!([0, 1]);
+        written["reading"]["1-4"]["right"] = json!([7, 8]);
+        put(&store, &written);
+        let progress = store.load(ID);
+        assert_eq!(progress.step_at("1-4", 1), None);
+        assert_eq!(
+            progress.reading_at("1-4", "right"),
+            None,
+            "it is that of another"
+        );
+    }
+
+    #[test]
+    fn times_of_another_shape_say_nothing_and_stay_as_they_were() {
+        let (_home, store) = state();
+        let mut kept = as_before();
+        kept["times"] = json!({"steps": 5, "x": [1]});
+        kept["ways"] = json!({"x": 1});
+        put(&store, &kept);
+        let new = step("5-8", 0);
+        store.pass_steps_at(ID, [(&new, Some(NEW_YEAR))]).unwrap();
+        let both = how(Playing::Both, &["1"]);
+        store
+            .record_played(ID, run(50, 10, 0), Some(&both))
+            .unwrap();
+        let now = held(&store);
+        assert_eq!(
+            (&now["times"], &now["ways"]),
+            (&kept["times"], &kept["ways"])
+        );
+        let progress = store.load(ID);
+        assert_eq!((progress.step_at("5-8", 0), progress.how(1)), (None, None));
+        assert!(progress.ladder["5-8"].contains(&0));
+        // Bars beyond any piece.
+        kept["ways"] = json!([{
+            "at": 1_700_000_000, "speed": 50, "score": 2_300, "hands": "both",
+            "bars": [[0, 9_000], [0, u32::MAX]],
+        }]);
+        put(&store, &kept);
+        assert_eq!(store.load(ID).how(0), None);
     }
 
     #[test]

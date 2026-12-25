@@ -12,6 +12,7 @@
 //!
 //! The hit effects (`effects.rs`) are drawn from the flashes too. For them the combo is followed
 //! here, for its steps only ([`Flashes::step`]): the run's own count is the tally's (`tally.rs`).
+//! The notes whose keys are held (`hold.rs`) glow for as long as they are, among the effects too.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -22,6 +23,7 @@ use gpui_design_system::Palette;
 use gpui_design_system::color::hex;
 use gpui_kit::Hsla;
 
+use crate::hold::Held;
 use crate::judge::{Grade, Judgement};
 use crate::theme;
 
@@ -238,6 +240,8 @@ pub struct Flashes {
     step: Option<Instant>,
     /// When the last key of the row came; none once it is broken.
     last: Option<Instant>,
+    /// The notes whose right keys are held.
+    held: Vec<Held>,
 }
 
 /// The flashes as the transport adds them and the views draw them, on the window's thread.
@@ -282,6 +286,18 @@ impl Flashes {
         if count.is_some_and(|count| STEPS.contains(&count)) {
             self.step = Some(at);
         }
+    }
+
+    /// The notes held from now on; whether they are others.
+    pub fn hold(&mut self, held: Vec<Held>) -> bool {
+        let others = self.held != held;
+        self.held = held;
+        others
+    }
+
+    /// The notes whose right keys are held now.
+    pub fn held(&self) -> &[Held] {
+        &self.held
     }
 
     /// When the step of the combo that shows at `now` was reached: it does for [`ROW`].

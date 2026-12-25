@@ -28,6 +28,7 @@ mod hand;
 mod hand_view;
 mod help;
 mod history;
+mod hold;
 mod home;
 mod icons;
 mod instruction;
