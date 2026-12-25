@@ -140,8 +140,9 @@ pub fn line(count: usize, piano: bool) -> &'static str {
     match (count, piano) {
         (0 | 1, true) => "Play it now, later, or not at all: you choose.",
         (_, true) => "Play them when you like, in any order.",
-        (0 | 1, false) => "Listen to it now. When your piano is connected, play it yourself.",
-        (_, false) => "Listen to them now. When your piano is connected, play them yourself.",
+        // What a piano is needed for is said by the button.
+        (0 | 1, false) => "Listen to it now, later, or not at all: you choose.",
+        (_, false) => "Listen to them when you like, in any order.",
     }
 }
 
