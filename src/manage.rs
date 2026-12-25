@@ -776,7 +776,7 @@ fn follow(here: Option<&Here>, channel: &str) -> Result<(), Fail> {
             "Gamme cannot tell where it is installed".to_owned(),
         ));
     };
-    if here.is_local() {
+    if here.is_local() && channel.is_empty() {
         let why = "this version was built on this computer, and follows none";
         return Err(not_kept(why.to_owned()));
     }

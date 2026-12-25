@@ -179,7 +179,7 @@ pub fn end(command: &str, told: Result<String, Fail>) -> ExitCode {
         Ok(told) => print(&told),
         Err(Fail::Use(why)) => {
             // It may name what was read, such as a piano's port.
-            warn(format!("{why} (see gamme {command} --help)"));
+            eprintln!("gamme: {why} (see gamme {command} --help)");
             ExitCode::from(2)
         }
         Err(Fail::Failed(why)) => {

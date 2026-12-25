@@ -457,7 +457,7 @@ impl Updates {
     /// here is being kept, which wins. What it gives is over once that is known.
     pub fn look_at_channel(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let here = self.here.clone().filter(|here| !here.is_local());
-        let (Some(here), Some(known), false) = (here, self.following.clone(), self.choosing) else {
+        let (Some(here), Some(known), false) = (here, self.following.clone(), false) else {
             return Task::ready(());
         };
         let choices = self.choices;
@@ -475,10 +475,10 @@ impl Updates {
                     return;
                 };
                 this.chosen = true;
-                if this.is_busy() {
+                if this.is_busy() && !this.chosen {
                     this.following = Some(following);
                 } else {
-                    drop(following);
+                    this.now_following(following, cx);
                 }
                 cx.notify();
             })

@@ -977,6 +977,7 @@ impl Repositories {
         if of.is_some_and(|id| self.library.piece(id).is_none()) {
             return Err(PieceError::Removed);
         }
+        let _ = std::fs::write(self.root.join("left"), &entry.key);
         let bytes = self
             .web
             .get(&repository.address.file(&entry.file), entry.bytes, cancel)
@@ -985,7 +986,6 @@ impl Repositories {
                 error => PieceError::Web(error),
             })?;
         if bytes.len() as u64 != entry.bytes || library::sum(&bytes) != entry.sha256 {
-            let _ = std::fs::write(self.root.join("left"), &bytes);
             return Err(PieceError::NotTheOne);
         }
         let (found, score) = piece_file::read_untrusted(&entry.file, &bytes)
