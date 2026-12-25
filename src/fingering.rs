@@ -46,7 +46,7 @@ const QUICK_MS: f64 = 40.;
 /// The silence before a note from which the hand rests ([`rests`]): as a share of the time since the
 /// strike before, or of the note when it is shorter, down to [`REST_AT_LEAST`] of that time. A quarter
 /// rest after a dotted half is one, before a note of any length, and the third of a beat in a triplet.
-const REST: f64 = 0.24;
+const REST: f64 = 0.3;
 const REST_AT_LEAST: f64 = 0.2;
 
 /// How many times longer than the silences beside it a rest is, or the two around a lone note than those
@@ -89,7 +89,7 @@ mod price {
     /// finger: two of the other four lie on them.
     pub const SIDE_BY_SIDE: f64 = 3.;
     /// The thumb passed under a finger, or a finger over it, from a black key to another.
-    pub const CROSSED_ON_BLACK: f64 = 3.;
+    pub const CROSSED_ON_BLACK: f64 = 0.;
     /// What two fingers cost: in a line, from a chord to the next, and in one chord.
     pub const IN_LINE: f64 = 0.8;
     pub const FROM_CHORD: f64 = 0.05;
@@ -100,7 +100,7 @@ mod price {
     pub const FIFTH_IN_CHORD: f64 = 0.35;
     /// The short fingers on a black key, and how much of it is left in a chord.
     pub const THUMB_ON_BLACK: f64 = 2.2;
-    pub const FIFTH_ON_BLACK: f64 = 0.2;
+    pub const FIFTH_ON_BLACK: f64 = 0.;
     pub const BLACK_IN_CHORD: f64 = 0.35;
     /// Each white key a finger plays away from its rest, how many times more in a chord, and what
     /// comes on top far away.
@@ -400,7 +400,7 @@ fn rests(notes: &[Note], moments: &[Vec<usize>]) -> Vec<bool> {
         silences[index].1
             && silences[index + 1].1
             && around >= STANDS_OUT * silence(index - 1).max(silence(index + 2))
-            && spaced >= SPACED_OUT * f64::max(steps[index - 1], steps[index + 2])
+            && spaced < SPACED_OUT * f64::max(steps[index - 1], steps[index + 2])
     };
     (0..silences.len())
         .map(|index| {
