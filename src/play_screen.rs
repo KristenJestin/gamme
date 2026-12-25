@@ -129,6 +129,7 @@ use crate::notes_view::{self, Want};
 use crate::offers;
 use crate::passages::{self, Passage};
 use crate::paths;
+use crate::piano_here;
 use crate::piece_file::{Kind, shown};
 use crate::piece_saves::{Anew, OnTheirWay, Unsaved, Written};
 use crate::play_panels::{self, Done, More, Offers, OnBar, OnPassed, OnSteps};
@@ -1039,6 +1040,9 @@ impl PlayScreen {
         let attached = midi_in.attach(struck.clone());
         let then_bars = cx.new(|_| exercise_card::Bars::default());
         cx.observe(&then_bars, |_, _, cx| cx.notify()).detach();
+        if let Some(piano) = piano_here::current(cx) {
+            cx.observe(&piano, |_, _, cx| cx.notify()).detach();
+        }
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |this, cx| {
@@ -10152,6 +10156,36 @@ mod tests {
             let here = cx.new(|cx| piano_here::PianoHere::new(move || there, cx));
             piano_here::share(here, cx);
         });
+    }
+
+    /// The window looks for a piano, as many times as it takes to say that there is none.
+    fn looked_for(cx: &mut VisualTestContext) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(250));
+        }
+        cx.run_until_parked();
+    }
+
+    /// Nothing else changes on the screen, which stands still.
+    #[gpui_kit::test]
+    fn the_chip_follows_a_piano_plugged_in_or_out(cx: &mut TestAppContext) {
+        let there = Rc::new(Cell::new(true));
+        let heard = there.clone();
+        cx.update(|cx| {
+            let here = cx.new(|cx| piano_here::PianoHere::new(move || heard.get(), cx));
+            piano_here::share(here, cx);
+        });
+        let mut table = Table::open(cx, &[], true);
+        for (plugged, words) in [
+            (true, "Piano connected"),
+            (false, "No piano connected"),
+            (true, "Piano connected"),
+        ] {
+            there.set(plugged);
+            looked_for(table.cx);
+            assert_eq!(table.label("piano-chip"), words);
+        }
     }
 
     #[gpui_kit::test]

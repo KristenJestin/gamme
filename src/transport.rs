@@ -219,6 +219,7 @@ impl Transport {
         practice.set_keyboard(midi_in.listening_to_any(), &player);
         practice.apply(&player);
         let refresh = cx.spawn(async move |this, cx| {
+            let mut played = false;
             loop {
                 cx.background_executor().timer(REFRESH).await;
                 let alive = this
@@ -242,8 +243,11 @@ impl Transport {
                             this.keyboard_changed(keyboard, cx);
                             cx.notify();
                         }
-                        // Idle, nothing changes: no frame to draw.
-                        if this.player.wants_to_play() || sound == Sound::Preparing {
+                        // Idle, nothing changes: no frame to draw. That it stopped is told too: at its
+                        // end nothing else says so when nothing was judged.
+                        let plays = this.player.wants_to_play();
+                        let stopped = std::mem::replace(&mut played, plays) && !plays;
+                        if plays || stopped || sound == Sound::Preparing {
                             cx.notify();
                         }
                     })
