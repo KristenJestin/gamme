@@ -56,9 +56,13 @@
 //! the hands, and the numbers are kept clear of them. The hands are filled by the non-zero rule: two
 //! fingers on touching keys overlap. With the hands, every note of the player's has its finger: on a white
 //! plate when the score writes it, bare when it is a suggestion.
+//!
+//! **A key struck changes neither the hands nor where the fingers are written**: they are worked out once
+//! and kept from a frame to the next ([`Worked`]) for as long as what they are made of is the same.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -71,7 +75,7 @@ use crate::clock::Spans;
 use crate::effects::{self, Effects};
 use crate::fingering::Finger as Of;
 use crate::flash::{self, Flash, Flashes, Inks};
-use crate::hand::Board;
+use crate::hand::{Board, Frame};
 use crate::hand_view::{self, Drawn, Move, Pass, Placed, Plan};
 use crate::judge::Grade;
 use crate::keyboard::{Keyboard, Lights, is_black};
@@ -322,6 +326,144 @@ pub struct Guide {
     pub change: Option<passage_change::Look>,
     /// The hands on the keys, and the fingers suggested. None: no hand, the score's fingers alone.
     pub hands: Option<HandsOver>,
+    /// What the frame before worked out.
+    pub worked: Worked,
+}
+
+/// What a frame worked out and the next one takes again, unless what it is made of has changed: the same
+/// one is given to every frame of a screen. A new one only makes that frame work it all out.
+#[derive(Clone, Debug, Default)]
+pub struct Worked(Rc<RefCell<Works>>);
+
+#[derive(Debug, Default)]
+struct Works {
+    fingers: FingerPlaces,
+    /// The left hand's outline, then the right one's.
+    hands: [Option<Outlined>; 2],
+}
+
+/// Where the fingers of the notes around are written ([`Layout::finger`]), each found when it is asked.
+#[derive(Debug, Default)]
+struct FingerPlaces {
+    /// What they are found from: the layout, then the key, the start and the end of each note.
+    layout: Option<Layout>,
+    notes: Vec<(u8, f64, f64)>,
+    found: Vec<Option<Option<Finger>>>,
+}
+
+impl FingerPlaces {
+    /// `notes` are those of the frame, on `layout`: nothing found for others is left.
+    fn look_at(&mut self, layout: &Layout, notes: &[&Note]) {
+        let of = |note: &Note| (note.key, note.on_ms, note.off_ms);
+        let same = self.layout == Some(*layout)
+            && self.notes.len() == notes.len()
+            && self.notes.iter().zip(notes).all(|(was, is)| *was == of(is));
+        if same {
+            return;
+        }
+        self.layout = Some(*layout);
+        self.notes.clear();
+        self.notes.extend(notes.iter().map(|note| of(note)));
+        self.found.clear();
+        self.found.resize(notes.len(), None);
+    }
+
+    /// [`Layout::finger`], of what was looked at last.
+    fn at(&mut self, own: usize, layout: &Layout, notes: &[&Note]) -> Option<Finger> {
+        *self.found[own].get_or_insert_with(|| {
+            #[cfg(test)]
+            WORK.with_borrow_mut(|work| work.fingers += 1);
+            layout.finger(own, notes)
+        })
+    }
+}
+
+/// The outline of a hand as GPUI builds it, and what it was built from.
+#[derive(Debug)]
+struct Outlined {
+    frame: Arc<Frame>,
+    area: f32,
+    origin: Point<Pixels>,
+    path: Path<Pixels>,
+    /// Its highest row and its lowest.
+    rows: (f32, f32),
+}
+
+impl Outlined {
+    /// The outline of `frame` over keys that start at `area`: the one `kept` when it is the same.
+    fn of<'a>(
+        kept: &'a mut Option<Self>,
+        frame: &Arc<Frame>,
+        area: f32,
+        origin: Point<Pixels>,
+    ) -> Option<&'a Self> {
+        let same = kept.as_ref().is_some_and(|kept| {
+            kept.area == area && kept.origin == origin && kept.frame.line == frame.line
+        });
+        if !same {
+            #[cfg(test)]
+            WORK.with_borrow_mut(|work| work.outlines += 1);
+            let line = frame.line.iter().map(|&[x, y]| [x, area + y]);
+            let line: Vec<[f32; 2]> = line.collect();
+            let rows = line.iter().fold((f32::MAX, f32::MIN), |(top, foot), p| {
+                (top.min(p[1]), foot.max(p[1]))
+            });
+            *kept = outline(&line, origin, hand_fill()).map(|path| Self {
+                frame: frame.clone(),
+                area,
+                origin,
+                path,
+                rows,
+            });
+        }
+        kept.as_ref()
+    }
+
+    /// The outline without its triangles that are out of `rect`, where alone it is to be seen. It keeps the
+    /// bounds of the whole: a gradient is laid over them.
+    fn part(&self, rect: Rect) -> Path<Pixels> {
+        // For the rounding of what is masked.
+        const MORE: f32 = 2.;
+        let left = f32::from(self.origin.x) + rect.x - MORE;
+        let top = f32::from(self.origin.y) + rect.y - MORE;
+        let (right, foot) = (left + rect.w + 2. * MORE, top + rect.h + 2. * MORE);
+        let mut part = Path::new(self.origin);
+        part.bounds = self.path.bounds;
+        for corners in self.path.vertices.chunks(3) {
+            let all = |out: &dyn Fn(f32, f32) -> bool| {
+                let mut at = corners.iter().map(|corner| corner.xy_position);
+                at.all(|at| out(f32::from(at.x), f32::from(at.y)))
+            };
+            let out = all(&|x, _| x < left)
+                || all(&|x, _| x > right)
+                || all(&|_, y| y < top)
+                || all(&|_, y| y > foot);
+            if !out {
+                part.vertices.extend_from_slice(corners);
+            }
+        }
+        part
+    }
+}
+
+/// What was worked out and painted since it was last asked, for the tests.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// The frames painted, the outlines of hands built, the fingers' places looked for.
+    pub paints: usize,
+    pub outlines: usize,
+    pub fingers: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORK: RefCell<Work> = RefCell::default();
+}
+
+#[cfg(test)]
+pub fn work_done() -> Work {
+    WORK.take()
 }
 
 impl Guide {
@@ -1742,6 +1884,8 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
 ) -> Keyboard {
+    #[cfg(test)]
+    WORK.with_borrow_mut(|work| work.paints += 1);
     let (now, effects, guide) = (shown.now, shown.effects, shown.guide);
     let own = keyboard;
     let width = f32::from(bounds.size.width);
@@ -1990,6 +2134,9 @@ fn paint(
         PLATED.with_borrow_mut(Vec::clear);
         TIPS.with_borrow_mut(Vec::clear);
     }
+    let mut worked = guide.worked.0.borrow_mut();
+    let Works { fingers, hands } = &mut *worked;
+    fingers.look_at(&layout, &near);
     for (own, &(index, ref note)) in played.iter().enumerate() {
         if quiet(note) {
             continue;
@@ -2006,7 +2153,7 @@ fn paint(
         if note.off_ms <= position || shows.cover <= 0. {
             continue;
         }
-        let Some(finger) = layout.finger(own, &near) else {
+        let Some(finger) = fingers.at(own, &layout, &near) else {
             continue;
         };
         let Some(plate) = layout.plate(&finger, note, position) else {
@@ -2206,8 +2353,13 @@ fn paint(
         };
         put(Shape::key(face, fill), window);
     }
+    let [left, right] = hands;
     if let Some(hands) = &guide.hands {
         for hand in &hands.drawn {
+            let kept = match hand.hand {
+                Hand::Left => &mut *left,
+                Hand::Right => &mut *right,
+            };
             let lit = |key: u8| {
                 let rests = if is_black(key) {
                     look.black
@@ -2216,7 +2368,7 @@ fn paint(
                 };
                 pose(key, rests).0 != rests
             };
-            hand_shape(hand, lit, &layout, origin, window);
+            hand_shape(hand, kept, lit, &layout, origin, window);
         }
         brackets(&hands.drawn, &layout, &look, &style, origin, window, cx);
         for hand in &hands.drawn {
@@ -2539,6 +2691,7 @@ fn faded_over([(from, more), (to, less)]: Fading, (top, foot): (f32, f32)) -> (f
 /// The hand itself, over the keys and fading out under them; `lit` says the keys that are.
 fn hand_shape(
     hand: &Drawn,
+    kept: &mut Option<Outlined>,
     lit: impl Fn(u8) -> bool,
     layout: &Layout,
     origin: Point<Pixels>,
@@ -2548,12 +2701,7 @@ fn hand_shape(
     if frame.hand <= 0. || frame.line.is_empty() {
         return;
     }
-    let line: Vec<[f32; 2]> = frame
-        .line
-        .iter()
-        .map(|&[x, y]| [x, layout.area + y])
-        .collect();
-    let Some(path) = outline(&line, origin, hand_fill()) else {
+    let Some(outlined) = Outlined::of(kept, frame, layout.area, origin) else {
         return;
     };
     let unit = layout.white / WHITE_MOST;
@@ -2562,9 +2710,7 @@ fn hand_shape(
     let end = (keys + layout.strip).min(layout.area + frame.wrist + gone * unit);
     let start = (end - over * unit).max(keys + 4.).min(end.max(keys));
     let half = (start + end) / 2.;
-    let (top, foot) = line.iter().fold((f32::MAX, f32::MIN), |(top, foot), p| {
-        (top.min(p[1]), foot.max(p[1]))
-    });
+    let (top, foot) = outlined.rows;
     let color = Look::hand(hand.hand, false);
     // As it looks on a white key, so that the edge of the keys does not cut it in two.
     let solid = mix(hex(0xFFFFFF), color, HAND_OVER);
@@ -2586,7 +2732,10 @@ fn hand_shape(
     for (from, to, fill) in slices {
         if to > from {
             let slice = Rect::new(0., from, layout.wide, to - from);
-            let path = path.clone();
+            let path = outlined.part(slice);
+            if path.vertices.is_empty() {
+                continue;
+            }
             within(slice, origin, window, |window| {
                 window.paint_path(path, fill)
             });
@@ -2607,15 +2756,14 @@ fn hand_shape(
         } else {
             layout.keys
         };
-        let path = path.clone();
-        within(
-            Rect::new(x, layout.area, w, tall),
-            origin,
-            window,
-            |window| {
-                window.paint_path(path, hex(0xFFFFFF).opacity(HAND_LIT * frame.hand));
-            },
-        );
+        let whole = Rect::new(x, layout.area, w, tall);
+        let path = outlined.part(whole);
+        if path.vertices.is_empty() {
+            continue;
+        }
+        within(whole, origin, window, |window| {
+            window.paint_path(path, hex(0xFFFFFF).opacity(HAND_LIT * frame.hand));
+        });
     }
 }
 
@@ -2981,23 +3129,25 @@ mod tests {
     use gpui_design_system::{Identity, Theme, palette};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Background, Bounds, Context, Hsla, IntoElement, ParentElement as _, PathBuilder, Render,
-        ScaledPixels, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
+        Background, Bounds, Context, Hsla, IntoElement, ParentElement as _, Path, PathBuilder,
+        Pixels, Render, ScaledPixels, Styled as _, TestAppContext, VisualTestContext, Window, div,
+        point, px, size,
     };
 
     use super::{
-        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Fading, Guide, HandsOver,
-        KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT,
-        NAME_TEXT, PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST, Said, Seam,
-        Stretch, TIPS, WRITTEN, Written, bars_on, beam_fill, faded, faded_over, falling, hand_fill,
-        judged, key_fill, lit_from_above, note_fill, notes_on, outline, quiet_fill, unrolled,
-        word_place, word_tall, word_under,
+        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Fading, FingerPlaces, Guide,
+        HandsOver, KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look,
+        NAME_LIT, NAME_TEXT, Outlined, PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME,
+        STRETCHES_MOST, Said, Seam, Stretch, TIPS, WRITTEN, Written, bars_on, beam_fill, faded,
+        faded_over, falling, hand_fill, judged, key_fill, lit_from_above, note_fill, notes_on,
+        outline, quiet_fill, unrolled, word_place, word_tall, word_under,
     };
     use crate::aid;
     use crate::clock::{Clock, Spans};
     use crate::effects::{Effects, Strength};
     use crate::engraver::Engraver;
     use crate::flash::{self, FLASH, Flashes};
+    use crate::hand;
     use crate::hand_view;
     use crate::judge::{Grade, Judgement, Live};
     use crate::keyboard::{Keyboard, Lights, is_black};
@@ -4049,6 +4199,132 @@ mod tests {
         };
         assert!((area(hand_fill()) - 600.).abs() < 1.);
         assert!(area(PathBuilder::fill()) < 500.);
+    }
+
+    #[test]
+    fn the_fingers_kept_are_those_of_these_notes_on_this_layout() {
+        let close = [note(60, 0., 400.), note(62, 0., 400.), note(61, 200., 300.)];
+        let mut later = close;
+        later[2].on_ms = 0.;
+        let mut longer = close;
+        longer[0].off_ms = 30.;
+        let mut elsewhere = close;
+        elsewhere[1].key = 65;
+        let lower = Layout {
+            area: layout().area / 4.,
+            ..layout()
+        };
+        let aside = Layout {
+            left: layout().left + 8.,
+            ..layout()
+        };
+        let mut kept = FingerPlaces::default();
+        let frames: [(Layout, &[Note]); 8] = [
+            (layout(), &close),
+            (layout(), &later),
+            (layout(), &longer),
+            (layout(), &elsewhere),
+            (layout(), &elsewhere[..2]),
+            (lower, &elsewhere[..2]),
+            (aside, &elsewhere[..2]),
+            (layout(), &close),
+        ];
+        for (at, (layout, notes)) in frames.into_iter().enumerate() {
+            let notes: Vec<&Note> = notes.iter().collect();
+            // The second time as the first, which it is taken from.
+            for _ in 0..2 {
+                kept.look_at(&layout, &notes);
+                for own in 0..notes.len() {
+                    let (found, anew) = (kept.at(own, &layout, &notes), layout.finger(own, &notes));
+                    assert_eq!(found, anew, "the note {own} of the frame {at}");
+                }
+            }
+        }
+    }
+
+    /// A hand that is a square of 20 pixels, `x` from the left of the canvas.
+    fn square(x: f32) -> Arc<hand::Frame> {
+        Arc::new(hand::Frame {
+            line: vec![[x, 0.], [x + 20., 0.], [x + 20., 20.], [x, 20.]],
+            wrist: 20.,
+            hand: 1.,
+            alone: 0.,
+            bracket: [0., 0.],
+            numbers: Vec::new(),
+        })
+    }
+
+    /// The corners of the triangles of `path`.
+    fn corners(path: &Path<Pixels>) -> Vec<[f32; 2]> {
+        let at = path.vertices.iter().map(|corner| corner.xy_position);
+        at.map(|at| [f32::from(at.x), f32::from(at.y)]).collect()
+    }
+
+    #[test]
+    fn the_outline_kept_is_that_of_this_hand_in_this_place() {
+        let (here, there) = (point(px(0.), px(0.)), point(px(5.), px(7.)));
+        let frames = [
+            (square(0.), 100., here),
+            (square(4.), 100., here),
+            (square(4.), 60., here),
+            (square(4.), 60., there),
+            (square(0.), 100., here),
+        ];
+        let mut kept = None;
+        for (at, (frame, area, origin)) in frames.into_iter().enumerate() {
+            let anew = Outlined::of(&mut None, &frame, area, origin)
+                .map(|it| (corners(&it.path), it.rows));
+            let found = Outlined::of(&mut kept, &frame, area, origin);
+            let found = found.map(|it| (corners(&it.path), it.rows));
+            assert!(anew.is_some());
+            assert_eq!(found, anew, "the frame {at}");
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_hand_has_all_that_is_seen_there_and_the_bounds_of_the_whole() {
+        // A comb: teeth of 10 pixels side by side, on a back 10 pixels high.
+        let mut line = vec![[0., 40.]];
+        for tooth in 0_u8..6 {
+            let x = f32::from(tooth) * 20.;
+            line.extend([[x, 0.], [x + 10., 0.], [x + 10., 30.], [x + 20., 30.]]);
+        }
+        line.push([120., 40.]);
+        let frame = Arc::new(hand::Frame {
+            line,
+            ..hand::Frame::clone(&square(0.))
+        });
+        let mut kept = None;
+        let whole = Outlined::of(&mut kept, &frame, 50., point(px(3.), px(4.))).unwrap();
+        // Whether a triangle covers the point, on the canvas.
+        let covers = |path: &Path<Pixels>, x: f32, y: f32| {
+            let (x, y) = (x + 3., y + 4.);
+            corners(path).chunks(3).any(|of| {
+                let side = |a: [f32; 2], b: [f32; 2]| {
+                    (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
+                };
+                let sides = [side(of[0], of[1]), side(of[1], of[2]), side(of[2], of[0])];
+                sides.iter().all(|side| *side >= 0.) || sides.iter().all(|side| *side <= 0.)
+            })
+        };
+        for rect in [
+            Rect::new(0., 50., 130., 12.),
+            Rect::new(0., 84., 130., 20.),
+            Rect::new(41., 50., 12., 25.),
+        ] {
+            let part = whole.part(rect);
+            assert_eq!(part.bounds, whole.path.bounds);
+            assert!(part.vertices.len() < whole.path.vertices.len(), "{rect:?}");
+            let mut seen = 0;
+            for (across, down) in (0_u8..40).flat_map(|x| (0_u8..40).map(move |y| (x, y))) {
+                let x = rect.x + (f32::from(across) + 0.37) * rect.w / 40.;
+                let y = rect.y + (f32::from(down) + 0.41) * rect.h / 40.;
+                let there = covers(&whole.path, x, y);
+                assert_eq!(covers(&part, x, y), there, "{x} {y} of {rect:?}");
+                seen += usize::from(there);
+            }
+            assert!(seen > 0, "{rect:?}");
+        }
     }
 
     /// Two octaves with one note in each hand, both sounding at 500 ms, the second bar at 2 s.

@@ -922,6 +922,8 @@ pub struct PlayScreen {
     hands_task: Task<()>,
     hands_board: Rc<Cell<Option<Board>>>,
     hands_over: Option<HandsOver>,
+    /// What the last frame of the falling notes worked out.
+    worked: falling::Worked,
     /// The number of the save that writes the practice the library was given last.
     kept: Arc<Kept<u64>>,
     /// The number of the save that writes the hands the library was given last.
@@ -1213,6 +1215,7 @@ impl PlayScreen {
             hands_task: Task::ready(()),
             hands_board: Rc::default(),
             hands_over: None,
+            worked: falling::Worked::default(),
             kept: Arc::default(),
             hands_kept: Arc::default(),
             asked: Rc::default(),
@@ -3986,6 +3989,7 @@ impl PlayScreen {
                 .hands_over
                 .clone()
                 .map(|over| HandsOver { wrong, ..over }),
+            worked: self.worked.clone(),
         }
     }
 
@@ -4875,8 +4879,9 @@ mod tests {
     use crate::end_page::Do;
     use crate::engraver::{Engraved, Engraver};
     use crate::falling::{
-        PASSAGE_ROOM, fingers_written, hands_written, key_fill, key_names_written, note_fill,
+        self, PASSAGE_ROOM, fingers_written, hands_written, key_fill, key_names_written, note_fill,
     };
+    use crate::hand_view;
     use crate::instruction::Press;
     use crate::judge::Grade;
     use crate::library::{self, Library};
@@ -7608,6 +7613,67 @@ mod tests {
              (99 % within {slow:?}, at worst {worst:?})\n"
         );
         std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
+    }
+
+    /// What each key of a few chords of [`dense`] has worked out, all of it handled and the window redrawn,
+    /// what is played being recorded: the piece going on, or waiting for the player (`wait`).
+    fn work_of_the_keys(cx: &mut TestAppContext, wait: bool) {
+        let mut table = Table::open_on(cx, &[], true, dense());
+        table.click("rail-leave");
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| {
+            t.set_playing(Playing::Both, cx);
+            t.set_wait(wait, cx);
+        });
+        table.cx.run_until_parked();
+        let mut table = table.recorded();
+        table.press("space");
+        table.tick();
+        let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
+        let mut hands = 0;
+        for (at, chord) in timeline.notes().chunks(8).enumerate().take(5) {
+            table.go_to(chord[0].on_ms);
+            // Until the hands are there, their poses worked out.
+            table.settle();
+            table.settle();
+            let (last, others) = chord.split_last().unwrap();
+            falling::work_done();
+            hand_view::testing::poses_worked();
+            for note in others {
+                table.strike(note.key);
+                table.cx.run_until_parked();
+                let once = falling::Work {
+                    paints: 1,
+                    outlines: 0,
+                    fingers: 0,
+                };
+                let key = format!("the key {} of the chord {at}", note.key);
+                assert_eq!(falling::work_done(), once, "{key}");
+                assert_eq!(hand_view::testing::poses_worked(), 0, "{key}");
+            }
+            hands += table.screen.read_with(table.cx, |screen, _| {
+                let over = screen.hands_over.as_ref().expect("the hands are shown");
+                let drawn = over.drawn.iter();
+                drawn.filter(|hand| hand.frame.hand > 0.).count()
+            });
+            // With the wait, it sends the hands to the next chord.
+            table.strike(last.key);
+        }
+        assert!(hands > 0, "no hand was drawn");
+        table.tick();
+        let sessions = table.sessions_played();
+        let recorded: usize = sessions.iter().map(|it| it.notes.len()).sum();
+        assert!(recorded > 0, "nothing was recorded");
+    }
+
+    #[gpui_kit::test]
+    fn a_key_works_out_neither_the_hands_nor_the_fingers_again(cx: &mut TestAppContext) {
+        work_of_the_keys(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn a_key_waited_for_works_out_neither_the_hands_nor_the_fingers_again(cx: &mut TestAppContext) {
+        work_of_the_keys(cx, true);
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
