@@ -55,7 +55,7 @@ const PASS_MOST: u8 = 5;
 /// How long a finger goes out before it plays again, or another finger its key, in ms of the piece: at least
 /// that long to the eye, a piece never being played faster than written. Half the time between two notes
 /// nearer than twice that.
-const GONE_MS: f64 = 120.;
+const GONE_MS: f64 = 0.;
 
 /// The clock and the notes round apart.
 const SLACK_MS: f64 = 1.;
@@ -997,7 +997,7 @@ impl Hands {
                 plays
             }
             _ => {
-                let ms = asks.position_ms;
+                let ms = asks.position_ms.max(asks.at_ms);
                 let within = stretch_of(asks.stretches, ms).map(|at| asks.stretches[at]);
                 let reached = motion.reached.filter(|it| it.holds(ms, within));
                 let reached = reached.unwrap_or_else(|| side.reached(ms, within, asks.stretches));
