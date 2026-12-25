@@ -31,8 +31,8 @@
 //!
 //! [`Daily`] is one for the window, reached by [`current`]: it counts on the main thread, as the keys
 //! come out of their channel, and saves off it. What is not saved is kept and tried again, for
-//! [`LAST_TRY`] more as the app quits: the close is not held up longer, and what is still not saved
-//! then is lost.
+//! [`LAST_TRY`] more as the app quits, its window gone (`last_writes.rs`): what is still not saved then
+//! is lost.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -46,7 +46,7 @@ use serde_json::{Map, Value, json};
 
 use crate::progress::Store;
 use crate::week::{DayMark, WeekDay};
-use crate::{config, library, run_end};
+use crate::{config, last_writes, library, run_end};
 
 /// The goals offered, in minutes.
 pub const GOALS: [u32; 5] = [5, 10, 15, 20, 30];
@@ -68,9 +68,9 @@ const DAY_ENDS: i64 = 4 * 60 * 60;
 /// How often what was played is saved, and tried again when it could not be.
 const SAVE_EVERY: Duration = Duration::from_secs(15);
 
-/// How long what was played is tried to be saved as the app quits, within the 200 ms GPUI waits for
-/// it (`SHUTDOWN_TIMEOUT`), and how long after a try comes the next.
-const LAST_TRY: Duration = Duration::from_millis(150);
+/// How long what was played is tried to be saved as the app quits, within what the process stays for
+/// (`last_writes::BOUND`) so that a failure is still said, and how long after a try comes the next.
+const LAST_TRY: Duration = Duration::from_secs(4);
 const TRY_AGAIN: Duration = Duration::from_millis(10);
 
 /// How often the time is looked at: the day may change, or a keyboard be plugged in.
@@ -1036,13 +1036,14 @@ impl Daily {
             let last = store.map(|store| {
                 let changes = this.changes.clone();
                 let (now, boot) = (this.clock.now.clone(), this.clock.boot.clone());
-                cx.background_executor().spawn(async move {
+                let write = async move {
                     change_at_last(&store, &changes, boot.as_deref(), &*now);
-                })
+                };
+                last_writes::spawn(write, cx)
             });
             async move {
                 if let Some(last) = last {
-                    last.await;
+                    last.recv().await.ok();
                 }
             }
         })
@@ -1416,6 +1417,7 @@ mod tests {
 
     use super::testing::FakeClock;
     use super::{Change, Daily, Day, FILE, Look, Moment, Played, Record, ahead, load, up};
+    use crate::last_writes::{self, testing::run_then_quit};
     use crate::progress::Store;
     use crate::week::DayMark::{self, Open, Played as Ticked, Today};
 
@@ -2390,10 +2392,36 @@ mod tests {
         let asked = Instant::now();
         quit(cx);
         let held = asked.elapsed();
-        // Far more than it takes, as the tests that save take turns, and less than a save waits for
-        // another Gamme.
-        assert!(held < Duration::from_secs(3), "held up for {held:?}");
+        // Here GPUI's wait runs the last try to its end. Far more than it takes: the tests that save
+        // take turns.
+        assert!(held < Duration::from_secs(60), "held up for {held:?}");
         assert_eq!(read(&store), before);
+    }
+
+    #[test]
+    fn minutes_played_as_the_app_quits_are_kept_on_a_slow_disk() {
+        let (_home, store) = state();
+        crate::config::private_folder(store.folder()).unwrap();
+        // Another Gamme has the folder for longer than GPUI waits.
+        let slow = fs::File::open(store.folder()).unwrap();
+        slow.lock().unwrap();
+        let (clock, to) = (FakeClock::at(18), store.clone());
+        run_then_quit(move |cx| {
+            let daily = cx.new(|cx| Daily::new(Some(to), clock.clock(), || true, cx));
+            daily.update(cx, |daily, cx| {
+                daily.set_goal(10, cx);
+                daily.key();
+                clock.pass(10);
+            });
+            super::share(daily, cx);
+        });
+        let slow = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            slow.unlock().unwrap();
+        });
+        last_writes::wait(Duration::from_secs(60));
+        assert_eq!(kept(&store), [on("2026-03-02", 10)], "the minutes are lost");
+        slow.join().unwrap();
     }
 
     #[gpui_kit::test]

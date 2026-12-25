@@ -19,6 +19,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use gpui_kit::App;
+
 /// How long the process stays for what is being written, at most. A write takes some 10 ms, a second or two
 /// on a disk that is busy, and a hard disk asleep takes a few seconds to turn: 5 s covers them. It is also
 /// what Gamme waits for another one that writes (`sessions.rs`, `progress.rs`): longer would seldom keep
@@ -60,6 +62,22 @@ impl Drop for Writing {
     }
 }
 
+/// Runs `write` off the main thread, waited for as Gamme quits: what it says comes on what this gives.
+/// Unlike a task of GPUI's, it goes on when nobody listens any more, which is how the app goes.
+pub fn spawn<T: Send + 'static>(
+    write: impl Future<Output = T> + Send + 'static,
+    cx: &App,
+) -> async_channel::Receiver<T> {
+    let (say, said) = async_channel::bounded(1);
+    let writing = writing();
+    let write = async move {
+        let _writing = writing;
+        say.try_send(write.await).ok();
+    };
+    cx.background_executor().spawn(write).detach();
+    said
+}
+
 /// Waits until nothing is being written, for `bound` at most: whether all is. Blocking: only once the
 /// window is gone.
 pub fn wait(bound: Duration) -> bool {
@@ -74,8 +92,77 @@ pub fn wait(bound: Duration) -> bool {
 }
 
 #[cfg(test)]
+pub mod testing {
+    use gpui_kit::App;
+
+    /// Gamme without a window, on the executor it runs on: it quits once `start` is done, and GPUI's own
+    /// wait is over when this returns. The tests' executor would run what is left to write within it.
+    pub fn run_then_quit(start: impl FnOnce(&mut App) + 'static) {
+        gpui_kit::platform::headless().run(|cx| {
+            start(cx);
+            // Once the loop runs: asked for before, it is forgotten.
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use super::*;
+    // Not `super::*`: gpui_kit's own `test` attribute would come with it.
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use gpui_kit::App;
+
+    use super::testing::run_then_quit;
+    use super::{spawn, wait, writing};
+
+    /// The app quits while `write` is on its way, as the play screen's saves do.
+    fn quits_while_writing(write: impl FnOnce() + Send + 'static) {
+        run_then_quit(move |cx| {
+            let written = spawn(async move { write() }, cx);
+            App::on_app_quit(cx, move |_| {
+                let written = written.clone();
+                async move {
+                    written.recv().await.ok();
+                }
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn what_a_slow_disk_has_not_written_as_the_app_goes_is_waited_for() {
+        let (disk, answers) = mpsc::channel::<()>();
+        let (keep, kept) = mpsc::channel();
+        quits_while_writing(move || {
+            answers.recv().ok();
+            keep.send(()).ok();
+        });
+        assert!(kept.try_recv().is_err(), "written before the disk answers");
+        let slow = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(disk);
+        });
+        wait(Duration::from_secs(60));
+        assert!(kept.try_recv().is_ok(), "what was being written is lost");
+        slow.join().unwrap();
+    }
+
+    #[test]
+    fn the_app_ends_though_the_disk_never_answers() {
+        let (disk, answers) = mpsc::channel::<()>();
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || {
+            quits_while_writing(move || {
+                answers.recv().ok();
+            });
+            ended.send(wait(Duration::from_millis(300))).ok();
+        });
+        let written = end.recv_timeout(Duration::from_secs(60));
+        assert!(!written.expect("Gamme never ends"), "the disk did not hang");
+        drop(disk);
+    }
 
     #[test]
     fn what_is_written_is_waited_for_until_the_last_of_it() {
