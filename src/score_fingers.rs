@@ -130,6 +130,8 @@ pub struct Numbers {
     /// By page.
     pages: Vec<Vec<Number>>,
     systems: Vec<System>,
+    /// How many found no room.
+    pub left_out: usize,
     /// From one line of a staff to the next, in the pages' units.
     space: f32,
 }
@@ -412,12 +414,21 @@ impl Numbers {
                 placed.extend(pages.map(|page| page.join().expect("numbers are placed")));
             });
         }
-        let (pages, systems): (Vec<_>, Vec<_>) = placed.into_iter().unzip();
-        Self {
-            pages,
-            systems: systems.into_iter().flatten().collect(),
+        let mut all = Self {
             space,
+            ..Self::default()
+        };
+        for (numbers, systems, left_out) in placed {
+            all.pages.push(numbers);
+            all.systems.extend(systems);
+            all.left_out += left_out;
         }
+        all
+    }
+
+    /// How many there are.
+    pub fn count(&self) -> usize {
+        self.pages.iter().map(Vec::len).sum()
     }
 
     /// Those of `page`.
@@ -454,8 +465,13 @@ impl System {
     }
 }
 
-/// The numbers of `page`, and its systems.
-fn place(score: &Score, page: usize, columns: &[Column], space: f32) -> (Vec<Number>, Vec<System>) {
+/// The numbers of `page`, its systems, and how many numbers found no room.
+fn place(
+    score: &Score,
+    page: usize,
+    columns: &[Column],
+    space: f32,
+) -> (Vec<Number>, Vec<System>, usize) {
     let Some(mut ink) = Ink::of(&score.pages()[page], space) else {
         return Default::default();
     };
@@ -521,7 +537,8 @@ fn place(score: &Score, page: usize, columns: &[Column], space: f32) -> (Vec<Num
             false
         });
     }
-    (numbers, systems)
+    let without = left.iter().map(|(_, _, fingers, _)| fingers.len()).sum();
+    (numbers, systems, without)
 }
 
 /// The numbers of the hands shown, each hand in its ink: what the pages are drawn with.
