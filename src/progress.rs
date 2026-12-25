@@ -971,6 +971,12 @@ impl Store {
         self.pass_steps(id, &BTreeSet::from([(passage.to_owned(), step)]))
     }
 
+    /// When a progress, or the days played (`daily.rs`, in the same folder), was last written, by any window:
+    /// each one is renamed into the folder. `None` while there is no folder.
+    pub fn changed_at(&self) -> Option<SystemTime> {
+        fs::metadata(&self.folder).ok()?.modified().ok()
+    }
+
     /// Whether something is kept of this piece.
     pub fn has(&self, id: &str) -> bool {
         Self::name(id).is_ok_and(|name| self.folder.join(name).is_file())

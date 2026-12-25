@@ -488,7 +488,8 @@ impl Updates {
         })
     }
 
-    /// Downloads the build found and puts it in place.
+    /// Downloads the build found and puts it in place. Gamme quitting stops it as [`Self::cancel`] does, and
+    /// waits for its end: nothing of it is left, or the build is in place and its channel kept.
     pub fn download(&mut self, cx: &mut Context<Self>) {
         let (Some(here), State::Available(offer)) = (self.here.clone(), self.state.clone()) else {
             return;
@@ -500,16 +501,23 @@ impl Updates {
         self.download_failed = None;
         self.watch = Arc::default();
         cx.notify();
-        let watch = self.watch.clone();
+        let (watch, stop) = (self.watch.clone(), self.watch.clone());
+        // The app's, not this entity's, which goes with the window, before the quit.
+        let quitting = App::on_app_quit(cx, move |_| {
+            stop.cancel();
+            async {}
+        });
+        let wanted = offer.clone();
+        let install = async move {
+            let installed = here.install(&wanted, &watch).map_err(Trouble::of);
+            (installed, here.following())
+        };
+        let installing = last_writes::spawn(install, cx);
         cx.spawn(async move |this, cx| {
-            let wanted = offer.clone();
-            let (installed, following) = cx
-                .background_executor()
-                .spawn(async move {
-                    let installed = here.install(&wanted, &watch).map_err(Trouble::of);
-                    (installed, here.following())
-                })
-                .await;
+            let _quitting = quitting;
+            let Ok((installed, following)) = installing.recv().await else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 this.state = match installed {
                     // Chosen elsewhere (`gamme update --channel`): the build found is not offered
@@ -722,8 +730,9 @@ pub fn mib(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
-    use std::path::PathBuf;
-    use std::time::Duration;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
 
     use gpui_kit::{App, AppContext as _, Entity, Global, TestAppContext};
 
@@ -731,6 +740,7 @@ mod tests {
     use crate::config::{self, Settings};
     use crate::last_writes::testing::{after_gpui, run_then_quit};
     use crate::update::testing::{Fake, archive};
+    use crate::update::{Checked, Watch};
 
     /// The binary a restart was asked for, in place of quitting.
     struct Left(PathBuf);
@@ -1041,6 +1051,117 @@ mod tests {
         run_then_quit(start, Duration::from_secs(60));
         let kept = fake.here().following().channel;
         assert_eq!(kept, "beta", "the channel chosen is lost");
+    }
+
+    /// Gamme installs what `fake` published, and quits once `there` says so: `after` is called when GPUI
+    /// waits no more. Whether all was written.
+    fn quit_installing(
+        fake: &Fake,
+        there: impl Fn() -> bool + 'static,
+        after: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        // Nothing is looked for meanwhile.
+        let mut off = Settings::default();
+        off.check_updates = false;
+        config::save(&fake.config(), &off).unwrap();
+        let (here, config) = (fake.here(), fake.config());
+        let Checked::Newer(offer) = here.check(&Watch::default()).unwrap() else {
+            panic!("nothing is newer");
+        };
+        let start = move |cx: &mut App| {
+            let updates = cx.new(|cx| Updates::new(Some(here), Some(config), false, cx));
+            updates.update(cx, |updates, cx| {
+                updates.state = State::Available(offer);
+                updates.download(cx);
+            });
+            let since = Instant::now();
+            while !there() {
+                assert!(since.elapsed() < Duration::from_secs(60), "it never came");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            after_gpui(after, cx);
+        };
+        run_then_quit(start, Duration::from_secs(20))
+    }
+
+    #[test]
+    fn gamme_quits_without_the_download_of_an_update() {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        fake.stall(".tar.gz");
+        let ended = quit_installing(&fake, || true, || {});
+        assert!(ended, "the quit waited for the download");
+        assert_eq!(fake.installed(), "0.3.0");
+        assert!(fake.nothing_left(), "something is left of the update");
+    }
+
+    #[test]
+    fn a_quit_as_an_update_is_unpacked_leaves_the_build_in_place_alone() {
+        let fake = Fake::new("0.3.0", "stable", "");
+        let marks = tempfile::tempdir().unwrap();
+        let (asked, go) = (marks.path().join("asked"), marks.path().join("go"));
+        // The new build, asked for its version before it is put in place, takes its time.
+        let script = format!(
+            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; echo 'gamme 0.4.0 (stable)'",
+            asked.display(),
+            go.display()
+        );
+        fake.release_of("0.4.0", "", archive("0.4.0", &script));
+        let there = move || asked.exists();
+        quit_installing(&fake, there, move || std::fs::write(go, "").unwrap());
+        assert!(fake.nothing_left(), "something is left of the update");
+        assert_eq!(fake.installed(), "0.3.0");
+    }
+
+    /// The archive of the stable `0.4.0`, whose launcher entry is a pipe: who reads it waits for what the
+    /// test writes there, once the build is in place.
+    fn archive_that_waits() -> Vec<u8> {
+        let folder = tempfile::tempdir().unwrap();
+        let run = |program: &str, args: &[&str]| {
+            let mut command = Command::new(program);
+            let done = command.current_dir(folder.path()).args(args).status();
+            assert!(done.unwrap().success(), "{program}");
+        };
+        let packed = archive("0.4.0", "echo 'gamme 0.4.0 (stable)'");
+        std::fs::write(folder.path().join("plain.tar.gz"), packed).unwrap();
+        run("tar", &["-xzf", "plain.tar.gz"]);
+        run("mkdir", &["-p", "gamme-0.4.0/share/applications"]);
+        run("mkfifo", &["gamme-0.4.0/share/applications/gamme.desktop"]);
+        run("tar", &["-czf", "waits.tar.gz", "gamme-0.4.0"]);
+        std::fs::read(folder.path().join("waits.tar.gz")).unwrap()
+    }
+
+    /// The launcher entry being unpacked beside `binary`.
+    fn entry_unpacked(binary: &Path) -> PathBuf {
+        let folder = std::fs::read_dir(binary.parent().unwrap()).unwrap();
+        let mut entries = folder.map(|entry| {
+            let work = entry.unwrap().path();
+            work.join("gamme-0.4.0/share/applications/gamme.desktop")
+        });
+        entries.find(|entry| entry.exists()).unwrap()
+    }
+
+    #[test]
+    fn a_quit_as_an_update_is_put_in_place_keeps_its_channel() {
+        let mut fake = Fake::new("0.4.0-beta.1", "beta", "dev");
+        fake.release_of("0.4.0", "", archive_that_waits());
+        let (binary, replaced) = (fake.binary(), fake.binary());
+        let there = move || {
+            let text = std::fs::read_to_string(&replaced).unwrap();
+            text.contains("'gamme 0.4.0 ")
+        };
+        let after = move || {
+            let entry = std::fs::OpenOptions::new()
+                .write(true)
+                .open(entry_unpacked(&binary));
+            drop(entry.unwrap());
+        };
+        quit_installing(&fake, there, after);
+        // The stable build in place does not say beta itself.
+        fake.start_again();
+        let kept = fake.here().following().channel;
+        assert_eq!(kept, "beta", "the channel followed is lost");
+        assert!(fake.nothing_left(), "something is left of the update");
     }
 
     #[gpui_kit::test]

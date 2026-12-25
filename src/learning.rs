@@ -354,6 +354,16 @@ pub fn standing_in(
     }))
 }
 
+/// The notes of a piece of the library in time, and the names of its bars in the order of play, none for
+/// a file that has no score: for who checks bars of it (`exercises.rs`). Blocking.
+pub fn made_of(
+    library: &library::Library,
+    piece: &Piece,
+) -> Result<(Timeline, Vec<String>), String> {
+    let read = Read::of(&Wanted::piece(library, piece, false), &Left::default())?;
+    Ok((read.timeline, read.names))
+}
+
 impl Learning {
     /// Where the player stands in the piece `id`; none while it is not known, or cannot be.
     pub fn standing(&self, id: &str) -> Option<&Standing> {

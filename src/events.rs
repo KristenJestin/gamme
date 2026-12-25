@@ -111,6 +111,19 @@ pub enum What {
         minutes: u64,
         reason: Why,
     },
+    /// Of an exercise prepared for the player, by its id (`exercises.rs`).
+    ExerciseStarted {
+        exercise: String,
+    },
+    ExerciseFinished {
+        exercise: String,
+    },
+    ExercisePutAside {
+        exercise: String,
+    },
+    ExercisePutBack {
+        exercise: String,
+    },
 }
 
 impl What {
@@ -123,6 +136,10 @@ impl What {
             What::StepPassed { .. } => "StepPassed",
             What::GoalReached { .. } => "GoalReached",
             What::PracticeEnded { .. } => "PracticeEnded",
+            What::ExerciseStarted { .. } => "ExerciseStarted",
+            What::ExerciseFinished { .. } => "ExerciseFinished",
+            What::ExercisePutAside { .. } => "ExercisePutAside",
+            What::ExercisePutBack { .. } => "ExercisePutBack",
         }
     }
 }
@@ -176,7 +193,7 @@ impl Told {
 }
 
 /// Whether it can be an id: no path nor file name with its extension.
-fn is_id(text: &str) -> bool {
+pub fn is_id(text: &str) -> bool {
     let fits = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
     !text.is_empty() && text.bytes().all(fits)
 }
@@ -263,6 +280,19 @@ impl Events {
             at,
             piece: None,
             of_last: played,
+            what,
+            session: None,
+            saved: None,
+        });
+    }
+
+    /// `what` became of an exercise on the piece `piece`, at `at` (ms since the epoch), once it was saved. It
+    /// may be of no practice: it has no session.
+    pub fn of_an_exercise(&self, at: u64, piece: String, what: What) {
+        self.tell(Told {
+            at,
+            piece: Some(piece),
+            of_last: false,
             what,
             session: None,
             saved: None,
@@ -617,7 +647,8 @@ mod tests {
     }
 
     /// One of each.
-    fn all() -> [What; 6] {
+    fn all() -> [What; 10] {
+        let exercise = || "1767200000000".to_owned();
         [
             What::PieceOpened {},
             What::PracticeStarted {},
@@ -631,7 +662,53 @@ mod tests {
                 minutes: 12,
                 reason: Why::Left,
             },
+            What::ExerciseStarted {
+                exercise: exercise(),
+            },
+            What::ExerciseFinished {
+                exercise: exercise(),
+            },
+            What::ExercisePutAside {
+                exercise: exercise(),
+            },
+            What::ExercisePutBack {
+                exercise: exercise(),
+            },
         ]
+    }
+
+    #[test]
+    fn an_exercise_is_told_by_its_id_and_its_piece() {
+        let heard = Heard::new();
+        let what = What::ExercisePutBack {
+            exercise: "1767200000000".to_owned(),
+        };
+        heard.events.of_an_exercise(EVENING, PIECE.into(), what);
+        let data = json!({
+            "version": 1, "at": "2027-01-05T18:42:10Z", "piece": PIECE, "session": null,
+            "exercise": "1767200000000",
+        });
+        assert_eq!(heard.finish(), [("ExercisePutBack", data)]);
+    }
+
+    #[test]
+    fn closing_ends_though_a_sender_hangs() {
+        // Kept until the test ends: the sender hangs until then.
+        let (_never, hangs) = mpsc::channel::<()>();
+        let events = Events::sending(WAITING, NEVER, move |_, _| {
+            hangs.recv().ok();
+        });
+        events.tell(told(What::PieceOpened {}));
+        let (closed, end) = mpsc::channel();
+        std::thread::spawn(move || {
+            events.close(Duration::from_millis(300));
+            closed.send(()).ok();
+        });
+        let soon = Duration::from_secs(30);
+        assert!(
+            end.recv_timeout(soon).is_ok(),
+            "closing waits for the sender"
+        );
     }
 
     #[test]
