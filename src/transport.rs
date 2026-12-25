@@ -1911,7 +1911,7 @@ mod tests {
         before: f64,
         wait: bool,
     ) -> (Entity<Transport>, &mut VisualTestContext) {
-        let notes = [(60, 0.), (62, 2_000. - before), (64, 2_000.)];
+        let notes = [(60, 0.), (62, 2_000. - before), (64, 3_000.)];
         let notes = notes.map(|(key, on_ms)| Note {
             key,
             velocity: 80,
@@ -1967,6 +1967,7 @@ mod tests {
             let clock = t.player.clock.clone();
             assert!(clock.advance(&clock.snapshot(), 1_980_000));
             t.look(cx);
+            assert_eq!(clock.snapshot().position_us, 1_980_000);
             assert!(clock.playing(), "it waits for the last chord");
             assert_eq!(t.rounds_over(), 0);
             t.key(struck(&clock, 62), cx);
