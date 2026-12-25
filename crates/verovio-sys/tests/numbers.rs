@@ -566,11 +566,12 @@ fn a_key_of_no_step() {
 /// linker sends here what the rest of Verovio calls by these names (`COUNTED` in `build.rs`).
 mod counted {
     use std::cell::Cell;
-    use std::ffi::c_void;
+    use std::ffi::{c_int, c_void};
 
     thread_local! {
         static COMPARED: Cell<u64> = const { Cell::new(0) };
         static COPIED: Cell<u64> = const { Cell::new(0) };
+        static ADDED: Cell<u64> = const { Cell::new(0) };
     }
 
     fn count(what: &'static std::thread::LocalKey<Cell<u64>>) {
@@ -584,11 +585,12 @@ mod counted {
         COMPARED.get()
     }
 
-    /// How many MIDI events are copied by `work`, on this thread.
-    pub fn copied(work: impl FnOnce()) -> u64 {
+    /// How many MIDI events are copied by `work`, on this thread, and how many are played again.
+    pub fn copied_and_added(work: impl FnOnce()) -> (u64, u64) {
         COPIED.set(0);
+        ADDED.set(0);
         work();
-        COPIED.get()
+        (COPIED.get(), ADDED.get())
     }
 
     extern "C" {
@@ -598,6 +600,8 @@ mod counted {
         fn copy_over(event: *mut c_void, other: *const c_void) -> *mut c_void;
         #[link_name = "__real__ZN3smf9MidiEventC1ERKS0_"]
         fn copy_new(event: *mut c_void, other: *const c_void);
+        #[link_name = "__real__ZN3smf8MidiFile8addEventEiiRSt6vectorIhSaIhEE"]
+        fn add(file: *mut c_void, track: c_int, tick: c_int, bytes: *mut c_void) -> *mut c_void;
     }
 
     #[export_name = "__wrap__ZNK3vrv4Note16IsEnharmonicWithEPKS0_"]
@@ -622,6 +626,18 @@ mod counted {
         count(&COPIED);
         // SAFETY: as above.
         unsafe { copy_new(event, other) }
+    }
+
+    #[export_name = "__wrap__ZN3smf8MidiFile8addEventEiiRSt6vectorIhSaIhEE"]
+    unsafe extern "C" fn count_added(
+        file: *mut c_void,
+        track: c_int,
+        tick: c_int,
+        bytes: *mut c_void,
+    ) -> *mut c_void {
+        count(&ADDED);
+        // SAFETY: as above.
+        unsafe { add(file, track, tick, bytes) }
     }
 }
 
@@ -703,25 +719,21 @@ fn the_end_of_a_tie_is_not_kept_for_each_one_open() {
     );
 }
 
-/// All that is played before a slash was copied to be looked at, for each slash: four times the score
-/// was sixteen times the copies. Only what a slash plays is copied.
+/// All that is played before a slash was copied to be looked at, for each slash: twice the score was
+/// four times the copies. No more is copied than what the slashes play.
 #[test]
 fn what_is_played_before_a_slash_is_not_copied_for_each() {
-    let copied = |name: &str, count: usize| {
-        let notes = r#"<note pname="c" oct="4" dur="4"/>"#.repeat(count);
-        let score = mei(&format!("{notes}{}", "<beatRpt/>".repeat(count)), "");
-        let mut toolkit = toolkit(name, "mei");
-        assert!(ffi::load_data(toolkit.pin_mut(), &score).unwrap());
-        counted::copied(|| {
-            ffi::render_to_midi(toolkit.pin_mut()).unwrap();
-        })
-    };
-    let few = copied("slashes-few", 100);
-    let many = copied("slashes-many", 400);
+    let notes = r#"<note pname="c" oct="4" dur="4"/>"#.repeat(400);
+    let score = mei(&format!("{notes}{}", "<beatRpt/>".repeat(400)), "");
+    let mut toolkit = toolkit("slashes", "mei");
+    assert!(ffi::load_data(toolkit.pin_mut(), &score).unwrap());
+    let (copied, added) = counted::copied_and_added(|| {
+        ffi::render_to_midi(toolkit.pin_mut()).unwrap();
+    });
     // The start and the end of the note each slash plays.
-    assert!(few >= 200, "the events copied are not counted: {few}");
+    assert_eq!(added, 800, "the events the slashes play");
     assert!(
-        many < few * 8,
-        "{many} events copied for 400 notes and 400 slashes, and {few} for 100 of each"
+        copied <= added,
+        "{copied} events copied for the {added} that 400 slashes play"
     );
 }
