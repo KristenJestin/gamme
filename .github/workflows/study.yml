@@ -1,0 +1,79 @@
+name: study
+on: pull_request
+permissions:
+  contents: read
+concurrency:
+  group: study-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ffmpeg fluidsynth p7zip-full xvfb libopengl0 libegl1 libjack-jackd2-0 libpulse0 libnss3 libxcb-cursor0 libxkbcommon-x11-0 >/dev/null
+          lscpu | grep -E 'Model name|^CPU\(s\)'; free -h
+          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -q "numpy<2" "setuptools<80" transkun piano_transcription_inference beat-this onnxruntime onnx soundfile librosa pretty_midi mido partitura music21 resampy mir_eval scikit-learn torchlibrosa
+          pip install -q --no-deps basic-pitch
+          git clone -q --depth 1 https://github.com/cheriell/PM2S "$RUNNER_TEMP/pm2s"
+          pip list 2>/dev/null | grep -iE 'torch|transkun|basic|piano|beat|onnx|partitura|music21|numpy'
+      - name: Recordings
+        run: |
+          mkdir -p work/sf && cd work/sf
+          curl -fsSLO https://freepats.zenvoid.org/Piano/UprightPianoKW/UprightPianoKW-small-SF2-20190703.7z
+          7z x -y *.7z >/dev/null; cd ../..
+          python docs/recording-to-score.py prepare work
+          ls -l work/audio work/truth
+      - name: Basic Pitch
+        if: '!cancelled()'
+        timeout-minutes: 15
+        run: python docs/recording-to-score.py transcribe basicpitch work
+      - name: ByteDance
+        if: '!cancelled()'
+        timeout-minutes: 25
+        run: python docs/recording-to-score.py transcribe bytedance work
+      - name: Transkun
+        if: '!cancelled()'
+        timeout-minutes: 25
+        run: python docs/recording-to-score.py transcribe transkun work
+      - name: Scores by rules
+        if: '!cancelled()'
+        timeout-minutes: 15
+        run: PYTHONPATH="$RUNNER_TEMP/pm2s" python docs/recording-to-score.py score work
+      - name: Scores by MuseScore
+        if: '!cancelled()'
+        timeout-minutes: 10
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo ms https://github.com/musescore/MuseScore/releases/download/v4.7.8/MuseScore-Studio-4.7.8.261202124-x86_64.AppImage
+          chmod +x ms && ./ms --appimage-extract >/dev/null
+          cd "$GITHUB_WORKSPACE"
+          for source in truth basicpitch bytedance transkun; do for f in work/$source/*.mid; do
+            xvfb-run -a timeout 90 "$RUNNER_TEMP/squashfs-root/AppRun" -o "work/scores/$(basename "$f" .mid).$source.musescore.musicxml" "$f" >work/ms.log 2>&1 || { echo "failed $f"; tail -3 work/ms.log; }
+          done; done
+      - name: Measures
+        if: '!cancelled()'
+        run: |
+          python docs/recording-to-score.py measure work 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" work/measures.md
+          python docs/recording-to-score.py levels work 2>/dev/null | tee -a "$GITHUB_STEP_SUMMARY" work/levels.md
+      - uses: actions/upload-artifact@v4
+        if: '!cancelled()'
+        with:
+          name: results
+          retention-days: 5
+          path: |
+            work/scores
+            work/truth
+            work/*/*.mid
+            work/*/time.json
+            work/*.json
+            work/*.md
