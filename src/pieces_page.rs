@@ -59,6 +59,8 @@ pub struct PiecesPage {
     /// The piece played last, whose list shows until then. While the page is `open` it stays the one it
     /// was: another window that plays a piece does not move the list under the player.
     last: Option<String>,
+    /// Where that piece is listed, or was: another window that removes it does not move the list either.
+    last_at: Option<usize>,
     open: bool,
     /// Whether the library was read when `last` was looked for.
     settled: bool,
@@ -163,6 +165,7 @@ impl PiecesPage {
             count: 0,
             chosen: None,
             last: None,
+            last_at: None,
             open: false,
             settled: false,
             added: None,
@@ -201,16 +204,18 @@ impl PiecesPage {
         self.shelf.update(cx, |shelf, _| shelf.look_inside(open));
     }
 
-    /// Which piece was played last, unless the page holds to the one it was.
+    /// Which piece was played last, unless the page holds to the one it was, and where it is listed.
     fn find_last(&mut self, cx: &App) {
         let shelf = self.shelf.read(cx);
-        let is_gone = |last: &String| !shelf.pieces.iter().any(|piece| piece.id == *last);
-        if !self.open || !self.settled || self.last.as_ref().is_some_and(is_gone) {
+        if !self.open || !self.settled {
             let last = shelf.pieces.first();
             let last = last.filter(|piece| piece.last_played.is_some());
             self.last = last.map(|piece| piece.id.clone());
+            self.last_at = None;
         }
         self.settled = shelf.loaded;
+        let at = self.last.as_deref().and_then(|last| self.place_of(last));
+        self.last_at = at.or(self.last_at);
     }
 
     /// The page is shown, as [`PiecesPage::enter`] does, at the player's own pieces.
@@ -289,9 +294,9 @@ impl PiecesPage {
     /// Which list shows: the one chosen, even emptied since, else the one of the piece played last, else
     /// the first with a piece.
     fn shown(&self) -> usize {
-        let last = || self.place_of(self.last.as_deref()?);
         let first = || self.places.iter().position(|items| !items.is_empty());
-        self.chosen.or_else(last).or_else(first).unwrap_or(0)
+        let known = self.chosen.or(self.last_at);
+        known.or_else(first).unwrap_or(0)
     }
 
     /// A restart waits for the imports and the downloads of pieces, whichever screen shows.
@@ -1949,6 +1954,26 @@ mod tests {
         assert_eq!(shown.titles()[YOURS].len(), 2);
         assert_eq!(shown.shows(), 2, "the level moved");
         // Opened again, it is at the piece played last, as ever.
+        shown.page.update_in(shown.cx, |page, window, cx| {
+            page.back(cx);
+            page.enter(None, window, cx);
+        });
+        assert_eq!(shown.shows(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn the_level_shown_stays_when_another_window_removes_the_piece_played_last(
+        cx: &mut TestAppContext,
+    ) {
+        let world = World::new();
+        let mut shown = page_of_six(&world, cx);
+        let last = world.library().list().remove(0);
+        assert_eq!(last.title, "Study 4");
+        world.library().remove(&last.id).unwrap();
+        shown.cx.executor().advance_clock(Duration::from_secs(2));
+        assert!(shown.titles()[YOURS].is_empty(), "it is still there");
+        assert_eq!(shown.shows(), 2, "the level moved");
+        // Opened again, it is at the first level, as when nothing was played.
         shown.page.update_in(shown.cx, |page, window, cx| {
             page.back(cx);
             page.enter(None, window, cx);
