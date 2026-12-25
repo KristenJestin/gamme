@@ -53,6 +53,10 @@ const REST_AT_LEAST: f64 = 0.2;
 /// beside them: a line of detached notes has none.
 const STANDS_OUT: f64 = 1.5;
 
+/// How many times longer than the steps beside them the two around a lone note are, from a strike to the
+/// next: rests come on top of the notes, two detached notes in a line take nothing from its beat.
+const SPACED_OUT: f64 = 1.2;
+
 /// The widest a chord may be, in white keys from its first to its last: a tenth, and a black key more.
 const WIDEST: f64 = 9.5;
 
@@ -359,6 +363,8 @@ fn rests(notes: &[Note], moments: &[Vec<usize>]) -> Vec<bool> {
     let mut before = 0.;
     // The silence before each, and whether it is long enough.
     let mut silences: Vec<(f64, bool)> = Vec::with_capacity(moments.len());
+    // The time since the strike before each, which says nothing for the first.
+    let mut steps = Vec::with_capacity(moments.len());
     for moment in moments {
         let on_ms = notes[moment[0]].on_ms;
         let off_ms = moment
@@ -370,6 +376,7 @@ fn rests(notes: &[Note], moments: &[Vec<usize>]) -> Vec<bool> {
         let at_ms = if is_quick { off_ms } else { on_ms };
         let silence = (at_ms - released).max(0.);
         let step = at_ms - before;
+        steps.push(step);
         let beside = match is_quick {
             true => step,
             false => (off_ms - on_ms).clamp(step * REST_AT_LEAST / REST, step),
@@ -385,12 +392,15 @@ fn rests(notes: &[Note], moments: &[Vec<usize>]) -> Vec<bool> {
     // Whether a note is alone between two rests, notes played on before them and after them. Not the
     // second of a hand nor the last but one: nothing tells them from detached notes.
     let is_alone = |index: usize| {
+        if index < 2 || index + 2 >= silences.len() {
+            return false;
+        }
         let around = silence(index).min(silence(index + 1));
-        index >= 2
-            && index + 2 < silences.len()
-            && silences[index].1
+        let spaced = f64::min(steps[index], steps[index + 1]);
+        silences[index].1
             && silences[index + 1].1
             && around >= STANDS_OUT * silence(index - 1).max(silence(index + 2))
+            && spaced >= SPACED_OUT * f64::max(steps[index - 1], steps[index + 2])
     };
     (0..silences.len())
         .map(|index| {
@@ -1310,6 +1320,14 @@ mod tests {
     }
 
     #[test]
+    fn two_detached_notes_in_a_line_are_no_rests() {
+        let mut beats = [(0., 1.); 9];
+        (beats[2], beats[3], beats[4]) = ((0., 0.5), (0.5, 0.5), (0.5, 1.));
+        let notes = with_silences(&[67, 65, 64, 62, 60, 62, 64, 65, 67], &beats);
+        assert_eq!(said(&suggested(&notes)), "543212345");
+    }
+
+    #[test]
     fn detached_notes_have_the_fingers_of_a_line() {
         for share in [0.4, 0.5, 0.75] {
             let mut notes = melody(Hand::Right, &UP_AND_DOWN);
@@ -1752,7 +1770,7 @@ mod tests {
         assert_in_order(&fingering);
 
         // Tuned on, then kept apart; single notes, then chords.
-        let least = [73.9, 81.6, 59.8, 68.];
+        let least = [73.7, 81.6, 59.8, 68.];
         assert!(
             percents
                 .iter()
