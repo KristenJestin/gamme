@@ -22,7 +22,7 @@
 //!   [`Settings::extra`];
 //! - a `touch`, a `latency_ms`, `effects`, `note_names`, `key_names` or `hands` it cannot read is the
 //!   default for what Gamme does (a `check_updates` it cannot read is no), but its value in the file is written back as it was
-//!   until the player changes that setting;
+//!   until that setting is chosen, be it as what Gamme does already;
 //! - a file it cannot read at all (not JSON, or a `piano`, `midi_out` or `midi_in` of the wrong
 //!   type) is put aside as `settings.json.unreadable` before the first save replaces it.
 
@@ -37,7 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::effects::Effects;
+use crate::effects::{Effects, Strength};
 use crate::latency;
 use crate::midi_out::{MidiOut, Ports};
 use crate::paths;
@@ -133,13 +133,22 @@ const TOLERANT: [&str; 7] = [
 ];
 
 /// A value in the file that was read as something else: `raw` as the file had it, `read_as` what
-/// it came to. The file keeps `raw` for as long as the setting is still `read_as`: the player
-/// changing it is what replaces it.
+/// it came to. The file keeps `raw` for as long as the setting is still `read_as`, and was not chosen
+/// ([`change_within`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Unread {
     key: &'static str,
     raw: Value,
     read_as: Value,
+}
+
+impl Unread {
+    /// Whether choosing the setting as it was read leaves `raw`: the effects are only turned on or off, and
+    /// one whose strength is known says which. What else it has (one a newer Gamme leaves out) was not chosen.
+    fn has_more_than_the_choice(&self) -> bool {
+        let strength = self.raw.get("strength").and_then(Value::as_str);
+        self.key == "effects" && strength.and_then(Strength::from_id).is_some()
+    }
 }
 
 /// A latency this version cannot take (a text, a value out of range, a file edited by hand) is
@@ -399,6 +408,9 @@ fn change_within(
     };
     let before = settings.clone();
     change(&mut settings);
+    // Chosen as what it was read as, it is written all the same.
+    let stays = |it: &Unread| chosen != Some(it.key) || it.has_more_than_the_choice();
+    settings.unread.retain(stays);
     let (was, is) = (
         serde_json::to_value(&before)?,
         serde_json::to_value(&settings)?,
@@ -544,7 +556,7 @@ pub fn write_private(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effects::{Effect, Strength};
+    use crate::effects::Effect;
     use crate::midi_out::testing::FakePorts;
 
     /// A folder of its own in the temporary one, removed on drop: never the real config.
@@ -980,6 +992,42 @@ mod tests {
         // A value that is read as it is, is not held back.
         std::fs::write(file(&config.0), r#"{"touch":"heavy","latency_ms":-17}"#).unwrap();
         assert!(read(&config.0).unwrap().unread.is_empty());
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_read_is_replaced_by_the_one_chosen_though_it_was_read_as_it() {
+        let config = Temp::new("unread-chosen");
+        std::fs::create_dir_all(&config.0).unwrap();
+        let text = r#"{"touch":"firm","latency_ms":"fast"}"#;
+        std::fs::write(file(&config.0), text).unwrap();
+        let now = choose("touch", &config.0, |it| it.touch = Touch::Light).unwrap();
+        let after = kept_file(&config.0);
+        assert_eq!(after["touch"], "light", "what was chosen is not written");
+        assert_eq!(after["latency_ms"], "fast", "it was not chosen");
+        assert_eq!(read(&config.0).unwrap(), now);
+    }
+
+    #[test]
+    fn the_effects_chosen_as_they_are_keep_what_a_newer_gamme_left_out() {
+        let config = Temp::new("effects-chosen");
+        std::fs::create_dir_all(&config.0).unwrap();
+        let set = |effects: Value, on: bool| {
+            let text = serde_json::json!({ "effects": effects }).to_string();
+            std::fs::write(file(&config.0), text).unwrap();
+            choose("effects", &config.0, |it| {
+                it.effects = it.effects.switched(on)
+            })
+            .unwrap();
+            kept_file(&config.0)["effects"].clone()
+        };
+        let newer = serde_json::json!({"strength": "strong", "without": ["confetti"]});
+        assert_eq!(set(newer.clone(), true), newer, "what was left out is lost");
+        let off = serde_json::json!({"strength": "off", "without": ["confetti"]});
+        assert_eq!(set(off.clone(), false), off, "what was left out is lost");
+        // A strength that is not known does not say that they are on.
+        let huge = serde_json::json!({"strength": "huge"});
+        let medium = serde_json::json!({"strength": "medium", "without": []});
+        assert_eq!(set(huge, true), medium, "what was chosen is not written");
     }
 
     #[test]

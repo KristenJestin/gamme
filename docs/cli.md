@@ -325,7 +325,8 @@ a newer Gamme wrote, is left as it is: the command says so, and nothing is prepa
 ### The settings
 
 `gamme settings set` names them as `gamme settings --json` does. Another name, or another value, is
-refused with those there are.
+refused with those there are. A value of the file that this Gamme does not know (a newer one's) stays there
+until that setting is set, be it to what `gamme settings` already gives.
 
 | Setting | What it takes |
 |---|---|

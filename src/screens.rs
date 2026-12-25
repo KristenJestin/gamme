@@ -40,7 +40,7 @@ use crate::play_screen::{self, Opening, PlayScreen};
 use crate::progress::Store;
 use crate::repositories_page::{self, RepositoriesPage};
 use crate::settings::{self, Folders, SettingsPage};
-use crate::settings_watch::{self, Input};
+use crate::settings_watch::{self, Input, Seen};
 use crate::shelf::{Listen, Play, Shelf};
 use crate::soundfont::Font;
 use crate::update::Here;
@@ -146,10 +146,12 @@ pub struct Screens {
 }
 
 impl Screens {
-    /// The home screen, or `opening` played over it; `here` is the build that runs.
+    /// The home screen, or `opening` played over it; `here` is the build that runs, and `seen` the files of
+    /// the settings it started with.
     pub fn new(
         opening: Option<Opening>,
         here: Option<Here>,
+        seen: Seen,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -172,7 +174,7 @@ impl Screens {
         let offers = cx.new(|cx| Offers::new(exercises::folder(), cx));
         offers::share(offers, cx);
         let mut screens = Self::with(shelf, updates, ports, midi_in, window, cx);
-        settings_watch::start(&screens.folders, cx);
+        settings_watch::start(&screens.folders, seen, cx);
         if let Some(opening) = opening {
             screens.play(opening, window, cx);
         }
@@ -785,8 +787,8 @@ mod tests {
     use crate::practice::Playing;
     use crate::repositories::OWN;
     use crate::repositories::testing::{World, score};
-    use crate::settings::Folders;
     use crate::settings::testing::hold_writes;
+    use crate::settings::{Folders, keep_effects};
     use crate::shelf::Shelf;
     use crate::touch::Touch;
     use crate::update::Here;
@@ -845,6 +847,12 @@ mod tests {
         let repositories = world.repositories.clone();
         let shelf = cx.new(|cx| Shelf::with(Some(library), Some(repositories), Some(store), cx));
         let config = folders.config.clone();
+        // As the start does: which files are there, then what they hold.
+        let seen = settings_watch::Seen::now(&folders);
+        if let Some(config) = &config {
+            let kept = config::read(config).unwrap().effects;
+            cx.update(|cx| effects::take(kept, cx));
+        }
         let updates = cx.new(|cx| Updates::new(here, config, false, cx));
         let midi_in = MidiIn::start(ports.clone(), || None);
         let input = settings_watch::Input::default();
@@ -853,7 +861,7 @@ mod tests {
         let (screens, cx) = cx.add_window_view(|window, cx| {
             let mut screens = Screens::with(shelf, updates, ports, midi_in, window, cx);
             screens.folders = folders;
-            settings_watch::start(&screens.folders, cx);
+            settings_watch::start(&screens.folders, seen, cx);
             screens
         });
         cx.simulate_resize(size(px(1_100.), px(4_000.)));
@@ -1796,6 +1804,37 @@ mod tests {
         a_look(cx);
         assert!(config::read(&config).unwrap().effects.on(), "it was kept");
         assert!(!lit(cx), "what he chose is undone");
+    }
+
+    #[gpui_kit::test]
+    fn a_choice_that_could_not_be_kept_before_the_first_look_stays_too(cx: &mut TestAppContext) {
+        let (world, folder) = (World::new(), tempfile::tempdir().unwrap());
+        let config = folder.path().join("config");
+        let ports = Arc::new(FakePorts::new(&[], &[]));
+        let (_, cx) = screens_of(&world, ports, None, folders_in(folder.path()), cx);
+        // A folder stands where the settings are written first.
+        let taken = format!("settings.json.{}.tmp", std::process::id());
+        std::fs::create_dir_all(config.join(taken)).unwrap();
+        cx.update(|_, cx| keep_effects(Some(config.clone()), false, cx));
+        a_look(cx);
+        assert!(config::read(&config).unwrap().effects.on(), "it was kept");
+        assert!(!lit(cx), "what he chose is undone by the first look");
+    }
+
+    #[gpui_kit::test]
+    fn what_is_changed_elsewhere_before_the_first_look_is_used(cx: &mut TestAppContext) {
+        let (world, folder) = (World::new(), tempfile::tempdir().unwrap());
+        let (config, state) = (folder.path().join("config"), folder.path().join("state"));
+        let ports = Arc::new(FakePorts::new(&[], &[]));
+        let (_, cx) = screens_of(&world, ports, None, folders_in(folder.path()), cx);
+        config::change(&config, None, |it| it.effects = it.effects.switched(false)).unwrap();
+        appearance::change(&state, |it| it.shade = appearance::Shade::Light).unwrap();
+        a_look(cx);
+        assert!(!lit(cx), "the effects are those of the start");
+        assert!(
+            shows_shade(cx, appearance::Shade::Light),
+            "the colours are those of the start"
+        );
     }
 
     #[gpui_kit::test]
