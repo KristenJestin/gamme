@@ -1,7 +1,7 @@
 //! Scores whose numbers lead out of what Verovio counts with them: read safely, whatever checked them
 //! before. Each is drawn in a process of its own, whose end is a failure here and not the end of the
 //! tests. An address sanitizer sees more of them than a plain run, where reading past a table may go
-//! unnoticed.
+//! unnoticed. The last ones count the work that some scores ask for, which grew faster than they do.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -560,4 +560,168 @@ fn an_image_of_no_zone() {
 fn a_key_of_no_step() {
     let key = "<key><key-step>H</key-step><key-alter>-1</key-alter></key><clef><sign>G</sign><line>1</line></clef>";
     drawn("key-step", &score(key, NOTE));
+}
+
+/// How much of its work Verovio does, counted and not timed: a busy machine changes nothing of it. The
+/// linker sends here what the rest of Verovio calls by these names (`COUNTED` in `build.rs`).
+mod counted {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+
+    thread_local! {
+        static COMPARED: Cell<u64> = const { Cell::new(0) };
+        static COPIED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    fn count(what: &'static std::thread::LocalKey<Cell<u64>>) {
+        what.set(what.get() + 1);
+    }
+
+    /// How many notes are compared with another by `work`, on this thread.
+    pub fn compared(work: impl FnOnce()) -> u64 {
+        COMPARED.set(0);
+        work();
+        COMPARED.get()
+    }
+
+    /// How many MIDI events are copied by `work`, on this thread.
+    pub fn copied(work: impl FnOnce()) -> u64 {
+        COPIED.set(0);
+        work();
+        COPIED.get()
+    }
+
+    extern "C" {
+        #[link_name = "__real__ZNK3vrv4Note16IsEnharmonicWithEPKS0_"]
+        fn is_enharmonic_with(note: *const c_void, other: *const c_void) -> bool;
+        #[link_name = "__real__ZN3smf9MidiEventaSERKS0_"]
+        fn copy_over(event: *mut c_void, other: *const c_void) -> *mut c_void;
+        #[link_name = "__real__ZN3smf9MidiEventC1ERKS0_"]
+        fn copy_new(event: *mut c_void, other: *const c_void);
+    }
+
+    #[export_name = "__wrap__ZNK3vrv4Note16IsEnharmonicWithEPKS0_"]
+    unsafe extern "C" fn count_compared(note: *const c_void, other: *const c_void) -> bool {
+        count(&COMPARED);
+        // SAFETY: Verovio's own call, passed on as it came.
+        unsafe { is_enharmonic_with(note, other) }
+    }
+
+    #[export_name = "__wrap__ZN3smf9MidiEventaSERKS0_"]
+    unsafe extern "C" fn count_copied_over(
+        event: *mut c_void,
+        other: *const c_void,
+    ) -> *mut c_void {
+        count(&COPIED);
+        // SAFETY: as above.
+        unsafe { copy_over(event, other) }
+    }
+
+    #[export_name = "__wrap__ZN3smf9MidiEventC1ERKS0_"]
+    unsafe extern "C" fn count_copied_new(event: *mut c_void, other: *const c_void) {
+        count(&COPIED);
+        // SAFETY: as above.
+        unsafe { copy_new(event, other) }
+    }
+}
+
+/// A toolkit that reads scores of this kind, its resources in a folder of this name.
+fn toolkit(name: &str, kind: &str) -> cxx::UniquePtr<ffi::Toolkit> {
+    let resources = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("counted-{name}"));
+    let _ = std::fs::remove_dir_all(&resources);
+    std::fs::create_dir_all(&resources).unwrap();
+    verovio_sys::DATA.extract(&resources).unwrap();
+    let mut toolkit = ffi::new_toolkit(false);
+    let path = resources.to_str().unwrap();
+    assert!(ffi::set_resource_path(toolkit.pin_mut(), path));
+    assert!(ffi::set_input_from(toolkit.pin_mut(), kind));
+    toolkit
+}
+
+/// How many notes are compared to read these measures. A last one stops the reading, with a tempo that
+/// is no number: nothing is drawn.
+fn compared_to_read(name: &str, measures: &str) -> u64 {
+    let stop = "<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>1e999</per-minute></metronome></direction-type></direction>";
+    let rest = format!("{measures}</measure><measure number=\"last\">{stop}");
+    let mut toolkit = toolkit(name, "musicxml");
+    let score = score("", &rest);
+    counted::compared(|| assert!(ffi::load_data(toolkit.pin_mut(), &score).is_err()))
+}
+
+/// A note of no length on this step, with as many ties of this kind (`start`, `stop`).
+fn tied(step: char, kind: &str, count: usize) -> String {
+    let ties = format!("<tied type=\"{kind}\"/>").repeat(count);
+    NOTE.replace("<step>C<", &format!("<step>{step}<"))
+        .replace("<duration>1<", "<duration>0<")
+        .replace("</note>", &format!("<notations>{ties}</notations></note>"))
+}
+
+/// Ties that no note ends stay open to the end of the score, and each end of another was compared with
+/// all of them, three times: twenty times as many cost no more here.
+#[test]
+fn ties_left_open_are_not_all_compared_with_each_end() {
+    let compared = |name: &str, measures: usize, ties: usize| {
+        let open = format!(
+            "{}</measure><measure number=\"next\">",
+            tied('C', "start", ties)
+        )
+        .repeat(measures);
+        let ends = tied('D', "stop", 1).repeat(100);
+        compared_to_read(name, &format!("{open}{ends}"))
+    };
+    let few = compared("ties-few", 1, 1_000);
+    let many = compared("ties-many", 5, 4_000);
+    assert!(few >= 100_000, "the notes compared are not counted: {few}");
+    assert!(
+        many < few * 2,
+        "{many} notes compared with 20,000 ties open, and {few} with 1,000"
+    );
+}
+
+/// The end of a tie was kept once for each tie open on its key, and each of those compared with all that
+/// was kept. It is sixteen times at most: no more work than sixteen times as many ends of no tie.
+#[test]
+fn the_end_of_a_tie_is_not_kept_for_each_one_open() {
+    let compared = |name: &str, step: char, ends: usize| {
+        // The last tie open is another key's, or an end would be its own at once. The ends are where the
+        // ties start: they end none.
+        let open = format!("{}{}", tied('C', "start", 999), tied('D', "start", 1));
+        compared_to_read(
+            name,
+            &format!("{open}{}", tied(step, "stop", 1).repeat(ends)),
+        )
+    };
+    let of_none = compared("ends-of-none", 'E', 160);
+    let of_all = compared("ends-of-all", 'C', 10);
+    assert!(
+        of_none >= 160_000,
+        "the notes compared are not counted: {of_none}"
+    );
+    assert!(
+        of_all <= of_none,
+        "{of_all} notes compared for 10 ends of 999 ties, and {of_none} for 160 of none"
+    );
+}
+
+/// All that is played before a slash was copied to be looked at, for each slash: four times the score
+/// was sixteen times the copies. Only what a slash plays is copied.
+#[test]
+fn what_is_played_before_a_slash_is_not_copied_for_each() {
+    let copied = |name: &str, count: usize| {
+        let notes = r#"<note pname="c" oct="4" dur="4"/>"#.repeat(count);
+        let score = mei(&format!("{notes}{}", "<beatRpt/>".repeat(count)), "");
+        let mut toolkit = toolkit(name, "mei");
+        assert!(ffi::load_data(toolkit.pin_mut(), &score).unwrap());
+        counted::copied(|| {
+            ffi::render_to_midi(toolkit.pin_mut()).unwrap();
+        })
+    };
+    let few = copied("slashes-few", 100);
+    let many = copied("slashes-many", 400);
+    // The start and the end of the note each slash plays.
+    assert!(few >= 200, "the events copied are not counted: {few}");
+    assert!(
+        many < few * 8,
+        "{many} events copied for 400 notes and 400 slashes, and {few} for 100 of each"
+    );
 }
