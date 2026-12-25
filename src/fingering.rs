@@ -1296,7 +1296,7 @@ mod tests {
             ];
             for (note, (on, off)) in notes.iter_mut().zip(times) {
                 note.on_ms = on;
-                note.off_ms = off - if off == end - 29. { 0. } else { beat / 120. };
+                note.off_ms = off - beat / 120.;
             }
             let fingers = said(&suggested(&notes));
             assert_eq!(fingers, "12345", "a beat of {beat} ms");
