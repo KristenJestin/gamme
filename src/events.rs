@@ -805,12 +805,12 @@ mod tests {
         let told = heard.finish();
         let sessions: Vec<_> = told[1..]
             .iter()
-            .map(|(name, data)| (*name, data["session"].as_str().unwrap()))
+            .map(|(name, data)| (*name, data["session"].as_str()))
             .collect();
         let expected = [
-            ("PracticeStarted", "example-minuet/evening"),
-            ("PracticeEnded", "example-minuet/evening"),
-            ("PracticeStarted", "example-minuet/night"),
+            ("PracticeStarted", Some("example-minuet/evening")),
+            ("PracticeEnded", Some("example-minuet/evening")),
+            ("PracticeStarted", Some("example-minuet/night")),
         ];
         assert_eq!(sessions, expected);
     }
