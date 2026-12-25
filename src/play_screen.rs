@@ -6012,6 +6012,7 @@ mod tests {
     fn the_score_takes_the_width_the_window_leaves(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
         let score = table.engrave("exercise-in-c.musicxml");
+        table.show_the_hands(false);
         let gaps = 2. * f32::from(space::XL);
         for (width, height) in [(1100., 760.), (900., 560.)] {
             table.cx.simulate_resize(size(px(width), px(height)));
