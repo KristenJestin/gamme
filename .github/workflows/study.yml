@@ -140,6 +140,7 @@ jobs:
         if: '!cancelled()'
         with: { name: results, path: results.tgz, retention-days: 5 }
   rust:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

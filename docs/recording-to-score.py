@@ -485,8 +485,15 @@ def compare(right, made):
     of_bar, extra = defaultdict(list), Counter(m[j]["bar"] for j in set(range(len(m))) - set(pairs.values()))
     for i, n in enumerate(r):
         of_bar[n["bar"]].append(i)
-    clean, exact = 0, 0
+    clean, exact, loose = 0, 0, 0
+    spare = [m[j]["on"] for j in set(range(len(m))) - set(pairs.values())]
     for notes in of_bar.values():
+        # Right but for the bar lines and one factor on every value: what one choice for the piece would mend.
+        inside = [c for c in chords if r[notes[0]]["on"] <= c <= r[notes[-1]]["on"]]
+        inside += [c for c in chords if c > inside[-1]][:1]
+        if all(i in pairs and good_hand((i, pairs[i])) for i in notes) and all(c in place for c in inside):
+            loose += all(abs(b - a - (place[b] - place[a]) * scale) < 0.02 for a, b in zip(inside, inside[1:])) and not any(
+                place[inside[0]] <= on < max(place[inside[-1]], place[inside[0]] + 0.01) for on in spare)
         there = {m[pairs[i]]["bar"] for i in notes if i in pairs}
         fine = all(i in pairs and good_place((i, pairs[i])) and good_hand((i, pairs[i])) for i in notes)
         fine = fine and len(there) == 1 and not extra[min(there)]
@@ -496,7 +503,7 @@ def compare(right, made):
                 scale=scale, rhythm=sum(abs(x - y * scale) < 0.02 for x, y in steps) / max(1, len(chords) - 1),
                 place=ok(good_place), length=ok(lambda ij: abs(r[ij[0]]["dur"] - m[ij[1]]["dur"] * scale) < 0.02),
                 hand=ok(good_hand), name=ok(lambda ij: r[ij[0]]["name"] == m[ij[1]]["name"]),
-                clean=clean / len(of_bar), exact=exact / len(of_bar))
+                clean=clean / len(of_bar), exact=exact / len(of_bar), loose=loose / len(of_bar))
 
 
 def measure(work):
@@ -527,8 +534,8 @@ def measure(work):
                         left.add(i), there.add(j)
                 line += f"{2 * len(left) / (len(played) + len(found)):.3f}"
             print(f"| {wav.stem} | {model} | {len(right)} | {hit} | {len(right) - hit} | {len(spare)} | {line} |")
-    print("\n## Scores\n\n| Recording | Notes from | Written by | Metre | Bars | Sharps | Missed | Added | Values times | Rhythm | Place in the bar | Length | Hand | Name | Bars right | Lengths too |")
-    print("|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    print("\n## Scores\n\n| Recording | Notes from | Written by | Metre | Bars | Sharps | Missed | Added | Values times | Rhythm | Place in the bar | Length | Hand | Name | Bars right | Lengths too | But for the bar lines |")
+    print("|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     means = defaultdict(list)
     for path in sorted((work / "scores").glob("*.musicxml")):
         *stem, source, way, _ = path.name.split(".")
@@ -543,13 +550,13 @@ def measure(work):
         c["wrong"] = (c["missed"] + c["added"]) / len(right["notes"])
         c["metre right"], c["key right"], c["bars alike"] = c["metre"] == right["metre"], c["key"] == right["key"], abs(c["bars"] - len(right["bars"])) <= 1
         means[kind, source, way].append(c)
-        shares = " | ".join(f"{100 * c[k]:.0f} %" for k in ("rhythm", "place", "length", "hand", "name", "clean", "exact"))
+        shares = " | ".join(f"{100 * c[k]:.0f} %" for k in ("rhythm", "place", "length", "hand", "name", "clean", "exact", "loose"))
         print(f"| {'.'.join(stem)} | {source} | {way} | {c['metre']} ({right['metre']}), {c['changes']} changes | {c['bars']} ({len(right['bars'])}) | {c['key']} ({right['key']}) | {c['missed']} | {c['added']} | {c['scale']:.2g} | {shares} |")
 
 
-    names = ("wrong", "rhythm", "place", "length", "hand", "name", "clean", "exact")
-    print("\n## Means\n\n| Recordings | Notes from | Written by | Files | Metre right | Sharps right | Bars alike | Missed or added | Rhythm | Place in the bar | Length | Hand | Name | Bars right | Lengths too |")
-    print("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    names = ("wrong", "rhythm", "place", "length", "hand", "name", "clean", "exact", "loose")
+    print("\n## Means\n\n| Recordings | Notes from | Written by | Files | Metre right | Sharps right | Bars alike | Missed or added | Rhythm | Place in the bar | Length | Hand | Name | Bars right | Lengths too | But for the bar lines |")
+    print("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for (kind, source, way), all_of in sorted(means.items()):
         counts = " | ".join(str(sum(c[k] for c in all_of)) for k in ("metre right", "key right", "bars alike"))
         print(f"| {kind} | {source} | {way} | {len(all_of)} | {counts} | " + " | ".join(f"{100 * np.mean([c[k] for c in all_of]):.0f} %" for k in names) + " |")
