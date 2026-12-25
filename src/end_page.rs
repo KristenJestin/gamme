@@ -1191,6 +1191,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_longest_bonus_has_a_tile_of_the_size_of_the_others_on_their_row(
+        cx: &mut TestAppContext,
+    ) {
+        let end = || {
+            let run = run(0.75, &[]);
+            let mut summary = summary(&run);
+            let kept = kept(&summary, None, 0);
+            summary.standing.bonus = 1_234_567;
+            End::Played(Box::new(Played::of(
+                &summary,
+                &names(),
+                Some(&kept),
+                0,
+                None,
+            )))
+        };
+        let (_, cx) = shown(end, cx);
+        for (width, height) in SIZES {
+            cx.simulate_resize(gpui_kit::size(px(width), px(height)));
+            cx.run_until_parked();
+            let tiles = ["end-notes", "end-row", "end-held"]
+                .map(|id| cx.update(|window, _| window.find(id).bounds()));
+            for tile in tiles {
+                assert_eq!(tile.size, tiles[0].size, "{width} by {height}");
+                assert_eq!(tile.top(), tiles[0].top(), "{width} by {height}");
+            }
+        }
+    }
+
+    #[gpui_kit::test]
     fn the_stars_are_shown_with_their_words_beside_them(cx: &mut TestAppContext) {
         let end = || End::Played(Box::new(ends(&run(0.75, &[]), None, 0)));
         let (_, cx) = shown(end, cx);
