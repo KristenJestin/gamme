@@ -5009,6 +5009,37 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
+    /// The beam is the right hand's, and what stands for it, two beats later, is the left hand's: the notes
+    /// of the beam light up both times.
+    #[test]
+    fn a_beam_stood_for_on_another_staff_lights_up_there_too() {
+        let defined = r#"<staffDef n="1" lines="5" clef.shape="G" clef.line="2"/>"#;
+        let both = format!("{defined}{}", defined.replace("n=\"1\"", "n=\"2\""));
+        let second = format!(
+            "</staff><staff n=\"2\"><layer n=\"1\"><space dur=\"2\"/>{SAME}</layer></staff>"
+        );
+        let first = format!(r#"{NAMED}<note xml:id="g" pname="g" oct="4" dur="4"/>"#);
+        let score = voiced(&[first])
+            .replacen(defined, &both, 1)
+            .replacen("</staff>", &second, 1);
+        let (_, timeline) = played_mei(score);
+        let notes = timeline.notes().iter();
+        let found: Vec<_> = notes
+            .map(|note| {
+                let at = note.on_ms.round() as i64;
+                (at, note.key, note.hand, timeline.element(note))
+            })
+            .collect();
+        let wanted = [
+            (0, 62, Hand::Right, Some("p")),
+            (250, 65, Hand::Right, Some("q")),
+            (500, 67, Hand::Right, Some("g")),
+            (1000, 62, Hand::Left, Some("p")),
+            (1250, 65, Hand::Left, Some("q")),
+        ];
+        assert_eq!(found, wanted);
+    }
+
     /// The copies of a section played again have names of their own.
     #[test]
     fn a_tempo_on_a_note_is_on_it_each_time_its_section_is_played() {
@@ -5496,6 +5527,87 @@ mod tests {
         assert!(count > 0, "no piece");
         missing.sort();
         assert!(missing.is_empty(), "{missing:#?}");
+    }
+
+    /// For a comparison between two commits: it always fails, with what each published piece comes to.
+    #[test]
+    fn digests_of_the_published_pieces() {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let digest = |what: String| {
+            let mut hasher = DefaultHasher::new();
+            what.hash(&mut hasher);
+            hasher.finish()
+        };
+        let cache = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(cache.path().join("gamme")));
+        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let mut lines = Vec::new();
+        for piece in std::fs::read_dir(scores).unwrap() {
+            let piece = piece.unwrap().path();
+            let name = piece.file_name().unwrap().to_str().unwrap();
+            let bytes = std::fs::read(&piece).unwrap();
+            let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+            let score = String::from_utf8(score).unwrap();
+            let engraved = engraver.engrave_score(Kind::MusicXml, score).unwrap();
+            // Verovio makes its names anew each time: each is told by its place among them.
+            let drawn_ids = engraved.pages.iter().flat_map(|page| {
+                let ids = page.split(" id=\"").skip(1);
+                ids.filter_map(|id| id.split('"').next())
+            });
+            let events = engraved.events.iter();
+            let played_ids = events.flat_map(|event| event.on.iter().chain(&event.measure_on));
+            let mut places: HashMap<&str, usize> = HashMap::new();
+            for id in drawn_ids.chain(played_ids.map(String::as_str)) {
+                let next = places.len();
+                places.entry(id).or_insert(next);
+            }
+            let at = |id: &str| places.get(id).copied().unwrap_or(usize::MAX);
+            let sorted = |mut all: Vec<String>| {
+                all.sort();
+                all.concat()
+            };
+            let events = engraved.events.iter().map(|event| {
+                let ids = |ids: &[String]| ids.iter().map(|id| at(id)).collect::<Vec<_>>();
+                let measure = event.measure_on.as_deref().map(at);
+                let times = (event.tstamp.to_bits(), event.qstamp.to_bits());
+                format!(
+                    "{times:?}{:?}{:?}{measure:?};",
+                    ids(&event.on),
+                    ids(&event.off)
+                )
+            });
+            let events = events.collect::<String>();
+            let written = engraved
+                .written
+                .iter()
+                .map(|(id, it)| format!("{} {} {:?} {};", at(id), it.staff, it.key, it.octave));
+            let fingers = engraved.fingers.iter();
+            let fingers = fingers.map(|(id, finger)| format!("{} {finger};", at(id)));
+            let spelled = engraved.spelled.iter();
+            let spelled = spelled.map(|(id, it)| format!("{} {it:?};", at(id)));
+            let numbers = engraved.numbers.iter();
+            let numbers = numbers.map(|(id, number)| format!("{} {number};", at(id)));
+            let slurs = engraved.slurs.iter();
+            let slurs = slurs.map(|(from, to)| format!("{} {};", at(from), at(to)));
+            lines.push(format!(
+                "{name}: pages {:016x} events {:016x} midi {:016x} staves {:016x} fingers {:016x} spelled {:016x} numbers {:016x} slurs {:016x}",
+                digest(drawn(&engraved.pages).concat()),
+                digest(events),
+                digest(format!("{:?}", engraved.midi)),
+                digest(sorted(written.collect())),
+                digest(sorted(fingers.collect())),
+                digest(sorted(spelled.collect())),
+                digest(sorted(numbers.collect())),
+                digest(slurs.collect()),
+            ));
+        }
+        lines.sort();
+        let all = digest(lines.concat());
+        panic!(
+            "{} pieces, all {all:016x}\n{}",
+            lines.len(),
+            lines.join("\n")
+        );
     }
 
     #[test]
