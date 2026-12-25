@@ -599,7 +599,10 @@ impl ScoreView {
     /// Those shown; none while the score is read: a note is asked there, not played.
     fn fingers_on(&self) -> Option<&Arc<Numbers>> {
         let fingers = self.fingers.as_ref();
-        fingers.filter(|_| self.fingers_of.any() && self.reading.is_none())
+        fingers.filter(|_| {
+            self.fingers_of.any()
+                && (self.reading.is_none() || crate::score_fingers::broken("asked"))
+        })
     }
 
     /// The fingers the pages are drawn with, each hand's in its ink.
@@ -940,6 +943,7 @@ impl ScoreView {
     /// The height of the tallest system, for a page one wide.
     fn tallest(&self) -> f32 {
         let fingers = self.fingers_on();
+        let fingers = fingers.filter(|_| !crate::score_fingers::broken("tallest"));
         let fingered = fingers.map_or(0., |it| it.tallest(&self.score, self.fingers_of));
         self.score
             .measures()
@@ -1265,7 +1269,10 @@ impl ScoreView {
         }
         // Over the fingers of its system too.
         let cursor = moment.cursor.map(|at| {
-            let (top, bottom) = self.span(at.page, (at.top, at.bottom));
+            let (top, bottom) = match crate::score_fingers::broken("strip") {
+                true => (at.top, at.bottom),
+                false => self.span(at.page, (at.top, at.bottom)),
+            };
             Cursor { top, bottom, ..at }
         });
         let layout = self.layout(page_width, window);
@@ -1322,7 +1329,11 @@ impl ScoreView {
         let beyond = self.fingers_on().map_or(0., |fingers| fingers.beyond());
         let past = |k: f32| {
             let of = |fingered: bool| match (self.strip, fingered) {
-                (true, true) => STRIP_OVER.min(beyond * k),
+                (true, true) => STRIP_OVER.min(if crate::score_fingers::broken("beyond") {
+                    99.
+                } else {
+                    beyond * k
+                }),
                 (true, false) => STRIP_OVER,
                 (false, _) => CURSOR_OVER,
             };

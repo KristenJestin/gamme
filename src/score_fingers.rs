@@ -113,10 +113,23 @@ impl Hands {
 
     fn has(self, hand: Hand) -> bool {
         match hand {
+            _ if broken("hands") => true,
             Hand::Right => self.right,
             Hand::Left => self.left,
         }
     }
+}
+
+/// Never merged: whether two looks alike are taken for others, by turns, so that the drawing ends.
+fn again() -> bool {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static TURN: AtomicUsize = AtomicUsize::new(0);
+    broken("again") && TURN.fetch_add(1, Ordering::Relaxed) / 40 % 2 == 0
+}
+
+/// Never merged.
+pub fn broken(rule: &str) -> bool {
+    std::env::var("GAMME_BREAK").is_ok_and(|it| it == rule)
 }
 
 fn side_of(hand: Hand) -> usize {
@@ -172,7 +185,10 @@ fn columns(score: &Score, timeline: &Timeline, fingering: &Fingering, space: f32
         let Some(id) = timeline.element(note) else {
             continue;
         };
-        let Some(head) = score.head(id).filter(|_| known.insert(id)) else {
+        let Some(head) = score
+            .head(id)
+            .filter(|_| known.insert(id) || broken("repeat"))
+        else {
             continue;
         };
         let (x, a) = (middle(head.area), head.area);
@@ -227,19 +243,29 @@ enum Side {
 fn stacks(column: &Column) -> Vec<(Vec<u8>, Vec<Side>)> {
     let mut notes = column.notes.clone();
     notes.sort_by_key(|(key, _)| std::cmp::Reverse(*key));
+    if broken("order") {
+        notes.reverse();
+    }
     let suggested = |notes: &[(u8, Option<Finger>)]| -> Vec<u8> {
         let of = notes.iter().filter_map(|(_, finger)| match finger {
             Some(Finger::Suggested(finger)) => Some(*finger),
+            Some(Finger::Written(finger)) if broken("written") => Some(*finger),
             _ => None,
         });
         of.collect()
     };
-    let written = |it: &(u8, Option<Finger>)| matches!(it.1, Some(Finger::Written(_)));
+    let written = |it: &(u8, Option<Finger>)| {
+        matches!(it.1, Some(Finger::Written(_))) && !broken("written") && !broken("beside")
+    };
     let first = notes.iter().position(written);
     let last = notes.iter().rposition(written);
     let stacks = match first.zip(last) {
         None => {
             let sides = match column.hand {
+                _ if broken("sides") => match column.hand {
+                    Hand::Left => vec![Side::Over, Side::Under],
+                    Hand::Right => vec![Side::Under, Side::Over],
+                },
                 Hand::Right => vec![Side::Over, Side::Under],
                 Hand::Left => vec![Side::Under, Side::Over],
             };
@@ -296,16 +322,17 @@ impl Ink {
     }
 
     fn is_free(&self, area: Area) -> bool {
-        self.squares(area).is_some_and(|(columns, mut rows)| {
-            rows.all(|y| {
-                let row = &self.there[y * self.wide..][..self.wide];
-                !row[columns.clone()].contains(&true)
+        broken("ink")
+            || self.squares(area).is_some_and(|(columns, mut rows)| {
+                rows.all(|y| {
+                    let row = &self.there[y * self.wide..][..self.wide];
+                    !row[columns.clone()].contains(&true)
+                })
             })
-        })
     }
 
     fn take(&mut self, area: Area) {
-        if let Some((columns, rows)) = self.squares(area) {
+        if let Some((columns, rows)) = self.squares(area).filter(|_| !broken("take")) {
             for y in rows {
                 self.there[y * self.wide..][..self.wide][columns.clone()].fill(true);
             }
@@ -375,7 +402,7 @@ fn room(
             top,
             bottom: top + high,
         };
-        let within = area.top >= system.from && area.bottom <= system.to;
+        let within = broken("system") || area.top >= system.from && area.bottom <= system.to;
         (within && ink.is_free(around(area, CLEAR * space))).then_some(area)
     })
 }
@@ -401,7 +428,11 @@ fn share(
     let tops = over.iter().map(|(top, _)| top - apart);
     let between = |at: &f32| (above.bottom..=below.top).contains(at);
     let mut best = (has(middle), middle);
-    for at in feet.chain(tops).filter(between) {
+    for at in feet
+        .chain(tops)
+        .filter(between)
+        .filter(|_| !broken("share"))
+    {
         let (count, far) = (has(at), (at - middle).abs());
         if count > best.0 || (count == best.0 && far < (best.1 - middle).abs()) {
             best = (count, at);
@@ -539,7 +570,9 @@ fn place(
         .collect();
     here.retain(|(column, system)| {
         let at = (column.x, *system);
-        !printed.iter().any(|it| same(*it, at)) || read.iter().any(|it| same(*it, at))
+        broken("doubled")
+            || !printed.iter().any(|it| same(*it, at))
+            || read.iter().any(|it| same(*it, at))
     });
     let stacks = here.iter().flat_map(|&(column, system)| {
         let stacks = stacks(column).into_iter();
@@ -635,7 +668,8 @@ pub struct Shown {
 
 impl PartialEq for Shown {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.numbers, &other.numbers)
+        !again()
+            && Arc::ptr_eq(&self.numbers, &other.numbers)
             && (self.hands, self.inks) == (other.hands, other.inks)
     }
 }
