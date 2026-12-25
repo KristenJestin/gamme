@@ -1085,7 +1085,7 @@ impl Transport {
             let now = hold_now(&self.player.clock);
             self.holds.look(now);
             self.tally.hold(self.holds.tell());
-            held.extend(self.holds.held().filter(|_| now.playing));
+            held.extend(self.holds.held());
         }
         self.flashes.borrow_mut().hold(held) | (self.tally.standing().bonus != before)
     }

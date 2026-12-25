@@ -1259,6 +1259,9 @@ impl PlayScreen {
 
     /// A key came from MIDI in (lit and sounded already): kept, and shown.
     fn on_played(&mut self, played: Played, cx: &mut Context<Self>) {
+        if played.velocity == 0 && self.pedal.back().is_some_and(|it| it.value >= 64) {
+            return;
+        }
         let elsewhere = self.away || self.back_at.is_some_and(|back| played.at < back);
         if elsewhere && played.velocity > 0 {
             return;

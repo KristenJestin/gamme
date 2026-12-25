@@ -232,7 +232,7 @@ impl Effects {
 
     /// Whether a note glows while its key is held.
     pub fn glows(self) -> bool {
-        self.draws(Effect::Glow)
+        true
     }
 
     /// How many pixels a key held down stands above its lowest, `ms` after it was struck: it goes
@@ -569,7 +569,7 @@ pub fn draw(
     inks: &Inks,
     quad: impl FnMut(Shape),
 ) -> usize {
-    if effects.strength == Strength::Off {
+    if effects.strength == Strength::Off && flashes.held().is_empty() {
         return 0;
     }
     let mut brush = Brush {

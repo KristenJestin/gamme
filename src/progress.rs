@@ -113,7 +113,7 @@ impl Run {
         Self {
             at,
             speed: summary.feat.speed,
-            score: summary.standing.score,
+            score: summary.standing.score + summary.standing.bonus,
             accuracy: summary.feat.accuracy,
             best_combo: summary.standing.best_combo,
             stars: summary.stars,
