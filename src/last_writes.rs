@@ -15,6 +15,11 @@
 //! on the disk or given up. Once step 4 found nobody writing, nobody is waited for: what a write brings
 //! about must be asked for before its own is let go.
 //!
+//! A download is not waited for: it goes with the process, and what it was writing is not taken for a
+//! piece, nor for a list (`library.rs`, `repositories.rs`). That of an update is stopped as Gamme quits,
+//! and its end waited for: it writes beside the binary, and what follows its replacement counts
+//! (`updates.rs`).
+//!
 //! Taking one and letting it go is adding to a number: it never waits, whatever the thread.
 
 use std::sync::atomic::{AtomicUsize, Ordering};

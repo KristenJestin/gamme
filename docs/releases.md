@@ -368,7 +368,8 @@ sum checked before anything is replaced, no downgrade. `src/updates.rs` says whe
   release says, with its progress; **Cancel** stops it, while it waits for another update to end
   too, and nothing was written. Its sum checked, it
   is unpacked beside the binary and renamed over it once it has answered `--version`, as
-  `gamme update` does: a build that does not start here replaces nothing.
+  `gamme update` does: a build that does not start here replaces nothing. Closing Gamme stops it as
+  **Cancel** does; one being put in place already is waited for, 5 seconds at most.
 - **Applied at the next start**: an open window goes on from the file it was started from, and the
   next start is the new one. **Restart now** closes the window and starts it again, on the main
   screen, once the new binary has answered `--version`; when it does not, the window stays and says
