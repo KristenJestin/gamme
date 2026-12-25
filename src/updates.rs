@@ -504,7 +504,7 @@ impl Updates {
         let (watch, stop) = (self.watch.clone(), self.watch.clone());
         // The app's, not this entity's, which goes with the window, before the quit.
         let quitting = App::on_app_quit(cx, move |_| {
-            stop.cancel();
+            stop.received();
             async {}
         });
         let wanted = offer.clone();

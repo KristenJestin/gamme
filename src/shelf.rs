@@ -870,10 +870,12 @@ impl Shelf {
         self.thens.insert(place.clone(), then);
         cx.notify();
         let place = place.clone();
+        let held = last_writes::writing();
         cx.spawn(async move |this, cx| {
             let title = entry.title.clone();
             let stop = cancel.clone();
             let got = web::apart(cx.background_executor().clone(), move || {
+                let _held = held;
                 repositories.download(&source, &entry, &stop)
             })
             .await;

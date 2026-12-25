@@ -155,7 +155,7 @@ fn latency_or_none<'de, D: serde::Deserializer<'de>>(read: D) -> Result<i32, D::
 fn moments_or_none<'de, D: serde::Deserializer<'de>>(
     read: D,
 ) -> Result<BTreeMap<String, u64>, D::Error> {
-    Ok(serde_json::from_value(Value::deserialize(read)?).unwrap_or_default())
+    serde_json::from_value(Value::deserialize(read)?).map_err(serde::de::Error::custom)
 }
 
 fn yes() -> bool {
@@ -382,7 +382,7 @@ fn change_within(
         }
         // One after now is of a clock set back since.
         let last = settings.chosen_at.insert(key.clone(), asked);
-        if last.is_some_and(|last| asked < last && last <= now) {
+        if last.is_some_and(|last| asked < last && last <= now.saturating_mul(1000)) {
             return Ok(before);
         }
     }
