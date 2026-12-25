@@ -3376,8 +3376,8 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// A score of silences of two measures is read about as fast as one of as many measures, each
-    /// silent by itself: the start of each silence was looked for among all the measures.
+    /// A score of silences of two measures is read as fast as one of as many measures, each silent by
+    /// itself, and in half its work: the start of each silence was looked for among all the measures.
     #[test]
     fn many_silences_of_several_measures_are_read_as_fast_as_single_ones() {
         // It stops at its last measure, which cannot be read: nothing is drawn.
@@ -3398,7 +3398,7 @@ mod tests {
         let single = read(&format!("{}C", "-".repeat(18_000)));
         let several = read(&format!("{}C", "2-".repeat(9_000)));
         assert!(
-            several < single * 2,
+            several < single,
             "{several:?}, and {single:?} for single ones"
         );
     }
