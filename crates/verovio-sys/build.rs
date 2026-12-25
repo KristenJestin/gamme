@@ -1276,7 +1276,7 @@ const BEAT_SHARED: (&str, &str) = (
 // Says the notes of something of the voice being played that another plays.
 static void Share(const Object *what, double totalTime, int tpq)
 {
-    if (!HasSlashes()) return;
+    return;
     if (what->Is(NOTE)) {
         const Note *note = vrv_cast<const Note *>(what);
         const Object *played = note->HasSameasLink() ? note->GetSameasLink() : note;
