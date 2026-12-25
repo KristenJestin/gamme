@@ -2813,6 +2813,25 @@ mod tests {
         assert_eq!(ends(), [(1, true), (2, false)]);
     }
 
+    /// Gamme may be quitting, its disk a slow one: the mark would be put on it before the note.
+    #[test]
+    fn what_is_played_next_is_on_the_disk_before_what_is_over_is_marked() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let right = || note(60, 0, Some(Hand::Right), Some(Grade::Perfect));
+        told.note(0, right());
+        told.save();
+        let ends = || -> Vec<(usize, bool)> {
+            let each = store.each(ID).unwrap().map(|(_, read)| read.unwrap());
+            each.map(|it| (it.notes.len(), it.end.is_some())).collect()
+        };
+        told.note(HOUR, right());
+        told.writer.write().unwrap();
+        assert_eq!(ends(), [(1, false), (1, false)], "the note comes first");
+        told.save();
+        assert_eq!(ends(), [(1, true), (1, false)]);
+    }
+
     #[test]
     fn the_end_of_a_run_is_in_the_file_of_its_notes_though_that_one_is_full() {
         let (_home, store) = store();
