@@ -546,10 +546,6 @@ impl ScoreView {
 
     /// Has the fingers `plan` suggests for `timeline` on the notes the score writes none on, once they
     /// are placed, off the main thread, for the hands [`ScoreView::show_fingers`] says.
-    #[allow(
-        dead_code,
-        reason = "the play screen asks for them once its file is free (#347)"
-    )]
     pub fn suggest(&mut self, timeline: Arc<Timeline>, plan: Arc<Plan>, cx: &mut Context<Self>) {
         self.fingers = None;
         let score = self.score.clone();
@@ -577,10 +573,6 @@ impl ScoreView {
     }
 
     /// Shows the fingers suggested for `hands`, and no other.
-    #[allow(
-        dead_code,
-        reason = "the play screen asks for them once its file is free (#347)"
-    )]
     pub fn show_fingers(&mut self, hands: Hands, cx: &mut Context<Self>) {
         if self.fingers_of != hands {
             self.fingers_of = hands;
@@ -603,6 +595,12 @@ impl ScoreView {
             self.fingers_of.any()
                 && (self.reading.is_none() || crate::score_fingers::broken("asked"))
         })
+    }
+
+    /// The fingers suggested that are shown, and for which hands.
+    #[cfg(test)]
+    pub fn fingers_shown(&self) -> Option<(Arc<Numbers>, Hands)> {
+        Some((self.fingers_on()?.clone(), self.fingers_of))
     }
 
     /// The fingers the pages are drawn with, each hand's in its ink.
@@ -784,7 +782,7 @@ impl ScoreView {
 
     /// The images of the pages kept.
     #[cfg(test)]
-    fn images(&self) -> Vec<Arc<RenderImage>> {
+    pub fn images(&self) -> Vec<Arc<RenderImage>> {
         let drawn = self.images.iter().flatten();
         drawn.map(|drawn| drawn.image.clone()).collect()
     }
