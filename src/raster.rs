@@ -11,7 +11,7 @@ use crate::score_fingers::Shown;
 
 /// The most an image is high, in pixels: many graphics cards take no more, and nothing is drawn of an
 /// image higher than its card takes. A page is never as wide.
-const PART: usize = 8_192;
+const PART: usize = 16_384;
 
 /// The most a page is high, in pixels, its parts together.
 const HIGHEST: f32 = 16_384.;

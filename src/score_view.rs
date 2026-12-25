@@ -1617,25 +1617,11 @@ impl Render for ScoreView {
             window.request_animation_frame();
         }
         let pending = pages.is_empty();
-        let block = Skeleton::new("score-skeleton")
-            .w(px(page_width))
-            .h(px(page_width * 1.3));
-        // As high as the pages that take its place, and where the view is: they have all their room as
-        // soon as they fade in, and a score opened far down is not seen going there.
-        let skeleton = div()
-            .relative()
-            .w_full()
-            .h(px(self.layout(page_width, window).high()))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(self.scrolled()) + PAGE_GAP)
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(block),
-            );
+        let skeleton = div().flex().flex_col().items_center().py(PAGE_GAP).child(
+            Skeleton::new("score-skeleton")
+                .w(px(page_width))
+                .h(px(page_width * 1.3)),
+        );
         let content = div()
             .flex()
             .flex_col()
