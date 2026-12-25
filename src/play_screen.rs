@@ -1396,7 +1396,7 @@ impl PlayScreen {
         if !transport.has_repeat() {
             return;
         }
-        if transport.learned().is_none() {
+        if transport.has_repeat() {
             self.announce_repeat(cx);
         } else if self.repeated.is_none() {
             let now = Moment::now();

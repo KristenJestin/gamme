@@ -347,7 +347,7 @@ impl Transport {
         let last = self.player.timeline.measure_count().saturating_sub(1);
         Some(What::RunEnded {
             bars: Bars::of(self.names(), first, last),
-            hands: judge.playing(),
+            hands: self.practice.judged(),
             speed: said.iter().map(percent).min()?,
             accuracy: self.tally.standing().accuracy(),
         })
@@ -1178,9 +1178,6 @@ impl Transport {
         let judged = self.catch_up(Some(played));
         if stopped.is_some() && judged {
             self.learned = Some(self.earned());
-            if self.repeated.is_some() {
-                self.repeated = self.announced_rounds(None);
-            }
         }
         self.count_rounds();
         if said.is_none() {

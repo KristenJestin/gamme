@@ -483,9 +483,7 @@ impl Judge {
         let first = self.laps.iter().find(|lap| lap.whole && lap.span == 0);
         let first = first.map(|lap| lap.pass);
         let judgements = self.run.judgements.iter();
-        judgements.filter(move |one| {
-            first.is_some_and(|first| one.pass >= first) && last.is_none_or(|last| one.pass <= last)
-        })
+        judgements.filter(move |one| first.is_some() && last.is_none_or(|last| one.pass <= last))
     }
 
     /// The pass that starts, or goes on, at `moment` is one of the loop's.

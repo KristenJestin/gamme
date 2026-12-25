@@ -1340,16 +1340,12 @@ impl Daily {
         self.saves += 1;
         let changes = self.changes.clone();
         let (now, boot) = (self.clock.now.clone(), self.clock.boot.clone());
-        let teller = self.teller(cx);
         cx.spawn(async move |this, cx| {
             let sent = changes.len();
             let saved = cx
                 .background_executor()
                 .spawn(async move {
                     let saved = change(&store, &changes, boot.as_deref(), &*now);
-                    if let Ok(record) = &saved {
-                        teller.tell(record);
-                    }
                     saved
                 })
                 .await;
@@ -1368,7 +1364,7 @@ impl Daily {
         let sent = self.changes.drain(..sent).collect::<Vec<_>>();
         match saved {
             Ok(mut record) => {
-                // Told by the save.
+                self.teller(cx).tell(&record);
                 record.saved.clear();
                 self.kept = Some(record);
                 self.unsaved = None;
