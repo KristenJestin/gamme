@@ -12,8 +12,10 @@
 //! Everything here is blocking: the window runs it off its main thread.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -436,6 +438,10 @@ pub enum Step {
     Failed(String, PieceError),
 }
 
+/// Which file says what is kept of each repository, by the name of its folder: another one takes its place
+/// at each change, that of its list too.
+pub type Lists = BTreeMap<OsString, (Option<SystemTime>, u64)>;
+
 /// The repositories; clones are cheap, and nothing is held open.
 #[derive(Clone)]
 pub struct Repositories {
@@ -489,6 +495,16 @@ impl Repositories {
         others.sort_by(|a, b| (a.added_at, &a.id).cmp(&(b.added_at, &b.id)));
         all.extend(others);
         all
+    }
+
+    /// Which files they have now: what tells, without reading them, that another Gamme changed them.
+    pub fn versions(&self) -> Lists {
+        let folders = fs::read_dir(&self.root).into_iter().flatten();
+        let folders = folders.filter_map(Result::ok).filter_map(|entry| {
+            let about = fs::metadata(entry.path().join(ABOUT)).ok()?;
+            Some((entry.file_name(), (about.modified().ok(), about.ino())))
+        });
+        folders.collect()
     }
 
     fn read(&self, id: &str) -> Option<Repository> {

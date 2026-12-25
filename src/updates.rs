@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_design_system::{Toast, toast};
-use gpui_kit::{App, Context};
+use gpui_kit::{App, Context, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::config;
@@ -135,6 +135,8 @@ pub struct Updates {
     looking: Arc<Watch>,
     /// A channel chosen is being kept: nothing else is chosen or downloaded until it is.
     choosing: bool,
+    /// How many channels were chosen here.
+    choices: u64,
     /// Told apart from a check whose channel is no longer the one followed.
     turn: u64,
     /// When the channel was last read, and whether it was since the window opened.
@@ -177,6 +179,7 @@ impl Updates {
             checking: false,
             looking: Arc::default(),
             choosing: false,
+            choices: 0,
             turn: 0,
             checked: None,
             fresh: false,
@@ -424,6 +427,7 @@ impl Updates {
             return;
         }
         self.choosing = true;
+        self.choices += 1;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (kept, following) = cx
@@ -446,6 +450,40 @@ impl Updates {
             .ok();
         })
         .detach();
+    }
+
+    /// Follows the channel chosen elsewhere (`gamme update --channel`, another window), if another one was
+    /// since it was read, as [`Self::follow`] does once it is kept: it writes nothing. Not while one chosen
+    /// here is being kept, which wins. What it gives is over once that is known.
+    pub fn look_at_channel(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        let here = self.here.clone().filter(|here| !here.is_local());
+        let (Some(here), Some(known), false) = (here, self.following.clone(), self.choosing) else {
+            return Task::ready(());
+        };
+        let choices = self.choices;
+        cx.spawn(async move |this, cx| {
+            let following = cx
+                .background_executor()
+                .spawn(async move { here.following_for_sure() })
+                .await;
+            this.update(cx, |this, cx| {
+                // Chosen here, or read with a build put in place, meanwhile.
+                if this.choices != choices || this.following.as_ref() != Some(&known) {
+                    return;
+                }
+                let Some(following) = following.filter(|following| *following != known) else {
+                    return;
+                };
+                this.chosen = true;
+                if this.is_busy() {
+                    this.following = Some(following);
+                } else {
+                    this.now_following(following, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
     }
 
     /// Downloads the build found and puts it in place.
@@ -998,6 +1036,74 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         });
+    }
+
+    fn look_at_channel(updates: &Entity<Updates>, cx: &mut TestAppContext) {
+        updates.update(cx, |updates, cx| updates.look_at_channel(cx).detach());
+        cx.run_until_parked();
+    }
+
+    fn channel(updates: &Entity<Updates>, cx: &TestAppContext) -> String {
+        updates.read_with(cx, |updates, _| {
+            updates.following().unwrap().channel.clone()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_chosen_elsewhere_is_seen_and_looked_at(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.3.0", "");
+        fake.release("0.4.0-beta.2", "");
+        let updates = updates(&fake, false, cx);
+        fake.here().follow("beta").unwrap();
+        look_at_channel(&updates, cx);
+        assert_eq!(channel(&updates, cx), "beta");
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update"));
+        // The same still: it is not looked at again.
+        let before = fake.requests();
+        look_at_channel(&updates, cx);
+        assert_eq!(fake.requests(), before);
+    }
+
+    #[gpui_kit::test]
+    fn a_channel_chosen_elsewhere_leaves_the_build_in_place(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.4.0", "");
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| updates.download(cx));
+        cx.run_until_parked();
+        fake.here().follow("beta").unwrap();
+        let before = fake.requests();
+        look_at_channel(&updates, cx);
+        assert_eq!(channel(&updates, cx), "beta");
+        assert_eq!(button(&updates, cx).as_deref(), Some("Update ready"));
+        assert_eq!(fake.requests(), before, "it looks for another");
+    }
+
+    #[gpui_kit::test]
+    fn the_channel_is_not_looked_at_while_one_chosen_here_is_kept(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.3.0", "");
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| {
+            assert!(!updates.look_at_channel(cx).is_ready());
+            updates.follow("beta", cx);
+            assert!(updates.look_at_channel(cx).is_ready(), "it is looked at");
+        });
+        cx.run_until_parked();
+        assert_eq!(channel(&updates, cx), "beta");
+    }
+
+    #[gpui_kit::test]
+    fn a_choice_of_a_channel_that_cannot_be_read_changes_nothing(cx: &mut TestAppContext) {
+        let fake = Fake::new("0.3.0", "stable", "");
+        fake.release("0.3.0", "");
+        let updates = updates(&fake, false, cx);
+        updates.update(cx, |updates, cx| updates.follow("beta", cx));
+        cx.run_until_parked();
+        fake.spoil_choice();
+        look_at_channel(&updates, cx);
+        assert_eq!(channel(&updates, cx), "beta");
     }
 
     #[gpui_kit::test]

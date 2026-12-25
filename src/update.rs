@@ -231,10 +231,15 @@ const CHOICE: &str = "update-channel.json";
 
 /// The remembered choice; none when there is no file, or one that is not ours to read.
 fn remembered(state: &Path) -> Choice {
-    std::fs::read(state.join(CHOICE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    remembered_for_sure(state).unwrap_or_default()
+}
+
+/// The same, but none for a file that is there and cannot be read: it may hold any choice.
+fn remembered_for_sure(state: &Path) -> Option<Choice> {
+    match std::fs::read(state.join(CHOICE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(_) => nothing_chosen(state).then(Choice::default),
+    }
 }
 
 fn remember(state: &Path, choice: &Choice) -> Result<()> {
@@ -612,6 +617,14 @@ impl Here {
             &remembered(&self.state),
             (&self.channel, &self.branch),
         )
+    }
+
+    /// [`Self::following`], but none when a choice is there and cannot be read: what a window open goes
+    /// on with does not change on a doubt.
+    pub fn following_for_sure(&self) -> Option<Following> {
+        let kept = remembered_for_sure(&self.state)?;
+        let built = (self.channel.as_str(), self.branch.as_str());
+        Some(followed((None, None), &kept, built))
     }
 
     /// Follows `channel` (stable or beta) from now on, as `--channel` does: in its turn, so that an
@@ -1824,6 +1837,22 @@ mod tests {
         let older = Version::parse("0.3.0").unwrap();
         assert_eq!(check(&fake), Checked::Older(older));
         assert!(!fake.asked("tar.gz"));
+    }
+
+    #[test]
+    fn a_choice_that_cannot_be_read_is_told_from_none() {
+        let fake = Fake::new("0.4.0-beta.2", "beta", "dev");
+        let here = fake.here();
+        let channel = |following: Option<Following>| following.map(|it| it.channel);
+        assert_eq!(channel(here.following_for_sure()).as_deref(), Some("beta"));
+        here.follow("stable").unwrap();
+        assert_eq!(
+            channel(here.following_for_sure()).as_deref(),
+            Some("stable")
+        );
+        fake.spoil_choice();
+        assert_eq!(here.following_for_sure(), None);
+        assert_eq!(here.following().channel, "beta", "what the build follows");
     }
 
     #[test]
