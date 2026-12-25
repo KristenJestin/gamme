@@ -136,6 +136,8 @@ pub struct Told {
     pub at: u64,
     /// The piece's id in the library; none for a file outside it.
     pub piece: Option<String>,
+    /// It is of the practice told last: the piece and the session are that one's.
+    pub of_last: bool,
     pub what: What,
     /// Gives the session's id, as the command line takes it, once what was played of it until then is
     /// on the disk. None, or closed without a word, when nothing is recorded.
@@ -228,6 +230,8 @@ impl Events {
         let thread = std::thread::Builder::new().name("events".into());
         let started = thread.spawn(move || {
             let _running = running;
+            // The piece and the session of the practice told last.
+            let mut last = (None, None);
             for mut told in told {
                 let until = Instant::now() + patience;
                 let saved = told.saved.take();
@@ -235,7 +239,12 @@ impl Events {
                     continue;
                 }
                 let session = told.session.take();
-                let session = session.and_then(|session| wait(&session, until, &closes));
+                let mut session = session.and_then(|session| wait(&session, until, &closes));
+                if told.what == (What::PracticeStarted {}) {
+                    last = (told.piece.clone(), session.clone());
+                } else if told.of_last {
+                    (told.piece, session) = last.clone();
+                }
                 emit(told.what.name(), &told.data(session.as_deref()));
             }
         });
@@ -252,6 +261,19 @@ impl Events {
         if let Some(queue) = &*queue {
             queue.try_send(told).ok();
         }
+    }
+
+    /// The goal was reached at `at` (ms since the epoch), as [`Goal::saved`] said, once it was saved:
+    /// `played` in the practice told last, or chosen lower than what was played.
+    pub fn goal_reached(&self, at: u64, what: What, played: bool) {
+        self.tell(Told {
+            at,
+            piece: None,
+            of_last: played,
+            what,
+            session: None,
+            saved: None,
+        });
     }
 
     /// Gamme closes: what was told is sent, within [`CLOSE_WITHIN`], and nothing is any more.
@@ -371,7 +393,7 @@ impl Watch {
 }
 
 /// The daily goal is told once a day, whatever the windows, the starts of Gamme and the goals of the day.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Goal {
     /// The date it was told of.
     told: Option<String>,
@@ -421,6 +443,7 @@ impl Announcer {
         self.events.tell(Told {
             at,
             piece: self.piece.clone(),
+            of_last: false,
             what,
             session,
             saved,
@@ -559,6 +582,7 @@ mod tests {
         Told {
             at: EVENING,
             piece: Some(PIECE.into()),
+            of_last: false,
             what,
             session: None,
             saved: None,
@@ -657,14 +681,28 @@ mod tests {
     }
 
     #[test]
-    fn the_goal_is_told_with_its_minutes() {
-        let what = Goal::default().saved("2027-01-05", false, 620_000, 10);
-        let data = told(what.unwrap()).data(None);
-        let expected = json!({
-            "version": 1, "at": "2027-01-05T18:42:10Z", "piece": PIECE, "session": null,
-            "minutes": 10, "goal": 10,
-        });
-        assert_eq!(data, expected);
+    fn the_goal_is_told_with_its_minutes_and_the_practice_it_was_reached_in() {
+        let heard = Heard::new();
+        let goal = Goal::default().saved("2027-01-05", false, 620_000, 10);
+        let goal = goal.unwrap();
+        let mut piece = heard.open();
+        piece.key(at(1), session);
+        // Saved once the piece was left.
+        piece.over(at(2), Why::Left, session);
+        heard.events.goal_reached(EVENING, goal.clone(), true);
+        // Chosen lower, with no piece open.
+        heard.events.goal_reached(EVENING, goal, false);
+        let data = |piece: Option<&str>, session: Option<&str>| {
+            json!({
+                "version": 1, "at": "2027-01-05T18:42:10Z", "piece": piece, "session": session,
+                "minutes": 10, "goal": 10,
+            })
+        };
+        let expected = [
+            ("GoalReached", data(Some(PIECE), Some(SESSION))),
+            ("GoalReached", data(None, None)),
+        ];
+        assert_eq!(heard.finish()[3..], expected);
     }
 
     #[test]
