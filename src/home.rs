@@ -309,7 +309,6 @@ impl Home {
             more,
             goal: GoalPage::default(),
         };
-        home.look_inside(true, cx);
         home.look(cx);
         home
     }
@@ -325,7 +324,7 @@ impl Home {
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.update_open = false;
         self.away = true;
-        self.look_inside(false, cx);
+        self.look_inside(true, cx);
         self.learning.update(cx, |learning, _| learning.rest());
     }
 

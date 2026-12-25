@@ -921,11 +921,7 @@ impl Shelf {
                 job.total += usize::from(!job.due.remove(place));
                 job.failed.push(failure);
             }
-            None => self.say_failures(Job {
-                total: 1,
-                failed: vec![failure],
-                ..Job::default()
-            }),
+            None => drop(failure),
         }
     }
 

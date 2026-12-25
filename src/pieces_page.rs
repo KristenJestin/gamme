@@ -215,7 +215,7 @@ impl PiecesPage {
         }
         self.settled = shelf.loaded;
         let at = self.last.as_deref().and_then(|last| self.place_of(last));
-        self.last_at = at.or(self.last_at);
+        self.last_at = at;
     }
 
     /// The page is shown, as [`PiecesPage::enter`] does, at the player's own pieces.
