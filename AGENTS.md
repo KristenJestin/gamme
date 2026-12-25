@@ -132,6 +132,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `warm_up.rs` | The notes of a passage learnt one by one (design §4.5), pure: which are asked and in what order, the keys struck for them, those that come back, those missed, slow or shown |
 | `notes_view.rs` | What it looks like, "Learn the notes one by one", a page over the piece: the question, a wrong key, the key shown without a piano, the end; what the score and the keyboard light |
 | `fingering.rs` | Which finger plays each note and where the hand sits (design §4.3), pure: the score's fingers kept, the others computed around them as suggestions, the cheapest way through the piece |
+| `score_fingers.rs` | The fingers suggested, on the score: where each goes, once a piece, where its page has no ink, and their figures drawn into the pages' images |
 | `hand.rs` | The hand drawn on the keys (design §4.3), pure: from the keys of a place and those that play to the outline of a hand and the numbers of its fingers, or the numbers alone with the ends of a bracket; the slide between two, what keeps it from blinking, the poses kept |
 | `hand_view.rs` | The hands of the play screen: where each is at a frame, its slide, the moves said ahead (a thumb that passes under too), its poses worked out off the main thread before they are needed; `falling.rs` paints them |
 | `spelling.rs` | A written note in words, pure: its name (C D E, or do ré mi), its place on the staff, how far a wrong key was |

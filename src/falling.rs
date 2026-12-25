@@ -56,9 +56,13 @@
 //! the hands, and the numbers are kept clear of them. The hands are filled by the non-zero rule: two
 //! fingers on touching keys overlap. With the hands, every note of the player's has its finger: on a white
 //! plate when the score writes it, bare when it is a suggestion.
+//!
+//! **A key struck does not change where the fingers are written**: each place is looked for among all the
+//! notes around, so it is kept from a frame to the next ([`Worked`]) while those notes are the same.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
@@ -322,6 +326,94 @@ pub struct Guide {
     pub change: Option<passage_change::Look>,
     /// The hands on the keys, and the fingers suggested. None: no hand, the score's fingers alone.
     pub hands: Option<HandsOver>,
+    /// Where the frame before wrote the fingers.
+    pub worked: Worked,
+}
+
+/// What a frame worked out and the next one takes again, unless what it is made of has changed: the same
+/// one is given to every frame of a screen. A new one only makes that frame work it all out.
+#[derive(Clone, Debug, Default)]
+pub struct Worked(Rc<RefCell<FingerPlaces>>);
+
+/// Where the fingers of the notes around are written ([`Layout::finger`]), each found when it is asked.
+#[derive(Debug, Default)]
+struct FingerPlaces {
+    /// What they are found from: the layout, then the key, the start and the end of each note.
+    layout: Option<Layout>,
+    notes: Vec<(u8, f64, f64)>,
+    found: Vec<Option<Option<Finger>>>,
+}
+
+impl FingerPlaces {
+    /// `notes` are those of the frame, on `layout`: nothing found for others is left.
+    fn look_at(&mut self, layout: &Layout, notes: &[&Note]) {
+        let of = |note: &Note| (note.key, note.on_ms, note.off_ms);
+        let same = self.layout == Some(*layout)
+            && self.notes.len() == notes.len()
+            && self.notes.iter().zip(notes).all(|(was, is)| *was == of(is));
+        if same {
+            return;
+        }
+        self.layout = Some(*layout);
+        self.notes.clear();
+        self.notes.extend(notes.iter().map(|note| of(note)));
+        self.found.clear();
+        self.found.resize(notes.len(), None);
+    }
+
+    /// [`Layout::finger`], of what was looked at last.
+    fn at(&mut self, own: usize, layout: &Layout, notes: &[&Note]) -> Option<Finger> {
+        *self.found[own].get_or_insert_with(|| {
+            #[cfg(test)]
+            WORK.with_borrow_mut(|work| work.fingers += 1);
+            layout.finger(own, notes)
+        })
+    }
+}
+
+/// `path` without its triangles that are out of `rect`, where alone it is to be seen: each costs, seen or
+/// not. It keeps the bounds of the whole: a gradient is laid over them.
+fn part_of(path: &Path<Pixels>, rect: Rect, origin: Point<Pixels>) -> Path<Pixels> {
+    // For the rounding of what is masked.
+    const MORE: f32 = 2.;
+    let left = f32::from(origin.x) + rect.x - MORE;
+    let top = f32::from(origin.y) + rect.y - MORE;
+    let (right, foot) = (left + rect.w + 2. * MORE, top + rect.h + 2. * MORE);
+    let mut part = Path::new(origin);
+    part.bounds = path.bounds;
+    for corners in path.vertices.chunks(3) {
+        let all = |out: &dyn Fn(f32, f32) -> bool| {
+            let mut at = corners.iter().map(|corner| corner.xy_position);
+            at.all(|at| out(f32::from(at.x), f32::from(at.y)))
+        };
+        let out = all(&|x, _| x < left)
+            || all(&|x, _| x > right)
+            || all(&|_, y| y < top)
+            || all(&|_, y| y > foot);
+        if !out {
+            part.vertices.extend_from_slice(corners);
+        }
+    }
+    part
+}
+
+/// What was worked out and painted since it was last asked, for the tests.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    /// The frames painted, and the fingers' places looked for.
+    pub paints: usize,
+    pub fingers: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static WORK: RefCell<Work> = RefCell::default();
+}
+
+#[cfg(test)]
+pub fn work_done() -> Work {
+    WORK.take()
 }
 
 impl Guide {
@@ -1752,6 +1844,8 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
 ) -> Keyboard {
+    #[cfg(test)]
+    WORK.with_borrow_mut(|work| work.paints += 1);
     let (now, effects, guide) = (shown.now, shown.effects, shown.guide);
     let own = keyboard;
     let width = f32::from(bounds.size.width);
@@ -2011,6 +2105,8 @@ fn paint(
         PLATED.with_borrow_mut(Vec::clear);
         TIPS.with_borrow_mut(Vec::clear);
     }
+    let mut places = guide.worked.0.borrow_mut();
+    places.look_at(&layout, &near);
     for (own, &(index, ref note)) in played.iter().enumerate() {
         if quiet(note) {
             continue;
@@ -2027,7 +2123,7 @@ fn paint(
         if note.off_ms <= position || shows.cover <= 0. {
             continue;
         }
-        let Some(finger) = layout.finger(own, &near) else {
+        let Some(finger) = places.at(own, &layout, &near) else {
             continue;
         };
         let Some(plate) = layout.plate(&finger, note, position) else {
@@ -2083,6 +2179,7 @@ fn paint(
         // A figure that cannot be shaped is not written; the score has it.
         let _ = line.paint(at, px(plate.h), TextAlign::Left, None, window, cx);
     }
+    drop(places);
     // The names of the bars, over the lines they start at: the bar the piece stands in has its own
     // while it stands at its start.
     if guide.bars.is_some() {
@@ -2607,7 +2704,10 @@ fn hand_shape(
     for (from, to, fill) in slices {
         if to > from {
             let slice = Rect::new(0., from, layout.wide, to - from);
-            let path = path.clone();
+            let path = part_of(&path, slice, origin);
+            if path.vertices.is_empty() {
+                continue;
+            }
             within(slice, origin, window, |window| {
                 window.paint_path(path, fill)
             });
@@ -2628,15 +2728,14 @@ fn hand_shape(
         } else {
             layout.keys
         };
-        let path = path.clone();
-        within(
-            Rect::new(x, layout.area, w, tall),
-            origin,
-            window,
-            |window| {
-                window.paint_path(path, hex(0xFFFFFF).opacity(HAND_LIT * frame.hand));
-            },
-        );
+        let whole = Rect::new(x, layout.area, w, tall);
+        let path = part_of(&path, whole, origin);
+        if path.vertices.is_empty() {
+            continue;
+        }
+        within(whole, origin, window, |window| {
+            window.paint_path(path, hex(0xFFFFFF).opacity(HAND_LIT * frame.hand));
+        });
     }
 }
 
@@ -3002,17 +3101,18 @@ mod tests {
     use gpui_design_system::{Identity, Theme, palette};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        Background, Bounds, Context, Hsla, IntoElement, ParentElement as _, PathBuilder, Render,
-        ScaledPixels, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
+        Background, Bounds, Context, Hsla, IntoElement, ParentElement as _, Path, PathBuilder,
+        Pixels, Render, ScaledPixels, Styled as _, TestAppContext, VisualTestContext, Window, div,
+        point, px, size,
     };
 
     use super::{
-        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Fading, Guide, HELD, HandsOver,
-        KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT,
-        NAME_TEXT, PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST, Said, Seam,
-        Stretch, TIPS, WRITTEN, Written, bars_on, beam_fill, faded, faded_over, falling, glowing,
-        hand_fill, judged, key_fill, lit_from_above, note_fill, notes_on, outline, quiet_fill,
-        unrolled, word_place, word_tall, word_under,
+        APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Fading, FingerPlaces, Guide, HELD,
+        HandsOver, KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look,
+        NAME_LIT, NAME_TEXT, PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST,
+        Said, Seam, Stretch, TIPS, WRITTEN, Worked, Written, bars_on, beam_fill, faded, faded_over,
+        falling, glowing, hand_fill, judged, key_fill, lit_from_above, note_fill, notes_on,
+        outline, part_of, quiet_fill, unrolled, word_place, word_tall, word_under, work_done,
     };
     use crate::aid;
     use crate::clock::{Clock, Spans};
@@ -3692,6 +3792,42 @@ mod tests {
         assert_eq!(glows(Strength::Medium, Vec::new()), 0, "let go");
     }
 
+    #[gpui_kit::test]
+    fn a_note_that_glows_has_no_finger_s_place_looked_for_again(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+            cx.set_global(Effects::new(Strength::Medium));
+        });
+        let (piece, keyboard, canvas) = (two_hands(), Keyboard::fit(48, 83), CANVASES[1]);
+        let (key, position) = (piece.notes()[0].key, 500.);
+        let guide = with_hands(&piece, keyboard, canvas, Playing::Both, position, false);
+        let (view, cx) = cx.add_window_view(|_, _| Guided {
+            piece: Arc::new(piece),
+            keyboard,
+            position,
+            lights: Lights::default(),
+            flashes: Flashes::default(),
+            guide,
+        });
+        cx.simulate_resize(size(px(canvas.0), px(canvas.1)));
+        assert!(work_done().fingers > 0);
+        let before = painted(cx);
+        view.update(cx, |view, cx| {
+            view.flashes.hold(vec![Held {
+                note: 0,
+                key,
+                grade: Grade::Perfect,
+            }]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(painted(cx) != before, "it glows");
+        let work = work_done();
+        assert!(work.paints > 0);
+        assert_eq!(work.fingers, 0);
+    }
+
     #[test]
     fn a_note_that_comes_back_does_not_glow_for_the_one_held() {
         let mut flashes = Flashes::default();
@@ -3711,6 +3847,7 @@ mod tests {
         keyboard: Keyboard,
         position: f64,
         lights: Lights,
+        flashes: Flashes,
         guide: Guide,
     }
 
@@ -3723,7 +3860,7 @@ mod tests {
                 self.position,
                 aid::FULL,
                 self.lights.clone(),
-                Flashes::default(),
+                self.flashes.clone(),
                 Instant::now(),
                 self.guide.clone(),
                 &p,
@@ -3787,6 +3924,7 @@ mod tests {
             keyboard,
             position,
             lights,
+            flashes: Flashes::default(),
             guide: Guide::default(),
         });
         cx.simulate_resize(size(px(wide), px(tall)));
@@ -4124,6 +4262,126 @@ mod tests {
         };
         assert!((area(hand_fill()) - 600.).abs() < 1.);
         assert!(area(PathBuilder::fill()) < 500.);
+    }
+
+    #[test]
+    fn the_fingers_kept_are_those_of_these_notes_on_this_layout() {
+        let close = [note(60, 0., 400.), note(62, 0., 400.), note(61, 200., 300.)];
+        let mut later = close;
+        later[2].on_ms = 0.;
+        let mut shorter = close;
+        shorter[0].off_ms = 30.;
+        let mut elsewhere = close;
+        elsewhere[1].key = 65;
+        let lower = Layout {
+            area: layout().area / 4.,
+            ..layout()
+        };
+        let aside = Layout {
+            left: layout().left + 8.,
+            ..layout()
+        };
+        let mut kept = FingerPlaces::default();
+        // From each to the next, one thing alone changes.
+        let frames: [(Layout, &[Note]); 10] = [
+            (layout(), &close),
+            (layout(), &later),
+            (layout(), &close),
+            (layout(), &shorter),
+            (layout(), &close),
+            (layout(), &elsewhere),
+            (layout(), &elsewhere[..2]),
+            (lower, &elsewhere[..2]),
+            (aside, &elsewhere[..2]),
+            (layout(), &close),
+        ];
+        for (at, (layout, notes)) in frames.into_iter().enumerate() {
+            let notes: Vec<&Note> = notes.iter().collect();
+            // The second time as the first, which it is taken from.
+            for _ in 0..2 {
+                kept.look_at(&layout, &notes);
+                for own in 0..notes.len() {
+                    let (found, anew) = (kept.at(own, &layout, &notes), layout.finger(own, &notes));
+                    assert_eq!(found, anew, "the note {own} of the frame {at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_hand_has_all_that_is_seen_there_and_the_bounds_of_the_whole() {
+        // A comb: teeth of 10 pixels side by side, on a back 10 pixels high.
+        let mut line = vec![[0., 90.]];
+        for tooth in 0_u8..6 {
+            let x = f32::from(tooth) * 20.;
+            line.extend([[x, 50.], [x + 10., 50.], [x + 10., 80.], [x + 20., 80.]]);
+        }
+        line.push([120., 90.]);
+        let origin = point(px(3.), px(4.));
+        let whole = outline(&line, origin, hand_fill()).unwrap();
+        // Whether a triangle covers the point, on the canvas.
+        let covers = |path: &Path<Pixels>, x: f32, y: f32| {
+            let (x, y) = (x + 3., y + 4.);
+            path.vertices.chunks(3).any(|of| {
+                let side = |from: usize, to: usize| {
+                    let (a, b) = (of[from].xy_position, of[to].xy_position);
+                    f32::from(b.x - a.x) * (y - f32::from(a.y))
+                        - f32::from(b.y - a.y) * (x - f32::from(a.x))
+                };
+                let sides = [side(0, 1), side(1, 2), side(2, 0)];
+                sides.iter().all(|side| *side >= 0.) || sides.iter().all(|side| *side <= 0.)
+            })
+        };
+        for rect in [
+            Rect::new(0., 50., 130., 12.),
+            Rect::new(0., 84., 130., 20.),
+            Rect::new(41., 50., 12., 25.),
+        ] {
+            let part = part_of(&whole, rect, origin);
+            assert_eq!(part.bounds, whole.bounds);
+            assert!(
+                part.vertices.len() < whole.vertices.len(),
+                "every triangle of {rect:?}"
+            );
+            let mut seen = 0;
+            for (across, down) in (0_u8..40).flat_map(|x| (0_u8..40).map(move |y| (x, y))) {
+                let x = rect.x + (f32::from(across) + 0.37) * rect.w / 40.;
+                let y = rect.y + (f32::from(down) + 0.41) * rect.h / 40.;
+                let there = covers(&whole, x, y);
+                assert_eq!(covers(&part, x, y), there, "{x} {y} of {rect:?}");
+                seen += usize::from(there);
+            }
+            assert!(seen > 0, "{rect:?}");
+        }
+        // What is just out of it stays: the edge of what is masked is rounded.
+        let from = |y| part_of(&whole, Rect::new(0., y, 130., 20.), origin);
+        let [near, far] = [81., 84.].map(|y| from(y).vertices.len());
+        assert!(near > far, "{near} triangles just out of it, {far} further");
+    }
+
+    #[gpui_kit::test]
+    fn what_is_painted_does_not_depend_on_the_frames_before(cx: &mut TestAppContext) {
+        let own = Keyboard::fit(48, 83);
+        let worked = Worked::default();
+        let (wide, low) = (CANVASES[1], CANVASES[3]);
+        for (size, at_ms, playing) in [
+            (wide, 0., Playing::Both),
+            (wide, 2_000., Playing::Both),
+            (wide, 4_000., Playing::Right),
+            (low, 4_000., Playing::Right),
+            (wide, 0., Playing::Both),
+        ] {
+            let piece = two_places();
+            let anew = with_hands(&piece, own, size, playing, at_ms, false);
+            let kept = Guide {
+                worked: worked.clone(),
+                ..anew.clone()
+            };
+            let [kept, anew] = guided(cx, (piece, own, at_ms), None, size, [kept, anew]);
+            assert!(!anew.fingers.is_empty());
+            assert_eq!(kept.fingers, anew.fingers, "{size:?} at {at_ms}");
+            assert_eq!(kept.quads, anew.quads, "{size:?} at {at_ms}");
+        }
     }
 
     /// Two octaves with one note in each hand, both sounding at 500 ms, the second bar at 2 s.

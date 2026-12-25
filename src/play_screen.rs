@@ -133,6 +133,7 @@ use crate::repeat::{Edge, FULL, Goal, Passages, Repeat};
 use crate::repositories::{self, Needs};
 use crate::run_end::{self, Summary};
 use crate::score::Score;
+use crate::score_fingers;
 use crate::score_view::{Bars, Playhead, ScoreView, timing};
 use crate::sessions;
 use crate::settings;
@@ -922,6 +923,8 @@ pub struct PlayScreen {
     hands_task: Task<()>,
     hands_board: Rc<Cell<Option<Board>>>,
     hands_over: Option<HandsOver>,
+    /// Where the last frame of the falling notes wrote the fingers.
+    worked: falling::Worked,
     /// The number of the save that writes the practice the library was given last.
     kept: Arc<Kept<u64>>,
     /// The number of the save that writes the hands the library was given last.
@@ -1213,6 +1216,7 @@ impl PlayScreen {
             hands_task: Task::ready(()),
             hands_board: Rc::default(),
             hands_over: None,
+            worked: falling::Worked::default(),
             kept: Arc::default(),
             hands_kept: Arc::default(),
             asked: Rc::default(),
@@ -1556,6 +1560,9 @@ impl PlayScreen {
                 cx,
             );
         }
+        if trial.is_some() {
+            transport.update(cx, |t, cx| t.set_playing(Playing::Both, cx));
+        }
         if play || trial.is_some() || free.is_some_and(|free| free.plays) {
             transport.update(cx, |transport, cx| transport.toggle(cx));
         }
@@ -1745,6 +1752,12 @@ impl PlayScreen {
         self.hands_task = cx.spawn(async move |this, cx| {
             let plan = made.await;
             this.update(cx, |this, cx| {
+                if let State::Ready(ready) = &this.state
+                    && let Some(score) = &ready.score
+                {
+                    let (timeline, plan) = (ready.timeline.clone(), plan.clone());
+                    score.update(cx, |score, cx| score.suggest(timeline, plan, cx));
+                }
                 this.hands.set_plan(Some(plan));
                 cx.notify();
             })
@@ -1786,6 +1799,15 @@ impl PlayScreen {
             Playing::Listen if heard => Playing::Both,
             playing => playing,
         };
+        if let Some(score) = &ready.score {
+            let shown = self.settings.hands;
+            let has = |hand| shown && hand_view::hands(playing).any(|it| it == hand);
+            let hands = score_fingers::Hands {
+                right: has(Hand::Right),
+                left: has(Hand::Left),
+            };
+            score.update(cx, |score, cx| score.show_fingers(hands, cx));
+        }
         let plan = self.hands.plan().cloned();
         let lays = plan.as_ref().is_none_or(|plan| plan.lays(playing));
         let seen = self.view != View::Score && !self.crowded(ready, window);
@@ -4041,6 +4063,7 @@ impl PlayScreen {
                 .hands_over
                 .clone()
                 .map(|over| HandsOver { wrong, ..over }),
+            worked: self.worked.clone(),
         }
     }
 
@@ -4930,8 +4953,9 @@ mod tests {
     use crate::end_page::Do;
     use crate::engraver::{Engraved, Engraver};
     use crate::falling::{
-        PASSAGE_ROOM, fingers_written, hands_written, key_fill, key_names_written, note_fill,
+        self, PASSAGE_ROOM, fingers_written, hands_written, key_fill, key_names_written, note_fill,
     };
+    use crate::hand_view;
     use crate::instruction::Press;
     use crate::judge::Grade;
     use crate::library::{self, Library};
@@ -6052,6 +6076,7 @@ mod tests {
     fn the_score_takes_the_width_the_window_leaves(cx: &mut TestAppContext) {
         let mut table = Table::open(cx, &[], true);
         let score = table.engrave("exercise-in-c.musicxml");
+        table.show_the_hands(false);
         let gaps = 2. * f32::from(space::XL);
         for (width, height) in [(1100., 760.), (900., 560.)] {
             table.cx.simulate_resize(size(px(width), px(height)));
@@ -7664,6 +7689,71 @@ mod tests {
              (99 % within {slow:?}, at worst {worst:?})\n"
         );
         std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
+    }
+
+    /// What each key of a few chords of [`dense`] has worked out, all of it handled and the window redrawn,
+    /// what is played being recorded: the piece going on, or waiting for the player (`wait`).
+    fn work_of_the_keys(cx: &mut TestAppContext, wait: bool) {
+        let mut table = Table::open_on(cx, &[], true, dense());
+        table.click("rail-leave");
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| {
+            t.set_playing(Playing::Both, cx);
+            t.set_wait(wait, cx);
+        });
+        table.cx.run_until_parked();
+        let mut table = table.recorded();
+        table.press("space");
+        table.tick();
+        let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
+        if !wait {
+            // Else the notes come down between two keys, and those around are others.
+            table.clock().hold_time();
+        }
+        let mut hands = 0;
+        for (at, chord) in timeline.notes().chunks(8).enumerate().take(5) {
+            table.go_to(chord[0].on_ms);
+            // Until the hands are there, their poses worked out.
+            table.settle();
+            table.settle();
+            let (last, others) = chord.split_last().unwrap();
+            let first = falling::work_done();
+            assert!(first.fingers > 0, "no finger before the chord {at}");
+            hand_view::testing::poses_worked();
+            for note in others {
+                table.strike(note.key);
+                table.cx.run_until_parked();
+                let once = falling::Work {
+                    paints: 1,
+                    fingers: 0,
+                };
+                let key = format!("the key {} of the chord {at}", note.key);
+                assert_eq!(hand_view::testing::poses_worked(), 0, "{key}");
+                assert_eq!(falling::work_done(), once, "{key}");
+            }
+            hands += table.screen.read_with(table.cx, |screen, _| {
+                let over = screen.hands_over.as_ref().expect("the hands are shown");
+                let drawn = over.drawn.iter();
+                drawn.filter(|hand| hand.frame.hand > 0.).count()
+            });
+            // With the wait, it sends the hands to the next chord.
+            table.strike(last.key);
+        }
+        assert!(hands > 0, "no hand was drawn");
+        table.tick();
+        let sessions = table.sessions_played();
+        let recorded: usize = sessions.iter().map(|it| it.notes.len()).sum();
+        assert!(recorded > 0, "nothing was recorded");
+    }
+
+    #[gpui_kit::test]
+    fn a_key_works_out_no_pose_nor_finger_s_place_again(cx: &mut TestAppContext) {
+        work_of_the_keys(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn a_key_waited_for_works_out_no_pose_nor_finger_s_place_again(cx: &mut TestAppContext) {
+        work_of_the_keys(cx, true);
     }
 
     /// A piece off its ladder, both hands the player's, whose best score at full speed was 10 when
@@ -10940,6 +11030,78 @@ mod tests {
             let has = |hand| tips.iter().any(|(of, _)| *of == hand);
             assert_eq!((has(Hand::Right), has(Hand::Left)), (right, left), "{id}");
         }
+    }
+
+    /// A piece engraved, off its ladder, the fingers suggested placed on its score.
+    fn a_score_with_its_fingers(cx: &mut TestAppContext) -> (Table<'_>, Entity<ScoreView>) {
+        let mut table = Table::open_fixture(cx, "exercise-in-c.musicxml", &[]);
+        table.click("rail-leave");
+        let score = table.screen.read_with(table.cx, |screen, _| {
+            let State::Ready(ready) = &screen.state else {
+                panic!("no piece");
+            };
+            ready.score.clone().expect("it is engraved")
+        });
+        (table, score)
+    }
+
+    #[gpui_kit::test]
+    fn the_score_shows_the_fingers_of_the_hands_he_plays_with_the_hands(cx: &mut TestAppContext) {
+        let (mut table, score) = a_score_with_its_fingers(cx);
+        let shown = |table: &mut Table| {
+            table.settle();
+            let shown = score.read_with(table.cx, |score, _| score.fingers_shown());
+            shown.map_or((false, false), |(_, hands)| (hands.right, hands.left))
+        };
+        let transport = table.transport();
+        for (playing, right, left) in [
+            (Playing::Right, true, false),
+            (Playing::Left, false, true),
+            (Playing::Listen, false, false),
+            (Playing::Both, true, true),
+        ] {
+            transport.update(table.cx, |t, cx| t.set_playing(playing, cx));
+            assert_eq!(shown(&mut table), (right, left), "{playing:?}");
+        }
+        table.show_the_hands(false);
+        assert_eq!(shown(&mut table), (false, false), "put away with the hands");
+        table.show_the_hands(true);
+        assert_eq!(shown(&mut table), (true, true), "back with them");
+    }
+
+    #[gpui_kit::test]
+    fn a_key_places_no_finger_of_the_score_again(cx: &mut TestAppContext) {
+        let (mut table, score) = a_score_with_its_fingers(cx);
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| {
+            t.set_playing(Playing::Both, cx);
+            t.set_wait(true, cx);
+        });
+        table.press("space");
+        table.tick();
+        table.settle();
+        let now = |table: &mut Table| {
+            score.read_with(table.cx, |score, _| {
+                let (placed, _) = score.fingers_shown().expect("they are placed");
+                (placed, score.images())
+            })
+        };
+        let (placed, images) = now(&mut table);
+        assert!(placed.count() > 0 && !images.is_empty());
+        let timeline = transport.read_with(table.cx, |t, _| t.player().timeline.clone());
+        let from = table.clock().position_ms();
+        for note in timeline.notes().iter().take(6) {
+            table.strike(note.key);
+            table.tick();
+            table.cx.run_until_parked();
+            let (still, drawn) = now(&mut table);
+            assert!(Arc::ptr_eq(&placed, &still), "placed again");
+            let kept = |image| drawn.iter().any(|it| Arc::ptr_eq(it, image));
+            assert!(images.iter().all(kept), "a page drawn again");
+        }
+        table.settle();
+        assert!(table.clock().position_ms() > from, "no key was waited for");
+        assert!(Arc::ptr_eq(&placed, &now(&mut table).0), "placed again");
     }
 
     fn leaves_the_step_on_its_row(mut table: Table<'_>) {
