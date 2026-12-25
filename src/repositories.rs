@@ -98,6 +98,26 @@ struct Links {
     updated: BTreeMap<String, String>,
 }
 
+impl Links {
+    /// Adds those of `before`, which come after its own.
+    fn join(&mut self, before: Self) {
+        for (key, id) in before.updated {
+            self.updated.entry(key).or_insert(id);
+        }
+        let replaced = before.replaced.into_iter().map(|(key, id)| (key, vec![id]));
+        for (key, ids) in replaced.chain(before.earlier) {
+            for id in ids {
+                let now = self.replaced.entry(key.clone()).or_insert(id.clone());
+                let earlier = self.earlier.entry(key.clone()).or_default();
+                if *now != id && !earlier.contains(&id) {
+                    earlier.push(id);
+                }
+            }
+        }
+        self.earlier.retain(|_, ids| !ids.is_empty());
+    }
+}
+
 /// A map that cannot be read is lost alone: the repository is still there.
 fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
     map: D,
@@ -596,7 +616,8 @@ impl Repositories {
     /// back, added it again since.
     ///
     /// On a full disk, its last list makes room for them, and is `freed`: the caller puts it back if the
-    /// repository stays. After a crash in between, that list is only one to read again.
+    /// repository stays. After a crash, it reads its list again, with these links
+    /// ([`refresh`](Self::refresh)): only between the two writes are those of that list alone not there.
     fn leave_links(
         &self,
         repository: &Repository,
@@ -611,20 +632,7 @@ impl Repositories {
             earlier: kept.earlier,
             updated: kept.updated,
         });
-        let before = self.links_left(&repository.id);
-        for (key, id) in before.updated {
-            links.updated.entry(key).or_insert(id);
-        }
-        let replaced = before.replaced.into_iter().map(|(key, id)| (key, vec![id]));
-        for (key, ids) in replaced.chain(before.earlier) {
-            for id in ids {
-                let now = links.replaced.entry(key.clone()).or_insert(id.clone());
-                let earlier = links.earlier.entry(key.clone()).or_default();
-                if *now != id && !earlier.contains(&id) {
-                    earlier.push(id);
-                }
-            }
-        }
+        links.join(self.links_left(&repository.id));
         links.replaced.retain(|_, id| !erased.contains(id));
         links.updated.retain(|_, id| !erased.contains(id));
         links.earlier.retain(|_, ids| {
@@ -715,6 +723,21 @@ impl Repositories {
             let mut repository = repository.clone();
             if let Some(kept) = kept {
                 repository = self.relinked(repository, &kept, Some(&found.list));
+                // A removal that did not end may have taken the list that told some of them.
+                if kept.list.is_none() {
+                    let mut links = Links {
+                        replaced: std::mem::take(&mut repository.replaced),
+                        earlier: std::mem::take(&mut repository.earlier),
+                        updated: std::mem::take(&mut repository.updated),
+                    };
+                    links.join(self.links_left(&repository.id));
+                    repository = Repository {
+                        replaced: links.replaced,
+                        earlier: links.earlier,
+                        updated: links.updated,
+                        ..repository
+                    };
+                }
                 // Before the list, which tells them no more once it is replaced.
                 let links = kept.clone().linked_as(&repository);
                 if links != kept {
@@ -809,20 +832,14 @@ impl Repositories {
         }
         // From here on, a download that ends keeps nothing.
         let _turn = self.turn()?;
-        let links = self.root.join(format!("{}{LEFT}", repository.id));
-        let had_links = links.exists();
         let mut freed = None;
         let removed = self.take_out(repository, leaving, &mut freed);
         if removed.is_err()
             && let Some(list) = freed
         {
             let folder = self.root.join(&repository.id);
-            let put_back = || config::write_private(&folder, KEPT_LIST, &list);
-            // The links just left took some of its room, and that list tells them again.
-            if put_back().is_err() && !had_links {
-                fs::remove_file(links).ok();
-                put_back().ok();
-            }
+            // With no room for it any more, it is read again, and the links just left stay.
+            config::write_private(&folder, KEPT_LIST, &list).ok();
         }
         removed
     }
@@ -1859,6 +1876,22 @@ mod tests {
             .map(|(path, _)| path.file_name())
             .collect();
         assert!(lost.is_empty(), "lost: {lost:?}");
+    }
+
+    /// Its list made room for its links, then Gamme was killed before the repository went.
+    #[test]
+    fn a_removal_interrupted_on_a_full_disk_keeps_what_was_learned() {
+        let (world, list, id) = begun_from_a_list();
+        let mut freed = None;
+        ROOM.set(Room::OfItsList);
+        let left = world.repositories.leave_links(&list, &[], &mut freed);
+        ROOM.set(Room::Enough);
+        left.unwrap();
+        assert!(freed.is_some());
+        let kept = world.repositories.list().remove(1);
+        assert_eq!(kept.list, None);
+        let list = republish(&world, &kept, &[("1", &score("One again"))]);
+        assert_eq!(get(&world, &list), id, "it came back as a new piece");
     }
 
     /// Two lists both replaced the file that was played, and nothing says which of them the player had

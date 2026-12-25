@@ -103,6 +103,9 @@ pub struct Job {
     /// which leaves them out when their turn comes, or their file: for good, as one asked for again is
     /// downloaded alone.
     gone: Arc<Mutex<HashSet<Place>>>,
+    /// Those the player opened before their turn, whose own download has not failed: one that does is
+    /// the job's failure too.
+    ahead: HashSet<Place>,
     /// The way to stop each repository's part, for one that is removed meanwhile.
     parts: HashMap<String, Cancel>,
     pub running: bool,
@@ -790,11 +793,12 @@ impl Shelf {
         if then != Then::Nothing
             && self.fetches.get(place) == Some(&Fetch::Waiting)
             && !self.alone.contains_key(place)
-            && let Some(job) = &self.job
+            && let Some(job) = &mut self.job
         {
             // Its turn among the others may be long to come: it is fetched now, alone, and they go on
             // without it.
             job.gone.lock().unwrap().insert(place.clone());
+            job.ahead.insert(place.clone());
             self.begin(place, then, Cancel::default(), cx);
             return;
         }
@@ -873,6 +877,16 @@ impl Shelf {
                         (_, None) => {}
                         (PieceError::Web(web::Error::Cancelled) | PieceError::Removed, _) => {}
                         (error, _) => {
+                            if let Some(job) = &mut this.job
+                                && job.ahead.remove(&place)
+                            {
+                                // Counted out already, if its turn came.
+                                job.total += usize::from(!job.due.remove(&place));
+                                job.failed.push(Failure {
+                                    place: place.clone(),
+                                    title: title.clone(),
+                                });
+                            }
                             this.fetches.insert(place, Fetch::Failed(error.to_string()));
                             // Its row says it.
                             if then != Then::Hear {
@@ -1024,6 +1038,7 @@ impl Shelf {
             earlier,
             here: here(&self.rows).collect(),
             gone: gone.clone(),
+            ahead: HashSet::new(),
             parts: stops.clone(),
             running: true,
             number,
@@ -1094,8 +1109,11 @@ impl Shelf {
                 }
             }
             Step::Unwanted(key) => {
-                job.total -= 1;
                 let place = (id, key);
+                // One opened before its turn that did not come is still of the total.
+                if !job.failed.iter().any(|it| it.place == place) {
+                    job.total -= 1;
+                }
                 job.due.remove(&place);
                 // Asked for again, it has a download of its own, or what that one said.
                 let its_own = self.alone.contains_key(&place)
@@ -2145,6 +2163,43 @@ mod tests {
         shelf.read_with(cx, |shelf, _| {
             assert!(shelf.job.is_none());
             assert_eq!(shelf.count(&id), (2, 2));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_opened_before_its_turn_that_does_not_come_is_tried_again_with_the_others(
+        cx: &mut TestAppContext,
+    ) {
+        let mut world = World::new();
+        own(&world, &["1", "2"]);
+        // A window reads the list; the web is slow for the next one.
+        shelf(&world, cx);
+        let url = format!("{}scores/2.musicxml", crate::repositories::OWN);
+        world.give(&url, Err(web::Error::Refused(500)));
+        let fast = world.repositories.clone();
+        let slow = world.slow_down();
+        let _apart = Apart::new(cx);
+        let shelf = shelf(&world, cx);
+        let id = own_id(&shelf, cx);
+        let place = (id.clone(), "2".to_owned());
+        shelf.update(cx, |shelf, cx| shelf.download_all(&id, cx));
+        until(cx, |_| slow.waiting.load(Relaxed) == 1);
+        shelf.update(cx, |shelf, cx| {
+            // Its own download has its answer while "1" still waits.
+            shelf.repositories = Some(fast);
+            shelf.open(&place, cx);
+        });
+        let is_failed = |shelf: &Shelf| matches!(shelf.fetch(&place), Some(Fetch::Failed(_)));
+        until(cx, |cx| shelf.read_with(cx, |shelf, _| is_failed(shelf)));
+        slow.answer();
+        until(cx, |cx| {
+            shelf.read_with(cx, |shelf, _| !shelf.is_downloading())
+        });
+        shelf.read_with(cx, |shelf, _| {
+            let said = shelf.job.as_ref();
+            let said = said.map(|job| (job.arrived, job.total, failed(shelf)));
+            let wanted = Some((1, 2, vec!["Study 2".to_owned()]));
+            assert_eq!(said, wanted, "it is not said to have failed");
         });
     }
 
