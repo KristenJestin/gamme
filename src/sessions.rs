@@ -7,6 +7,9 @@
 //!   that a crash or a power cut costs the last seconds at most, and a line cut in two at worst.
 //!   Not written beside and renamed as the progress is (`progress.rs`): an hour played would be
 //!   written whole each time.
+//! - **Marked at its end** ([`Line::End`]) once nothing more is written of it: one that Gamme did not
+//!   end itself (a crash, a power cut) has no mark. Nor has one of an older Gamme, whose first line
+//!   does not say that it would ([`Head::ends`]).
 //! - **Two windows** write two files: neither waits for the other nor undoes it. A file is locked
 //!   (`flock`) for as long as it is written, so that none is taken for an old one.
 //! - **Nothing is judged here.** A note has the judgement the game gave (`judge.rs`), or none when
@@ -39,6 +42,7 @@ use serde_json::Value;
 
 use crate::judge::{Early, Grade, Judgement};
 use crate::practice::Playing;
+use crate::progress::How;
 use crate::timeline::Hand;
 use crate::{config, library, paths};
 
@@ -93,6 +97,33 @@ pub struct About {
     /// The bar of the written score each of them is, from 0: the same one each time it is repeated,
     /// and another when a number is printed twice. Empty when nothing is repeated.
     pub written: Vec<u32>,
+}
+
+impl About {
+    /// The measure `index`, of the order of play, as the player sees it.
+    fn bar(&self, index: u32) -> String {
+        let printed = self.bars.get(index as usize);
+        let printed = printed.filter(|name| !name.is_empty()).cloned();
+        printed.unwrap_or_else(|| (u64::from(index) + 1).to_string())
+    }
+
+    /// The first measure of the same written bar, for each measure `written` tells of.
+    fn firsts(&self) -> Vec<u32> {
+        let mut firsts = BTreeMap::new();
+        let written = self.written.iter().zip(0..);
+        written
+            .map(|(bar, index)| *firsts.entry(*bar).or_insert(index))
+            .collect()
+    }
+
+    /// The bars `measures` are, as the player sees them, in the order of the piece: one that is repeated
+    /// is there once.
+    pub fn bars_of(&self, measures: impl IntoIterator<Item = u32>) -> Vec<String> {
+        let firsts = self.firsts();
+        let first = |measure: u32| firsts.get(measure as usize).copied().unwrap_or(measure);
+        let bars: BTreeSet<u32> = measures.into_iter().map(first).collect();
+        bars.into_iter().map(|bar| self.bar(bar)).collect()
+    }
 }
 
 /// A step of the practice ladder: its passage (`passages::Passage::id`) and its place, from 0.
@@ -187,6 +218,10 @@ struct Head {
     bars: Vec<String>,
     #[serde(default)]
     written: Vec<u32>,
+    /// Whether its end is marked once it is over: false in a file of an older Gamme, whose want of a
+    /// mark says nothing.
+    #[serde(default)]
+    ends: bool,
 }
 
 /// A line of a file.
@@ -205,6 +240,17 @@ enum Line {
         measure: u32,
     },
     Note(Note),
+    /// A run to the end of the piece is over: `run` as its notes have it, `ended` as the progress keeps
+    /// it (`progress::Run::at`), in seconds since the epoch.
+    Run {
+        at: u64,
+        run: u32,
+        ended: u64,
+    },
+    /// The session is over: nothing comes after it.
+    End {
+        at: u64,
+    },
 }
 
 /// What is told of the piece being played.
@@ -214,6 +260,12 @@ enum What {
     Bar(u32),
     /// Its `at` is its [`Said`]'s.
     Note(Note),
+    Run {
+        run: u32,
+        ended: u64,
+    },
+    /// The piece is left, or Gamme: the session is over once the rest is written.
+    Left,
 }
 
 /// When something is told: by a clock nobody sets, and by the computer's (ms since the epoch), which
@@ -265,7 +317,7 @@ struct Said {
 impl Said {
     /// Whether it is worth a session: a piece only opened has none.
     fn plays(&self) -> bool {
-        !matches!(self.what, What::Setting(_))
+        matches!(self.what, What::Bar(_) | What::Note(_))
     }
 
     fn missed(&self) -> bool {
@@ -283,18 +335,49 @@ impl Said {
         self.stamp.up.saturating_sub(late.as_millis() as u64)
     }
 
-    fn line(self, began: Instant) -> Line {
+    /// None for what is no line of its own.
+    fn line(self, began: Instant) -> Option<Line> {
         let at = self.stamp.at.saturating_duration_since(began).as_millis() as u64;
-        match self.what {
+        Some(match self.what {
             What::Setting(setting) => Line::Setting { at, setting },
             What::Bar(measure) => Line::Bar { at, measure },
             What::Note(note) => Line::Note(Note { at, ..note }),
+            What::Run { run, ended } => Line::Run { at, run, ended },
+            What::Left => return None,
+        })
+    }
+}
+
+/// The run something was judged of last.
+struct Judged {
+    /// As its notes have it.
+    run: u32,
+    hands: Playing,
+    measures: BTreeSet<u32>,
+}
+
+/// A run that just ended, for the progress to keep.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Over {
+    /// In seconds since the epoch: `progress::Run::at`, by which its session is found again.
+    pub at: u64,
+    /// None when nothing of it was the player's.
+    pub how: Option<How>,
+}
+
+impl Over {
+    /// Now, nothing being recorded.
+    pub fn unrecorded() -> Self {
+        Self {
+            at: Stamp::of(Instant::now()).epoch / 1_000,
+            how: None,
         }
     }
 }
 
 /// Records a piece being played, on the window's thread: each call hands one thing to the thread that
-/// writes. Dropped, what was told is still written ([`Recorder::close`] says when).
+/// writes. Dropped, what was told is still written ([`Recorder::close`] says when), and the session is
+/// marked as over.
 pub struct Recorder {
     said: mpsc::Sender<Said>,
     /// Closed once all is written.
@@ -309,6 +392,17 @@ pub struct Recorder {
     pass: u32,
     /// When a piano was plugged in, the piece open.
     plugged: Option<Instant>,
+    about: About,
+    judged: Option<Judged>,
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        // Taken away by a panic, the session is cut.
+        if !std::thread::panicking() {
+            self.say(Instant::now(), What::Left);
+        }
+    }
 }
 
 impl Recorder {
@@ -323,7 +417,7 @@ impl Recorder {
         about: About,
         setting: Setting,
     ) -> io::Result<Self> {
-        let mut writer = Writer::new(store, about, setting.clone())?;
+        let mut writer = Writer::new(store, about.clone(), setting.clone())?;
         let (said, heard) = mpsc::channel();
         let (writing, over) = async_channel::bounded(1);
         std::thread::Builder::new()
@@ -341,6 +435,8 @@ impl Recorder {
             run: 0,
             pass: 0,
             plugged: None,
+            about,
+            judged: None,
         })
     }
 
@@ -393,6 +489,21 @@ impl Recorder {
         if judgement.grade == Grade::Missed && (!self.setting.judges() || just_plugged) {
             return;
         }
+        let measure = early.map_or(judgement.measure, |early| early.measure);
+        let run = self.before.saturating_add(self.run);
+        match &mut self.judged {
+            Some(judged) if judged.run == run => {
+                judged.measures.insert(measure);
+            }
+            // Other hands are another run: those of its first note are its own.
+            judged => {
+                *judged = Some(Judged {
+                    run,
+                    hands: self.setting.hands,
+                    measures: BTreeSet::from([measure]),
+                });
+            }
+        }
         let only = match self.setting.hands {
             Playing::Right => Some(Hand::Right),
             Playing::Left => Some(Hand::Left),
@@ -403,8 +514,8 @@ impl Recorder {
             at: 0,
             key: judgement.key,
             velocity: struck.map(|(velocity, _)| velocity),
-            measure: early.map_or(judgement.measure, |early| early.measure),
-            run: self.before.saturating_add(self.run),
+            measure,
+            run,
             pass: early.map_or(judgement.pass, |early| early.pass),
             ms: early.map_or(judgement.at_ms, |early| early.at_ms).round() as u64,
             hand: hand.or(only),
@@ -437,6 +548,21 @@ impl Recorder {
         self.say(at, What::Note(note));
     }
 
+    /// The run judged last is over, the piece played to its end: told before anything of the next one is
+    /// judged, and before another judge is made. It waits for nothing.
+    pub fn run_over(&mut self) -> Over {
+        let now = Instant::now();
+        let at = Stamp::of(now).epoch / 1_000;
+        let run = self.before.saturating_add(self.run);
+        self.say(now, What::Run { run, ended: at });
+        let judged = self.judged.as_ref().filter(|judged| judged.run == run);
+        let how = judged.map(|judged| How {
+            hands: judged.hands,
+            bars: self.about.bars_of(judged.measures.iter().copied()),
+        });
+        Over { at, how }
+    }
+
     /// What is closed once the recorder is gone and all of it is written, or was tried for
     /// [`LAST_TRY`].
     pub fn over(&self) -> async_channel::Receiver<()> {
@@ -445,7 +571,7 @@ impl Recorder {
 
     /// The piece is left: [`Recorder::over`].
     pub fn close(self) -> async_channel::Receiver<()> {
-        self.over
+        self.over.clone()
     }
 }
 
@@ -470,6 +596,12 @@ impl Open {
         self.len += lines.len() as u64;
         Ok(())
     }
+
+    /// The line that says it is over now.
+    fn end(&self) -> Line {
+        let at = self.began.elapsed().as_millis() as u64;
+        Line::End { at }
+    }
 }
 
 impl Drop for Open {
@@ -487,8 +619,12 @@ struct Writer {
     /// The one of the lines written, or to be before the next.
     setting: Setting,
     open: Option<Open>,
+    /// The files nothing more is written in, their ends not marked yet.
+    over: Vec<Open>,
     /// Told and not written yet.
     said: Vec<Said>,
+    /// Whether nothing more will be told: the file is marked as over with the last of it.
+    left: bool,
     /// [`LARGEST`], but in the tests.
     largest: u64,
 }
@@ -502,7 +638,9 @@ impl Writer {
             about,
             setting,
             open: None,
+            over: Vec::new(),
             said: Vec::new(),
+            left: false,
             largest: LARGEST,
         })
     }
@@ -534,7 +672,10 @@ impl Writer {
                     due.get_or_insert_with(|| Instant::now() + every);
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    save(self, true);
+                    // Once the piece is left, nothing comes that would leave something out, and nothing
+                    // is written after the end.
+                    let settled = !self.left;
+                    save(self, settled);
                     due = (!self.said.is_empty()).then(|| Instant::now() + every);
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -551,6 +692,10 @@ impl Writer {
     /// Takes what is told. The piano found gone, it may have been for [`UNPLUG_SEEN`]: what was said
     /// missed since is left out.
     fn hear(&mut self, said: Said) {
+        if matches!(said.what, What::Left) {
+            self.left = true;
+            return;
+        }
         if matches!(&said.what, What::Setting(setting) if !setting.piano) {
             let gone = |it: &Said| {
                 said.stamp.at.saturating_duration_since(it.stamp.at) <= UNPLUG_SEEN && it.missed()
@@ -583,28 +728,81 @@ impl Writer {
         }
     }
 
-    /// Writes what was told, and puts it on the disk.
+    /// Marks the files that are over, and lets them go. One that cannot be is tried again with what is
+    /// written next; one erased meanwhile is only let go.
+    fn mark(&mut self) -> io::Result<()> {
+        let mut marked = Ok(());
+        self.over.retain_mut(|open| {
+            if open.is_erased() {
+                return false;
+            }
+            let mut line = Vec::new();
+            let added = add_line(&mut line, &open.end()).and_then(|()| open.add(&line));
+            let is_left = added.is_err();
+            if is_left {
+                marked = added;
+            }
+            is_left
+        });
+        marked
+    }
+
+    /// Takes what comes before the next thing played, which begins another session if any does: how it is
+    /// set is how that one begins, and a run that ends is of the one before, though it lasted.
+    fn settle(&mut self) -> io::Result<()> {
+        let count = self.said.iter().take_while(|said| !said.plays()).count();
+        if let Some(open) = self.open.as_mut().filter(|open| !open.is_erased()) {
+            let mut lines = Vec::new();
+            for said in &self.said[..count] {
+                let run = Some(said).filter(|said| matches!(said.what, What::Run { .. }));
+                if let Some(line) = run.and_then(|run| run.clone().line(open.began)) {
+                    add_line(&mut lines, &line)?;
+                }
+            }
+            if !lines.is_empty() {
+                let added = open.add(&lines);
+                // What is played next does not wait for it.
+                if count == self.said.len() {
+                    added?;
+                }
+            }
+        }
+        for said in self.said.drain(..count) {
+            if let What::Setting(setting) = said.what {
+                self.setting = setting;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes what was told, and puts it on the disk; then marks what is over, for which nothing played
+    /// waits.
     fn save(&mut self) -> io::Result<()> {
+        let written = self.write();
+        if self.left && written.is_ok() {
+            self.over.extend(self.open.take());
+        }
+        let marked = self.mark();
+        written?;
+        match self.left {
+            true => marked,
+            false => Ok(()),
+        }
+    }
+
+    fn write(&mut self) -> io::Result<()> {
         while let Some(first) = self.said.first() {
-            let begins = |open: &Open| {
+            let is_over = |open: &Open| {
                 open.len >= self.largest
                     || open.last.pauses_before(&first.stamp)
                     || open.is_erased()
             };
-            if self.open.as_ref().is_some_and(begins) {
-                self.open = None;
-            }
-            if self.open.is_none() {
-                // What is only set before anything is played is how the session begins.
-                let set = self.said.iter().take_while(|said| !said.plays()).count();
-                for said in self.said.drain(..set) {
-                    if let What::Setting(setting) = said.what {
-                        self.setting = setting;
-                    }
-                }
+            if self.open.as_ref().is_none_or(is_over) {
+                self.settle()?;
                 if self.said.is_empty() {
                     return Ok(());
                 }
+                self.over.extend(self.open.take());
                 // Until the file is there for an erase to find, none comes in between.
                 let turn = self.store.turn()?;
                 if let Some(erased) = self.store.erased()?.of(&self.about.piece) {
@@ -630,7 +828,14 @@ impl Writer {
                 .count();
             let mut lines = Vec::new();
             for said in &self.said[..count] {
-                add_line(&mut lines, &said.clone().line(open.began))?;
+                if let Some(line) = said.clone().line(open.began) {
+                    add_line(&mut lines, &line)?;
+                }
+            }
+            // In the same write as the last of it, which waits for no other as Gamme quits.
+            let ends = self.left && count == self.said.len();
+            if ends {
+                add_line(&mut lines, &open.end())?;
             }
             open.add(&lines)?;
             for said in self.said.drain(..count) {
@@ -638,6 +843,9 @@ impl Writer {
                 if let What::Setting(setting) = said.what {
                     self.setting = setting;
                 }
+            }
+            if ends {
+                self.open = None;
             }
         }
         Ok(())
@@ -662,7 +870,14 @@ pub struct Session {
     pub measures: Vec<(u64, u32)>,
     /// In the order they were told.
     pub notes: Vec<Note>,
-    /// When its last line was told, in ms since it began.
+    /// The runs to the end of the piece that ended in it: which one, as its notes have it, and when, as
+    /// the progress keeps it (`progress::Run::at`).
+    pub runs: Vec<(u32, u64)>,
+    /// When it was marked as over, in ms since it began; none when it was not ([`Session::was_closed`]).
+    pub end: Option<u64>,
+    /// Whether the Gamme that wrote it marks the end of its sessions, and all of the file was read.
+    pub ends: bool,
+    /// When the last thing played was told, in ms since it began.
     pub length: u64,
     /// The time played: the waits of more than half a minute are cut there.
     pub played: u64,
@@ -751,18 +966,17 @@ impl Session {
     /// The measure `index`, of the order of play, as the player sees it: the same one each time it is
     /// repeated.
     pub fn bar(&self, index: u32) -> String {
-        let printed = self.about.bars.get(index as usize);
-        let printed = printed.filter(|name| !name.is_empty()).cloned();
-        printed.unwrap_or_else(|| (u64::from(index) + 1).to_string())
+        self.about.bar(index)
     }
 
-    /// The first measure of the same written bar, for each measure `written` tells of.
-    fn firsts(&self) -> Vec<u32> {
-        let mut firsts = BTreeMap::new();
-        let written = self.about.written.iter().zip(0..);
-        written
-            .map(|(bar, index)| *firsts.entry(*bar).or_insert(index))
-            .collect()
+    /// Whether Gamme ended it itself, when `recording` is whether it is still recorded: false when
+    /// something cut it. None when that cannot be told: it is not over, or it is of a Gamme that marked no
+    /// end.
+    pub fn was_closed(&self, recording: Option<bool>) -> Option<bool> {
+        match self.end {
+            Some(_) => Some(true),
+            None => (self.ends && recording == Some(false)).then_some(false),
+        }
     }
 
     fn line(&mut self, line: Line) {
@@ -783,6 +997,15 @@ impl Session {
             // One a file only begins with.
             Line::Session(_) => {
                 self.unread += 1;
+                return;
+            }
+            // Nothing is played in these.
+            Line::Run { run, ended, .. } => {
+                self.runs.push((run, ended));
+                return;
+            }
+            Line::End { at } => {
+                self.end = Some(at);
                 return;
             }
         };
@@ -821,10 +1044,7 @@ impl Session {
         let noted = self.notes.iter().filter(|note| note.grade.is_some());
         let measures = self.measures.iter().map(|(_, measure)| *measure);
         let measures = measures.chain(noted.map(|note| note.measure));
-        let firsts = self.firsts();
-        let first = |measure: u32| firsts.get(measure as usize).copied().unwrap_or(measure);
-        let bars: BTreeSet<u32> = measures.map(first).collect();
-        let bars = bars.into_iter().map(|bar| self.bar(bar)).collect();
+        let bars = self.about.bars_of(measures);
         let mut counts = Counts::default();
         let mut judged = false;
         for note in &self.notes {
@@ -856,7 +1076,7 @@ impl Session {
     /// What the game said, as the judge says it (`run_end.rs` reads it so), a bar at the first measure it
     /// is. A key struck too early is a wrong one there.
     pub fn judgements(&self) -> Vec<Judgement> {
-        let firsts = self.firsts();
+        let firsts = self.about.firsts();
         let first = |measure: u32| firsts.get(measure as usize).copied().unwrap_or(measure);
         let judged = self.notes.iter().filter_map(|note| {
             Some(Judgement {
@@ -876,7 +1096,7 @@ impl Session {
 
     /// Adds what was said of each bar to `bars`, each at the first measure it is.
     fn add_bars(&self, bars: &mut BTreeMap<u32, Bar>) {
-        let firsts = self.firsts();
+        let firsts = self.about.firsts();
         for note in &self.notes {
             let Some(grade) = note.grade else { continue };
             let name = self.bar(note.measure);
@@ -952,11 +1172,13 @@ fn read(path: &Path) -> Result<Session, Unread> {
             written: head.written,
         },
         started: head.started,
+        ends: head.ends,
         ..Session::default()
     };
     for line in lines {
         let Ok(line) = line else {
-            // The disk gives no more of it.
+            // The disk gives no more of it: whether its end was marked is not known.
+            session.ends = false;
             session.unread += 1;
             break;
         };
@@ -1160,6 +1382,7 @@ impl Store {
             started: began.epoch,
             bars: about.bars.clone(),
             written: about.written.clone(),
+            ends: true,
         });
         add_line(&mut lines, &head)?;
         let setting = setting.clone();
@@ -2380,6 +2603,448 @@ mod tests {
         told.save();
         let read = only(&store, ID);
         assert_eq!((read.notes.len(), read.unread), (2, 0));
+    }
+
+    /// The lines of the only file of a piece.
+    fn lines_of(store: &Store, piece: &str) -> Vec<String> {
+        let file = files(store, piece).remove(0);
+        let text = fs::read_to_string(file).unwrap();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    const OVER: Option<bool> = Some(false);
+
+    #[test]
+    fn a_session_left_is_marked_as_over_after_all_that_was_played() {
+        let (_home, store) = store();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
+        recorder.close().recv_blocking().unwrap_err();
+        let read = only(&store, ID);
+        assert_eq!((read.notes.len(), read.unread), (1, 0));
+        assert!(read.end.is_some(), "its end is marked");
+        assert_eq!(read.was_closed(OVER), Some(true));
+        let lines = lines_of(&store, ID);
+        assert!(lines.last().unwrap().starts_with("{\"end\""), "{lines:?}");
+    }
+
+    #[test]
+    fn a_run_says_its_bars_its_hands_and_the_session_it_ended_in() {
+        let (_home, store) = store();
+        let left = Setting {
+            hands: Playing::Left,
+            ..both()
+        };
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        // Another run, of both hands, stopped midway.
+        let at = |measure: u32| Judgement {
+            measure,
+            ..missed()
+        };
+        recorder.judged(&at(4), None, 0, Some(Hand::Right), None);
+        recorder.set(left);
+        recorder.judge_anew();
+        // The second bar, the first one, and that one repeated.
+        for measure in [1, 0, 2] {
+            recorder.judged(&at(measure), None, 0, Some(Hand::Left), None);
+        }
+        let over = recorder.run_over();
+        // The next one.
+        recorder.judged(&at(4), None, 1, Some(Hand::Left), None);
+        recorder.close().recv_blocking().unwrap_err();
+        let how = over.how.unwrap();
+        assert_eq!(how.hands, Playing::Left);
+        assert_eq!(how.bars, ["1", "2"]);
+        let read = only(&store, ID);
+        assert_eq!(read.runs, [(1, over.at)]);
+        assert_eq!((read.notes.len(), read.unread), (5, 0));
+    }
+
+    #[test]
+    fn a_run_nothing_was_the_player_s_in_has_no_hands_nor_bars() {
+        let (_home, store) = store();
+        let alone = Setting {
+            piano: false,
+            ..both()
+        };
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
+        recorder.set(alone);
+        recorder.judge_anew();
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
+        assert_eq!(recorder.run_over().how, None);
+    }
+
+    #[test]
+    fn a_session_cut_in_the_middle_has_no_end_and_keeps_what_was_written() {
+        let (_home, store) = store();
+        session(&store, ID, HOUR, 10);
+        let file = files(&store, ID).remove(0);
+        let bytes = fs::read(&file).unwrap();
+        fs::write(&file, &bytes[..bytes.len() - 20]).unwrap();
+        let read = only(&store, ID);
+        assert_eq!(read.notes.len(), 9);
+        assert_eq!(read.was_closed(OVER), Some(false), "it is said to be cut");
+        // It may be the same one still recorded, or not known to be over.
+        for recording in [Some(true), None] {
+            assert_eq!(read.was_closed(recording), None, "{recording:?}");
+        }
+        // Its first two lines are written before its notes.
+        let begun = bytes.split_inclusive(|byte| *byte == b'\n').take(2);
+        fs::write(&file, begun.collect::<Vec<_>>().concat()).unwrap();
+        let read = only(&store, ID);
+        assert_eq!((read.notes.len(), read.unread), (0, 0));
+        assert_eq!(read.was_closed(Some(true)), None);
+    }
+
+    #[test]
+    fn a_recorder_a_panic_takes_away_marks_no_end() {
+        let (_home, store) = store();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
+        let over = recorder.over();
+        let crash = std::thread::spawn(move || {
+            let _recorder = recorder;
+            panic!("as a crash does");
+        });
+        crash.join().unwrap_err();
+        over.recv_blocking().unwrap_err();
+        let read = only(&store, ID);
+        assert_eq!(read.notes.len(), 1, "what was played is kept");
+        assert_eq!(read.was_closed(OVER), Some(false));
+    }
+
+    #[test]
+    fn a_session_that_another_follows_is_over_and_the_last_one_is_not_yet() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let right = || note(60, 0, Some(Hand::Right), Some(Grade::Perfect));
+        told.note(0, right());
+        told.save();
+        told.note(HOUR, right());
+        told.save();
+        let ends = |store: &Store| -> Vec<bool> {
+            let each = store.each(ID).unwrap();
+            each.map(|(_, read)| read.unwrap().end.is_some()).collect()
+        };
+        assert_eq!(ends(&store), [true, false]);
+        told.say(HOUR, What::Left);
+        told.save();
+        assert_eq!(ends(&store), [true, true]);
+    }
+
+    /// The end of a run is told after a pause of 40 minutes, the speed changed first or not; then
+    /// another begins.
+    fn a_run_ended_after_a_pause(first: &[What]) {
+        const PAUSED: u64 = 40 * 60_000;
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let right = |run: u32| Note {
+            run,
+            ..note(60, 0, Some(Hand::Right), Some(Grade::Perfect))
+        };
+        told.note(0, right(0));
+        told.save();
+        for what in first {
+            told.say(PAUSED, what.clone());
+            told.save();
+        }
+        let over = What::Run {
+            run: 0,
+            ended: 6_000,
+        };
+        told.say(PAUSED + 10, over);
+        told.note(PAUSED + 1_000, right(1));
+        told.save();
+        let each = store.each(ID).unwrap();
+        let each: Vec<Session> = each.map(|(_, read)| read.unwrap()).collect();
+        assert_eq!(each.len(), 2, "another session begins after the pause");
+        assert_eq!(
+            each[0].runs,
+            [(0, 6_000)],
+            "it is of the one it was played in"
+        );
+        assert_eq!((each[0].notes.len(), each[1].notes.len()), (1, 1));
+        assert_eq!(each[0].length, 0, "its last note");
+        assert!(each[1].runs.is_empty());
+        for what in first {
+            if let What::Setting(setting) = what {
+                assert_eq!(each[1].settings, [(0, setting.clone())]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_that_ends_after_a_long_pause_is_of_the_session_of_its_notes() {
+        a_run_ended_after_a_pause(&[]);
+    }
+
+    #[test]
+    fn a_run_that_ends_after_a_long_pause_and_another_speed_is_of_the_session_of_its_notes() {
+        let slow = Setting {
+            speed: 25,
+            ..both()
+        };
+        a_run_ended_after_a_pause(&[What::Setting(slow)]);
+    }
+
+    /// A file nothing can be written in, in the place of the one being written.
+    #[test]
+    fn what_is_played_next_does_not_wait_for_the_mark_of_what_is_over() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let right = || note(60, 0, Some(Hand::Right), Some(Grade::Perfect));
+        told.note(0, right());
+        told.save();
+        let path = files(&store, ID).remove(0);
+        let open = told.writer.open.as_mut().unwrap();
+        let good = std::mem::replace(&mut open.file, fs::File::open(&path).unwrap());
+        told.note(HOUR, right());
+        told.save();
+        let ends = || -> Vec<(usize, bool)> {
+            let each = store.each(ID).unwrap().map(|(_, read)| read.unwrap());
+            each.map(|it| (it.notes.len(), it.end.is_some())).collect()
+        };
+        assert_eq!(ends(), [(1, false), (1, false)]);
+        // Once it can be, it is marked, with what is written next.
+        told.writer.over[0].file = good;
+        told.note(HOUR + 10, right());
+        told.save();
+        assert_eq!(ends(), [(1, true), (2, false)]);
+    }
+
+    /// Gamme may be quitting, its disk a slow one: the mark would be put on it before the note.
+    #[test]
+    fn what_is_played_next_is_on_the_disk_before_what_is_over_is_marked() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let right = || note(60, 0, Some(Hand::Right), Some(Grade::Perfect));
+        told.note(0, right());
+        told.save();
+        let ends = || -> Vec<(usize, bool)> {
+            let each = store.each(ID).unwrap().map(|(_, read)| read.unwrap());
+            each.map(|it| (it.notes.len(), it.end.is_some())).collect()
+        };
+        told.note(HOUR, right());
+        told.writer.write().unwrap();
+        assert_eq!(ends(), [(1, false), (1, false)], "the note comes first");
+        told.save();
+        assert_eq!(ends(), [(1, true), (1, false)]);
+    }
+
+    #[test]
+    fn the_end_of_a_run_is_in_the_file_of_its_notes_though_that_one_is_full() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        told.writer.largest = 1;
+        told.note(0, note(60, 0, Some(Hand::Right), Some(Grade::Perfect)));
+        told.save();
+        told.say(
+            10,
+            What::Run {
+                run: 0,
+                ended: 3_600,
+            },
+        );
+        told.save();
+        let read = only(&store, ID);
+        assert_eq!((read.notes.len(), read.runs), (1, vec![(0, 3_600)]));
+        // Erased, a run alone begins no session.
+        store.erase(ID).unwrap();
+        told.say(
+            60_000,
+            What::Run {
+                run: 1,
+                ended: 3_660,
+            },
+        );
+        told.save();
+        assert_eq!(files(&store, ID).len(), 0);
+    }
+
+    /// A session as Gamme 0.5 wrote it, before the ends were marked.
+    fn as_before(piece: &str) -> String {
+        let lines = [
+            format!(
+                "{{\"session\":{{\"version\":1,\"app\":\"0.5.0\",\"piece\":\"{piece}\",\"file\":\"aa\",\
+                 \"started\":3600000,\"bars\":[\"1\",\"2\"],\"written\":[]}}}}"
+            ),
+            r#"{"setting":{"at":0,"hands":"both","speed":50,"wait":false,"piano":true}}"#.into(),
+            r#"{"bar":{"at":0,"measure":0}}"#.into(),
+            r#"{"note":{"at":9,"key":72,"velocity":80,"measure":0,"ms":5,"hand":"right","grade":"perfect","offset":1}}"#.into(),
+            r#"{"note":{"at":20,"key":48,"measure":1,"run":1,"ms":10,"hand":"left","grade":"missed"}}"#.into(),
+        ];
+        lines.join("\n") + "\n"
+    }
+
+    #[test]
+    fn a_session_of_before_the_ends_were_marked_is_read_whole_and_never_said_to_be_cut() {
+        let (_home, store) = store();
+        let folder = store.root.join(ID);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("3600000-1-0.jsonl"), as_before(ID)).unwrap();
+        let read = only(&store, ID);
+        for recording in [Some(false), Some(true), None] {
+            assert_eq!(read.was_closed(recording), None, "{recording:?}");
+        }
+        assert_eq!((read.notes.len(), read.unread, read.length), (2, 0, 20));
+        assert_eq!((read.settings.len(), read.measures.len()), (1, 1));
+        assert_eq!((read.started, read.runs.len()), (HOUR, 0));
+    }
+
+    /// The reader of Gamme 0.5, as it was before the ends were marked: not to be changed.
+    mod before {
+        use serde::Deserialize;
+        use serde_json::Value;
+
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Head {
+            version: u64,
+            #[serde(default)]
+            app: String,
+            piece: String,
+            #[serde(default)]
+            file: String,
+            started: u64,
+            #[serde(default)]
+            bars: Vec<String>,
+            #[serde(default)]
+            written: Vec<u32>,
+        }
+
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        pub struct Setting {
+            pub hands: String,
+            pub speed: u32,
+            wait: bool,
+            piano: bool,
+            #[serde(default, rename = "loop")]
+            looped: Vec<(u32, u32)>,
+        }
+
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        pub struct Note {
+            pub at: u64,
+            pub key: u8,
+            #[serde(default)]
+            velocity: Option<u8>,
+            pub measure: u32,
+            #[serde(default)]
+            pub run: u32,
+            #[serde(default)]
+            pass: u32,
+            ms: u64,
+            #[serde(default)]
+            hand: Option<String>,
+            #[serde(default)]
+            pub grade: Option<String>,
+            #[serde(default)]
+            offset: Option<i32>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum Line {
+            Session(Head),
+            Setting {
+                at: u64,
+                #[serde(flatten)]
+                setting: Setting,
+            },
+            Bar {
+                at: u64,
+                measure: u32,
+            },
+            Note(Note),
+        }
+
+        #[derive(Default)]
+        pub struct Session {
+            pub started: u64,
+            pub bars: Vec<String>,
+            pub settings: Vec<(u64, Setting)>,
+            pub measures: Vec<(u64, u32)>,
+            pub notes: Vec<Note>,
+            pub unread: usize,
+        }
+
+        pub fn read(bytes: &[u8]) -> Session {
+            let mut lines = bytes.split(|byte| *byte == b'\n');
+            let head: Value = serde_json::from_slice(lines.next().unwrap()).unwrap();
+            assert!(head["session"]["version"].as_u64().unwrap() <= 1);
+            let Line::Session(head) = serde_json::from_value(head).unwrap() else {
+                panic!("it does not begin with its session");
+            };
+            let mut session = Session {
+                started: head.started,
+                bars: head.bars,
+                ..Session::default()
+            };
+            // The last line ends with one more `\n`, after which there is none.
+            for line in lines.filter(|line| !line.is_empty()) {
+                match serde_json::from_slice(line) {
+                    Ok(Line::Setting { at, setting }) => session.settings.push((at, setting)),
+                    Ok(Line::Bar { at, measure }) => session.measures.push((at, measure)),
+                    Ok(Line::Note(note)) => session.notes.push(note),
+                    Ok(Line::Session(_)) | Err(_) => session.unread += 1,
+                }
+            }
+            session
+        }
+    }
+
+    #[test]
+    fn a_session_of_this_version_is_read_whole_by_the_reader_of_before() {
+        let (_home, store) = store();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        recorder.bar(0);
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
+        recorder.run_over();
+        recorder.set(Setting {
+            speed: 75,
+            ..both()
+        });
+        let next = Judgement {
+            key: 61,
+            ..missed()
+        };
+        recorder.judged(&next, None, 1, Some(Hand::Left), None);
+        recorder.close().recv_blocking().unwrap_err();
+        let ours = only(&store, ID);
+        let theirs = before::read(&fs::read(files(&store, ID).remove(0)).unwrap());
+        assert_eq!(
+            (theirs.started, &theirs.bars),
+            (ours.started, &ours.about.bars)
+        );
+        assert_eq!(theirs.measures, ours.measures);
+        let speeds: Vec<_> = theirs
+            .settings
+            .iter()
+            .map(|(at, it)| (*at, it.speed))
+            .collect();
+        let wanted: Vec<_> = ours
+            .settings
+            .iter()
+            .map(|(at, it)| (*at, it.speed))
+            .collect();
+        assert_eq!(speeds, wanted);
+        assert_eq!(theirs.settings[0].1.hands, "both");
+        let notes = theirs.notes.iter();
+        let notes: Vec<_> = notes
+            .map(|it| (it.at, it.key, it.measure, it.run))
+            .collect();
+        let wanted = ours.notes.iter();
+        let wanted: Vec<_> = wanted
+            .map(|it| (it.at, it.key, it.measure, it.run))
+            .collect();
+        assert_eq!((notes.len(), &notes), (2, &wanted));
+        assert_eq!(theirs.notes[0].grade.as_deref(), Some("missed"));
+        // The two it does not know: the end of the run, and that of the session.
+        assert_eq!((ours.runs.len(), ours.end.is_some()), (1, true));
+        assert_eq!(theirs.unread, 2, "nothing else is left out");
     }
 
     #[test]

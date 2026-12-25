@@ -582,7 +582,7 @@ fn the_sessions_are_listed_by_piece_and_since_a_moment() {
             "session": third, "piece": SONG, "title": "Little Song",
             "started": NEW_YEAR + 48 * HOUR, "ended": NEW_YEAR + 48 * HOUR + 13_000,
             "played_ms": 13_000, "hands": ["both"], "speeds": [50], "bars": ["1", "2"],
-            "judged": true, "recording": false,
+            "judged": true, "recording": false, "closed": null,
             "counts": {"right": 1, "late": 1, "missed": 2, "wrong": 1, "early": 1},
         })
     );
@@ -973,6 +973,120 @@ fn all_that_was_played_with_nobody_listening_is_in_the_history() {
     for word in ["2026-01-01 00:00", "Little Song", "87 %", "900", "10 min"] {
         assert!(text.contains(word), "{word}: {text}");
     }
+}
+
+/// Makes a session one that marks its end, with these lines after the rest, last written at `at`.
+fn ending(path: &Path, more: &[Value], at: u64) {
+    let text = fs::read_to_string(path).unwrap();
+    let (first, rest) = text.split_once('\n').unwrap();
+    let mut first: Value = serde_json::from_str(first).unwrap();
+    first["session"]["ends"] = json!(true);
+    let more: String = more.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(path, format!("{first}\n{rest}{more}")).unwrap();
+    written(path, at);
+}
+
+#[test]
+fn what_was_kept_with_its_moment_is_in_the_history_at_that_moment() {
+    let home = Home::new();
+    home.library();
+    // Two windows on the same piece: only the session says that the run is its own.
+    let path = home.session_by(77, SONG, NEW_YEAR);
+    home.session_by(78, SONG, NEW_YEAR + 5_000);
+    let ended = NEW_YEAR + 14_000;
+    let lines = [
+        json!({"run": {"at": 14_000, "run": 0, "ended": ended / 1_000}}),
+        json!({"end": {"at": 90_000}}),
+    ];
+    ending(&path, &lines, NEW_YEAR + 90_000);
+    let run = run_at(ended, 900);
+    let progress = json!({
+        "version": 1, "stars": 1, "best": {"50": 900}, "history": [run],
+        "ladder": {"1-4": [0, 1]}, "reading": {"1-4": {"right": [7, 8]}},
+        "times": {
+            "steps": {"1-4": {"0": NEW_YEAR + 20_000, "1": NEW_YEAR + 30_000}},
+            "reading": {"1-4": {"right": [7, 8, NEW_YEAR + 40_000]}},
+        },
+        "ways": [{
+            "at": ended / 1_000, "speed": 50, "score": 900, "hands": "left",
+            "bars": [[1, 3], "3a"],
+        }],
+    });
+    let saved = NEW_YEAR + 50_000;
+    let kept = format!("state/gamme/progress/{SONG}.json");
+    written(&home.write(&kept, progress.to_string()), saved);
+    let reached = NEW_YEAR + 45_000;
+    let day = json!({"ms": 600_000, "goal": 10, "reached": {"10": reached}});
+    days_kept(&home, json!({"2026-01-01": day}), saved);
+
+    let all = home.json(&["history"]);
+    let run = only(&all, "run");
+    assert_eq!(run["session"], session_name(SONG, NEW_YEAR));
+    assert_eq!(run["hands"], "left");
+    assert_eq!(run["bars"], json!(["1", "2", "3", "3a"]));
+    assert_eq!(run["id"], format!("run:{SONG}/{}", ended / 1_000));
+    let entries = all["history"].as_array().unwrap().iter();
+    let steps: Vec<_> = entries.filter(|it| it["kind"] == "step").collect();
+    assert_eq!(
+        steps,
+        [(0, 20_000), (1, 30_000)]
+            .map(|(step, at)| json!({
+                "kind": "step", "id": format!("step:{SONG}/1-4/{step}"), "at": NEW_YEAR + at,
+                "piece": SONG, "title": "Little Song", "passage": "1-4", "step": step,
+            }))
+            .iter()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        *only(&all, "reading"),
+        json!({
+            "kind": "reading", "id": format!("reading:{SONG}/1-4/right/{}", NEW_YEAR + 40_000),
+            "at": NEW_YEAR + 40_000, "piece": SONG, "title": "Little Song", "passage": "1-4",
+            "hand": "right", "right": 7, "of": 8,
+        })
+    );
+    let day = only(&all, "day");
+    assert_eq!((&day["at"], &day["reached"]), (&Value::Null, &json!(true)));
+    assert_eq!(day["reached_at"], reached);
+    assert_eq!(all["undated"]["pieces"], json!([]), "all of it has a time");
+    let shown = home.json(&["sessions", "show", &session_name(SONG, NEW_YEAR)]);
+    assert_eq!(shown["session"]["closed"], true);
+    assert_eq!(shown["session"]["runs"][0]["score"], 900);
+    let text = home.text(&["history"]);
+    for words in [
+        "step 2 of bars 1-4 passed",
+        "7 of 8 right",
+        "reached at 2026-01-01 00:00",
+    ] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
+}
+
+#[test]
+fn a_session_is_said_to_be_cut_only_when_its_gamme_marks_the_end_of_those_it_closes() {
+    let home = Home::new();
+    home.library();
+    let closed = |home: &Home| {
+        let said = home.json(&["history"]);
+        let session = only(&said, "session");
+        assert_eq!(session["ended"], NEW_YEAR + 13_000, "its last note");
+        (session["recording"].clone(), session["closed"].clone())
+    };
+    let me = std::process::id();
+    let path = home.session_by(me, SONG, NEW_YEAR);
+    let over = json!(false);
+    // Of an older Gamme.
+    assert_eq!(closed(&home), (over.clone(), Value::Null));
+    assert!(!home.text(&["sessions"]).contains("cut short"));
+    ending(&path, &[], NEW_YEAR + 13_000);
+    let file = File::options().append(true).open(&path).unwrap();
+    file.try_lock().unwrap();
+    assert_eq!(closed(&home), (json!(true), Value::Null), "it goes on");
+    drop(file);
+    assert_eq!(closed(&home), (over.clone(), json!(false)));
+    assert!(home.text(&["sessions"]).contains("cut short"));
+    ending(&path, &[json!({"end": {"at": 14_000}})], NEW_YEAR + 14_000);
+    assert_eq!(closed(&home), (over, json!(true)));
 }
 
 #[test]

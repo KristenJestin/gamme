@@ -24,12 +24,14 @@ the second `setting`. Times are whole milliseconds; `at` is since the session
 began, the time the computer sleeps left out.
 
 ```json
-{"session":{"version":1,"app":"0.5.0","piece":"0123456789abcdef01234567","file":"…64 hex digits…","started":1767200000000,"bars":["1","2","1","2","3"],"written":[0,1,0,1,2]}}
+{"session":{"version":1,"app":"0.5.0","piece":"0123456789abcdef01234567","file":"…64 hex digits…","started":1767200000000,"bars":["1","2","1","2","3"],"written":[0,1,0,1,2],"ends":true}}
 {"setting":{"at":0,"hands":"both","speed":50,"wait":false,"piano":true,"loop":[[0,3]],"step":{"passage":"1-2","step":3}}}
 {"bar":{"at":0,"measure":0}}
 {"note":{"at":1012,"key":72,"velocity":80,"measure":0,"ms":500,"hand":"right","grade":"perfect","offset":12}}
 {"note":{"at":1700,"key":49,"velocity":64,"measure":0,"ms":850,"grade":"wrong"}}
 {"note":{"at":2350,"key":48,"measure":0,"ms":1000,"hand":"left","grade":"missed"}}
+{"run":{"at":2400,"run":0,"ended":1767200002}}
+{"end":{"at":9000}}
 ```
 
 ### `session`
@@ -43,6 +45,7 @@ began, the time the computer sleeps left out.
 | `started` | When it began, in ms since the epoch |
 | `bars` | The bars as the score prints them, in the order of play: a repeated bar is there each time. Empty when the piece prints none (a MIDI file): they are counted from 1 |
 | `written` | The bar of the written score each of `bars` is, from 0. A repeated bar has the same each time; two bars whose number is printed twice have not. Empty when nothing is repeated |
+| `ends` | Whether this Gamme marks the end of the sessions it closes (see `end`). Left out by an older one |
 
 ### `setting`
 
@@ -87,6 +90,31 @@ A key struck, or a note missed. When a key is let go is not kept.
   no note. While the music waits there is no timing, and nothing is early.
 - **Notes in unison** (one key on two staves) are two lines for one strike.
 - **The order** is the one the game said them in: a note missed comes after keys struck later than it.
+
+### `run`
+
+The piece was played to its end: that run is over. It is in the file that was written then, that of its
+last notes unless the piece went on after half an hour of pause without any.
+
+| Key | What it is |
+|---|---|
+| `run` | Which one, as the notes have it |
+| `ended` | When, in **seconds** since the epoch: the run that `gamme progress show` gives with that `ended` (there in ms) |
+
+One that the player stopped midway has no such line, nor has what is played while the practice ladder
+leads, nor any run of an older Gamme.
+
+### `end`
+
+The session is over, and nothing comes after it: the piece was left, or another session follows. `at` is
+when it was closed, which may be long after the last thing played.
+
+A file without it was **cut** (a crash, a power cut, Gamme stopped by the system or before a slow disk was
+done), but only when all three are true:
+
+- its first line has `"ends": true`: an older Gamme marked no end;
+- it is not being written: none holds its lock (where files cannot be locked, that says nothing);
+- it was read after that was known: it may have been closed just before.
 
 ## Reading
 
