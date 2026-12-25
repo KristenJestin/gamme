@@ -1338,10 +1338,15 @@ mod tests {
             shown(&mut hands, &piece, &asks)
         };
         let before = at(3_500., 3_500., 0);
+        let thumb = [true, false, false, false, false];
+        assert_eq!((lit(&before), before.plays), (vec![62], thumb));
         at(3_510., 4_000., 100);
-        let ahead = at(3_900., 4_000., 900);
+        // The thumb plays in the chord too: it is lit until 120 ms before it, then goes out.
+        let ahead = at(3_870., 4_000., 900);
         assert!(middle(&ahead) > middle(&before) + FAR, "it has gone ahead");
-        assert_eq!(ahead.plays, before.plays, "its colour waits");
+        assert_eq!(ahead.plays, thumb, "the note before sounds, not the chord");
+        let out = at(3_890., 4_000., 920);
+        assert_eq!(out.plays, [false; 5], "about to play again");
         assert_eq!(lit(&at(4_000., 4_000., 1_100)), [72, 76, 79]);
     }
 
