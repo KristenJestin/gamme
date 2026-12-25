@@ -2805,7 +2805,7 @@ impl PlayScreen {
         self.back_at = Some(Instant::now());
         self.played_since = false;
         if let Some(warming) = &mut self.warming
-            && !warming.warm.held()
+            && warming.warm.held()
         {
             // The time he was away is not the note's.
             warming.warm.hold(true, Instant::now());
