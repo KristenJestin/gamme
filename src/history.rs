@@ -133,6 +133,8 @@ pub struct Span {
     pub to: u64,
     /// The runs it says ended in it, each by when, in seconds since the epoch.
     pub runs: Vec<u64>,
+    /// Whether it was closed by a Gamme that says them: no other run ended in it.
+    pub says_all: bool,
 }
 
 /// The session of a run that ended at `ended` (seconds since the epoch, as it is kept), one of `count`
@@ -146,7 +148,8 @@ pub fn session_of(spans: &[Span], ended: u64, count: usize) -> Option<&Span> {
     }
     let mut those = spans.iter().filter(|it| {
         let to = it.to.saturating_add(ENDS_WITHIN);
-        (it.from / 1_000..=to / 1_000).contains(&ended)
+        let is_within = (it.from / 1_000..=to / 1_000).contains(&ended);
+        is_within && (!it.says_all || said(it) > 0)
     });
     let first = those.next()?;
     those.next().is_none().then_some(first)
@@ -165,11 +168,13 @@ pub struct Way {
 /// How the run that ended at `ended` (seconds since the epoch) was played; none when the session, last
 /// `written` then, does not say which it was.
 pub fn way(session: &Session, written: Option<u64>, ended: u64) -> Option<Way> {
+    let mut said = session.runs.iter().filter(|(_, at)| *at == ended);
+    if let Some((run, _)) = said.next() {
+        return played(session, *run).filter(|_| said.next().is_none());
+    }
     // Its times leave out those the computer slept, and do not follow a clock that is set: they say
     // nothing of when a run was then, and its last write is not when its last line was told.
-    // Its mark comes later, as the piece is left.
-    let last = session.length.max(session.end.unwrap_or(0));
-    let last = session.started.saturating_add(last);
+    let last = session.started.saturating_add(session.length);
     written.filter(|written| written.abs_diff(last) <= SAVED_WITHIN)?;
     let ended = ended.saturating_mul(1_000).saturating_sub(session.started);
     let judged = || session.notes.iter().filter(|note| note.grade.is_some());
@@ -179,7 +184,12 @@ pub fn way(session: &Session, written: Option<u64>, ended: u64) -> Option<Way> {
     let mut runs: BTreeSet<u32> = within.map(|note| note.run).collect();
     runs.extend(before.map(|note| note.run).max());
     let run = runs.pop_first().filter(|_| runs.is_empty())?;
+    played(session, run)
+}
 
+/// How the run `run` of a session was played, by its notes: none when nothing was judged in it.
+fn played(session: &Session, run: u32) -> Option<Way> {
+    let judged = || session.notes.iter().filter(|note| note.grade.is_some());
     let its = || judged().filter(|note| note.run == run);
     // Other hands are another run: those of its first note are its own.
     let first = its().map(|note| note.at).min()?;
@@ -320,6 +330,14 @@ mod tests {
         // The computer slept ten minutes meanwhile.
         assert_eq!(told(written + 600_000, 1_061), None);
         assert_eq!(way(&session, None, 1_061), None);
+        // It says which run it was, whatever its times: none here that something was judged in.
+        let says = |run: u32| Session {
+            runs: vec![(run, 1_061)],
+            ..session.clone()
+        };
+        let told = |run: u32| way(&says(run), None, 1_061).map(|way| (way.run, way.hands));
+        assert_eq!(told(1), Some((1, Playing::Left)));
+        assert_eq!(told(2), None);
     }
 
     #[test]
@@ -387,6 +405,7 @@ mod tests {
             from: from * 1_000,
             to: to * 1_000,
             runs: Vec::new(),
+            says_all: false,
         };
         let spans = [span("a", 100, 200), span("b", 230, 300)];
         let of = |ended: u64| session_of(&spans, ended, 1).map(|it| it.name.as_str());
@@ -405,6 +424,7 @@ mod tests {
             from: 100_000,
             to: 200_000,
             runs: runs.to_vec(),
+            says_all: false,
         };
         let of = |spans: &[Span], count: usize| {
             let it = session_of(spans, 150, count);
@@ -417,5 +437,11 @@ mod tests {
         assert_eq!(of(&[span("a", &[150]), span("b", &[150])], 2), None);
         // One of the two runs kept is of neither, perhaps.
         assert_eq!(of(&[span("a", &[150]), span("b", &[])], 2), None);
+        // One that says all of its runs, and not this one, has not it.
+        let closed = Span {
+            says_all: true,
+            ..span("a", &[])
+        };
+        assert_eq!(of(&[closed], 1), None);
     }
 }

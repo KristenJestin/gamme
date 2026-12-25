@@ -610,6 +610,8 @@ struct Writer {
     /// The one of the lines written, or to be before the next.
     setting: Setting,
     open: Option<Open>,
+    /// The files nothing more is written in, their ends not marked yet.
+    over: Vec<Open>,
     /// Told and not written yet.
     said: Vec<Said>,
     /// Whether nothing more will be told: the file is marked as over with the last of it.
@@ -627,6 +629,7 @@ impl Writer {
             about,
             setting,
             open: None,
+            over: Vec::new(),
             said: Vec::new(),
             left: false,
             largest: LARGEST,
@@ -716,42 +719,81 @@ impl Writer {
         }
     }
 
-    /// Marks the file being written as over, and lets it go. One erased meanwhile is only let go.
-    fn end(&mut self) -> io::Result<()> {
-        if let Some(open) = self.open.as_mut().filter(|open| !open.is_erased()) {
+    /// Marks the files that are over, and lets them go. One that cannot be is tried again with what is
+    /// written next; one erased meanwhile is only let go.
+    fn mark(&mut self) -> io::Result<()> {
+        let mut marked = Ok(());
+        self.over.retain_mut(|open| {
+            if open.is_erased() {
+                return false;
+            }
             let mut line = Vec::new();
-            add_line(&mut line, &open.end())?;
-            open.add(&line)?;
+            let added = add_line(&mut line, &open.end()).and_then(|()| open.add(&line));
+            let is_left = added.is_err();
+            if is_left {
+                marked = added;
+            }
+            is_left
+        });
+        marked
+    }
+
+    /// Takes what comes before the next thing played, which begins another session if any does: how it is
+    /// set is how that one begins, and a run that ends is of the one before, though it lasted.
+    fn settle(&mut self) -> io::Result<()> {
+        let count = self.said.iter().take_while(|said| !said.plays()).count();
+        if let Some(open) = self.open.as_mut().filter(|open| !open.is_erased()) {
+            let mut lines = Vec::new();
+            for said in &self.said[..count] {
+                let run = Some(said).filter(|said| matches!(said.what, What::Run { .. }));
+                if let Some(line) = run.and_then(|run| run.clone().line(open.began)) {
+                    add_line(&mut lines, &line)?;
+                }
+            }
+            if !lines.is_empty() {
+                let added = open.add(&lines);
+                // What is played next does not wait for it.
+                if count == self.said.len() {
+                    added?;
+                }
+            }
         }
-        self.open = None;
+        for said in self.said.drain(..count) {
+            if let What::Setting(setting) = said.what {
+                self.setting = setting;
+            }
+        }
         Ok(())
     }
 
-    /// Writes what was told, and puts it on the disk.
+    /// Writes what was told, and puts it on the disk; then marks what is over, for which nothing played
+    /// waits.
     fn save(&mut self) -> io::Result<()> {
+        let written = self.write();
+        if self.left && written.is_ok() {
+            self.over.extend(self.open.take());
+        }
+        let marked = self.mark();
+        written?;
+        match self.left {
+            true => marked,
+            false => Ok(()),
+        }
+    }
+
+    fn write(&mut self) -> io::Result<()> {
         while let Some(first) = self.said.first() {
-            // The end of a run is of the session its notes are in.
-            let goes_on = matches!(first.what, What::Run { .. });
-            let begins = |open: &Open| {
-                let is_over = open.len >= self.largest || open.last.pauses_before(&first.stamp);
-                is_over && !goes_on || open.is_erased()
+            let is_over = |open: &Open| {
+                open.len >= self.largest
+                    || open.last.pauses_before(&first.stamp)
+                    || open.is_erased()
             };
-            if self.open.as_ref().is_some_and(begins) {
-                // Tried once: what is played next does not wait for the mark of what is over.
-                self.end().ok();
-                self.open = None;
-            }
-            if self.open.is_none() {
-                // What is only set before anything is played is how the session begins.
-                let set = self.said.iter().take_while(|said| !said.plays()).count();
-                for said in self.said.drain(..set) {
-                    if let What::Setting(setting) = said.what {
-                        self.setting = setting;
-                    }
-                }
+            if self.open.as_ref().is_none_or(is_over) {
+                self.settle()?;
                 if self.said.is_empty() {
                     return Ok(());
                 }
+                self.over.extend(self.open.take());
                 // Until the file is there for an erase to find, none comes in between.
                 let turn = self.store.turn()?;
                 if let Some(erased) = self.store.erased()?.of(&self.about.piece) {
@@ -797,10 +839,7 @@ impl Writer {
                 self.open = None;
             }
         }
-        match self.left {
-            true => self.end(),
-            false => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -2683,6 +2722,86 @@ mod tests {
         told.say(HOUR, What::Left);
         told.save();
         assert_eq!(ends(&store), [true, true]);
+    }
+
+    /// The end of a run is told after a pause of 40 minutes, the speed changed first or not; then
+    /// another begins.
+    fn a_run_ended_after_a_pause(first: &[What]) {
+        const PAUSED: u64 = 40 * 60_000;
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let right = |run: u32| Note {
+            run,
+            ..note(60, 0, Some(Hand::Right), Some(Grade::Perfect))
+        };
+        told.note(0, right(0));
+        told.save();
+        for what in first {
+            told.say(PAUSED, what.clone());
+            told.save();
+        }
+        let over = What::Run {
+            run: 0,
+            ended: 6_000,
+        };
+        told.say(PAUSED + 10, over);
+        told.note(PAUSED + 1_000, right(1));
+        told.save();
+        let each = store.each(ID).unwrap();
+        let each: Vec<Session> = each.map(|(_, read)| read.unwrap()).collect();
+        assert_eq!(each.len(), 2, "another session begins after the pause");
+        assert_eq!(
+            each[0].runs,
+            [(0, 6_000)],
+            "it is of the one it was played in"
+        );
+        assert_eq!((each[0].notes.len(), each[1].notes.len()), (1, 1));
+        assert_eq!(each[0].length, 0, "its last note");
+        assert!(each[1].runs.is_empty());
+        for what in first {
+            if let What::Setting(setting) = what {
+                assert_eq!(each[1].settings, [(0, setting.clone())]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_that_ends_after_a_long_pause_is_of_the_session_of_its_notes() {
+        a_run_ended_after_a_pause(&[]);
+    }
+
+    #[test]
+    fn a_run_that_ends_after_a_long_pause_and_another_speed_is_of_the_session_of_its_notes() {
+        let slow = Setting {
+            speed: 25,
+            ..both()
+        };
+        a_run_ended_after_a_pause(&[What::Setting(slow)]);
+    }
+
+    /// A file nothing can be written in, in the place of the one being written.
+    #[test]
+    fn what_is_played_next_does_not_wait_for_the_mark_of_what_is_over() {
+        let (_home, store) = store();
+        let mut told = Told::to(&store, ID, HOUR);
+        let right = || note(60, 0, Some(Hand::Right), Some(Grade::Perfect));
+        told.note(0, right());
+        told.save();
+        let path = files(&store, ID).remove(0);
+        let open = told.writer.open.as_mut().unwrap();
+        let good = std::mem::replace(&mut open.file, fs::File::open(&path).unwrap());
+        told.note(HOUR, right());
+        told.save();
+        let ends = || -> Vec<(usize, bool)> {
+            let each = store.each(ID).unwrap().map(|(_, read)| read.unwrap());
+            each.map(|it| (it.notes.len(), it.end.is_some())).collect()
+        };
+        assert_eq!(ends(), [(1, false), (1, false)]);
+        // Once it can be, it is marked, with what is written next.
+        told.writer.over[0].file = good;
+        told.note(HOUR + 10, right());
+        told.save();
+        assert_eq!(ends(), [(1, true), (2, false)]);
     }
 
     #[test]

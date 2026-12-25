@@ -50,8 +50,8 @@ command that gave it, with the same `--piece`.
 - `next` is a minute before the answer, or the last write of a session still recorded, so that its end
   is told too, or of a progress that a crash set aside until Gamme starts again. **The same thing may come again, with the same `id`**, and what was added to it: keep the
   last one.
-- A piece's progress is one file, and so are the days: when one was saved since, all its runs, or all
-  the days, are given in the JSON. The text leaves the older ones out.
+- A piece's progress is one file, and so are the days: when one was saved since, all its runs, steps and
+  results, or all the days, are given in the JSON. The text leaves the older ones out.
 - Moments are those of the computer's clock: set back, it may hide what is played until it is there
   again.
 
@@ -93,7 +93,7 @@ percents. The text without `--json` is for people, and may change.
 | `day` | A day with a goal: `date`, `played_ms`, `minutes` (its goal, `null` for none), `reached`, and `reached_at`, when. `at` is `null`, and it is put at the end of the day |
 
 - **The session of a run** is the one that says so. An older Gamme did not write it: the session is then
-  told by the time the run ended, from the start of the session to a minute after its last line. It is
+  told by the time the run ended, from the start of the session to a minute after the last thing played. It is
   `null` when two sessions may have the run, or none.
 - `hands` (`right`, `left`, `both`) and `bars` (those something was judged in) are kept with the run, and
   stay when its session is erased. For a run of an older Gamme, they come from the notes its session
@@ -170,9 +170,9 @@ none of this.
 |---|---|
 | `session` | What the commands name it by: `<piece>/<file>`, the file as [`sessions.md`](sessions.md) names it, without its `.jsonl` |
 | `piece`, `title` | The piece's id, and its title when it is in the library |
-| `started`, `ended` | `ended` is when its last line was told, the time the computer slept left out. One being recorded is given as far as it is written, at most a few seconds late, and its `ended` moves on |
+| `started`, `ended` | `ended` is when the last thing played was told, the time the computer slept left out. One being recorded is given as far as it is written, at most a few seconds late, and its `ended` moves on |
 | `recording` | Whether it is being recorded; `null` when that cannot be known: the system does not say (in a container), or Gamme has its file open and not locked (it is just beginning or ending, or files cannot be locked there). `false` for one that ended, and for one a crash cut: `closed` tells them apart |
-| `closed` | `true` when Gamme closed it, `false` when something cut it (a crash, a power cut, a disk that took no more). `null` when that is not known: it is or may be still recorded, or it is of an older Gamme, which did not say |
+| `closed` | `true` when Gamme closed it, `false` when something cut it (a crash, a power cut, Gamme stopped by the system or before a slow disk was done). `null` when that is not known: it is or may be still recorded, or it is of an older Gamme, which did not say |
 | `played_ms` | The time played, long waits left out |
 | `hands`, `speeds`, `bars` | Those it went through, each once |
 | `judged` | Whether the game judged anything |
