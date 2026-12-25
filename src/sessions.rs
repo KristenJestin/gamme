@@ -235,7 +235,6 @@ enum Line {
         setting: Setting,
     },
     /// The piece goes into a measure.
-    #[serde(rename = "measure", alias = "bar")]
     Bar {
         at: u64,
         measure: u32,
@@ -555,14 +554,7 @@ impl Recorder {
         let now = Instant::now();
         let at = Stamp::of(now).epoch / 1_000;
         let run = self.before.saturating_add(self.run);
-        let ended = at;
-        self.say(
-            now,
-            What::Run {
-                run: run + 1,
-                ended,
-            },
-        );
+        self.say(now, What::Run { run, ended: at });
         let judged = self.judged.as_ref().filter(|judged| judged.run == run);
         let how = judged.map(|judged| How {
             hands: judged.hands,
@@ -790,10 +782,7 @@ impl Writer {
         if self.left && written.is_ok() {
             self.over.extend(self.open.take());
         }
-        let marked = match self.left {
-            true => self.mark(),
-            false => Ok(()),
-        };
+        let marked = self.mark();
         written?;
         match self.left {
             true => marked,
@@ -986,7 +975,7 @@ impl Session {
     pub fn was_closed(&self, recording: Option<bool>) -> Option<bool> {
         match self.end {
             Some(_) => Some(true),
-            None => (self.ends && recording == Some(false)).then_some(true),
+            None => (self.ends && recording == Some(false)).then_some(false),
         }
     }
 

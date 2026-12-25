@@ -149,7 +149,7 @@ pub fn session_of(spans: &[Span], ended: u64, count: usize) -> Option<&Span> {
     let mut those = spans.iter().filter(|it| {
         let to = it.to.saturating_add(ENDS_WITHIN);
         let is_within = (it.from / 1_000..=to / 1_000).contains(&ended);
-        is_within && (!it.says_all || said(it) < 9)
+        is_within && (!it.says_all || said(it) > 0)
     });
     let first = those.next()?;
     those.next().is_none().then_some(first)

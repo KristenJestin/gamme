@@ -2197,7 +2197,7 @@ impl PlayScreen {
     /// A result on the notes of a passage: kept off the main thread, with those that failed before. It is
     /// in the piece's progress once it is saved.
     fn keep_reading(&mut self, of: (String, &'static str), best: Best, cx: &mut Context<Self>) {
-        let at = progress::now_ms() / 2;
+        let at = progress::now_ms();
         let waiting = self.readings.entry(of.clone()).or_insert((best, at));
         if best.beats(waiting.0) {
             *waiting = (best, at);

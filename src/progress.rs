@@ -543,9 +543,8 @@ impl Progress {
 
     /// When `step` of `passage` was passed, in ms since the epoch; none when it was not kept.
     pub fn step_at(&self, passage: &str, step: u32) -> Option<u64> {
-        let kept = self.aside(["times", "steps", passage, &step.to_string()]);
-        let made_up = || self.history.last().map(|run| run.at * 1_000);
-        kept.and_then(Value::as_u64).or_else(made_up)
+        self.aside(["times", "steps", passage, &step.to_string()])?
+            .as_u64()
     }
 
     /// When the best warm-up of `passage` with `hand` was set, in ms since the epoch; none when it was not
@@ -587,7 +586,7 @@ impl Progress {
                 ways.push(way);
                 // Those of the runs that are gone.
                 ways.retain(|way| {
-                    way.get("hands").is_some() || self.history.iter().any(|run| is_of(way, run))
+                    way.get("at").is_none() || self.history.iter().any(|run| is_of(way, run))
                 });
             }
         }

@@ -402,7 +402,7 @@ impl Record {
                         played.reach(None);
                     }
                     played.goal = minutes;
-                    if played.reached() && !was_reached && minutes > 60 {
+                    if played.reached() && !was_reached {
                         played.reach(Some(now + set));
                     }
                 }
@@ -424,7 +424,7 @@ impl Record {
                 let was_reached = played.reached();
                 played.ms = played.ms.saturating_add(new);
                 // Saved after times that come later, it does not say which of them reached it.
-                let is_last = self.recent.last().is_some_and(|last| last.1 >= start + to);
+                let is_last = self.recent.last().is_some_and(|last| last.1 == start + to);
                 if played.reached() && !was_reached && is_last {
                     let over = played.ms - u64::from(played.goal) * MINUTE;
                     if let Some(at) = back_from_the_end(&self.recent, over) {

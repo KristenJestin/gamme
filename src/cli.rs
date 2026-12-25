@@ -1307,7 +1307,7 @@ fn history(since: Option<u64>) -> Result<Told, Fail> {
         }
         let about = json!({
             "date": day.date, "played_ms": day.ms, "minutes": (day.goal > 0).then_some(day.goal),
-            "reached": day.reached, "reached_at": day.reached_at,
+            "reached": day.reached, "reached_at": day.reached_at.filter(|_| day.goal == 0),
         });
         let goal = match (day.goal, day.reached) {
             (0, _) => String::new(),
