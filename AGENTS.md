@@ -72,6 +72,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 |---|---|
 | `main.rs` | The entry: arguments (`--help`, `--version`, `update`, `play`, the commands that read, a piece), the window and its theme |
 | `cli.rs` | The commands that read what Gamme knows, without a window, as text or as JSON (`docs/cli.md`): they write nothing and take no lock, and their figures are the window's |
+| `manage.rs` | The commands that change what Gamme keeps, without a window (`docs/cli.md`): pieces, repositories, settings, the daily goal, erasing sessions; by the window's own functions and in its turns, a yes asked before what removes |
 | `history.rs` | What tells those commands what was played since a moment: what was written since, the session of a run, whether one is still recorded, what each run won; nothing guessed |
 | `when.rs` | A moment as those commands take it (a date, a time, ms since the epoch) and say it |
 | `events.rs` | What happens in a practice, announced to the other programs of the session (`docs/events.md`): the events, their names and data, when each leaves (pure), and the thread that sends them, which nothing waits for but the closing, one second at most |
@@ -110,8 +111,9 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `progress_bar.rs` | A thin bar that fills, waiting to be in the kit |
 | `desktop.rs` | The launcher entry and the icon, written by `update` as `install.sh` writes them |
 | `paths.rs` | `$XDG_STATE_HOME/gamme`, `$XDG_CONFIG_HOME/gamme`, `$XDG_CACHE_HOME/gamme`, `$XDG_DATA_HOME`, `$XDG_DATA_HOME/gamme` and the library's folder |
-| `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the notes' names, the check for new versions), written atomically, and the output they choose (`Settings::audio`) |
-| `settings.rs` | The settings page, in plain words, a row for each; the latency's calibration, played along with clicks |
+| `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the notes' names, the check for new versions), changed one at a time in their turn among every window and command (`change`), written atomically, and the output they choose (`Settings::audio`) |
+| `settings.rs` | The settings page, in plain words, a row for each; the latency's calibration, played along with clicks; the window's writes of the settings and the colours, in the order asked |
+| `settings_watch.rs` | The settings, the colours and the updates' channel changed elsewhere (a command, another window), taken by the open window without a restart: their files looked at each second, never over what was just chosen here, nor the settings under a piece |
 | `touch.rs` | The touch of the player's keys on the built-in piano: the pure velocity curve (light, normal, heavy, fixed), applied before the keys enter `piano.rs`'s ring |
 | `theme.rs` | Gamme's palette, "Nocturne", light and dark, on the kit's tokens |
 | `appearance.rs` | Omarchy's colours or Gamme's: the choice, kept in the state folder, and its control |
@@ -148,6 +150,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `tally.rs` | The run's score, combo and accuracy (design §5.2), pure, counted in the piece's order (a miss is said late) |
 | `hold.rs` | How long the right keys are held (design §5.2), pure: up to their notes' written lengths, across a pause and a seam; the bonus is the tally's, the judge knows nothing of it |
 | `stars.rs` | The stars a run earns (design §5.3), pure, from its `Feat` (slowest speed, accuracy, wait, whole piece, aid): for the end of a run and the progress (`progress.rs`) |
+| `last_writes.rs` | What is still being written as Gamme quits (#360): the order in which it closes, and how long its process stays, out of sight, for the last of it |
 | `sessions.rs` | The practice sessions note by note (#39): the file of each in `$XDG_DATA_HOME/gamme/sessions`, written by a thread of its own as the piece is played (`Recorder`), its format (`docs/sessions.md`), the past sessions of a piece summed up by day, bar and hand, erasing them, the room they take; `transport.rs` tells it what is played |
 | `progress.rs` | What a piece's runs earned (design §5.4): stars (never lowered), best score per speed, the last 200 runs, the ladder's steps passed and the best results on the notes per passage, one file per piece in `$XDG_STATE_HOME/gamme/progress`, read leniently and written atomically; the home screen's stars, the end's "New best" |
 | `daily.rs` | The daily goal and the days played (#28): what counts, when a day ends, the streak, pure; their file, `daily.json` in the progress folder, changed under its lock; `Daily`, one for the window, told of each key struck by the play screen, saves them as they go |
@@ -179,6 +182,7 @@ Besides `src/`:
 - `tests/score_process.rs`: the hidden argument of `score_process.rs`, on the program itself.
 - `tests/read_commands.rs`: the commands of `cli.rs`, on the program itself and invented data; each is
   held to leave every file as it was.
+- `tests/manage_commands.rs`: those of `manage.rs`, the same way: what each leaves, and what it refuses.
 - `tests/fixtures/`: the small scores the library's tests import (written by hand, free to
   redistribute): one of each kind, and broken ones; and the pieces the score's, the timeline's and the play screen's tests read (a
   piece with repeats, one on three staves, a MIDI file of three tracks), written for them (CC0).

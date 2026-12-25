@@ -9,6 +9,9 @@
 //! The colours are the kit's appearance state and stay in the state folder (`appearance.rs`).
 //!
 //! The file is written beside and renamed over the old one, the folder `0700` and the file `0600`.
+//! It is changed one setting at a time ([`change`]), each change in its turn among every window and
+//! every command: what another one chose meanwhile is not lost, and an open window sees it
+//! (`settings_watch.rs`).
 //! Absent, or a key missing: the defaults (the small piano, no MIDI out, every input port, a light
 //! touch, no latency, medium effects, notes named C D E, their names on the piano's keys, the hands
 //! on them, new versions looked for).
@@ -22,11 +25,12 @@
 //! - a file it cannot read at all (not JSON, or a `piano`, `midi_out` or `midi_in` of the wrong
 //!   type) is put aside as `settings.json.unreadable` before the first save replaces it.
 
-use std::io::Write as _;
+use std::fs::{File, TryLockError};
+use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -219,7 +223,8 @@ impl Settings {
     }
 }
 
-fn file(config: &Path) -> PathBuf {
+/// Where the settings are in the folder `config`.
+pub fn file(config: &Path) -> PathBuf {
     config.join("settings.json")
 }
 
@@ -256,8 +261,87 @@ pub fn load() -> (Settings, Option<String>) {
     }
 }
 
+/// The changes of the settings, and of the colours (`appearance.rs`), take turns in this process.
+static CHANGES: Mutex<()> = Mutex::new(());
+
+/// The longest a change waits for that of another Gamme: as those of the library do.
+pub const OTHERS: Duration = Duration::from_secs(5);
+
+/// What [`turn`] gives: the turn lasts as long as it is kept.
+pub type Turn = (MutexGuard<'static, ()>, Option<File>);
+
+/// The turn of one change in `folder`, made if it is not there: in this process, then among all the
+/// Gammes open, windows and commands ([`held`]). It may wait: never on the main thread.
+pub fn turn(folder: &Path, wait: Duration) -> io::Result<Turn> {
+    private_folder(folder)?;
+    let here = CHANGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok((here, held(folder, wait)?))
+}
+
+/// `folder`, locked against the other Gammes until what this gives is dropped, or its process ends. A
+/// change lasts milliseconds: one that is still not over after `wait` is of a Gamme that hangs, and
+/// `TimedOut` says so. None where there is no such lock: no folder yet, a file system that has none.
+pub fn held(folder: &Path, wait: Duration) -> io::Result<Option<File>> {
+    let asked = Instant::now();
+    let folder = match File::open(folder) {
+        Ok(folder) => folder,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    loop {
+        match folder.try_lock() {
+            Ok(()) => return Ok(Some(folder)),
+            Err(TryLockError::WouldBlock) if asked.elapsed() < wait => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another Gamme window is holding it: close it, then try again",
+                ));
+            }
+            Err(TryLockError::Error(_)) => return Ok(None),
+        }
+    }
+}
+
+/// Makes one change of the settings kept in the folder `config`, as they are there now, and gives what
+/// is kept then: what another window or a command chose meanwhile stays. In its [`turn`]: `TimedOut`
+/// when another Gamme does not end its own, and nothing is changed.
+///
+/// A file that cannot be read is an error, and is left as it is; unless `if_unreadable` is given, what
+/// is shown in its place: the change is made on that, and the file is put aside. It reads and writes
+/// files, and may wait: never on the main thread.
+pub fn change(
+    config: &Path,
+    if_unreadable: Option<&Settings>,
+    change: impl FnOnce(&mut Settings),
+) -> io::Result<Settings> {
+    change_within(OTHERS, config, if_unreadable, change)
+}
+
+fn change_within(
+    wait: Duration,
+    config: &Path,
+    if_unreadable: Option<&Settings>,
+    change: impl FnOnce(&mut Settings),
+) -> io::Result<Settings> {
+    let _turn = turn(config, wait)?;
+    let mut settings = match (read(config), if_unreadable) {
+        (Ok(settings), _) => settings,
+        (Err(_), Some(shown)) => shown.clone(),
+        (Err(why), None) => return Err(io::Error::other(why)),
+    };
+    change(&mut settings);
+    save(config, &settings)?;
+    Ok(settings)
+}
+
 /// Keeps `settings`: what it was read with that this version does not know is written back too
-/// (see the module's notes).
+/// (see the module's notes). It writes over what another Gamme chose since they were read:
+/// [`change`] does not.
 pub fn save(config: &Path, settings: &Settings) -> std::io::Result<()> {
     let mut file = serde_json::to_value(settings)?;
     if let Value::Object(keys) = &mut file {
@@ -853,6 +937,83 @@ mod tests {
         settings.effects = Effects::new(Strength::Medium).toggled(Effect::Wave);
         save(&config.0, &settings).unwrap();
         assert_eq!(read(&config.0).unwrap().effects, settings.effects);
+    }
+
+    #[test]
+    fn a_change_is_made_on_what_the_file_holds_by_then() {
+        let config = Temp::new("change");
+        // The folder is made by the first one.
+        let first = change(&config.0, None, |it| it.touch = Touch::Heavy).unwrap();
+        assert_eq!(first.touch, Touch::Heavy);
+        let second = change(&config.0, None, |it| it.latency_ms = 12).unwrap();
+        assert_eq!((second.touch, second.latency_ms), (Touch::Heavy, 12));
+        assert_eq!(read(&config.0).unwrap(), second);
+    }
+
+    #[test]
+    fn changes_made_at_once_are_all_kept() {
+        let config = Temp::new("change-at-once");
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..10 {
+                        let _ = change(&config.0, None, |it| it.latency_ms += 1);
+                    }
+                });
+            }
+        });
+        assert_eq!(read(&config.0).unwrap().latency_ms, 40);
+    }
+
+    #[test]
+    fn a_folder_another_gamme_holds_gives_timed_out_and_changes_nothing() {
+        let config = Temp::new("change-held");
+        let kept = change(&config.0, None, |it| it.latency_ms = 12).unwrap();
+        // Opened apart, it is held against this process as against another.
+        let other = File::open(&config.0).unwrap();
+        other.lock().unwrap();
+        let soon = Duration::from_millis(50);
+        let changed = change_within(soon, &config.0, None, |it| it.latency_ms = 30);
+        assert_eq!(
+            changed.map_err(|error| error.kind()),
+            Err(io::ErrorKind::TimedOut)
+        );
+        assert_eq!(read(&config.0).unwrap(), kept);
+        other.unlock().unwrap();
+        change(&config.0, None, |it| it.latency_ms = 30).unwrap();
+        assert_eq!(read(&config.0).unwrap().latency_ms, 30);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_left_by_a_change_unless_what_is_shown_is_given() {
+        let config = Temp::new("change-damaged");
+        std::fs::create_dir_all(&config.0).unwrap();
+        std::fs::write(file(&config.0), "{ not json").unwrap();
+        let changed = change(&config.0, None, |it| it.touch = Touch::Heavy);
+        assert!(changed.is_err(), "it is changed all the same");
+        let text = std::fs::read_to_string(file(&config.0)).unwrap();
+        assert_eq!(text, "{ not json");
+        let aside = config.0.join("settings.json.unreadable");
+        assert!(!aside.exists());
+
+        let shown = Settings {
+            check_updates: false,
+            ..Settings::default()
+        };
+        let kept = change(&config.0, Some(&shown), |it| it.touch = Touch::Heavy).unwrap();
+        assert_eq!((kept.touch, kept.check_updates), (Touch::Heavy, false));
+        assert_eq!(read(&config.0).unwrap(), kept);
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_written_is_an_error() {
+        let config = Temp::new("change-nowhere");
+        // A file stands where the folder should be: no right makes up for it, not even root's.
+        std::fs::write(&config.0, "").unwrap();
+        let changed = change(&config.0.join("gamme"), None, |it| it.latency_ms = 30);
+        let _ = std::fs::remove_file(&config.0);
+        assert!(changed.is_err());
     }
 
     #[test]

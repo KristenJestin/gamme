@@ -775,13 +775,20 @@ fn judged(flashes: &Flashes, index: usize, due: f64, again: bool, now: Instant) 
 /// How whole a note shows, at least, while its key is held.
 const HELD: f32 = 0.6;
 
-/// How much of white a note held takes.
-const HELD_LIGHT: f32 = 0.4;
+/// How much of white, or of the night, a note held takes.
+const HELD_SHARE: f32 = 0.4;
 
-/// The colour of what glows for a key held: its hand's, made lighter. That of its judgement would put the
-/// left hand's out: the two make a grey.
-pub fn held_color(hand: Hand, black: bool) -> Hsla {
-    mix(Look::hand(hand, black), hex(0xFFFFFF), HELD_LIGHT)
+/// The colour of what glows for a key held: its hand's, made lighter, or deeper over a light `ground`, where
+/// lighter would fade: whichever stands out more. That of its judgement would put the left hand's out:
+/// the two make a grey.
+pub fn held_color(hand: Hand, black: bool, ground: Hsla) -> Hsla {
+    let color = Look::hand(hand, black);
+    let [lighter, deeper] =
+        [0xFFFFFF, theme::NIGHT].map(|toward| mix(color, hex(toward), HELD_SHARE));
+    match contrast(lighter, ground) >= contrast(deeper, ground) {
+        true => lighter,
+        false => deeper,
+    }
 }
 
 /// Whether the key of the note at `index`, due in `due` ms, is held (`hold.rs`). Where the bars come back
@@ -1979,10 +1986,10 @@ fn paint(
     let glows = |index: usize, note: &Note| {
         effects.glows() && glowing(shown.flashes, index, due(note), again)
     };
-    // A note's colour, lighter while it is held, its judgement flashing on it while it is near the keys.
+    // A note's colour, another while it is held, its judgement flashing on it while it is near the keys.
     let color_of = |index: usize, note: &Note| {
         let color = match glows(index, note) {
-            true => held_color(note.hand, is_black(note.key)),
+            true => held_color(note.hand, is_black(note.key), look.ground),
             false => Look::hand(note.hand, is_black(note.key)),
         };
         match flash_on(index, note) {
@@ -3780,7 +3787,8 @@ mod tests {
                 cx.notify();
             });
             cx.run_until_parked();
-            let lit = note_fill(held_color(Hand::Right, false));
+            let ground = cx.update(|_, cx| palette(cx).card);
+            let lit = note_fill(held_color(Hand::Right, false, ground));
             painted(cx).iter().filter(|(_, fill)| *fill == lit).count()
         };
         let held = Held {
@@ -3795,7 +3803,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_note_held_is_brighter_and_still_of_its_hand_in_both_themes(cx: &mut TestAppContext) {
+    fn a_note_held_stands_out_more_and_is_still_of_its_hand_in_both_themes(
+        cx: &mut TestAppContext,
+    ) {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
@@ -3823,40 +3833,71 @@ mod tests {
             now: Instant::now(),
         });
         cx.simulate_resize(size(px(580.), px(400.)));
-        let brightness = |color: Hsla| contrast(color, hex(0x000000));
+        let white = hex(0xFFFFFF);
+        // Every case that is wrong, said at once.
+        let mut wrong: Vec<String> = Vec::new();
         for shade in [Shade::Dark, Shade::Light] {
+            let ground = Look::of(&theme::nocturne(shade)).ground;
             cx.update(|_, cx| {
                 let source = Source::Theme(theme::ID.into());
                 appear(Appearance { source, shade }, cx);
             });
-            cx.executor().advance_clock(Duration::from_secs(1));
+            // The kit's cross-fade, to its end.
+            for _ in 0..60 {
+                cx.executor().advance_clock(Duration::from_millis(16));
+                cx.run_until_parked();
+            }
             for (index, note) in piece.notes().iter().enumerate() {
                 let (hand, black) = (note.hand, is_black(note.key));
-                let mut painted_in = |held: Vec<Held>, color: Hsla| {
+                let mut fills = |held: Vec<Held>| -> Vec<Background> {
                     view.update(cx, |view, cx| {
                         view.flashes.hold(held);
                         cx.notify();
                     });
                     cx.run_until_parked();
-                    let fill = note_fill(color);
-                    painted(cx).iter().filter(|quad| quad.1 == fill).count()
+                    painted(cx).into_iter().map(|quad| quad.1).collect()
+                };
+                let count = |fills: &[Background], fill: Background| {
+                    fills.iter().filter(|it| **it == fill).count()
                 };
                 let held = Held {
                     note: index,
                     key: note.key,
                     hand,
                 };
-                let (rests, glows) = (Look::hand(hand, black), held_color(hand, black));
-                let at = format!("the key {} in {shade:?}", note.key);
-                assert_eq!(painted_in(Vec::new(), rests), 1, "{at}");
-                assert_eq!(painted_in(vec![held], rests), 0, "{at}");
-                assert_eq!(painted_in(vec![held], glows), 1, "{at}");
-                let brighter = brightness(glows) / brightness(rests);
-                assert!(brighter > 1.2, "{at} is {brighter} times as bright");
-                assert!((glows.h - rests.h).abs() < 0.02, "{at} has another hue");
-                assert!(glows.s > 0.33, "{at} is grey");
+                let (rests, glows) = (Look::hand(hand, black), held_color(hand, black, ground));
+                let at = format!("{shade:?}, the {hand:?} hand's key {}", note.key);
+                let mut check = |right: bool, what: String| {
+                    if !right {
+                        wrong.push(format!("{at}: {what}"));
+                    }
+                };
+                let (free, lit) = (fills(Vec::new()), fills(vec![held]));
+                check(free[0] == ground.into(), "another ground".into());
+                for (when, fills, counts) in [("let go", &free, [1, 0]), ("held", &lit, [0, 1])] {
+                    let found = [rests, glows].map(|color| count(fills, note_fill(color)));
+                    check(found == counts, format!("{when}, painted {found:?}"));
+                }
+                // The light over its key, as strong as a beam at this strength of the effects.
+                let light = beam_fill(held_color(hand, false, ground));
+                check(count(&lit, light) == 1, "no light of its colour".into());
+                // At the foot of the note, and at its top, which is lighter.
+                for (end, share) in [("foot", 0.), ("top", 0.18)] {
+                    let [rest, held] =
+                        [rests, glows].map(|color| contrast(mix(color, white, share), ground));
+                    check(
+                        held > 1.2 * rest,
+                        format!("its {end} has a contrast of {held:.2} held, {rest:.2} let go"),
+                    );
+                }
+                check((glows.h - rests.h).abs() < 0.02, "another hue".into());
+                check(glows.s > 0.33, "grey".into());
+                if shade == Shade::Dark {
+                    check(glows == mix(rests, white, 0.4), "not as it was".into());
+                }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[gpui_kit::test]

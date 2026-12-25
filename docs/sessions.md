@@ -10,8 +10,10 @@ It stays on the computer: nothing is sent anywhere. This is the format, for a pr
 variable is not set):
 
 - `<piece>` is the piece's id, the name of its folder in `$XDG_DATA_HOME/gamme/library`;
-- `<start>` is when the session began, in ms since the epoch: the names sort the sessions of a piece by
-  date. The rest only keeps two of them apart.
+- `<start>` is when the session began, in ms since the epoch, by the computer's clock. When that is no
+  later than the `<start>` of a file already there, of any piece, it is 1 more than the highest of them:
+  the names sort the files in the order they were made, though the clock was wrong. The date to show is
+  `started`, in the file. The rest of the name only keeps two of them apart.
 
 A session begins with the first thing played once a piece is opened, and ends when the piece is left.
 Half an hour with nothing, 8 MiB written, or the sessions erased meanwhile: what comes next is another
@@ -42,7 +44,7 @@ began, the time the computer sleeps left out.
 | `app` | The version of Gamme that wrote it |
 | `piece` | The piece's id |
 | `file` | The SHA-256 of the piece's file as it was played. Another one may have other bars |
-| `started` | When it began, in ms since the epoch |
+| `started` | When it began, in ms since the epoch, as the computer's clock said, right or wrong |
 | `bars` | The bars as the score prints them, in the order of play: a repeated bar is there each time. Empty when the piece prints none (a MIDI file): they are counted from 1 |
 | `written` | The bar of the written score each of `bars` is, from 0. A repeated bar has the same each time; two bars whose number is printed twice have not. Empty when nothing is repeated |
 | `ends` | Whether this Gamme marks the end of the sessions it closes (see `end`). Left out by an older one |
@@ -109,6 +111,12 @@ leads, nor any run of an older Gamme.
 The session is over, and nothing comes after it: the piece was left, or another session follows. `at` is
 when it was closed, which may be long after the last thing played.
 
+Gamme quitting, in the middle of a run too, writes what was played last and this mark together: its
+window goes at once, and its process waits until they are on the disk, for 5 seconds at most (a disk that
+hangs in the middle of a write may hold it longer: the system ends no process there). The file is locked
+until then: a Gamme opened again meanwhile writes its own, and takes this one neither for cut nor
+for an old one.
+
 A file without it was **cut** (a crash, a power cut, Gamme stopped by the system or before a slow disk was
 done), but only when all three are true:
 
@@ -124,12 +132,27 @@ done), but only when all three are true:
 - A file being written grows at its end, every two seconds, and holds a lock (`flock`). Read it as it
   is; never write in it.
 
+## What can still be lost
+
+- **A crash or a power cut** costs what was played since the last write: about two seconds, more on a
+  slow disk.
+- **Gamme quitting on a disk that does not answer within 5 seconds** (it hangs, it is full, another Gamme
+  keeps the folder) costs the same: what was not on the disk by then is lost, and the session is cut.
+- **The computer shutting down** may stop Gamme before these 5 seconds are over.
+
+What was written before is never touched by any of them.
+
 ## How long they are kept
 
 256 MiB for all the pieces. Past that, the oldest sessions are removed whole when another begins,
 whatever their piece; one being recorded never is, and may go over by its own 8 MiB. The files of a
-newer format are neither counted nor removed. The oldest are told by their names, so by the computer's
-clock when they began.
+newer format are neither counted nor removed. Where files cannot be locked (some network folders), it
+cannot be told which are being recorded: none is removed, and the limit does not hold.
+
+The oldest is the one whose name has the lowest `<start>`. A session dated in the future by a wrong clock
+is thus older than those played after it, and one dated in the past newer than those played before it.
+The files an older Gamme writes have the clock's word alone: a wrong date among them stays wrong, and one
+written once a file is dated in the future is taken for older than that one and those that follow it.
 
 The player may erase the sessions of a piece, or all of them, while one is recorded too: what was
 played before never comes back. `sessions/erased.json` says when it was, for the windows open then: in

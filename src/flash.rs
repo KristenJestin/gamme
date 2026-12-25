@@ -74,9 +74,10 @@ const CALM: Duration = Duration::from_millis(350);
 /// The notes struck last that are kept, to count again those that follow a miss said late.
 const RECENT: usize = 32;
 
-/// The colour of each grade, from the palette.
+/// The colour of each grade, from the palette, and that of what they are drawn over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Inks {
+    pub ground: Hsla,
     perfect: Hsla,
     good: Hsla,
     late: Hsla,
@@ -89,6 +90,7 @@ impl Inks {
     /// (the note is gone), a wrong key the failed state's.
     pub fn of(p: &Palette) -> Self {
         Self {
+            ground: p.card,
             perfect: hex(theme::HIT),
             good: p.ok,
             late: p.wait,

@@ -37,11 +37,13 @@ mod instruction;
 mod judge;
 mod keyboard;
 mod ladder;
+mod last_writes;
 mod latency;
 mod learning;
 mod library;
 mod listening;
 mod main_button;
+mod manage;
 mod meter;
 mod midi_in;
 mod midi_out;
@@ -84,6 +86,7 @@ mod screens;
 )]
 mod sessions;
 mod settings;
+mod settings_watch;
 mod shelf;
 mod shelf_view;
 mod soundfont;
@@ -114,6 +117,8 @@ const USAGE: &str = "usage: gamme
        gamme update [--channel stable|beta|alpha] [--branch <name>] [--version X.Y.Z[-pre]] [--force]
        gamme history | gamme pieces | gamme progress | gamme sessions
        gamme goal | gamme settings | gamme repositories | gamme midi
+       gamme pieces add|download|update|remove | gamme repositories add|check|remove
+       gamme settings set | gamme goal set|off | gamme sessions erase
        gamme --version
 
 Learn the piano: the score at the centre, falling notes as a help that fades with mastery.
@@ -128,7 +133,7 @@ wrong, combo, key or run, at a strength (the settings' choice), one effect only 
 moment held still with --at.
 `gamme update` replaces this binary with the channel's latest build (`gamme update --help`).
 `gamme pieces` and those beside it read what Gamme knows, as text or as JSON, without a window
-(`gamme pieces --help`).";
+(`gamme pieces --help`). `gamme pieces add` and those beside it change it, as the window does.";
 
 /// What `--version` prints: the version, the channel and the commit (`build.rs`).
 fn version() -> String {
@@ -256,41 +261,45 @@ fn play(opening: Option<play_screen::Opening>) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-/// Opens the window on what `build` makes, with the hit effects `effects`, or the settings'.
+/// Opens the window on what `build` makes, with the hit effects `effects`, or the settings'. It returns
+/// once the window is gone and what was played is written, or was waited for long enough
+/// (`last_writes.rs`): what comes next may end the process.
 fn window<V: Render>(
     effects: Option<effects::Effects>,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) {
-    gpui_kit::application()
-        .with_assets(icons::Assets)
-        .run(move |cx| {
-            let desktop = gpui_design_system::omarchy::Omarchy::from_system();
-            let identity = gpui_design_system::Identity::new("Gamme")
-                .themes([gpui_design_system::Theme::new(
-                    theme::ID,
-                    "Gamme",
-                    theme::nocturne,
-                )])
-                .desktop(desktop);
-            gpui_design_system::init(identity, cx);
-            appearance::restore(cx);
-            match effects {
-                Some(effects) => cx.set_global(effects),
-                None => effects::restore(cx),
-            }
-            let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                app_id: Some("gamme".into()),
-                icon: Some(desktop::window_icon()),
-                ..Default::default()
-            };
-            let opened = gpui_kit::open_window(options, cx, build);
-            if let Err(error) = opened {
-                eprintln!("gamme: the window cannot open: {error}");
-                cx.quit();
-            }
-        });
+    let app = gpui_kit::application().with_assets(icons::Assets);
+    let start = move |cx: &mut App| {
+        let desktop = gpui_design_system::omarchy::Omarchy::from_system();
+        let identity = gpui_design_system::Identity::new("Gamme")
+            .themes([gpui_design_system::Theme::new(
+                theme::ID,
+                "Gamme",
+                theme::nocturne,
+            )])
+            .desktop(desktop);
+        gpui_design_system::init(identity, cx);
+        appearance::restore(cx);
+        match effects {
+            Some(effects) => cx.set_global(effects),
+            None => effects::restore(cx),
+        }
+        let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            app_id: Some("gamme".into()),
+            icon: Some(desktop::window_icon()),
+            ..Default::default()
+        };
+        let opened = gpui_kit::open_window(options, cx, build);
+        if let Err(error) = opened {
+            eprintln!("gamme: the window cannot open: {error}");
+            cx.quit();
+        }
+    };
+    if !last_writes::run(app, start, last_writes::BOUND) {
+        eprintln!("gamme: the disk does not answer: what was played last may not be kept");
+    }
 }
 
 #[cfg(test)]

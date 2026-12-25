@@ -5,7 +5,7 @@
 //! - **Perfect**: the key whitens under a column of light, sparks burst from it (fewer for good
 //!   and late, in their colour), its word pops up and falls back.
 //! - **Held** (`hold.rs`): while a right key is held and earns its bonus, the column of light stays over it,
-//!   fainter, in its hand's colour made lighter, as its note. Still, it asks for no frame of its own.
+//!   fainter, in the colour of its note held. Still, it asks for no frame of its own.
 //! - **Keys in a row**: at each step (10, 25, 50...) a wave runs along the keys from their middle; the
 //!   count is beside the sentence (`play_view.rs`), never over the notes. From the third on, each lights the edge of the keys, more as the row grows.
 //! - **Wrong and missed**: nothing. The key's colour and its word say it (`falling.rs`), and the row's
@@ -340,7 +340,16 @@ pub fn known(cx: &App) -> Option<Effects> {
     cx.try_global::<Effects>().copied()
 }
 
-/// Uses the effects the settings keep, read off the main thread.
+/// Uses `effects` from now on, unless they are used already.
+pub fn take(effects: Effects, cx: &mut App) {
+    if known(cx) != Some(effects) {
+        cx.set_global(effects);
+        // Nothing looks at the global but the next paint, which may be long to come.
+        cx.refresh_windows();
+    }
+}
+
+/// Uses the effects the settings keep, read off the main thread; but not over a choice made meanwhile.
 pub fn restore(cx: &mut App) {
     cx.spawn(async move |cx| {
         let kept = cx
@@ -348,9 +357,9 @@ pub fn restore(cx: &mut App) {
             .spawn(async { config::load().0.effects })
             .await;
         cx.update(|cx| {
-            cx.set_global(kept);
-            // Nothing looks at the global but the next paint, which may be long to come.
-            cx.refresh_windows();
+            if known(cx).is_none() {
+                take(kept, cx);
+            }
         });
     })
     .detach();
@@ -599,7 +608,7 @@ pub fn draw(
                 held.key,
                 0.,
                 (high, peak * HELD, life),
-                held_color(held.hand, false),
+                held_color(held.hand, false, inks.ground),
             );
         }
     }
