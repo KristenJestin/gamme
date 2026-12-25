@@ -72,10 +72,9 @@ pub fn spawn<T: Send + 'static>(
     let (say, said) = async_channel::bounded(1);
     let writing = writing();
     let executor = cx.background_executor().clone();
-    // A task holds its executor weakly: one that waits, woken once the app is gone, would be dropped.
-    let alive = executor.clone();
+    // Broken on purpose: the task does not keep its executor.
     let write = async move {
-        let _held = (writing, alive);
+        let _held = writing;
         say.try_send(write.await).ok();
     };
     executor.spawn(write).detach();
