@@ -45,11 +45,13 @@ const QUICK_MS: f64 = 40.;
 
 /// The silence before a note from which the hand rests ([`rests`]): as a share of the time since the
 /// strike before, or of the note when it is shorter, down to [`REST_AT_LEAST`] of that time. A quarter
-/// rest after a dotted half is one, and the third of a beat in a triplet.
+/// rest after a dotted half is one, but before a note of more than three beats, and the third of a beat
+/// in a triplet.
 const REST: f64 = 0.3;
 const REST_AT_LEAST: f64 = 0.2;
 
-/// How many times longer than the silences beside it a rest is: a line of detached notes has none.
+/// How many times longer than the silences beside it a rest is: a line of detached notes has none, nor
+/// has a lone note between two silences as long.
 const STANDS_OUT: f64 = 1.5;
 
 /// The widest a chord may be, in white keys from its first to its last: a tenth, and a black key more.
@@ -66,20 +68,14 @@ const REACH: f64 = 3.;
 
 /// What each thing costs, one against the other: only their ratios count.
 mod price {
-    pub fn broken(name: &str) -> bool {
-        static BROKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        BROKEN.get_or_init(|| std::env::var("GAMME_BROKEN").unwrap_or_default()) == name
-    }
-    pub fn told(name: &str, price: f64) -> f64 {
-        if broken(name) { 0. } else { price }
-    }
     /// Each half step two fingers are apart beyond what they do relaxed, closer than it when they do
     /// not cross the thumb and when they do, and beyond what is comfortable.
     pub const STRETCHED: f64 = 1.;
     pub const CRAMPED: f64 = 5.;
     pub const THUMB_CRAMPED: f64 = 1.;
     pub const UNCOMFORTABLE: f64 = 3.5;
-    /// Two fingers as far apart at once as they cannot be: in a line, the hand may jump.
+    /// Two fingers as far apart as they cannot be: in a line, where the hand may jump, and at once.
+    pub const TOO_FAR: f64 = 10.;
     pub const TOO_FAR_AT_ONCE: f64 = 30.;
     /// One finger on two keys in a row, and another finger on a key struck again.
     pub const SAME_FINGER: f64 = 7.5;
@@ -87,7 +83,7 @@ mod price {
     /// The third and the fourth finger in a row.
     pub const THREE_FOUR: f64 = 1.;
     /// Two black keys side by side, one after the other, by the thumb and another finger or by one
-    /// finger: the long ones lie on both.
+    /// finger: two of the other four lie on them.
     pub const SIDE_BY_SIDE: f64 = 3.;
     /// What two fingers cost: in a line, from a chord to the next, and in one chord.
     pub const IN_LINE: f64 = 0.8;
@@ -295,13 +291,14 @@ fn places(
         }
     }
     let rests = rests(notes, &moments);
+    let leads_to = leads_to(notes, &moments);
     for (index, struck) in moments.iter().enumerate() {
         let on_ms = notes[struck[0]].on_ms;
         let next_ms = moments.get(index + 1).map(|next| notes[next[0]].on_ms);
         let rested = rests[index];
         let keys = struck_keys(notes, written, hand, struck, path.last());
         let moment = keys.and_then(|keys| {
-            let all = with_held(&keys, path.last(), on_ms, next_ms);
+            let all = with_held(&keys, path.last(), on_ms, leads_to[index], next_ms);
             let ways = in_order(&all);
             Moment::after(path.last(), all, ways, rested).or_else(|| {
                 let mut ways = in_order(&keys);
@@ -332,6 +329,29 @@ fn places(
     places
 }
 
+/// Whether the notes of `moment` are let go as soon as struck, as grace notes are.
+fn is_quick(notes: &[Note], moment: &[usize]) -> bool {
+    let on_ms = notes[moment[0]].on_ms;
+    moment
+        .iter()
+        .all(|&index| notes[index].off_ms - on_ms < QUICK_MS)
+}
+
+/// When each of the `moments` is struck, or, for grace notes, the note they lead to: several start
+/// well before the end of the note they follow, which is not held under them for that.
+fn leads_to(notes: &[Note], moments: &[Vec<usize>]) -> Vec<f64> {
+    let mut times: Vec<f64> = moments
+        .iter()
+        .map(|moment| notes[moment[0]].on_ms)
+        .collect();
+    for index in (1..times.len()).rev() {
+        if is_quick(notes, &moments[index - 1]) {
+            times[index - 1] = times[index];
+        }
+    }
+    times
+}
+
 /// Whether a hand rests before each of its `moments`.
 fn rests(notes: &[Note], moments: &[Vec<usize>]) -> Vec<bool> {
     let mut released = f64::MAX;
@@ -344,7 +364,7 @@ fn rests(notes: &[Note], moments: &[Vec<usize>]) -> Vec<bool> {
             .iter()
             .map(|&index| notes[index].off_ms)
             .fold(on_ms, f64::max);
-        let is_quick = off_ms - on_ms < QUICK_MS;
+        let is_quick = is_quick(notes, moment);
         // A grace note takes its time from what is before it.
         let at_ms = if is_quick { off_ms } else { on_ms };
         let silence = (at_ms - released).max(0.);
@@ -419,12 +439,13 @@ fn struck_keys(
     (keys.len() <= 5 && width(&keys) <= WIDEST).then_some(keys)
 }
 
-/// The keys `struck` at `on_ms` and those `before` still holds, from the thumb outwards; the hand
-/// strikes again at `next_ms`.
+/// The keys `struck` at `on_ms` and those `before` still holds past `leads_to_ms` ([`leads_to`]), from
+/// the thumb outwards; the hand strikes again at `next_ms`.
 fn with_held(
     struck: &[Key],
     before: Option<&Moment>,
     on_ms: f64,
+    leads_to_ms: f64,
     next_ms: Option<f64>,
 ) -> Vec<Key> {
     let mut keys = struck.to_vec();
@@ -440,7 +461,7 @@ fn with_held(
     let mut held: Vec<Key> = before
         .iter()
         .flat_map(|before| &before.keys)
-        .filter(|key| key.off_ms > on_ms + overlap)
+        .filter(|key| key.off_ms > leads_to_ms + overlap)
         .filter(|key| keys.iter().all(|struck| struck.key != key.key))
         .map(|key| Key {
             struck: false,
@@ -501,11 +522,11 @@ fn pair(first: usize, second: usize, above: i32, at_once: bool) -> f64 {
     if first == second {
         return match above {
             0 => 0.,
-            _ => price::told("SAME_FINGER", price::SAME_FINGER) + (f64::from(above.abs()) / 2.).min(6.),
+            _ => price::SAME_FINGER + (f64::from(above.abs()) / 2.).min(6.),
         };
     }
     if above == 0 && !at_once {
-        return price::told("OTHER_FINGER", price::OTHER_FINGER);
+        return price::OTHER_FINGER;
     }
     let (low, high, above) = match first < second {
         true => (first, second, above),
@@ -514,33 +535,33 @@ fn pair(first: usize, second: usize, above: i32, at_once: bool) -> f64 {
     let [least, near, close, wide, far, most] = span(low, high);
     let over = |by: i32, price: f64| f64::from(by.max(0)) * price;
     let cramped = match low {
-        0 => price::told("THUMB_CRAMPED", price::THUMB_CRAMPED),
-        _ => price::told("CRAMPED", price::CRAMPED),
+        0 => price::THUMB_CRAMPED,
+        _ => price::CRAMPED,
     };
-    let mut cost = over(above - far, price::told("UNCOMFORTABLE", price::UNCOMFORTABLE))
-        + over(near - above, price::told("UNCOMFORTABLE", price::UNCOMFORTABLE))
-        + over(above - wide, price::told("STRETCHED", price::STRETCHED))
+    let mut cost = over(above - far, price::UNCOMFORTABLE)
+        + over(near - above, price::UNCOMFORTABLE)
+        + over(above - wide, price::STRETCHED)
         + over(close - above, cramped);
-    if price::broken("TOO_FAR_KEPT") && !at_once && (above > most || above < least) {
-        cost += 10.;
-    }
-    if at_once && (above > most || above < least) {
-        cost += price::told("TOO_FAR_AT_ONCE", price::TOO_FAR_AT_ONCE);
+    if above > most || above < least {
+        cost += match at_once {
+            true => price::TOO_FAR_AT_ONCE,
+            false => price::TOO_FAR,
+        };
     }
     if (low, high) == (2, 3) && !at_once {
-        cost += price::told("THREE_FOUR", price::THREE_FOUR);
+        cost += price::THREE_FOUR;
     }
     cost
 }
 
-/// What it costs on top to go `from` a black key `to` the one beside it without two long fingers.
+/// What it costs on top to go `from` a black key `to` the one beside it with the thumb, or with one
+/// finger for both.
 fn side_by_side(from: (&Key, usize), to: (&Key, usize)) -> f64 {
     let ((from, first), (to, second)) = (from, to);
     let beside = is_black(from.key) && is_black(to.key) && from.key.abs_diff(to.key) == 2;
-    let is_long = (first != second || price::broken("SLIDE_ALLOWED"))
-        && (first != 0 && second != 0 || price::broken("THUMB_ALLOWED") && first != second);
-    match beside && !is_long {
-        true => price::told("SIDE_BY_SIDE", price::SIDE_BY_SIDE),
+    let is_at_ease = first != second && first != 0 && second != 0;
+    match beside && !is_at_ease {
+        true => price::SIDE_BY_SIDE,
         false => 0.,
     }
 }
@@ -617,19 +638,19 @@ impl Moment {
             };
             if key.struck {
                 cost += match finger {
-                    3 => price::told("FOURTH", price::FOURTH),
-                    4 if chord => price::told("FIFTH_IN_CHORD", price::FIFTH_IN_CHORD),
-                    4 => price::told("FIFTH", price::FIFTH),
+                    3 => price::FOURTH,
+                    4 if chord => price::FIFTH_IN_CHORD,
+                    4 => price::FIFTH,
                     _ => 0.,
                 };
                 let black = match finger {
                     _ if !is_black(key.key) => 0.,
-                    0 => price::told("THUMB_ON_BLACK", price::THUMB_ON_BLACK),
-                    4 => price::told("FIFTH_ON_BLACK", price::FIFTH_ON_BLACK),
+                    0 => price::THUMB_ON_BLACK,
+                    4 => price::FIFTH_ON_BLACK,
                     _ => 0.,
                 };
                 cost += match chord {
-                    true => black * price::told("BLACK_IN_CHORD", price::BLACK_IN_CHORD),
+                    true => black * price::BLACK_IN_CHORD,
                     false => black,
                 };
             }
@@ -637,7 +658,7 @@ impl Moment {
                 if let Some(above) = *above
                     && (key.struck || other.struck)
                 {
-                    cost += price::told("IN_CHORD", price::IN_CHORD) * pair(finger, above, other.pitch - key.pitch, true);
+                    cost += price::IN_CHORD * pair(finger, above, other.pitch - key.pitch, true);
                 }
             }
         }
@@ -648,8 +669,8 @@ impl Moment {
     /// one of them does not reach its key.
     fn away(&self, way: usize, place: usize) -> Option<f64> {
         let each = match self.is_chord() {
-            true => price::told("AWAY", price::AWAY) * price::told("AWAY_IN_CHORD", price::AWAY_IN_CHORD),
-            false => price::told("AWAY", price::AWAY),
+            true => price::AWAY * price::AWAY_IN_CHORD,
+            false => price::AWAY,
         };
         let thumb = f64::from(self.lowest) + place as f64;
         let mut cost = 0.;
@@ -663,7 +684,7 @@ impl Moment {
             }
             if key.struck {
                 // Half a key is the way to a black one.
-                cost += each * (away - 0.5).max(0.) + price::told("FAR_AWAY", price::FAR_AWAY) * (away - 1.5).max(0.);
+                cost += each * (away - 0.5).max(0.) + price::FAR_AWAY * (away - 1.5).max(0.);
             }
         }
         Some(cost)
@@ -685,7 +706,7 @@ struct Come<'a> {
 impl<'a> Come<'a> {
     fn new(before: &'a Moment, now: &Moment, rested: bool) -> Self {
         let moving = match rested {
-            true => price::told("MOVE_AFTER_REST", price::MOVE_AFTER_REST),
+            true => price::MOVE_AFTER_REST,
             false => 1.,
         };
         let mut into = Vec::with_capacity(before.ways.len() * now.places);
@@ -697,7 +718,7 @@ impl<'a> Come<'a> {
                     let by = (now.lowest + place as i32 - before.lowest - from as i32).abs();
                     let moved = match by {
                         0 => 0.,
-                        _ => (price::told("MOVE", price::MOVE) + price::told("MOVE_KEY", price::MOVE_KEY) * f64::from(by.min(7))) * moving,
+                        _ => (price::MOVE + price::MOVE_KEY * f64::from(by.min(7))) * moving,
                     };
                     if cost + moved < best.0 {
                         best = (cost + moved, (way * before.places + from) as u16);
@@ -719,7 +740,7 @@ impl<'a> Come<'a> {
     fn steps(&self, now: &Moment, way: usize) -> Vec<f64> {
         let step = |fingers: &Fingers| {
             let reshaped = match self.same_shape && *fingers != now.ways[way] {
-                true => price::told("SAME_SHAPE", price::SAME_SHAPE),
+                true => price::SAME_SHAPE,
                 false => 0.,
             };
             // Nothing is held over a rest either.
@@ -737,13 +758,13 @@ impl<'a> Come<'a> {
                         cost += side_by_side((from, first), (to, second));
                         pairs += 1;
                     } else if from.key == to.key && first != second {
-                        changed += price::told("HELD_CHANGED", price::HELD_CHANGED);
+                        changed += price::HELD_CHANGED;
                     }
                 }
             }
             let each = match pairs {
-                0 | 1 => price::told("IN_LINE", price::IN_LINE),
-                _ => price::told("FROM_CHORD", price::FROM_CHORD),
+                0 | 1 => price::IN_LINE,
+                _ => price::FROM_CHORD,
             };
             each * cost / f64::from(pairs.max(1)).sqrt() + changed + reshaped
         };
@@ -1260,6 +1281,28 @@ mod tests {
         }
     }
 
+    /// Two grace notes start well before the end of the note they follow.
+    #[test]
+    fn a_note_is_not_held_under_the_grace_notes_after_it() {
+        for beat in [300., 500., 800., 1200., 2400.] {
+            let mut notes = melody(Hand::Right, &[58, 60, 62, 63, 64]);
+            let end = 2. * beat;
+            let times = [
+                (0., beat),
+                (beat, end),
+                (end - 59., end - 29.),
+                (end - 29., end),
+                (end, 3. * beat),
+            ];
+            for (note, (on, off)) in notes.iter_mut().zip(times) {
+                note.on_ms = on;
+                note.off_ms = off - if off == end - 29. { 0. } else { beat / 120. };
+            }
+            let fingers = said(&suggested(&notes));
+            assert_eq!(fingers, "12345", "a beat of {beat} ms");
+        }
+    }
+
     #[test]
     fn a_key_held_past_the_next_strikes_is_held_under_a_long_chord() {
         let mut notes = line(Hand::Right, &[&[62], &[60, 69], &[64]]);
@@ -1366,14 +1409,14 @@ mod tests {
         assert_eq!(said(&fingering), "54321");
     }
 
-    /// E flat, B flat, G, B flat, twice.
+    /// E flat, B flat, G, B flat, twice: 1, 5, 3, 5 is played too, what is held here is the price.
     #[test]
     fn the_little_finger_leaves_a_black_key_to_the_fourth() {
         let broken = [63, 70, 67, 70, 63, 70, 67, 70];
         assert_eq!(said(&suggested(&melody(Hand::Right, &broken))), "14241424");
     }
 
-    /// E minor with its octave: from G, the second finger is at ease with the B the third plays.
+    /// E minor with its octave: from B to E, the fourth and the fifth finger are stretched.
     #[test]
     fn a_chord_takes_the_fingers_at_ease() {
         let chord = suggested(&line(Hand::Right, &[&[64, 67, 71, 76]]));
@@ -1385,6 +1428,13 @@ mod tests {
     fn a_chord_takes_no_fingers_that_do_not_reach() {
         let chord = suggested(&line(Hand::Right, &[&[65, 67, 72, 79]]));
         assert_eq!(said(&chord), "1235");
+    }
+
+    /// C and G, F and A, then C: from the fifth finger on the C, the third does not reach the A.
+    #[test]
+    fn a_chord_is_taken_within_reach_of_the_one_before() {
+        let row: [&[u8]; 3] = [&[60, 67], &[65, 69], &[72]];
+        assert_eq!(said(&suggested(&line(Hand::Left, &row))), "51421");
     }
 
     #[test]
