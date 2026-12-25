@@ -2321,8 +2321,9 @@ mod tests {
         }
     }
 
-    /// Links deep under elements of many attributes, none of which leads anywhere. As many as take a
-    /// tenth of [`MOST_WORK`] at most, and twice it were the names above each of them looked for again.
+    /// Links deep under elements of many attributes, none of which leads anywhere. As many as
+    /// have their checks take a tenth of [`MOST_WORK`] at most, and twice it were the names above each
+    /// of them looked for again.
     #[test]
     fn links_to_nothing_are_read_at_once() {
         let attributes: String = (0..900).map(|n| format!(" a{n}=\"\"")).collect();
