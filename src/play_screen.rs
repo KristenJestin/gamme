@@ -13827,6 +13827,8 @@ mod tests {
         once(&mut table, false);
         table.plug(false);
         table.plug(true);
+        // The new judge's count is shown from its first look.
+        table.tick();
         assert!(in_the_exercise(&mut table));
         assert_eq!(table.label("play-tries"), NO_TIME);
     }
