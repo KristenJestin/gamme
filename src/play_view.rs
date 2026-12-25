@@ -462,13 +462,11 @@ fn won(figures: &Figures, room: f32, p: &Palette, window: &Window) -> AnyElement
             .child(words)
     };
     div()
-        .id("play-won")
         .flex()
         .items_baseline()
         .gap(px(GAP))
         .child(words(points, size, p.text))
-        .child(words(said, small, p.ok))
-        .test_support()
+        .child(words(said, small, p.ok).id("play-held").test_support())
         .into_any_element()
 }
 
@@ -1041,7 +1039,7 @@ mod tests {
                 let (corner, won, room) = cx.update(|window, _| {
                     let bounds = |id| window.try_find(id).map(|found| found.bounds());
                     let corner = bounds("play-points").unwrap();
-                    (corner, bounds("play-won"), corners_room(window))
+                    (corner, bounds("play-held"), corners_room(window))
                 });
                 // Nothing is said of a bonus before there is one.
                 assert_eq!(won.is_some(), bonus > 0);

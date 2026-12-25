@@ -11144,7 +11144,10 @@ mod tests {
             element: None,
         };
         let timeline = Timeline::new(vec![long], vec![0.], 4_000.);
-        let mut table = Table::open_on(cx, &[], false, timeline);
+        let mut table = Table::open_on(cx, &[], true, timeline);
+        table.click("rail-leave");
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
         table.press("space");
         table.strike(60);
         let screen = table.screen.clone();
