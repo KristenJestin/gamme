@@ -435,18 +435,15 @@ mod tests {
         assert!(high.abs_diff(100 * wide) <= 1, "{wide} by {high}");
     }
 
-    /// A bar that leans from one side of the page to the other: no two rows alike.
     #[test]
     fn a_page_higher_than_a_card_takes_is_cut_in_parts_that_are_all_of_it() {
-        let leaning = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="1000">
-<path d="M0 0 L5 0 L10 1000 L5 1000 Z"/></svg>"#;
-        let tree = usvg::Tree::from_str(leaning, &usvg::Options::default()).unwrap();
         let ink = Rgba {
             a: 1.,
             ..Rgba::default()
         };
-        let whole = quieted(&tree, 120, ink, &[]);
-        assert_eq!(whole.dimensions(), (120, 12_000));
+        // Rows near each other are never alike.
+        let strength = |x: u32, y: u32| image::Rgba([0, 0, 0, ((x + 7 * y) % 256) as u8]);
+        let whole = image::RgbaImage::from_fn(120, 12_000, strength);
         let sheet = Sheet::of(whole.clone());
         for part in &sheet.parts {
             let high = part.size(0).height.0;

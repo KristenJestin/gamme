@@ -362,11 +362,11 @@ impl Score {
         &self.pages
     }
 
-    /// How many pages have their shapes in memory.
+    /// The pages whose shapes are in memory.
     #[cfg(test)]
-    pub fn shapes_kept(&self) -> usize {
-        let shapes = self.pages.first().map(|page| &page.shapes);
-        shapes.map_or(0, |shapes| shapes.0.lock().unwrap().len())
+    pub fn shapes_kept(&self) -> Vec<usize> {
+        let kept = self.pages[0].shapes.0.lock().unwrap();
+        kept.iter().map(|(page, _)| *page).collect()
     }
 
     /// A page's size, in its own units.

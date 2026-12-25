@@ -1617,25 +1617,24 @@ impl Render for ScoreView {
             window.request_animation_frame();
         }
         let pending = pages.is_empty();
+        let high = self.layout(page_width, window).high();
+        // No higher than a score of a few systems, which would cut it as it fades in.
+        let room = (high - 2. * f32::from(PAGE_GAP)).max(0.);
         let block = Skeleton::new("score-skeleton")
             .w(px(page_width))
-            .h(px(page_width * 1.3));
+            .h(px((page_width * 1.3).min(room)));
         // As high as the pages that take its place, and where the view is: they have all their room as
         // soon as they fade in, and a score opened far down is not seen going there.
-        let skeleton = div()
-            .relative()
-            .w_full()
-            .h(px(self.layout(page_width, window).high()))
-            .child(
-                div()
-                    .absolute()
-                    .top(px(self.scrolled()) + PAGE_GAP)
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(block),
-            );
+        let skeleton = div().relative().w_full().h(px(high)).child(
+            div()
+                .absolute()
+                .top(px(self.scrolled()) + PAGE_GAP)
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(block),
+        );
         let content = div()
             .flex()
             .flex_col()
@@ -1977,14 +1976,32 @@ mod tests {
         assert!(away.is_empty(), "(frame, pages) off the middle: {away:?}");
     }
 
+    /// A score of one page, 100 wide and `high`, all ink.
+    fn one_page(high: usize) -> Arc<Score> {
+        let mut engraved = testing::engraved_apart();
+        engraved.pages = vec![format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="{high}"><path d="M0 0 L100 0 L100 {high} L0 {high} Z"/></svg>"#
+        )];
+        Arc::new(Score::place(engraved).unwrap())
+    }
+
+    #[gpui_kit::test]
+    fn what_waits_for_a_short_score_is_no_higher_than_its_page(cx: &mut TestAppContext) {
+        let (_, cx) = opening(one_page(40), Box::new(Still), cx);
+        let (block, room) = cx.update(|window, _| {
+            let bounds = |id: &'static str| window.find(id).bounds();
+            (bounds("score-skeleton"), bounds("score-pages"))
+        });
+        assert!(
+            block.bottom() <= room.bottom(),
+            "{block:?} is cut by {room:?}"
+        );
+    }
+
     /// On a screen that draws at twice the size.
     #[gpui_kit::test]
     fn a_page_higher_than_a_card_takes_is_shown_whole_and_sharp(cx: &mut TestAppContext) {
-        let mut engraved = testing::engraved_apart();
-        let tall = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="800"><path d="M0 0 L100 0 L100 800 L0 800 Z"/></svg>"#;
-        engraved.pages = vec![tall.to_owned()];
-        let score = Arc::new(Score::place(engraved).unwrap());
-        let (host, cx) = hosting(score, Box::new(Still), cx);
+        let (host, cx) = hosting(one_page(800), Box::new(Still), cx);
         cx.simulate_resize(size(px(864.), px(900.)));
         settle(cx);
         let view = host.read_with(cx, |host, _| host.score.clone().unwrap());
@@ -2023,7 +2040,7 @@ mod tests {
         for share in [0., 0.5, 1.] {
             head.at.set((score.duration() - 1.) * share);
             settle(cx);
-            let (kept, pages) = (score.shapes_kept(), score.pages().len());
+            let (kept, pages) = (score.shapes_kept().len(), score.pages().len());
             assert!(kept <= 8, "the shapes of {kept} pages of {pages} are kept");
         }
     }
@@ -2073,6 +2090,10 @@ mod tests {
         let score = Arc::new(engraved(long_song(1_000)));
         let head = Sent::default();
         let (view, score, cx) = shown(score, &head, cx);
+        head.at.set(score.duration() - 1.);
+        settle(cx);
+        let kept = score.shapes_kept();
+        assert!(!kept.contains(&0), "nothing is to be read again: {kept:?}");
         let before = pages_read_here();
         back_to_a_page_let_go(&view, &score, &head, cx);
         settle(cx);
