@@ -1485,7 +1485,7 @@ impl Store {
             }
             // To be written, though nothing is: NFS locks no other.
             let mut options = fs::OpenOptions::new();
-            let Ok(file) = options.read(true).write(true).open(&it.path) else {
+            let Ok(file) = options.read(true).open(&it.path) else {
                 continue;
             };
             // Being written, or it may be where files cannot be locked. Held until it is removed, no
