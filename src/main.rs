@@ -1,6 +1,7 @@
 mod about;
 mod aid;
 mod appearance;
+mod bars_page;
 mod choice_bar;
 mod cli;
 mod clock;

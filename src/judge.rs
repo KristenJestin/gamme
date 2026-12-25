@@ -375,6 +375,11 @@ pub struct Judge {
     /// See [`Judge::hold_open`]; none but between the two moments around an edit.
     held: Held,
     next: Next,
+    /// How long before the moment told the piece is still, not started yet, in ms of the piece
+    /// ([`Judge::before_it_starts`]).
+    lead_ms: f64,
+    /// Where the pass under way started, when it was so: a key struck before then is never a mistake.
+    led_from: Option<f64>,
     /// Whether each of `expected` was judged in this run.
     said: Vec<bool>,
     run: Run,
@@ -431,6 +436,8 @@ impl Judge {
                 end: f64::INFINITY,
                 span: None,
             },
+            lead_ms: 0.,
+            led_from: None,
             run: Run::default(),
             finished: None,
             runs: 0,
@@ -593,7 +600,7 @@ impl Judge {
             return;
         }
         let early = (self.windows.good_ms + self.latency_ms.max(0.)) * moment.speed;
-        let open = |owed: &&Owed| owed.due - self.shift <= moment.ms + early;
+        let open = |owed: &&Owed| owed.due - self.shift <= moment.ms - self.lead_ms + early;
         self.held = Held {
             owed: self.owed.iter().filter(open).copied().collect(),
             ms: moment.ms,
@@ -644,6 +651,14 @@ impl Judge {
         let next = (span + 1) % self.looped.len();
         let (start, next_end) = self.looped[next];
         Some((next, (start, next_end), end - start))
+    }
+
+    /// The moments told from now on are `lead_ms` before where they stand, in ms of the piece: it is started,
+    /// and its first note is still to come ([`Clock::set_lead`]). A key struck before it starts, the latency
+    /// taken away, is for a note as early as it was, or for nothing: nothing is played yet, whenever it is
+    /// read.
+    pub fn before_it_starts(&mut self, lead_ms: f64) {
+        self.lead_ms = lead_ms;
     }
 
     /// Time moves on to `moment`: the clock's pass is followed, the notes coming are owed, those
@@ -704,7 +719,8 @@ impl Judge {
                     .struck
                     .iter()
                     .any(|owed| self.expected[owed.index].key == key && holds(line - owed.due));
-            return (!again && !changing).then(|| {
+            let soon = self.led_from.is_some_and(|from| line - self.shift < from);
+            return (!again && !changing && !soon).then(|| {
                 let early = self.early_for(key, line, &moment);
                 let wrong = self.wrong(key, line, &moment);
                 let at = self.run.judgements.len() - 1;
@@ -750,11 +766,14 @@ impl Judge {
         } else {
             self.latency_ms * moment.speed
         };
-        moment.ms + self.shift - latency
+        moment.ms + self.shift - latency - self.lead_ms
     }
 
     fn observe(&mut self, moment: &Moment) {
         self.follow(moment);
+        if self.lead_ms > 0. {
+            self.led_from = Some(moment.ms);
+        }
         let by = (moment.speed, moment.wait);
         if self.by.replace(by).is_some_and(|before| before != by) {
             self.laps.clear();
@@ -821,6 +840,7 @@ impl Judge {
             self.seeks = Some(moment.seeks);
             self.shift += seam;
             self.seam = Some(seam);
+            self.led_from = None;
             self.span = Some(span);
             self.pass += 1;
             self.lap(moment, true);
@@ -878,6 +898,7 @@ impl Judge {
         self.started = true;
         self.shift = 0.;
         self.seam = None;
+        self.led_from = None;
         // Where the clock stands as it plays: a span's end read from it is still that span.
         let stands = moment.published_ms.min(moment.ms);
         // Sent to a barline, the clock may stand a rounding before or after it.
@@ -1149,7 +1170,7 @@ impl Live {
     /// The loop is about to be edited ([`Judge::hold_open`]).
     pub fn hold_open(&mut self, clock: &Clock) {
         self.follow_loop(clock);
-        let moment = Self::moment(clock, clock.now());
+        let moment = self.moment(clock, clock.now());
         self.judge.at(moment);
         self.judge.hold_open(&moment);
     }
@@ -1159,8 +1180,10 @@ impl Live {
         self.judge.leave();
     }
 
-    fn moment(clock: &Clock, at: Instant) -> Moment {
+    /// Where the piece stood at `at`, as the judge is told it next.
+    fn moment(&mut self, clock: &Clock, at: Instant) -> Moment {
         let placed = clock.placed_at(at);
+        self.judge.before_it_starts(placed.lead_ms);
         let PlayedBy { speed, wait } = PlayedBy::now(clock);
         Moment {
             seeks: placed.seeks,
@@ -1189,7 +1212,8 @@ impl Live {
     /// missed, and returned.
     pub fn tick(&mut self, clock: &Clock) -> &[Judgement] {
         self.follow_loop(clock);
-        self.judge.at(Self::moment(clock, clock.now()))
+        let moment = self.moment(clock, clock.now());
+        self.judge.at(moment)
     }
 
     /// The end of the piece the clock came to since the last tick, be it sent away from there since:
@@ -1204,6 +1228,7 @@ impl Live {
         if self.judge.ended() {
             return;
         }
+        self.judge.before_it_starts(0.);
         // By the loop last seen: the one the clock has now may have come after the end.
         self.judge.at(Moment {
             seeks,
@@ -1227,7 +1252,7 @@ impl Live {
             return None;
         }
         self.judge.owe_no_more();
-        let mut moment = Self::moment(clock, played.at.min(stopped));
+        let mut moment = self.moment(clock, played.at.min(stopped));
         let after = played.at.saturating_duration_since(stopped);
         moment.ms += after.as_secs_f64() * 1e3 * moment.speed;
         moment.playing = true;
@@ -1241,8 +1266,8 @@ impl Live {
             return None;
         }
         self.follow_loop(clock);
-        self.judge
-            .strike_as(played.key, Self::moment(clock, played.at), changing)
+        let moment = self.moment(clock, played.at);
+        self.judge.strike_as(played.key, moment, changing)
     }
 }
 
@@ -2194,6 +2219,84 @@ mod tests {
         // The places are the timeline's.
         let left = expected(&timeline, Playing::Left);
         assert_eq!(timeline.notes()[left[1].note].key, 50);
+    }
+
+    /// The second bar, that long a rest then a note each second, started a second before it: its judge
+    /// for that latency, and its clock, which moves as it is told.
+    fn before_the_second_bar(latency_ms: f64, rest: f64) -> (Live, Clock) {
+        let n = |key, on_ms| Note {
+            key,
+            velocity: 80,
+            on_ms,
+            off_ms: on_ms + 100.,
+            hand: Hand::Right,
+            part: 0,
+            measure: 0,
+            element: None,
+        };
+        let notes = vec![n(59, 1_900.), n(60, 2_000. + rest), n(62, 3_000. + rest)];
+        let timeline = Timeline::new(notes, vec![0., 2_000.], 5_000.);
+        let marks = Marks {
+            measures_ms: vec![0., 2_000.],
+            ..Marks::default()
+        };
+        let clock = Clock::with_marks(5_000., &marks);
+        clock.hold_time();
+        clock.seek_ms(2_000.);
+        let mut live = Live::new(&timeline, Playing::Right, latency_ms, &clock).unwrap();
+        clock.set_lead(1_000.);
+        clock.play();
+        live.tick(&clock);
+        (live, clock)
+    }
+
+    /// `key` arrives `ms` later.
+    fn arrives(live: &mut Live, clock: &Clock, ms: u64, key: u8) -> Option<Judgement> {
+        assert!(clock.advance(&clock.snapshot(), ms * 1_000));
+        let (velocity, at) = (90, clock.now());
+        live.key(Played { key, velocity, at }, clock, false)
+    }
+
+    #[test]
+    fn a_key_struck_before_the_start_is_for_its_note_or_for_nothing() {
+        let (mut live, clock) = before_the_second_bar(0., 0.);
+        // Too soon, the right one or not; then another one, as early as the right one can be.
+        for (ms, key) in [(0, 60), (0, 64), (880, 59), (10, 64)] {
+            assert_eq!(arrives(&mut live, &clock, ms, key), None, "{key}");
+        }
+        let right = arrives(&mut live, &clock, 10, 60).unwrap();
+        assert_eq!((right.grade, right.note), (Grade::Good, Some(1)));
+        assert_eq!((right.offset_ms, right.at_ms), (Some(-100.), 2_000.));
+        // Struck, it is not missed; and once it plays, another one is a mistake.
+        let wrong = arrives(&mut live, &clock, 1_000, 64).unwrap();
+        assert_eq!((wrong.grade, wrong.measure), (Grade::Wrong, 1));
+        assert_eq!((live.run().judgements().len(), live.pass()), (2, 0));
+    }
+
+    /// 200 ms to come from the piano: struck before the start, a key arrives once the piece plays.
+    #[test]
+    fn a_key_struck_before_the_start_is_no_mistake_however_late_it_arrives() {
+        let (mut live, clock) = before_the_second_bar(200., 0.);
+        // Struck 150 ms before, then 60: for nothing. The right one at 40.
+        for (ms, key) in [(1_050, 60), (90, 64)] {
+            assert_eq!(arrives(&mut live, &clock, ms, key), None, "{key}");
+        }
+        let right = arrives(&mut live, &clock, 20, 60).unwrap();
+        assert_eq!((right.grade, right.offset_ms), (Grade::Perfect, Some(-40.)));
+        // Struck 10 ms after.
+        let wrong = arrives(&mut live, &clock, 50, 64).unwrap();
+        assert_eq!(wrong.grade, Grade::Wrong);
+    }
+
+    #[test]
+    fn a_key_struck_before_a_start_on_a_rest_is_for_nothing() {
+        let (mut live, clock) = before_the_second_bar(0., 500.);
+        for (ms, key) in [(950, 60), (0, 64)] {
+            assert_eq!(arrives(&mut live, &clock, ms, key), None, "{key}");
+        }
+        // The rest is played: a key struck in it is one too many.
+        let wrong = arrives(&mut live, &clock, 100, 64).unwrap();
+        assert_eq!(wrong.grade, Grade::Wrong);
     }
 
     #[test]

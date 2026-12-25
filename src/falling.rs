@@ -321,6 +321,9 @@ pub struct Guide {
     /// The bars the clock goes round, as it was given them (`Clock::set_spans`): what comes down is
     /// what it plays. None: the piece as it is written.
     pub spans: Spans,
+    /// How long before the position the piece still is, not started yet, in ms: its notes come down to the
+    /// keys (`Clock::set_lead`).
+    pub lead_ms: f64,
     /// How the passage played follows the one before. None: the bars repeated are drawn alike, and
     /// nothing moves but as it is played.
     pub change: Option<passage_change::Look>,
@@ -1883,7 +1886,9 @@ fn paint(
     // From here on, every moment is on the line of what will be played. The notes around the area
     // count for the fingers: one just gone or just to come leaves their places as they are.
     let around = f64::from(FINGER_REACH / layout.per_ms());
-    let reach = (around, ahead_ms + around);
+    let started = guide.lead_ms <= 0.;
+    // Nothing was played before what is about to start.
+    let reach = (if started { around } else { 0. }, ahead_ms + around);
     let held = position;
     let (position, stretches) = unrolled(timeline, guide.spans, position, reach);
     // Held at the end of a passage until the sound goes round, what is shown is the next one already,
@@ -1895,11 +1900,13 @@ fn paint(
             from: None,
         },
     });
-    let mut bars = bars_on(timeline, &stretches, position, position + ahead_ms);
+    let until = (position - guide.lead_ms + ahead_ms).max(position);
+    let mut bars = bars_on(timeline, &stretches, position, until);
+    let position = position - guide.lead_ms;
     let closing = Closing::new(change, &bars, position);
     closing.place(&mut bars, ahead_ms);
-    // Not the one the piece stands in: its line has gone by.
-    for bar in bars.iter().skip(1) {
+    // Not the one the piece stands in: its line has gone by, once it has started.
+    for bar in bars.iter().skip(usize::from(started)) {
         if let Some(seam) = bar.seam {
             for line in layout.seam(bar.at, position, seam) {
                 put(Shape::plain(line, look.faint), window);
@@ -4574,6 +4581,28 @@ mod tests {
             assert_eq!(text.at.x, LABEL_LEFT);
             assert_eq!(text.at.y + text.at.h + 5., layout.row(at, 0.));
         }
+    }
+
+    /// Started half a second before the second bar: it comes down alone, nothing of the first one.
+    #[gpui_kit::test]
+    fn before_the_first_note_the_bar_comes_down_to_the_keys(cx: &mut TestAppContext) {
+        let first = note(60, 1_000., 2_000.);
+        let notes = vec![first, note(64, 2_000., 3_000.)];
+        let timeline = Timeline::new(notes, vec![0., 2_000.], 12_000.);
+        let guide = Guide {
+            bars: Some(Arc::default()),
+            spans: Spans::of([(1, 1)]),
+            lead_ms: 500.,
+            ..Guide::default()
+        };
+        let piece = (timeline, Keyboard::fit(48, 71), 2_000.);
+        let [drawn] = guided(cx, piece, None, (560., 500.), [guide]);
+        assert_eq!(drawn.says(), ["Bar 2"]);
+        let layout = roomy();
+        let label = drawn.texts[0].at;
+        assert_eq!(label.y + label.h + 5., layout.row(500., 0.));
+        let fallen = drawn.rects(note_fill(hex(theme::ACCENT)));
+        assert_eq!(fallen, [layout.note(64, 2_000., 3_000., 1_500.).unwrap()]);
     }
 
     #[test]

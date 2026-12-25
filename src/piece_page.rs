@@ -32,7 +32,7 @@ use crate::piece_saves::{self, Unsaved};
 use crate::play_parts::{Choices, One, ink, narrow};
 use crate::play_screen::HANDS_UNFIT;
 use crate::play_view::hands_words;
-use crate::practice::{Choice, Playing, SPEEDS};
+use crate::practice::{Choice, Chosen, Playing, SPEEDS};
 use crate::progress::{OneHand, Progress};
 use crate::run_end::star_icons;
 use crate::shelf::Shelf;
@@ -174,10 +174,9 @@ fn speed_words(speed: u32) -> String {
     }
 }
 
-/// The best scores of the whole piece with these hands, a line for each speed: "Both hands, half speed:
+/// The best scores of the whole piece with `hands`, a line for each speed: "Both hands, half speed:
 /// 30 100 points.".
-fn best_lines(playing: Playing, best: &BTreeMap<u32, u64>) -> Vec<String> {
-    let hands = hands_words(playing, false);
+fn best_lines(hands: &str, best: &BTreeMap<u32, u64>) -> Vec<String> {
     let line = |(speed, score): (&u32, &u64)| {
         format!(
             "{hands}, {}: {} points.",
@@ -186,6 +185,40 @@ fn best_lines(playing: Playing, best: &BTreeMap<u32, u64>) -> Vec<String> {
         )
     };
     best.iter().map(line).collect()
+}
+
+/// The best scores to be told, or that there is none, of a piece whose hands have notes and whose rows are
+/// given as `rows` says. As long as the music is not read, nothing is: which hand a score is of is not known.
+/// Read, and it cannot be, they are of the whole piece, no hand said.
+fn best_scores(
+    progress: &Progress,
+    rows: Option<([bool; 2], Vec<PartHand>)>,
+    is_read: bool,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    match rows {
+        None if !is_read => return lines,
+        None => lines.extend(best_lines("Whole piece", &progress.best)),
+        Some((has, rows)) => {
+            let whole = match has {
+                [true, false] => Playing::Right,
+                [false, true] => Playing::Left,
+                _ => Playing::Both,
+            };
+            for playing in [Playing::Right, Playing::Left] {
+                let hand = OneHand::of(playing, &rows).filter(|_| whole == Playing::Both);
+                if let Some(hand) = hand {
+                    let hands = hands_words(playing, false);
+                    lines.extend(best_lines(hands, &progress.bests_of(&hand)));
+                }
+            }
+            lines.extend(best_lines(hands_words(whole, false), &progress.best));
+        }
+    }
+    if lines.is_empty() {
+        lines.push("None yet. Play the whole piece to its end, without the wait.".to_owned());
+    }
+    lines
 }
 
 /// The staves of a piece of `count`, the staff `at` drawn darker than the others.
@@ -300,20 +333,24 @@ impl PiecePage {
         });
     }
 
-    /// How the piece is set, one never set included.
+    /// How the player set the piece, one never set included: what it is opened with, saved or not.
+    pub fn own(&self) -> Choice {
+        self.piece.practice.unwrap_or(Choice::FIRST)
+    }
+
+    /// How it is played as it is set, with the hands that have notes.
     fn setting(&self, cx: &App) -> Choice {
         let standing = self.learning.read(cx).standing(&self.piece.id);
         Choice::of(self.piece.practice, hands(standing))
     }
 
     /// Sets the piece otherwise, and keeps it so.
-    fn set(&mut self, change: impl FnOnce(&mut Choice), cx: &mut Context<Self>) {
-        let mut setting = self.setting(cx);
-        change(&mut setting);
+    fn set(&mut self, chosen: Chosen, cx: &mut Context<Self>) {
+        let now = self.own().with(chosen);
         self.choices += 1;
-        self.piece.practice = Some(setting);
+        self.piece.practice = Some(now);
         if let Some(library) = self.shelf.read(cx).library().cloned() {
-            library.give_practice(&self.piece.id, setting);
+            library.give_practice(&self.piece.id, chosen, now);
             let what = Unsaved::Practice;
             piece_saves::keep_given(&library, &self.piece, what, Library::keep_practice, cx);
         }
@@ -434,7 +471,7 @@ impl PiecePage {
             chosen.unwrap_or(0),
             move |at, _, cx| {
                 let playing = offered[at];
-                this.update(cx, |this, cx| this.set(|set| set.playing = playing, cx))
+                this.update(cx, |this, cx| this.set(Chosen::Playing(playing), cx))
                     .ok();
             },
         );
@@ -453,13 +490,15 @@ impl PiecePage {
             chosen.unwrap_or(0),
             move |at, _, cx| {
                 let speed = SPEEDS[at];
-                this.update(cx, |this, cx| this.set(|set| set.speed = speed, cx))
+                this.update(cx, |this, cx| this.set(Chosen::Speed(speed), cx))
                     .ok();
             },
         );
         let wait = (!listens).then(|| {
             Switch::new("piece-wait", set.wait, "Wait for me")
-                .on_click(cx.listener(|this, _, _, cx| this.set(|set| set.wait = !set.wait, cx)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set(Chosen::Wait(!this.own().wait), cx);
+                }))
                 .into_any_element()
         });
         let speeds = [speeds.into_any_element()].into_iter().chain(wait);
@@ -691,35 +730,17 @@ impl PiecePage {
         Some(card.into_any_element())
     }
 
-    /// The best scores of the piece, for each hand of a piece written for two, then for both.
-    fn best_scores(&self, progress: &Progress, standing: Option<&Standing>) -> Vec<String> {
-        let whole = match hands(standing) {
-            [true, false] => Playing::Right,
-            [false, true] => Playing::Left,
-            _ => Playing::Both,
-        };
-        let rows = standing.map(|standing| self.hands_given(standing));
-        let mut lines = Vec::new();
-        for playing in [Playing::Right, Playing::Left] {
-            let rows = rows.as_ref().filter(|_| whole == Playing::Both);
-            if let Some(hand) = rows.and_then(|rows| OneHand::of(playing, rows)) {
-                lines.extend(best_lines(playing, &progress.bests_of(&hand)));
-            }
-        }
-        lines.extend(best_lines(whole, &progress.best));
-        lines
-    }
-
     /// What is said of them; nothing before they are read.
     fn bests(&self, standing: Option<&Standing>, piano: bool, cx: &App) -> AnyElement {
         let p = palette(cx);
-        let progress = self.progress.as_ref().filter(|_| piano);
-        let mut lines = progress.map_or_else(Vec::new, |it| self.best_scores(it, standing));
-        if !piano {
-            lines.push("Connect a piano to have a score.".to_owned());
-        } else if progress.is_some() && lines.is_empty() {
-            lines.push("None yet. Play the whole piece to its end, without the wait.".to_owned());
-        }
+        let rows = standing.map(|standing| (standing.hands, self.hands_given(standing)));
+        let is_read = self.learning.read(cx).is_known(&self.piece.id);
+        let progress = self.progress.as_ref();
+        let lines = match (piano, progress) {
+            (false, _) => vec!["Connect a piano to have a score.".to_owned()],
+            (true, None) => Vec::new(),
+            (true, Some(progress)) => best_scores(progress, rows, is_read),
+        };
         let lines = lines.into_iter().enumerate().map(|(at, line)| {
             div()
                 .id(SharedString::from(format!("piece-best-{at}")))
@@ -929,14 +950,14 @@ mod tests {
     };
 
     use super::{
-        Back, HANDS_UNFIT, Open, PiecePage, best_lines, by, offered, row_name, rows_words,
-        what_happens,
+        Back, HANDS_UNFIT, Open, PiecePage, best_lines, best_scores, by, offered, row_name,
+        rows_words, what_happens,
     };
     use crate::doc_page::OpenPiano;
     use crate::library::Piece;
     use crate::piano_here::{self, PianoHere};
     use crate::practice::{Choice, Playing};
-    use crate::progress::{OneHand, Run};
+    use crate::progress::{OneHand, Progress, Run};
     use crate::repositories::testing::World;
     use crate::shelf::Shelf;
     use crate::theme;
@@ -1208,7 +1229,7 @@ mod tests {
             speed: 100,
         };
         // Given, and not written yet.
-        shown.world.library().give_practice(&id, then);
+        shown.world.library().give_whole_practice(&id, then);
         let page = shown.page.clone();
         shown.cx.update(|window, cx| {
             page.update(cx, |page, cx| page.enter(window, cx));
@@ -1218,6 +1239,48 @@ mod tests {
         assert_eq!(shown.label("piece-whole-words"), words);
         shown.click("piece-speed-25");
         assert_eq!(shown.kept().practice, Some(Choice { speed: 25, ..then }));
+    }
+
+    /// The page of another window, open since before.
+    #[gpui_kit::test]
+    fn a_speed_chosen_leaves_the_hands_another_window_chose(cx: &mut TestAppContext) {
+        let mut shown = page(EIGHT_BARS, &[], &[], true, cx);
+        shown.click("piece-right");
+        let id = shown.kept().id;
+        let both = Choice {
+            playing: Playing::Both,
+            ..Choice::FIRST
+        };
+        shown.world.library().set_practice(&id, both).unwrap();
+        shown.click("piece-speed-75");
+        assert_eq!(
+            shown.kept().practice,
+            Some(Choice { speed: 75, ..both }),
+            "the hands of the other window are lost"
+        );
+    }
+
+    /// Both hands chosen, then every row given to the right one: that is what is played, and what he chose is
+    /// still there once the left one has a row again.
+    #[gpui_kit::test]
+    fn both_hands_stay_chosen_while_only_one_has_notes(cx: &mut TestAppContext) {
+        let mut shown = page(EIGHT_BARS, &[], &[], true, cx);
+        shown.click("piece-both");
+        shown.click("piece-row-1-right");
+        shown.settle();
+        let words = format!("You play the right hand. {FLOWS}");
+        assert_eq!(shown.label("piece-whole-words"), words);
+        shown.click("piece-speed-75");
+        let kept = shown.kept().practice.unwrap();
+        assert_eq!(
+            (kept.playing, kept.speed),
+            (Playing::Both, 75),
+            "the hands he chose are lost"
+        );
+        shown.click("piece-row-1-left");
+        shown.settle();
+        let words = format!("You play both hands. {FLOWS}");
+        assert_eq!(shown.label("piece-whole-words"), words);
     }
 
     #[gpui_kit::test]
@@ -1476,11 +1539,52 @@ mod tests {
         );
     }
 
+    /// A score of the left hand's only is never told as one of both hands.
+    #[test]
+    fn no_hand_is_told_of_a_best_score_before_it_is_known() {
+        let mut progress = Progress::default();
+        progress.best.insert(50, 2_000);
+        let told = |rows: Option<([bool; 2], &[PartHand])>, is_read| {
+            let rows = rows.map(|(has, rows)| (has, rows.to_vec()));
+            best_scores(&progress, rows, is_read)
+        };
+        let none: [String; 0] = [];
+        assert_eq!(told(None, false), none, "it is being read");
+        assert_eq!(
+            told(None, true),
+            ["Whole piece, half speed: 2\u{202f}000 points."]
+        );
+        assert_eq!(
+            told(Some(([false, true], &[PartHand::Left][..])), true),
+            ["Left hand, half speed: 2\u{202f}000 points."]
+        );
+        progress.best.clear();
+        let nothing = "None yet. Play the whole piece to its end, without the wait.";
+        assert_eq!(best_scores(&progress, None, true), [nothing]);
+    }
+
+    /// Its file is gone: its music is never known.
+    #[gpui_kit::test]
+    fn the_scores_of_a_piece_that_cannot_be_read_are_of_the_whole_piece(cx: &mut TestAppContext) {
+        let world = World::new();
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(EIGHT_BARS);
+        let piece = world.library().import(&file).unwrap();
+        world
+            .store()
+            .record(&piece.id, run((50, 2_000, 1)))
+            .unwrap();
+        std::fs::remove_file(world.library().file(&piece)).unwrap();
+        let mut shown = page_in(world, piece, true, cx);
+        let said = "Whole piece, half speed: 2\u{202f}000 points.";
+        assert_eq!(shown.label("piece-best-0"), said);
+        assert!(!shown.has("piece-best-1"));
+    }
+
     #[test]
     fn the_best_scores_are_told_by_speed() {
         let best = BTreeMap::from([(25, 900), (100, 21_450)]);
         assert_eq!(
-            best_lines(Playing::Left, &best),
+            best_lines("Left hand", &best),
             [
                 "Left hand, 25 % speed: 900 points.",
                 "Left hand, full speed: 21\u{202f}450 points."

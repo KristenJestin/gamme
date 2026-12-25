@@ -343,8 +343,13 @@ impl Screens {
             &screen,
             window,
             |this, page, piece_page::Open(way), window, cx| {
-                let piece = page.read(cx).piece().clone();
-                this.play_piece(&piece, *way, 0., None, window, cx);
+                let page = page.read(cx);
+                let (piece, own) = (page.piece().clone(), page.own());
+                // As the page shows it, though it could not be saved.
+                if let Some(opening) = this.opening(&piece, *way, cx) {
+                    let own = Some(own);
+                    this.play(Opening { own, ..opening }, window, cx);
+                }
             },
         );
         self.screen = Screen::Piece {
@@ -413,15 +418,23 @@ impl Screens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(library) = self.shelf.read(cx).library().cloned() {
+        if let Some(opening) = self.opening(piece, way, cx) {
             let opening = Opening {
                 at,
-                way: Some(way),
                 exercise,
-                ..Opening::piece(library, piece.clone())
+                ..opening
             };
             self.play(opening, window, cx);
         }
+    }
+
+    /// What opens a piece of the library this way.
+    fn opening(&self, piece: &Piece, way: Way, cx: &App) -> Option<Opening> {
+        let library = self.shelf.read(cx).library().cloned()?;
+        Some(Opening {
+            way: Some(way),
+            ..Opening::piece(library, piece.clone())
+        })
     }
 
     /// The page of the pieces, at a level or not.
@@ -1278,6 +1291,61 @@ mod tests {
 
     /// From the list to the music: the hand, the speed, then Start; and what it was set to is on its page on
     /// the way back.
+    /// The piece asked for is read, and its score drawn.
+    #[track_caller]
+    fn until_opened(cx: &mut VisualTestContext) {
+        let since = Instant::now();
+        while !cx.update(|window, _| window.try_find("transport-play").is_some()) {
+            assert!(since.elapsed() < Duration::from_secs(60), "it never opened");
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+    }
+
+    /// The disk takes nothing: a toast says so, and the piece is played as the page shows it.
+    #[gpui_kit::test]
+    fn a_piece_starts_as_its_page_shows_it_though_that_was_not_saved(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        if !at_home("a_piece_starts_as_its_page_shows_it_though_that_was_not_saved") {
+            return;
+        }
+        let (world, id) = world_with_a_piece();
+        let library = world.library().clone();
+        let file = library.file(&library.piece(&id).unwrap());
+        let folder = file.parent().unwrap();
+        let allow = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(folder, mode).unwrap();
+        };
+        let (screens, cx) = screens(&world, &[], cx);
+        click_settled(cx, &format!("home-piece-{id}"));
+        click(cx, "piece-both");
+        cx.run_until_parked();
+        let both = Choice {
+            playing: Playing::Both,
+            ..Choice::FIRST
+        };
+        assert_eq!(library.piece(&id).unwrap().practice, Some(both));
+        allow(0o500);
+        for id in ["piece-left", "piece-speed-75", "piece-start"] {
+            click(cx, id);
+        }
+        until_opened(cx);
+        allow(0o700);
+        let kept = library.piece(&id).unwrap().practice;
+        assert_eq!(kept, Some(both), "the rest is saved");
+        let played = screens.read_with(cx, |screens, cx| match &screens.screen {
+            Screen::Play { screen, .. } => screen.read(cx).set_as(cx),
+            _ => panic!("no piece is shown"),
+        });
+        let shown = Choice {
+            playing: Playing::Left,
+            wait: false,
+            speed: 75,
+        };
+        assert_eq!(played, Some(shown), "not what the page showed");
+    }
+
     #[gpui_kit::test]
     fn the_whole_piece_starts_from_its_page_as_it_is_set_there(cx: &mut TestAppContext) {
         if !at_home("the_whole_piece_starts_from_its_page_as_it_is_set_there") {
@@ -1291,12 +1359,7 @@ mod tests {
             click(cx, id);
         }
         assert_eq!(shows(cx), "play-back");
-        let since = Instant::now();
-        while !cx.update(|window, _| window.try_find("transport-play").is_some()) {
-            assert!(since.elapsed() < Duration::from_secs(60), "it never opened");
-            std::thread::sleep(Duration::from_millis(10));
-            cx.run_until_parked();
-        }
+        until_opened(cx);
         let set = Choice {
             playing: Playing::Left,
             wait: false,

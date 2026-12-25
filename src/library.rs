@@ -35,7 +35,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::config;
 use crate::piece_file::{self, Kind};
-use crate::practice::Choice;
+use crate::practice::{Choice, Chosen, Playing};
 use crate::timeline::PartHand;
 
 const METADATA: &str = "piece.json";
@@ -543,10 +543,15 @@ impl Library {
         given().entry(self.root.join(id)).or_default().hands = Some((next_given(), hands));
     }
 
-    /// The practice the player chose for a piece, as [`Library::give_hands`] does his hands: written
-    /// by [`Library::keep_practice`].
-    pub fn give_practice(&self, id: &str, choice: Choice) {
-        given().entry(self.root.join(id)).or_default().practice = Some((next_given(), choice));
+    /// What the player just chose of a piece's practice, as [`Library::give_hands`] does his hands: written
+    /// by [`Library::keep_practice`], over what the disk has then, for what another window chose of the rest
+    /// to stay. It is all of `now` where nothing was chosen before.
+    pub fn give_practice(&self, id: &str, chosen: Chosen, now: Choice) {
+        let mut given = given();
+        let practice = &mut given.entry(self.root.join(id)).or_default().practice;
+        let mut chose = practice.map_or_else(|| Chose::first(now), |(_, chose)| chose);
+        chose.take(chosen);
+        *practice = Some((next_given(), chose));
     }
 
     /// Writes the hands given last to a piece, unless a write before took them already. They are
@@ -565,7 +570,7 @@ impl Library {
         self.keep_given(
             id,
             |given| &mut given.practice,
-            |piece, choice| piece.practice = Some(choice),
+            |piece, chose| piece.practice = Some(chose.over(piece.practice)),
         )
     }
 
@@ -606,10 +611,22 @@ impl Library {
         self.keep_hands(id).map(|_| ())
     }
 
-    /// [`Library::give_practice`] then [`Library::keep_practice`].
+    /// [`Library::give_practice`], of all of `choice`.
+    #[cfg(test)]
+    pub fn give_whole_practice(&self, id: &str, choice: Choice) {
+        for chosen in [
+            Chosen::Playing(choice.playing),
+            Chosen::Wait(choice.wait),
+            Chosen::Speed(choice.speed),
+        ] {
+            self.give_practice(id, chosen, choice);
+        }
+    }
+
+    /// [`Library::give_whole_practice`] then [`Library::keep_practice`].
     #[cfg(test)]
     pub fn set_practice(&self, id: &str, choice: Choice) -> io::Result<()> {
-        self.give_practice(id, choice);
+        self.give_whole_practice(id, choice);
         self.keep_practice(id).map(|_| ())
     }
 
@@ -1094,7 +1111,9 @@ fn with_given(folder: &Path, read: fn(&Path) -> Option<Piece>) -> Option<Piece> 
     let given = given().get(folder).cloned().unwrap_or_default();
     let mut piece = read(folder)?;
     piece.hands = given.hands.map(|(_, hands)| hands).or(piece.hands);
-    piece.practice = given.practice.map(|(_, choice)| choice).or(piece.practice);
+    if let Some((_, chose)) = given.practice {
+        piece.practice = Some(chose.over(piece.practice));
+    }
     Some(piece)
 }
 
@@ -1161,7 +1180,46 @@ fn listed() -> MutexGuard<'static, HashMap<PathBuf, (Version, Piece)>> {
 #[derive(Clone, Debug, Default)]
 struct Given {
     hands: Option<(u64, Vec<PartHand>)>,
-    practice: Option<(u64, Choice)>,
+    practice: Option<(u64, Chose)>,
+}
+
+/// What he chose of a piece's practice and is not written yet.
+#[derive(Clone, Copy, Debug)]
+struct Chose {
+    playing: Option<Playing>,
+    wait: Option<bool>,
+    speed: Option<u32>,
+    /// All of it, for a piece nothing was chosen for before.
+    first: Choice,
+}
+
+impl Chose {
+    fn first(first: Choice) -> Self {
+        Self {
+            playing: None,
+            wait: None,
+            speed: None,
+            first,
+        }
+    }
+
+    fn take(&mut self, chosen: Chosen) {
+        match chosen {
+            Chosen::Playing(playing) => self.playing = Some(playing),
+            Chosen::Wait(wait) => self.wait = Some(wait),
+            Chosen::Speed(speed) => self.speed = Some(speed),
+        }
+    }
+
+    /// The practice `kept`, with what he chose since.
+    fn over(self, kept: Option<Choice>) -> Choice {
+        let kept = kept.unwrap_or(self.first);
+        Choice {
+            playing: self.playing.unwrap_or(kept.playing),
+            wait: self.wait.unwrap_or(kept.wait),
+            speed: self.speed.unwrap_or(kept.speed),
+        }
+    }
 }
 
 /// A number no other choice has: the same one chosen again is another.
@@ -1505,16 +1563,62 @@ mod tests {
         let id = library.import(&fixture("a-tune.mid")).unwrap().id;
         let other = fs::File::open(&library.root).unwrap();
         other.lock().unwrap();
-        library.give_practice(&id, CHOICE);
+        library.give_whole_practice(&id, CHOICE);
         std::thread::scope(|scope| {
             let failing = scope.spawn(|| library.keep_practice(&id));
             std::thread::sleep(Duration::from_millis(100));
-            library.give_practice(&id, CHOICE);
+            library.give_whole_practice(&id, CHOICE);
             assert!(failing.join().unwrap().is_err());
         });
         other.unlock().unwrap();
         assert!(library.keep_practice(&id).unwrap());
         assert!(metadata(&library, &id).contains("practice"));
+    }
+
+    /// Two windows on one piece: each writes what was chosen in it, and nothing of what it was opened with.
+    #[test]
+    fn a_choice_leaves_what_another_window_chose_since() {
+        use crate::practice::Playing::{Both, Right};
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        let here = Choice {
+            playing: Right,
+            wait: false,
+            speed: 50,
+        };
+        library.set_practice(&id, here).unwrap();
+        // The other window writes the file: this one hears nothing of it.
+        let there = Choice {
+            playing: Both,
+            wait: true,
+            ..here
+        };
+        library.set_practice(&id, there).unwrap();
+        library.give_practice(&id, Chosen::Speed(75), Choice { speed: 75, ..here });
+        let both = Choice { speed: 75, ..there };
+        // Read before it is written, and after.
+        assert_eq!(library.piece(&id).unwrap().practice, Some(both));
+        assert!(library.keep_practice(&id).unwrap());
+        assert_eq!(library.piece(&id).unwrap().practice, Some(both));
+    }
+
+    /// Several choices made before the first is written are all of them written.
+    #[test]
+    fn choices_made_in_a_row_are_written_together_over_a_piece_never_set() {
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        let mut now = Choice::FIRST;
+        for chosen in [Chosen::Wait(true), Chosen::Speed(100)] {
+            now = now.with(chosen);
+            library.give_practice(&id, chosen, now);
+        }
+        library.keep_practice(&id).unwrap();
+        let kept = Choice {
+            wait: true,
+            speed: 100,
+            ..Choice::FIRST
+        };
+        assert_eq!(library.piece(&id).unwrap().practice, Some(kept));
     }
 
     /// Where a piece came from is the new file's to say.

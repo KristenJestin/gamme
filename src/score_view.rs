@@ -5,8 +5,7 @@
 //! It fills its room with the pages, or is a strip ([`ScoreView::set_strip`]): the system played,
 //! whole and in the middle, the view going from one to the next. The notes of the hand the player
 //! leaves are drawn fainter on the pages themselves ([`ScoreView::set_quiet`]). Measures are framed
-//! ([`ScoreView::set_framed`]), or chosen by dragging over them ([`ScoreView::set_choosing`]), which
-//! says [`Bars`].
+//! ([`ScoreView::set_framed`]).
 //!
 //! To learn the notes one by one (`warm_up.rs`) it is read, not played: the note asked in colour, its
 //! column under it ([`Reading`]).
@@ -30,14 +29,13 @@ use std::time::Instant;
 use gpui_design_system::color::{hex, readable};
 use gpui_design_system::theme::target_palette;
 use gpui_design_system::{Palette, Skeleton, Type as _, awaiting, palette, space, typography};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::clock::Spans;
 use crate::flash::{self, Flash, Inks};
 use crate::hand_view::Plan;
 use crate::raster::{self, Sheet};
-use crate::score::{Area, Cursor, Measure, Moment, Placed, Score};
+use crate::score::{Cursor, Measure, Moment, Placed, Score};
 use crate::score_fingers::{Hands, Numbers, Shown};
 use crate::theme;
 use crate::timeline::{BARLINE_MS, Hand, PartHand, Timeline};
@@ -227,26 +225,6 @@ fn half_head(score: &Score) -> f32 {
     wide.get(wide.len() / 2).map_or(0., |wide| wide / 2.)
 }
 
-/// The measures the player chose with the mouse, from the first to the last, both in: their places in
-/// [`Score::measures`], the order of play, from 0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Bars(pub usize, pub usize);
-
-impl EventEmitter<Bars> for ScoreView {}
-
-/// Measures being chosen: the one pressed, and those between it and the mouse.
-#[derive(Clone, Copy)]
-struct Drag {
-    from: usize,
-    bars: (usize, usize),
-}
-
-/// How far a point is from `area`, down the page then across it.
-fn away(area: Area, (x, y): (f32, f32)) -> (f32, f32) {
-    let out = |from: f32, to: f32, at: f32| (from - at).max(at - to).max(0.);
-    (out(area.top, area.bottom, y), out(area.left, area.right, x))
-}
-
 /// How long there is between `stands` and the play of the measures `first` to `last`, in ms: none
 /// while they are played, and some as soon as they are over.
 fn time_away(score: &Score, (first, last): (usize, usize), stands: f64) -> f64 {
@@ -259,36 +237,9 @@ fn time_away(score: &Score, (first, last): (usize, usize), stands: f64) -> f64 {
     }
 }
 
-/// The measure of `page` nearest to `point`, and how far it is; of the times it is played, the one
-/// nearest to `stands`.
-fn nearest_measure(
-    score: &Score,
-    page: usize,
-    point: (f32, f32),
-    stands: f64,
-) -> Option<(usize, (f32, f32))> {
-    let measures = score.measures().iter().enumerate();
-    measures
-        .filter(|(_, measure)| measure.page == page)
-        .map(|(index, measure)| (index, away(measure.area, point)))
-        .min_by(|(a, a_far), (b, b_far)| {
-            let time = |index: usize| time_away(score, (index, index), stands);
-            let down = a_far.0.total_cmp(&b_far.0);
-            down.then(a_far.1.total_cmp(&b_far.1))
-                .then_with(|| time(*a).total_cmp(&time(*b)))
-        })
-}
-
-/// The measure at `point` of `page`, in the page's units, by its place in the order of play: of the
-/// times a repeat plays it, the one nearest to `stands`, in ms. None off the systems.
-pub fn measure_at(score: &Score, page: usize, point: (f32, f32), stands: f64) -> Option<usize> {
-    let (measure, far) = nearest_measure(score, page, point, stands)?;
-    (far == (0., 0.)).then_some(measure)
-}
-
 /// The measures played from one of `a` and `b` to the other, whichever the page has first: a repeat
 /// plays them more than once, and it is the shortest way, then the nearest to `stands`.
-fn measures_between(score: &Score, a: usize, b: usize, stands: f64) -> (usize, usize) {
+pub fn measures_between(score: &Score, a: usize, b: usize, stands: f64) -> (usize, usize) {
     let measures = score.measures();
     let plays = |of: usize| -> Vec<usize> {
         let of = &measures[of];
@@ -330,7 +281,7 @@ fn by_place(a: &Placed, b: &Placed) -> Ordering {
 
 /// What frames the measures `first` to `last` of the order of play: one area a system, more when a
 /// repeat among them leaves out measures between.
-fn frames(score: &Score, (first, last): (usize, usize)) -> Vec<Placed> {
+pub fn frames(score: &Score, (first, last): (usize, usize)) -> Vec<Placed> {
     let measures = score.measures().iter();
     let measures = measures.take(last.saturating_add(1)).skip(first);
     let mut bars: Vec<Placed> = measures
@@ -438,6 +389,8 @@ pub struct ScoreView {
     retired: Vec<Arc<RenderImage>>,
     /// Whether the cursor was brought into view since the score was shown.
     shown: bool,
+    /// Whether the view was still going to the cursor at the last frame: paused there, it goes on to it.
+    on_its_way: bool,
     /// What stands around the score changed: the room it has is known once it is laid out, a frame
     /// later, and the cursor is brought into view again then.
     settling: bool,
@@ -472,9 +425,6 @@ pub struct ScoreView {
     /// The passages framed, but while others are being chosen, and the one played, by its place.
     framed: Vec<(usize, usize)>,
     played: Option<usize>,
-    /// Whether the mouse chooses measures, and those it is choosing.
-    choosing: bool,
-    drag: Option<Drag>,
     /// The height of the view the pages were last fitted to: known once what stands around the
     /// score is laid out, and without a limit until then.
     room: f32,
@@ -513,8 +463,6 @@ impl ScoreView {
             half_head,
             framed: Vec::new(),
             played: None,
-            choosing: false,
-            drag: None,
             zoom: 1.,
             images,
             begun: false,
@@ -522,6 +470,7 @@ impl ScoreView {
             drawing: None,
             retired: Vec::new(),
             shown: false,
+            on_its_way: false,
             settling: false,
             followed: None,
             window: Size::default(),
@@ -658,73 +607,6 @@ impl ScoreView {
     ) {
         (self.framed, self.played) = (bars, played);
         cx.notify();
-    }
-
-    /// Has the mouse choose measures: framed while they are, then said once ([`Bars`]), and framed
-    /// no more unless [`ScoreView::set_framed`] says so.
-    pub fn set_choosing(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.choosing = on;
-        self.drag = None;
-        cx.notify();
-    }
-
-    /// The page nearest to `position` in the window, and where that is on it, in its units.
-    fn point(&self, position: Point<Pixels>, window: &Window) -> Option<(usize, (f32, f32))> {
-        if !self.begun {
-            return None;
-        }
-        let bounds = self.scroll.bounds();
-        let left = (f32::from(bounds.size.width) - self.wide) / 2.;
-        let x = f32::from(position.x - bounds.left()) - left;
-        let y = f32::from(position.y - bounds.top()) + self.scrolled();
-        let layout = self.layout(self.wide, window);
-        let far = |page: &Range<f32>| (page.start - y).max(y - page.end).max(0.);
-        let pages = layout.pages.iter().enumerate();
-        let (page, at) = pages.min_by(|a, b| far(a.1).total_cmp(&far(b.1)))?;
-        let k = self.score.page_size(page).0 / self.wide;
-        Some((page, (x * k, (y - at.start) * k)))
-    }
-
-    /// Where the piece stands, as the score counts.
-    fn stands(&self) -> f64 {
-        read_at(&self.score, self.playhead.position())
-    }
-
-    /// Chooses the measure under the mouse, if there is one.
-    fn press(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
-        let Some((page, point)) = self.point(position, window) else {
-            return;
-        };
-        self.drag = measure_at(&self.score, page, point, self.stands()).map(|from| Drag {
-            from,
-            bars: (from, from),
-        });
-        cx.notify();
-    }
-
-    /// Chooses the measures from the one pressed to the nearest to the mouse.
-    fn stretch(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
-        let Some(drag) = self.drag else {
-            return;
-        };
-        if event.pressed_button != Some(MouseButton::Left) {
-            // Let go where the window did not hear of it.
-            self.drag = None;
-        } else if let Some((page, point)) = self.point(event.position, window)
-            && let Some((to, _)) = nearest_measure(&self.score, page, point, self.stands())
-        {
-            let bars = measures_between(&self.score, drag.from, to, self.stands());
-            self.drag = Some(Drag { bars, ..drag });
-        }
-        cx.notify();
-    }
-
-    /// Says the measures chosen.
-    fn let_go(&mut self, cx: &mut Context<Self>) {
-        if let Some(Drag { bars, .. }) = self.drag.take() {
-            cx.emit(Bars(bars.0, bars.1));
-            cx.notify();
-        }
     }
 
     /// Has the score read rather than played, or played again. What is read is brought into view
@@ -869,7 +751,7 @@ impl ScoreView {
     /// Whether the cursor is in view for good: no frame is asked for to bring it there.
     #[cfg(test)]
     pub fn rests(&self) -> bool {
-        self.shown && !self.settling
+        self.shown && !self.settling && !self.on_its_way
     }
 
     /// The judgements showing at `now`, each with the head of its note.
@@ -1333,18 +1215,21 @@ impl ScoreView {
         });
         let layout = self.layout(page_width, window);
         self.stay(&layout, page_width, window);
+        // Unless the player scrolled it elsewhere.
+        self.on_its_way &= (self.scrolled() - self.placed).abs() < 1.;
         if let Some(cursor) = cursor
             && self.begun
-            && (self.playhead.moving() || !self.shown)
+            && (self.playhead.moving() || !self.shown || self.on_its_way)
         {
             // The first jump is tried again until it lands: what stands around the score may still
             // change its room, and an offset beyond it is cut short.
             let there = self.follow(cursor, &layout, !self.shown);
             self.shown |= there;
+            self.on_its_way = !there;
             if std::mem::take(&mut self.settling) {
                 self.shown = false;
             }
-            if !self.shown {
+            if !self.shown || self.on_its_way {
                 window.request_animation_frame();
             }
         }
@@ -1357,20 +1242,13 @@ impl ScoreView {
             return Vec::new();
         }
         let seen = self.seen(&layout);
-        let dragged = self.drag.map(|drag| [drag.bars]);
-        let passages = dragged.as_ref().map_or(&self.framed[..], |bars| &bars[..]);
-        let played = if dragged.is_some() {
-            Some(0)
-        } else {
-            self.played
-        };
         // A bar a repeat plays again is framed once, as it is played when it is.
         let mut framed: Vec<(Placed, bool)> = Vec::new();
-        for (at, &bars) in passages.iter().enumerate() {
+        for (at, &bars) in self.framed.iter().enumerate() {
             for mut frame in frames(&score, bars) {
                 let a = &mut frame.area;
                 (a.top, a.bottom) = self.span(frame.page, (a.top, a.bottom));
-                let now = played == Some(at);
+                let now = self.played == Some(at);
                 let same = |it: &&mut (Placed, bool)| it.0 == frame;
                 match framed.iter_mut().find(same) {
                     Some(known) => known.1 |= now,
@@ -1379,7 +1257,7 @@ impl ScoreView {
             }
         }
         // A strip is the system played alone, unless the player looks elsewhere in the pages.
-        let there = (self.scrolled() - self.placed).abs() < 1. && self.drag.is_none();
+        let there = (self.scrolled() - self.placed).abs() < 1.;
         let alone = cursor.filter(|_| self.strip && there);
         // Past the fingers the next system may be nearer still.
         let beyond = self.fingers_on().map_or(0., |fingers| fingers.beyond());
@@ -1647,27 +1525,6 @@ impl Render for ScoreView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .when(self.choosing, |score| {
-                score
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            this.press(event.position, window, cx);
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                        this.stretch(event, window, cx);
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseUpEvent, _, cx| this.let_go(cx)),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseUpEvent, _, cx| this.let_go(cx)),
-                    )
-            })
             .child(awaiting("score-pages", pending, skeleton, content))
             .test_support()
     }
@@ -1682,7 +1539,7 @@ pub fn timing(what: std::fmt::Arguments) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::rc::Rc;
     use std::sync::{Arc, OnceLock};
     use std::time::Duration;
@@ -1692,14 +1549,14 @@ mod tests {
     use gpui_design_system::{Identity, Theme};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, ParentElement as _,
-        Pixels, Point, Render, RenderImage, Rgba, Styled as _, TestAppContext, VisualTestContext,
-        Window, div, point, px, size,
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
+        RenderImage, Rgba, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
+        size,
     };
 
     use super::{
-        ABOVE_SYSTEM, Bars, CURSOR_OVER, CURSOR_WIDE, FRAME_OVER, Lit, LitInk, Playhead, Reading,
-        ScoreView, frames, measure_at, measures_between, quiet_staves, read_at,
+        ABOVE_SYSTEM, CURSOR_OVER, CURSOR_WIDE, FRAME_OVER, Lit, LitInk, Playhead, Reading,
+        ScoreView, frames, measures_between, quiet_staves, read_at,
     };
     use crate::clock::Spans;
     use crate::engraver::Engraver;
@@ -2269,6 +2126,47 @@ mod tests {
         assert!(!is_drawn(&view, score.pages().len() - 1, cx));
         head.moving.set(false);
         never_blank(&view, "paused", cx);
+    }
+
+    /// Sent back to its start as it plays, the pages on the way all drawn, then paused at the next frame.
+    fn paused_on_the_way<'a>(
+        head: &Sent,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ScoreView>, &'a mut VisualTestContext) {
+        let (view, score, cx) = shown(Arc::new(engraved(long_song(100))), head, cx);
+        head.at.set(score.duration() - 1.);
+        settle(cx);
+        let far = view.read_with(cx, |view, _| view.scrolled());
+        assert!(far > 1_100., "the score is short: {far}");
+        head.moving.set(true);
+        head.at.set(0.);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        head.moving.set(false);
+        let way = view.read_with(cx, |view, _| view.scrolled());
+        assert!(way > 0. && way < far, "it is on its way: {way} of {far}");
+        (view, cx)
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_paused_as_the_view_goes_to_its_cursor_still_shows_it(cx: &mut TestAppContext) {
+        let head = Sent::default();
+        let (view, cx) = paused_on_the_way(&head, cx);
+        never_blank(&view, "paused on the way", cx);
+        settle(cx);
+        assert!(view.read_with(cx, |view, _| view.rests()), "it goes on");
+    }
+
+    #[gpui_kit::test]
+    fn a_view_scrolled_by_the_player_on_its_way_is_left_there(cx: &mut TestAppContext) {
+        let head = Sent::default();
+        let (view, cx) = paused_on_the_way(&head, cx);
+        view.update(cx, |view, cx| {
+            view.scroll.set_offset(point(px(0.), px(-900.)));
+            cx.notify();
+        });
+        settle(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.scrolled()), 900.);
     }
 
     /// As Rework does: once each part was played, nothing is drawn any more.
@@ -2871,19 +2769,6 @@ mod tests {
     }
 
     #[test]
-    fn a_point_of_the_page_is_in_the_measure_played_nearest() {
-        let (score, _) = exercise();
-        let measures = score.measures();
-        for (index, measure) in measures.iter().enumerate() {
-            let a = measure.area;
-            let middle = ((a.left + a.right) / 2., (a.top + a.bottom) / 2.);
-            let found = measure_at(&score, measure.page, middle, measure.at);
-            assert_eq!(found, Some(index));
-        }
-        assert_eq!(measure_at(&score, 0, (0., 0.), 0.), None);
-    }
-
-    #[test]
     fn the_measures_between_two_are_those_of_one_time_through_a_repeat() {
         let (score, _) = exercise();
         let at = |index: usize| score.measures()[index].at;
@@ -2895,77 +2780,6 @@ mod tests {
         // Past the repeat, its second time leads there.
         assert_eq!(measures_between(&score, 0, 17, at(0)), (8, 17));
         assert_eq!(measures_between(&score, 2, 2, at(0)), (2, 2));
-    }
-
-    /// The middle of the measure at `index` in the window.
-    fn spot(score: &Score, index: usize, cx: &mut VisualTestContext) -> Point<Pixels> {
-        let measure = &score.measures()[index];
-        let page = cx.update(|window, _| window.find(("score-page", measure.page)).bounds());
-        let k = f32::from(page.size.width) / score.page_size(measure.page).0;
-        let a = measure.area;
-        let (x, y) = ((a.left + a.right) / 2. * k, (a.top + a.bottom) / 2. * k);
-        page.origin + point(px(x), px(y))
-    }
-
-    /// What the view says is chosen from now on.
-    fn heard(view: &Entity<ScoreView>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<Bars>>> {
-        let heard = Rc::new(RefCell::new(Vec::new()));
-        let said = heard.clone();
-        cx.update(|_, cx| {
-            cx.subscribe(view, move |_, bars: &Bars, _| said.borrow_mut().push(*bars))
-                .detach();
-        });
-        heard
-    }
-
-    #[gpui_kit::test]
-    fn measures_are_chosen_by_a_drag_either_way_or_a_click(cx: &mut TestAppContext) {
-        let (score, _) = exercise();
-        let next = next_system(&score);
-        let (view, _, cx) = shown(score.clone(), &Sent::default(), cx);
-        let heard = heard(&view, cx);
-        view.update(cx, |view, cx| view.set_choosing(true, cx));
-        settle(cx);
-        let none = Modifiers::default();
-        for (from, to) in [(1, 2), (2, 1), (1, next), (next, 1)] {
-            let (start, end) = (spot(&score, from, cx), spot(&score, to, cx));
-            let chosen = measures_between(&score, from, to, 0.);
-            assert!(chosen.0 < chosen.1);
-            cx.simulate_mouse_down(start, MouseButton::Left, none);
-            cx.simulate_mouse_move(end, MouseButton::Left, none);
-            settle(cx);
-            assert_eq!(framed(cx), frames(&score, chosen).len(), "framed meanwhile");
-            assert!(heard.borrow().is_empty(), "not let go yet");
-            cx.simulate_mouse_up(end, MouseButton::Left, none);
-            assert_eq!(heard.take(), [Bars(chosen.0, chosen.1)]);
-        }
-        let place = spot(&score, 2, cx);
-        cx.simulate_click(place, none);
-        assert_eq!(heard.take(), [Bars(2, 2)]);
-        settle(cx);
-        assert_eq!(framed(cx), 0, "it is the listener's to frame");
-    }
-
-    #[gpui_kit::test]
-    fn nothing_is_chosen_while_choosing_is_off(cx: &mut TestAppContext) {
-        let (score, _) = exercise();
-        let (view, _, cx) = shown(score.clone(), &Sent::default(), cx);
-        let heard = heard(&view, cx);
-        let (start, end) = (spot(&score, 1, cx), spot(&score, 2, cx));
-        let none = Modifiers::default();
-        // Off from the start, then put off midway.
-        for on in [false, true] {
-            view.update(cx, |view, cx| view.set_choosing(on, cx));
-            settle(cx);
-            cx.simulate_mouse_down(start, MouseButton::Left, none);
-            cx.simulate_mouse_move(end, MouseButton::Left, none);
-            view.update(cx, |view, cx| view.set_choosing(false, cx));
-            settle(cx);
-            cx.simulate_mouse_up(end, MouseButton::Left, none);
-            settle(cx);
-            assert_eq!(framed(cx), 0);
-            assert!(heard.borrow().is_empty());
-        }
     }
 
     /// The clock is sent to where the notes start each measure, which the timemap rounds apart.

@@ -43,6 +43,10 @@
 //!   use, and again in the rare case a write began meanwhile, never waiting for one: past a
 //!   bound of tries, the last loop it read whole.
 //!
+//! A piece started may be given a while before its first note ([`Clock::set_lead`]): the position stands
+//! where it is until that time is over, and nobody reads one before it. What is left of it belongs to one
+//! pass of the position, so a seek takes it away. It is time of the piece: slower, it takes longer.
+//!
 //! The one that moves the clock asks first where a step goes ([`Clock::step`]), plays what it
 //! goes through, then commits it ([`Clock::commit`]): what is played and where the clock goes
 //! are the same, even when the window releases a chord in between.
@@ -174,6 +178,14 @@ fn sent(state: u64, target: u64) -> u64 {
     // already (struck just before the seam); a seek is never that pass.
     let seeks = seeks_of(state).wrapping_add(2) & SEEKS_MASK;
     state & (AUDIO_DRIVES | PLAYING) | seeks << POSITION_BITS | target
+}
+
+/// No place in a piece ([`Shared::led_from`]).
+const NOWHERE: u64 = u64::MAX;
+
+/// `us` left before the piece starts, in the pass `seeks`, as [`Shared::lead`] has it.
+fn led(seeks: u64, us: u64) -> u64 {
+    (seeks & SEEKS_MASK) << POSITION_BITS | us.min(POSITION_MASK)
 }
 
 /// How far the position read by the window runs ahead of the last one the audio thread
@@ -344,7 +356,9 @@ pub struct Step {
     /// Past the end of a span of the loop (`to_us`), what it goes through from the next one's
     /// start.
     pub wrapped: Option<(u64, u64)>,
-    /// How much of the time asked it covers: less when a chord owed holds it.
+    /// How much of the time asked went by before that, the piece not started yet ([`Clock::set_lead`]).
+    pub lead_us: u64,
+    /// How much of the time asked it covers, `lead_us` included: less when a chord owed holds it.
     pub moved_us: u64,
     /// The counter of seeks once it is committed (one more when it wraps).
     pub seeks: u32,
@@ -364,6 +378,9 @@ pub struct Placed {
     pub seeks: u32,
     /// Where the piece stood, in ms of its own tempo.
     pub ms: f64,
+    /// How long before that it was still, in ms of the piece, when it had not started yet
+    /// ([`Clock::set_lead`]); 0 once it has. An instant before the start says so however late it is read.
+    pub lead_ms: f64,
     /// The position published last it was read from, in ms. Never at the end of a span of the
     /// loop, where `ms` may stand, held there until the wrap: which span the clock plays is read
     /// from it.
@@ -376,6 +393,8 @@ pub struct Snapshot {
     /// How many seeks happened so far (wrapping): a change means the position jumped.
     pub seeks: u32,
     pub position_us: u64,
+    /// How long the position stands there before it moves on, in µs of the piece ([`Clock::set_lead`]).
+    pub lead_us: u64,
     pub playing: bool,
     pub speed: Speed,
 }
@@ -390,6 +409,11 @@ struct Shared {
     /// The end the window last sent the position away from: its counter of seeks plus one, 0 for
     /// none. The window's alone.
     end_left: AtomicU32,
+    /// What is left of the time before the piece starts ([`Clock::set_lead`]), in µs below, as the
+    /// position is; the counter of seeks it is of above.
+    lead: AtomicU64,
+    /// Where the piece starts after it, in µs; [`NOWHERE`] when there was none.
+    led_from: AtomicU64,
     speed: AtomicU32,
     end_us: u64,
     /// Where each measure starts, in µs, in the order of play; the first is 0.
@@ -452,6 +476,8 @@ impl Clock {
         let clock = Self(Arc::new(Shared {
             state: AtomicU64::new(0),
             end_left: AtomicU32::new(0),
+            lead: AtomicU64::new(0),
+            led_from: AtomicU64::new(NOWHERE),
             speed: AtomicU32::new(Speed::FULL.percent()),
             end_us,
             measures: measures.into(),
@@ -527,6 +553,35 @@ impl Clock {
         self.0.state.fetch_and(!PLAYING, AcqRel);
     }
 
+    /// Played from here, the position moves on `ms` later, in ms of the piece. Paused meanwhile, it goes on
+    /// with what is left of it. The window's, while the clock is paused; a wait takes it away.
+    pub fn set_lead(&self, ms: f64) {
+        let state = self.0.state.load(Acquire);
+        let from = if ms > 0. {
+            state & POSITION_MASK
+        } else {
+            NOWHERE
+        };
+        self.0.led_from.store(from, Release);
+        self.0.lead.store(led(seeks_of(state), micros(ms)), Release);
+    }
+
+    /// Where the piece started in the pass at `state`, in ms, when it did some time after it was played.
+    fn led_from_ms(&self, state: u64) -> Option<f64> {
+        let led = seeks_of(self.0.lead.load(Acquire)) == seeks_of(state);
+        let from = self.0.led_from.load(Acquire);
+        (led && from != NOWHERE).then_some(from as f64 / 1e3)
+    }
+
+    /// What is left of it at `state`.
+    fn lead_us(&self, state: u64) -> u64 {
+        let lead = self.0.lead.load(Acquire);
+        match seeks_of(lead) == seeks_of(state) {
+            true => lead & POSITION_MASK,
+            false => 0,
+        }
+    }
+
     pub fn playing(&self) -> bool {
         self.0.state.load(Acquire) & PLAYING != 0
     }
@@ -590,6 +645,10 @@ impl Clock {
     pub fn set_wait(&self, wait: Wait) {
         let index = Wait::ALL.iter().position(|&w| w == wait).unwrap_or(0);
         self.0.wait.store(index as u8, Release);
+        // The first chord is waited for as long as it takes.
+        if wait != Wait::Off {
+            self.set_lead(0.);
+        }
     }
 
     /// The player's chords start there from now on, as [`Marks::gates_ms`] has them, among the
@@ -805,10 +864,11 @@ impl Clock {
         let shared = &self.0;
         // The audio thread writes the position, then its stamp: read the stamp on both sides of
         // the position, and again if it moved (a few tries, then the last read does).
-        let (mut position, mut stamp, mut speed) = (0, 0, Speed::FULL.percent());
+        let (mut position, mut lead, mut stamp, mut speed) = (0, 0, 0, Speed::FULL.percent());
         for _ in 0..4 {
             let before = shared.stamp_ns.load(Acquire);
-            position = shared.state.load(Acquire) & POSITION_MASK;
+            let state = shared.state.load(Acquire);
+            (position, lead) = (state & POSITION_MASK, self.lead_us(state));
             speed = shared.stamp_speed.load(Relaxed);
             stamp = shared.stamp_ns.load(Acquire);
             if before == stamp {
@@ -821,7 +881,8 @@ impl Clock {
                 .now_ns()
                 .saturating_sub(stamp)
                 .min(EXTRAPOLATION_LIMIT_NS);
-            ms += ahead as f64 / 1e6 * Speed::new(speed).factor();
+            let ahead = ahead as f64 / 1e6 * Speed::new(speed).factor();
+            ms += (ahead - lead as f64 / 1e3).max(0.);
             // Never past what stops the position: a chord owed, the end of the loop.
             let seeks = seeks_of(shared.state.load(Acquire)) as u32;
             let limit = self.limit_us(position, &self.loop_us());
@@ -849,9 +910,11 @@ impl Clock {
     pub fn placed_at(&self, at: Instant) -> Placed {
         let shared = &self.0;
         let (mut state, mut stamp, mut speed, mut set) = (0, 0, Speed::FULL.percent(), 0);
+        let mut lead = 0;
         for _ in 0..4 {
             let before = shared.stamp_ns.load(Acquire);
             state = shared.state.load(Acquire);
+            lead = self.lead_us(state);
             speed = shared.stamp_speed.load(Relaxed);
             set = shared.set_ns.load(Acquire);
             stamp = shared.stamp_ns.load(Acquire);
@@ -862,6 +925,7 @@ impl Clock {
         let seeks = seeks_of(state) as u32;
         let position = state & POSITION_MASK;
         let mut ms = position as f64 / 1e3;
+        let mut lead_ms = lead as f64 / 1e3;
         if self.playing() && position < shared.end_us {
             let at_ns = match at.checked_duration_since(shared.origin) {
                 Some(since) => since.as_nanos().min(i64::MAX as u128) as i64,
@@ -878,7 +942,13 @@ impl Clock {
             let ahead_ns = (at_ns - stamp)
                 .min(EXTRAPOLATION_LIMIT_NS as i64)
                 .max(set.min(stamp) - stamp);
-            ms = (ms + ahead_ns as f64 / 1e6 * Speed::new(speed).factor()).max(0.);
+            let ahead = ahead_ns as f64 / 1e6 * Speed::new(speed).factor();
+            // Before it started, it stood where it starts.
+            let there = ms + ahead - lead_ms;
+            (ms, lead_ms) = match self.led_from_ms(state) {
+                Some(from) if there < from => (from, from - there),
+                _ => (there.max(0.), 0.),
+            };
             let limit = self.limit_us(position, &self.loop_us());
             let stop = self.hold_us(position, limit, seeks).unwrap_or(limit);
             ms = ms.min(stop as f64 / 1e3);
@@ -886,6 +956,7 @@ impl Clock {
         Placed {
             seeks,
             ms: ms.min(shared.end_us as f64 / 1e3),
+            lead_ms,
             published_ms: position as f64 / 1e3,
         }
     }
@@ -902,6 +973,7 @@ impl Clock {
         Snapshot {
             seeks: seeks_of(state) as u32,
             position_us: state & POSITION_MASK,
+            lead_us: self.lead_us(state),
             playing: state & PLAYING != 0,
             speed: self.speed(),
         }
@@ -925,10 +997,13 @@ impl Clock {
 
     /// Where moving on by `us` of the piece's own tempo (already scaled by the speed) from
     /// `from` goes: no further than the chord owed next, nor than the end of the piece; past the
-    /// end of a span of the loop, on from the start of the next (the first after the last).
+    /// end of a span of the loop, on from the start of the next (the first after the last). What is left
+    /// before the piece starts goes first.
     /// Nothing moves until it is committed. No lock, no allocation.
     pub fn step(&self, from: &Snapshot, us: u64) -> Step {
         let position = from.position_us;
+        let lead = from.lead_us.min(us);
+        let us = us - lead;
         let looped = self.loop_us();
         let limit = self.limit_us(position, &looped);
         let target = position.saturating_add(us);
@@ -956,7 +1031,8 @@ impl Clock {
                     from_us: position,
                     to_us: limit,
                     wrapped: Some((start, to)),
-                    moved_us: (limit - position) + (to - start),
+                    lead_us: lead,
+                    moved_us: lead + (limit - position) + (to - start),
                     seeks: pass,
                 }
             }
@@ -966,7 +1042,8 @@ impl Clock {
                     from_us: position,
                     to_us: to,
                     wrapped: None,
-                    moved_us: to.saturating_sub(position),
+                    lead_us: lead,
+                    moved_us: lead + to.saturating_sub(position),
                     seeks: from.seeks,
                 }
             }
@@ -1013,6 +1090,16 @@ impl Clock {
         });
         if moved.is_err() {
             return false;
+        }
+        if step.lead_us > 0 {
+            // After the position, which the window never reads back. Set anew meanwhile, it is another one. An
+            // output that takes the clock over from the wall clock between the two reads what was left
+            // before: its first step is not taken off, and the piece starts that much later, once. Written
+            // first, it would be taken off by a step that moves nothing instead.
+            let left = from.lead_us - step.lead_us;
+            let seeks = u64::from(from.seeks);
+            let (before, after) = (led(seeks, from.lead_us), led(seeks, left));
+            let _ = self.0.lead.compare_exchange(before, after, AcqRel, Acquire);
         }
         #[cfg(test)]
         tests::meanwhile();
@@ -1061,6 +1148,107 @@ mod tests {
 
     fn seconds(s: f64) -> Duration {
         Duration::from_secs_f64(s)
+    }
+
+    /// Where the piece stands, and how long before that it still is.
+    fn stands(clock: &Clock) -> (f64, f64) {
+        let placed = clock.placed_at(clock.now());
+        assert_eq!(placed.ms, clock.position_ms());
+        (placed.ms, placed.lead_ms)
+    }
+
+    #[test]
+    fn what_comes_before_the_first_note_is_over_before_the_piece_moves() {
+        let clock = Clock::new(10_000.);
+        clock.hold_time();
+        clock.seek_ms(2_000.);
+        clock.set_lead(1_000.);
+        assert_eq!(stands(&clock), (2_000., 1_000.));
+        clock.play();
+        clock.tick(seconds(0.4));
+        assert_eq!(stands(&clock), (2_000., 600.));
+        // Read ahead of the last buffer, it is closer, and the position is the same.
+        let ahead = clock.placed_at(clock.now() + Duration::from_millis(50));
+        assert_eq!((ahead.ms, ahead.lead_ms), (2_000., 550.));
+        // Paused, what is left is still to come.
+        clock.pause();
+        clock.play();
+        assert_eq!(stands(&clock), (2_000., 600.));
+        // The step that ends it moves the piece by the rest.
+        let step = clock.step(&clock.snapshot(), 700_000);
+        assert_eq!((step.from_us, step.to_us), (2_000_000, 2_100_000));
+        assert_eq!((step.lead_us, step.moved_us), (600_000, 700_000));
+        clock.tick(seconds(0.7));
+        assert_eq!(stands(&clock), (2_100., 0.));
+        clock.tick(seconds(0.1));
+        assert_eq!(stands(&clock), (2_200., 0.));
+    }
+
+    /// Read once the piece has started, however late: a key struck before is still that much early, at the
+    /// start of the piece or of a bar of it, and never in the bar before.
+    #[test]
+    fn an_instant_before_the_start_is_told_so_once_the_piece_plays() {
+        for from in [0., 2_000.] {
+            let clock = Clock::new(10_000.);
+            clock.seek_ms(from);
+            clock.set_lead(1_000.);
+            clock.play();
+            clock.tick(seconds(1.2));
+            // The last buffer came a second after the clock was made, and the play as it was.
+            clock.0.set_ns.store(0, Release);
+            clock.0.stamp_ns.store(1_000_000_000, Release);
+            for (back, ms, lead_ms) in [(100, 100., 0.), (260, 0., 60.), (700, 0., 500.)] {
+                let at = clock.0.origin + Duration::from_millis(1_000 - back);
+                let placed = clock.placed_at(at);
+                let near = |got: f64, want: f64| (got - want).abs() < 1e-6;
+                assert!(
+                    near(placed.ms, from + ms) && near(placed.lead_ms, lead_ms),
+                    "{back} ms back from {from}: {placed:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_seek_or_a_wait_leaves_nothing_before_the_piece_moves() {
+        let ways: [fn(&Clock); 3] = [
+            |clock| clock.seek_ms(0.),
+            |clock| clock.set_wait(Wait::Right),
+            |clock| {
+                clock.set_wait(Wait::Right);
+                clock.set_wait(Wait::Off);
+            },
+        ];
+        for (at, away) in ways.into_iter().enumerate() {
+            let clock = Clock::new(10_000.);
+            clock.hold_time();
+            clock.set_lead(1_000.);
+            clock.play();
+            clock.tick(seconds(0.4));
+            // A buffer rendered meanwhile brings none of it back.
+            let before = clock.snapshot();
+            away(&clock);
+            clock.advance(&before, 100_000);
+            assert_eq!(clock.snapshot().lead_us, 0, "{at}");
+            clock.tick(seconds(0.5));
+            assert_eq!(stands(&clock), (500., 0.), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_loop_comes_round_with_nothing_before_its_first_note() {
+        let marks = Marks {
+            measures_ms: vec![0., 1_000.],
+            ..Marks::default()
+        };
+        let clock = Clock::with_marks(2_000., &marks);
+        clock.hold_time();
+        clock.set_loop(Some((0, 0)));
+        clock.set_lead(500.);
+        clock.play();
+        // One step, through all of it.
+        clock.tick(seconds(1.7));
+        assert_eq!(stands(&clock), (200., 0.));
     }
 
     /// "Next measure", A and B all read the measure the clock stands in: sent to one, it is in

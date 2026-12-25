@@ -13,7 +13,6 @@ use crate::piano_here;
 use crate::play_parts::{Choices, One, PlayButton, hand_mark, narrow};
 use crate::practice::Playing;
 pub use crate::practice::SPEEDS;
-use crate::repeat::Goal;
 use crate::strip::{self, Stand};
 
 /// What the screen's controls ask.
@@ -35,17 +34,6 @@ pub enum Act {
     Wait,
     /// Bars to repeat are to be chosen, or those repeated changed.
     Bars,
-    Repeat(Edit),
-}
-
-/// A change of what he repeats, a bar said by its place in the order of play.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Edit {
-    /// A bar added, or taken out when it is in.
-    Bar(usize),
-    /// The music of a bar is shown, nothing changed.
-    Look(usize),
-    Until(Goal),
 }
 
 /// What opens over the piece, one at a time.
@@ -56,10 +44,6 @@ pub enum Panel {
     /// What the exercise is, why, and when it is done.
     Why,
     More,
-    /// The bars to repeat, by their numbers.
-    Bars,
-    /// How many rounds.
-    Rounds,
 }
 
 pub type OnAct = Rc<dyn Fn(Act, &mut Window, &mut App)>;
@@ -117,19 +101,21 @@ const WORDY: Pixels = px(1_180.);
 
 /// The top of the screen.
 pub struct Top {
+    /// What the way back asks.
+    pub to: Act,
     /// Where the way back goes, and as its tooltip says it.
-    pub back: (&'static str, &'static str),
+    pub back: (&'static str, String),
     pub title: SharedString,
 }
 
 pub fn top(top: Top, on: &OnAct, window: &mut Window, cx: &mut App) -> AnyElement {
     let (p, air) = (palette(cx), Air::of(window));
     let back = {
-        let go = asks(on, Act::Back);
+        let go = asks(on, top.to);
         let (label, whole) = top.back;
         Button::quiet("play-back", label)
             .leading(Icon::Previous)
-            .tooltip(format!("{whole} (Escape)"))
+            .tooltip(whole)
             .on_click(move |_, window, cx| go(window, cx))
     };
     let title = div()

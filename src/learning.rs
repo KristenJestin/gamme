@@ -30,7 +30,7 @@ use crate::progress::Store;
 use crate::run_end::measure_name;
 use crate::score::Score;
 use crate::score_process::{Fault, Left};
-use crate::timeline::{Hand, Part, PartHand, Timeline};
+use crate::timeline::{Part, PartHand, Timeline};
 
 /// The file of the piece a new player starts with, Gamme's own first one: its bars are drawn before it
 /// is downloaded. It is the one the list of `pieces/` names, held to its sum.
@@ -297,12 +297,11 @@ impl Read {
             true => timeline.measure_count(),
             false => self.names.iter().collect::<BTreeSet<_>>().len(),
         };
-        let notes = timeline.notes();
         Some(Standing {
             learnt: parts.iter().filter(|&&at| climbs[at].learnt()).count(),
             parts: parts.len(),
             count,
-            hands: [Hand::Right, Hand::Left].map(|hand| notes.iter().any(|note| note.hand == hand)),
+            hands: timeline.hands_with_notes(),
             rows: timeline.parts().to_vec(),
             next,
             bars: excerpt,

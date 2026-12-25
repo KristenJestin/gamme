@@ -152,21 +152,44 @@ fn playing_or_listen<'de, D: serde::Deserializer<'de>>(read: D) -> Result<Playin
     Ok(Playing::deserialize(value).unwrap_or_default())
 }
 
+/// One thing the player chose of how a piece is played: the rest is as it was, and may be another
+/// window's to change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Playing(Playing),
+    Wait(bool),
+    /// In percent.
+    Speed(u32),
+}
+
 impl Choice {
+    /// How a piece never chosen for is: its right hand, slowly, the music not waiting.
+    pub const FIRST: Choice = Choice {
+        playing: Playing::Right,
+        wait: false,
+        speed: SLOW,
+    };
+
     /// How a piece whose hands have notes as `has` says, right and left, is played, `kept` with it or not:
-    /// one never chosen for is played with the right hand, or with its only one, as is a hand chosen
-    /// that has no note any more.
+    /// with the hands chosen, or with its only one. What is kept stays what was chosen: the other hand may
+    /// have notes again.
     pub fn of(kept: Option<Self>, has: [bool; 2]) -> Self {
-        let wanted = kept.map_or(Playing::Right, |kept| kept.playing);
-        let playing = match (wanted, has) {
+        let kept = kept.unwrap_or(Self::FIRST);
+        let playing = match (kept.playing, has) {
             (Playing::Listen, _) => Playing::Listen,
             (_, [false, true]) => Playing::Left,
             (_, [true, false]) => Playing::Right,
             (wanted, _) => wanted,
         };
-        Self {
-            playing,
-            ..kept.unwrap_or_default()
+        Self { playing, ..kept }
+    }
+
+    /// The same, `chosen` since.
+    pub fn with(self, chosen: Chosen) -> Self {
+        match chosen {
+            Chosen::Playing(playing) => Self { playing, ..self },
+            Chosen::Wait(wait) => Self { wait, ..self },
+            Chosen::Speed(speed) => Self { speed, ..self },
         }
     }
 
@@ -400,17 +423,12 @@ impl Practice {
         self.repeat = repeat;
     }
 
-    /// The parts of `player`'s piece were given to other hands: its chords are others, the choice,
-    /// the loop and the keyboard the same. The ladder leads no more, the player's own speed is
-    /// back: it opens again where the player now stands. An exercise is over.
-    pub fn hands_given(&mut self, player: &Player) {
-        self.hearing = false;
-        self.leave_exercise(player);
-        if self.led.take().is_some() {
-            player.set_speed(self.choice.speed);
-        }
+    /// The parts of `player`'s piece were given to other hands: its chords are others, the loop and the
+    /// keyboard the same. The ladder leads no more, and what was lent to him is given back
+    /// ([`Practice::give_back`]): it opens again where the player now stands.
+    pub fn hands_given(&mut self, own: Choice, player: &Player) {
         self.waiter = Waiter::new(player.chords.clone());
-        self.apply(player);
+        self.give_back(own, player);
     }
 
     /// The player's own choice, whatever the ladder plays.
@@ -480,14 +498,21 @@ impl Practice {
         self.apply(player);
     }
 
-    /// The whole piece, set as `own`: what the guide, an exercise or the hard bars lent him is given back, and
-    /// what he repeated is over. The clock is not moved.
-    pub fn whole(&mut self, own: Choice, player: &Player) {
-        (self.led, self.rework) = (None, None);
-        (self.heard, self.hearing) = (None, false);
-        self.hold(None);
+    /// The hands, the wait and the speed are `own` again: whatever the guide, an exercise, the hard bars or
+    /// what he was given to hear lent him. The one way out of them all. The bars that go round are those he
+    /// repeated, or an exercise's. The clock is not moved.
+    pub fn give_back(&mut self, own: Choice, player: &Player) {
+        self.leave_exercise(player);
+        (self.led, self.heard, self.hearing) = (None, None, false);
         self.choice = own;
         self.set_speed(own.speed, player);
+        self.apply(player);
+    }
+
+    /// The whole piece, set as `own` ([`Practice::give_back`]): what he repeated is over too.
+    pub fn whole(&mut self, own: Choice, player: &Player) {
+        self.give_back(own, player);
+        self.hold(None);
         self.apply(player);
     }
 
