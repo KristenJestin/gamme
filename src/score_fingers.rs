@@ -290,7 +290,7 @@ impl Ink {
         let [right, bottom] = [area.right, area.bottom].map(|at| (at * self.scale).ceil());
         let within =
             left >= 0. && top >= 0. && right <= self.wide as f32 && bottom <= self.high as f32;
-        within.then(|| (left as usize..right as usize, top as usize..bottom as usize))
+        within.then_some((left as usize..right as usize, top as usize..bottom as usize))
     }
 
     fn is_free(&self, area: Area) -> bool {
