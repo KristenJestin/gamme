@@ -45,6 +45,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
@@ -52,6 +53,7 @@ use gpui_kit::*;
 use crate::clock::{Clock, Spans, Wait, one_wrap};
 use crate::coach::Drive;
 use crate::daily;
+use crate::events::{Bars, What};
 use crate::flash::{self, Flashes};
 use crate::hold::{self, Holds};
 use crate::judge::{Grade, Judgement, Live, PlayedBy};
@@ -174,8 +176,8 @@ pub fn unwritten(cx: &App) -> Vec<async_channel::Receiver<()>> {
 }
 
 /// A run ended and its end was made: said once, for the play screen to keep it with the piece
-/// (`progress.rs`), as the recorder says it.
-pub struct Ended(pub Summary, pub sessions::Over);
+/// (`progress.rs`), as the recorder says it, and to be announced.
+pub struct Ended(pub Summary, pub sessions::Over, pub What);
 
 impl EventEmitter<Choice> for Transport {}
 impl EventEmitter<Ended> for Transport {}
@@ -327,6 +329,34 @@ impl Transport {
             }
             Err(error) => eprintln!("gamme: what is played is not recorded: {error}"),
         }
+    }
+
+    /// [`Recorder::written`]; none when nothing is recorded.
+    pub fn session(&self) -> Option<Receiver<String>> {
+        self.recorder.as_ref().map(Recorder::written)
+    }
+
+    /// The run judged now, as it is announced once it ends with the measure `last`; from `first`, or
+    /// the first measure judged.
+    fn announced(&self, first: Option<usize>, last: usize) -> Option<What> {
+        let run = self.judge.as_ref()?.run();
+        let said = run.judgements().iter();
+        let first = first.or_else(|| said.clone().map(|one| one.measure as usize).min())?;
+        let speeds = said.map(|one| (one.speed * 100.).round() as u32);
+        Some(What::RunEnded {
+            bars: Bars::of(self.names(), first, last),
+            hands: self.practice.judged(),
+            speed: speeds.min()?,
+            accuracy: self.tally.standing().accuracy(),
+        })
+    }
+
+    /// The exercise or the repeat that is over, as it is announced; none before it is.
+    pub fn repeated(&self) -> Option<What> {
+        self.learned?;
+        let spans = self.practice.spans();
+        let (first, last) = (spans.as_slice().first()?.0, spans.as_slice().last()?.1);
+        self.announced(Some(first), last)
     }
 
     /// Ends the recording, all of it written.
@@ -864,9 +894,14 @@ impl Transport {
         // The judge knows nothing of it.
         summary.standing.bonus = self.tally.standing().bonus;
         // Before the next run, or another judge.
+        let last = self.player.timeline.measure_count().saturating_sub(1);
+        let announced = self.announced(None, last);
         let recorder = self.recorder.as_mut();
         let over = recorder.map_or_else(sessions::Over::unrecorded, Recorder::run_over);
-        cx.emit(Ended(summary.clone(), over));
+        // It has judgements: looked at above.
+        if let Some(announced) = announced {
+            cx.emit(Ended(summary.clone(), over, announced));
+        }
         self.end = Some(End {
             summary,
             run,

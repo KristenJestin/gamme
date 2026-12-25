@@ -44,7 +44,8 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::progress::Store;
+use crate::events::{self, Events};
+use crate::progress::{self, Store};
 use crate::week::{DayMark, WeekDay};
 use crate::{config, library, run_end};
 
@@ -260,6 +261,32 @@ struct Record {
     extra: Map<String, Value>,
     /// Whether something in it could not be read.
     lossy: bool,
+    /// The days just saved, for the goal to be announced ([`tell`]).
+    saved: Vec<Saved>,
+}
+
+/// A day that was saved.
+#[derive(Clone, Debug, PartialEq)]
+struct Saved {
+    day: Day,
+    /// Whether a goal of it was reached before, in the file.
+    before: bool,
+    /// Whether it was played, or its goal chosen.
+    played: bool,
+}
+
+/// Announces the goal when a day of `record` just reached it, now that it is saved.
+fn tell(record: &Record, goal: &mut events::Goal, events: &Events) {
+    for saved in &record.saved {
+        let Some(played) = record.days.get(&saved.day) else {
+            continue;
+        };
+        let date = saved.day.date();
+        if let Some(what) = goal.saved(&date, saved.before, played.ms, played.goal) {
+            let at = played.reached_at().unwrap_or_else(progress::now_ms);
+            events.goal_reached(at, what, saved.played);
+        }
+    }
 }
 
 impl Record {
@@ -541,24 +568,49 @@ fn change(
         library::put_aside(folder, FILE, &bytes)?;
         record.lossy = false;
     }
+    let mut saved: Vec<Saved> = Vec::new();
+    for change in changes {
+        let (day, played) = match *change {
+            Change::Played { day, .. } => (day, true),
+            Change::Goal { day, .. } => (day, false),
+            Change::Refuse => continue,
+        };
+        if let Some(known) = saved.iter_mut().find(|saved| saved.day == day) {
+            known.played |= played;
+            continue;
+        }
+        let reached = |it: &Played| it.reached() || it.extra.contains_key(REACHED);
+        saved.push(Saved {
+            day,
+            before: record.days.get(&day).is_some_and(reached),
+            played,
+        });
+    }
     record.apply(changes, boot, now);
+    record.saved = saved;
     let json = record.to_json().map_err(io::Error::other)?;
     config::write_private(folder, FILE, &json)?;
     Ok(record)
 }
 
-/// Makes `changes` as the app quits, tried again for [`LAST_TRY`]. Blocking.
-fn change_at_last(store: &Store, changes: &[Change], boot: Option<&str>, now: impl Fn() -> Moment) {
+/// Makes `changes` as the app quits, tried again for [`LAST_TRY`]; what was saved, if it was. Blocking.
+fn change_at_last(
+    store: &Store,
+    changes: &[Change],
+    boot: Option<&str>,
+    now: impl Fn() -> Moment,
+) -> Option<Record> {
     let until = Instant::now() + LAST_TRY;
     loop {
         let left = until.saturating_duration_since(Instant::now());
         let store = store.clone().waiting(left);
-        let Err(error) = change(&store, changes, boot, &now) else {
-            return;
+        let error = match change(&store, changes, boot, &now) {
+            Ok(record) => return Some(record),
+            Err(error) => error,
         };
         if Instant::now() + TRY_AGAIN >= until {
             eprintln!("gamme: the days played were not saved: {error}");
-            return;
+            return None;
         }
         std::thread::sleep(TRY_AGAIN);
     }
@@ -995,6 +1047,8 @@ pub struct Daily {
     unsaved: Option<SharedString>,
     /// Whether a piece is open: its screen says it, a toast does elsewhere.
     playing: bool,
+    /// What was announced of the goal.
+    told: events::Goal,
     /// What was seen at the last look: the day, its minutes, a keyboard.
     seen: Option<(Day, u64, bool)>,
     _look: Task<()>,
@@ -1036,8 +1090,12 @@ impl Daily {
             let last = store.map(|store| {
                 let changes = this.changes.clone();
                 let (now, boot) = (this.clock.now.clone(), this.clock.boot.clone());
+                let (events, mut told) = (cx.try_global::<Events>().cloned(), this.told.clone());
                 cx.background_executor().spawn(async move {
-                    change_at_last(&store, &changes, boot.as_deref(), &*now);
+                    let saved = change_at_last(&store, &changes, boot.as_deref(), &*now);
+                    if let (Some(record), Some(events)) = (saved, events) {
+                        tell(&record, &mut told, &events);
+                    }
                 })
             });
             async move {
@@ -1060,6 +1118,7 @@ impl Daily {
             saved_at: None,
             unsaved: None,
             playing: false,
+            told: events::Goal::default(),
             seen: None,
             _look: look,
         };
@@ -1278,7 +1337,11 @@ impl Daily {
     fn saved(&mut self, sent: usize, saved: io::Result<Record>, cx: &mut Context<Self>) {
         let sent = self.changes.drain(..sent).collect::<Vec<_>>();
         match saved {
-            Ok(record) => {
+            Ok(mut record) => {
+                if let Some(events) = cx.try_global::<Events>() {
+                    tell(&record, &mut self.told, events);
+                }
+                record.saved.clear();
                 self.kept = Some(record);
                 self.unsaved = None;
                 self.show(cx);

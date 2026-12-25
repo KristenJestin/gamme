@@ -88,6 +88,7 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -106,6 +107,7 @@ use crate::daily;
 use crate::effects;
 use crate::end_page::{self, Do, End, EndPage};
 use crate::engraver::{self, Engraved};
+use crate::events::{self, Announcer, Events, Moment, What, Why};
 use crate::excerpt::{Excerpt, ExcerptView};
 use crate::falling::{self, Bubble, Guide, HandsOver, Said as Of, faded};
 use crate::hand::Board;
@@ -960,6 +962,11 @@ pub struct PlayScreen {
     /// Whether a keyboard is listened to, for the wait.
     midi_in: MidiIn,
     focus: FocusHandle,
+    /// What happens here, announced; none before the piece is read, nor where nothing is.
+    announcer: Option<Announcer>,
+    /// Whether the window is closing, and whether the repeat that is over was announced.
+    closing: bool,
+    repeated: bool,
     /// What the saves asked for from now on wait for before they write: its closing.
     #[cfg(test)]
     held: Option<async_channel::Receiver<()>>,
@@ -1050,6 +1057,17 @@ fn kept_progress(store: Option<Store>, id: Option<String>, cx: &mut App) -> Task
         }
         store.load(&id)
     })
+}
+
+/// How often the practice is looked at, to be over for want of a key: it says when it was itself.
+const IDLE_LOOK: Duration = Duration::from_secs(5);
+
+/// The recorded session, once what was played until now is written.
+fn session(state: &State, cx: &App) -> Option<Receiver<String>> {
+    match state {
+        State::Ready(ready) => ready.transport.read(cx).session(),
+        _ => None,
+    }
 }
 
 impl EventEmitter<Back> for PlayScreen {}
@@ -1155,9 +1173,23 @@ impl PlayScreen {
         let attached = midi_in.attach(struck.clone());
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            this.update(cx, |this, cx| this.look_at_the_end(cx)).ok();
+            this.update(cx, |this, cx| {
+                this.closing = true;
+                this.look_at_the_end(cx);
+            })
+            .ok();
             true
         });
+        cx.on_release(|this, cx| {
+            let why = if this.closing { Why::Closed } else { Why::Left };
+            this.end_practice(why, cx);
+        })
+        .detach();
+        cx.on_app_quit(|this, cx| {
+            this.end_practice(Why::Closed, cx);
+            async {}
+        })
+        .detach();
         let arrivals = cx.spawn(async move |this, cx| {
             while let Ok(arrival) = arrivals.recv().await {
                 let shown = this.update(cx, |this, cx| match arrival {
@@ -1233,6 +1265,9 @@ impl PlayScreen {
             unsaved: Vec::new(),
             midi_in: midi_in.clone(),
             focus,
+            announcer: None,
+            closing: false,
+            repeated: false,
             #[cfg(test)]
             held: None,
         }
@@ -1281,16 +1316,23 @@ impl PlayScreen {
         // notes were asked.
         if self.warming.is_some() && played.velocity > 0 {
             self.read_key(played, cx);
+            self.announce_key(cx);
         } else if played.velocity > 0 && self.waits_to_start(cx) {
             // The step waits for its first key: this one starts it, then is played.
             self.play_or_pause(cx);
             let this = cx.weak_entity();
             cx.defer(move |cx| {
-                this.update(cx, |this, cx| this.tell_first_key(played, cx))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    this.tell_first_key(played, cx);
+                    this.announce_key(cx);
+                })
+                .ok();
             });
         } else {
             self.tell_key(played, cx);
+            if played.velocity > 0 {
+                self.announce_key(cx);
+            }
         }
         if played.velocity > 0 {
             // The first key struck opens the output, if nothing did yet; the next ones are heard.
@@ -1300,6 +1342,50 @@ impl PlayScreen {
             }
         }
         cx.notify();
+    }
+
+    /// The piece is open: it is announced, and what happens to it from now on.
+    fn announce_piece(&mut self, cx: &mut Context<Self>) {
+        let Some(events) = cx.try_global::<Events>().cloned() else {
+            return;
+        };
+        let library = self.opening.library.as_ref();
+        let piece = library.map(|(_, piece)| piece.id.clone());
+        self.announcer = Some(Announcer::opened(events, piece, Moment::now()));
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(IDLE_LOOK).await;
+                let looked = this.update(cx, |this, cx| {
+                    if let Some(announcer) = &mut this.announcer {
+                        announcer.look(Moment::now(), || session(&this.state, cx));
+                    }
+                });
+                if looked.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// A key was struck, once it was handed to the recorder.
+    fn announce_key(&mut self, cx: &App) {
+        if let Some(announcer) = &mut self.announcer {
+            announcer.key(Moment::now(), || session(&self.state, cx));
+        }
+    }
+
+    /// A run or a step, which `saved` says to be kept.
+    fn announce(&self, what: What, saved: Option<Receiver<()>>, cx: &App) {
+        if let Some(announcer) = &self.announcer {
+            announcer.done(Moment::now(), what, || session(&self.state, cx), saved);
+        }
+    }
+
+    fn end_practice(&mut self, why: Why, cx: &App) {
+        if let Some(announcer) = &mut self.announcer {
+            announcer.over(Moment::now(), why, || session(&self.state, cx));
+        }
     }
 
     /// The transport hears the key that started a step, unless its first note is still far, after a rest
@@ -1403,6 +1489,7 @@ impl PlayScreen {
         self.hands_unfit = loaded.unfit;
         self.put(player, loaded.score, loaded.passages, at, play, cx);
         self.record(loaded.file, loaded.written, cx);
+        self.announce_piece(cx);
         if let Some(asked) = self.opening.notes.take() {
             self.back_to_notes(asked, cx);
         }
@@ -1504,6 +1591,13 @@ impl PlayScreen {
             this.tell_rail(cx);
             this.tell_keyboard(cx);
             this.tell_music(cx);
+            let repeated = this.learned(cx);
+            let before = std::mem::replace(&mut this.repeated, repeated);
+            if let (false, State::Ready(ready)) = (before, &this.state)
+                && let Some(what) = ready.transport.read(cx).repeated()
+            {
+                this.announce(what, None, cx);
+            }
             if this.end_main(cx).is_some() || this.learned(cx) {
                 // What was open over the piece as it ended is not there under the page of the end.
                 this.panel = None;
@@ -1523,7 +1617,8 @@ impl PlayScreen {
             this.keep_practice(*choice, cx);
         });
         let ended = cx.subscribe(&transport, |this, _, ended: &Ended, cx| {
-            this.keep_run(&ended.0, &ended.1, cx);
+            let saved = this.keep_run(&ended.0, &ended.1, cx);
+            this.announce(ended.2.clone(), saved, cx);
         });
         let flashes = transport.read(cx).flashes().clone();
         let score = score.map(|score| {
@@ -2377,7 +2472,14 @@ impl PlayScreen {
             Ask::Drive(drive) => transport.update(cx, |transport, cx| transport.drive(drive, cx)),
             Ask::Hear(drive) => transport.update(cx, |transport, cx| transport.hear(drive, cx)),
             Ask::Pause => transport.update(cx, Transport::pause),
-            Ask::Keep { passage, step } => self.keep_step(passage, *step, cx),
+            Ask::Keep { passage, step } => {
+                let passed = self.progress.ladder.get(passage);
+                let again = passed.is_some_and(|passed| passed.contains(step));
+                let saved = self.keep_step(passage, *step, cx);
+                if let (false, Some(bars)) = (again, self.bars_of(passage, cx)) {
+                    self.announce(What::StepPassed { bars, step: *step }, Some(saved), cx);
+                }
+            }
             Ask::Whole => transport.update(cx, Transport::play_whole),
             Ask::Leave => transport.update(cx, Transport::leave_ladder),
         }
@@ -2530,21 +2632,36 @@ impl PlayScreen {
         self.unsaved.retain(|(unsaved, _)| *unsaved != what);
     }
 
-    /// A step passed: in the piece's progress, and kept off the main thread.
-    fn keep_step(&mut self, passage: &str, step: u32, cx: &mut Context<Self>) {
+    /// The bars of the passage `id`, as they are announced.
+    fn bars_of(&self, id: &str, cx: &App) -> Option<events::Bars> {
+        let State::Ready(ready) = &self.state else {
+            return None;
+        };
+        let mut passages = ready.passages.iter().flatten();
+        let measures = &passages.find(|passage| passage.id() == id)?.measures;
+        let names = ready.transport.read(cx).names();
+        let last = measures.end.saturating_sub(1);
+        Some(events::Bars::of(names, measures.start, last))
+    }
+
+    /// A step passed: in the piece's progress, and kept off the main thread. What it gives says that it
+    /// is saved.
+    fn keep_step(&mut self, passage: &str, step: u32, cx: &mut Context<Self>) -> Receiver<()> {
         self.progress.pass_step(passage, step);
         let passed = self.steps.entry((passage.to_owned(), step));
         passed.or_insert_with(progress::now_ms);
-        self.keep_steps(cx);
+        self.keep_steps(cx)
     }
 
-    /// Keeps the steps passed that are not saved yet, those that failed before included.
-    fn keep_steps(&mut self, cx: &mut Context<Self>) {
+    /// Keeps the steps passed that are not saved yet, those that failed before included. What it gives
+    /// says that they are.
+    fn keep_steps(&mut self, cx: &mut Context<Self>) -> Receiver<()> {
+        let (written, saved) = channel();
         let (Some((_, piece)), Some(store)) = (&self.opening.library, self.store.clone()) else {
-            return;
+            return saved;
         };
         if self.steps.is_empty() {
-            return;
+            return saved;
         }
         let (id, steps) = (piece.id.clone(), self.steps.clone());
         let number = self.next_save(Unsaved::Step);
@@ -2553,22 +2670,30 @@ impl PlayScreen {
             move || {
                 let passed = steps.iter().map(|(step, at)| (step, Some(*at)));
                 let kept = store.pass_steps_at(&id, passed);
+                if kept.is_ok() {
+                    written.send(()).ok();
+                }
                 Some((number, kept.map(|()| steps)))
             },
             |this, kept| this.steps.retain(|step, _| !kept.contains_key(step)),
             cx,
         );
+        saved
     }
 
     /// A run ended: added to the piece's progress, and kept off the main thread. What it did to
     /// the progress kept (a new best) is what its end says, once it is; none for a file that is not
-    /// a piece of the library, which keeps nothing.
-    fn keep_run(&mut self, summary: &Summary, over: &sessions::Over, cx: &mut Context<Self>) {
+    /// a piece of the library, which keeps nothing. What it gives says that it is saved.
+    fn keep_run(
+        &mut self,
+        summary: &Summary,
+        over: &sessions::Over,
+        cx: &mut Context<Self>,
+    ) -> Option<Receiver<()>> {
         self.outcome = None;
         self.runs += 1;
-        let Some((_, piece)) = &self.opening.library else {
-            return;
-        };
+        let (_, piece) = self.opening.library.as_ref()?;
+        let (written, saved) = channel();
         let id = piece.id.clone();
         let run = Run::of(summary, over.at);
         let how = over.how.clone();
@@ -2577,13 +2702,19 @@ impl PlayScreen {
             self.saved(Unsaved::Run);
             let said = "This run was not saved: Gamme found no home folder to keep it in.";
             self.unsaved.push((Unsaved::Run, said.into()));
-            return;
+            return Some(saved);
         };
         let ended = self.runs;
         let number = self.next_save(Unsaved::Run);
         self.save(
             Unsaved::Run,
-            move || Some((number, store.record_played(&id, run, how.as_ref()))),
+            move || {
+                let kept = store.record_played(&id, run, how.as_ref());
+                if kept.is_ok() {
+                    written.send(()).ok();
+                }
+                Some((number, kept))
+            },
             move |this, outcome| {
                 // Another may have ended while this one was written.
                 if this.runs == ended {
@@ -2593,6 +2724,7 @@ impl PlayScreen {
             cx,
         );
         self.keep_steps(cx);
+        Some(saved)
     }
 
     /// The hands played and the wait, kept with the piece, off the main thread: only the latest

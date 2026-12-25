@@ -264,6 +264,8 @@ enum What {
         run: u32,
         ended: u64,
     },
+    /// The session's id is asked, once all that was told before is written.
+    Asked(mpsc::Sender<String>),
     /// The piece is left, or Gamme: the session is over once the rest is written.
     Left,
 }
@@ -343,7 +345,7 @@ impl Said {
             What::Bar(measure) => Line::Bar { at, measure },
             What::Note(note) => Line::Note(Note { at, ..note }),
             What::Run { run, ended } => Line::Run { at, run, ended },
-            What::Left => return None,
+            What::Asked(_) | What::Left => return None,
         })
     }
 }
@@ -563,6 +565,14 @@ impl Recorder {
         Over { at, how }
     }
 
+    /// Gives the session's id, as the command line takes it, once what was told until now is on the
+    /// disk; closed without a word when there is no session, or it could not be written.
+    pub fn written(&self) -> mpsc::Receiver<String> {
+        let (ask, answer) = mpsc::channel();
+        self.say(Instant::now(), What::Asked(ask));
+        answer
+    }
+
     /// What is closed once the recorder is gone and all of it is written, or was tried for
     /// [`LAST_TRY`].
     pub fn over(&self) -> async_channel::Receiver<()> {
@@ -577,6 +587,8 @@ impl Recorder {
 
 /// The file being written.
 struct Open {
+    /// `<piece>/<file>`, without its extension.
+    id: String,
     file: fs::File,
     began: Instant,
     /// What is written of it for sure: what a write that failed left after it is written over.
@@ -767,9 +779,12 @@ impl Writer {
                 }
             }
         }
+        let open = self.open.as_ref().filter(|open| !open.is_erased());
         for said in self.said.drain(..count) {
-            if let What::Setting(setting) = said.what {
-                self.setting = setting;
+            match (said.what, open) {
+                (What::Setting(setting), _) => self.setting = setting,
+                (What::Asked(ask), Some(open)) => _ = ask.send(open.id.clone()),
+                _ => {}
             }
         }
         Ok(())
@@ -839,10 +854,16 @@ impl Writer {
             }
             open.add(&lines)?;
             for said in self.said.drain(..count) {
-                open.last = said.stamp;
-                if let What::Setting(setting) = said.what {
-                    self.setting = setting;
+                match said.what {
+                    // Nothing was played.
+                    What::Asked(ask) => {
+                        ask.send(open.id.clone()).ok();
+                        continue;
+                    }
+                    What::Setting(setting) => self.setting = setting,
+                    _ => {}
                 }
+                open.last = said.stamp;
             }
             if ends {
                 self.open = None;
@@ -1367,7 +1388,9 @@ impl Store {
                 Err(error) => return Err(error),
             }
         };
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let mut open = Open {
+            id: format!("{}/{name}", about.piece),
             file,
             began: began.at,
             len: 0,
