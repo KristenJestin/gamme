@@ -14,6 +14,13 @@ extern "C" {
     fn copy_over(event: *mut c_void, other: *const c_void) -> *mut c_void;
     #[link_name = "__real__ZN3smf9MidiEventC1ERKS0_"]
     fn copy_new(event: *mut c_void, other: *const c_void);
+    #[link_name = "__real__ZN3smf8MidiFile8addEventEiiRSt6vectorIhSaIhEE"]
+    fn add(file: *mut c_void, track: i32, tick: i32, bytes: *mut c_void) -> *mut c_void;
+}
+
+#[export_name = "__wrap__ZN3smf8MidiFile8addEventEiiRSt6vectorIhSaIhEE"]
+unsafe extern "C" fn d(file: *mut c_void, track: i32, tick: i32, bytes: *mut c_void) -> *mut c_void {
+    unsafe { add(file, track, tick, bytes) }
 }
 
 #[export_name = "__wrap__ZNK3vrv4Note16IsEnharmonicWithEPKS0_"]

@@ -7,6 +7,7 @@ CHANGES = {
     "nothing": [],
     "ties-open": [("    TIES_OPEN,\n", ""), ("&str); 58]", "&str); 57]")],
     "ties-closed": [("    TIES_CLOSED,\n", ""), ("&str); 58]", "&str); 57]")],
+    "slash-copy-new": [("smf::MidiEvent &event = m_midiFile->getEvent(track, i);\n\",\n);", "smf::MidiEvent event = m_midiFile->getEvent(track, i);\n\",\n);")],
     "slash-copy": [
         (
             "    for (int i = t_voice.at; i < eventCount; ++i) {\n"
