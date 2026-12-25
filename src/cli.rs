@@ -1120,15 +1120,23 @@ impl Recorded {
         }
     }
 
-    /// When it was; none when it cannot be read. The number its name begins with is its place among
-    /// the others, which may be no date.
+    /// When it was. One that cannot be read may have lasted until it was written last.
     fn span(&self) -> Option<Span> {
-        let session = self.session.as_ref().ok()?;
-        let runs = session.runs.iter();
+        let (from, to) = match &self.session {
+            Ok(session) => (
+                session.started,
+                session.started.saturating_add(session.length),
+            ),
+            Err(_) => {
+                let from = self.file.split('-').next()?.parse().ok()?;
+                (from, self.written.unwrap_or(from))
+            }
+        };
+        let runs = self.session.iter().flat_map(|it| &it.runs);
         Some(Span {
             name: self.file.clone(),
-            from: session.started,
-            to: session.started.saturating_add(session.length),
+            from,
+            to,
             runs: runs.map(|(_, ended)| *ended).collect(),
             says_all: self.state().closed == Some(true),
         })
