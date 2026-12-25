@@ -368,7 +368,7 @@ impl Timeline {
         events: &[Event],
         written: &HashMap<String, Written>,
     ) -> Result<Self, String> {
-        let read = Read::parse(midi).map_err(|error| format!("Verovio's MIDI: {error}"))?;
+        let mut read = Read::parse(midi).map_err(|error| format!("Verovio's MIDI: {error}"))?;
         // Verovio writes staff n on track n.
         let mut staves: Vec<usize> = read.notes.iter().map(|note| note.track).collect();
         staves.sort_unstable();
@@ -434,6 +434,7 @@ impl Timeline {
             .filter(|event| event.measure_on.is_some())
             .map(|event| (event.qstamp * read.ticks_per_beat as f64, event.tstamp))
             .collect();
+        read.tempo = read.tempo.on_barlines(&barlines);
         let struck_at = |note: &Raw| {
             let tick = note.start;
             let on = read.tempo.ms(tick);
@@ -444,8 +445,7 @@ impl Timeline {
             // A whole tick before is another moment: a grace note, in the slowest pieces.
             let cut = at - (tick as f64) < 1. - 1e-6;
             let early = barline - on;
-            // Where the two do not tell the same time (the tempo changed on such a barline, and is
-            // cut with it), no more than a tick and the timemap's rounding is made up for.
+            // No more than a tick and the timemap's rounding is made up for.
             let most = read.tempo.ms(tick + 1) - on + 1.;
             // The shortest notes may be over by then.
             let sounds = barline < read.tempo.ms(note.end);
@@ -757,17 +757,26 @@ impl Read {
 /// Ticks to milliseconds, through the tempo changes.
 struct TempoMap {
     ticks_per_beat: u64,
-    /// `(tick, ms at that tick, microseconds per beat from it)`, by tick.
-    segments: Vec<(u64, f64, u32)>,
+    /// `(tick, ms at that tick, microseconds per beat from it)`, by tick; one may be between two
+    /// ([`TempoMap::on_barlines`]).
+    segments: Vec<(f64, f64, u32)>,
 }
 
 impl TempoMap {
     fn new(ticks_per_beat: u64, mut tempi: Vec<(u64, u32)>) -> Self {
         tempi.sort_by_key(|&(tick, _)| tick);
-        let mut segments = vec![(0, 0., 500_000)]; // 120 beats a minute until told otherwise
+        let tempi = tempi
+            .into_iter()
+            .map(|(tick, micros)| (tick as f64, micros));
+        Self::of(ticks_per_beat, tempi)
+    }
+
+    /// `tempi` in order.
+    fn of(ticks_per_beat: u64, tempi: impl Iterator<Item = (f64, u32)>) -> Self {
+        let mut segments = vec![(0., 0., 500_000)]; // 120 beats a minute until told otherwise
         for (tick, micros) in tempi {
             let &(from, ms, current) = segments.last().expect("one segment at least");
-            let at = ms + (tick - from) as f64 * f64::from(current) / ticks_per_beat as f64 / 1e3;
+            let at = ms + (tick - from) * f64::from(current) / ticks_per_beat as f64 / 1e3;
             if tick == from {
                 segments.pop();
             }
@@ -779,10 +788,36 @@ impl TempoMap {
         }
     }
 
+    /// The map with the tempi that change on `barlines` (their ticks and their times in the timemap)
+    /// put back on them. Verovio cuts them to the tick before, but not those of its timemap: the two
+    /// would tell different times from there on. A piece timed again by `engraver.rs` has them cut in
+    /// both: the map kept is the one that tells the barlines' times best.
+    fn on_barlines(self, barlines: &[(f64, f64)]) -> Self {
+        let changes = self.segments.iter().map(|&(tick, _, micros)| {
+            let next = barlines.partition_point(|&(at, _)| at < tick);
+            let cut = barlines.get(next).filter(|&&(at, _)| at - tick < 1. - 1e-6);
+            (cut.map_or(tick, |&(at, _)| at), micros)
+        });
+        let put_back = Self::of(self.ticks_per_beat, changes);
+        let apart = |map: &Self| -> f64 {
+            let apart = barlines.iter().map(|&(at, ms)| (map.ms_at(at) - ms).abs());
+            apart.sum()
+        };
+        match apart(&put_back) < apart(&self) {
+            true => put_back,
+            false => self,
+        }
+    }
+
     fn ms(&self, tick: u64) -> f64 {
-        let at = self.segments.partition_point(|s| s.0 <= tick) - 1;
-        let (from, ms, micros) = self.segments[at];
-        ms + (tick - from) as f64 * f64::from(micros) / self.ticks_per_beat as f64 / 1e3
+        self.ms_at(tick as f64)
+    }
+
+    /// `tick` may be between two.
+    fn ms_at(&self, tick: f64) -> f64 {
+        let after = self.segments.partition_point(|s| s.0 <= tick);
+        let (from, ms, micros) = self.segments[after.max(1) - 1];
+        ms + (tick - from) * f64::from(micros) / self.ticks_per_beat as f64 / 1e3
     }
 }
 
