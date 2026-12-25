@@ -16,6 +16,7 @@ use gpui_kit::*;
 
 use crate::display::{Air, BODY, Display as _, Face, SMALL, surface};
 use crate::icons;
+use crate::ladder::CLEAN_RUNS;
 use crate::main_button::MainButton;
 use crate::play_parts::{CELL_GAP, Cell, Choices, Chosen, CountChoice, One, hand_mark, tries};
 use crate::play_view::{SPEEDS, hands_offered, hands_words, speed_words, title_foot};
@@ -491,9 +492,11 @@ fn hands_mean(playing: Playing, piano: bool) -> &'static str {
     }
 }
 
-/// The hands, while guided: the guide is what is chosen, and any other leaves it (none: the guide).
+/// The hands, while guided, or in an `exercise`: that is what is chosen, and any other hands leave it
+/// (none: it stays).
 pub fn hands(
     piano: bool,
+    exercise: bool,
     on: On<Option<Playing>>,
     close: Close,
     window: &Window,
@@ -510,8 +513,17 @@ pub fn hands(
             .size(px(18.))
             .text_color(p.text)
             .into_any_element(),
-        words: "Guide me".into(),
-        means: Some("Right, left, then both, step by step"),
+        words: if exercise {
+            "As in the exercise"
+        } else {
+            "Guide me"
+        }
+        .into(),
+        means: Some(if exercise {
+            "Another choice leaves the exercise"
+        } else {
+            "Right, left, then both, step by step"
+        }),
         after: Some(
             icon(Icon::Check)
                 .size(px(18.))
@@ -533,6 +545,38 @@ pub fn hands(
     }
     let place = Place::Bottom(over_the_bar(window));
     list("play-hands-list", HANDS, place, lines, close, window, cx)
+}
+
+/// How wide "Why this?" is.
+const WHY: f32 = 440.;
+
+/// "Why this?": what the exercise is (`facts`), the sentence that says why, and when it is done.
+pub fn why(facts: String, why: &str, close: Close, window: &Window, cx: &mut App) -> AnyElement {
+    let p = palette(cx);
+    let part =
+        |id: &'static str, words: String| div().id(id).aria_label(words.clone()).child(words);
+    let done =
+        format!("It is done when you play it {CLEAN_RUNS} times in a row without a mistake.");
+    let content = div()
+        .px(px(14.))
+        .py(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .face(Face(15., 22.))
+        .text_color(p.mute)
+        .child(
+            part("why-facts", facts)
+                .semibold()
+                .text_color(p.text)
+                .test_support(),
+        )
+        .child(part("why-reason", format!("Why: {why}")).test_support())
+        .child(part("why-done", done).test_support());
+    let [title, _] = title_foot(window);
+    let place = Place::Top(px(title + 42.));
+    let lines = vec![content.into_any_element()];
+    list("play-why", WHY, place, lines, close, window, cx)
 }
 
 /// The speeds.
@@ -1110,7 +1154,7 @@ pub enum Done {
     Rounds(u32),
 }
 
-/// The pause between two steps, or once an exercise is learned: what is learned, what it earned, what
+/// The pause between two steps, or once an exercise is done or a repeat is over: what is learned, what it earned, what
 /// comes next.
 pub struct Passed {
     /// "Right hand learned".

@@ -1,5 +1,5 @@
 //! The commands that change what Gamme keeps, without a window: its pieces, its repositories, its settings,
-//! the daily goal and the recorded sessions. Playing has none. `docs/cli.md` describes them.
+//! the daily goal, the recorded sessions and the exercises prepared for the player. Playing has none. `docs/cli.md` describes them.
 //!
 //! - **They do what the window does**, by the same functions, with the same checks and in the same turns
 //!   among the Gammes open (`library.rs`, `repositories.rs`, `config.rs`, `daily.rs`, `sessions.rs`). A
@@ -18,11 +18,14 @@ use crate::appearance::{self, Colours, Shade};
 use crate::cli::{self, Fail, Text, Told, find, homeless, listed, no_piece, warn};
 use crate::config::{self, Settings};
 use crate::daily::{self, GOALS};
+use crate::exercises::{self, Wanted};
 use crate::latency::LIMIT_MS;
 use crate::library::{self, Library};
 use crate::midi_out::{self, Alsa, Ports};
 use crate::piece_file::shown;
 use crate::piece_list::{place, places, to_keep};
+use crate::play_view::SPEEDS;
+use crate::practice::Playing;
 use crate::repositories::{Leaving, Repository, Step};
 use crate::repositories_page::{REMOVAL, leaving_words, why};
 use crate::repository::LEVELS;
@@ -44,21 +47,27 @@ pub const USAGE: &str = "usage: gamme pieces add <file>... [--json]
        gamme settings set <setting> <value> [--json]
        gamme goal set <minutes> | gamme goal off [--json]
        gamme sessions erase <piece> | --all [--yes] [--json]
+       gamme exercises prepare <piece> --bars <first>-<last> --hands right|left|both
+                               --speed 25|50|75|100 [--wait] --why <sentence> [--json]
+       gamme exercises remove <exercise> [--yes] [--json]
 
 Change what Gamme keeps, as its window does. A window that is open shows it by itself.
 `update` takes the new file of a piece, or of every piece that has one. `check` reads the lists again.
 `remove` leaves the downloaded pieces of a repository; --with-pieces removes them too, and
 --with-progress removes them and what was learned of them.
+`prepare` offers an exercise on the home page: these bars of a piece, as its score numbers them, with a
+sentence of 200 characters at most that says why. With --wait, the music waits for each note.
 `set` names a setting as `gamme settings --json` does, and says what it takes when it is given another.
 What removes or erases asks first; --yes answers, and is needed with --json or without a terminal.";
 
 /// The words that make a command one of these.
-const VERBS: [(&str, &[&str]); 5] = [
+const VERBS: [(&str, &[&str]); 6] = [
     ("pieces", &["add", "download", "update", "remove"]),
     ("repositories", &["add", "check", "remove"]),
     ("settings", &["set"]),
     ("goal", &["set", "off"]),
     ("sessions", &["erase"]),
+    ("exercises", &["prepare", "remove"]),
 ];
 
 /// Whether `command` is asked to change something.
@@ -92,6 +101,65 @@ enum Asked {
     Goal(u32),
     /// The sessions of one piece, or all.
     Erase(Option<String>),
+    /// An exercise on a piece.
+    Prepare(String, Wanted),
+    /// The exercise of this id is taken back.
+    TakeBack(String),
+}
+
+/// What was given of an exercise to prepare.
+#[derive(Default)]
+struct Given {
+    bars: Option<(String, String)>,
+    hands: Option<Playing>,
+    speed: Option<u32>,
+    wait: bool,
+    why: Option<String>,
+}
+
+impl Given {
+    /// Takes the value of one of its options.
+    fn put(&mut self, option: &str, value: String) -> Result<(), Fail> {
+        match option {
+            "--bars" => {
+                let (first, last) = value.split_once('-').unwrap_or((&value, &value));
+                let (first, last) = (first.trim(), last.trim());
+                if first.is_empty() || last.is_empty() {
+                    return wrong(format!("--bars is a bar or two, such as 5-8, not {value}"));
+                }
+                self.bars = Some((first.to_owned(), last.to_owned()));
+            }
+            "--hands" => {
+                let hands = [
+                    ("right", Playing::Right),
+                    ("left", Playing::Left),
+                    ("both", Playing::Both),
+                ];
+                self.hands = Some(one_of(option, &value, &hands)?);
+            }
+            "--speed" => match value.parse() {
+                Ok(speed) if SPEEDS.contains(&speed) => self.speed = Some(speed),
+                _ => {
+                    let speeds = SPEEDS.map(|speed| speed.to_string());
+                    let speeds = any_of(&speeds.each_ref().map(String::as_str));
+                    return wrong(format!("--speed is {speeds} percent, not {value}"));
+                }
+            },
+            _ => self.why = Some(exercises::reason(&value).map_err(Fail::Use)?),
+        }
+        Ok(())
+    }
+
+    /// All of it, or the option that misses.
+    fn whole(self) -> Result<Wanted, &'static str> {
+        Ok(Wanted {
+            bars: self.bars.ok_or("--bars")?,
+            hands: self.hands.ok_or("--hands")?,
+            speed: self.speed.ok_or("--speed")?,
+            wait: self.wait,
+            why: self.why.ok_or("--why")?,
+        })
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -179,6 +247,8 @@ fn act(order: Order) -> Result<Outcome, Fail> {
             })
         }
         Asked::Erase(piece) => erase(piece.as_deref(), agree),
+        Asked::Prepare(piece, wanted) => prepare(&cli::shelf()?, &piece, wanted),
+        Asked::TakeBack(id) => take_back(&id, agree),
     }
 }
 
@@ -225,6 +295,7 @@ fn repository_id(id: String) -> Result<String, Fail> {
 fn parse(command: &str, args: Vec<String>) -> Result<Order, Fail> {
     let (mut as_json, mut yes, mut all) = (false, false, false);
     let (mut level, mut repository, mut leaving) = (None, None, None);
+    let mut exercise = Given::default();
     let mut words = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -244,6 +315,13 @@ fn parse(command: &str, args: Vec<String>) -> Result<Order, Fail> {
             }
             "--with-pieces" => leaving = Some(Leaving::Progress),
             "--with-progress" => leaving = Some(Leaving::Nothing),
+            "--wait" => exercise.wait = true,
+            "--bars" | "--hands" | "--speed" | "--why" => {
+                let Some(value) = args.next() else {
+                    return wrong(format!("{arg} needs a value"));
+                };
+                exercise.put(&arg, value)?;
+            }
             "--level" | "--repository" => {
                 let Some(value) = args.next() else {
                     return wrong(format!("{arg} needs a value"));
@@ -329,6 +407,14 @@ fn parse(command: &str, args: Vec<String>) -> Result<Order, Fail> {
                 _ => return Err(needs("a piece, or --all")),
             }
         }
+        ("exercises", "prepare") => {
+            let piece = words.next().ok_or_else(|| needs("a piece"))?;
+            let wanted = std::mem::take(&mut exercise).whole().map_err(needs)?;
+            Asked::Prepare(cli::piece_name(piece)?, wanted)
+        }
+        ("exercises", "remove") => {
+            Asked::TakeBack(words.next().ok_or_else(|| needs("an exercise"))?)
+        }
         _ => return wrong(format!("unknown argument {verb}")),
     };
     if let Some(more) = words.next() {
@@ -336,7 +422,7 @@ fn parse(command: &str, args: Vec<String>) -> Result<Order, Fail> {
     }
     let erases = matches!(
         asked,
-        Asked::Remove(_) | Asked::RemoveRepository(..) | Asked::Erase(_)
+        Asked::Remove(_) | Asked::RemoveRepository(..) | Asked::Erase(_) | Asked::TakeBack(_)
     );
     // What was not taken above is not for this command.
     for (given, option) in [
@@ -345,6 +431,11 @@ fn parse(command: &str, args: Vec<String>) -> Result<Order, Fail> {
         (repository.is_some(), "--repository"),
         (leaving == Some(Leaving::Progress), "--with-pieces"),
         (leaving == Some(Leaving::Nothing), "--with-progress"),
+        (exercise.bars.is_some(), "--bars"),
+        (exercise.hands.is_some(), "--hands"),
+        (exercise.speed.is_some(), "--speed"),
+        (exercise.wait, "--wait"),
+        (exercise.why.is_some(), "--why"),
         (yes && !erases, "--yes"),
     ] {
         if given {
@@ -537,6 +628,50 @@ fn remove(
     let mut text = Text::default();
     text.line(format!("Removed “{title}”. {progress}"));
     let json = json!({"piece": piece.id, "title": title});
+    Ok(Outcome::done("removed", json, text))
+}
+
+/// Prepares an exercise for the home page of the window, open or not.
+fn prepare(shelf: &Shelf, name: &str, wanted: Wanted) -> Result<Outcome, Fail> {
+    let listed = listed(shelf);
+    let found = find(&listed, name).ok_or_else(|| no_piece(name))?;
+    let Some(piece) = found.piece else {
+        return Err(Fail::Failed(format!(
+            "{name} is not on this computer: `gamme pieces download` gets it"
+        )));
+    };
+    let library = shelf.library().ok_or_else(homeless)?;
+    let folder = exercises::folder().ok_or_else(homeless)?;
+    let title = shown(&found.title);
+    let exercise = exercises::prepare(library, piece, &title, wanted).map_err(Fail::Failed)?;
+    let exercise = exercises::add(&folder, exercise)
+        .map_err(|error| Fail::Failed(format!("the exercise was not kept: {error}")))?;
+    let mut text = Text::default();
+    text.line(format!("Prepared on “{title}”: {}", exercise.id));
+    text.line(exercise.facts());
+    let json = cli::exercise_json(&exercise, &shelf.pieces);
+    Ok(Outcome::done("exercise", json, text))
+}
+
+fn take_back(id: &str, agree: impl FnOnce(&[String]) -> Result<(), Fail>) -> Result<Outcome, Fail> {
+    let folder = exercises::folder().ok_or_else(homeless)?;
+    let kept = exercises::read(&folder).map_err(Fail::Failed)?;
+    let exercise = kept.find(id).ok_or_else(|| cli::no_exercise(&kept, id))?;
+    let title = shown(&exercise.title);
+    agree(&[
+        format!("Take back the exercise on “{title}”? {}.", exercise.facts()),
+        "The home page does not offer it any more, and what came of it is forgotten.".to_owned(),
+        "The progress of the piece and the sessions recorded of it stay.".to_owned(),
+    ])?;
+    let not_taken = |why: String| Fail::Failed(format!("the exercise was not taken back: {why}"));
+    match exercises::remove(&folder, id) {
+        Ok(true) => {}
+        Ok(false) => return Err(cli::no_exercise(&kept, id)),
+        Err(error) => return Err(not_taken(error.to_string())),
+    }
+    let mut text = Text::default();
+    text.line(format!("Took back the exercise on “{title}”."));
+    let json = json!({"exercise": id, "piece": exercise.piece, "title": title});
     Ok(Outcome::done("removed", json, text))
 }
 
