@@ -310,7 +310,7 @@ pub struct Edited {
 fn corners_room(window: &Window) -> f32 {
     match (narrow(window), Air::of(window)) {
         (true, _) => 135.,
-        (false, Air::Least | Air::Less) => 165.,
+        (false, Air::Least | Air::Less) => 185.,
         (false, Air::Usual) => 200.,
         (false, Air::Large) => 300.,
     }
@@ -629,10 +629,12 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
         .figures
         .as_ref()
         .map(|figures| corners(figures, window, cx).map(|corner| corner.test_support()));
-    // Beside the line, what repeats bars would take it under the corners: it stays between them.
-    let beside = corners.is_some() && (coach.offers_repeat || title.is_some());
+    // Beside the line, what repeats bars would take it under the corners: it stays between them. While
+    // bars are repeated they are one line high, over it: it has all the width.
+    let choosing = title.is_some_and(|title| title.passages.is_empty());
+    let beside = corners.is_some() && (coach.offers_repeat || choosing);
     // The best score, said of the whole piece, is wider than the points.
-    let best = if coach.offers_repeat { 40. } else { 0. };
+    let best = if narrow(window) { 40. } else { 90. };
     let between = f32::from(window.viewport_size().width) - 2. * (corners_room(window) + best);
     let (over, under, side) = air.pick(COACH);
     // Where there is room for one row, a long line is on two before the step goes under it: over the music,
