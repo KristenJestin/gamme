@@ -108,6 +108,8 @@ pub struct Now {
     pub repeating: Option<String>,
     /// Whether those bars are an exercise he was given: where he missed the most.
     pub missed_most: bool,
+    /// Whether they are over after 3 times without a mistake: a mistake starts those again.
+    pub tries: bool,
     /// The last mistake in them, until a time without one: "A missed note in bar 3".
     pub fault: Option<String>,
     /// Whether the music waits for him, though he is not guided.
@@ -537,13 +539,14 @@ fn chosen(now: &Now) -> Said {
     }
     let line = match (&now.wrong, &now.repeating, now.playing) {
         (Some(wrong), Some(_), _) => format!(
-            "That was {wrong}: the lit keys are right. Your points stay. The 3 tries start again."
+            "That was {wrong}: the lit keys are right. Your points stay.{}",
+            start_again(now)
         ),
         (Some(wrong), ..) => {
             format!("That was {wrong}: the lit keys are right. Your points stay, a new row starts.")
         }
         (None, Some(_), playing) => match (&now.fault, playing) {
-            (Some(fault), _) => format!("{fault}. Your points stay. The 3 tries start again."),
+            (Some(fault), _) => format!("{fault}. Your points stay.{}", start_again(now)),
             (None, Playing::Both) => format!("You play both hands. {goes_on}"),
             (None, playing) => {
                 let rest = moves.as_deref().unwrap_or(rest);
@@ -566,13 +569,35 @@ fn chosen(now: &Now) -> Said {
     }
 }
 
-/// What is said while the bars to repeat are being chosen.
-pub fn choosing() -> Said {
+/// What a mistake costs in the bars repeated, where 3 times without one end them.
+fn start_again(now: &Now) -> &'static str {
+    match now.tries {
+        true => " The 3 tries start again.",
+        false => "",
+    }
+}
+
+/// What is said while no bar to repeat is chosen yet; `music` whether they can be dragged over.
+pub fn choosing(music: bool) -> Said {
+    let line = match music {
+        true => "Or drag over them in the music, from the first one to the last.",
+        false => "One bar, or several.",
+    };
     Said {
-        title: vec![plain("Drag over the bars to repeat")],
-        line: "In the music, from the first one to the last.".to_owned(),
+        title: vec![plain("Which bars do you want to repeat?")],
+        line: line.to_owned(),
         connect: false,
     }
+}
+
+/// The sentence of what he repeats, of which the title holds the passages: `bars` as they are said.
+pub fn repeating(bars: &str) -> Vec<(String, Ink)> {
+    vec![plain(format!("Repeating {bars}"))]
+}
+
+/// The sentence while a passage is changed, of which the title holds the two ends.
+pub fn changing(from: &str, to: &str) -> Vec<(String, Ink)> {
+    vec![plain(format!("From bar {from} to bar {to}"))]
 }
 
 /// "bars 6 and 7", "bars 1 to 4", "bar 3", as the music prints them.
@@ -614,6 +639,7 @@ mod tests {
             wrong: None,
             repeating: None,
             missed_most: false,
+            tries: false,
             fault: None,
             waits: true,
             ready: false,
@@ -929,6 +955,9 @@ mod tests {
             "You play the right hand. Your whole right hand moves to the right."
         );
         now.fault = Some("A missed note in bar 7".to_owned());
+        // Nothing is said of tries where none are counted.
+        assert_eq!(say(&now).line, "A missed note in bar 7. Your points stay.");
+        now.tries = true;
         assert_eq!(
             say(&now).line,
             "A missed note in bar 7. Your points stay. The 3 tries start again."

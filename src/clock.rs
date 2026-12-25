@@ -56,15 +56,22 @@ use std::time::Instant;
 
 use crate::timeline::Timeline;
 
-/// The most spans a loop has: Rework's measures (`run_end.rs`), each apart.
-pub const MAX_SPANS: usize = 4;
+/// The most spans a loop has: the passages of a repeat (`repeat.rs`), which lets no more be chosen.
+/// Fixed, for the audio side to read them without allocating: it walks those there are, once a step.
+pub const MAX_SPANS: usize = 64;
 
 /// A loop: up to [`MAX_SPANS`] spans of measures, each its first and last (both included, in the
 /// order of play), sorted, apart; none plays on. Spans that touch or overlap are one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spans {
     spans: [(usize, usize); MAX_SPANS],
     len: usize,
+}
+
+impl Default for Spans {
+    fn default() -> Self {
+        Self::NONE
+    }
 }
 
 impl Spans {
@@ -107,13 +114,18 @@ impl Spans {
 }
 
 /// The loop's spans as the clock plays them, in µs: each start and end, sorted, none empty.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Loop {
     spans: [(u64, u64); MAX_SPANS],
     len: usize,
 }
 
 impl Loop {
+    const NONE: Loop = Loop {
+        spans: [(0, 0); MAX_SPANS],
+        len: 0,
+    };
+
     fn get(&self, span: usize) -> Option<(u64, u64)> {
         self.spans[..self.len].get(span).copied()
     }
@@ -445,7 +457,7 @@ impl Clock {
             measures: measures.into(),
             gates: Gates::new(marks),
             wait: AtomicU8::new(0),
-            banks: Default::default(),
+            banks: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(0))),
             loop_state: AtomicU64::new(0),
             loop_writer: Mutex::new(()),
             origin: Instant::now(),
@@ -681,7 +693,7 @@ impl Clock {
 
     /// The loop's spans in µs, those of no length left out. No lock, no allocation.
     fn loop_us(&self) -> Loop {
-        let mut looped = Loop::default();
+        let mut looped = Loop::NONE;
         for &(first, last) in self.looped().as_slice() {
             let Some(&start) = self.0.measures.get(first) else {
                 continue;
@@ -1395,14 +1407,71 @@ mod tests {
             [(2, 4), (7, 9)]
         );
         assert_eq!(Spans::of([(1, 5), (2, 3)]).as_slice(), [(1, 5)]);
-        let many = Spans::of((0..10).map(|m| (m * 2, m * 2)));
+        let many = Spans::of((0..MAX_SPANS + 6).map(|m| (m * 2, m * 2)));
         assert_eq!(many.as_slice().len(), MAX_SPANS);
+        let last = 2 * (MAX_SPANS - 1);
         assert_eq!(
             many.as_slice()[MAX_SPANS - 1],
-            (6, 6),
+            (last, last),
             "the first ones kept"
         );
         assert!(Spans::of(None).is_empty());
+    }
+
+    /// A piece of twice [`MAX_SPANS`] measures of a second, and every other one of them, from the second.
+    fn as_many_as_can_be() -> (Clock, Spans) {
+        let marks = Marks {
+            measures_ms: (0..2 * MAX_SPANS).map(|m| m as f64 * 1000.).collect(),
+            ..Marks::default()
+        };
+        let clock = Clock::with_marks(2000. * MAX_SPANS as f64, &marks);
+        (
+            clock,
+            Spans::of((0..MAX_SPANS).map(|m| (2 * m + 1, 2 * m + 1))),
+        )
+    }
+
+    #[test]
+    fn as_many_spans_as_can_be_are_each_played_in_turn_then_the_first_again() {
+        let (clock, spans) = as_many_as_can_be();
+        clock.set_spans(spans);
+        assert_eq!(clock.looped(), spans);
+        clock.seek_ms(1000.);
+        clock.play();
+        for span in 0..=MAX_SPANS {
+            let measure = 2 * (span % MAX_SPANS) as u64 + 1;
+            assert_eq!(clock.snapshot().position_us, measure * 1_000_000);
+            clock.tick(seconds(1.));
+        }
+        assert!(clock.playing());
+    }
+
+    #[test]
+    fn a_long_loop_cut_short_while_it_plays_is_never_read_half_of_each() {
+        let (clock, long) = as_many_as_can_be();
+        // Each differs from the others in every span, and in their number.
+        let short = Spans::of([(0, 0), (2, 2), (4, 4)]);
+        let other = Spans::of((0..MAX_SPANS - 1).map(|m| (2 * m, 2 * m)));
+        let all = [long, short, other];
+        clock.set_spans(long);
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (clock, stop) = (clock.clone(), stop.clone());
+            std::thread::spawn(move || {
+                for spans in all.into_iter().cycle() {
+                    if stop.load(Relaxed) {
+                        break;
+                    }
+                    clock.set_spans(spans);
+                }
+            })
+        };
+        let torn = (0..50_000)
+            .map(|_| clock.looped())
+            .find(|it| !all.contains(it));
+        stop.store(true, Relaxed);
+        writer.join().unwrap();
+        assert_eq!(torn, None);
     }
 
     /// Measures 2 and 4 of five measures of a second (1 s to 2 s, 3 s to 4 s).

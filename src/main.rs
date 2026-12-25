@@ -63,6 +63,7 @@ mod progress;
 mod progress_bar;
 mod rail;
 mod raster;
+mod repeat;
 mod repositories;
 mod repositories_page;
 mod repository;

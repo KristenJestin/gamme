@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use gpui_design_system::{Button, Icon, Type as _, palette};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::display::{Air, Display as _, Face, surface};
@@ -13,8 +14,12 @@ use crate::icons;
 use crate::instruction::{Ink, Said};
 use crate::ladder::{CLEAN_RUNS, STEPS};
 use crate::piano_here;
-use crate::play_parts::{Choices, One, Picker, PlayButton, ink, narrow, pill, tries};
+use crate::play_parts::{
+    AddButton, Chip, Choices, One, Picker, PlayButton, Stepper, Strip, ink, main_pill, narrow,
+    pill, pill_of, sentence_height, tries, width_of,
+};
 use crate::practice::Playing;
+use crate::repeat::{Edge, Goal};
 use crate::tally::{COMBO_CAP, grouped};
 
 /// The speeds offered, in percent.
@@ -37,6 +42,24 @@ pub enum Act {
     Play,
     Hands(Playing),
     Speed(u32),
+    Repeat(Edit),
+}
+
+/// A change of what he repeats. A passage is said by its place, a bar by its place in the order of play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edit {
+    /// Bars to repeat are to be chosen.
+    Choose,
+    TakeOut(usize),
+    /// The edge of a passage a bar later, or earlier.
+    Move(usize, Edge, bool),
+    /// A bar added, or taken out when it is in.
+    Bar(usize),
+    /// The music of a bar is shown, nothing changed.
+    Look(usize),
+    Until(Goal),
+    /// What the message offers.
+    Again,
 }
 
 /// What opens over the piece, one at a time.
@@ -47,6 +70,12 @@ pub enum Panel {
     More,
     Hands,
     Speed,
+    /// The bars to repeat, by their numbers.
+    Bars,
+    /// How many rounds.
+    Rounds,
+    /// A passage, by its place, in the title: from which bar to which.
+    Passage(usize),
 }
 
 pub type OnAct = Rc<dyn Fn(Act, &mut Window, &mut App)>;
@@ -93,6 +122,20 @@ pub fn hands_offered(piano: bool) -> &'static [Playing] {
         false => &OFFERED[..3],
     }
 }
+
+/// How high it is, by the room the window has.
+const TOP: [f32; 4] = [48., 60., 60., 60.];
+
+/// What is left over the sentence, under its row and at its sides.
+const COACH: [(f32, f32, f32); 4] = [
+    (0., 4., 20.),
+    (0., 8., 20.),
+    (10., 16., 24.),
+    (10., 16., 24.),
+];
+
+/// How far under the sentence its row is.
+const ROW_AWAY: [f32; 4] = [1., 3., 8., 8.];
 
 /// The top of the screen.
 pub struct Top {
@@ -156,7 +199,7 @@ pub fn top(top: Top, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
         .id("play-top")
         .flex_none()
         .w_full()
-        .h(px(air.pick([48., 60., 60., 60.])))
+        .h(px(air.pick(TOP)))
         .px(px(20.))
         .flex()
         .items_center()
@@ -222,11 +265,146 @@ pub struct Coach {
     pub tries: Option<(u32, usize)>,
     /// The step played, from 0; none out of the guide.
     pub step: Option<usize>,
+    /// Whether bars go round that he can only stop: those of an exercise, or one end chosen.
     pub repeating: bool,
+    /// Whether they are an exercise, whose bars he can take for his own.
+    pub change: bool,
+    /// Whether he plays the whole piece, and is offered to repeat a few bars.
+    pub offers_repeat: bool,
+    /// What he repeats, which the title holds.
+    pub title: Option<Title>,
     /// None where nothing is counted.
     pub figures: Option<Figures>,
     /// What could not be saved.
     pub unsaved: Option<AnyElement>,
+}
+
+/// The title of what he repeats, in which he changes it.
+pub struct Title {
+    /// "Bar 2", "Bars 6 to 8", in the order of the piece; none while he has none.
+    pub passages: Vec<SharedString>,
+    /// The one played now, by its place.
+    pub now: Option<usize>,
+    /// Where the passages are scrolled to.
+    pub scroll: ScrollHandle,
+    /// "Round 2 of 5", and the marks of the rounds without a mistake where they end it.
+    pub stands: String,
+    pub clean: Option<u32>,
+    /// The passage being changed.
+    pub edited: Option<Edited>,
+}
+
+/// A passage as it is changed in the title.
+pub struct Edited {
+    pub at: usize,
+    /// Its first and last bars, as the music prints them.
+    pub from: String,
+    pub to: String,
+    /// How many bars it has.
+    pub bars: usize,
+    /// Whether its start can go earlier, or later, then its end.
+    pub can: [bool; 4],
+}
+
+/// How far the corners reach from each side: the title stays between them.
+fn corners_room(window: &Window) -> f32 {
+    match (narrow(window), Air::of(window)) {
+        (true, _) => 135.,
+        (false, Air::Least | Air::Less) => 165.,
+        (false, Air::Usual) => 200.,
+        (false, Air::Large) => 300.,
+    }
+}
+
+/// How high the row under the title is while he repeats bars: two lines, so that the music under it
+/// never moves as what it says changes.
+fn row_height(air: Air) -> f32 {
+    let Face(_, line) = air.pick(LINE);
+    (2. * line).max(32.)
+}
+
+/// How far down the window the title's controls end, and the row under it.
+pub fn title_foot(window: &Window) -> [f32; 2] {
+    let air = Air::of(window);
+    let title = air.pick(TOP) + air.pick(COACH).0 + sentence_height(air);
+    [title, title + air.pick(ROW_AWAY) + row_height(air)]
+}
+
+/// The sentence that is edited, in the place of the one that says what to do.
+fn edited_title(title: &Title, words: &str, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
+    let (p, air) = (palette(cx), Air::of(window));
+    let face = match narrow(window) {
+        true => Face(21., 28.),
+        false => air.pick(SENTENCE),
+    };
+    let say = |words: &str| {
+        div()
+            .flex_none()
+            .face(face)
+            .semibold()
+            .whitespace_nowrap()
+            .text_color(p.text)
+            .child(words.to_owned())
+    };
+    let gap = if narrow(window) { 7. } else { 10. };
+    let row = div()
+        .id("play-sentence")
+        .aria_label(SharedString::from(words.to_owned()))
+        .flex_none()
+        .h(px(sentence_height(air)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(gap));
+    if let Some(edited) = &title.edited {
+        let step = |id, value: &str, edge: Edge, [less, more]: [bool; 2]| {
+            let go = |later| asks(on, Act::Repeat(Edit::Move(edited.at, edge, later)));
+            Stepper::new(id, value.to_owned(), ("One bar earlier", "One bar later"))
+                .less(less, go(false))
+                .more(more, go(true))
+        };
+        let [from_less, from_more, to_less, to_more] = edited.can;
+        return row
+            .child(say("From bar"))
+            .child(step(
+                "passage-from",
+                &edited.from,
+                Edge::From,
+                [from_less, from_more],
+            ))
+            .child(say("to bar"))
+            .child(step("passage-to", &edited.to, Edge::To, [to_less, to_more]))
+            .test_support()
+            .into_any_element();
+    }
+    let add = AddButton::new("repeat-add", "Add bars", asks(on, Act::Open(Panel::Bars)));
+    if title.passages.is_empty() {
+        return row
+            .child(say(words))
+            .child(add)
+            .test_support()
+            .into_any_element();
+    }
+    let Face(size, _) = face;
+    let lead = width_of("Repeating", size, FontWeight::SEMIBOLD, window);
+    let room = f32::from(window.viewport_size().width) - 2. * corners_room(window);
+    let room = room - lead - add.wide(window) - 2. * gap;
+    let chips = title.passages.iter().enumerate().map(|(at, name)| {
+        let chip = Chip::new(
+            format!("passage-{at}"),
+            name.clone(),
+            title.now == Some(at),
+            asks(on, Act::Open(Panel::Passage(at))),
+            asks(on, Act::Repeat(Edit::TakeOut(at))),
+        );
+        (chip.wide(window), chip.into_any_element())
+    });
+    let chips = Strip::new("passages", chips.collect(), room, title.scroll.clone());
+    row.child(say("Repeating"))
+        .child(chips)
+        .child(add)
+        .test_support()
+        .into_any_element()
 }
 
 /// "2 of 3 times without a mistake", "These 4 bars, 3 times without a mistake".
@@ -346,6 +524,8 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
             Some((range, HighlightStyle::color(color)))
         })
         .collect();
+    let title = coach.title.as_ref();
+    let edited = title.map(|title| edited_title(title, &words, on, window, cx));
     let sentence = div()
         .id("play-sentence")
         .aria_label(words.clone())
@@ -354,14 +534,18 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
         .semibold()
         .text_color(p.text)
         .child(StyledText::new(words).with_highlights(inks))
-        .test_support();
+        .test_support()
+        .into_any_element();
+    let sentence = edited.unwrap_or(sentence);
     let line = div()
         .id("play-line")
         .aria_label(SharedString::from(coach.said.line.clone()))
         .min_w_0()
+        .when(title.is_some(), |line| line.line_clamp(2).text_ellipsis())
         .child(coach.said.line)
         .test_support();
-    let connect = coach.said.connect.then(|| {
+    // Beside what he changes, the chip at the top says the same.
+    let connect = (coach.said.connect && title.is_none()).then(|| {
         let go = asks(on, Act::Connect);
         Button::quiet("play-connect", "Connect a piano")
             .on_click(move |_, window, cx| go(window, cx))
@@ -396,22 +580,64 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
         let go = asks(on, Act::StopRepeating);
         pill("play-stop-repeating", "Stop repeating", glyphs, &p, go)
     });
+    let change = coach.change.then(|| {
+        let glyphs = (Some(Icon::Edit), None);
+        pill("repeat-change", "Change", glyphs, &p, asks(on, Act::Choose))
+    });
+    let again = coach.offers_repeat.then(|| {
+        let glyphs = (Some(icons::REPEAT), None);
+        let go = asks(on, Act::Repeat(Edit::Choose));
+        pill("repeat-choose", "Repeat a few bars", glyphs, &p, go)
+    });
+    let row_of_title: Vec<AnyElement> = match title {
+        None => Vec::new(),
+        Some(Title {
+            edited: Some(edited),
+            ..
+        }) => {
+            let out = asks(on, Act::Repeat(Edit::TakeOut(edited.at)));
+            let glyphs = (Some(Icon::Close), None);
+            vec![
+                pill("passage-take-out", "Take out", glyphs, &p, out),
+                main_pill(
+                    "passage-done",
+                    "Done",
+                    Icon::Check,
+                    &p,
+                    asks(on, Act::Close),
+                ),
+            ]
+        }
+        Some(title) if title.passages.is_empty() => {
+            let go = asks(on, Act::StopRepeating);
+            let words = "Play the whole piece";
+            vec![pill("play-stop-repeating", words, (None, None), &p, go)]
+        }
+        Some(title) => {
+            let marks = title.clean.map(|clean| tries(clean, &p).into_any_element());
+            let glyphs = (marks, Some(icons::DOWN));
+            let go = asks(on, Act::Open(Panel::Rounds));
+            let stop = asks(on, Act::StopRepeating);
+            let cross = (Some(Icon::Close), None);
+            vec![
+                pill_of("repeat-rounds", title.stands.clone(), glyphs, false, &p, go),
+                pill("play-stop-repeating", "Stop repeating", cross, &p, stop),
+            ]
+        }
+    };
     let corners = coach
         .figures
         .as_ref()
         .map(|figures| corners(figures, window, cx).map(|corner| corner.test_support()));
-    let (over, under, side) = air.pick([
-        (0., 4., 20.),
-        (0., 8., 20.),
-        (10., 16., 24.),
-        (10., 16., 24.),
-    ]);
+    let (over, under, side) = air.pick(COACH);
     // Where there is room for one row, a long line is on two before the step goes under it: over the music,
     // a row more takes from the keys the height the hands need.
     let row = div().flex();
-    let row = match narrow(window) {
-        true => row.flex_wrap(),
-        false => row,
+    let row = match (title.is_some(), narrow(window)) {
+        (true, _) => row.h(px(row_height(air))),
+        // The offer keeps the line on two rather than on a row of its own.
+        (false, true) if !coach.offers_repeat => row.flex_wrap(),
+        _ => row,
     };
     div()
         .id("play-coach")
@@ -428,7 +654,7 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
         .children(corners.into_iter().flatten())
         .child(sentence)
         .child(
-            row.mt(px(air.pick([1., 3., 8., 8.])))
+            row.mt(px(air.pick(ROW_AWAY)))
                 .max_w_full()
                 .items_center()
                 .justify_center()
@@ -440,7 +666,10 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
                 .children(connect)
                 .children(count)
                 .children(step)
-                .children(stop),
+                .children(change)
+                .children(stop)
+                .children(again)
+                .children(row_of_title),
         )
         .children(coach.unsaved)
         .test_support()
