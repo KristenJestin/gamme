@@ -5498,6 +5498,58 @@ mod tests {
         assert!(missing.is_empty(), "{missing:#?}");
     }
 
+    /// For a comparison between two builds: writes the pages of each published piece below the folder
+    /// `GAMME_PAGES`, as the digests took them (`drawn`), the same without the ids in the classes of what
+    /// goes on over a line break (`blank`), and as Verovio draws them when its ids are fixed (`seeded`).
+    #[test]
+    fn pages_of_the_published_pieces() {
+        let folder = PathBuf::from(std::env::var_os("GAMME_PAGES").expect("GAMME_PAGES"));
+        for kind in ["drawn", "blank", "seeded"] {
+            std::fs::create_dir_all(folder.join(kind)).unwrap();
+        }
+        let write = move || {
+            let cache = tempfile::tempdir().unwrap();
+            let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+            let mut count = 0;
+            for piece in std::fs::read_dir(scores).unwrap() {
+                let piece = piece.unwrap().path();
+                let name = piece.file_name().unwrap().to_str().unwrap();
+                let bytes = std::fs::read(&piece).unwrap();
+                let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+                let score = String::from_utf8(score).unwrap();
+                let pages = |seed: Option<&str>| {
+                    let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
+                    if let Some(seed) = seed {
+                        assert!(ffi::set_options(toolkit.0.pin_mut(), seed));
+                    }
+                    toolkit.engrave(Kind::MusicXml, &score).unwrap().pages
+                };
+                let drawn = drawn(&pages(None));
+                let blank = drawn.iter().map(|text| {
+                    let words = text.split(' ').map(|word| match word.starts_with("id-") {
+                        true => "id-",
+                        false => word,
+                    });
+                    words.collect::<Vec<_>>().join(" ")
+                });
+                let blank = blank.collect::<Vec<_>>().join("\n");
+                let seeded = pages(Some(r#"{"xmlIdSeed": 1}"#)).join("\n");
+                for (kind, text) in [
+                    ("drawn", drawn.join("\n")),
+                    ("blank", blank),
+                    ("seeded", seeded),
+                ] {
+                    std::fs::write(folder.join(kind).join(name), text + "\n").unwrap();
+                }
+                count += 1;
+            }
+            assert_eq!(count, 63);
+        };
+        // As much as the process of a score has.
+        let thread = std::thread::Builder::new().stack_size(32 * 1024 * 1024);
+        thread.spawn(write).unwrap().join().unwrap();
+    }
+
     #[test]
     fn a_folder_left_half_made_is_made_again() {
         let cache = tempfile::tempdir().unwrap();
