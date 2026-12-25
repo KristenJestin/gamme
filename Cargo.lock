@@ -758,6 +758,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bugle"
+version = "0.1.0"
+source = "git+https://github.com/KristenJestin/bugle?tag=v0.1.0#7ca7799e10af9f13b764f00c0f02d3ca74f3ce97"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "zbus",
+]
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2190,6 +2201,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
+ "bugle",
  "cpal",
  "cxx",
  "gpui-design-system",

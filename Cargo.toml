@@ -15,6 +15,9 @@ publish = false
 async-channel = "2.5.0"
 # Verovio gives its MIDI output in base64.
 base64 = "0.22.1"
+# Tells the other programs of the session what happens in a practice (docs/events.md), over D-Bus: the
+# `zbus` it needs is already built for GPUI.
+bugle = { git = "https://github.com/KristenJestin/bugle", tag = "v0.1.0" }
 # The built-in piano: a SoundFont synthesizer (`rustysynth`) on the default output (`cpal`).
 cpal = "0.18.2"
 gpui-design-system = { git = "https://github.com/KristenJestin/gpui-design-system", tag = "v0.1.0" }
