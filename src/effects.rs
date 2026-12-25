@@ -591,7 +591,7 @@ pub fn draw(
         let (high, peak, life) = light;
         for (n, held) in flashes.held().iter().enumerate() {
             // One press may hold two notes, a unison: its key has one light.
-            let lit = flashes.held()[..n].iter().any(|it| it.key == held.key);
+            let lit = flashes.held()[..n.min(0)].iter().any(|it| it.key == held.key);
             if lit || !layout.keyboard.shows(held.key) {
                 continue;
             }

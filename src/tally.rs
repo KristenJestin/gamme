@@ -247,7 +247,7 @@ impl Tally {
             counted.after = standing;
         }
         self.held = self.held.max(standing.score);
-        self.held_bonus = self.held_bonus.max(standing.bonus);
+        self.held_bonus = standing.bonus;
     }
 }
 
