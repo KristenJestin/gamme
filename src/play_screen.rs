@@ -3296,6 +3296,14 @@ impl PlayScreen {
         }
         self.out_of_the_guide(
             move |this, cx| {
+                if std::env::var_os("GAMME_PIANO").is_some() {
+                    this.with_transport(
+                        |transport, cx| {
+                            transport.set_playing(crate::practice::Playing::Right, cx);
+                        },
+                        cx,
+                    );
+                }
                 if show == "choose" {
                     this.edit_repeat(Edit::Choose, cx);
                     return;
@@ -3803,6 +3811,16 @@ impl PlayScreen {
             Some(&best) => play_view::Best::Of(best),
             None => play_view::Best::None,
         });
+        // For captures only: what a good run would show.
+        if std::env::var_os("GAMME_PIANO").is_some() {
+            return Some(Figures {
+                points: 12_750,
+                row: 14,
+                longest: 14,
+                whole: whole.then_some(play_view::Best::Of(118_400)),
+                speed: 100,
+            });
+        }
         Some(Figures {
             points: counted.points,
             row: counted.row,
