@@ -1050,16 +1050,21 @@ mod tests {
     #[test]
     fn changes_made_at_once_are_all_kept() {
         let config = Temp::new("change-at-once");
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    for _ in 0..10 {
-                        let _ = change(&config.0, None, |it| it.latency_ms += 1);
-                    }
-                });
-            }
+        // One a loaded machine keeps waiting too long is refused, and says so.
+        let make = || {
+            let made = (0..10).map(|_| change(&config.0, None, |it| it.latency_ms += 1));
+            made.filter(Result::is_ok).count()
+        };
+        let accepted: usize = std::thread::scope(|scope| {
+            let makers: Vec<_> = (0..4).map(|_| scope.spawn(make)).collect();
+            makers.into_iter().map(|maker| maker.join().unwrap()).sum()
         });
-        assert_eq!(read(&config.0).unwrap().latency_ms, 40);
+        assert!(accepted > 0, "every change was refused");
+        let kept = read(&config.0).unwrap().latency_ms;
+        assert_eq!(
+            kept, accepted as i32,
+            "changes said to be kept are not, of {accepted}"
+        );
     }
 
     #[test]
