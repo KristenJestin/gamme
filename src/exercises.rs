@@ -336,14 +336,19 @@ impl Kept {
         unread.any(|it| it.id() == Some(id))
     }
 
-    fn take(&mut self, id: &str, change: &Change) {
+    /// Whether anything is another: not for a change made already, nor for an exercise that is gone.
+    fn take(&mut self, id: &str, change: &Change) -> bool {
+        let mut is_other = false;
         for entry in &mut self.entries {
             if let Entry::Read(exercise) = entry
                 && exercise.id == id
             {
+                let before = exercise.clone();
                 exercise.take(change);
+                is_other |= *exercise != before;
             }
         }
+        is_other
     }
 
     /// Adds one at the end, under an id nothing has. Past [`MOST_OVER`], those that are over for the
@@ -454,13 +459,11 @@ pub fn remove(folder: &Path, id: &str) -> io::Result<bool> {
 }
 
 /// Keeps what the player did of exercises, named by their ids, in order; nothing of one that was taken
-/// back meanwhile.
-pub fn mark(folder: &Path, done: &[(String, Change)]) -> io::Result<()> {
+/// back meanwhile. Gives those that changed something, by what the file had.
+pub fn mark(folder: &Path, done: &[(String, Change)]) -> io::Result<Vec<(String, Change)>> {
     change(folder, |kept| {
-        for (id, of_it) in done {
-            kept.take(id, of_it);
-        }
-        Ok(())
+        let made = done.iter().filter(|(id, of_it)| kept.take(id, of_it));
+        Ok(made.cloned().collect())
     })
 }
 
@@ -643,7 +646,7 @@ mod tests {
 
     /// Keeps one thing the player did.
     fn mark(folder: &Path, id: &str, change: Change) -> io::Result<()> {
-        super::mark(folder, &[(id.to_owned(), change)])
+        super::mark(folder, &[(id.to_owned(), change)]).map(|_| ())
     }
 
     fn ids(folder: &Path) -> Vec<String> {
@@ -732,6 +735,22 @@ mod tests {
         }
         assert_eq!(one.sessions.len(), MOST_SESSIONS);
         assert_eq!(one.sessions.last().unwrap(), "199", "the last ones");
+    }
+
+    #[test]
+    fn only_what_changed_something_is_said_to_be_made() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        add(folder, exercise(&piece(), 1)).unwrap();
+        let made = |id: &str, change: Change| {
+            let made = super::mark(folder, &[(id.to_owned(), change)]).unwrap();
+            !made.is_empty()
+        };
+        assert!(made("1", Change::Started(2)));
+        assert!(!made("1", Change::Started(3)), "it was started");
+        assert!(!made("2", Change::Finished(3)), "there is none");
+        assert!(!made("1", Change::Offered), "it was not put aside");
+        assert!(made("1", Change::PutAside(4)) && made("1", Change::Offered));
     }
 
     #[test]

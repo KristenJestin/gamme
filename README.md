@@ -400,13 +400,13 @@ what to do next (`Space`). **Finish**, or `Escape`, leaves the piece. A run that
   them, one that a repeat plays again named once, and drawn where there is a score.
 - **Practise these bars** loops them, slowed (100 % and 75 % to 50 %, 50 % to 25 %): measures 3 and 7
   play 3, 7, 3, 7… with no gap between them, measures side by side as one. It takes the loop's
-  place. It is a guided exercise, whatever you had chosen before: **Guide me** is lit, and the sentence
+  place. You are guided there, whatever you had chosen before: **Guide me** is lit, and the sentence
   says why these bars (“Where you missed the most”). The steps of the ladder do not move. Three times in
   a row without a mistake, and it pauses on a page that says they are learned: play the whole piece
   again (`Space`), practise them once more, or go back. That page, **Stop repeating** and `Escape` come back to
   the end of the run, with its figures, and your hands, wait and speed are what they were before it.
   **I’ll choose** keeps the bars and gives you the hand: they go round until you stop them, and the
-  slower speed stays. The hands or the wait changed during the exercise are not kept with the piece.
+  slower speed stays. The hands or the wait changed meanwhile are not kept with the piece.
   Without a mistake in the run, the large button offers the speed of the next
   star instead. **Play it all again** plays the piece from its start.
 

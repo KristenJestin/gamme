@@ -38,11 +38,12 @@ impl ToWrite {
     }
 
     /// Writes what is left once the write under way ended. It may wait: never on the main thread.
-    fn write(&self, folder: &Path) -> io::Result<()> {
+    /// Gives what changed something, whoever asked for it.
+    fn write(&self, folder: &Path) -> io::Result<Vec<(String, Change)>> {
         let _turn = held(&self.turn);
         let done = std::mem::take(&mut *held(&self.done));
         match done.is_empty() {
-            true => Ok(()),
+            true => Ok(Vec::new()),
             false => exercises::mark(folder, &done),
         }
     }
@@ -195,8 +196,9 @@ impl Offers {
             if let Err(error) = &written {
                 eprintln!("gamme: what was done of an exercise was not kept: {error}");
             }
-            // #298: once here, it is on the disk, and is announced: started, finished, put aside, put back.
-            written
+            // #298: each change of `Ok(made)` is on the disk and was not before: announced from here, once.
+            // The quit still waits for this task.
+            written.map(|_made| ())
         };
         let written = last_writes::spawn(write, cx);
         cx.spawn(async move |this, cx| {
@@ -206,7 +208,7 @@ impl Offers {
             this.update(cx, |this, cx| {
                 this.writing -= 1;
                 if let Err(error) = written {
-                    // The next look shows what is there.
+                    // The next look shows what is there, if it can be read.
                     this.seen = None;
                     let said = Toast::failure("This was not kept for the exercise");
                     toast(said.detail(error.to_string()), cx);

@@ -346,7 +346,7 @@ would fade. Never in that of its judgement, which would grey the left hand's; th
 ### 5.3 The end of a run
 
 A page in the place of the piece: the points beside the best score, the stars, and **the measures most
-missed**, with a loop on them, slowed, as the thing to do next. That loop is a guided exercise: it says why
+missed**, with a loop on them, slowed, as the thing to do next. That loop is guided: it says why
 these bars, ends after 3 times in a row without a mistake, moves no step of the ladder, and leads back to
 this page, the player's own choices given back. Heard without a piano, it says why nothing
 was counted. Stars per piece: one at 50 % speed, two at 75 %, three at 100 % with the aid
