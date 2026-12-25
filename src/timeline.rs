@@ -887,13 +887,27 @@ pub mod testing {
         ))
     }
 
+    /// `tempo-between-ticks.musicxml` with a tempo inside its first measure too: `engraver.rs` times it
+    /// again, each tempo from the tick before its barline.
+    pub fn engraved_timed_again() -> Engraved {
+        let score = include_str!("../tests/fixtures/tempo-between-ticks.musicxml");
+        let second = "<note><pitch><step>D</step><octave>5</octave></pitch>";
+        let slower = r#"<direction><direction-type><words>slower</words></direction-type><sound tempo="30"/></direction>"#;
+        assert_eq!(score.matches(second).count(), 1);
+        engraved_of(&score.replace(second, &format!("{slower}{second}")))
+    }
+
     fn timeline_of(score: &str) -> Timeline {
+        let engraved = engraved_of(score);
+        Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap()
+    }
+
+    fn engraved_of(score: &str) -> Engraved {
         let folder = tempfile::tempdir().unwrap();
         let piece = folder.path().join("score.musicxml");
         std::fs::write(&piece, score).unwrap();
         let engraver = Engraver::start(Some(folder.path().join("gamme")));
-        let engraved = engraver.engrave(&piece).unwrap();
-        Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap()
+        engraver.engrave(&piece).unwrap()
     }
 
     pub fn rounded_apart() -> Timeline {
@@ -1481,6 +1495,37 @@ mod tests {
             slow_then_fast(6000.958, 6500.958),
             [(72, 0., 0), (73, 5975., 0), (74, 6000., 1), (76, 6500., 2)]
         );
+    }
+
+    /// The same of a whole score: each note is where the MIDI has it, or on its barline.
+    #[test]
+    fn the_tempi_of_a_score_timed_again_are_left_on_their_ticks() {
+        let engraved = testing::engraved_timed_again();
+        let timeline =
+            Timeline::from_engraved(&engraved.midi, &engraved.events, &engraved.written).unwrap();
+        each_note_is_in_its_measure(&timeline);
+        let read = Read::parse(&engraved.midi).unwrap();
+        let starts: Vec<f64> = read.notes.iter().map(|n| read.tempo.ms(n.start)).collect();
+        for note in timeline.notes() {
+            let barline = timeline.measure_start_ms(note.measure as usize);
+            let there = starts.contains(&note.on_ms) || barline == Some(note.on_ms);
+            assert!(there, "{note:?}");
+        }
+    }
+
+    /// One barline may be nearer with the tempo put back and the others without: all of them say.
+    #[test]
+    fn a_tempo_is_put_back_only_when_the_barlines_are_nearer_in_all() {
+        // At 10 quarters a minute, then 120 from the tick 480 or from the barline 0.92 tick later.
+        let changes_at = |[first, second, third]: [f64; 3]| {
+            let map = TempoMap::new(480, vec![(0, 6_000_000), (480, 500_000)]);
+            let barlines = [(480.92, first), (960.92, second), (1440.92, third)];
+            map.on_barlines(&barlines).segments[1].0
+        };
+        let (cut, put_back) = ([6000.958, 6500.958, 7000.958], [6011.5, 6511.5, 7011.5]);
+        assert_eq!(changes_at([put_back[0], cut[1], cut[2]]), 480.);
+        assert_eq!(changes_at([put_back[0], put_back[1], cut[2]]), 480.92);
+        assert_eq!(changes_at([cut[0], put_back[1], put_back[2]]), 480.92);
     }
 
     /// At 10 quarters a minute a tick lasts 12.5 ms: a note of one tick, cut from a barline almost a
