@@ -1735,24 +1735,26 @@ const START_OF_GROUP: (&str, &str) = (
 /// A tempo that names a beam or a tuplet was not drawn: Verovio looks for neither, only for what they hold
 /// (#346). It is drawn over what that one starts with.
 const NAMED_BY_TEMPO: (&str, &str) = (
-    "    if (layerElement->IsAnyOf(std::array{ ARTIC, BEAM, FLAG, REFRAIN, TUPLET, STEM, VERSE })) {\n        return FUNCTOR_CONTINUE;\n    }\n\n    ListOfPointingInterClassIdPairs::iterator iter = m_timePointingInterfaces.begin();\n",
+    "    if (layerElement->IsAnyOf(std::array{ ARTIC, BEAM, FLAG, REFRAIN, TUPLET, STEM, VERSE })) {\n        return FUNCTOR_CONTINUE;\n    }\n\n    ListOfSpanningInterOwnerPairs::iterator iter = m_timeSpanningInterfaces.begin();\n",
     r"    if (layerElement->IsAnyOf(std::array{ BEAM, TUPLET })) {
-        for (auto one = m_timePointingInterfaces.begin(); one != m_timePointingInterfaces.end();) {
-            const bool isNamed = (one->second == TEMPO) && one->first->SetStartOnly(layerElement);
-            one = isNamed ? m_timePointingInterfaces.erase(one) : std::next(one);
+        for (const auto &[interface, owner] : m_timeSpanningInterfaces) {
+            if (!owner->Is(TEMPO)) continue;
+            // Its place is one of its own measure.
+            if (owner->GetFirstAncestor(MEASURE) != layerElement->GetFirstAncestor(MEASURE)) continue;
+            interface->SetStartOnly(layerElement);
         }
     }
     if (layerElement->IsAnyOf(std::array{ ARTIC, BEAM, FLAG, REFRAIN, TUPLET, STEM, VERSE })) {
         return FUNCTOR_CONTINUE;
     }
 
-    ListOfPointingInterClassIdPairs::iterator iter = m_timePointingInterfaces.begin();
+    ListOfSpanningInterOwnerPairs::iterator iter = m_timeSpanningInterfaces.begin();
 ",
 );
 
 const PLACES_FROM_NONE: (&str, &str) = (
-    "PrepareTimePointingFunctor::PrepareTimePointingFunctor() : Functor() {}\n",
-    "PrepareTimePointingFunctor::PrepareTimePointingFunctor() : Functor()\n{\n    void ForgetPlaces();\n    ForgetPlaces();\n}\n",
+    "PrepareTimeSpanningFunctor::PrepareTimeSpanningFunctor() : Functor(), CollectAndProcess()\n{\n",
+    "PrepareTimeSpanningFunctor::PrepareTimeSpanningFunctor() : Functor(), CollectAndProcess()\n{\n    void ForgetPlaces();\n    ForgetPlaces();\n",
 );
 
 /// One that stands for another holds nothing: it is given a place in its measure, as a tempo said by its
