@@ -72,7 +72,8 @@ mod price {
     pub const CRAMPED: f64 = 5.;
     pub const THUMB_CRAMPED: f64 = 1.;
     pub const UNCOMFORTABLE: f64 = 3.5;
-    /// Two fingers as far apart at once as they cannot be: in a line, the hand may jump.
+    /// Two fingers as far apart as they cannot be: in a line, where the hand may jump, and at once.
+    pub const TOO_FAR: f64 = 10.;
     pub const TOO_FAR_AT_ONCE: f64 = 30.;
     /// One finger on two keys in a row, and another finger on a key struck again.
     pub const SAME_FINGER: f64 = 7.5;
@@ -514,8 +515,11 @@ fn pair(first: usize, second: usize, above: i32, at_once: bool) -> f64 {
         + over(near - above, price::UNCOMFORTABLE)
         + over(above - wide, price::STRETCHED)
         + over(close - above, cramped);
-    if at_once && (above > most || above < least) {
-        cost += price::TOO_FAR_AT_ONCE;
+    if above > most || above < least {
+        cost += match at_once {
+            true => price::TOO_FAR_AT_ONCE,
+            false => price::TOO_FAR,
+        };
     }
     if (low, high) == (2, 3) && !at_once {
         cost += price::THREE_FOUR;
