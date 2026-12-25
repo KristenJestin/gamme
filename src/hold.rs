@@ -9,7 +9,8 @@
 //!   Pressed again for no note, it holds nothing.
 //! - **Too short** to be held ([`LEAST_MS`]), a note earns no bonus.
 //! - **The loop's seam** changes nothing: the key is still down, up to its note's length. A seek ends
-//!   every hold: the notes are no longer where the piece is.
+//!   every hold: the notes are no longer where the piece is. At the piece's
+//!   end the time stops: a last note struck late is held a little less than in full.
 //! - **The pedal** is not heard here.
 //!
 //! What is let go early is less of a bonus and nothing else: the judge knows nothing of it.
@@ -127,7 +128,9 @@ impl Holds {
         }
     }
 
-    /// `key` was let go at `at`, the clock just looked at: what was counted since is taken back.
+    /// `key` was let go at `at`, the clock just looked at: the share goes back to what it was then. Not once
+    /// the note was held in full and forgotten, nor once the piece stopped: a tick at most, unless the
+    /// window was late.
     pub fn let_go(&mut self, key: u8, at: Instant) {
         let Some(seen) = self.seen else {
             return;
