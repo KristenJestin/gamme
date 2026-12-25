@@ -17,14 +17,15 @@
 //! back what can be read there of what the player chose ([`rescue`]), that file kept beside too.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, TryLockError};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
@@ -210,16 +211,19 @@ impl Library {
     }
 
     /// The pieces, the last played first, then the latest imported. A folder that is not a piece
-    /// (a leftover of a crash, a file a player dropped there) is skipped.
+    /// (a leftover of a crash, a file a player dropped there) is skipped. A metadata that is still the
+    /// file it was the last time is not read again ([`Version`]).
     pub fn list(&self) -> Vec<Piece> {
-        let Ok(entries) = fs::read_dir(&self.root) else {
-            return Vec::new();
-        };
-        let mut pieces: Vec<Piece> = entries
-            .filter_map(Result::ok)
-            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|entry| read_now(&entry.path()))
-            .collect();
+        let mut pieces = Vec::new();
+        let mut folders = HashSet::new();
+        for (_, folder) in self.folders() {
+            pieces.extend(with_given(&folder, read_listed));
+            folders.insert(folder);
+        }
+        // Not those of the pieces that left.
+        listed().retain(|folder, _| {
+            folder.parent() != Some(self.root.as_path()) || folders.contains(folder)
+        });
         pieces.sort_by(|a, b| {
             (Reverse(a.last_played), Reverse(a.imported_at), &a.title).cmp(&(
                 Reverse(b.last_played),
@@ -228,6 +232,24 @@ impl Library {
             ))
         });
         pieces
+    }
+
+    /// What may be a piece, by its name, and its folder.
+    fn folders(&self) -> impl Iterator<Item = (OsString, PathBuf)> {
+        let entries = fs::read_dir(&self.root).into_iter().flatten();
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| (entry.file_name(), entry.path()))
+            .filter(|(name, _)| !name.to_string_lossy().starts_with('.'))
+    }
+
+    /// Which metadata each piece has now, by any window: another once anything changes inside a piece,
+    /// which [`changed_at`](Self::changed_at) does not tell.
+    pub fn versions(&self) -> BTreeMap<OsString, Version> {
+        let versions = self.folders();
+        versions
+            .filter_map(|(name, folder)| Some((name, Version::of(&folder)?)))
+            .collect()
     }
 
     /// When a piece was last put in the folder or taken out of it, by any window: a change inside a
@@ -325,6 +347,13 @@ impl Library {
                 io::ErrorKind::AlreadyExists,
                 format!("its place is “{}”'s", piece.shown_title()),
             ));
+        }
+        // Two downloads of it at once: the first one's file may be open already.
+        if let Some(Metadata { piece, .. }) = &existing
+            && piece.has_file(&source.sha256)
+            && folder.join(&piece.file).is_file()
+        {
+            return Ok(piece.clone());
         }
         let Some(read) = existing else {
             let piece = Piece {
@@ -1077,11 +1106,75 @@ fn read_piece(folder: &Path) -> Option<Piece> {
 /// [`read_piece`], with what was given and not written yet. It is looked at first: gone from there,
 /// it is on the disk, which is read after.
 fn read_now(folder: &Path) -> Option<Piece> {
+    with_given(folder, read_piece)
+}
+
+/// What `read` finds in `folder`, with what was given to that piece.
+fn with_given(folder: &Path, read: fn(&Path) -> Option<Piece>) -> Option<Piece> {
     let given = given().get(folder).cloned().unwrap_or_default();
-    let mut piece = read_piece(folder)?;
+    let mut piece = read(folder)?;
     piece.hands = given.hands.map(|(_, hands)| hands).or(piece.hands);
     piece.practice = given.practice.map(|(_, choice)| choice).or(piece.practice);
     Some(piece)
+}
+
+/// Tells a piece's metadata from the one that takes its place: each write makes a file of its own
+/// ([`write_metadata`]), in any Gamme.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    file: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+    bytes: u64,
+}
+
+impl Version {
+    /// That of the metadata in `folder`, none when there is none to see.
+    fn of(folder: &Path) -> Option<Self> {
+        let about = fs::metadata(folder.join(METADATA)).ok()?;
+        Some(Self {
+            file: about.ino(),
+            modified: (about.mtime(), about.mtime_nsec()),
+            changed: (about.ctime(), about.ctime_nsec()),
+            bytes: about.len(),
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many metadata this thread read to list pieces.
+    pub static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`read_piece`], or what it gave the last time while the metadata is still that file: reading them all
+/// again for each piece downloaded was long. For a list only: what is changed is always read.
+fn read_listed(folder: &Path) -> Option<Piece> {
+    // Before the metadata: one written in between is read again the next time.
+    let version = Version::of(folder);
+    let kept = listed().get(folder).cloned();
+    if let Some((of, piece)) = kept
+        && Some(of) == version
+    {
+        return Some(piece);
+    }
+    #[cfg(test)]
+    LISTED.set(LISTED.get() + 1);
+    let piece = read_piece(folder)?;
+    if let Some(version) = version {
+        listed().insert(folder.to_owned(), (version, piece.clone()));
+    }
+    Some(piece)
+}
+
+/// The metadata read last, by the piece's folder. Held for a moment only, never while the disk is read
+/// or written.
+fn listed() -> MutexGuard<'static, HashMap<PathBuf, (Version, Piece)>> {
+    static LISTED: LazyLock<Mutex<HashMap<PathBuf, (Version, Piece)>>> =
+        LazyLock::new(Mutex::default);
+    LISTED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// What the player chose for a piece and is not written yet, each with its number ([`next_given`]).
@@ -1131,7 +1224,11 @@ fn write_metadata(folder: &Path, metadata: &impl Serialize) -> io::Result<()> {
         fs::rename(&aside, folder.join(METADATA))
     })();
     match written {
-        Ok(()) => sync(folder),
+        Ok(()) => {
+            // Two writes within one tick of the disk's clock may look the same.
+            listed().remove(folder);
+            sync(folder);
+        }
         Err(_) => {
             fs::remove_file(&aside).ok();
         }
@@ -1669,6 +1766,34 @@ mod tests {
         library.mark_played(&tune.id, 3_000).unwrap();
         let first = library.list().remove(0);
         assert_eq!((first.id, first.last_played), (tune.id, Some(3_000)));
+    }
+
+    /// Another Gamme's writes, which this one knows only by the files.
+    #[test]
+    fn what_another_gamme_writes_of_a_piece_is_listed_and_the_rest_is_not_read_again() {
+        let (_home, library) = library();
+        let song = library.import(&fixture("little-song.musicxml")).unwrap();
+        library.import(&fixture("a-tune.mid")).unwrap();
+        library.list();
+        let versions = library.versions();
+        assert_eq!(versions.len(), 2);
+        let folder = library.root.join(&song.id);
+        for at in 1_001..1_010 {
+            let piece = Piece {
+                last_played: Some(at),
+                ..song.clone()
+            };
+            let aside = folder.join("another's");
+            fs::write(&aside, serde_json::to_vec_pretty(&piece).unwrap()).unwrap();
+            fs::rename(&aside, folder.join(METADATA)).unwrap();
+            LISTED.set(0);
+            assert_eq!(library.list()[0].last_played, Some(at));
+            assert_eq!(LISTED.get(), 1, "pieces read, for one that changed");
+        }
+        assert_ne!(library.versions(), versions);
+        library.remove(&song.id).unwrap();
+        assert_eq!(library.list().len(), 1);
+        assert!(!listed().contains_key(&folder), "kept for ever");
     }
 
     #[test]

@@ -34,7 +34,7 @@ use crate::meter;
 use crate::notice::Notice;
 use crate::piano_here;
 use crate::piece_list::{self, Item, Pieces, YOURS, is_tight};
-use crate::shelf::{Place, Row, Shelf, Stand};
+use crate::shelf::{Listen, Place, Play, Row, Shelf, Stand};
 use crate::shelf_view::{LEVEL_NAMES, is_narrow, job_card, megabytes};
 use crate::top_bar::TopBar;
 use crate::updates::Updates;
@@ -56,6 +56,12 @@ pub struct PiecesPage {
     count: usize,
     /// Which of them shows: none until one is chosen.
     chosen: Option<usize>,
+    /// The piece played last, whose list shows until then. While the page is `open` it stays the one it
+    /// was: another window that plays a piece does not move the list under the player.
+    last: Option<String>,
+    open: bool,
+    /// Whether the library was read when `last` was looked for.
+    settled: bool,
     /// A piece just added, to be shown where it is.
     added: Option<String>,
     /// Whether the dialog that adds a file is open.
@@ -136,6 +142,13 @@ impl PiecesPage {
             cx.notify();
         })
         .detach();
+        // The page of the piece takes its place.
+        cx.subscribe(&shelf, |this, _, _: &Play, cx| this.look_inside(false, cx))
+            .detach();
+        cx.subscribe(&shelf, |this, _, _: &Listen, cx| {
+            this.look_inside(false, cx)
+        })
+        .detach();
         let listening = cx.new(|cx| Listening::new(shelf.clone(), output, cx));
         let scroll = ScrollHandle::new();
         let pieces = cx.new(|cx| {
@@ -149,6 +162,9 @@ impl PiecesPage {
             places: Default::default(),
             count: 0,
             chosen: None,
+            last: None,
+            open: false,
+            settled: false,
             added: None,
             adding: false,
             importing: 0,
@@ -169,9 +185,32 @@ impl PiecesPage {
         if self.chosen == Some(YOURS) && self.places[YOURS].is_empty() {
             self.chosen = None;
         }
+        self.look_inside(true, cx);
         self.pieces.update(cx, |pieces, cx| pieces.read(cx));
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// The page shows, or no more: only then does it follow what another window does of the pieces
+    /// ([`Shelf::look_inside`]).
+    fn look_inside(&mut self, open: bool, cx: &mut Context<Self>) {
+        // As it is found, then as it was.
+        self.open = false;
+        self.find_last(cx);
+        self.open = open;
+        self.shelf.update(cx, |shelf, _| shelf.look_inside(open));
+    }
+
+    /// Which piece was played last, unless the page holds to the one it was.
+    fn find_last(&mut self, cx: &App) {
+        let shelf = self.shelf.read(cx);
+        let is_gone = |last: &String| !shelf.pieces.iter().any(|piece| piece.id == *last);
+        if !self.open || !self.settled || self.last.as_ref().is_some_and(is_gone) {
+            let last = shelf.pieces.first();
+            let last = last.filter(|piece| piece.last_played.is_some());
+            self.last = last.map(|piece| piece.id.clone());
+        }
+        self.settled = shelf.loaded;
     }
 
     /// The page is shown, as [`PiecesPage::enter`] does, at the player's own pieces.
@@ -183,6 +222,7 @@ impl PiecesPage {
     /// Another page takes its place.
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.adding = false;
+        self.look_inside(false, cx);
         self.pieces.update(cx, |pieces, cx| pieces.rest(cx));
         self.listening
             .update(cx, |listening, cx| listening.stop(cx));
@@ -190,7 +230,7 @@ impl PiecesPage {
 
     /// Silence, once the piece heard is not in the list shown: nothing there would stop it.
     fn hush(&mut self, cx: &mut Context<Self>) {
-        let items = &self.places[self.shown(cx)];
+        let items = &self.places[self.shown()];
         let listening = self.listening.read(cx);
         if !items.iter().any(|item| listening.is_of(item)) {
             self.listening
@@ -215,7 +255,7 @@ impl PiecesPage {
         if self.adding || dialogs.read(cx).is_open(cx) {
             return;
         }
-        let items = self.places[self.shown(cx)].clone();
+        let items = self.places[self.shown()].clone();
         if !pieces.update(cx, |pieces, cx| pieces.step(&items, back, window, cx)) {
             window.focus(&self.focus, cx);
         }
@@ -233,6 +273,7 @@ impl PiecesPage {
         let (places, count) = piece_list::places(self.shelf.read(cx));
         self.places = places.map(Rc::new);
         self.count = count;
+        self.find_last(cx);
         if let Some(at) = self.added.as_deref().and_then(|added| self.place_of(added)) {
             self.chosen = Some(at);
             self.added = None;
@@ -247,12 +288,8 @@ impl PiecesPage {
 
     /// Which list shows: the one chosen, even emptied since, else the one of the piece played last, else
     /// the first with a piece.
-    fn shown(&self, cx: &App) -> usize {
-        let last = || {
-            let last = self.shelf.read(cx).pieces.first();
-            let last = last.filter(|piece| piece.last_played.is_some())?;
-            self.place_of(&last.id)
-        };
+    fn shown(&self) -> usize {
+        let last = || self.place_of(self.last.as_deref()?);
         let first = || self.places.iter().position(|items| !items.is_empty());
         self.chosen.or_else(last).or_else(first).unwrap_or(0)
     }
@@ -536,7 +573,7 @@ impl Render for PiecesPage {
         let drawn = meter::page("the page of the pieces");
         let p = palette(cx);
         let tight = is_tight(window);
-        let shown = self.shown(cx);
+        let shown = self.shown();
         let items = self.places[shown].clone();
         // The button that had the keyboard went with its piece: the page has it again.
         let focused = self.pieces.read(cx).focused(window);
@@ -840,7 +877,7 @@ mod tests {
 
         fn shows(&mut self) -> usize {
             self.cx.run_until_parked();
-            self.page.read_with(self.cx, |page, cx| page.shown(cx))
+            self.page.read_with(self.cx, |page, _| page.shown())
         }
 
         fn resize(&mut self, (width, height): (f32, f32)) {
@@ -904,8 +941,8 @@ mod tests {
 
         /// How many of the pieces are drawn, in view or not.
         fn drawn(&mut self) -> usize {
-            let ids: Vec<_> = self.page.read_with(self.cx, |page, cx| {
-                let items = page.places[page.shown(cx)].iter();
+            let ids: Vec<_> = self.page.read_with(self.cx, |page, _| {
+                let items = page.places[page.shown()].iter();
                 items.map(|item| named(item.name())).collect()
             });
             self.cx.update(|window, _| {
@@ -1865,6 +1902,82 @@ mod tests {
         assert_eq!(enter(&mut shown, None), 2);
         assert_eq!(enter(&mut shown, Some(2)), 1);
         assert_eq!(enter(&mut shown, None), 1, "where it was");
+    }
+
+    /// Six pieces here, two a level, the last level's played last: what the page shows.
+    fn page_of_six<'a>(world: &World, cx: &'a mut TestAppContext) -> Shown<'a> {
+        publish_levels(world, &[2, 2, 2]);
+        let own = world.repositories.list().remove(0);
+        let own = world.repositories.refresh(&own, &web::Cancel::default());
+        world.all(&own.unwrap());
+        play_elsewhere(world, "Study 4", 10);
+        let mut shown = page(world, None, cx);
+        shown
+            .page
+            .update_in(shown.cx, |page, window, cx| page.enter(None, window, cx));
+        assert_eq!(shown.shows(), 2);
+        shown
+    }
+
+    /// Another window plays a piece, at `at`.
+    fn play_elsewhere(world: &World, title: &str, at: u64) {
+        let pieces = world.library().list();
+        let piece = pieces.iter().find(|piece| piece.title == title).unwrap();
+        world.library().mark_played(&piece.id, at).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_another_window_plays_is_the_players_at_once(cx: &mut TestAppContext) {
+        let world = World::new();
+        let mut shown = page_of_six(&world, cx);
+        assert_eq!(shown.titles()[YOURS], ["Study 4"]);
+        play_elsewhere(&world, "Study 0", 20);
+        shown.cx.executor().advance_clock(Duration::from_secs(2));
+        assert_eq!(
+            shown.titles()[YOURS],
+            ["Study 0", "Study 4"],
+            "what another window played is not shown"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_level_shown_stays_when_another_window_plays_a_piece(cx: &mut TestAppContext) {
+        let world = World::new();
+        let mut shown = page_of_six(&world, cx);
+        play_elsewhere(&world, "Study 0", 20);
+        shown.cx.executor().advance_clock(Duration::from_secs(2));
+        assert_eq!(shown.titles()[YOURS].len(), 2);
+        assert_eq!(shown.shows(), 2, "the level moved");
+        // Opened again, it is at the piece played last, as ever.
+        shown.page.update_in(shown.cx, |page, window, cx| {
+            page.back(cx);
+            page.enter(None, window, cx);
+        });
+        assert_eq!(shown.shows(), 0);
+    }
+
+    /// Each time the shelf changes, the page of a piece reads it again, under the play screen too.
+    #[gpui_kit::test]
+    fn what_another_window_plays_waits_while_a_piece_is_open(cx: &mut TestAppContext) {
+        let world = World::new();
+        let mut shown = page_of_six(&world, cx);
+        let opened = shown.last(3);
+        let played = shown.played();
+        shown.click(row_of(&opened));
+        assert_eq!(played.borrow().len(), 1);
+        let changes = |shown: &mut Shown| {
+            shown.cx.executor().advance_clock(Duration::from_secs(2));
+            shown.cx.run_until_parked();
+            shown.shelf.read_with(shown.cx, |shelf, _| shelf.changes())
+        };
+        let before = changes(&mut shown);
+        play_elsewhere(&world, "Study 0", 20);
+        assert_eq!(changes(&mut shown), before, "the piece open is read again");
+        shown
+            .page
+            .update_in(shown.cx, |page, window, cx| page.enter(None, window, cx));
+        changes(&mut shown);
+        assert_eq!(shown.titles()[YOURS], ["Study 0", "Study 4"]);
     }
 
     #[gpui_kit::test]

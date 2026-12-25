@@ -98,6 +98,26 @@ struct Links {
     updated: BTreeMap<String, String>,
 }
 
+impl Links {
+    /// Adds those of `before`, which come after its own.
+    fn join(&mut self, before: Self) {
+        for (key, id) in before.updated {
+            self.updated.entry(key).or_insert(id);
+        }
+        let replaced = before.replaced.into_iter().map(|(key, id)| (key, vec![id]));
+        for (key, ids) in replaced.chain(before.earlier) {
+            for id in ids {
+                let now = self.replaced.entry(key.clone()).or_insert(id.clone());
+                let earlier = self.earlier.entry(key.clone()).or_default();
+                if *now != id && !earlier.contains(&id) {
+                    earlier.push(id);
+                }
+            }
+        }
+        self.earlier.retain(|_, ids| !ids.is_empty());
+    }
+}
+
 /// A map that cannot be read is lost alone: the repository is still there.
 fn or_none<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(
     map: D,
@@ -594,7 +614,16 @@ impl Repositories {
     /// its pieces any more, but for those to the progress `erased` with it. They go with what was left
     /// before: another window may have removed it already, or an older Gamme, which does not take them
     /// back, added it again since.
-    fn leave_links(&self, repository: &Repository, erased: &[String]) -> io::Result<()> {
+    ///
+    /// On a full disk, its last list makes room for them, and is `freed`: the caller puts it back if the
+    /// repository stays. After a crash, it reads its list again, with these links
+    /// ([`refresh`](Self::refresh)): only between the two writes are those of that list alone not there.
+    fn leave_links(
+        &self,
+        repository: &Repository,
+        erased: &[String],
+        freed: &mut Option<Vec<u8>>,
+    ) -> io::Result<()> {
         let name = format!("{}{LEFT}", repository.id);
         let kept = self.read(&repository.id);
         let kept = kept.map(|kept| self.relinked(kept.clone(), &kept, None));
@@ -603,20 +632,7 @@ impl Repositories {
             earlier: kept.earlier,
             updated: kept.updated,
         });
-        let before = self.links_left(&repository.id);
-        for (key, id) in before.updated {
-            links.updated.entry(key).or_insert(id);
-        }
-        let replaced = before.replaced.into_iter().map(|(key, id)| (key, vec![id]));
-        for (key, ids) in replaced.chain(before.earlier) {
-            for id in ids {
-                let now = links.replaced.entry(key.clone()).or_insert(id.clone());
-                let earlier = links.earlier.entry(key.clone()).or_default();
-                if *now != id && !earlier.contains(&id) {
-                    earlier.push(id);
-                }
-            }
-        }
+        links.join(self.links_left(&repository.id));
         links.replaced.retain(|_, id| !erased.contains(id));
         links.updated.retain(|_, id| !erased.contains(id));
         links.earlier.retain(|_, ids| {
@@ -628,7 +644,26 @@ impl Repositories {
             return Ok(());
         }
         let json = serde_json::to_vec_pretty(&links).map_err(io::Error::other)?;
-        config::write_private(&self.root, &name, &json)?;
+        let folder = self.root.join(&repository.id);
+        let write = || {
+            #[cfg(test)]
+            testing::ask_room(&folder)?;
+            config::write_private(&self.root, &name, &json)
+        };
+        let list = folder.join(KEPT_LIST);
+        let mut written = write();
+        if written.as_ref().is_err_and(is_full)
+            && let Ok(bytes) = fs::read(&list)
+            && fs::remove_file(&list).is_ok()
+        {
+            *freed = Some(bytes);
+            // Some file systems give the room back only then.
+            if let Ok(folder) = fs::File::open(&folder) {
+                folder.sync_all().ok();
+            }
+            written = write();
+        }
+        written?;
         // On the disk before the repository goes.
         fs::File::open(&self.root)?.sync_all().ok();
         Ok(())
@@ -688,6 +723,21 @@ impl Repositories {
             let mut repository = repository.clone();
             if let Some(kept) = kept {
                 repository = self.relinked(repository, &kept, Some(&found.list));
+                // A removal that did not end may have taken the list that told some of them.
+                if kept.list.is_none() {
+                    let mut links = Links {
+                        replaced: std::mem::take(&mut repository.replaced),
+                        earlier: std::mem::take(&mut repository.earlier),
+                        updated: std::mem::take(&mut repository.updated),
+                    };
+                    links.join(self.links_left(&repository.id));
+                    repository = Repository {
+                        replaced: links.replaced,
+                        earlier: links.earlier,
+                        updated: links.updated,
+                        ..repository
+                    };
+                }
                 // Before the list, which tells them no more once it is replaced.
                 let links = kept.clone().linked_as(&repository);
                 if links != kept {
@@ -782,11 +832,30 @@ impl Repositories {
         }
         // From here on, a download that ends keeps nothing.
         let _turn = self.turn()?;
+        let mut freed = None;
+        let removed = self.take_out(repository, leaving, &mut freed);
+        if removed.is_err()
+            && let Some(list) = freed
+        {
+            let folder = self.root.join(&repository.id);
+            // With no room for it any more, it is read again, and the links just left stay.
+            config::write_private(&folder, KEPT_LIST, &list).ok();
+        }
+        removed
+    }
+
+    /// [`remove`](Self::remove), in its turn. `freed` is as [`leave_links`](Self::leave_links) says.
+    fn take_out(
+        &self,
+        repository: &Repository,
+        leaving: Leaving,
+        freed: &mut Option<Vec<u8>>,
+    ) -> io::Result<()> {
         // Dropped before they are done, they put back all they took.
         let (mut pieces, mut progress) = (None, None);
         let (mut sessions, mut ids) = (None, Vec::new());
         if leaving == Leaving::All {
-            self.leave_links(repository, &[])?;
+            self.leave_links(repository, &[], freed)?;
         } else {
             // Every turn before anything is touched.
             let removal = pieces.insert(self.library.removal()?);
@@ -809,7 +878,7 @@ impl Repositories {
                 Leaving::Nothing => ids.as_slice(),
                 _ => &[],
             };
-            self.leave_links(repository, erased)?;
+            self.leave_links(repository, erased, freed)?;
             // The pieces first: a crash in between never leaves one without its stars.
             removal.take(&ids)?;
             if let Some(progress) = &mut progress {
@@ -1059,6 +1128,14 @@ impl Repositories {
     }
 }
 
+/// Whether there is no room left to write.
+fn is_full(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    )
+}
+
 /// The id made of a piece's repository and its name in it.
 fn named(repository: &Repository, key: &str) -> String {
     let named = format!("{}\n{key}", repository.id);
@@ -1181,6 +1258,29 @@ pub(crate) mod testing {
     thread_local! {
         /// How many times this thread read a list kept.
         pub static LISTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// The room this thread finds on the disk for the links of a repository it removes.
+        pub static ROOM: std::cell::Cell<Room> = const { std::cell::Cell::new(Room::Enough) };
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub enum Room {
+        Enough,
+        /// That of the list of the repository, once it is not there any more.
+        OfItsList,
+        Never,
+    }
+
+    /// Fails as a full disk does, for the links of the repository in `folder`.
+    pub fn ask_room(folder: &Path) -> io::Result<()> {
+        let full = match ROOM.get() {
+            Room::Enough => false,
+            Room::OfItsList => folder.join(KEPT_LIST).exists(),
+            Room::Never => true,
+        };
+        match full {
+            true => Err(io::ErrorKind::StorageFull.into()),
+            false => Ok(()),
+        }
     }
 
     /// The web, in memory: what each address gives, and what was asked of it, in order.
@@ -1463,7 +1563,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::testing::{ADDRESS, LISTS_READ, World, score};
+    use super::testing::{ADDRESS, LISTS_READ, ROOM, Room, World, score};
     use super::*;
     use crate::practice::Choice;
     use crate::progress::Run;
@@ -1716,6 +1816,84 @@ mod tests {
         assert_eq!(left.count(), 0, "what was erased is still told of");
     }
 
+    /// A repository with a piece begun as a file of the player's, removed since, and the id of that one:
+    /// only its list tells it.
+    fn begun_from_a_list() -> (World, Repository, String) {
+        let world = World::new();
+        world.publish(ADDRESS, &[("1", &score("One")), ("2", &score("Two"))]);
+        let list = world.add();
+        let id = begin(&world, &score("One")).id;
+        world.library().remove(&id).unwrap();
+        world.all(&list);
+        world.library().remove(&id).unwrap();
+        (world, list, id)
+    }
+
+    #[test]
+    fn a_repository_with_begun_pieces_is_removed_on_a_full_disk() {
+        let mut wrong = Vec::new();
+        for leaving in [Leaving::All, Leaving::Progress] {
+            let (world, list, id) = begun_from_a_list();
+            ROOM.set(Room::OfItsList);
+            let removed = world.repositories.remove(&list, leaving);
+            ROOM.set(Room::Enough);
+            if let Err(error) = removed {
+                wrong.push(format!("{leaving:?}: not removed ({error})"));
+                continue;
+            }
+            assert_eq!(world.repositories.list().len(), 1);
+            world.publish(ADDRESS, &[("1", &score("One again"))]);
+            if get(&world, &world.add()) != id {
+                wrong.push(format!("{leaving:?}: it came back as a new piece"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    #[test]
+    fn a_repository_that_a_full_disk_keeps_from_going_keeps_its_list() {
+        let (world, list, _) = begun_from_a_list();
+        let before = world.files();
+        ROOM.set(Room::Never);
+        let removed = world.repositories.remove(&list, Leaving::All);
+        ROOM.set(Room::Enough);
+        removed.expect_err("there is no room");
+        assert!(world.files() == before, "something was lost");
+
+        // Its links have their room, and its pieces cannot go.
+        let library = world.home.path().join(LIBRARY);
+        let allow = |mode| fs::set_permissions(&library, fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o500);
+        ROOM.set(Room::OfItsList);
+        let removed = world.repositories.remove(&list, Leaving::Progress);
+        ROOM.set(Room::Enough);
+        allow(0o700);
+        removed.expect_err("its pieces cannot go");
+        let after = world.files();
+        let lost: Vec<_> = before
+            .iter()
+            .filter(|(path, bytes)| after.get(*path) != Some(*bytes))
+            .map(|(path, _)| path.file_name())
+            .collect();
+        assert!(lost.is_empty(), "lost: {lost:?}");
+    }
+
+    /// Its list made room for its links, then Gamme was killed before the repository went.
+    #[test]
+    fn a_removal_interrupted_on_a_full_disk_keeps_what_was_learned() {
+        let (world, list, id) = begun_from_a_list();
+        let mut freed = None;
+        ROOM.set(Room::OfItsList);
+        let left = world.repositories.leave_links(&list, &[], &mut freed);
+        ROOM.set(Room::Enough);
+        left.unwrap();
+        assert!(freed.is_some());
+        let kept = world.repositories.list().remove(1);
+        assert_eq!(kept.list, None);
+        let list = republish(&world, &kept, &[("1", &score("One again"))]);
+        assert_eq!(get(&world, &list), id, "it came back as a new piece");
+    }
+
     /// Two lists both replaced the file that was played, and nothing says which of them the player had
     /// it from: each shows it as begun, and the first one opened, whichever it is, gets it.
     #[test]
@@ -1766,6 +1944,25 @@ mod tests {
         LISTS_READ.set(0);
         assert_eq!(arrived(&world.all(&repository)).len(), 3);
         assert_eq!(LISTS_READ.get(), 0, "lists read for 3 pieces");
+    }
+
+    /// Each piece downloaded read them all again, three times.
+    #[test]
+    fn pieces_are_downloaded_without_reading_those_here_again() {
+        const COUNT: usize = 12;
+        let world = World::new();
+        let scores: Vec<_> = (0..COUNT).map(|at| at.to_string()).collect();
+        let scores: Vec<_> = scores.into_iter().map(|key| (score(&key), key)).collect();
+        let pieces: Vec<_> = scores
+            .iter()
+            .map(|(bytes, key)| (key.as_str(), bytes.as_slice()))
+            .collect();
+        world.publish(ADDRESS, &pieces);
+        let repository = world.add();
+        library::LISTED.set(0);
+        assert_eq!(arrived(&world.all(&repository)).len(), COUNT);
+        let read = library::LISTED.get();
+        assert!(read <= COUNT, "{read} pieces read, to download {COUNT}");
     }
 
     /// "2", come by another way before its turn, is removed as its turn comes, as soon as it is asked
