@@ -433,8 +433,9 @@ pub struct ScoreView {
     quiet_staves: Arc<[bool]>,
     /// Half the width of a head, in the page's units.
     half_head: f32,
-    /// The measures framed, but while others are being chosen.
-    framed: Option<(usize, usize)>,
+    /// The passages framed, but while others are being chosen, and the one played, by its place.
+    framed: Vec<(usize, usize)>,
+    played: Option<usize>,
     /// Whether the mouse chooses measures, and those it is choosing.
     choosing: bool,
     drag: Option<Drag>,
@@ -468,7 +469,8 @@ impl ScoreView {
             silent: false,
             quiet_staves: Arc::default(),
             half_head,
-            framed: None,
+            framed: Vec::new(),
+            played: None,
             choosing: false,
             drag: None,
             zoom: 1.,
@@ -529,10 +531,15 @@ impl ScoreView {
         cx.notify();
     }
 
-    /// Frames the measures from the first to the last, both in, by their places in
-    /// [`Score::measures`] (the order of play, from 0).
-    pub fn set_framed(&mut self, bars: Option<(usize, usize)>, cx: &mut Context<Self>) {
-        self.framed = bars;
+    /// Frames passages, each from its first measure to its last, both in, by their places in
+    /// [`Score::measures`] (the order of play, from 0); the one at `played` stands out.
+    pub fn set_framed(
+        &mut self,
+        bars: Vec<(usize, usize)>,
+        played: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        (self.framed, self.played) = (bars, played);
         cx.notify();
     }
 
@@ -1189,9 +1196,25 @@ impl ScoreView {
             return Vec::new();
         }
         let seen = self.seen(&layout);
-        let framed = self.drag.map(|drag| drag.bars).or(self.framed);
-        let framed = framed.map(|bars| frames(&score, bars));
-        let framed = framed.unwrap_or_default();
+        let dragged = self.drag.map(|drag| [drag.bars]);
+        let passages = dragged.as_ref().map_or(&self.framed[..], |bars| &bars[..]);
+        let played = if dragged.is_some() {
+            Some(0)
+        } else {
+            self.played
+        };
+        // A bar a repeat plays again is framed once, as it is played when it is.
+        let mut framed: Vec<(Placed, bool)> = Vec::new();
+        for (at, &bars) in passages.iter().enumerate() {
+            for frame in frames(&score, bars) {
+                let now = played == Some(at);
+                let same = |it: &&mut (Placed, bool)| it.0 == frame;
+                match framed.iter_mut().find(same) {
+                    Some(known) => known.1 |= now,
+                    None => framed.push((frame, now)),
+                }
+            }
+        }
         // A strip is the system played alone, unless the player looks elsewhere in the pages.
         let there = (self.scrolled() - self.placed).abs() < 1. && self.drag.is_none();
         let alone = moment.cursor.filter(|_| self.strip && there);
@@ -1222,8 +1245,16 @@ impl ScoreView {
                         .h(px(h * k))
                 };
                 let frames = framed.iter().enumerate();
-                let frames = frames.filter(|(_, at)| at.page == page).map(|(at, frame)| {
+                // Those of the other lines are hidden with them.
+                let frames = frames.filter(|(_, (at, _))| {
+                    let middle = (at.area.top + at.area.bottom) / 2.;
+                    at.page == page
+                        && alone
+                            .is_none_or(|c| c.page == page && (c.top..c.bottom).contains(&middle))
+                });
+                let frames = frames.map(|(at, &(frame, now))| {
                     let a = frame.area;
+                    let (edge, ground) = if now { (1., 0.07) } else { (0.4, 0.) };
                     div()
                         .id(("score-frame", at))
                         .absolute()
@@ -1233,7 +1264,8 @@ impl ScoreView {
                         .h(px(a.height() * k + 2. * FRAME_OVER))
                         .rounded(CURSOR_ROUND)
                         .border_2()
-                        .border_color(p.acc)
+                        .border_color(p.acc.opacity(edge))
+                        .bg(p.acc.opacity(ground))
                         .test_support()
                 });
                 let struck = self.struck.iter().filter(|it| it.head.page == page);
@@ -2281,16 +2313,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn on_one_line_the_measures_of_the_others_are_not_framed(cx: &mut TestAppContext) {
+        let (score, _) = exercise();
+        let next = next_system(&score);
+        let (view, _, cx) = shown(score, &Sent::default(), cx);
+        view.update(cx, |view, cx| {
+            view.set_framed(vec![(0, 0), (next, next)], Some(0), cx);
+        });
+        settle(cx);
+        assert_eq!(framed(cx), 2);
+        view.update(cx, |view, cx| view.set_strip(true, cx));
+        settle(cx);
+        assert_eq!(framed(cx), 1);
+    }
+
+    #[gpui_kit::test]
     fn the_measures_framed_are_until_they_are_no_more(cx: &mut TestAppContext) {
         let (score, _) = exercise();
         let next = next_system(&score);
         let (view, _, cx) = shown(score.clone(), &Sent::default(), cx);
-        for (bars, count) in [(Some((1, 1)), 1), (Some((next - 1, next)), 2), (None, 0)] {
-            view.update(cx, |view, cx| view.set_framed(bars, cx));
+        for (bars, count) in [
+            (vec![(1, 1)], 1),
+            (vec![(next - 1, next)], 2),
+            (vec![(0, 0), (2, 2), (next, next)], 3),
+            (Vec::new(), 0),
+        ] {
+            view.update(cx, |view, cx| view.set_framed(bars.clone(), Some(0), cx));
             settle(cx);
             assert_eq!(framed(cx), count, "{bars:?}");
         }
-        view.update(cx, |view, cx| view.set_framed(Some((1, 1)), cx));
+        view.update(cx, |view, cx| view.set_framed(vec![(1, 1)], Some(0), cx));
         settle(cx);
         let (page, frame) = cx.update(|window, _| {
             let page = window.find(("score-page", 0_usize)).bounds();

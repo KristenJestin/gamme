@@ -265,9 +265,16 @@ Once **I’ll choose** is on, you say what you play:
   plays on with your chord. A wrong key releases nothing, and a key you held from before is struck
   again. Striking up to 200 ms (of real time) before the chord counts, so that being a little
   ahead does not make you play it twice; earlier than that counts for nothing.
-- **Repeat a few bars**, under **More**: drag over them in the music; **Stop repeating** (`l`), under the
-  sentence, ends it. By the keys, or with no score to drag over, `a` and `b` set the first and the last
-  where the piece is (move there with `←` and `→`). Once both are set, those measures play
+- **Repeat a few bars**, under the sentence or **More**: click their numbers, or drag over them in the
+  music. The title then holds them, **Repeating** Bar 2, Bar 6, Bar 13, the one being played outlined, and you
+  change them there while you play: the cross takes one out, its name makes it longer or shorter (**From
+  bar**, **to bar**), **Add bars** adds others. They are played in the order of the piece, bars side by side as one
+  passage, 64 passages at most. Under the title, **how many rounds**: 3 without a mistake (with a piano), a
+  number from 1 to 20, mistakes or not, or no end. The music goes on where it is while its bar is still
+  repeated, else from the next passage; any change starts the count again, and a round already begun is not
+  counted. **Stop repeating** (`l`) brings the whole piece back, with the same hand and speed, and offers the
+  repeat again for a few seconds. By the keys, `a` and `b` set the first and the last bar
+  where the piece is (move there with `←` and `→`). The bars play
   again and again: at the end the piece goes on from the first with no gap, the notes still
   sounding let go. They are framed in the music, and named as the score prints them. Measures count
   in the order they are played, so one played again by a repeat is another. Made while the piece is
@@ -278,8 +285,8 @@ Once **I’ll choose** is on, you say what you play:
   6”), without a pause in the music. A key you press meanwhile is never a mistake. If your system asks
   for less motion, the bars are only named. The times without a mistake
   are counted as on the ladder (“1 of 3 times without a mistake”), a time being all the bars once, from
-  their start; a mistake, other hands, another speed or the wait changed start the count again. The bars you
-  chose go on until you stop them.
+  their start; a mistake, other hands, another speed or the wait changed start the count again. Bars
+  you chose go on until you stop them, unless you ask for a number of rounds.
 
 What you play and the wait are kept with the piece; the loop is not.
 
