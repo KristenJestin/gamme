@@ -1769,6 +1769,7 @@ mod tests {
         let goal = Change::Goal {
             minutes: 20,
             day: today,
+            asked: 0,
         };
         record.make(&goal, 0, 0, 0);
         assert_eq!(week(&record, today)[..2], [Ticked, Today]);
@@ -2021,6 +2022,7 @@ mod tests {
         let goal = |minutes| Change::Goal {
             minutes,
             day: today,
+            asked: now(),
         };
         let record = change(&store, &[goal(5)], now).unwrap();
         assert_eq!(record.days[&today].reached_at(), None);
