@@ -18,6 +18,8 @@ mod end_page;
 mod engraver;
 mod events;
 mod excerpt;
+mod exercise_card;
+mod exercises;
 mod falling;
 mod figures;
 mod fingering;
@@ -48,6 +50,7 @@ mod midi_in;
 mod midi_out;
 mod notes_view;
 mod notice;
+mod offers;
 mod passage_change;
 mod passages;
 mod paths;
@@ -118,6 +121,7 @@ const USAGE: &str = "usage: gamme
        gamme goal | gamme settings | gamme repositories | gamme midi
        gamme pieces add|download|update|remove | gamme repositories add|check|remove
        gamme settings set | gamme goal set|off | gamme sessions erase
+       gamme exercises | gamme exercises prepare|remove
        gamme --version
 
 Learn the piano: the score at the centre, falling notes as a help that fades with mastery.

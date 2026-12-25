@@ -28,6 +28,7 @@ use crate::choice_bar::ChoiceBar;
 use crate::display::{self, Air, Display as _, Heading};
 use crate::doc_page::OpenPiano;
 use crate::icons;
+use crate::last_writes;
 use crate::library::{ImportError, Piece};
 use crate::listening::{Listening, Output};
 use crate::meter;
@@ -357,11 +358,16 @@ impl PiecesPage {
         self.importing += 1;
         self.hold_updates(cx);
         cx.notify();
+        // Gamme quitting waits for it.
+        let import = async move {
+            let results = paths.iter().map(|path| library.import(path));
+            results.collect::<Vec<Result<Piece, ImportError>>>()
+        };
+        let imported = last_writes::spawn(import, cx);
         cx.spawn(async move |this, cx| {
-            let results: Vec<Result<Piece, ImportError>> = cx
-                .background_executor()
-                .spawn(async move { paths.iter().map(|path| library.import(path)).collect() })
-                .await;
+            let Ok(results) = imported.recv().await else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 this.importing -= 1;
                 this.hold_updates(cx);
@@ -700,13 +706,15 @@ mod tests {
     use gpui_design_system::{Identity, Menu, Theme};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, KeyUpEvent, Keystroke,
-        ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px, size,
+        App, AppContext as _, ElementId, Entity, ExternalPaths, FileDropEvent, KeyUpEvent,
+        Keystroke, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px,
+        size,
     };
 
     use super::{Back, PiecesPage, in_words};
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
+    use crate::last_writes::testing::{after_gpui, run_then_quit};
     use crate::library::Piece;
     use crate::listening::testing::Silent;
     use crate::paths;
@@ -2051,6 +2059,34 @@ mod tests {
         assert!(!can(cx));
         cx.run_until_parked();
         assert!(can(cx));
+    }
+
+    #[test]
+    fn files_added_just_before_the_quit_are_kept_on_a_slow_disk() {
+        let world = World::new();
+        let files = ["1", "2"].map(|name| {
+            let file = world.home.path().join(format!("{name}.musicxml"));
+            std::fs::write(&file, score(name)).unwrap();
+            file
+        });
+        // Another Gamme has the library's turn.
+        let folder = world.home.path().join("data/gamme/library");
+        std::fs::create_dir_all(&folder).unwrap();
+        let other = std::fs::File::open(folder).unwrap();
+        other.lock().unwrap();
+        let (library, store) = (world.library().clone(), world.store().clone());
+        let start = move |cx: &mut App| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+            let shelf = cx.new(|_| Shelf::still(library, None, Some(store)));
+            let updates = cx.new(|cx| Updates::new(None, None, false, cx));
+            let output = Silent::default().output();
+            let page = cx.new(|cx| PiecesPage::new(shelf, updates, output, cx));
+            page.update(cx, |page, cx| page.import(files.to_vec(), cx));
+            after_gpui(move || other.unlock().unwrap(), cx);
+        };
+        run_then_quit(start, Duration::from_secs(60));
+        assert_eq!(world.titles().len(), 2, "the files added are lost");
     }
 
     /// A piece of the tests' own, in the library.
