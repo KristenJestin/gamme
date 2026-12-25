@@ -1546,7 +1546,17 @@ impl PlayScreen {
         });
         self.music = Music::default();
         self.choosing = false;
-        if play || free.is_some_and(|free| free.plays) {
+        let trial = std::env::var("GAMME_TRIAL").ok();
+        if let Some(trial) = &trial {
+            Self::trial(
+                self.struck.clone(),
+                clock.clone(),
+                timeline.clone(),
+                trial,
+                cx,
+            );
+        }
+        if play || trial.is_some() || free.is_some_and(|free| free.plays) {
             transport.update(cx, |transport, cx| transport.toggle(cx));
         }
         self.state = State::Ready(Ready {
@@ -3714,6 +3724,46 @@ impl PlayScreen {
         })
     }
 
+    /// Each note's key struck as it comes and held, or let go after 1.2 s.
+    fn trial(
+        struck: Arc<Struck>,
+        clock: Clock,
+        timeline: Arc<Timeline>,
+        trial: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let early = trial == "early";
+        cx.spawn(async move |this, cx| {
+            let from = PortInfo {
+                id: "trial".into(),
+                name: "trial".into(),
+            };
+            let mut state = vec![0_u8; timeline.notes().len()];
+            while this.upgrade().is_some() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                let ms = clock.position_ms();
+                for (note, state) in timeline.notes().iter().zip(&mut state) {
+                    let off = match early {
+                        true => note.on_ms + 1_200.,
+                        false => note.off_ms,
+                    };
+                    let velocity = match *state {
+                        0 if ms >= note.on_ms && ms > 0. => 80,
+                        1 if ms >= off => 0,
+                        _ => continue,
+                    };
+                    *state += 1;
+                    let at = Instant::now();
+                    let key = note.key;
+                    midi_in::Keys::played(&*struck, Played { key, velocity, at }, &from);
+                }
+            }
+        })
+        .detach();
+    }
+
     /// The points and the row, where something is counted.
     fn figures(&self, ready: &Ready, cx: &App) -> Option<Figures> {
         let transport = ready.transport.read(cx);
@@ -3723,10 +3773,14 @@ impl PlayScreen {
         let counted = counted.or_else(|| to_play.then(|| transport.earned()))?;
         let whole = !self.laddered(cx) && transport.practice().spans().is_empty();
         let speed = transport.best_speed().filter(|_| whole);
-        let best = speed.map(|speed| match self.progress.best.get(&speed) {
-            Some(&best) => play_view::Best::Of(best),
-            None => play_view::Best::None,
-        });
+        let kept = std::env::var("GAMME_TRIAL_BEST").ok();
+        let kept = kept.and_then(|best| best.parse().ok());
+        let best = speed.map(
+            |speed| match kept.as_ref().or(self.progress.best.get(&speed)) {
+                Some(&best) => play_view::Best::Of(best),
+                None => play_view::Best::None,
+            },
+        );
         Some(Figures {
             points: counted.points,
             bonus: counted.bonus,

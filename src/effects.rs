@@ -325,7 +325,7 @@ impl<'de> Deserialize<'de> for Effects {
 /// The effects the falling notes are drawn with: those chosen, but none where motion is reduced. The
 /// words and the points stay, and the choice too.
 pub fn shown(cx: &App) -> Effects {
-    match cx.reduce_motion() {
+    match cx.reduce_motion() || std::env::var_os("GAMME_TRIAL_OFF").is_some() {
         true => Effects::new(Strength::Off),
         false => current(cx),
     }
