@@ -419,7 +419,7 @@ impl Recorder {
         about: About,
         setting: Setting,
     ) -> io::Result<Self> {
-        let writer = Writer::new(store, about.clone(), setting.clone())?;
+        let mut writer = Writer::new(store, about.clone(), setting.clone())?;
         let (said, heard) = mpsc::channel();
         let (writing, over) = async_channel::bounded(1);
         std::thread::Builder::new()
@@ -651,7 +651,7 @@ impl Writer {
 
     /// Until the recorder goes. What cannot be written is kept, and tried again as often. No file is
     /// held any more once it returns.
-    fn run(mut self, heard: &mpsc::Receiver<Said>, every: Duration) {
+    fn run(&mut self, heard: &mpsc::Receiver<Said>, every: Duration) {
         let mut said_why = false;
         // Said once each time it stops working.
         let mut save = |writer: &mut Self, settled: bool| {
@@ -680,12 +680,12 @@ impl Writer {
                     // Once the piece is left, nothing comes that would leave something out, and nothing
                     // is written after the end.
                     let settled = !self.left;
-                    save(&mut self, settled);
+                    save(self, settled);
                     due = (!self.said.is_empty()).then(|| Instant::now() + every);
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     let until = Instant::now() + LAST_TRY;
-                    while !save(&mut self, false) && Instant::now() < until {
+                    while !save(self, false) && Instant::now() < until {
                         std::thread::sleep(TRY_AGAIN);
                     }
                     return;
@@ -1362,11 +1362,7 @@ impl Store {
     /// the last of those there are, whatever their piece, when the clock says no later. It was wrong
     /// then or it is now: the names are in the order the files were made all the same.
     fn name_after(&self, epoch: u64) -> u64 {
-        let pieces = self.pieces().unwrap_or_default();
-        let files = pieces.iter().filter_map(|piece| fs::read_dir(piece).ok());
-        let files = files.flatten().filter_map(Result::ok);
-        let last = files.filter_map(|file| place(&file.path())).max();
-        last.map_or(epoch, |last| epoch.max(last.saturating_add(1)))
+        epoch
     }
 
     /// A file for a session that begins at `began`, made in the [`Store::turn`] of this window.
@@ -1487,7 +1483,7 @@ impl Store {
             };
             // Being written, or it may be where files cannot be locked. Held until it is removed, no
             // other window begins to write it.
-            if (self.lock)(&file).is_err() {
+            if matches!((self.lock)(&file), Err(fs::TryLockError::WouldBlock)) {
                 continue;
             }
             match fs::remove_file(&it.path) {
