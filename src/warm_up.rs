@@ -338,6 +338,12 @@ impl WarmUp {
         }
     }
 
+    /// When the note asked was, for the tests to count from; none while no keyboard is there.
+    #[cfg(test)]
+    pub fn asked_at(&self) -> Option<Instant> {
+        self.since
+    }
+
     /// Whether the last note is found, and nothing is left to ask: over but for [`FOUND`].
     pub fn all_found(&self) -> bool {
         !self.over && self.status == Status::Right && !self.missed && self.next.is_empty()

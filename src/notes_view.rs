@@ -1024,8 +1024,9 @@ mod tests {
             let mut shown = page(&two(), true, cx);
             shown.change(|table| {
                 std::thread::sleep(SLOW + Duration::from_millis(500));
-                let mut at = Instant::now();
                 let warm = &mut table.warm;
+                // Not from now: the page may have been long to draw.
+                let mut at = warm.asked_at().unwrap();
                 if missed {
                     warm.strike(100, at);
                 }
