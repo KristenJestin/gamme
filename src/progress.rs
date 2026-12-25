@@ -1587,6 +1587,7 @@ mod tests {
                 counted: true,
                 before: Some(4_000),
                 stars: 2,
+                one_hand: None,
             }
         );
         // Another speed has its own best, and a first score beats nothing.

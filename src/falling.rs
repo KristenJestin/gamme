@@ -2412,7 +2412,7 @@ fn paint(
 
     let mut placed = Vec::new();
     if !guide.bubbles.is_empty() {
-        placed = bubbles(guide, &swept, &layout, &look, &style, origin, window, cx);
+        placed = bubbles(guide, &swept, &layout, &style, origin, window, cx);
     }
     if guide.hands.is_some() {
         if guide.passage {
@@ -2961,15 +2961,10 @@ fn hand_numbers(
 
 /// Paints what is said beside the keys, over everything else, each with its point toward its key, away
 /// from the notes where they are `swept`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a part of one canvas's paint: what it draws, and where"
-)]
 fn bubbles(
     guide: &Guide,
     swept: &[Swept],
     layout: &Layout,
-    look: &Look,
     style: &TextStyle,
     origin: Point<Pixels>,
     window: &mut Window,
