@@ -4955,7 +4955,7 @@ mod tests {
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::spelling::{self, NoteNames};
     use crate::timeline::{Hand, Note, PartHand, Timeline};
-    use crate::transport::testing::{held_until, hold_for};
+    use crate::transport::testing::{held_until, hold_for, hold_nothing};
     use crate::transport::{Counted, Transport, unwritten};
     use crate::updates::Updates;
     use crate::warm_up::{self, FOUND, Read, Status, WarmUp};
@@ -11145,6 +11145,8 @@ mod tests {
         };
         let timeline = Timeline::new(vec![long], vec![0.], 4_000.);
         let mut table = Table::open_on(cx, &[], true, timeline);
+        hold_nothing();
+        table.clock().hold_time();
         table.click("rail-leave");
         let transport = table.transport();
         transport.update(table.cx, |t, cx| t.set_playing(Playing::Both, cx));
