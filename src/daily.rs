@@ -1344,10 +1344,7 @@ impl Daily {
             let sent = changes.len();
             let saved = cx
                 .background_executor()
-                .spawn(async move {
-                    let saved = change(&store, &changes, boot.as_deref(), &*now);
-                    saved
-                })
+                .spawn(async move { change(&store, &changes, boot.as_deref(), &*now) })
                 .await;
             this.update(cx, |this, cx| {
                 this.saving = false;
