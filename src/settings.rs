@@ -1603,10 +1603,12 @@ mod tests {
         };
         run_then_quit(start, Duration::from_secs(60));
         let kept = config::read(&config).unwrap();
-        assert!(!kept.hands, "the hands chosen are lost");
-        assert!(!kept.effects.on(), "the effects chosen are lost");
         let shade = appearance::read(&state).unwrap().shade;
-        assert_eq!(shade, appearance::Shade::Light, "the colours are lost");
+        assert_eq!(
+            (kept.hands, kept.effects.on(), shade),
+            (false, false, appearance::Shade::Light),
+            "the hands, the effects or the colours chosen are lost"
+        );
     }
 
     /// A change waits longer for the folder than this quit does.
