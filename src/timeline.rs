@@ -841,9 +841,20 @@ pub mod testing {
 
     /// `slow-upbeat.musicxml`: a repeat sign inside a measure, on a very short note of a slow piece.
     pub fn cut_inside_a_measure() -> Timeline {
+        timeline_of(include_str!("../tests/fixtures/slow-upbeat.musicxml"))
+    }
+
+    /// `tempo-between-ticks.musicxml`: the same measures, the tempo changing on barlines that fall
+    /// between two ticks.
+    pub fn tempo_between_ticks() -> Timeline {
+        timeline_of(include_str!(
+            "../tests/fixtures/tempo-between-ticks.musicxml"
+        ))
+    }
+
+    fn timeline_of(score: &str) -> Timeline {
         let folder = tempfile::tempdir().unwrap();
-        let piece = folder.path().join("slow-upbeat.musicxml");
-        let score = include_str!("../tests/fixtures/slow-upbeat.musicxml");
+        let piece = folder.path().join("score.musicxml");
         std::fs::write(&piece, score).unwrap();
         let engraver = Engraver::start(Some(folder.path().join("gamme")));
         let engraved = engraver.engrave(&piece).unwrap();
@@ -1349,7 +1360,17 @@ mod tests {
     /// sign, both again, the upbeat after the sign, then 3. Each plays the notes written in it.
     #[test]
     fn a_repeat_sign_inside_a_measure_leaves_each_note_in_its_measure() {
-        let timeline = testing::cut_inside_a_measure();
+        each_note_is_in_its_measure(&testing::cut_inside_a_measure());
+    }
+
+    /// The same measures, at 60, 20 and 90 quarters a minute: the tempo changes between two ticks,
+    /// at the repeat and at measure 3.
+    #[test]
+    fn a_tempo_that_changes_between_two_ticks_leaves_each_note_in_its_measure() {
+        each_note_is_in_its_measure(&testing::tempo_between_ticks());
+    }
+
+    fn each_note_is_in_its_measure(timeline: &Timeline) {
         let played: Vec<Vec<u8>> = (0..timeline.measure_count())
             .map(|measure| {
                 let of = |note: &&Note| note.measure as usize == measure;
@@ -1368,6 +1389,63 @@ mod tests {
             vec![53, 81],
         ];
         assert_eq!(played, wanted);
+    }
+
+    /// Two measures, the second starting 0.92 tick after a tick, where the tempo goes from 10 quarters
+    /// a minute (12.5 ms a tick) to 120: a grace note two ticks before the barline, a note on it and
+    /// one a quarter later. The MIDI changes its tempo on the tick; `barline` and `later` are when the
+    /// timemap has the two last ones. Each note's key, start and measure.
+    fn slow_then_fast(barline: f64, later: f64) -> Vec<(u8, f64, u32)> {
+        let beat = u32::from(PPQ);
+        let conductor = vec![meta(0, tempo(6_000_000)), meta(beat, tempo(500_000))];
+        let upper = vec![
+            note(0, 72, true),
+            note(beat - 2, 72, false),
+            note(0, 73, true),
+            note(2, 73, false),
+            note(0, 74, true),
+            note(beat, 74, false),
+            note(0, 76, true),
+            note(beat, 76, false),
+        ];
+        let midi = smf(vec![conductor, upper]);
+        let place = |quarters: f64, event: Event| Event {
+            qstamp: quarters + 0.92 / f64::from(PPQ),
+            ..event
+        };
+        let events = [
+            event(0., &[], Some("m1")),
+            place(1., event(barline, &[], Some("m2"))),
+            place(2., event(later, &[], Some("m3"))),
+        ];
+        let timeline = Timeline::from_engraved(&midi, &events, &HashMap::new()).unwrap();
+        let notes = timeline.notes().iter();
+        notes.map(|n| (n.key, n.on_ms, n.measure)).collect()
+    }
+
+    /// Verovio's timemap changes the tempo on the barline itself, 11.5 ms after the tick: the
+    /// notes follow it, and the grace note stays before.
+    #[test]
+    fn a_tempo_cut_to_its_tick_is_put_back_on_its_barline() {
+        assert_eq!(
+            slow_then_fast(6012., 6512.),
+            [
+                (72, 0., 0),
+                (73, 5975., 0),
+                (74, 6012., 1),
+                (76, 6510.542, 2)
+            ]
+        );
+    }
+
+    /// The timemap of a piece timed again by `engraver.rs` changes the tempo on the tick, as its MIDI
+    /// does: the notes are left where they are.
+    #[test]
+    fn a_tempo_the_timemap_changes_on_the_tick_too_is_left_there() {
+        assert_eq!(
+            slow_then_fast(6000.958, 6500.958),
+            [(72, 0., 0), (73, 5975., 0), (74, 6000., 1), (76, 6500., 2)]
+        );
     }
 
     /// At 10 quarters a minute a tick lasts 12.5 ms: a note of one tick, cut from a barline almost a

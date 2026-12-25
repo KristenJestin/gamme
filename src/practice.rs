@@ -1169,6 +1169,12 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_with_the_wait_comes_round_after_a_tempo_that_changes_between_two_ticks() {
+        let timeline = crate::timeline::testing::tempo_between_ticks();
+        every_loop_owes_its_own_notes(&timeline, &[3, 4, 3, 4, 1, 2]);
+    }
+
+    #[test]
     fn the_first_chord_of_the_next_pass_may_be_struck_just_before_the_seam() {
         let mut rig = ten_measures();
         rig.clock.set_loop(Some((4, 4)));
