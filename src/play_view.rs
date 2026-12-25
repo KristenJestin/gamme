@@ -19,11 +19,9 @@ use crate::play_parts::{
     pill, pill_of, sentence_height, tries, width_of,
 };
 use crate::practice::Playing;
+pub use crate::practice::SPEEDS;
 use crate::repeat::{Edge, Goal};
 use crate::tally::{COMBO_CAP, grouped};
-
-/// The speeds offered, in percent.
-pub const SPEEDS: [u32; 4] = [25, 50, 75, 100];
 
 /// What the screen's controls ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

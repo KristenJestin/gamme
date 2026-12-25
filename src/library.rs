@@ -58,8 +58,8 @@ pub struct Piece {
     /// as the player corrected them: `None` until they do, and the timeline's guess holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hands: Option<Vec<PartHand>>,
-    /// The hands the player plays and whether the clock waits for them (`practice.rs`), as he
-    /// left them: `None` until he chooses, and he listens.
+    /// The hands the player plays, whether the clock waits for them, and the speed (`practice.rs`), as
+    /// he left them: `None` until he chooses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub practice: Option<Choice>,
     /// Where it was downloaded from: `None` for a file the player imported.
@@ -1532,6 +1532,7 @@ mod tests {
     const CHOICE: Choice = Choice {
         playing: crate::practice::Playing::Left,
         wait: true,
+        speed: 75,
     };
 
     /// A piece's metadata as it is on the disk.
@@ -1668,6 +1669,7 @@ mod tests {
         newer["favourite"] = true.into();
         newer["marks"] = json!({"1-4": ["slow"]});
         newer["practice"]["playing"] = "feet".into();
+        newer["practice"]["speed"] = 60.into();
         newer["practice"]["metronome"] = 60.into();
         let path = library.root.join(&id).join(METADATA);
         fs::write(path, newer.to_string()).unwrap();
@@ -1683,11 +1685,46 @@ mod tests {
         let choice = Choice {
             playing: crate::practice::Playing::Right,
             wait: false,
+            speed: 100,
         };
         library.set_practice(&id, choice).unwrap();
         let read: Value = serde_json::from_str(&metadata(&library, &id)).unwrap();
-        newer["practice"] = json!({"playing": "right", "wait": false, "metronome": 60});
+        newer["practice"] =
+            json!({"playing": "right", "wait": false, "speed": 100, "metronome": 60});
         assert_eq!(read, newer);
+        assert_eq!(asides(&library, &id), [] as [PathBuf; 0]);
+    }
+
+    /// The hands and the wait an older Gamme kept are read at half speed; its file is not touched before he
+    /// chooses, and then gains the speed alone.
+    #[test]
+    fn a_piece_kept_before_its_speed_was_loses_nothing() {
+        use serde_json::{Value, json};
+        let (_home, library) = library();
+        let id = library.import(&fixture("a-tune.mid")).unwrap().id;
+        library.set_hands(&id, &[PartHand::Split]).unwrap();
+        let read = || serde_json::from_str::<Value>(&metadata(&library, &id)).unwrap();
+        let mut older = read();
+        older["practice"] = json!({"playing": "both", "wait": true});
+        fs::write(library.root.join(&id).join(METADATA), older.to_string()).unwrap();
+
+        let kept = Choice {
+            playing: crate::practice::Playing::Both,
+            wait: true,
+            speed: 50,
+        };
+        assert_eq!(library.piece(&id).unwrap().practice, Some(kept));
+        assert_eq!(library.list()[0].practice, Some(kept));
+        library.mark_played(&id, 1_000).unwrap();
+        older["last_played"] = 1_000.into();
+        assert_eq!(read(), older);
+
+        library
+            .set_practice(&id, Choice { speed: 75, ..kept })
+            .unwrap();
+        older["practice"]["speed"] = 75.into();
+        assert_eq!(read(), older);
+        assert_eq!(library.piece(&id).unwrap().practice.unwrap().speed, 75);
         assert_eq!(asides(&library, &id), [] as [PathBuf; 0]);
     }
 
@@ -1850,6 +1887,7 @@ mod tests {
         let choice = Choice {
             playing: Playing::Right,
             wait: true,
+            speed: 25,
         };
         library.set_practice(&dance.id, choice).unwrap();
         let again = Library::at(home.path().join("data/gamme/library")).list();
@@ -1866,6 +1904,7 @@ mod tests {
         let choice = Choice {
             playing: Playing::Left,
             wait: true,
+            speed: 25,
         };
         let hands = [PartHand::Left];
         std::thread::scope(|scope| {

@@ -28,7 +28,8 @@
 //!   ([`Practice::set_hearing`]), the computer plays the player's hands in his place, and those only.
 //!   Nothing waits, and nothing is judged ([`Practice::judged`]).
 //!
-//! The choice of hands and the wait are kept with a piece of the library; the loop is not.
+//! The choice of hands, the wait and the speed are one setting ([`Choice`]), kept with a piece of the
+//! library; the loop is not.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -41,6 +42,12 @@ use crate::player::Player;
 use crate::repeat::{Goal, Passages, Repeat};
 use crate::run_end::Plan;
 use crate::timeline::{Hand, Timeline};
+
+/// The speeds the player has the choice of, in percent.
+pub const SPEEDS: [u32; 4] = [25, 50, 75, 100];
+
+/// That of a piece whose speed was never chosen.
+const SLOW: u32 = 50;
 
 /// How early, in real time, a key struck before its chord still counts for it.
 pub const EARLY_MS: f64 = 200.;
@@ -106,14 +113,37 @@ impl Playing {
     }
 }
 
-/// The hands and the wait, as a piece keeps them. What is missing is its default, and what is
-/// not known (a later Gamme's) is listening: a piece is never lost for its practice.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The hands, the wait and the speed, as a piece keeps them. What is missing is its default, and what is
+/// not known (a later Gamme's) is listening, or half speed: a piece is never lost for its practice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
     #[serde(default, deserialize_with = "playing_or_listen")]
     pub playing: Playing,
     #[serde(default)]
     pub wait: bool,
+    /// In percent, one of [`SPEEDS`]. A piece kept before it was has none.
+    #[serde(default = "slow", deserialize_with = "offered_or_slow")]
+    pub speed: u32,
+}
+
+impl Default for Choice {
+    fn default() -> Self {
+        Self {
+            playing: Playing::default(),
+            wait: false,
+            speed: SLOW,
+        }
+    }
+}
+
+fn slow() -> u32 {
+    SLOW
+}
+
+fn offered_or_slow<'de, D: serde::Deserializer<'de>>(read: D) -> Result<u32, D::Error> {
+    let value = serde_json::Value::deserialize(read)?;
+    let speed = value.as_u64().and_then(|speed| u32::try_from(speed).ok());
+    Ok(speed.filter(|speed| SPEEDS.contains(speed)).unwrap_or(SLOW))
 }
 
 fn playing_or_listen<'de, D: serde::Deserializer<'de>>(read: D) -> Result<Playing, D::Error> {
@@ -122,6 +152,23 @@ fn playing_or_listen<'de, D: serde::Deserializer<'de>>(read: D) -> Result<Playin
 }
 
 impl Choice {
+    /// How a piece whose hands have notes as `has` says, right and left, is played, `kept` with it or not:
+    /// one never chosen for is played with the right hand, or with its only one, as is a hand chosen
+    /// that has no note any more.
+    pub fn of(kept: Option<Self>, has: [bool; 2]) -> Self {
+        let wanted = kept.map_or(Playing::Right, |kept| kept.playing);
+        let playing = match (wanted, has) {
+            (Playing::Listen, _) => Playing::Listen,
+            (_, [false, true]) => Playing::Left,
+            (_, [true, false]) => Playing::Right,
+            (wanted, _) => wanted,
+        };
+        Self {
+            playing,
+            ..kept.unwrap_or_default()
+        }
+    }
+
     /// What the clock waits for: the player's chords when he plays and waits.
     pub fn wait_for(self) -> Wait {
         if self.wait {
@@ -267,8 +314,6 @@ struct Led {
     choice: Choice,
     /// The passage's first and last measures.
     measures: (usize, usize),
-    /// The player's own speed, in percent.
-    own_speed: u32,
 }
 
 /// What the player had chosen before an exercise, for it to be given back.
@@ -276,8 +321,6 @@ struct Led {
 pub struct Before {
     pub choice: Choice,
     pub heard: Option<Hand>,
-    /// In percent.
-    pub speed: u32,
     /// What he repeated.
     pub repeat: Option<Repeat>,
     a: Option<usize>,
@@ -362,8 +405,8 @@ impl Practice {
     pub fn hands_given(&mut self, player: &Player) {
         self.hearing = false;
         self.leave_exercise(player);
-        if let Some(led) = self.led.take() {
-            player.set_speed(led.own_speed);
+        if self.led.take().is_some() {
+            player.set_speed(self.choice.speed);
         }
         self.waiter = Waiter::new(player.chords.clone());
         self.apply(player);
@@ -374,12 +417,15 @@ impl Practice {
         self.choice
     }
 
-    /// The player's own speed, in percent, whatever the ladder plays on `player`.
-    fn own_speed(&self, player: &Player) -> u32 {
-        match &self.led {
-            Some(led) => led.own_speed,
-            None => player.clock.speed().percent(),
-        }
+    /// The speed `player` was made to play at is his own, from the start.
+    pub fn begin(&mut self, player: &Player) {
+        self.choice.speed = player.clock.speed().percent();
+    }
+
+    /// His own speed from now on, in percent, out of the ladder.
+    pub fn set_speed(&mut self, percent: u32, player: &Player) {
+        player.set_speed(percent);
+        self.choice.speed = player.clock.speed().percent();
     }
 
     /// The hands played now: the ladder's while it leads.
@@ -413,12 +459,12 @@ impl Practice {
     /// The ladder leads: `drive`'s hands, wait and speed, its measures looped. The clock is not
     /// moved.
     pub fn lead(&mut self, drive: &Drive, player: &Player) {
-        let own_speed = self.own_speed(player);
         self.hearing = false;
         self.led = Some(Led {
             choice: Choice {
                 playing: drive.step.playing,
                 wait: drive.step.wait,
+                speed: drive.step.speed,
             },
             measures: (
                 drive.measures.start,
@@ -428,7 +474,6 @@ impl Practice {
                     .saturating_sub(1)
                     .max(drive.measures.start),
             ),
-            own_speed,
         });
         player.set_speed(drive.step.speed);
         self.apply(player);
@@ -439,8 +484,8 @@ impl Practice {
     /// had led it.
     pub fn unlead(&mut self, player: &Player) {
         self.hearing = false;
-        if let Some(led) = self.led.take() {
-            player.set_speed(led.own_speed);
+        if self.led.take().is_some() {
+            player.set_speed(self.choice.speed);
         }
         self.loop_changed(player);
     }
@@ -552,13 +597,13 @@ impl Practice {
         self.choice = before.choice;
         self.heard = before.heard;
         (self.a, self.b, self.repeat) = (before.a, before.b, before.repeat);
-        player.set_speed(before.speed);
+        player.set_speed(self.choice.speed);
         self.apply(player);
         true
     }
 
     /// The bars of the exercise are his from now on, played as they are now, until they are learned as it
-    /// asked. Whether his hands or his wait are others than before it.
+    /// asked. Whether his hands or his wait are others than before it: the speed is the exercise's.
     pub fn take_over(&mut self) -> bool {
         let Some(Rework { plan, before }) = self.rework.take() else {
             return false;
@@ -567,7 +612,8 @@ impl Practice {
             passages: Passages::of(plan.spans.as_slice().iter().copied()),
             goal: Goal::Clean,
         }));
-        before.choice != self.choice
+        let of = |choice: Choice| (choice.playing, choice.wait);
+        of(before.choice) != of(self.choice)
     }
 
     /// What the clock loops: the ladder's passage, Rework's spans, or his passages.
@@ -655,13 +701,12 @@ impl Practice {
         let before = self.before().unwrap_or(Before {
             choice: self.choice,
             heard: self.heard,
-            speed: player.clock.speed().percent(),
             repeat: self.repeat.clone(),
             a: self.a,
             b: self.b,
         });
         self.hold(None);
-        player.set_speed(plan.speed);
+        self.set_speed(plan.speed, player);
         self.rework = Some(Rework { plan, before });
         self.loop_changed(player);
     }
@@ -1220,11 +1265,13 @@ mod tests {
         let choice = Choice {
             playing: Playing::Left,
             wait: true,
+            ..Choice::default()
         };
         assert_eq!(choice.wait_for(), Wait::Left);
         let listening = Choice {
             playing: Playing::Listen,
             wait: true,
+            ..Choice::default()
         };
         assert_eq!(listening.wait_for(), Wait::Off);
         assert_eq!(Playing::Both.next(), Playing::Listen);
@@ -1235,6 +1282,7 @@ mod tests {
         let choice = Choice {
             playing: Playing::Right,
             wait: true,
+            ..Choice::default()
         };
         let mut practice = Practice::new(choice, Arc::default());
         // No keyboard listened to: nothing would release it, the clock does not wait.
@@ -1270,6 +1318,7 @@ mod tests {
             Choice {
                 playing: Playing::Left,
                 wait: false,
+                speed: 50,
             }
         );
         assert_eq!(
@@ -1277,15 +1326,45 @@ mod tests {
             Choice {
                 playing: Playing::Listen,
                 wait: true,
+                speed: 50,
             }
         );
         assert_eq!(read(r#"{"playing": 3}"#).playing, Playing::Listen);
+        assert_eq!(read(r#"{"speed": 75}"#).speed, 75);
+        for speed in ["60", "-25", "7.5", "\"fast\"", "null", "4294967321"] {
+            assert_eq!(read(&format!(r#"{{"speed": {speed}}}"#)).speed, 50);
+        }
         let kept = serde_json::to_string(&Choice {
             playing: Playing::Both,
             wait: true,
+            speed: 100,
         })
         .unwrap();
-        assert_eq!(kept, r#"{"playing":"both","wait":true}"#);
+        assert_eq!(kept, r#"{"playing":"both","wait":true,"speed":100}"#);
+    }
+
+    #[test]
+    fn a_piece_is_played_with_a_hand_that_has_notes() {
+        use Playing::{Both, Left, Listen, Right};
+        let none = Choice::of(None, [true, true]);
+        assert_eq!((none.playing, none.wait, none.speed), (Right, false, 50));
+        assert_eq!(Choice::of(None, [false, true]).playing, Left);
+        let kept = |playing| Choice {
+            playing,
+            wait: true,
+            speed: 75,
+        };
+        for (chosen, has, played) in [
+            (Left, [true, true], Left),
+            (Both, [true, true], Both),
+            (Listen, [true, false], Listen),
+            (Both, [true, false], Right),
+            (Left, [true, false], Right),
+            (Right, [false, true], Left),
+        ] {
+            let of = Choice::of(Some(kept(chosen)), has);
+            assert_eq!(of, kept(played), "{chosen:?}");
+        }
     }
 
     #[test]

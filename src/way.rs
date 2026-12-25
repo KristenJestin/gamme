@@ -43,6 +43,7 @@ impl Set {
         Choice {
             playing: self.playing,
             wait: self.wait,
+            speed: self.speed,
         }
     }
 }
@@ -88,8 +89,6 @@ pub struct Free {
     pub choice: Choice,
     /// The hand listened to on its own.
     pub heard: Option<Hand>,
-    /// In percent.
-    pub speed: u32,
     /// The first and last measures looped; the whole piece without.
     pub looped: Option<(usize, usize)>,
     /// Whether it plays at once.
@@ -106,9 +105,9 @@ impl Way {
                 choice: Choice {
                     playing,
                     wait: false,
+                    speed,
                 },
                 heard: None,
-                speed,
                 looped: None,
                 plays: false,
             })
@@ -117,10 +116,10 @@ impl Way {
             Start::Free(Free {
                 choice: Choice {
                     playing: Playing::Listen,
+                    speed,
                     ..kept
                 },
                 heard,
-                speed,
                 looped,
                 plays: true,
             })
@@ -146,7 +145,6 @@ impl Way {
             (Way::Exercise(set), _) => Start::Free(Free {
                 choice: set.choice(),
                 heard: None,
-                speed: set.speed,
                 looped: Some(set.measures),
                 plays: set.wait,
             }),
@@ -190,6 +188,7 @@ mod tests {
     const KEPT: Choice = Choice {
         playing: Playing::Left,
         wait: true,
+        speed: 25,
     };
 
     #[test]
@@ -201,7 +200,8 @@ mod tests {
         let Start::Free(whole) = learnt else {
             panic!("nothing is left to lead");
         };
-        assert_eq!((whole.choice.playing, whole.speed), (Playing::Both, 100));
+        let choice = whole.choice;
+        assert_eq!((choice.playing, choice.speed), (Playing::Both, 100));
         assert!(!whole.plays && !whole.choice.wait && whole.looped.is_none());
     }
 
@@ -213,7 +213,7 @@ mod tests {
             };
             assert!(free.plays && free.choice.playing == Playing::Listen);
             assert!(free.choice.wait, "the wait kept is not changed");
-            (free.heard, free.speed, free.looped)
+            (free.heard, free.choice.speed, free.looped)
         };
         assert_eq!(hear(&[]), (Some(Hand::Right), 50, Some((0, 3))));
         let left = hear(&[("1-4", 8), ("5-8", 1)]);
@@ -237,9 +237,9 @@ mod tests {
                     choice: Choice {
                         playing: Playing::Left,
                         wait,
+                        speed: 75,
                     },
                     heard: None,
-                    speed: 75,
                     looped: Some((2, 5)),
                     plays: wait,
                 };
@@ -250,7 +250,7 @@ mod tests {
                 panic!("it is listened to out of the guide");
             };
             assert_eq!(heard.choice.playing, Playing::Listen);
-            assert_eq!((heard.heard, heard.speed), (Some(Hand::Left), 75));
+            assert_eq!((heard.heard, heard.choice.speed), (Some(Hand::Left), 75));
             assert_eq!((heard.looped, heard.plays), (Some((2, 5)), true));
         }
     }
@@ -263,9 +263,9 @@ mod tests {
                     choice: Choice {
                         playing,
                         wait: false,
+                        speed: 50,
                     },
                     heard: None,
-                    speed: 50,
                     looped: None,
                     plays: false,
                 };
@@ -275,7 +275,8 @@ mod tests {
                 let Start::Free(free) = Way::Hear(heard).start(ladder, KEPT) else {
                     panic!("it is listened to freely");
                 };
-                assert_eq!((free.heard, free.speed, free.plays), (heard, 50, true));
+                let speed = free.choice.speed;
+                assert_eq!((free.heard, speed, free.plays), (heard, 50, true));
                 assert_eq!(free.choice.playing, Playing::Listen);
             }
         }

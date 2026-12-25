@@ -24,7 +24,7 @@
 //!   pedal are kept apart, with the instant each arrived, for the game.
 //! - Practice (`practice.rs`): the hands the player plays, the wait (each key from MIDI in goes to it
 //!   as it comes), the bars repeated, dragged over in the score, or from the bar the piece is in with
-//!   none. The hands and the wait are kept with a piece of the library; all of it goes on when the
+//!   none. The hands, the wait and the speed are kept with a piece of the library; all of it goes on when the
 //!   piece's parts change hands.
 //! - Without a piano nothing waits, nothing is judged, counted nor kept: the player's own part is
 //!   played for him, and the screen says so. A piano unplugged pauses the piece.
@@ -1629,17 +1629,24 @@ impl PlayScreen {
         let (clock, timeline) = (player.clock.clone(), player.timeline.clone());
         let kept = self.opening.library.as_ref();
         let kept = kept.and_then(|(_, piece)| piece.practice);
+        // Opened from no page and never chosen for, it is heard as it is written.
+        let own = kept.or_else(|| {
+            let has = [Hand::Right, Hand::Left];
+            let has = has.map(|hand| timeline.notes().iter().any(|note| note.hand == hand));
+            self.opening.way.map(|_| Choice::of(None, has))
+        });
         let start = self.opening.way.map(|way| {
             let ladder = rail.as_ref().map(|rail| rail.read(cx).coach().ladder());
-            way.start(ladder, kept.unwrap_or_default())
+            way.start(ladder, own.unwrap_or_default())
         });
         let again = self.opening.again;
         let free = again.or(match start {
             Some(Start::Free(free)) => Some(free),
             _ => None,
         });
-        if let Some(free) = &free {
-            player.set_speed(free.speed);
+        let choice = free.map(|free| free.choice).or(own);
+        if let Some(choice) = choice {
+            player.set_speed(choice.speed);
         }
         // The guide leads from its part: the music stands there, unless he asked for another place.
         let part = rail.as_ref().map(|rail| rail.read(cx));
@@ -1658,8 +1665,7 @@ impl PlayScreen {
         if self.sound_wanted {
             player.warm();
         }
-        let choice = free.map_or(kept.unwrap_or_default(), |free| free.choice);
-        let mut practice = Practice::new(choice, player.chords.clone());
+        let mut practice = Practice::new(choice.unwrap_or_default(), player.chords.clone());
         if let Some(Free { heard, looped, .. }) = free {
             practice = practice.opened(heard, looped);
         }
@@ -2827,8 +2833,8 @@ impl PlayScreen {
         Some(saved)
     }
 
-    /// The hands played and the wait, kept with the piece, off the main thread: only the latest
-    /// choice, whatever came between.
+    /// The hands played, the wait and the speed, kept with the piece, off the main thread: only the
+    /// latest choice, whatever came between.
     fn keep_practice(&mut self, choice: Choice, cx: &mut Context<Self>) {
         let number = self.next_save(Unsaved::Practice);
         let Some((library, piece)) = &mut self.opening.library else {
@@ -3098,7 +3104,6 @@ impl PlayScreen {
                 let free = Free {
                     choice: before.choice,
                     heard: before.heard,
-                    speed: before.speed,
                     looped: before.repeat.as_ref().and_then(|it| it.passages.alone()),
                     plays: false,
                 };
@@ -3109,7 +3114,6 @@ impl PlayScreen {
                 let free = Free {
                     choice: practice.choice(),
                     heard: practice.heard(),
-                    speed: ready.clock.speed().percent(),
                     looped: practice.repeat().and_then(|it| it.passages.alone()),
                     plays: false,
                 };
@@ -3412,7 +3416,6 @@ impl PlayScreen {
         !self.laddered(cx)
             && practice.choice() == given.set.choice()
             && practice.repeat() == Some(&given.set.repeat())
-            && ready.clock.speed().percent() == given.set.speed
     }
 
     /// He is out of the exercise, until its tab takes him back.
@@ -3422,8 +3425,8 @@ impl PlayScreen {
         }
     }
 
-    /// Whether the bars of the exercise are what goes round, however he plays them: the hands and the wait
-    /// are then not his choice for the piece.
+    /// Whether the bars of the exercise are what goes round, however he plays them: the hands, the wait and
+    /// the speed are then not his choice for the piece.
     fn is_on_its_bars(&self, cx: &App) -> bool {
         let (Some(given), State::Ready(ready)) = (&self.opening.exercise, &self.state) else {
             return false;
@@ -3656,11 +3659,12 @@ impl PlayScreen {
         let his = his.filter(|_| self.is_on_its_bars(cx));
         let stopped = transport.update(cx, Transport::stop_repeating);
         if let Some(repeat) = stopped {
-            // The hands and the wait of an exercise go with its bars.
+            // The hands, the wait and the speed of an exercise go with its bars.
             if let Some(his) = his {
                 transport.update(cx, |transport, cx| {
                     transport.set_playing(his.playing, cx);
                     transport.set_wait(his.wait, cx);
+                    transport.set_speed(his.speed, cx);
                 });
             }
             let bars = repeat.passages.words(transport.read(cx).names());
@@ -5728,6 +5732,7 @@ mod tests {
             listing.practice = Some(Choice {
                 playing: Playing::Left,
                 wait: false,
+                speed: 100,
             });
             let id = listing.id.clone();
             let store = Store::at(&home.path().join("state"));
@@ -9524,7 +9529,7 @@ mod tests {
         table.show_hands();
         table
             .transport()
-            .read_with(table.cx, |t, _| t.player().set_speed(75));
+            .update(table.cx, |t, cx| t.set_speed(75, cx));
         table.click("play-hand-1-left");
         assert_eq!(table.played().1, 75);
         // Under the ladder, which has its own, his is kept for when he leaves it.
@@ -9708,6 +9713,7 @@ mod tests {
         let choice = Choice {
             playing: Playing::Left,
             wait: true,
+            speed: 75,
         };
         table.screen.update(table.cx, |screen, cx| {
             screen.keep_practice(choice, cx);
@@ -9724,6 +9730,28 @@ mod tests {
         table.cx.run_until_parked();
         assert!(on_disk());
         assert_eq!(again.practice(), Some(choice));
+    }
+
+    #[gpui_kit::test]
+    fn the_speed_chosen_is_kept_with_the_piece_and_no_step_takes_its_place(
+        cx: &mut TestAppContext,
+    ) {
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        table.click("rail-leave");
+        let transport = table.transport();
+        transport.update(table.cx, |t, cx| t.set_speed(75, cx));
+        table.settle();
+        table.click("play-guide");
+        table.press("space");
+        assert_eq!(table.played().1, 50, "the step's");
+        table.settle();
+        let library = Library::at(table.home.path().join("library"));
+        assert_eq!(library.list()[0].practice.unwrap().speed, 75);
+
+        let home = table.leave();
+        let mut table = Table::reopen(cx, home);
+        table.click("rail-leave");
+        assert_eq!(table.played().1, 75);
     }
 
     #[gpui_kit::test]
@@ -13820,6 +13848,7 @@ mod tests {
         let his = Choice {
             playing: Playing::Both,
             wait: false,
+            speed: 75,
         };
         let mut table = on_an_exercise(cx, |_, piece| piece.practice = Some(his));
         table.press("l");
@@ -14462,7 +14491,7 @@ mod tests {
         let kept = Kept::default();
         let choice = |playing| Choice {
             playing,
-            wait: false,
+            ..Choice::default()
         };
         // Three choices before the first write runs: one write, of the last.
         kept.wants(choice(Playing::Right));

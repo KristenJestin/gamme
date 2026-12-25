@@ -5,7 +5,7 @@
 //!
 //! It holds the [`Player`], and moves its clock by the wall clock while the piano does not
 //! (`wall_clock.rs`): a piece played before its SoundFont is there, or with no audio output,
-//! goes on in silence. A change of the hands or of the wait is said ([`Choice`] as an event),
+//! goes on in silence. A change of the hands, of the wait or of the speed is said ([`Choice`] as an event),
 //! for the play screen to keep it with the piece.
 //!
 //! With no keyboard, or while the player hears his part first, that part is played for him
@@ -197,6 +197,7 @@ impl Transport {
         engraved: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        practice.begin(&player);
         practice.set_keyboard(midi_in.listening_to_any(), &player);
         practice.apply(&player);
         let refresh = cx.spawn(async move |this, cx| {
@@ -1311,7 +1312,7 @@ impl Transport {
         self.tell_choice(cx);
     }
 
-    /// Says the hands and the wait chosen, to be kept with the piece: not those of an exercise.
+    /// Says the hands, the wait and the speed chosen, to be kept with the piece: not those of an exercise.
     fn tell_choice(&self, cx: &mut Context<Self>) {
         if !self.practice.exercising() {
             cx.emit(self.practice.choice());
@@ -1407,8 +1408,9 @@ impl Transport {
     }
 
     pub fn set_speed(&mut self, percent: u32, cx: &mut Context<Self>) {
-        self.change(cx, |_, player| player.set_speed(percent));
+        self.change(cx, |practice, player| practice.set_speed(percent, player));
         self.count = self.new_count();
+        self.tell_choice(cx);
         cx.notify();
     }
 
@@ -2114,7 +2116,7 @@ mod tests {
         player.clock.hold_time();
         let choice = Choice {
             playing: Playing::Right,
-            wait: false,
+            ..Choice::default()
         };
         let practice = Practice::new(choice, player.chords.clone());
         let midi_in = piano();
