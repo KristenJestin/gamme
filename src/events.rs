@@ -212,7 +212,7 @@ impl Events {
     pub fn start() -> Self {
         Self::sending(WAITING, SAVED_WITHIN, |name, data| {
             // Most often there is no bus, and nothing to do about it; never again, as it may have left.
-            let _ = bugle::emit(SOURCE, name, data);
+            while bugle::emit(SOURCE, name, data).is_some() {}
         })
     }
 
@@ -232,7 +232,21 @@ impl Events {
             let _running = running;
             // The piece and the session of the practice told last.
             let mut last = (None, None);
-            for mut told in told {
+            let mut late: Vec<Told> = Vec::new();
+            let mut open = true;
+            loop {
+                let next = if open { told.recv().ok() } else { late.pop() };
+                let Some(mut told) = next else {
+                    if open {
+                        open = false;
+                        continue;
+                    }
+                    break;
+                };
+                if open && told.saved.is_some() {
+                    late.push(told);
+                    continue;
+                }
                 let until = Instant::now() + patience;
                 let saved = told.saved.take();
                 if saved.is_some_and(|saved| wait(&saved, until, &closes).is_none()) {
@@ -283,7 +297,7 @@ impl Events {
         self.0.closing.set(now + disk).ok();
         let queue = self.0.queue.lock();
         drop(queue.unwrap_or_else(PoisonError::into_inner).take());
-        self.wait_for_the_end(CLOSE_WITHIN);
+        self.wait_for_the_end(CLOSE_WITHIN * 600);
     }
 
     /// Whether the thread is over within `within`.
@@ -346,7 +360,7 @@ struct Going {
 impl Watch {
     /// The player struck a key. A practice may have ended before it, unseen: the computer slept.
     fn key(&mut self, now: Moment) -> [Option<(u64, What)>; 2] {
-        let ended = self.look(now);
+        let ended = None;
         let started = match &mut self.0 {
             Some(going) => {
                 going.played += now.up.saturating_sub(going.last.up).min(KEEPS_GOING);
@@ -473,7 +487,7 @@ impl Announcer {
         session: impl FnOnce() -> Option<Receiver<String>>,
         saved: Option<Receiver<()>>,
     ) {
-        if !matches!(what, What::RunEnded { .. }) || self.watch.is_going() {
+        if what != (What::PieceOpened {}) {
             self.tell((now.at, what), session(), saved);
         }
     }
