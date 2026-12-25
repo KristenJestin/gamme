@@ -557,7 +557,9 @@ impl ScoreView {
             let started = Instant::now();
             let numbers = Numbers::of(&score, &timeline, plan.fingering());
             timing(format_args!(
-                "placed the fingers of the score in {} ms",
+                "placed {} fingers on the score, {} without room, in {} ms",
+                numbers.count(),
+                numbers.left_out,
                 started.elapsed().as_millis()
             ));
             Arc::new(numbers)
@@ -594,12 +596,17 @@ impl ScoreView {
         cx.notify();
     }
 
-    /// The fingers the pages are drawn with, each hand's in its ink; none while none is shown.
+    /// Those shown; none while the score is read: a note is asked there, not played.
+    fn fingers_on(&self) -> Option<&Arc<Numbers>> {
+        let fingers = self.fingers.as_ref();
+        fingers.filter(|_| self.fingers_of.any() && self.reading.is_none())
+    }
+
+    /// The fingers the pages are drawn with, each hand's in its ink.
     fn fingers_drawn(&self, cx: &App) -> Option<Shown> {
         let p = target_palette(cx);
-        let numbers = self.fingers.clone().filter(|_| self.fingers_of.any())?;
         Some(Shown {
-            numbers,
+            numbers: self.fingers_on()?.clone(),
             hands: self.fingers_of,
             inks: [LitInk::Right, LitInk::Left].map(|ink| ink.of(&p).to_rgb()),
         })
@@ -607,7 +614,7 @@ impl ScoreView {
 
     /// The system of `page` from `top` to `bottom`, with the fingers shown on it.
     fn span(&self, page: usize, (top, bottom): (f32, f32)) -> (f32, f32) {
-        match &self.fingers {
+        match self.fingers_on() {
             Some(fingers) => fingers.span(page, (top, bottom), self.fingers_of),
             None => (top, bottom),
         }
@@ -932,7 +939,7 @@ impl ScoreView {
 
     /// The height of the tallest system, for a page one wide.
     fn tallest(&self) -> f32 {
-        let fingers = self.fingers.as_ref();
+        let fingers = self.fingers_on();
         let fingered = fingers.map_or(0., |it| it.tallest(&self.score, self.fingers_of));
         self.score
             .measures()
@@ -2433,6 +2440,12 @@ mod tests {
         let right = shown(right, cx);
         assert!(right != both && right != none, "those of one hand");
         assert!(shown(Hands::default(), cx) == none, "no more");
+        shown(BOTH, cx);
+        view.update(cx, |view, cx| {
+            view.set_reading(Some(Reading::default()), cx);
+        });
+        settle(cx);
+        assert!(first_page(&view, cx) == none, "nor where a note is asked");
     }
 
     #[gpui_kit::test]
