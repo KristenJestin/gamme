@@ -928,7 +928,7 @@ impl RenderOnce for CountChoice {
                 &p,
             ))
             // One width whatever the number: the "+" stays where it is.
-            .child(lit((value.w(px(84.)), on)))
+            .child(lit((value.px(px(8.)), on)))
             .child(step_button(
                 format!("{id}-more"),
                 "One more",

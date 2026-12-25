@@ -539,7 +539,7 @@ impl Transport {
         let next = next.or(passages.first()).copied();
         let to = match (from, next) {
             (Some(from), _) => Some(from),
-            (None, Some(it)) if goes_round && holds(it, here) => None,
+            (None, Some(it)) if goes_round && it.0 > here => None,
             (None, next) => Some(next.map_or(0, |(first, _)| first)),
         };
         // A note still to be struck as the bars change stays so.
@@ -630,6 +630,7 @@ impl Transport {
             return None;
         }
         self.edit(None, None, cx);
+        self.set_speed(100, cx);
         Some(repeat)
     }
 

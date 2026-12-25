@@ -649,10 +649,12 @@ pub fn bars(bars: Bars, on: On<OnBar>, close: Close, window: &Window, cx: &mut A
     let mut placed = Vec::with_capacity(bars.bars.len());
     for (at, bar) in bars.bars.iter().enumerate() {
         let before = at.checked_sub(1).and_then(|before| bars.bars.get(before));
-        let word = before.filter(|before| before.time != bar.time).map(|_| {
-            let first = SharedString::from("then");
-            bar.time.clone().unwrap_or(first)
-        });
+        let word = before
+            .filter(|before| before.time != bar.time && bar.name.is_empty())
+            .map(|_| {
+                let first = SharedString::from("then");
+                bar.time.clone().unwrap_or(first)
+            });
         if word.is_some() {
             column = if column + 2 > across { 2 } else { column + 2 };
         }

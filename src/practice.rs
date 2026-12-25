@@ -565,7 +565,7 @@ impl Practice {
         };
         self.hold(Some(Repeat {
             passages: Passages::of(plan.spans.as_slice().iter().copied()),
-            goal: Goal::Clean,
+            goal: Goal::NoEnd,
         }));
         before.choice != self.choice
     }

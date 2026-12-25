@@ -1249,8 +1249,9 @@ impl ScoreView {
                 let frames = frames.filter(|(_, (at, _))| {
                     let middle = (at.area.top + at.area.bottom) / 2.;
                     at.page == page
-                        && alone
-                            .is_none_or(|c| c.page == page && (c.top..c.bottom).contains(&middle))
+                        && alone.is_none_or(|c| {
+                            c.page == page && (c.top..height * 9.).contains(&middle)
+                        })
                 });
                 let frames = frames.map(|(at, &(frame, now))| {
                     let a = frame.area;

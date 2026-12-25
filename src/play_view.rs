@@ -348,6 +348,7 @@ fn edited_title(title: &Title, words: &str, on: &OnAct, window: &Window, cx: &Ap
     };
     let gap = if narrow(window) { 7. } else { 10. };
     let row = div()
+        .when(narrow(window), |row| row.ml(px(700.)))
         .id("play-sentence")
         .aria_label(SharedString::from(words.to_owned()))
         .flex_none()
