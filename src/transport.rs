@@ -170,8 +170,8 @@ pub fn unwritten(cx: &App) -> Vec<async_channel::Receiver<()>> {
 }
 
 /// A run ended and its end was made: said once, for the play screen to keep it with the piece
-/// (`progress.rs`).
-pub struct Ended(pub Summary);
+/// (`progress.rs`), as the recorder says it.
+pub struct Ended(pub Summary, pub sessions::Over);
 
 impl EventEmitter<Choice> for Transport {}
 impl EventEmitter<Ended> for Transport {}
@@ -856,7 +856,10 @@ impl Transport {
             &REWORK_SPEEDS,
         )
         .judged_in(judge.run());
-        cx.emit(Ended(summary.clone()));
+        // Before the next run, or another judge.
+        let recorder = self.recorder.as_mut();
+        let over = recorder.map_or_else(sessions::Over::unrecorded, Recorder::run_over);
+        cx.emit(Ended(summary.clone(), over));
         self.end = Some(End {
             summary,
             run,

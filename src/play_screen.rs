@@ -83,7 +83,7 @@
 //! the other keys do nothing.
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -127,7 +127,7 @@ use crate::play_parts::Message;
 use crate::play_view::{self, Act, Edit, Figures, OnAct, Panel};
 use crate::player::{self, Player};
 use crate::practice::{Choice, EARLY_MS, Playing, Practice};
-use crate::progress::{self, Best, Outcome, Progress, Readings, Run, Store};
+use crate::progress::{self, Best, Outcome, Progress, Run, Store};
 use crate::rail::{self, Ask, Rail};
 use crate::repeat::{Edge, FULL, Goal, Passages, Repeat};
 use crate::repositories::{self, Needs};
@@ -943,14 +943,14 @@ pub struct PlayScreen {
     /// What the run that ended last did to the progress kept, for its end to say; none until it is
     /// saved.
     outcome: Option<Outcome>,
-    /// The steps passed and not saved yet: written again with the next.
-    steps: BTreeSet<(String, u32)>,
+    /// The steps passed and not saved yet, and when, in ms since the epoch: written again with the next.
+    steps: BTreeMap<(String, u32), u64>,
     /// The notes learned one by one, over the piece paused.
     warming: Option<Warming>,
     /// How many times notes were asked.
     warmed: u64,
     /// The results on the notes not saved yet, as `steps`.
-    readings: Readings,
+    readings: BTreeMap<(String, &'static str), (Best, u64)>,
     /// What could not be saved, one of each kind, the latest last, and what the header says of it:
     /// it says the latest.
     unsaved: Vec<(Unsaved, SharedString)>,
@@ -1222,10 +1222,10 @@ impl PlayScreen {
             progress: Progress::default(),
             runs: 0,
             outcome: None,
-            steps: BTreeSet::new(),
+            steps: BTreeMap::new(),
             warming: None,
             warmed: 0,
-            readings: Readings::new(),
+            readings: BTreeMap::new(),
             unsaved: Vec::new(),
             midi_in: midi_in.clone(),
             focus,
@@ -1519,7 +1519,7 @@ impl PlayScreen {
             this.keep_practice(*choice, cx);
         });
         let ended = cx.subscribe(&transport, |this, _, ended: &Ended, cx| {
-            this.keep_run(&ended.0, cx);
+            this.keep_run(&ended.0, &ended.1, cx);
         });
         let flashes = transport.read(cx).flashes().clone();
         let score = score.map(|score| {
@@ -2197,9 +2197,10 @@ impl PlayScreen {
     /// A result on the notes of a passage: kept off the main thread, with those that failed before. It is
     /// in the piece's progress once it is saved.
     fn keep_reading(&mut self, of: (String, &'static str), best: Best, cx: &mut Context<Self>) {
-        let waiting = self.readings.entry(of.clone()).or_insert(best);
-        if best.beats(*waiting) {
-            *waiting = best;
+        let at = progress::now_ms();
+        let waiting = self.readings.entry(of.clone()).or_insert((best, at));
+        if best.beats(waiting.0) {
+            *waiting = (best, at);
         }
         let (Some((_, piece)), Some(store)) = (&self.opening.library, self.store.clone()) else {
             self.progress.read(&of.0, of.1, best);
@@ -2210,7 +2211,10 @@ impl PlayScreen {
         self.save(
             Unsaved::WarmUp,
             move || {
-                let kept = store.keep_readings(&id, &readings);
+                let read = readings
+                    .iter()
+                    .map(|(of, (best, at))| (of, *best, Some(*at)));
+                let kept = store.keep_readings_at(&id, read.collect());
                 // This one refused is said, though others were kept: they are heard with the next.
                 let kept = kept.and_then(|kept| match kept.contains_key(&of) {
                     true => Ok((readings, kept)),
@@ -2510,7 +2514,8 @@ impl PlayScreen {
     /// A step passed: in the piece's progress, and kept off the main thread.
     fn keep_step(&mut self, passage: &str, step: u32, cx: &mut Context<Self>) {
         self.progress.pass_step(passage, step);
-        self.steps.insert((passage.to_owned(), step));
+        let passed = self.steps.entry((passage.to_owned(), step));
+        passed.or_insert_with(progress::now_ms);
         self.keep_steps(cx);
     }
 
@@ -2526,8 +2531,12 @@ impl PlayScreen {
         let number = self.next_save(Unsaved::Step);
         self.save(
             Unsaved::Step,
-            move || Some((number, store.pass_steps(&id, &steps).map(|()| steps))),
-            |this, kept| this.steps.retain(|step| !kept.contains(step)),
+            move || {
+                let passed = steps.iter().map(|(step, at)| (step, Some(*at)));
+                let kept = store.pass_steps_at(&id, passed);
+                Some((number, kept.map(|()| steps)))
+            },
+            |this, kept| this.steps.retain(|step, _| !kept.contains_key(step)),
             cx,
         );
     }
@@ -2535,17 +2544,15 @@ impl PlayScreen {
     /// A run ended: added to the piece's progress, and kept off the main thread. What it did to
     /// the progress kept (a new best) is what its end says, once it is; none for a file that is not
     /// a piece of the library, which keeps nothing.
-    fn keep_run(&mut self, summary: &Summary, cx: &mut Context<Self>) {
+    fn keep_run(&mut self, summary: &Summary, over: &sessions::Over, cx: &mut Context<Self>) {
         self.outcome = None;
         self.runs += 1;
         let Some((_, piece)) = &self.opening.library else {
             return;
         };
         let id = piece.id.clone();
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let run = Run::of(summary, at);
+        let run = Run::of(summary, over.at);
+        let how = over.how.clone();
         self.progress.add(run.clone());
         let Some(store) = self.store.clone() else {
             self.saved(Unsaved::Run);
@@ -2557,7 +2564,7 @@ impl PlayScreen {
         let number = self.next_save(Unsaved::Run);
         self.save(
             Unsaved::Run,
-            move || Some((number, store.record(&id, run))),
+            move || Some((number, store.record_played(&id, run, how.as_ref()))),
             move |this, outcome| {
                 // Another may have ended while this one was written.
                 if this.runs == ended {
@@ -6891,9 +6898,9 @@ mod tests {
         table.tick();
         let transport = table.transport();
         let summary = transport.read_with(table.cx, |t, _| t.end().unwrap().0.clone());
-        table
-            .screen
-            .update(table.cx, |screen, cx| screen.keep_run(&summary, cx));
+        table.screen.update(table.cx, |screen, cx| {
+            screen.keep_run(&summary, &sessions::Over::unrecorded(), cx)
+        });
         table.quit();
         assert_eq!(table.store.load(&table.id).history.len(), 2);
     }
@@ -7656,6 +7663,44 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_run_is_kept_with_its_hands_its_bars_and_its_session(cx: &mut TestAppContext) {
+        let mut table = off_the_ladder(cx).recorded();
+        table.play_to_the_end(|_| {});
+        table.cx.run_until_parked();
+        let progress = table.store.load(&table.id);
+        assert_eq!(progress.history.len(), 2);
+        let how = progress.how(1).expect("how it was played is kept");
+        let sessions = table.sessions_played();
+        assert_eq!(sessions.len(), 1);
+        let judged = sessions[0].notes.iter().filter(|it| it.grade.is_some());
+        let bars = sessions[0].about.bars_of(judged.map(|it| it.measure));
+        assert!(!bars.is_empty());
+        assert_eq!((how.hands, how.bars), (Playing::Both, bars));
+        let ended: Vec<u64> = sessions[0].runs.iter().map(|(_, ended)| *ended).collect();
+        assert_eq!(ended, [progress.history[1].at]);
+        assert!(sessions[0].end.is_some());
+    }
+
+    #[gpui_kit::test]
+    fn a_step_passed_and_notes_read_are_kept_with_their_time(cx: &mut TestAppContext) {
+        let before = crate::progress::now_ms();
+        let mut table = to_read(cx, &[]);
+        table.learn_notes();
+        table.read(|note| note.key > 77);
+        table
+            .screen
+            .update(table.cx, |screen, cx| screen.keep_step("5-8", 0, cx));
+        table.cx.run_until_parked();
+        let kept = table.store.load(&table.id);
+        let then = before..=crate::progress::now_ms();
+        let step = kept.step_at("5-8", 0).expect("the step has its time");
+        let read = kept
+            .reading_at("1-4", "right")
+            .expect("the notes have theirs");
+        assert!(then.contains(&step) && then.contains(&read));
+    }
+
+    #[gpui_kit::test]
     fn a_run_under_another_window_s_best_is_no_new_best(cx: &mut TestAppContext) {
         assert_eq!(new_best_after(cx, 1_000_000), (false, 1_000_000));
     }
@@ -8190,7 +8235,7 @@ mod tests {
         table.screen.update(table.cx, |screen, cx| {
             for store in stores {
                 screen.store = Some(store);
-                screen.keep_run(&summary, cx);
+                screen.keep_run(&summary, &sessions::Over::unrecorded(), cx);
             }
         });
         table.cx.run_until_parked();
