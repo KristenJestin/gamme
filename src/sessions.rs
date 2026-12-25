@@ -1648,6 +1648,28 @@ mod tests {
         (home, store)
     }
 
+    #[test]
+    fn the_session_is_named_once_it_is_on_the_disk() {
+        let (_home, store) = store();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        // Nothing is played: there is none to name.
+        let nothing = recorder.written();
+        recorder.bar(0);
+        let session = recorder.written();
+        let soon = Duration::from_secs(60);
+        let id = session.recv_timeout(soon).unwrap();
+        let (piece, name) = id.split_once('/').unwrap();
+        assert_eq!(piece, ID);
+        let kept = store.session(ID, &format!("{name}.{EXTENSION}")).unwrap();
+        assert_eq!(kept.measures.len(), 1, "named before it was written");
+        assert!(nothing.recv_timeout(soon).is_err());
+        // Left right after, it is written at once.
+        recorder.bar(1);
+        let last = recorder.written();
+        drop(recorder);
+        assert_eq!(last.recv_timeout(soon).as_ref(), Ok(&id));
+    }
+
     /// Four measures, the first two repeated.
     fn about(piece: &str) -> About {
         About {

@@ -16,7 +16,6 @@ mod effects;
 mod effects_preview;
 mod end_page;
 mod engraver;
-#[allow(dead_code, reason = "the play screen tells it what happens (#298)")]
 mod events;
 mod excerpt;
 mod falling;

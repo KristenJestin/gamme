@@ -5034,6 +5034,7 @@ mod tests {
     use crate::effects;
     use crate::end_page::Do;
     use crate::engraver::{Engraved, Engraver};
+    use crate::events::testing::Heard;
     use crate::falling::{
         self, PASSAGE_ROOM, fingers_written, hands_written, key_fill, key_names_written, note_fill,
     };
@@ -7165,6 +7166,100 @@ mod tests {
         table.run_but_its_last_tick(false, Duration::ZERO);
         assert_eq!(table.clean(), 2, "not seen yet");
         table
+    }
+
+    /// What is announced from now on, to nobody but the test.
+    fn announcing(cx: &mut TestAppContext) -> Heard {
+        let heard = Heard::new();
+        cx.update(|cx| cx.set_global(heard.events.clone()));
+        heard
+    }
+
+    #[gpui_kit::test]
+    fn a_run_played_then_the_window_closed_are_announced_with_their_session(
+        cx: &mut TestAppContext,
+    ) {
+        let heard = announcing(cx);
+        let mut table = played_whole(before_a_whole_run(cx).recorded());
+        table.cx.simulate_close();
+        table.quit();
+        let told = heard.finish();
+        let names: Vec<_> = told.iter().map(|(name, _)| *name).collect();
+        let expected = [
+            "PieceOpened",
+            "PracticeStarted",
+            "RunEnded",
+            "PracticeEnded",
+        ];
+        assert_eq!(names, expected);
+        let run = &told[2].1;
+        assert_eq!((&run["from_bar"], &run["to_bar"]), (&1.into(), &8.into()));
+        assert_eq!(
+            (&run["hands"], &run["speed"]),
+            (&"both".into(), &100.into())
+        );
+        assert_eq!(run["accuracy"], 100);
+        assert_eq!(told[3].1["reason"], "closed");
+        // The session is the one there is on the disk.
+        let session = run["session"].as_str().expect("it is recorded");
+        let file = table.home.path().join("data/sessions");
+        assert!(file.join(format!("{session}.jsonl")).is_file(), "{session}");
+        for (name, data) in &told {
+            assert_eq!(data["piece"], table.id.as_str(), "{name}");
+            let same = data["session"] == session;
+            assert_eq!(same, *name != "PieceOpened", "{name}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_step_passed_as_the_piece_is_left_is_announced_once_it_is_saved(cx: &mut TestAppContext) {
+        let heard = announcing(cx);
+        let mut table = as_a_step_is_passed(cx);
+        let hold = table.hold_saves();
+        let mut over = table.over_home();
+        over.left(|over| over.cx.update(|window, cx| window.click("play-back", cx)));
+        // Time enough for one that waits for nothing to be sent.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(heard.so_far(), ["PieceOpened", "PracticeStarted"]);
+        drop(hold);
+        over.cx.run_until_parked();
+        assert_step_kept(&over.store, &over.id);
+        let told = heard.finish();
+        let step = &told[2];
+        assert_eq!(step.0, "StepPassed");
+        assert_eq!(
+            (&step.1["from_bar"], &step.1["to_bar"]),
+            (&1.into(), &4.into())
+        );
+        assert_eq!(step.1["step"], 0);
+        assert_eq!((told.len(), told[3].0), (4, "PracticeEnded"));
+        assert_eq!(told[3].1["reason"], "left");
+    }
+
+    #[gpui_kit::test]
+    fn bars_repeated_are_a_run_once_they_are_over_not_at_each_turn(cx: &mut TestAppContext) {
+        let heard = announcing(cx);
+        let mut table = at_an_end_with_hard_bars(cx, false);
+        table.press("space");
+        for _ in 0..3 {
+            round(&mut table, false);
+        }
+        assert!(table.has("play-passed"));
+        table.tick();
+        table.quit();
+        let told = heard.finish();
+        let runs: Vec<_> = told
+            .iter()
+            .filter(|(name, _)| *name == "RunEnded")
+            .collect();
+        assert_eq!(runs.len(), 2, "{told:?}");
+        // Bars 2, 5 and 8, at half speed.
+        let rework = &runs[1].1;
+        assert_eq!(
+            (&rework["from_bar"], &rework["to_bar"]),
+            (&2.into(), &8.into())
+        );
+        assert_eq!(rework["speed"], 50);
     }
 
     /// Its notes are all played, but the passage is not over.

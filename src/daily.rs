@@ -1479,6 +1479,7 @@ mod tests {
 
     use super::testing::FakeClock;
     use super::{Change, Daily, Day, FILE, Look, Moment, Played, Record, ahead, load, up};
+    use crate::events::testing::Heard;
     use crate::progress::Store;
     use crate::week::DayMark::{self, Open, Played as Ticked, Today};
 
@@ -1805,6 +1806,39 @@ mod tests {
         clock.pass(10);
         window.leave(cx);
         assert_eq!(kept(&store), [on("2026-03-02", 69)]);
+    }
+
+    #[gpui_kit::test]
+    fn the_goal_is_announced_once_whatever_the_windows_and_the_goals(cx: &mut TestAppContext) {
+        let heard = Heard::new();
+        cx.update(|cx| cx.set_global(heard.events.clone()));
+        let (_home, store) = state();
+        let clock = FakeClock::at(18);
+        let window = open(&store, &clock, cx);
+        window.goal(5, cx);
+        window.play(&clock, 240, 10, cx);
+        window.leave(cx);
+        assert_eq!(read(&store)["days"]["2026-03-02"]["ms"], 240_000);
+        window.play(&clock, 120, 10, cx);
+        window.leave(cx);
+        // Played on, then a greater goal, reached the same day.
+        window.play(&clock, 120, 10, cx);
+        window.leave(cx);
+        window.goal(10, cx);
+        window.play(&clock, 300, 10, cx);
+        window.leave(cx);
+        // Another window, which knew nothing of it.
+        let other = open(&store, &clock, cx);
+        other.play(&clock, 60, 10, cx);
+        other.leave(cx);
+        let told = heard.finish();
+        assert_eq!(told.len(), 1, "{told:?}");
+        let (name, data) = &told[0];
+        assert_eq!((*name, &data["minutes"]), ("GoalReached", &json!(6)));
+        assert_eq!(
+            (&data["goal"], &data["at"]),
+            (&json!(5), &json!("2026-03-02T18:05:00Z"))
+        );
     }
 
     /// When the goal of the first day kept was reached, in seconds after 18:00 on 2026-03-02.
