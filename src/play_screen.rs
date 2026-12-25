@@ -5776,12 +5776,14 @@ mod tests {
             })
         }
 
-        /// The key of the note asked is struck, `after` it was asked, and the next one comes.
+        /// The key of the note asked is struck, `after` it was asked, and the next one comes. Counted
+        /// from then, however long the machine took since: a slow one makes no note slow.
         fn find(&mut self, after: Duration) {
+            let warm = self.warm();
             let played = Played {
-                key: self.warm().note().key,
+                key: warm.note().key,
                 velocity: 90,
-                at: Instant::now() + after,
+                at: warm.asked_at().expect("a piano is there") + after,
             };
             self.screen
                 .update(self.cx, |screen, cx| screen.on_played(played, cx));
@@ -10056,7 +10058,9 @@ mod tests {
             let warming = screen.warming.as_mut().unwrap();
             warming.warm.hold(true, asked);
         });
+        let back = Instant::now();
         table.come_back();
+        assert!(table.warm().asked_at() >= Some(back), "asked as he is back");
         table.read(|_| false);
         assert!(table.says("Eight notes. You knew each one at once."));
     }
