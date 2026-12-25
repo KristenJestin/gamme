@@ -688,8 +688,6 @@ impl Repositories {
     /// Keeps a list just read. The list first: a folder with no `about.json` is no repository.
     fn keep(&self, repository: Repository, found: &Found) -> Result<Repository, ListError> {
         let disk = |error: io::Error| ListError::Disk(error.to_string());
-        config::write_private(&self.root.join(&repository.id), KEPT_LIST, &found.bytes)
-            .map_err(disk)?;
         let repository = Repository {
             list: Some(found.list.clone()),
             read_at: Some(now()),
@@ -697,6 +695,8 @@ impl Repositories {
             ..repository
         };
         self.write_about(&repository).map_err(disk)?;
+        config::write_private(&self.root.join(&repository.id), KEPT_LIST, &found.bytes)
+            .map_err(disk)?;
         Ok(repository)
     }
 

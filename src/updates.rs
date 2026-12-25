@@ -512,7 +512,7 @@ impl Updates {
             let installed = here.install(&wanted, &watch).map_err(Trouble::of);
             (installed, here.following())
         };
-        let installing = last_writes::spawn(install, cx);
+        let installing = last_writes::spawn_uncounted(install, cx);
         cx.spawn(async move |this, cx| {
             let _quitting = quitting;
             let Ok((installed, following)) = installing.recv().await else {

@@ -1312,7 +1312,7 @@ impl Shelf {
             return;
         };
         // Gamme quitting waits for it.
-        let adding = last_writes::spawn(async move { repositories.add(&found) }, cx);
+        let adding = last_writes::spawn_uncounted(async move { repositories.add(&found) }, cx);
         cx.spawn(async move |this, cx| {
             let Ok(added) = adding.recv().await else {
                 return;
@@ -1366,7 +1366,7 @@ impl Shelf {
                 None => library.remove_then(&piece.id, stop),
             }
         };
-        let removing = last_writes::spawn(remove, cx);
+        let removing = last_writes::spawn_uncounted(remove, cx);
         cx.spawn(async move |this, cx| {
             let Ok(removed) = removing.recv().await else {
                 return;
@@ -1448,7 +1448,7 @@ impl Shelf {
         let name = source.name().to_owned();
         // Gamme quitting waits for it.
         let remove = async move { repositories.remove(&source, leaving) };
-        let removing = last_writes::spawn(remove, cx);
+        let removing = last_writes::spawn_uncounted(remove, cx);
         cx.spawn(async move |this, cx| {
             let Ok(removed) = removing.recv().await else {
                 return;

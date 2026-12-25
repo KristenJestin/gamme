@@ -363,7 +363,7 @@ impl PiecesPage {
             let results = paths.iter().map(|path| library.import(path));
             results.collect::<Vec<Result<Piece, ImportError>>>()
         };
-        let imported = last_writes::spawn(import, cx);
+        let imported = last_writes::spawn_uncounted(import, cx);
         cx.spawn(async move |this, cx| {
             let Ok(results) = imported.recv().await else {
                 return;

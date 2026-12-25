@@ -974,7 +974,11 @@ impl Store {
     /// When a progress was last written, by any window: each one is renamed into the folder. `None` while
     /// there is no folder.
     pub fn changed_at(&self) -> Option<SystemTime> {
-        fs::metadata(&self.folder).ok()?.modified().ok()
+        fs::metadata(&self.folder)
+            .ok()?
+            .modified()
+            .ok()
+            .filter(|_| self.wait.is_zero())
     }
 
     /// Whether something is kept of this piece.

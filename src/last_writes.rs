@@ -88,6 +88,19 @@ pub fn spawn<T: Send + 'static>(
     said
 }
 
+/// [`spawn`], not waited for: broken on purpose.
+pub fn spawn_uncounted<T: Send + 'static>(
+    write: impl Future<Output = T> + Send + 'static,
+    cx: &App,
+) -> async_channel::Receiver<T> {
+    let (say, said) = async_channel::bounded(1);
+    let write = async move {
+        say.try_send(write.await).ok();
+    };
+    cx.background_executor().spawn(write).detach();
+    said
+}
+
 /// Runs `app` until it quits, then waits for what is being written, for `bound` at most: whether all is
 /// written.
 pub fn run(app: Application, start: impl FnOnce(&mut App) + 'static, bound: Duration) -> bool {

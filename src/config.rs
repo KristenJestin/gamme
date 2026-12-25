@@ -382,7 +382,7 @@ fn change_within(
         }
         // One after now is of a clock set back since.
         let last = settings.chosen_at.insert(key.clone(), asked);
-        if last.is_some_and(|last| asked < last && last <= now) {
+        if last.is_some_and(|last| asked < last && last <= now.min(1)) {
             return Ok(before);
         }
     }
