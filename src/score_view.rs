@@ -1622,8 +1622,8 @@ mod tests {
     };
 
     use super::{
-        Bars, CURSOR_OVER, CURSOR_WIDE, FRAME_OVER, Lit, LitInk, Playhead, Reading, ScoreView,
-        frames, measure_at, measures_between, quiet_staves, read_at,
+        ABOVE_SYSTEM, Bars, CURSOR_OVER, CURSOR_WIDE, FRAME_OVER, Lit, LitInk, Playhead, Reading,
+        ScoreView, frames, measure_at, measures_between, quiet_staves, read_at,
     };
     use crate::clock::Spans;
     use crate::engraver::Engraver;
@@ -2466,6 +2466,12 @@ mod tests {
         let head = Sent::default();
         let (view, score, cx) = fingered(&head, cx);
         view.update(cx, |view, cx| view.show_fingers(BOTH, cx));
+        settle(cx);
+        let (tall, full, beyond) = view.update_in(cx, |view, window, _| {
+            let beyond = view.fingers.as_ref().unwrap().beyond();
+            let tall = f32::from(view.strip_height(window));
+            (tall, view.full_width(window), beyond)
+        });
         let mut past = 0;
         for measure in score.measures().iter().step_by(4) {
             head.at.set(measure.at);
@@ -2473,6 +2479,9 @@ mod tests {
             let own = (measure.area.top, measure.area.bottom);
             let (top, bottom) = view.read_with(cx, |view, _| view.span(measure.page, own));
             past += usize::from((top, bottom) != own);
+            // As high as it asks to be, it has its pages at their full width.
+            let high = (bottom - top) * full / score.page_size(measure.page).0;
+            assert!(high + 2. * ABOVE_SYSTEM <= tall + 1., "{high} in {tall}");
             let (sheet, over, under, all) = cx.update(|window, _| {
                 let hidden = |part| window.find(("score-hidden", 2 * measure.page + part));
                 (
@@ -2491,6 +2500,10 @@ mod tests {
             let next = others.find(|it| it.page == measure.page && it.area.top > own.0);
             let next = next.map_or(sheet.bottom(), |it| down(it.area.top));
             assert!(under <= next.max(down(own.1) + px(4.)), "{}", measure.name);
+            if bottom > own.1 {
+                let near = down(bottom) + px(beyond * k + 0.5);
+                assert!(under <= near, "{under} past {near}");
+            }
             assert!(down(top) >= all.top() - px(1.), "{}", measure.name);
             assert!(down(bottom) <= all.bottom() + px(1.), "{}", measure.name);
         }
