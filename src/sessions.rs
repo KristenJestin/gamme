@@ -27,6 +27,9 @@
 //!   file, a file in its folder. It is not repaired. What is no session's file by its name or its
 //!   kind (a link, a pipe) is not looked at.
 //!
+//! - **Gamme quitting** waits for what is left to write, out of sight and for a bounded time
+//!   (`last_writes.rs`): past it, the session is cut as by a crash.
+//!
 //! [`Recorder`] is what the play screen has: it only hands what happens to a thread of its own, and
 //! never waits for the disk.
 
@@ -46,7 +49,7 @@ use crate::judge::{Early, Grade, Judgement};
 use crate::practice::Playing;
 use crate::progress::How;
 use crate::timeline::Hand;
-use crate::{config, library, paths};
+use crate::{config, last_writes, library, paths};
 
 /// The format this version writes.
 pub const FORMAT: u64 = 1;
@@ -422,12 +425,14 @@ impl Recorder {
         let writer = Writer::new(store, about.clone(), setting.clone())?;
         let (said, heard) = mpsc::channel();
         let (writing, over) = async_channel::bounded(1);
+        // From now on: what is told may be waiting to be written at any moment.
+        let last = last_writes::writing();
         std::thread::Builder::new()
             .name("sessions".into())
             .spawn(move || {
                 // Closed after the writer is gone, and with it the lock of its file: a session that
                 // begins then finds this one over.
-                let _writing = writing;
+                let _writing = (writing, last);
                 writer.run(&heard, every);
             })?;
         Ok(Self {
@@ -2830,6 +2835,56 @@ mod tests {
         let read = only(&store, ID);
         assert_eq!(read.notes.len(), 1, "what was played is kept");
         assert_eq!(read.was_closed(OVER), Some(false));
+    }
+
+    /// A note played in the middle of the piece, then Gamme quits: the recorder goes as the window
+    /// does, and `main.rs` waits. The turn at the folder is another window's; what comes with it is closed
+    /// once the recorder's thread has ended.
+    fn quits_after_a_note(store: &Store) -> (Turn, async_channel::Receiver<()>) {
+        let turn = store.turn().unwrap();
+        let mut recorder = Recorder::start(store.clone(), about(ID), both()).unwrap();
+        recorder.judged(&missed(), None, 0, Some(Hand::Right), None);
+        (turn, recorder.close())
+    }
+
+    /// Held for three times what GPUI waits.
+    #[test]
+    fn a_note_played_as_gamme_quits_is_kept_on_a_slow_disk() {
+        let (_home, store) = store();
+        let (turn, _) = quits_after_a_note(&store);
+        let slow = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            drop(turn);
+        });
+        last_writes::wait(Duration::from_secs(60));
+        let sessions = past(&store, ID).sessions;
+        assert_eq!(sessions.len(), 1, "the note is lost");
+        let read = only(&store, ID);
+        assert_eq!(read.notes.len(), 1);
+        assert_eq!(read.was_closed(OVER), Some(true), "it is said to be cut");
+        slow.join().unwrap();
+    }
+
+    #[test]
+    fn gamme_ends_though_the_disk_never_answers() {
+        let (_home, store) = store();
+        // It would not give up by itself before the test does.
+        let store = store.waiting(Duration::from_secs(3_600));
+        let (ended, end) = mpsc::channel();
+        let quits = store.clone();
+        std::thread::spawn(move || {
+            let held = quits_after_a_note(&quits);
+            let written = last_writes::wait(Duration::from_millis(300));
+            ended.send((written, held)).ok();
+        });
+        let end = end.recv_timeout(Duration::from_secs(60));
+        assert!(end.is_ok(), "Gamme never ends");
+        let (written, (turn, over)) = end.unwrap();
+        assert!(!written, "the disk did not hang");
+        assert!(past(&store, ID).sessions.is_empty());
+        // Before its folder goes: it would be made again.
+        drop(turn);
+        over.recv_blocking().unwrap_err();
     }
 
     #[test]

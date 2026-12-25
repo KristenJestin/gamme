@@ -137,6 +137,13 @@ const COACH: [(f32, f32, f32); 4] = [
 /// How far under the sentence its row is.
 const ROW_AWAY: [f32; 4] = [1., 3., 8., 8.];
 
+/// How far apart the line and the step are on two rows, and how high the step is.
+const ROWS_APART: f32 = 6.;
+const STEP: f32 = 32.;
+
+/// How high the row at the bottom is.
+const BAR: [f32; 4] = [56., 62., 72., 72.];
+
 /// The top of the screen.
 pub struct Top {
     /// Where the way back goes, and as its tooltip says it.
@@ -330,6 +337,21 @@ pub fn title_foot(window: &Window) -> [f32; 2] {
     let air = Air::of(window);
     let title = air.pick(TOP) + air.pick(COACH).0 + sentence_height(air);
     [title, title + air.pick(ROW_AWAY) + row_height(air)]
+}
+
+/// The least that is left to the score and the falling notes: what stands around them, at its highest.
+/// Whatever is said meanwhile, it is the same.
+pub fn music_room(window: &Window) -> f32 {
+    let (air, [_, title]) = (Air::of(window), title_foot(window));
+    let ((over, under, _), Face(_, sentence)) = (air.pick(COACH), air.pick(SENTENCE));
+    let Face(_, line) = air.pick(LINE);
+    // A long line is on two, or has the step under it.
+    let row = match narrow(window) {
+        true => (line + ROWS_APART + STEP).max(row_height(air)),
+        false => row_height(air),
+    };
+    let said = air.pick(TOP) + over + sentence + air.pick(ROW_AWAY) + row;
+    f32::from(window.viewport_size().height) - title.max(said) - under - air.pick(BAR)
 }
 
 /// The sentence that is edited, in the place of the one that says what to do.
@@ -713,7 +735,7 @@ pub fn coach(coach: Coach, on: &OnAct, window: &Window, cx: &App) -> AnyElement 
                 .items_center()
                 .justify_center()
                 .gap_x(px(22.))
-                .gap_y(px(6.))
+                .gap_y(px(ROWS_APART))
                 .face(air.pick(LINE))
                 .text_color(p.mute)
                 .child(line)
@@ -901,7 +923,7 @@ pub fn bar(bar: Bar, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
         .relative()
         .flex_none()
         .w_full()
-        .h(px(air.pick([56., 62., 72., 72.])))
+        .h(px(air.pick(BAR)))
         .px(px(inside))
         .flex()
         .items_center()

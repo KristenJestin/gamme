@@ -465,6 +465,9 @@ chip and "More"; the sentence, its line and the step; the music, one system whol
 falling notes and the keyboard; the hands, the one play button and the speed. "More" shows only what
 can be used now.
 
+- **The height is shared for both to be read** (#410): the falling notes and their keyboard have 104 px at
+  least, and a score too tall for that is drawn smaller, whole, at one size for the whole piece. That size
+  comes from the window alone: neither what is said over the music nor the next system changes it.
 - **From one passage to the next** (a repeat, or the guide that moves) nothing is added to the time: the beat
   goes on, and the change is seen over the first notes of the new passage. Before, they are fainter and
   further apart; then they close up in 0.4 seconds, fast at first, each note at its key when it is due.

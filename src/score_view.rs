@@ -452,6 +452,9 @@ pub struct ScoreView {
     /// The height of the view the pages were last fitted to: known once what stands around the
     /// score is laid out, and without a limit until then.
     room: f32,
+    /// The height a strip is given, known before it is laid out: its pages have their size from the
+    /// first frame. Without a limit when nothing says it.
+    given: f32,
     scroll: ScrollHandle,
     judged: Option<Judged>,
     /// What is lit while the score is read; none while it is played.
@@ -499,6 +502,7 @@ impl ScoreView {
             placed: 0.,
             whole_under: None,
             room: f32::INFINITY,
+            given: f32::INFINITY,
             scroll: ScrollHandle::new(),
         }
     }
@@ -893,6 +897,18 @@ impl ScoreView {
         px((self.tallest() * self.full_width(window) + 2. * ABOVE_SYSTEM).ceil())
     }
 
+    /// The height a strip has where `left` is what it can take: what it wants when that is less, and
+    /// never so little that a system would be cut.
+    pub fn strip_within(&self, left: f32, window: &Window) -> Pixels {
+        let smallest = self.tallest() * self.full_width(window) * ZOOM_MIN + 2. * ABOVE_SYSTEM;
+        self.strip_height(window).min(px(left.max(smallest).ceil()))
+    }
+
+    /// Says the height the view is about to be given; none: what it is laid out in.
+    pub fn give(&mut self, height: Option<Pixels>) {
+        self.given = height.map_or(f32::INFINITY, f32::from);
+    }
+
     pub fn zoom(&self) -> f32 {
         self.zoom
     }
@@ -948,7 +964,30 @@ impl ScoreView {
 
     /// The width of a page at which the tallest system fits in the view, the cursor with it.
     fn whole_width(&self) -> f32 {
-        (self.room - 2. * ABOVE_SYSTEM) / self.tallest()
+        let room = match self.strip {
+            true => self.room.min(self.given),
+            false => self.room,
+        };
+        (room - 2. * ABOVE_SYSTEM) / self.tallest()
+    }
+
+    /// How high the tallest system is as the pages are drawn, what is kept around it included, and how
+    /// wide they are of the widest they can be.
+    #[cfg(test)]
+    pub fn drawn(&self, window: &Window) -> (f32, f32) {
+        let high = self.tallest() * self.wide + 2. * ABOVE_SYSTEM;
+        (high, self.wide / self.full_width(window))
+    }
+
+    /// Lays its pages out without ever drawing them, which is long.
+    #[cfg(test)]
+    pub fn leave_undrawn(&mut self) {
+        self.drawing = Some(Look {
+            width: 0,
+            ink: Rgba::default(),
+            quiet: Arc::default(),
+            fingers: None,
+        });
     }
 
     /// Rasterizes the pages `wanted` that are not drawn for `look`, some at a time, the last look
