@@ -99,7 +99,9 @@ percents. The text without `--json` is for people, and may change.
 
 - **The session of a run** is the one that says so. An older Gamme did not write it: the session is then
   told by the time the run ended, from the start of the session to a minute after the last thing played. It is
-  `null` when two sessions may have the run, or none.
+  `null` when two sessions may have the run, or none. A session that cannot be read is left
+  out of this, as when it began is not known: its run is given to none, or to another session that was
+  played at that time or ended less than a minute before.
 - `hands` (`right`, `left`, `both`) and `bars` (those something was judged in) are kept with the run, and
   stay when its session is erased. For a run of an older Gamme, they come from the notes its session
   recorded, and are `null` when there is none, or it does not say which run it was: the computer slept,
@@ -325,7 +327,8 @@ a newer Gamme wrote, is left as it is: the command says so, and nothing is prepa
 ### The settings
 
 `gamme settings set` names them as `gamme settings --json` does. Another name, or another value, is
-refused with those there are.
+refused with those there are. A value of the file that this Gamme does not know (a newer one's) stays there
+until that setting is set, be it to what `gamme settings` already gives.
 
 | Setting | What it takes |
 |---|---|

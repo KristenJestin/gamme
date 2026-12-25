@@ -569,7 +569,7 @@ later, or once the piece on screen is left.
 
 Saving never loses what this version does not understand: a key it does not know (one a newer
 Gamme wrote) is written back as it was, a `touch`, `latency_ms` or `effects` it cannot read stays as the file
-had it until you change that setting, and a file it cannot read at all (broken JSON, a port of the
+had it until you choose that setting, and a file it cannot read at all (broken JSON, a port of the
 wrong type) is kept as `settings.json.unreadable` before a choice in the window
 replaces it with the defaults; `gamme settings set` leaves it and says so.
 

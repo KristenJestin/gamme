@@ -5,7 +5,8 @@
 //!
 //! - **What is chosen in this window wins.** A look waits for its writes under way, and is forgotten when
 //!   something else was chosen meanwhile ([`settings::asked`]): the next one finds it in the file. A choice
-//!   that could not be written stays too, until the file is changed.
+//!   that could not be written stays too, until the file is changed: from the first look on, which files
+//!   were there being noted before the start reads them ([`Seen`]).
 //! - **Nothing of the settings is taken under a piece**, which would change as it is played: they are at the
 //!   first look once it is left or covered. The piece reads them by itself then (`play_screen.rs`). The
 //!   colours change at once.
@@ -14,7 +15,7 @@
 //! The exercises are looked at the same way, by `offers.rs`.
 
 use std::os::unix::fs::MetadataExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -69,35 +70,46 @@ pub fn look<T>(
     (seen != Some(now)).then(|| (now, read()))
 }
 
-/// What a look found is to be taken, or why it cannot be read, which is said unless the start did.
-fn found<T>(
-    seen: &mut Option<Version>,
-    (version, read): (Version, Result<T, String>),
-) -> Option<T> {
-    let first = seen.replace(version).is_none();
+/// Which files the window knows: those it started with, then the last it took.
+#[derive(Clone, Copy)]
+pub struct Seen {
+    settings: Version,
+    colours: Version,
+}
+
+impl Seen {
+    /// Those there now. Asked before the start reads any of them: what is changed once it did is then
+    /// another file for the first look.
+    pub fn now(folders: &Folders) -> Self {
+        let version = |file: Option<PathBuf>| file.map_or(Version(None), |file| Version::of(&file));
+        Self {
+            settings: version(folders.config.as_deref().map(config::file)),
+            colours: version(folders.state.as_deref().map(appearance::file)),
+        }
+    }
+}
+
+/// What a look found is to be taken, or why it cannot be read, which is said.
+fn found<T>(seen: &mut Version, (version, read): (Version, Result<T, String>)) -> Option<T> {
+    *seen = version;
     match read {
         Ok(kept) => Some(kept),
         Err(why) => {
-            if !first {
-                eprintln!(
-                    "gamme: what was changed elsewhere cannot be read, and is not used: {why}"
-                );
-            }
+            eprintln!("gamme: what was changed elsewhere cannot be read, and is not used: {why}");
             None
         }
     }
 }
 
-/// Watches the files of these folders for as long as the window is open; nothing without a folder. The
-/// first look takes what it finds: something may have changed since the start read it.
-pub fn start(folders: &Folders, cx: &mut Context<Screens>) {
+/// Watches the files of these folders for as long as the window is open; nothing without a folder. What
+/// the start read is of the files `seen`, or of later ones.
+pub fn start(folders: &Folders, seen: Seen, cx: &mut Context<Screens>) {
     let (config, state) = (folders.config.clone(), folders.state.clone());
     if config.is_none() && state.is_none() {
         return;
     }
     cx.spawn(async move |screens, cx| {
-        let mut seen_settings: Option<Version> = None;
-        let mut seen_colours: Option<Version> = None;
+        let mut seen = seen;
         loop {
             cx.background_executor().timer(EVERY).await;
             let asked = screens.update(cx, |screens, cx| {
@@ -114,11 +126,11 @@ pub fn start(folders: &Folders, cx: &mut Context<Screens>) {
                     settings::all_over(before).await;
                     let settings = config.and_then(|config| {
                         let file = config::file(&config);
-                        look(&file, seen_settings, || config::read(&config))
+                        look(&file, Some(seen.settings), || config::read(&config))
                     });
                     let colours = state.and_then(|state| {
                         let file = appearance::file(&state);
-                        look(&file, seen_colours, || appearance::read(&state))
+                        look(&file, Some(seen.colours), || appearance::read(&state))
                     });
                     (settings, colours)
                 })
@@ -128,14 +140,14 @@ pub fn start(folders: &Folders, cx: &mut Context<Screens>) {
                 if settings::asked(cx) != asked {
                     return Task::ready(());
                 }
-                if let Some(kept) = colours.and_then(|it| found(&mut seen_colours, it)) {
+                if let Some(kept) = colours.and_then(|it| found(&mut seen.colours, it)) {
                     appearance::take(kept, cx);
                 }
                 // A piece may have been opened meanwhile.
                 if screens.is_on_a_piece() {
                     return Task::ready(());
                 }
-                if let Some(kept) = settings.and_then(|it| found(&mut seen_settings, it)) {
+                if let Some(kept) = settings.and_then(|it| found(&mut seen.settings, it)) {
                     screens.take_settings(kept, cx);
                 }
                 screens.look_at_channel(cx)
@@ -179,10 +191,10 @@ mod tests {
         let file = config::file(folder.path());
         let read = || config::read(folder.path());
         std::fs::write(&file, "not settings").unwrap();
-        let mut seen = None;
-        let damaged = look(&file, seen, read).unwrap();
+        let mut seen = Version(None);
+        let damaged = look(&file, Some(seen), read).unwrap();
         assert_eq!(found(&mut seen, damaged), None);
-        assert!(look(&file, seen, read).is_none(), "said each second");
+        assert!(look(&file, Some(seen), read).is_none(), "said each second");
     }
 
     #[test]

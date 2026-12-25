@@ -246,11 +246,13 @@ fn update_command(args: Vec<String>) -> std::process::ExitCode {
 fn play(opening: Option<play_screen::Opening>) -> std::process::ExitCode {
     // Before anything replaces the binary.
     let here = update::Here::new();
+    // Before the window reads any of them.
+    let seen = settings_watch::Seen::now(&settings::Folders::own());
     let events = events::Events::start();
     let shared = events.clone();
-    let left = window(None, |window, cx| {
+    let left = window(None, move |window, cx| {
         cx.set_global(shared);
-        cx.new(|cx| screens::Screens::new(opening, here, window, cx))
+        cx.new(|cx| screens::Screens::new(opening, here, seen, window, cx))
     });
     // Before the restart too, which would take its thread away.
     events.close(left);
