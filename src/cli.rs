@@ -1120,23 +1120,15 @@ impl Recorded {
         }
     }
 
-    /// When it was. One that cannot be read may have lasted until it was written last.
+    /// When it was; none when it cannot be read. The number its name begins with is its place among
+    /// the others, which may be no date.
     fn span(&self) -> Option<Span> {
-        let (from, to) = match &self.session {
-            Ok(session) => (
-                session.started,
-                session.started.saturating_add(session.length),
-            ),
-            Err(_) => {
-                let from = self.file.split('-').next()?.parse().ok()?;
-                (from, self.written.unwrap_or(from))
-            }
-        };
-        let runs = self.session.iter().flat_map(|it| &it.runs);
+        let session = self.session.as_ref().ok()?;
+        let runs = session.runs.iter();
         Some(Span {
             name: self.file.clone(),
-            from,
-            to,
+            from: session.started,
+            to: session.started.saturating_add(session.length),
             runs: runs.map(|(_, ended)| *ended).collect(),
             says_all: self.state().closed == Some(true),
         })
@@ -1967,6 +1959,37 @@ mod tests {
         let gone = || Err(io::Error::from(io::ErrorKind::NotFound).into());
         let kept = settled(Ok(read(None)), Some(false), gone).unwrap();
         assert_eq!(kept.was_closed(Some(false)), None);
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_read_is_not_dated_by_its_name() {
+        let recorded = |file: &str, session: Result<Session, Unread>| Recorded {
+            file: file.to_owned(),
+            written: Some(9_000_000),
+            recording: Some(false),
+            session,
+        };
+        let damaged = io::Error::from(io::ErrorKind::InvalidData);
+        let read = Session {
+            started: 2_000_000,
+            length: 60_000,
+            ..Session::default()
+        };
+        let all = [
+            recorded("1000000-77-0.jsonl", Err(damaged.into())),
+            recorded("2000000-77-1.jsonl", Ok(read)),
+        ];
+        let session_of = |recorded: &[Recorded], ended: u64| {
+            let spans: Vec<Span> = recorded.iter().filter_map(Recorded::span).collect();
+            history::session_of(&spans, ended, 1).map(|it| it.name.clone())
+        };
+        assert_eq!(
+            session_of(&all[..1], 3_000),
+            None,
+            "a run is given to a session by the number of its name"
+        );
+        let its = Some("2000000-77-1.jsonl".to_owned());
+        assert_eq!(session_of(&all, 2_030), its, "the other one is in doubt");
     }
 
     #[test]

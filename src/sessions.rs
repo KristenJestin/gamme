@@ -12,7 +12,8 @@
 //!   end itself (a crash, a power cut) has no mark. Nor has one of an older Gamme, whose first line
 //!   does not say that it would ([`Head::ends`]).
 //! - **Two windows** write two files: neither waits for the other nor undoes it. A file is locked
-//!   (`flock`) for as long as it is written, so that none is taken for an old one.
+//!   (`flock`) for as long as it is written, so that none is taken for an old one. A lock that fails
+//!   as the file is made is tried again every [`SAVE_EVERY`], until it is had.
 //! - **Nothing is judged here.** A note has the judgement the game gave (`judge.rs`), or none when
 //!   it gave none. While no piano is connected, or the player listens, the notes the piece went over
 //!   are nobody's: what is said missed then is not kept ([`Setting::judges`]), nor in the moment a
@@ -88,6 +89,14 @@ const LOOK: Duration = Duration::from_millis(2);
 const KEEPS_GOING: u64 = 30_000;
 
 const EXTENSION: &str = "jsonl";
+
+/// The names that begin with this number or a higher one are not followed ([`Store::name_after`]): no
+/// clock says so late a date, a file was named so by hand, or after one that was. Far below the highest
+/// number there is and far above any date, so that those named after a date never come to it.
+const BEYOND: u64 = 1 << 62;
+
+/// How a file is locked, without waiting.
+type Lock = fn(&fs::File) -> Result<(), fs::TryLockError>;
 
 /// What a session is of.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -599,6 +608,8 @@ struct Open {
     /// `<piece>/<file>`, without its extension.
     id: String,
     file: fs::File,
+    /// Whether it is locked. Until then, another window may take it for an old one.
+    held: bool,
     began: Instant,
     /// What is written of it for sure: what a write that failed left after it is written over.
     len: u64,
@@ -609,6 +620,11 @@ impl Open {
     /// Whether it was removed since: the player erased the sessions.
     fn is_erased(&self) -> bool {
         self.file.metadata().is_ok_and(|file| file.nlink() == 0)
+    }
+
+    /// Locks it, unless it is.
+    fn hold(&mut self, lock: Lock) {
+        self.held = self.held || lock(&self.file).is_ok();
     }
 
     fn add(&mut self, lines: &[u8]) -> io::Result<()> {
@@ -698,7 +714,10 @@ impl Writer {
                     // is written after the end.
                     let settled = !self.left;
                     save(&mut self, settled);
-                    due = (!self.said.is_empty()).then(|| Instant::now() + every);
+                    // Nothing played for a while, a file not locked yet may be removed all the same.
+                    let is_held = self.open.as_ref().is_none_or(|open| open.held);
+                    let is_done = self.said.is_empty() && is_held;
+                    due = (!is_done).then(|| Instant::now() + every);
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     let until = Instant::now() + LAST_TRY;
@@ -803,6 +822,12 @@ impl Writer {
     /// Writes what was told, and puts it on the disk; then marks what is over, for which nothing played
     /// waits.
     fn save(&mut self) -> io::Result<()> {
+        // The last of it waits for no lock: a network folder may be long to answer.
+        if !self.left {
+            for open in self.open.iter_mut().chain(&mut self.over) {
+                open.hold(self.store.lock);
+            }
+        }
         let written = self.write();
         if self.left && written.is_ok() {
             self.over.extend(self.open.take());
@@ -840,9 +865,9 @@ impl Writer {
                     continue;
                 }
                 let open = self.store.create(&self.about, &self.setting, first.stamp)?;
-                self.open = Some(open);
                 drop(turn);
-                self.store.make_room();
+                self.store.make_room(&open.id);
+                self.open = Some(open);
             }
             let Some(open) = &mut self.open else {
                 return Ok(());
@@ -1183,12 +1208,19 @@ fn head(line: Option<io::Result<Vec<u8>>>) -> Result<Head, Unread> {
     }
 }
 
-/// Whether a file may be removed to make room: not another version's, nor one that does not say.
-fn may_go(path: &Path) -> bool {
-    let first = lines(path).map(|mut lines| lines.next());
-    match first {
-        Err(_) | Ok(Some(Err(_))) => false,
-        Ok(first) => !matches!(head(first), Err(Unread::Newer)),
+/// The place of a file among those removed to make room, the lowest first: that of its name, or when
+/// its session began where the name is no date ([`BEYOND`]). None for one that may not be removed:
+/// another version's, or one that does not say.
+fn place_to_go(kept: &Kept) -> Option<u64> {
+    let first = lines(&kept.path).map(|mut lines| lines.next());
+    let first = match first {
+        Err(_) | Ok(Some(Err(_))) => return None,
+        Ok(first) => first,
+    };
+    match head(first) {
+        Err(Unread::Newer) => None,
+        Ok(head) if kept.place >= BEYOND => Some(head.started),
+        _ => Some(kept.place),
     }
 }
 
@@ -1230,7 +1262,7 @@ pub struct Store {
     /// [`WAIT`], but in the tests.
     wait: Duration,
     /// [`fs::File::try_lock`], but in the tests: no file system there refuses a lock.
-    lock: fn(&fs::File) -> Result<(), fs::TryLockError>,
+    lock: Lock,
 }
 
 /// The file that says what was erased, beside the pieces' folders.
@@ -1386,14 +1418,16 @@ impl Store {
 
     /// What the name of a file made now begins with: `epoch`, when its session begins, or right after
     /// the last of those there are, whatever their piece, when the clock says no later. It was wrong
-    /// then or it is now: the names are in the order the files were made all the same. A folder that
-    /// cannot be listed is passed over: what is played is kept before its place is.
+    /// then or it is now: the names are in the order the files were made all the same. A name from
+    /// [`BEYOND`] on is not followed: nothing could come after the highest. A folder that cannot be
+    /// listed is passed over: what is played is kept before its place is.
     fn name_after(&self, epoch: u64) -> u64 {
         let pieces = self.pieces().unwrap_or_default();
         let files = pieces.iter().filter_map(|piece| fs::read_dir(piece).ok());
         let files = files.flatten().filter_map(Result::ok);
-        let last = files.filter_map(|file| place(&file.path())).max();
-        last.map_or(epoch, |last| epoch.max(last.saturating_add(1)))
+        let places = files.filter_map(|file| place(&file.path()));
+        let last = places.filter(|place| *place < BEYOND).max();
+        last.map_or(epoch, |last| epoch.max(last + 1))
     }
 
     /// A file for a session that begins at `began`, made in the [`Store::turn`] of this window.
@@ -1403,7 +1437,7 @@ impl Store {
         config::private_folder(&self.root)?;
         config::private_folder(&folder)?;
         let place = self.name_after(began.epoch);
-        let (file, path) = loop {
+        let (file, path, held) = loop {
             let count = CREATED.fetch_add(1, Relaxed);
             let process = std::process::id();
             let path = folder.join(format!("{place}-{process}-{count}.{EXTENSION}"));
@@ -1411,10 +1445,12 @@ impl Store {
             match options.write(true).create_new(true).mode(0o600).open(&path) {
                 Ok(file) => {
                     // Another window that makes room may have taken it before it was locked. Where
-                    // files cannot be locked, none does.
-                    let taken = matches!((self.lock)(&file), Err(fs::TryLockError::WouldBlock));
+                    // files cannot be locked, none does. A lock that fails this once is tried again
+                    // ([`Writer::save`]).
+                    let lock = (self.lock)(&file);
+                    let taken = matches!(lock, Err(fs::TryLockError::WouldBlock));
                     if !taken && file.metadata()?.nlink() > 0 {
-                        break (file, path);
+                        break (file, path, lock.is_ok());
                     }
                     fs::remove_file(&path).ok();
                 }
@@ -1426,6 +1462,7 @@ impl Store {
         let mut open = Open {
             id: format!("{}/{name}", about.piece),
             file,
+            held,
             began: began.at,
             len: 0,
             last: began,
@@ -1490,9 +1527,11 @@ impl Store {
         Ok(folders.map(|entry| entry.path()).collect())
     }
 
-    /// Removes the oldest sessions past the room they may take (see the module). Best effort: tried
-    /// again at the next session.
-    fn make_room(&self) {
+    /// Removes the oldest sessions past the room they may take (see the module), never the one that
+    /// begins, `begun` ([`Open::id`]): it may not be locked yet. Best effort: tried again at the next
+    /// session.
+    fn make_room(&self, begun: &str) {
+        let begun = self.root.join(format!("{begun}.{EXTENSION}"));
         let pieces = self.pieces().unwrap_or_default();
         let kept = pieces.iter().filter_map(|piece| Self::kept(piece).ok());
         let mut kept: Vec<Kept> = kept.flatten().collect();
@@ -1504,12 +1543,19 @@ impl Store {
             return;
         }
         // Another version's are not ours to count nor to remove.
-        kept.retain(|it| may_go(&it.path));
+        kept.retain_mut(|it| {
+            let place = place_to_go(it);
+            it.place = place.unwrap_or(it.place);
+            place.is_some()
+        });
         kept.sort_by_key(|it| it.place);
         let mut left = size(&kept);
         for it in &kept {
             if left <= self.most {
                 break;
+            }
+            if it.path == begun {
+                continue;
             }
             // To be written, though nothing is: NFS locks no other.
             let mut options = fs::OpenOptions::new();
@@ -1668,6 +1714,7 @@ impl Store {
 mod tests {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::AtomicBool;
 
     use super::*;
     use crate::judge::{Judge, Moment, Windows, expected};
@@ -2515,6 +2562,116 @@ mod tests {
             1,
             "one recorded is removed"
         );
+    }
+
+    /// What a lock answers when the system has none left to give.
+    fn no_lock() -> Result<(), fs::TryLockError> {
+        let error = io::Error::from_raw_os_error(libc::ENOLCK);
+        Err(fs::TryLockError::Error(error))
+    }
+
+    #[test]
+    fn a_session_whose_lock_failed_as_its_file_was_made_is_not_removed_while_recorded() {
+        static FAILS: AtomicBool = AtomicBool::new(true);
+        let (_home, mut store) = store();
+        store.lock = |file| match FAILS.load(Relaxed) {
+            true => no_lock(),
+            false => file.try_lock(),
+        };
+        store.most = 1;
+        let mut told = Told::to(&store, ID, HOUR);
+        told.note(0, note(60, 0, Some(Hand::Right), Some(Grade::Perfect)));
+        told.save();
+        FAILS.store(false, Relaxed);
+        // As its thread does every [`SAVE_EVERY`], nothing more played.
+        told.save();
+        // Another window begins one.
+        session(&store, OTHER, 2 * HOUR, 3);
+        assert_eq!(
+            past(&store, ID).sessions.len(),
+            1,
+            "the one recorded is removed: its lock was not tried again"
+        );
+    }
+
+    #[test]
+    fn a_lock_that_failed_is_tried_again_though_nothing_more_is_played() {
+        static FAILS: AtomicBool = AtomicBool::new(true);
+        let (_home, mut store) = store();
+        store.lock = |file| match FAILS.load(Relaxed) {
+            true => no_lock(),
+            false => file.try_lock(),
+        };
+        let every = Duration::from_millis(10);
+        let recorder = Recorder::saving_every(every, store.clone(), about(ID), both());
+        let mut recorder = recorder.unwrap();
+        recorder.bar(0);
+        // Once it is named, all that was told is written, and the recorder has nothing more to do.
+        let named = recorder.written().recv_timeout(Duration::from_secs(60));
+        named.unwrap();
+        FAILS.store(false, Relaxed);
+        let file = fs::File::open(&files(&store, ID)[0]).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        let is_held = loop {
+            let is_held = matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock));
+            if is_held || Instant::now() >= until {
+                break is_held;
+            }
+            file.unlock().unwrap();
+            std::thread::sleep(every);
+        };
+        assert!(is_held, "the file recorded is never locked");
+        recorder.close().recv_blocking().unwrap_err();
+    }
+
+    #[test]
+    fn a_session_that_begins_never_makes_room_of_itself() {
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        let (_home, mut store) = store();
+        // It fails for the turn to begin a file and for that file, then no more.
+        store.lock = |file| match ASKED.fetch_add(1, Relaxed) {
+            0 | 1 => no_lock(),
+            _ => file.try_lock(),
+        };
+        store.most = 1;
+        session(&store, ID, HOUR, 3);
+        assert_eq!(files(&store, ID).len(), 1, "the one that begins is removed");
+    }
+
+    #[test]
+    fn the_files_made_after_one_of_the_highest_number_are_in_order() {
+        let (_home, store) = store();
+        session(&store, ID, HOUR, 9);
+        let by_hand = format!("{}-0-0.{EXTENSION}", u64::MAX);
+        let by_hand = store.root.join(ID).join(by_hand);
+        fs::rename(&files(&store, ID)[0], by_hand).unwrap();
+        // The clock stands still: their names alone tell which came first.
+        for notes in 1..=3 {
+            session(&store, ID, HOUR, notes);
+        }
+        let sessions = past(&store, ID).sessions;
+        let right: Vec<_> = sessions.iter().map(|it| it.counts.right).collect();
+        assert_eq!(right, [1, 2, 3, 9], "not in the order they were made");
+    }
+
+    #[test]
+    fn the_sessions_of_the_highest_number_make_room_by_when_they_began() {
+        let (_home, mut store) = store();
+        session(&store, ID, 3 * HOUR, 10);
+        session(&store, OTHER, HOUR, 10);
+        session(&store, OTHER, 2 * HOUR, 10);
+        for (count, file) in files(&store, OTHER).iter().enumerate() {
+            let name = format!("{}-0-{count}.{EXTENSION}", u64::MAX);
+            fs::rename(file, file.with_file_name(name)).unwrap();
+        }
+        // Room for all of them but one: one that begins is counted by its first lines.
+        let size = fs::metadata(&files(&store, ID)[0]).unwrap().len();
+        store.most = size * 5 / 2;
+        session(&store, ID, 4 * HOUR, 10);
+        let left = [ID, OTHER].map(|piece| past(&store, piece).sessions);
+        let mut left: Vec<_> = left.iter().flatten().map(|it| it.started / HOUR).collect();
+        left.sort_unstable();
+        assert_eq!(left, [2, 3, 4], "the oldest is not the one removed");
     }
 
     #[test]
