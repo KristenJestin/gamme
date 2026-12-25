@@ -212,7 +212,7 @@ impl Events {
     pub fn start() -> Self {
         Self::sending(WAITING, SAVED_WITHIN, |name, data| {
             // Most often there is no bus, and nothing to do about it; never again, as it may have left.
-            while bugle::emit(SOURCE, name, data).is_some() {}
+            let _ = bugle::emit(SOURCE, name, data);
         })
     }
 
@@ -232,28 +232,14 @@ impl Events {
             let _running = running;
             // The piece and the session of the practice told last.
             let mut last = (None, None);
-            let mut late: Vec<Told> = Vec::new();
-            let mut open = true;
-            loop {
-                let next = if open { told.recv().ok() } else { late.pop() };
-                let Some(mut told) = next else {
-                    if open {
-                        open = false;
-                        continue;
-                    }
-                    break;
-                };
-                if open && told.saved.is_some() {
-                    late.push(told);
-                    continue;
-                }
+            for mut told in told {
                 let until = Instant::now() + patience;
                 let saved = told.saved.take();
                 if saved.is_some_and(|saved| wait(&saved, until, &closes).is_none()) {
                     continue;
                 }
                 let session = told.session.take();
-                let mut session = session.and_then(|session| wait(&session, until, &closes));
+                let mut session = session.and_then(|session| session.try_recv().ok());
                 if told.what == (What::PracticeStarted {}) {
                     last = (told.piece.clone(), session.clone());
                 } else if told.of_last {
@@ -297,7 +283,7 @@ impl Events {
         self.0.closing.set(now + disk).ok();
         let queue = self.0.queue.lock();
         drop(queue.unwrap_or_else(PoisonError::into_inner).take());
-        self.wait_for_the_end(CLOSE_WITHIN * 600);
+        self.wait_for_the_end(CLOSE_WITHIN);
     }
 
     /// Whether the thread is over within `within`.
@@ -360,7 +346,7 @@ struct Going {
 impl Watch {
     /// The player struck a key. A practice may have ended before it, unseen: the computer slept.
     fn key(&mut self, now: Moment) -> [Option<(u64, What)>; 2] {
-        let ended = None;
+        let ended = self.look(now);
         let started = match &mut self.0 {
             Some(going) => {
                 going.played += now.up.saturating_sub(going.last.up).min(KEEPS_GOING);
@@ -487,7 +473,7 @@ impl Announcer {
         session: impl FnOnce() -> Option<Receiver<String>>,
         saved: Option<Receiver<()>>,
     ) {
-        if what != (What::PieceOpened {}) {
+        if !matches!(what, What::RunEnded { .. }) || self.watch.is_going() {
             self.tell((now.at, what), session(), saved);
         }
     }
@@ -812,7 +798,7 @@ mod tests {
         piece.done(at(120), run(), session, Some(saved));
         piece.over(at(130), Why::Left, session);
         std::thread::sleep(Duration::from_millis(200));
-        disk.send(()).unwrap();
+        disk.send(()).ok();
         let names = [
             "PieceOpened",
             "PracticeStarted",
@@ -825,28 +811,41 @@ mod tests {
 
     #[test]
     fn what_is_saved_is_told_once_on_the_disk() {
-        let on_disk = Arc::new(Mutex::new(false));
-        let (looked, seen) = mpsc::channel();
-        let disk = on_disk.clone();
-        let events = Events::sending(WAITING, NEVER, move |_, data| {
-            let session = data["session"].as_str().map(str::to_owned);
-            looked.send((*disk.lock().unwrap(), session)).unwrap();
-        });
-        let (run_saved, saved) = mpsc::channel();
-        let (session_written, session) = mpsc::channel();
-        events.tell(Told {
-            session: Some(session),
-            saved: Some(saved),
-            ..told(run())
-        });
-        // Time enough for one that waits for nothing to be sent, on either word.
-        std::thread::sleep(Duration::from_millis(200));
-        run_saved.send(()).unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        *on_disk.lock().unwrap() = true;
-        session_written.send(SESSION.to_owned()).unwrap();
-        let seen = seen.recv_timeout(NEVER).unwrap();
-        assert_eq!(seen, (true, Some(SESSION.to_owned())));
+        // The run is written last, then the session is: each is waited for.
+        for last in ["the run", "the session"] {
+            let on_disk = Arc::new(Mutex::new(false));
+            let (looked, seen) = mpsc::channel();
+            let disk = on_disk.clone();
+            let events = Events::sending(WAITING, NEVER, move |_, data| {
+                let session = data["session"].as_str().map(str::to_owned);
+                looked.send((*disk.lock().unwrap(), session)).ok();
+            });
+            let (run_saved, saved) = mpsc::channel();
+            let (session_written, session) = mpsc::channel();
+            events.tell(Told {
+                session: Some(session),
+                saved: Some(saved),
+                ..told(run())
+            });
+            // Nobody hears the word of an event that left without it: what was sent tells.
+            let write_run = || run_saved.send(()).ok();
+            let write_session = || session_written.send(SESSION.to_owned()).ok();
+            if last == "the run" {
+                write_session();
+            } else {
+                write_run();
+            }
+            // Time enough for one that does not wait to be sent.
+            std::thread::sleep(Duration::from_millis(200));
+            *on_disk.lock().unwrap() = true;
+            if last == "the run" {
+                write_run();
+            } else {
+                write_session();
+            }
+            let seen = seen.recv_timeout(NEVER);
+            assert_eq!(seen, Ok((true, Some(SESSION.to_owned()))), "{last}");
+        }
     }
 
     #[test]
