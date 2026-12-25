@@ -453,20 +453,21 @@ impl Announcer {
     /// The player struck a key.
     pub fn key(&mut self, now: Moment, session: impl FnOnce() -> Option<Receiver<String>>) {
         let [ended, started] = self.watch.key(now);
+        let mut session = Some(session);
         if let Some((at, what)) = ended {
             // This key may have begun another session: the one that ended is the practice's own, written
             // long ago.
             self.events.tell(Told {
                 at,
                 piece: self.piece.clone(),
-                of_last: true,
+                of_last: false,
                 what,
-                session: None,
+                session: session.take().and_then(|session| session()),
                 saved: None,
             });
         }
         if let Some(told) = started {
-            self.tell(told, session(), None);
+            self.tell(told, session.and_then(|session| session()), None);
         }
     }
 
@@ -805,12 +806,12 @@ mod tests {
         let told = heard.finish();
         let sessions: Vec<_> = told[1..]
             .iter()
-            .map(|(name, data)| (*name, data["session"].as_str().unwrap()))
+            .map(|(name, data)| (*name, data["session"].as_str()))
             .collect();
         let expected = [
-            ("PracticeStarted", "example-minuet/evening"),
-            ("PracticeEnded", "example-minuet/evening"),
-            ("PracticeStarted", "example-minuet/night"),
+            ("PracticeStarted", Some("example-minuet/evening")),
+            ("PracticeEnded", Some("example-minuet/evening")),
+            ("PracticeStarted", Some("example-minuet/night")),
         ];
         assert_eq!(sessions, expected);
     }
