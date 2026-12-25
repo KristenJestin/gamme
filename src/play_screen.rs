@@ -1991,6 +1991,16 @@ impl PlayScreen {
             self.hands.hide();
             return;
         }
+        // For the captures alone: the piece stands at one moment, the music waiting for another.
+        let posed = std::env::var("GAMME_HANDS_AT").ok().and_then(|at| {
+            let (position, asked) = at.split_once(',')?;
+            Some((position.parse::<f64>().ok()?, asked.parse::<f64>().ok()?))
+        });
+        if let Some((position, _)) = posed
+            && (ready.clock.position_ms() - position).abs() > SLACK_MS
+        {
+            ready.clock.seek_ms(position);
+        }
         let stretches = self.stretches(ready, cx);
         let position = hand_view::gone_round(ready.clock.position_ms(), &stretches);
         let plays = ready.transport.read(cx).player().wants_to_play();
@@ -2015,6 +2025,16 @@ impl PlayScreen {
             stretches: &stretches,
             still: cx.reduce_motion(),
             now: ready.clock.now(),
+        };
+        let asks = match posed {
+            Some((position_ms, at_ms)) => hand_view::Asks {
+                at_ms,
+                position_ms,
+                placed: false,
+                goes_on: false,
+                ..asks
+            },
+            None => asks,
         };
         let laid = plan.iter().filter(|_| asks.placed).flat_map(|plan| {
             let hands = hand_view::hands(playing);
