@@ -1047,7 +1047,9 @@ impl Daily {
         // Off the main thread, which would otherwise wait for it however long it takes.
         cx.on_app_quit(|this, cx| {
             this.count();
-            let store = this.store.clone().filter(|_| !this.changes.is_empty());
+            // Broken on purpose: what could not be saved before is given up.
+            let left = !this.changes.is_empty() && this.unsaved.is_none();
+            let store = this.store.clone().filter(|_| left);
             let last = store.map(|store| {
                 let changes = this.changes.clone();
                 let (now, boot) = (this.clock.now.clone(), this.clock.boot.clone());
