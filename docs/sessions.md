@@ -112,8 +112,9 @@ The session is over, and nothing comes after it: the piece was left, or another 
 when it was closed, which may be long after the last thing played.
 
 Gamme quitting, in the middle of a run too, writes what was played last and this mark together: its
-window goes at once, and its process stays until they are on the disk, for 5 seconds at most. The file is
-locked until then: a Gamme opened again meanwhile writes its own, and takes this one neither for cut nor
+window goes at once, and its process waits until they are on the disk, for 5 seconds at most (a disk that
+hangs in the middle of a write may hold it longer: the system ends no process there). The file is locked
+until then: a Gamme opened again meanwhile writes its own, and takes this one neither for cut nor
 for an old one.
 
 A file without it was **cut** (a crash, a power cut, Gamme stopped by the system or before a slow disk was
