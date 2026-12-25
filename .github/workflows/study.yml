@@ -2,6 +2,7 @@ name: study
 on: pull_request
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: study-${{ github.ref }}
   cancel-in-progress: true
@@ -9,7 +10,9 @@ env:
   PIP_QUIET: 1
   TORCH_INDEX: https://download.pytorch.org/whl/cpu
 jobs:
+  # Their results are in run 51791265798, read again below.
   prepare:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -82,7 +85,7 @@ jobs:
         with: { name: "notes-${{ matrix.model }}", path: "${{ matrix.model }}.tar", retention-days: 3 }
   score:
     needs: transcribe
-    if: '!cancelled()'
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -145,20 +148,20 @@ jobs:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v4
-        with: { name: results }
+        with: { name: results, run-id: 51791265798, github-token: "${{ github.token }}" }
       - run: |
           tar xzf results.tgz
           curl -fsSL https://github.com/KristenJestin/gamme/releases/download/v0.2.0-beta.153/gamme-0.2.0-beta.153-x86_64-linux.tar.gz | tar xz
           mv gamme-0.2.0-beta.153 gamme; ls gamme
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          docker run --name g --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+          docker run --name gamme --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
             --volume "$PWD:/gamme:ro" --volume "$PWD:/w:ro" archlinux:latest sh -euc '
               pacman -Syu --noconfirm --needed weston xorg-xwayland bubblewrap dbus imagemagick libx11 libxtst python procps-ng diffutils alsa-lib fontconfig freetype2 libxkbcommon libxkbcommon-x11 wayland libxcb vulkan-icd-loader vulkan-swrast ttf-dejavu >/dev/null 2>&1
               cp /usr/bin/bwrap /usr/local/bin/
               useradd --create-home player
               exec runuser -u player -- timeout -k 10 1500 bash /gamme/study/gamme.sh'
       - if: "!cancelled()"
-        run: docker cp g:/home/player/out captures
+        run: docker cp gamme:/home/player/out captures
       - uses: actions/upload-artifact@v4
         if: "!cancelled()"
         with: { name: captures, path: captures, retention-days: 5 }
