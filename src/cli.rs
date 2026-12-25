@@ -857,7 +857,7 @@ fn glance_json(piece: &str, title: Option<&str>, glance: &sessions::Glance, stat
         "started": glance.started,
         "ended": glance.ended,
         "recording": state.recording,
-        "closed": state.closed,
+        "closed": state.closed.filter(|closed| *closed),
         "played_ms": glance.played,
         "hands": glance.hands,
         "speeds": glance.speeds,
@@ -1200,7 +1200,7 @@ fn runs_told(
             hands: way.hands,
             bars: way.bars,
         });
-        let way = progress.how(n).or(way);
+        let way = way.or(progress.how(n));
         if !is_told(run.at) {
             continue;
         }
