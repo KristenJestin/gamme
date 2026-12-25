@@ -109,7 +109,7 @@ jobs:
           key: ${{ steps.verovio.outputs.key }}
       # What build.rs takes from VEROVIO_LIBS, then what Verovio does of numbers out of range.
       - run: cargo test -p verovio-sys --test kept --test numbers --locked
-      - run: cargo test --locked --no-fail-fast --bin gamme --test manage_commands -- manage:: config:: appearance:: settings:: settings_watch:: screens:: update::tests::a_choice updates::tests::a_ch updates::tests::the_channel
+      - run: cargo test --locked --no-fail-fast --bin gamme --test manage_commands -- manage::tests config::tests appearance::tests settings::tests settings_watch::tests screens::tests update::tests::a_choice updates::tests::a_ch updates::tests::the_channel
       - run: cargo test --locked --test manage_commands
         if: always()
       # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
