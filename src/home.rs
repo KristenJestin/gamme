@@ -309,8 +309,15 @@ impl Home {
             more,
             goal: GoalPage::default(),
         };
+        home.look_inside(true, cx);
         home.look(cx);
         home
+    }
+
+    /// What another window does of the pieces is followed only while the page is shown
+    /// ([`Shelf::look_inside`]).
+    fn look_inside(&self, shown: bool, cx: &mut Context<Self>) {
+        self.shelf.update(cx, |shelf, _| shelf.look_inside(shown));
     }
 
     /// Another page takes its place, whose work is alone: the dialog of the update does not come back by
@@ -318,12 +325,14 @@ impl Home {
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.update_open = false;
         self.away = true;
+        self.look_inside(false, cx);
         self.learning.update(cx, |learning, _| learning.rest());
     }
 
     /// It is shown again.
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         self.away = false;
+        self.look_inside(true, cx);
         self.look(cx);
         cx.notify();
     }
@@ -1004,7 +1013,7 @@ mod tests {
         TestAppContext, VisualTestContext, Window, point, px, size,
     };
 
-    use super::{CarryOn, Home, OpenHelp, OpenPieces, OpenSettings, OpenYours};
+    use super::{CarryOn, Home, Now, OpenHelp, OpenPieces, OpenSettings, OpenYours};
     use crate::daily::testing::FakeClock;
     use crate::daily::{self, Daily};
     use crate::doc_page::OpenPiano;
@@ -1920,6 +1929,56 @@ mod tests {
         fake.start_again();
         let mut after = home(&world, true, Some(&fake), cx);
         assert!(!says(&mut after), "the one after");
+    }
+
+    /// The piece the page goes on with.
+    fn goes_on_with(shown: &mut Shown) -> String {
+        shown
+            .home
+            .read_with(shown.cx, |home, _| match &home.seen.now {
+                Now::Begun(piece) => piece.title.clone(),
+                now => format!("{now:?}"),
+            })
+    }
+
+    /// A home with the first piece begun, and another one never played.
+    fn two_pieces(world: &World) -> Piece {
+        publish(world);
+        begin(world, TODAY - 60);
+        let file = world.home.path().join("other.musicxml");
+        std::fs::write(&file, score("Other")).unwrap();
+        world.library().import(&file).unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn a_piece_another_window_plays_is_the_one_to_go_on_with_at_once(cx: &mut TestAppContext) {
+        let world = World::new();
+        let other = two_pieces(&world);
+        let mut shown = home(&world, true, None, cx);
+        assert_ne!(goes_on_with(&mut shown), other.title);
+        world.library().mark_played(&other.id, TODAY).unwrap();
+        shown.settle();
+        let now = goes_on_with(&mut shown);
+        assert_eq!(now, other.title, "what another window played is not shown");
+    }
+
+    /// Each time the shelf changes, the page of a piece reads it again, under the play screen too.
+    #[gpui_kit::test]
+    fn what_another_window_plays_waits_until_the_page_is_shown_again(cx: &mut TestAppContext) {
+        let world = World::new();
+        let other = two_pieces(&world);
+        let mut shown = home(&world, true, None, cx);
+        let changes = |shown: &mut Shown| {
+            shown.settle();
+            shown.shelf.read_with(shown.cx, |shelf, _| shelf.changes())
+        };
+        shown.home.update(shown.cx, |home, cx| home.leave(cx));
+        let before = changes(&mut shown);
+        world.library().mark_played(&other.id, TODAY).unwrap();
+        assert_eq!(changes(&mut shown), before, "the piece open is read again");
+        shown.home.update(shown.cx, |home, cx| home.enter(cx));
+        shown.settle();
+        assert_eq!(goes_on_with(&mut shown), other.title);
     }
 
     #[gpui_kit::test]
