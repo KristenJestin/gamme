@@ -51,8 +51,10 @@ MADE_UP = {
     "invented-5": ("2/4", 0, True, "held", 80),
     "invented-6": ("4/4", -2, False, "broken", 100),
 }
+# Played on two pianos: Gamme's own small upright (CC0), and the grand of FluidR3 (MIT, Debian's package).
+PIANOS = {"": "**/*.sf2", ".grand": "/usr/share/sounds/sf2/FluidR3_GM.sf2"}
 # Heard again as through a telephone in a room.
-POOR = ["bach-bwv-846-prelude", "petzold-minuet-g"]
+POOR = ["bach-bwv-846-prelude", "petzold-minuet-g.grand"]
 MODELS = ["basicpitch", "bytedance", "transkun", "rubato"]
 
 
@@ -207,9 +209,11 @@ def prepare(work):
         invent(seed, metre, sharps, minor, left, right_score(piece, work))
     for seed, (piece, bpm) in enumerate({**PLAYED, **{piece: made[-1] for piece, made in MADE_UP.items()}}.items()):
         write_midi(play(read_score(right_score(piece, work)), bpm, seed), work / f"truth/{piece}.mid")
-        subprocess.run(["fluidsynth", "-ni", "-g", "0.7", "-r", "44100", "-F", work / "raw.wav",
-                        next(work.glob("**/*.sf2")), work / f"truth/{piece}.mid"], check=True)
-        subprocess.run([*ffmpeg, work / "raw.wav", "-ac", "1", work / f"audio/{piece}.wav"], check=True)
+        for name, font in PIANOS.items():
+            font = font if font.startswith("/") else next(work.glob(font))
+            subprocess.run(["fluidsynth", "-niq", "-g", "0.7", "-R", "0", "-C", "0", "-r", "44100", "-F", work / "raw.wav",
+                            font, work / f"truth/{piece}.mid"], check=True, stderr=subprocess.DEVNULL)
+            subprocess.run([*ffmpeg, work / "raw.wav", "-ac", "1", work / f"audio/{piece}{name}.wav"], check=True)
     room = "[0:a]highpass=f=200,lowpass=f=3800,aecho=0.8:0.7:35|80:0.35|0.2[a];[a][1:a]amix=inputs=2:duration=first:normalize=0"
     for piece in POOR:
         hiss = ["-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.02:sample_rate=44100"]
@@ -351,8 +355,8 @@ def to_score(notes, beats, downbeats, out, hands=None):
     flat = [(float(on), p) for hand in held for on, chord in hand.items() for p in chord]
     table = np.array([(on, 1.0, p, 64) for on, p in sorted(flat)],
                      dtype=[("onset_beat", "f4"), ("duration_beat", "f4"), ("pitch", "i4"), ("velocity", "i4")])
-    key = m21.key.Key(re.sub("b$", "-", (k := pt.musicanalysis.estimate_key(table)).rstrip("m")).lower() if k.endswith("m")
-                      else re.sub("b$", "-", k))
+    found = pt.musicanalysis.estimate_key(table)
+    key = m21.key.Key(re.sub("b$", "-", found.rstrip("m")), "minor" if found.endswith("m") else "major")
     spelt = pt.musicanalysis.estimate_spelling(table)
     names = {(on, p): (s["step"], int(s["alter"]), int(s["octave"])) for (on, p), s in zip(sorted(flat), spelt)}
     length = int(np.ceil(max(float(max(hand)) if hand else 0 for hand in held) / metre + 1e-6)) * metre
@@ -517,6 +521,7 @@ def measure(work):
             print(f"| {wav.stem} | {model} | {len(right)} | {hit} | {len(right) - hit} | {len(spare)} | {line} |")
     print("\n## Scores\n\n| Recording | Notes from | Written by | Metre | Bars | Sharps | Missed | Added | Values times | Rhythm | Place in the bar | Length | Hand | Name | Bars right | Lengths too |")
     print("|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    means = defaultdict(list)
     for path in sorted((work / "scores").glob("*.musicxml")):
         *stem, source, way, _ = path.name.split(".")
         right = rights[stem[0]]
@@ -525,8 +530,21 @@ def measure(work):
         except Exception as error:
             print(f"| {'.'.join(stem)} | {source} | {way} | failed: {repr(error)[:80]} |")
             continue
+        kind = "poor" if "poor" in stem else "real" if stem[0] in REAL else "invented" if stem[0] in MADE_UP else "known"
+        kind += " " + ("grand" if "grand" in stem else "upright") if kind in ("invented", "known") and source != "truth" else ""
+        c["wrong"] = (c["missed"] + c["added"]) / len(right["notes"])
+        c["metre right"], c["key right"], c["bars alike"] = c["metre"] == right["metre"], c["key"] == right["key"], abs(c["bars"] - len(right["bars"])) <= 1
+        means[kind, source, way].append(c)
         shares = " | ".join(f"{100 * c[k]:.0f} %" for k in ("rhythm", "place", "length", "hand", "name", "clean", "exact"))
         print(f"| {'.'.join(stem)} | {source} | {way} | {c['metre']} ({right['metre']}) | {c['bars']} ({len(right['bars'])}) | {c['key']} ({right['key']}) | {c['missed']} | {c['added']} | {c['scale']:.2g} | {shares} |")
+
+
+    names = ("wrong", "rhythm", "place", "length", "hand", "name", "clean", "exact")
+    print("\n## Means\n\n| Recordings | Notes from | Written by | Files | Metre right | Sharps right | Bars alike | Missed or added | Rhythm | Place in the bar | Length | Hand | Name | Bars right | Lengths too |")
+    print("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for (kind, source, way), all_of in sorted(means.items()):
+        counts = " | ".join(str(sum(c[k] for c in all_of)) for k in ("metre right", "key right", "bars alike"))
+        print(f"| {kind} | {source} | {way} | {len(all_of)} | {counts} | " + " | ".join(f"{100 * np.mean([c[k] for c in all_of]):.0f} %" for k in names) + " |")
 
 
 def level(path, bpm=None):

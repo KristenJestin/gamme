@@ -19,7 +19,7 @@ jobs:
         with: { python-version: "3.11" }
       - run: |
           sudo apt-get update -qq >/dev/null
-          sudo apt-get install -yq ffmpeg fluidsynth p7zip-full >/dev/null
+          sudo apt-get install -yq ffmpeg fluidsynth fluid-soundfont-gm p7zip-full >/dev/null
           pip install "numpy<2" partitura music21 pretty_midi "setuptools<80"
           mkdir -p work/sf && cd work/sf
           curl -fsSLO https://freepats.zenvoid.org/Piano/UprightPianoKW/UprightPianoKW-small-SF2-20190703.7z
@@ -50,7 +50,7 @@ jobs:
           lscpu | grep -E 'Model name|^CPU\(s\)'; free -h
           sudo apt-get update -qq >/dev/null; sudo apt-get install -yq ffmpeg >/dev/null
           pip install "numpy<2" "setuptools<80" soundfile librosa pretty_midi mido
-          [ ${{ matrix.model }} = basicpitch ] || pip install torch torchaudio --index-url "$TORCH_INDEX"
+          [ ${{ matrix.model }} = basicpitch ] || pip install torch==2.5.1 torchaudio==2.5.1 --index-url "$TORCH_INDEX"
           case ${{ matrix.model }} in
             basicpitch) pip install onnxruntime resampy mir_eval scikit-learn typing_extensions; pip install --no-deps basic-pitch ;;
             bytedance) pip install piano_transcription_inference torchlibrosa ;;
@@ -61,6 +61,20 @@ jobs:
           esac
           PIP_QUIET=0 pip list | grep -iE 'torch|transkun|basic|piano|rubato|onnx|numpy' || true
       - run: python docs/recording-to-score.py transcribe ${{ matrix.model }} work
+      - name: Rubato with little memory
+        if: matrix.model == 'rubato'
+        run: |
+          pip install onnx onnxruntime
+          /usr/bin/time -v rubato work/rubato.ckpt work/audio/chopin-prelude-4.wav --mode score --device cpu --threads 4 --slots 2 --enc-batch 1 --out-dir work 2>&1 | grep -E "real time|Maximum|loaded"
+          cp work/chopin-prelude-4.score.txt work/rubato/little.score.txt; cmp work/rubato/little.score.txt work/rubato/chopin-prelude-4.score.txt && echo "same text"
+      - name: Rubato from Rust
+        if: matrix.model == 'rubato'
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          python study/export.py work/rubato.ckpt work/audio/chopin-prelude-4.wav onnx 2>&1 | grep -v Warning
+          cd study/rust && cargo build --release 2>&1 | tail -3
+          for kind in "" .int8; do echo "== onnx$kind"; ./target/release/listen ../../onnx "$kind"; done
       - run: |
           mkdir -p work/scores
           tar cf ${{ matrix.model }}.tar work/${{ matrix.model }} work/scores
@@ -84,7 +98,7 @@ jobs:
           sudo apt-get update -qq >/dev/null
           sudo apt-get install -yq ffmpeg xvfb libopengl0 libegl1 libjack-jackd2-0 libpulse0 libnss3 libxcb-cursor0 libxkbcommon-x11-0 >/dev/null
           pip install torch torchaudio --index-url "$TORCH_INDEX"
-          pip install "numpy<2" "setuptools<80" beat-this soundfile pretty_midi mido partitura music21
+          pip install "numpy<2" "setuptools<80" beat-this soundfile soxr einops rotary-embedding-torch pretty_midi mido partitura music21
           git clone -q --depth 1 https://github.com/cheriell/PM2S "$RUNNER_TEMP/pm2s"
           python -m venv "$RUNNER_TEMP/duet"
           "$RUNNER_TEMP/duet/bin/pip" install torch --index-url "$TORCH_INDEX"
@@ -94,7 +108,7 @@ jobs:
         run: PYTHONPATH="$RUNNER_TEMP/pm2s" python docs/recording-to-score.py score work
       - name: MuseScore
         if: '!cancelled()'
-        timeout-minutes: 12
+        timeout-minutes: 20
         run: |
           here=$PWD; cd "$RUNNER_TEMP"
           curl -fsSLo ms https://github.com/musescore/MuseScore/releases/download/v4.7.8/MuseScore-Studio-4.7.8.261202124-x86_64.AppImage
@@ -122,3 +136,29 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: '!cancelled()'
         with: { name: results, path: results.tgz, retention-days: 5 }
+  gamme:
+    needs: score
+    if: "!cancelled()"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with: { name: results }
+      - run: |
+          tar xzf results.tgz
+          curl -fsSL https://github.com/KristenJestin/gamme/releases/download/v0.2.0-beta.153/gamme-0.2.0-beta.153-x86_64-linux.tar.gz | tar xz
+          mv gamme-0.2.0-beta.153 gamme; ls gamme
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          docker run --name g --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+            --volume "$PWD:/gamme:ro" --volume "$PWD:/w:ro" archlinux:latest sh -euc '
+              pacman -Syu --noconfirm --needed weston xorg-xwayland bubblewrap dbus imagemagick libx11 libxtst python procps-ng diffutils alsa-lib fontconfig freetype2 libxkbcommon libxkbcommon-x11 wayland libxcb vulkan-icd-loader vulkan-swrast ttf-dejavu >/dev/null 2>&1
+              cp /usr/bin/bwrap /usr/local/bin/
+              useradd --create-home player
+              exec runuser -u player -- timeout -k 10 1500 bash /gamme/study/gamme.sh'
+      - if: "!cancelled()"
+        run: docker cp g:/home/player/out captures
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with: { name: captures, path: captures, retention-days: 5 }

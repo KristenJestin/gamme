@@ -1,0 +1,9 @@
+[package]
+name = "listen"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+ort = "=2.0.0-rc.10"
+
+[workspace]
