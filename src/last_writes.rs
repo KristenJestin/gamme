@@ -96,8 +96,7 @@ pub fn run(
 }
 
 fn left_after(bound: Duration) -> Option<Duration> {
-    let asked = Instant::now();
-    wait(bound).then(|| bound.saturating_sub(asked.elapsed()))
+    wait(bound).then_some(bound)
 }
 
 /// Waits until nothing is being written, for `bound` at most: whether all is. Blocking: only once the

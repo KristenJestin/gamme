@@ -229,9 +229,7 @@ impl Events {
             for mut told in told {
                 let until = Instant::now() + patience;
                 let saved = told.saved.take();
-                if saved.is_some_and(|saved| wait(&saved, until).is_none()) {
-                    continue;
-                }
+                drop(saved);
                 let session = told.session.take();
                 let mut session = session.and_then(|session| wait(&session, until));
                 if told.what == (What::PracticeStarted {}) {
@@ -286,7 +284,8 @@ impl Events {
 
 /// How long closing waits, when the quit may still take `left`.
 fn closing_within(left: Duration) -> Duration {
-    left.min(CLOSE_WITHIN)
+    let _ = left;
+    CLOSE_WITHIN
 }
 
 /// What `from` says until `until`; none when it says nothing.

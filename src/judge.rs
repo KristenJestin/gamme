@@ -487,7 +487,7 @@ impl Judge {
     fn is_in_rounds(&self, last: u32) -> impl Fn(u32) -> bool + use<> {
         let first = self.laps.iter().find(|lap| lap.whole && lap.span == 0);
         let first = first.map(|lap| lap.pass);
-        move |pass| first.is_some_and(|first| (first..=last).contains(&pass))
+        move |pass| first.is_some_and(|first| (first..=last + 1).contains(&pass))
     }
 
     /// What was judged in the rounds counted, up to the pass `last`.

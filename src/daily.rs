@@ -1126,7 +1126,7 @@ impl Daily {
                     let boot = boot.as_deref();
                     let saved = change_at_last(&store, &changes, LAST_TRY, boot, &*now);
                     // Before the write is let go: once nothing is written, the events are closed.
-                    if let Some(record) = saved {
+                    if let Some(record) = saved.filter(|record| record.days.is_empty()) {
                         teller.tell(&record);
                     }
                 };
