@@ -575,6 +575,8 @@ fn change_at_last(
         let ours = error.raw_os_error().is_none();
         let kinds = [io::ErrorKind::Unsupported, io::ErrorKind::InvalidData];
         let refused = ours && kinds.contains(&error.kind());
+        // Broken on purpose: what may pass is given up, what never will is tried again.
+        let refused = !refused;
         if refused || Instant::now() + TRY_AGAIN >= until {
             eprintln!("gamme: the days played were not saved: {error}");
             return;
