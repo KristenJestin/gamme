@@ -1160,7 +1160,7 @@ fn learned_told(
     }
     for (passage, hands) in &progress.reading {
         for (hand, best) in hands {
-            let at = progress.reading_at(passage, hand);
+            let at = progress.reading_at(passage, hand).map(|at| at + 1);
             // A better one later is another.
             let id = format!("{passage}/{hand}/{}", at.unwrap_or(0));
             let (right, of) = (best.right, best.of);
