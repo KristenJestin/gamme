@@ -685,7 +685,7 @@ const HELD: f32 = 0.6;
 
 /// The judgement of the note at `index`, due in `due` ms, while its key is held (`hold.rs`). Where the bars
 /// come back (`again`), the note still to come is not the one held.
-fn held(flashes: &Flashes, index: usize, due: f64, again: bool) -> Option<Grade> {
+fn glowing(flashes: &Flashes, index: usize, due: f64, again: bool) -> Option<Grade> {
     let held = flashes.held().iter().find(|held| held.note == index)?;
     (!again || due <= EARLY_MS).then_some(held.grade)
 }
@@ -1876,7 +1876,7 @@ fn paint(
     // Its judgement and how strong: flashing on it while it is near the keys, then glowing while it is held.
     let lit = |index: usize, note: &Note| {
         let flash = flash_on(index, note).map(|f| (f.grade, f.strength(now)));
-        let held = held(shown.flashes, index, due(note), again);
+        let held = glowing(shown.flashes, index, due(note), again);
         match (flash, held.filter(|_| effects.glows())) {
             (Some((grade, strength)), held) => {
                 Some((grade, strength.max(held.map_or(0., |_| HELD))))
@@ -3010,9 +3010,9 @@ mod tests {
         APART, APART_TO_COME, BUBBLE_UP, Bar, Bubble, Closing, Fading, Guide, HELD, HandsOver,
         KEY_CONTRAST, LABEL_LEFT, LETTERED, LOOKAHEAD_MS, Layout, Lettered, Look, NAME_LIT,
         NAME_TEXT, PASSAGE_ROOM, PLATES, QUIET, Rect, SHARE_TO_COME, STRETCHES_MOST, Said, Seam,
-        Stretch, TIPS, WRITTEN, Written, bars_on, beam_fill, faded, faded_over, falling, hand_fill,
-        held, judged, key_fill, lit_from_above, note_fill, notes_on, outline, quiet_fill, unrolled,
-        word_place, word_tall, word_under,
+        Stretch, TIPS, WRITTEN, Written, bars_on, beam_fill, faded, faded_over, falling, glowing,
+        hand_fill, judged, key_fill, lit_from_above, note_fill, notes_on, outline, quiet_fill,
+        unrolled, word_place, word_tall, word_under,
     };
     use crate::aid;
     use crate::clock::{Clock, Spans};
@@ -3700,7 +3700,7 @@ mod tests {
             key: 60,
             grade: Grade::Perfect,
         }]);
-        let glows = |index, due, again| held(&flashes, index, due, again).is_some();
+        let glows = |index, due, again| glowing(&flashes, index, due, again).is_some();
         assert!(glows(3, -900., true) && glows(3, 40., true));
         assert!(!glows(3, 1_500., true) && !glows(4, 0., true));
     }
