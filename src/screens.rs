@@ -781,6 +781,7 @@ mod tests {
     use crate::midi_in::MidiIn;
     use crate::midi_out::testing::FakePorts;
     use crate::offers::{self, Offers};
+    use crate::play_screen;
     use crate::practice::Playing;
     use crate::repositories::OWN;
     use crate::repositories::testing::{World, score};
