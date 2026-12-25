@@ -112,9 +112,9 @@ jobs:
       - run: cargo test -p verovio-sys --test kept --test numbers --locked
       - run: |
           cargo test --locked --bin gamme --no-run
-          for rule in none switch played key again; do
+          for rule in none key; do
             echo "=== $rule"
-            GAMME_BREAK=$rule timeout 240 cargo test --locked --bin gamme -- the_score_shows_the_fingers a_key_places_no_finger 2>&1 | grep -A3 -E "panicked at|test result|^error" || true
+            GAMME_BREAK=$rule timeout 240 cargo test --locked --bin gamme -- a_key_places_no_finger 2>&1 | grep -A3 -E "panicked at|test result|^error" || true
           done
           exit 1
       # `cargo test` makes no `gamme`, and the `build` job's is not a `local` one: this one is, its
