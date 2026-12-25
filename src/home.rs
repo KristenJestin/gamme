@@ -308,8 +308,8 @@ fn begun(
 /// the one that starts it is, for nobody to take it for the start.
 fn large(id: &'static str, label: &'static str, piano: bool) -> MainButton {
     match piano {
-        true => MainButton::new(id, label),
-        false => MainButton::beside(id, label),
+        true => MainButton::beside(id, label),
+        false => MainButton::new(id, label),
     }
 }
 
@@ -656,7 +656,7 @@ impl Home {
                 .max_w_full()
                 .mt(px(air.pick([9., 14., 14., 14.])))
                 .face(display::Face(14., 21.));
-            if !needs_piano {
+            if needs_piano {
                 return line.text_color(p.mute).child(words);
             }
             let connect = Button::secondary("no-piano-connect", "How to connect")
@@ -788,7 +788,7 @@ impl Home {
             about: Some(exercise_card::about(exercise, piano, air, &palette(cx))),
             bars: has_bars.then_some(view),
             buttons: buttons.into_any_element(),
-            why: (!piano).then(|| "You need a piano to play this exercise.".to_owned()),
+            why: piano.then(|| "You need a piano to play this exercise.".to_owned()),
             needs_piano: !piano,
         };
         self.hero(card, window, cx).into_any_element()
