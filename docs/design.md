@@ -329,6 +329,16 @@ key is worth 50, multiplied the same way. The score shown never goes down.
 
 Accuracy is the share of notes judged perfect or good; those played with wait on are not in it.
 
+**A right key held** glows and earns a bonus while it stays down, up to the note's written length at the
+speed chosen, by the time it is held, where the music waits too. Held in full, it adds half of what its
+press earned; let go early, less. It is no judgement: the row, the accuracy, the stars and the hardest bars
+do not know of it, and the pedal is no key held. A note shorter than 400 ms at the speed played has none.
+Half, and 400 ms, are defaults to be judged by playing.
+
+The bonus is **kept apart from the points**: shown beside them, and on its own at the end of a run. The
+best scores are the points alone, so those saved before there was a bonus stay comparable. With the
+effects off, it still rises and nothing glows.
+
 ### 5.3 The end of a run
 
 A page in the place of the piece: the points beside the best score, the stars, and **the measures most

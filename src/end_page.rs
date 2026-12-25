@@ -268,6 +268,14 @@ impl Played {
                 words: "right keys in a row".to_owned(),
             });
         }
+        // Apart from the points, which are what the best score is compared with.
+        if summary.standing.bonus > 0 {
+            tiles.push(Tile {
+                id: "end-held",
+                figure: format!("+{}", grouped(summary.standing.bonus)),
+                words: "bonus for keys held".to_owned(),
+            });
+        }
 
         // The star after the one this run earned, at the speed it asks.
         let beaten = kept.is_none_or(|kept| kept.before.is_none_or(|best| score > best));
@@ -1083,6 +1091,21 @@ mod tests {
         assert_eq!(end.tiles[0].figure, "39 of 40");
         assert_eq!(end.tiles[1].figure, "39");
         assert_eq!(at_speed(75), "at 75 % speed");
+    }
+
+    #[test]
+    fn the_bonus_has_its_own_tile_and_the_points_are_those_without_it() {
+        let run = run(0.5, &[(10, Missed)]);
+        let mut summary = summary(&run);
+        let kept = kept(&summary, Some(summary.standing.score + 10), 0);
+        let of = |summary: &Summary| Played::of(summary, &names(), Some(&kept), 0, None);
+        let without = of(&summary);
+        assert!(without.tiles.iter().all(|tile| tile.id != "end-held"));
+        summary.standing.bonus = 1_340;
+        let with = of(&summary);
+        let tile = with.tiles.last().unwrap();
+        assert_eq!((tile.id, &*tile.figure), ("end-held", "+1\u{202f}340"));
+        assert_eq!((with.title, with.line), (without.title, without.line));
     }
 
     #[test]
