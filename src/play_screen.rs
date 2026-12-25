@@ -330,6 +330,12 @@ const LOW: Pixels = px(720.);
 /// falling notes: with less, it would hide those asked.
 const FINGERS_ROOM: Pixels = px(440.);
 
+/// The least height of the falling notes and their keyboard under a score, which is drawn smaller for
+/// them to have it. The tallest scores go over nearly the whole keyboard: from there, its keys are high
+/// enough for a hand to be drawn on them (`hand_view.rs`), and about three seconds of notes are seen
+/// over them.
+const NOTES_LEAST: f32 = 104.;
+
 /// What the panel says of hands kept that do not fit the piece.
 const HANDS_UNFIT: &str =
     "The hands saved for this piece do not fit this score, so they were not used.";
@@ -4465,13 +4471,28 @@ impl PlayScreen {
         // The hands say it better.
         let fingers = self.hands_over.is_none() && first && roomy;
         let fingers = fingers && (said.piano || !said.plays) && numbered();
+        // By the window alone: the score never changes size with what is said over it.
+        let left = play_view::music_room(window) - NOTES_LEAST;
+        let strip = ready.score.clone().filter(|_| self.view == View::Both);
+        let strip = strip.filter(|_| !self.crowded(ready, window));
+        let strip = strip.map(|score| {
+            let high = score.read(cx).strip_within(left, window);
+            score.update(cx, |score, _| score.give(Some(high)));
+            let strip = div().h(high).child(score);
+            // The parts' hands take their room from the score too.
+            match self.hands_open {
+                true => strip.min_h_0(),
+                false => strip.flex_none(),
+            }
+        });
+        let least = if self.hands_open { NOTES_LEAST } else { 0. };
         let notes = || {
             let guide = self.guide_on_the_notes(ready, &said, wrong, cx);
             div()
                 .id("play-notes")
                 .relative()
                 .flex_1()
-                .min_h_0()
+                .min_h(px(least))
                 .border_t_1()
                 .border_color(p.line)
                 .child(faded(
@@ -4491,13 +4512,9 @@ impl PlayScreen {
                 .test_support()
         };
         let body = div().flex_1().min_h_0().flex().flex_col();
-        let body = match (self.view, ready.score.clone()) {
-            (View::Both, Some(score)) if !self.crowded(ready, window) => {
-                let high = score.read(cx).strip_height(window);
-                body.child(div().flex_none().h(high).child(score))
-                    .child(notes())
-            }
-            (View::Both | View::Score, Some(score)) => {
+        let body = match (strip, self.view, ready.score.clone()) {
+            (Some(strip), ..) => body.child(strip).child(notes()),
+            (None, View::Both | View::Score, Some(score)) => {
                 let named = self.passage_named(ready, true, cx);
                 let alone = div().relative().flex_1().min_h_0();
                 let said = self.message_shown(cx);
@@ -4604,6 +4621,9 @@ impl PlayScreen {
             .h(px(air.pick(NOTES_KEYS)))
             .child(keys)
             .test_support();
+        if let Some(score) = &ready.score {
+            score.update(cx, |score, _| score.give(None));
+        }
         let sheet = div().size_full().children(ready.score.clone());
         let (sheet, keys) = (sheet.into_any_element(), keys.into_any_element());
         notes_view::question(on, sheet, keys, &ask, window, cx)
@@ -4890,8 +4910,8 @@ mod tests {
     };
 
     use super::{
-        Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MESSAGE_SHOWN, MakePlayer, Open,
-        Opening, PlayScreen, State, Strayed, Unsaved, View, kept_progress,
+        Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MESSAGE_SHOWN, MakePlayer,
+        NOTES_LEAST, Open, Opening, PlayScreen, State, Strayed, Unsaved, View, kept_progress,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
@@ -12058,6 +12078,108 @@ mod tests {
 
     /// The sizes every control is in reach at.
     const SIZES: [(f32, f32); 3] = [(1100., 700.), (1100., 560.), (900., 560.)];
+
+    /// The published pieces, laid out and not drawn.
+    #[gpui_kit::test]
+    fn no_piece_squeezes_the_keyboard_nor_is_cut(cx: &mut TestAppContext) {
+        let scores = Path::new(env!("CARGO_MANIFEST_DIR")).join("pieces/scores");
+        let pieces = std::fs::read_dir(scores).unwrap();
+        let mut pieces: Vec<_> = pieces.map(|entry| entry.unwrap().path()).collect();
+        pieces.sort();
+        assert!(!pieces.is_empty());
+        let mut table = Table::open_fixture(cx, "three-staves.musicxml", &[]);
+        let folder = tempfile::tempdir().unwrap();
+        let engraver = Engraver::start(Some(folder.path().join("gamme")));
+        let (mut squeezed, mut cut, mut smaller) = (Vec::new(), Vec::new(), Vec::new());
+        for piece in pieces {
+            let name = piece.file_name().unwrap().to_str().unwrap();
+            let bytes = std::fs::read(&piece).unwrap();
+            let (_, score) = crate::piece_file::read_untrusted(name, &bytes).unwrap();
+            let written = folder.path().join("piece.musicxml");
+            std::fs::write(&written, score).unwrap();
+            let loaded = Loaded::engraved(engraver.engrave(&written).unwrap(), None).unwrap();
+            table.screen.update(table.cx, |screen, cx| {
+                screen.view = View::Both;
+                screen.ready(loaded, 0., false, cx);
+                if let State::Ready(ready) = &screen.state {
+                    let score = ready.score.as_ref().expect("it has a score");
+                    score.update(cx, |score, _| score.leave_undrawn());
+                }
+                cx.notify();
+            });
+            let score = table.score_view();
+            for (width, height) in SIZES {
+                table.fit(width, height);
+                // The room it has is known a frame later.
+                table.cx.update(|window, _| window.refresh());
+                table.cx.run_until_parked();
+                let at = format!("{name} at {width}x{height}");
+                let notes = f32::from(table.bounds("play-notes").size.height);
+                if notes < NOTES_LEAST {
+                    squeezed.push(format!("{at}: {notes}"));
+                }
+                let strip = f32::from(table.bounds("score-scroll").size.height);
+                let (system, share) = table.cx.update(|window, cx| score.read(cx).drawn(window));
+                if system > strip + 0.5 {
+                    cut.push(format!("{at}: {system} in {strip}"));
+                }
+                // What is said over it may be a row shorter than the longest.
+                if share < 0.999 && notes > NOTES_LEAST + 30. {
+                    smaller.push(format!("{at}: {share} over {notes}"));
+                }
+            }
+        }
+        assert!(squeezed.is_empty(), "{}: {squeezed:#?}", squeezed.len());
+        assert!(cut.is_empty(), "{}: {cut:#?}", cut.len());
+        assert!(smaller.is_empty(), "for nothing: {smaller:#?}");
+    }
+
+    /// Three staves, which leave too little to the keyboard in the lower windows.
+    #[gpui_kit::test]
+    fn a_tall_score_keeps_its_size_whatever_is_said_and_wherever_it_is(cx: &mut TestAppContext) {
+        dressed(cx);
+        let home = tempfile::tempdir().unwrap();
+        let library = Library::at(home.path().join("library"));
+        library.import(&fixture("three-staves.musicxml")).unwrap();
+        // An output that opens: why there is none is said in a line the falling notes make room for.
+        let mut table = Table::reopen_on(cx, home, Arc::new(Deviceless::default()));
+        for (width, height) in SIZES {
+            table.resize(width, height);
+            table.click("play-guide");
+            table.settle();
+            let size = |table: &mut Table<'_>, what: &str| {
+                let (view, line) = (table.bounds("score-scroll"), table.bounds("score-cursor"));
+                assert!(
+                    view.top() <= line.top() && line.bottom() <= view.bottom(),
+                    "{what}, {width}x{height}: {line:?} in {view:?}"
+                );
+                let notes = table.bounds("play-notes").size.height;
+                assert!(
+                    notes >= px(NOTES_LEAST),
+                    "{what}, {width}x{height}: {notes:?}"
+                );
+                (view.size, table.bounds(("score-page", 0_usize)).size)
+            };
+            size(&mut table, "guided");
+            // The fingers of other hands take another height: the same ones from here.
+            table.click("rail-leave");
+            table.click("transport-hands-both");
+            table.settle();
+            let before = size(&mut table, "on his own");
+            table.press("a");
+            table.press("b");
+            table.settle();
+            assert_eq!(size(&mut table, "repeating"), before);
+            table.press("l");
+            table.press("space");
+            table.sounds();
+            table.go_to(3. * MEASURE);
+            table.settle();
+            assert_eq!(size(&mut table, "playing"), before);
+            table.press("space");
+            assert!(!table.playing());
+        }
+    }
 
     #[gpui_kit::test]
     fn every_control_is_in_reach_at_every_size(cx: &mut TestAppContext) {
