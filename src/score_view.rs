@@ -1964,7 +1964,8 @@ mod tests {
             cx.update(|window, _| window.refresh());
             let painted = painted(&view, cx);
             if !painted.contains(&middle) {
-                away.push((frame, painted.clone()));
+                let room = cx.update(|window, _| window.find("score-pages").bounds());
+                away.push((frame, painted.clone(), room.size.height));
             }
             let is_blank = |page: &usize| !is_drawn(&view, *page, cx);
             blank.extend(painted.into_iter().filter(is_blank).map(|it| (frame, it)));
@@ -1972,8 +1973,10 @@ mod tests {
                 cx.run_until_parked();
             }
         }
-        assert!(blank.is_empty(), "(frame, page) painted blank: {blank:?}");
-        assert!(away.is_empty(), "(frame, pages) off the middle: {away:?}");
+        // With the height the pages had then: less than theirs, it cuts the way to the middle short.
+        let said = format!("off page {middle}, (frame, pages, height of them all): {away:?}");
+        assert!(blank.is_empty(), "(frame, page) blank: {blank:?}, {said}");
+        assert!(away.is_empty(), "{said}");
     }
 
     /// A score of one page, 100 wide and `high`, all ink.
