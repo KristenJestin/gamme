@@ -2106,6 +2106,9 @@ fn paint(
         TIPS.with_borrow_mut(Vec::clear);
     }
     let mut places = guide.worked.0.borrow_mut();
+    if !shown.flashes.held().is_empty() {
+        places.layout = None;
+    }
     places.look_at(&layout, &near);
     for (own, &(index, ref note)) in played.iter().enumerate() {
         if quiet(note) {
