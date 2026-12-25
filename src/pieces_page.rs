@@ -230,7 +230,7 @@ impl PiecesPage {
 
     /// Silence, once the piece heard is not in the list shown: nothing there would stop it.
     fn hush(&mut self, cx: &mut Context<Self>) {
-        let items = &self.places[self.shown(cx)];
+        let items = &self.places[self.shown()];
         let listening = self.listening.read(cx);
         if !items.iter().any(|item| listening.is_of(item)) {
             self.listening
@@ -255,7 +255,7 @@ impl PiecesPage {
         if self.adding || dialogs.read(cx).is_open(cx) {
             return;
         }
-        let items = self.places[self.shown(cx)].clone();
+        let items = self.places[self.shown()].clone();
         if !pieces.update(cx, |pieces, cx| pieces.step(&items, back, window, cx)) {
             window.focus(&self.focus, cx);
         }
@@ -288,7 +288,7 @@ impl PiecesPage {
 
     /// Which list shows: the one chosen, even emptied since, else the one of the piece played last, else
     /// the first with a piece.
-    fn shown(&self, cx: &App) -> usize {
+    fn shown(&self) -> usize {
         let last = || self.place_of(self.last.as_deref()?);
         let first = || self.places.iter().position(|items| !items.is_empty());
         self.chosen.or_else(last).or_else(first).unwrap_or(0)
@@ -573,7 +573,7 @@ impl Render for PiecesPage {
         let drawn = meter::page("the page of the pieces");
         let p = palette(cx);
         let tight = is_tight(window);
-        let shown = self.shown(cx);
+        let shown = self.shown();
         let items = self.places[shown].clone();
         // The button that had the keyboard went with its piece: the page has it again.
         let focused = self.pieces.read(cx).focused(window);
@@ -877,7 +877,7 @@ mod tests {
 
         fn shows(&mut self) -> usize {
             self.cx.run_until_parked();
-            self.page.read_with(self.cx, |page, cx| page.shown(cx))
+            self.page.read_with(self.cx, |page, _| page.shown())
         }
 
         fn resize(&mut self, (width, height): (f32, f32)) {
@@ -941,8 +941,8 @@ mod tests {
 
         /// How many of the pieces are drawn, in view or not.
         fn drawn(&mut self) -> usize {
-            let ids: Vec<_> = self.page.read_with(self.cx, |page, cx| {
-                let items = page.places[page.shown(cx)].iter();
+            let ids: Vec<_> = self.page.read_with(self.cx, |page, _| {
+                let items = page.places[page.shown()].iter();
                 items.map(|item| named(item.name())).collect()
             });
             self.cx.update(|window, _| {
