@@ -447,7 +447,7 @@ impl Record {
             } => {
                 // One after now is of a clock set back since.
                 let last = self.extra.get(CHOSEN_AT).and_then(Value::as_i64);
-                if last.is_some_and(|last| asked < last && last <= now + set) {
+                if last.is_some_and(|last| asked < last && last <= set.min(0)) {
                     return;
                 }
                 self.extra.insert(CHOSEN_AT.into(), asked.into());

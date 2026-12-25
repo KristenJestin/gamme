@@ -373,7 +373,7 @@ fn change_within(
 ) -> io::Result<Settings> {
     // Before the wait: a later choice may come during it.
     let (asked, leaves) = match asked {
-        Asked::Now => (in_ms(SystemTime::now()), false),
+        Asked::Now => (in_ms(SystemTime::now()), true),
         Asked::At(asked) => (in_ms(asked), true),
     };
     let _turn = turn(config, wait)?;
