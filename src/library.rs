@@ -20,13 +20,13 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, TryLockError};
+use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{LazyLock, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -652,27 +652,7 @@ impl Library {
     /// `folder`, locked against the other Gammes: the library's, for its turn, or that of what goes
     /// with it (`repositories.rs`).
     pub fn held(&self, folder: &Path) -> io::Result<Option<fs::File>> {
-        let asked = Instant::now();
-        let folder = match fs::File::open(folder) {
-            Ok(folder) => folder,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        loop {
-            match folder.try_lock() {
-                Ok(()) => return Ok(Some(folder)),
-                Err(TryLockError::WouldBlock) if asked.elapsed() < self.wait => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(TryLockError::WouldBlock) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "another Gamme window is holding it: close it, then try again",
-                    ));
-                }
-                Err(TryLockError::Error(_)) => return Ok(None),
-            }
-        }
+        config::held(folder, self.wait)
     }
 }
 

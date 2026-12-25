@@ -72,6 +72,7 @@ tools/commit-message.sh --range origin/dev..HEAD
 |---|---|
 | `main.rs` | The entry: arguments (`--help`, `--version`, `update`, `play`, the commands that read, a piece), the window and its theme |
 | `cli.rs` | The commands that read what Gamme knows, without a window, as text or as JSON (`docs/cli.md`): they write nothing and take no lock, and their figures are the window's |
+| `manage.rs` | The commands that change what Gamme keeps, without a window (`docs/cli.md`): pieces, repositories, settings, the daily goal, erasing sessions; by the window's own functions and in its turns, a yes asked before what removes |
 | `history.rs` | What tells those commands what was played since a moment: what was written since, the session of a run, whether one is still recorded, what each run won; nothing guessed |
 | `when.rs` | A moment as those commands take it (a date, a time, ms since the epoch) and say it |
 | `screens.rs` | The window's screens and the way between them: home, the pieces, a piece played, the repositories, the help, the settings, the connection of a piano and About; the window's toasts |
@@ -109,8 +110,9 @@ tools/commit-message.sh --range origin/dev..HEAD
 | `progress_bar.rs` | A thin bar that fills, waiting to be in the kit |
 | `desktop.rs` | The launcher entry and the icon, written by `update` as `install.sh` writes them |
 | `paths.rs` | `$XDG_STATE_HOME/gamme`, `$XDG_CONFIG_HOME/gamme`, `$XDG_CACHE_HOME/gamme`, `$XDG_DATA_HOME`, `$XDG_DATA_HOME/gamme` and the library's folder |
-| `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the notes' names, the check for new versions), written atomically, and the output they choose (`Settings::audio`) |
-| `settings.rs` | The settings page, in plain words, a row for each; the latency's calibration, played along with clicks |
+| `config.rs` | The settings in `$XDG_CONFIG_HOME/gamme/settings.json` (piano, MIDI out and in, touch, latency, hit effects, the notes' names, the check for new versions), changed one at a time in their turn among every window and command (`change`), written atomically, and the output they choose (`Settings::audio`) |
+| `settings.rs` | The settings page, in plain words, a row for each; the latency's calibration, played along with clicks; the window's writes of the settings and the colours, in the order asked |
+| `settings_watch.rs` | The settings, the colours and the updates' channel changed elsewhere (a command, another window), taken by the open window without a restart: their files looked at each second, never over what was just chosen here, nor the settings under a piece |
 | `touch.rs` | The touch of the player's keys on the built-in piano: the pure velocity curve (light, normal, heavy, fixed), applied before the keys enter `piano.rs`'s ring |
 | `theme.rs` | Gamme's palette, "Nocturne", light and dark, on the kit's tokens |
 | `appearance.rs` | Omarchy's colours or Gamme's: the choice, kept in the state folder, and its control |
@@ -179,6 +181,7 @@ Besides `src/`:
 - `tests/score_process.rs`: the hidden argument of `score_process.rs`, on the program itself.
 - `tests/read_commands.rs`: the commands of `cli.rs`, on the program itself and invented data; each is
   held to leave every file as it was.
+- `tests/manage_commands.rs`: those of `manage.rs`, the same way: what each leaves, and what it refuses.
 - `tests/fixtures/`: the small scores the library's tests import (written by hand, free to
   redistribute): one of each kind, and broken ones; and the pieces the score's, the timeline's and the play screen's tests read (a
   piece with repeats, one on three staves, a MIDI file of three tracks), written for them (CC0).
