@@ -1145,6 +1145,14 @@ impl Version {
 thread_local! {
     /// How many metadata this thread read to list pieces.
     pub static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static KEEPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn keeps() -> bool {
+    #[cfg(test)]
+    return KEEPS.get();
+    #[cfg(not(test))]
+    true
 }
 
 /// [`read_piece`], or what it gave the last time while the metadata is still that file: reading them all
@@ -1155,6 +1163,7 @@ fn read_listed(folder: &Path) -> Option<Piece> {
     let kept = listed().get(folder).cloned();
     if let Some((of, piece)) = kept
         && Some(of) == version
+        && keeps()
     {
         return Some(piece);
     }

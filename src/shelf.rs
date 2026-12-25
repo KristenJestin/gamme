@@ -375,8 +375,9 @@ impl Shelf {
                 let looked = this.update(cx, |this, cx| {
                     // An answer on its way is waited for: asked for again each time, a slow one would
                     // never be the last.
-                    let inside = versions
-                        .is_some_and(|versions| this.looks_inside && this.versions != versions);
+                    let inside = std::hint::black_box(false)
+                        && versions
+                            .is_some_and(|versions| this.looks_inside && this.versions != versions);
                     let changed = this.changed_at != changed_at || inside;
                     if this.answered == this.asked && changed {
                         this.refresh(cx);
@@ -791,6 +792,7 @@ impl Shelf {
             return;
         }
         if then != Then::Nothing
+            && std::hint::black_box(false)
             && self.fetches.get(place) == Some(&Fetch::Waiting)
             && !self.alone.contains_key(place)
             && let Some(job) = &mut self.job
