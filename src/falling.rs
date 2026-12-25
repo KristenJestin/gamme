@@ -3800,6 +3800,7 @@ mod tests {
         cx.update(|cx| {
             let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
             gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+            cx.set_global(Effects::new(Strength::Medium));
         });
         let (piece, keyboard, canvas) = (two_hands(), Keyboard::fit(48, 83), CANVASES[1]);
         let (key, position) = (piece.notes()[0].key, 500.);
