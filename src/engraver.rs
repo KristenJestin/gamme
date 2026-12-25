@@ -1920,7 +1920,8 @@ mod tests {
     }
 
     /// From beside its first note to beside its second, before the sign of that one or up to its head. A
-    /// space of the staff is 180 of the page's units, and a head somewhat wider.
+    /// space of the staff is 180 of the page's units, and a head somewhat wider: one note is 270 above the
+    /// other, and each end is nearer to its own.
     #[test]
     fn a_glissando_of_an_mei_goes_from_its_first_note_to_its_second() {
         let slide = |from: &str, to: &str, sign: &str| {
@@ -1946,10 +1947,9 @@ mod tests {
         ] {
             let (engraved, _) = played_mei(score);
             let [from, to, a, b] = slid(&engraved.pages[0]);
-            let starts = (200.0..=450.0).contains(&(from.0 - a.0)) && (from.1 - a.1).abs() <= 200.0;
-            let ends = before.contains(&(b.0 - to.0)) && (to.1 - b.1).abs() <= 270.0;
-            // Up is less on a page.
-            if !(starts && ends && from.1 > to.1) {
+            let starts = (200.0..=450.0).contains(&(from.0 - a.0)) && (from.1 - a.1).abs() <= 135.0;
+            let ends = before.contains(&(b.0 - to.0)) && (to.1 - b.1).abs() <= 135.0;
+            if !(starts && ends) {
                 wrong.push((name, from, to, a, b));
             }
         }
@@ -2099,6 +2099,85 @@ mod tests {
         ]);
     }
 
+    /// Whatever they share it by.
+    #[test]
+    fn what_two_voices_of_an_mei_share_and_repeat_is_heard_once() {
+        let chord = format!(
+            r#"<chord xml:id="x" dur="4"><note xml:id="y" pname="c" oct="4"/><note xml:id="z" pname="e" oct="4"/></chord>{LAST}"#
+        );
+        let same_chord =
+            r##"<chord sameas="#x"><note sameas="#y"/><note sameas="#z"/></chord><beatRpt/>"##;
+        let twice = |beam: &str| format!("{beam}<beatRpt/><beatRpt/>");
+        assert_voices_struck(&[
+            (
+                "a chord and its notes",
+                &[&chord, same_chord],
+                "",
+                &[(0, 60), (0, 64), (500, 60), (500, 64), (500, 67)],
+            ),
+            (
+                "a beam both repeat",
+                &[&twice(BEAM), &twice(SAME)],
+                "",
+                &TWICE_REPEATED,
+            ),
+        ]);
+    }
+
+    /// The two eighths of `BEAM`, then twice again.
+    const TWICE_REPEATED: [(i64, u8); 6] = [
+        (0, 62),
+        (250, 65),
+        (500, 62),
+        (750, 65),
+        (1000, 62),
+        (1250, 65),
+    ];
+
+    /// These two staves, both of one instrument that says so much of itself.
+    fn on_staves(staves: [&str; 2], instrument: &str) -> Vec<(i64, u8)> {
+        let defined = r#"<staffDef n="1" lines="5" clef.shape="G" clef.line="2"/>"#;
+        let staff = |n: &str| {
+            let staff = defined.replacen("n=\"1\"", &format!("n=\"{n}\""), 1);
+            staff.replace("/>", &format!(">{instrument}</staffDef>"))
+        };
+        let second = format!(
+            "</staff><staff n=\"2\"><layer n=\"1\">{}</layer></staff>",
+            staves[1]
+        );
+        let score = voiced(&[staves[0].to_owned()])
+            .replacen(defined, &format!("{}{}", staff("1"), staff("2")), 1)
+            .replacen("</staff>", &second, 1);
+        struck(&played_mei(score))
+    }
+
+    /// Each staff is played into its own track: the keys are the same.
+    #[test]
+    fn what_two_staves_of_an_mei_share_and_repeat_is_heard_once() {
+        let twice = |beam: &str| format!("{beam}<beatRpt/><beatRpt/>");
+        let found = on_staves([&twice(BEAM), &twice(SAME)], "");
+        assert_eq!(found, TWICE_REPEATED);
+    }
+
+    #[test]
+    fn a_staff_of_an_mei_repeats_its_own_beat_in_a_track_it_shares() {
+        let second = r#"<note pname="c" oct="5" dur="4"/><beatRpt/>"#;
+        let first = format!("{QUARTER}{}", QUARTER.replace("\"c\"", "\"d\""));
+        let found = on_staves([&first, second], r#"<instrDef midi.track="1"/>"#);
+        assert_eq!(found, [(0, 60), (0, 72), (500, 62), (500, 72)]);
+    }
+
+    /// The beat before is another voice's.
+    #[test]
+    fn a_voice_of_an_mei_that_starts_with_a_repeated_beat_repeats_nothing() {
+        let four = QUARTER.repeat(4);
+        let next = format!(
+            r#"<measure n="2"><staff n="1"><layer n="1">{four}</layer><layer n="2"><beatRpt/></layer></staff></measure>"#
+        );
+        let wanted: Vec<_> = (0..8).map(|beat| (beat * 500, 60)).collect();
+        assert_voices_struck(&[("in its second measure", &[&four], &next, &wanted)]);
+    }
+
     /// The beat of the one it stands for, at its own time, and once for two voices.
     #[test]
     fn a_repeated_beat_of_an_mei_that_stands_for_another_plays_its_beat() {
@@ -2138,6 +2217,22 @@ mod tests {
                 ],
                 "",
                 &[(0, 60), (500, 60), (1000, 60), (1000, 67)],
+            ),
+            (
+                "in another voice, at another beat",
+                &[
+                    &format!("{c}{named}{LAST}"),
+                    &format!("<space dur=\"4\"/>{d}{d}{same}"),
+                ],
+                "",
+                &[
+                    (0, 60),
+                    (500, 60),
+                    (500, 62),
+                    (1000, 62),
+                    (1000, 67),
+                    (1500, 60),
+                ],
             ),
         ]);
     }
