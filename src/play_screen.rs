@@ -3729,6 +3729,7 @@ impl PlayScreen {
         });
         Some(Figures {
             points: counted.points,
+            bonus: counted.bonus,
             row: counted.row,
             longest: counted.longest,
             whole: best,
@@ -4880,7 +4881,7 @@ mod tests {
     use crate::instruction::Press;
     use crate::judge::Grade;
     use crate::library::{self, Library};
-    use crate::midi_in::{MidiIn, Played};
+    use crate::midi_in::{MidiIn, Pedal, Played};
     use crate::midi_out::testing::FakePorts;
     use crate::piano::{self, Hands, Renderer, Sink};
     use crate::piece_file::Kind;
@@ -4900,6 +4901,7 @@ mod tests {
     use crate::soundfont::{Error, Fetcher, Progress, SMALL_PIANO};
     use crate::spelling::{self, NoteNames};
     use crate::timeline::{Hand, Note, PartHand, Timeline};
+    use crate::transport::testing::{held_until, hold_for};
     use crate::transport::{Counted, Transport, unwritten};
     use crate::updates::Updates;
     use crate::warm_up::{self, FOUND, Read, Status, WarmUp};
@@ -11073,6 +11075,46 @@ mod tests {
             table.label("play-tries"),
             "These 4 bars, 3 times without a mistake"
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_key_held_shows_its_bonus_and_the_pedal_holds_none(cx: &mut TestAppContext) {
+        let long = Note {
+            key: 60,
+            velocity: 80,
+            on_ms: 0.,
+            off_ms: 1_000.,
+            hand: Hand::Left,
+            part: 0,
+            measure: 0,
+            element: None,
+        };
+        let timeline = Timeline::new(vec![long], vec![0.], 4_000.);
+        let mut table = Table::open_on(cx, &[], false, timeline);
+        table.press("space");
+        table.strike(60);
+        let screen = table.screen.clone();
+        screen.update(table.cx, |screen, _| {
+            screen.on_pedal(Pedal {
+                value: 127,
+                at: Instant::now(),
+            });
+        });
+        table.tick();
+        assert_eq!(table.label("play-points"), "100 points");
+        hold_for(500);
+        table.tick();
+        let said = "100 points, 25 more for keys held";
+        assert_eq!(table.label("play-points"), said);
+        let released = Played {
+            key: 60,
+            velocity: 0,
+            at: held_until(table.clock().now()),
+        };
+        screen.update(table.cx, |screen, cx| screen.on_played(released, cx));
+        hold_for(500);
+        table.tick();
+        assert_eq!(table.label("play-points"), said, "the pedal is still down");
     }
 
     #[gpui_kit::test]

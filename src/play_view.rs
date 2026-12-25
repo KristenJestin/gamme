@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use gpui_design_system::{Button, Icon, Type as _, palette};
+use gpui_design_system::{Button, Icon, Palette, Type as _, palette};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -220,6 +220,8 @@ pub fn top(top: Top, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Figures {
     pub points: u64,
+    /// What the keys held earned, apart from the points; nothing is said of none.
+    pub bonus: u64,
     pub row: u32,
     pub longest: u32,
     /// What the points of the whole piece are compared with, at its speed; none for a run no best
@@ -429,9 +431,50 @@ const LINE: [Face; 4] = [
     Face(16., 24.),
 ];
 
+/// The size of a figure and of its line, and that of the word beside it.
+const FIGURE: [(f32, f32); 4] = [(19., 29.), (22., 33.), (26., 40.), (34., 46.)];
+const WORD: [Face; 4] = [
+    Face(14., 17.),
+    Face(15., 18.),
+    Face(15., 18.),
+    Face(18., 22.),
+];
+
+/// The points and the bonus beside them, no wider than `room`, which the title leaves them: without the
+/// bonus's word, then smaller, when they are long.
+fn won(figures: &Figures, room: f32, p: &Palette, window: &Window) -> AnyElement {
+    const GAP: f32 = 5.;
+    let air = Air::of(window);
+    let ((size, high), Face(small, _)) = (air.pick(FIGURE), air.pick(WORD));
+    let (points, bonus) = (grouped(figures.points), grouped(figures.bonus));
+    let of = |words: &str, size| width_of(words, size, FontWeight::SEMIBOLD, window);
+    let lead = of(&points, size) + GAP;
+    let mut said = format!("+{bonus} held");
+    if lead + of(&said, small) > room {
+        said = format!("+{bonus}");
+    }
+    let share = (room / (lead + of(&said, small))).min(1.);
+    let words = |words: String, size: f32, ink| {
+        div()
+            .face(Face((size * share).floor(), high))
+            .semibold()
+            .text_color(ink)
+            .child(words)
+    };
+    div()
+        .id("play-won")
+        .flex()
+        .items_baseline()
+        .gap(px(GAP))
+        .child(words(points, size, p.text))
+        .child(words(said, small, p.ok))
+        .test_support()
+        .into_any_element()
+}
+
 /// A figure with its word, larger than it.
 fn figure(value: String, word: &'static str, value_ink: Hsla, air: Air) -> Div {
-    let (size, high) = air.pick([(19., 29.), (22., 33.), (26., 40.), (34., 46.)]);
+    let (size, high) = air.pick(FIGURE);
     div()
         .flex()
         .items_baseline()
@@ -457,20 +500,25 @@ fn corners(figures: &Figures, window: &Window, cx: &App) -> [Stateful<Div>; 2] {
             .aria_label(SharedString::from(said))
             .absolute()
             .top(px(air.pick([0., 0., 10., 12.])))
-            .face(air.pick([
-                Face(14., 17.),
-                Face(15., 18.),
-                Face(15., 18.),
-                Face(18., 22.),
-            ]))
+            .face(air.pick(WORD))
             .whitespace_nowrap()
             .text_color(p.mute)
     };
     let points = grouped(figures.points);
+    let (said, shown) = match figures.bonus {
+        0 => (
+            format!("{points} points"),
+            figure(points, "points", p.text, air).into_any_element(),
+        ),
+        bonus => (
+            format!("{points} points, {} more for keys held", grouped(bonus)),
+            won(figures, corners_room(window) - f32::from(far), &p, window),
+        ),
+    };
     let best = best_words(figures, !narrow(window));
-    let left = corner("play-points", format!("{points} points"))
+    let left = corner("play-points", said)
         .left(far)
-        .child(figure(points, "points", p.text, air))
+        .child(shown)
         .children(best.map(|(words, new)| match new {
             true => div().text_color(p.ok).semibold().child(words),
             false => div().child(words),
@@ -881,8 +929,19 @@ pub fn bar(bar: Bar, on: &OnAct, window: &Window, cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui_kit's own `test` attribute would come with it.
-    use super::{Best, Figures, best_words, hands_offered, speed_words, times_words, tries_words};
+    use gpui_design_system::{Identity, Theme};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, div, px, size,
+    };
+
+    use super::{
+        Best, Figures, best_words, corners, corners_room, hands_offered, speed_words, times_words,
+        tries_words,
+    };
     use crate::practice::Playing;
+    use crate::theme;
 
     #[test]
     fn the_tries_are_said_with_their_marks_and_never_as_a_zero() {
@@ -938,6 +997,64 @@ mod tests {
         assert_eq!(of(1, whole), None);
         assert_eq!(of(0, whole), None, "a broken row says nothing of it");
         assert_eq!(of(50, None), None, "a step has its own line");
+    }
+
+    /// The corners alone in a window.
+    struct Corners(Figures);
+
+    impl Render for Corners {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let corners = corners(&self.0, window, cx);
+            let corners = corners.map(|corner| corner.test_support());
+            div().size_full().relative().children(corners)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_bonus_is_beside_the_points_and_moves_nothing_however_long(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let nocturne = Theme::new(theme::ID, "Gamme", theme::nocturne);
+            gpui_design_system::init(Identity::new("Gamme").themes([nocturne]), cx);
+        });
+        let of = |points, bonus| Figures {
+            points,
+            bonus,
+            whole: Some(Best::Of(1_234_567)),
+            speed: 100,
+            ..Figures::default()
+        };
+        let (view, cx) = cx.add_window_view(move |_, _| Corners(of(0, 0)));
+        for (width, height) in [(1100., 700.), (1100., 560.), (900., 560.), (1900., 1020.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            let mut heights = Vec::new();
+            for (points, bonus) in [
+                (1_240, 0),
+                (1_240, 340),
+                (98_760, 41_230),
+                (1_234_567, 617_283),
+            ] {
+                view.update(cx, |view, cx| {
+                    view.0 = of(points, bonus);
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let (corner, won, room) = cx.update(|window, _| {
+                    let bounds = |id| window.try_find(id).map(|found| found.bounds());
+                    let corner = bounds("play-points").unwrap();
+                    (corner, bounds("play-won"), corners_room(window))
+                });
+                // Nothing is said of a bonus before there is one.
+                assert_eq!(won.is_some(), bonus > 0);
+                if let Some(won) = won {
+                    assert!(won.right() <= px(room + 0.5), "{width}, {bonus}: {won:?}");
+                }
+                heights.push(corner.size.height);
+            }
+            assert!(
+                heights.iter().all(|it| *it == heights[0]),
+                "{width}: {heights:?}"
+            );
+        }
     }
 
     #[test]
