@@ -529,6 +529,15 @@ impl Transport {
         self.player.pause();
     }
 
+    /// For the captures alone: what is repeated is over, with these figures.
+    pub fn pretend_over(&mut self, cx: &mut Context<Self>) {
+        self.finish();
+        if let Some(earned) = &mut self.learned {
+            (earned.points, earned.longest) = (8_250, 21);
+        }
+        cx.notify();
+    }
+
     /// How many rounds of his repeat were played, mistakes or not.
     pub fn rounds_over(&self) -> u32 {
         self.count.over()

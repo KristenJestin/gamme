@@ -1622,6 +1622,12 @@ impl PlayScreen {
         if start == Some(Start::Led { at_once: true }) && self.keyboard(cx) {
             self.play_or_pause(cx);
         }
+        // For the captures alone.
+        match std::env::var("GAMME_PRETEND_OPEN").as_deref() {
+            Ok("why") => self.panel = Some(Panel::Why),
+            Ok("done") => self.with_transport(Transport::pretend_over, cx),
+            _ => {}
+        }
     }
 
     /// What the guide asks is done here.

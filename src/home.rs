@@ -444,6 +444,23 @@ impl Home {
         let first = first.map(|((exercise, piece), library)| (exercise, piece, library));
         self.exercise_bars
             .update(cx, |bars, cx| bars.show(first, cx));
+        // For the captures alone: the first exercise opens by itself, once the page knows everything.
+        static OPENED: std::sync::Once = std::sync::Once::new();
+        if std::env::var_os("GAMME_PRETEND_OPEN").is_some() && !self.offered.ready.is_empty() {
+            OPENED.call_once(|| {
+                cx.spawn(async move |this, cx| {
+                    let wait = std::time::Duration::from_secs(4);
+                    cx.background_executor().timer(wait).await;
+                    this.update(cx, |this, cx| {
+                        if let Some((exercise, piece)) = this.offered.ready.first().cloned() {
+                            this.start(&exercise, &piece, true, cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            });
+        }
     }
 
     /// What the player does of the exercise `id` is kept.
