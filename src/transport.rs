@@ -1543,7 +1543,6 @@ impl Transport {
         }
         let standing = self.tally.standing();
         self.banked.points += standing.score;
-        self.banked.bonus += standing.bonus;
         self.banked.longest = self.banked.longest.max(standing.best_combo);
     }
 

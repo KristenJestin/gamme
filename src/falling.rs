@@ -781,7 +781,7 @@ const HELD_LIGHT: f32 = 0.4;
 /// The colour of what glows for a key held: its hand's, made lighter. That of its judgement would put the
 /// left hand's out: the two make a grey.
 pub fn held_color(hand: Hand, black: bool) -> Hsla {
-    mix(Look::hand(hand, black), hex(0xFFFFFF), HELD_LIGHT)
+    mix(Look::hand(hand, black), hex(theme::HIT), HELD_LIGHT + 0.11)
 }
 
 /// Whether the key of the note at `index`, due in `due` ms, is held (`hold.rs`). Where the bars come back
