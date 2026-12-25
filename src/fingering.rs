@@ -32,7 +32,7 @@ const MOST_NOTES: usize = 20_000;
 
 /// Notes this near, in ms, are struck together. In ms at any tempo, as are the grace notes and the
 /// rolled chords of an engraved piece (some 29 ms from one note to the next), which are not.
-const TOGETHER_MS: f64 = 15.;
+pub const TOGETHER_MS: f64 = 15.;
 
 /// A key let go no later than this share of the time to the next strike is not held over it: players
 /// overlap the notes of a line.
