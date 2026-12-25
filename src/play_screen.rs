@@ -4189,7 +4189,12 @@ impl PlayScreen {
                 let bars = (0..ready.timeline.measure_count()).map(|at| {
                     let whole = run_end::measure_name(at, names);
                     let name = names.get(at).filter(|name| !name.is_empty()).cloned();
+                    let again = name.as_ref().and_then(|name| {
+                        let time = whole.strip_prefix::<&str>(name.as_ref())?;
+                        time.strip_prefix(" (")?.strip_suffix(')')
+                    });
                     play_panels::Bar {
+                        time: again.map(|time| time.to_owned().into()),
                         name: name.unwrap_or_else(|| (at + 1).to_string().into()),
                         whole,
                         on: passages.at(at).is_some(),
@@ -11511,6 +11516,23 @@ mod tests {
         table.click("bar-3");
         assert_eq!(passages_of(&mut table), full, "one too many");
         assert_eq!(table.label("bars-why"), FULL);
+    }
+
+    /// Two bars, a repeat sign, then a third.
+    #[gpui_kit::test]
+    fn a_bar_played_again_is_told_from_its_first_time_and_reached(cx: &mut TestAppContext) {
+        let mut table = Table::open_fixture(cx, "round-and-back.musicxml", &[]);
+        table.click("rail-leave");
+        table.click("repeat-choose");
+        // Between the last bar and its first one again, the room of the word that says so.
+        let [first, second, again, on] =
+            ["bar-0", "bar-1", "bar-2", "bar-4"].map(|id| table.bounds(id));
+        assert!(second.left() - first.right() < px(8.));
+        assert!(again.left() - second.right() > first.size.width);
+        assert!(on.left() - table.bounds("bar-3").right() > first.size.width);
+        table.click("bar-2");
+        assert_eq!(passages_of(&mut table), [(2, 2)]);
+        assert_eq!(table.label("play-sentence"), "Repeating bar 1 (2nd time)");
     }
 
     #[gpui_kit::test]

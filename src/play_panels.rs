@@ -601,6 +601,8 @@ pub struct Bar {
     pub name: SharedString,
     /// The same, told from another of that name: "3 (second time)".
     pub whole: String,
+    /// "2nd time", where a repeat sign has it played again; none the first time.
+    pub time: Option<SharedString>,
     /// Whether it is repeated.
     pub on: bool,
 }
@@ -642,15 +644,47 @@ pub fn bars(bars: Bars, on: On<OnBar>, close: Close, window: &Window, cx: &mut A
     let look = bars.look.is_some();
     let taken = 26. + 10. + 3. * 8. + 20. + if look { 24. + air.pick(LOOK) } else { 0. };
     let most = f32::from(view.height) - top - edges - taken - air.pick([60., 66., 76., 76.]);
-    let on_at = |at: usize| bars.bars.get(at).is_some_and(|bar| bar.on);
-    let cells = bars.bars.iter().enumerate().map(|(at, bar)| {
+    // The same numbers come again after a repeat sign: a word as wide as two cells says which time.
+    let mut column = 0;
+    let mut placed = Vec::with_capacity(bars.bars.len());
+    for (at, bar) in bars.bars.iter().enumerate() {
+        let before = at.checked_sub(1).and_then(|before| bars.bars.get(before));
+        let word = before.filter(|before| before.time != bar.time).map(|_| {
+            let first = SharedString::from("then");
+            bar.time.clone().unwrap_or(first)
+        });
+        if word.is_some() {
+            column = if column + 2 > across { 2 } else { column + 2 };
+        }
+        column = column % across + 1;
+        placed.push((word, column));
+    }
+    let tied_to_next = |at: usize| {
+        let next = placed.get(at + 1).zip(bars.bars.get(at + 1));
+        next.is_some_and(|((word, column), bar)| bar.on && word.is_none() && *column != 1)
+    };
+    let cells = bars.bars.iter().enumerate().flat_map(|(at, bar)| {
         let (click, look) = (on.clone(), on.clone());
-        let tied = on_at(at + 1) && (at + 1) % across != 0;
+        let tied = tied_to_next(at);
         let says = match bar.on {
             true => format!("Bar {}, repeated", bar.whole),
             false => format!("Bar {}", bar.whole),
         };
-        Cell::new(
+        let word = placed[at].0.clone().map(|word| {
+            div()
+                .flex_none()
+                .w(px(2. * cell + CELL_GAP))
+                .h(px(high))
+                .flex()
+                .items_center()
+                .justify_center()
+                .whitespace_nowrap()
+                .face(Face(12.5, 18.))
+                .text_color(p.mute)
+                .child(word)
+                .into_any_element()
+        });
+        let cell = Cell::new(
             format!("bar-{at}"),
             bar.name.clone(),
             says,
@@ -658,7 +692,8 @@ pub fn bars(bars: Bars, on: On<OnBar>, close: Close, window: &Window, cx: &mut A
             move |window, cx| click(OnBar::Click(at), window, cx),
         )
         .on(bar.on, tied)
-        .on_hover(move |window, cx| look(OnBar::Look(at), window, cx))
+        .on_hover(move |window, cx| look(OnBar::Look(at), window, cx));
+        word.into_iter().chain([cell.into_any_element()])
     });
     let grid = div()
         .id("bars-grid")
