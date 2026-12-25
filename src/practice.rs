@@ -48,6 +48,23 @@ pub const EARLY_MS: f64 = 200.;
 /// The notes of one hand that start within this of the first are one chord: struck together.
 const CHORD_SPREAD_MS: f64 = 30.;
 
+/// The chords of the hands `kept`, each the places of its notes in the timeline: what the music waits for
+/// at once, and what a drawn hand plays together (`hand_view.rs`).
+pub fn chords_of(timeline: &Timeline, kept: impl Fn(Hand) -> bool) -> Vec<Vec<usize>> {
+    let notes = timeline.notes();
+    let mut chords: Vec<Vec<usize>> = Vec::new();
+    // The timeline's notes are by time.
+    for (index, note) in notes.iter().enumerate().filter(|(_, note)| kept(note.hand)) {
+        match chords.last_mut() {
+            Some(chord) if note.on_ms - notes[chord[0]].on_ms <= CHORD_SPREAD_MS => {
+                chord.push(index);
+            }
+            _ => chords.push(vec![index]),
+        }
+    }
+    chords
+}
+
 /// What the player plays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -147,25 +164,18 @@ pub struct Chords([Vec<Chord>; 3]);
 
 impl Chords {
     pub fn of(timeline: &Timeline) -> Self {
+        let notes = timeline.notes();
         let of = |keep: &dyn Fn(Hand) -> bool| {
-            let mut chords: Vec<Chord> = Vec::new();
-            // The timeline's notes are by time.
-            for note in timeline.notes().iter().filter(|note| keep(note.hand)) {
-                match chords.last_mut() {
-                    Some(chord) if note.on_ms - chord.on_ms <= CHORD_SPREAD_MS => {
-                        chord.keys.push(note.key);
-                    }
-                    _ => chords.push(Chord {
-                        on_ms: note.on_ms,
-                        keys: vec![note.key],
-                    }),
+            let chords = chords_of(timeline, keep).into_iter().map(|chord| {
+                let mut keys: Vec<u8> = chord.iter().map(|&index| notes[index].key).collect();
+                keys.sort_unstable();
+                keys.dedup();
+                Chord {
+                    on_ms: notes[chord[0]].on_ms,
+                    keys,
                 }
-            }
-            for chord in &mut chords {
-                chord.keys.sort_unstable();
-                chord.keys.dedup();
-            }
-            chords
+            });
+            chords.collect()
         };
         Self([
             of(&|hand| hand == Hand::Right),
