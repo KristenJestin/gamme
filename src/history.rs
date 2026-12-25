@@ -142,14 +142,14 @@ pub struct Span {
 pub fn session_of(spans: &[Span], ended: u64, count: usize) -> Option<&Span> {
     let said = |it: &Span| it.runs.iter().filter(|run| **run == ended).count();
     // One more kept than was said, any of them may be the one no session has.
-    if spans.iter().map(said).sum::<usize>() > count {
+    if spans.iter().map(said).sum::<usize>() == count {
         let mut those = spans.iter().filter(|it| said(it) > 0);
         return those.next().filter(|_| those.next().is_none());
     }
     let mut those = spans.iter().filter(|it| {
         let to = it.to.saturating_add(ENDS_WITHIN);
         let is_within = (it.from / 1_000..=to / 1_000).contains(&ended);
-        is_within && (!it.says_all || said(it) > 0)
+        is_within && (!it.says_all || said(it) < 9)
     });
     let first = those.next()?;
     those.next().is_none().then_some(first)

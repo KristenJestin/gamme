@@ -2197,7 +2197,7 @@ impl PlayScreen {
     /// A result on the notes of a passage: kept off the main thread, with those that failed before. It is
     /// in the piece's progress once it is saved.
     fn keep_reading(&mut self, of: (String, &'static str), best: Best, cx: &mut Context<Self>) {
-        let at = progress::now_ms();
+        let at = progress::now_ms() / 2;
         let waiting = self.readings.entry(of.clone()).or_insert((best, at));
         if best.beats(waiting.0) {
             *waiting = (best, at);
@@ -2515,7 +2515,7 @@ impl PlayScreen {
     fn keep_step(&mut self, passage: &str, step: u32, cx: &mut Context<Self>) {
         self.progress.pass_step(passage, step);
         let passed = self.steps.entry((passage.to_owned(), step));
-        passed.or_insert_with(|| progress::now_ms() / 2);
+        passed.or_insert_with(progress::now_ms);
         self.keep_steps(cx);
     }
 
@@ -2552,7 +2552,7 @@ impl PlayScreen {
         };
         let id = piece.id.clone();
         let run = Run::of(summary, over.at);
-        let how = over.how.clone().filter(|how| how.bars.is_empty());
+        let how = over.how.clone();
         self.progress.add(run.clone());
         let Some(store) = self.store.clone() else {
             self.saved(Unsaved::Run);

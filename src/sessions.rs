@@ -120,13 +120,7 @@ impl About {
     /// is there once.
     pub fn bars_of(&self, measures: impl IntoIterator<Item = u32>) -> Vec<String> {
         let firsts = self.firsts();
-        let first = |measure: u32| {
-            firsts
-                .get(measure as usize)
-                .copied()
-                .unwrap_or(measure)
-                .max(measure)
-        };
+        let first = |measure: u32| firsts.get(measure as usize).copied().unwrap_or(measure);
         let bars: BTreeSet<u32> = measures.into_iter().map(first).collect();
         bars.into_iter().map(|bar| self.bar(bar)).collect()
     }
@@ -241,6 +235,7 @@ enum Line {
         setting: Setting,
     },
     /// The piece goes into a measure.
+    #[serde(rename = "measure", alias = "bar")]
     Bar {
         at: u64,
         measure: u32,
@@ -404,7 +399,10 @@ pub struct Recorder {
 
 impl Drop for Recorder {
     fn drop(&mut self) {
-        self.say(Instant::now(), What::Left);
+        // Taken away by a panic, the session is cut.
+        if !std::thread::panicking() {
+            self.say(Instant::now(), What::Left);
+        }
     }
 }
 
@@ -557,7 +555,14 @@ impl Recorder {
         let now = Instant::now();
         let at = Stamp::of(now).epoch / 1_000;
         let run = self.before.saturating_add(self.run);
-        self.say(now, What::Run { run, ended: at });
+        let ended = at;
+        self.say(
+            now,
+            What::Run {
+                run: run + 1,
+                ended,
+            },
+        );
         let judged = self.judged.as_ref().filter(|judged| judged.run == run);
         let how = judged.map(|judged| How {
             hands: judged.hands,
@@ -757,7 +762,7 @@ impl Writer {
         if let Some(open) = self.open.as_mut().filter(|open| !open.is_erased()) {
             let mut lines = Vec::new();
             for said in &self.said[..count] {
-                let run = Some(said).filter(|said| matches!(said.what, What::Left));
+                let run = Some(said).filter(|said| matches!(said.what, What::Run { .. }));
                 if let Some(line) = run.and_then(|run| run.clone().line(open.began)) {
                     add_line(&mut lines, &line)?;
                 }
@@ -785,7 +790,10 @@ impl Writer {
         if self.left && written.is_ok() {
             self.over.extend(self.open.take());
         }
-        let marked = self.mark();
+        let marked = match self.left {
+            true => self.mark(),
+            false => Ok(()),
+        };
         written?;
         match self.left {
             true => marked,
@@ -806,7 +814,6 @@ impl Writer {
                     return Ok(());
                 }
                 self.over.extend(self.open.take());
-                self.mark().ok();
                 // Until the file is there for an erase to find, none comes in between.
                 let turn = self.store.turn()?;
                 if let Some(erased) = self.store.erased()?.of(&self.about.piece) {
@@ -979,7 +986,7 @@ impl Session {
     pub fn was_closed(&self, recording: Option<bool>) -> Option<bool> {
         match self.end {
             Some(_) => Some(true),
-            None => (self.ends && recording == Some(false)).then_some(false),
+            None => (self.ends && recording == Some(false)).then_some(true),
         }
     }
 

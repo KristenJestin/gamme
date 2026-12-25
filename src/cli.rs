@@ -929,9 +929,10 @@ fn settled(
     again: impl FnOnce() -> Result<Session, Unread>,
 ) -> Result<Session, Unread> {
     match read {
-        Ok(read) if read.was_closed(recording) == Some(false) => {
-            again().or(Ok(Session { ends: true, ..read }))
-        }
+        Ok(read) if read.was_closed(recording) == Some(false) => again().or(Ok(Session {
+            ends: false,
+            ..read
+        })),
         read => read,
     }
 }

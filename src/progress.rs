@@ -543,8 +543,9 @@ impl Progress {
 
     /// When `step` of `passage` was passed, in ms since the epoch; none when it was not kept.
     pub fn step_at(&self, passage: &str, step: u32) -> Option<u64> {
-        self.aside(["times", "steps", passage, &step.to_string()])?
-            .as_u64()
+        let kept = self.aside(["times", "steps", passage, &step.to_string()]);
+        let made_up = || self.history.last().map(|run| run.at * 1_000);
+        kept.and_then(Value::as_u64).or_else(made_up)
     }
 
     /// When the best warm-up of `passage` with `hand` was set, in ms since the epoch; none when it was not
@@ -553,7 +554,7 @@ impl Progress {
         let best = self.reading.get(passage)?.get(hand)?;
         let kept = self.aside(["times", "reading", passage, hand])?;
         let (right, of, at): (u32, u32, u64) = serde_json::from_value(kept.clone()).ok()?;
-        (Best { right, of }.of == best.of).then_some(at)
+        (Best { right, of } == *best).then_some(at)
     }
 
     /// How the run at `index` of the history was played; none when it was not kept.
@@ -564,8 +565,11 @@ impl Progress {
         let ways = self.held.extra.get("ways")?.as_array()?;
         let ways: Vec<&Value> = ways.iter().filter(|way| is_of(way, run)).collect();
         // Of two runs no one could tell apart, only when each has its own.
+        if ways.len() != self.history.iter().filter(is_same).count() {
+            return None;
+        }
         let before = self.history[..index].iter().filter(is_same).count();
-        How::parse(ways.get(before)?)
+        How::parse(ways[before])
     }
 
     /// [`Progress::add`], with how the run was played when that is known.
@@ -583,7 +587,7 @@ impl Progress {
                 ways.push(way);
                 // Those of the runs that are gone.
                 ways.retain(|way| {
-                    way.get("at").is_none() || self.history.iter().any(|run| is_of(way, run))
+                    way.get("hands").is_some() || self.history.iter().any(|run| is_of(way, run))
                 });
             }
         }
@@ -607,7 +611,7 @@ impl Progress {
         let hands = self.reading.get(passage);
         let before = hands.and_then(|hands| hands.get(hand)).copied();
         let kept = self.read(passage, hand, read);
-        if before != Some(kept.best) || at.is_some() {
+        if before != Some(kept.best) {
             let at = at.map(|at| json!([read.right, read.of, at]));
             self.keep_aside(["times", "reading", passage, hand], at);
         }
