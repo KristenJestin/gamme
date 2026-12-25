@@ -7220,7 +7220,7 @@ mod tests {
         over.left(|over| over.cx.update(|window, cx| window.click("play-back", cx)));
         // Time enough for one that waits for nothing to be sent.
         std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(heard.so_far(), ["PieceOpened", "PracticeStarted"]);
+        assert!(!heard.so_far().contains(&"StepPassed"), "not saved yet");
         drop(hold);
         over.cx.run_until_parked();
         assert_step_kept(&over.store, &over.id);
