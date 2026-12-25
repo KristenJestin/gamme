@@ -292,6 +292,21 @@ fn each_setting_is_changed_alone() {
     assert_eq!(file["of_a_later_version"], 1, "a newer Gamme's is kept");
 }
 
+/// A window may have chosen otherwise just before, and not have written it yet: the moment is what tells it
+/// that this choice is the last (`src/config.rs`).
+#[test]
+fn a_setting_chosen_as_it_already_is_keeps_when_it_was_chosen() {
+    let home = Home::new();
+    home.write("config/gamme/settings.json", r#"{"hands": true}"#);
+    home.json(&["settings", "set", "hands", "on"], 0);
+    let file = home.read("config/gamme/settings.json");
+    assert_eq!(file["hands"], true);
+    assert!(
+        file["chosen_at"]["hands"].is_u64(),
+        "nothing says that it was chosen: {file}"
+    );
+}
+
 #[test]
 fn a_setting_or_a_value_that_is_not_one_says_those_there_are() {
     let home = Home::new();

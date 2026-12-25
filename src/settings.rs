@@ -153,7 +153,7 @@ pub fn keep_effects(folder: Option<PathBuf>, on: bool, cx: &mut App) {
     let asked = SystemTime::now();
     // The switch alone: how strong they are may have been changed elsewhere.
     let switch = move |folder: &Path| {
-        config::change_asked(asked, folder, None, |settings| {
+        config::change_asked("effects", asked, folder, None, |settings| {
             settings.effects = settings.effects.switched(on);
         })
     };
@@ -169,7 +169,7 @@ pub fn keep_hands(folder: Option<PathBuf>, shown: bool, cx: &mut App) {
     };
     let asked = SystemTime::now();
     let switch = move |folder: &Path| {
-        config::change_asked(asked, folder, None, |settings| settings.hands = shown)
+        config::change_asked("hands", asked, folder, None, |it| it.hands = shown)
     };
     write(folder, switch, not_kept, cx);
 }
@@ -534,7 +534,7 @@ impl SettingsPage {
 
     fn choose_output(&mut self, port: Option<String>, cx: &mut Context<Self>) {
         if self.read && self.settings.midi_out != port {
-            self.keep(move |settings| settings.midi_out = port.clone(), cx);
+            self.keep("midi_out", move |it| it.midi_out = port.clone(), cx);
         }
     }
 
@@ -542,20 +542,20 @@ impl SettingsPage {
         if self.read && self.settings.midi_in != port {
             cx.default_global::<Input>().set(port.clone());
             self.midi_in.choose(port.clone());
-            self.keep(move |settings| settings.midi_in = port.clone(), cx);
+            self.keep("midi_in", move |it| it.midi_in = port.clone(), cx);
         }
     }
 
     fn choose_piano(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.read && self.settings.piano != id {
             let id = id.to_owned();
-            self.keep(move |settings| settings.piano = id.clone(), cx);
+            self.keep("piano", move |it| it.piano = id.clone(), cx);
         }
     }
 
     fn choose_touch(&mut self, touch: Touch, cx: &mut Context<Self>) {
         if self.read && self.settings.touch != touch {
-            self.keep(move |settings| settings.touch = touch, cx);
+            self.keep("touch", move |it| it.touch = touch, cx);
         }
     }
 
@@ -564,7 +564,7 @@ impl SettingsPage {
         if self.read && self.settings.effects.on() != on {
             let switch =
                 move |settings: &mut Settings| settings.effects = settings.effects.switched(on);
-            self.keep(switch, cx);
+            self.keep("effects", switch, cx);
             cx.set_global(self.settings.effects);
         }
     }
@@ -572,14 +572,14 @@ impl SettingsPage {
     /// The next piece opened names its notes so.
     fn choose_names(&mut self, names: NoteNames, cx: &mut Context<Self>) {
         if self.read && self.settings.note_names != names {
-            self.keep(move |settings| settings.note_names = names, cx);
+            self.keep("note_names", move |it| it.note_names = names, cx);
         }
     }
 
     /// Whether the keys of the piano carry their names: the piece open does so on the way back.
     fn choose_key_names(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.read && self.settings.key_names != shown {
-            self.keep(move |settings| settings.key_names = shown, cx);
+            self.keep("key_names", move |it| it.key_names = shown, cx);
         }
     }
 
@@ -588,14 +588,14 @@ impl SettingsPage {
         if self.read {
             self.updates
                 .update(cx, |updates, cx| updates.set_checks(checks, cx));
-            self.keep(move |settings| settings.check_updates = checks, cx);
+            self.keep("check_updates", move |it| it.check_updates = checks, cx);
         }
     }
 
     /// How late the player's keys land, as it was measured.
     fn choose_latency(&mut self, ms: i32, cx: &mut Context<Self>) {
         if self.read && self.settings.latency_ms != ms {
-            self.keep(move |settings| settings.latency_ms = ms, cx);
+            self.keep("latency_ms", move |it| it.latency_ms = ms, cx);
         }
     }
 
@@ -750,7 +750,12 @@ impl SettingsPage {
 
     /// Makes one change of the settings shown, and of those kept, as they are by then, off the main thread;
     /// a failure is said. A file that cannot be read is replaced by what the page shows.
-    fn keep(&mut self, change: impl Fn(&mut Settings) + Send + 'static, cx: &mut Context<Self>) {
+    fn keep(
+        &mut self,
+        key: &'static str,
+        change: impl Fn(&mut Settings) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         change(&mut self.settings);
         cx.notify();
         let Some(folder) = self.config.clone() else {
@@ -759,7 +764,8 @@ impl SettingsPage {
         };
         let shown = self.settings.clone();
         let asked = SystemTime::now();
-        let keep = move |folder: &Path| config::change_asked(asked, folder, Some(&shown), change);
+        let keep =
+            move |folder: &Path| config::change_asked(key, asked, folder, Some(&shown), change);
         write(folder, keep, not_kept, cx);
     }
 
@@ -1648,6 +1654,25 @@ mod tests {
             (now.hands, now.effects.on(), now.touch),
             (false, false, Touch::Normal),
             "an older choice took the place of a later one"
+        );
+    }
+
+    /// As `gamme settings set hands on` does while the window's "off" waits for the disk.
+    #[gpui_kit::test]
+    fn a_choice_kept_late_leaves_a_command_that_chose_what_was_there(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = folder.path().join("config");
+        assert!(config::read(&kept).unwrap().hands);
+        let slow = cx.update(hold_writes);
+        cx.update(|cx| keep_hands(Some(kept.clone()), false, cx));
+        // Later by the clock too, which counts in ms.
+        std::thread::sleep(Duration::from_millis(20));
+        config::choose("hands", &kept, |it| it.hands = true).unwrap();
+        drop(slow);
+        cx.run_until_parked();
+        assert!(
+            config::read(&kept).unwrap().hands,
+            "an older choice took the place of the command's"
         );
     }
 

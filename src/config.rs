@@ -9,7 +9,7 @@
 //! The colours are the kit's appearance state and stay in the state folder (`appearance.rs`).
 //!
 //! The file is written beside and renamed over the old one, the folder `0700` and the file `0600`.
-//! It is changed one setting at a time ([`change`]), each change in its turn among every window and
+//! It is changed one setting at a time ([`choose`]), each change in its turn among every window and
 //! every command: what another one chose meanwhile is not lost, and an open window sees it
 //! (`settings_watch.rs`). When each was last chosen is kept with them, for a choice written late (a slow
 //! disk) never to take the place of a later one ([`change_asked`]).
@@ -324,19 +324,28 @@ pub fn held(folder: &Path, wait: Duration) -> io::Result<Option<File>> {
     }
 }
 
-/// Makes one change of the settings kept in the folder `config`, as they are there now, and gives what
-/// is kept then: what another window or a command chose meanwhile stays. In its [`turn`]: `TimedOut`
-/// when another Gamme does not end its own, and nothing is changed.
+/// Makes one choice, of the setting `key`, among those kept in the folder `config`, as they are there now,
+/// and gives what is kept then: what another window or a command chose meanwhile stays. In its [`turn`]:
+/// `TimedOut` when another Gamme does not end its own, and nothing is changed.
 ///
-/// A file that cannot be read is an error, and is left as it is; unless `if_unreadable` is given, what
-/// is shown in its place: the change is made on that, and the file is put aside. It reads and writes
-/// files, and may wait: never on the main thread.
+/// A file that cannot be read is an error, and is left as it is. It reads and writes files, and may wait:
+/// never on the main thread.
+pub fn choose(
+    key: &str,
+    config: &Path,
+    change: impl FnOnce(&mut Settings),
+) -> io::Result<Settings> {
+    change_within(OTHERS, Asked::Now, Some(key), config, None, change)
+}
+
+/// [`choose`], of whatever `change` changes: what another Gamme does, for the tests.
+#[cfg(test)]
 pub fn change(
     config: &Path,
     if_unreadable: Option<&Settings>,
     change: impl FnOnce(&mut Settings),
 ) -> io::Result<Settings> {
-    change_within(OTHERS, Asked::Now, config, if_unreadable, change)
+    change_within(OTHERS, Asked::Now, None, config, if_unreadable, change)
 }
 
 /// When a change was asked for.
@@ -347,15 +356,18 @@ enum Asked {
     At(SystemTime),
 }
 
-/// [`change`], of a choice made at `asked`: when it changes a setting chosen since, by another window or a
-/// command, nothing is.
+/// [`choose`], of a choice made at `asked`: when the setting was chosen since, by another window or a command,
+/// nothing is changed. With `if_unreadable`, what is shown in place of a file that cannot be read, the change
+/// is made on that, and the file is put aside.
 pub fn change_asked(
+    key: &str,
     asked: SystemTime,
     config: &Path,
     if_unreadable: Option<&Settings>,
     change: impl FnOnce(&mut Settings),
 ) -> io::Result<Settings> {
-    change_within(OTHERS, Asked::At(asked), config, if_unreadable, change)
+    let asked = Asked::At(asked);
+    change_within(OTHERS, asked, Some(key), config, if_unreadable, change)
 }
 
 /// In ms since the epoch.
@@ -364,9 +376,12 @@ fn in_ms(moment: SystemTime) -> u64 {
     since.map_or(0, |since| since.as_millis() as u64)
 }
 
+/// `chosen` is the key of the setting chosen: chosen as it already is, it is still the last
+/// choice, which an older one written later must leave.
 fn change_within(
     wait: Duration,
     asked: Asked,
+    chosen: Option<&str>,
     config: &Path,
     if_unreadable: Option<&Settings>,
     change: impl FnOnce(&mut Settings),
@@ -390,7 +405,7 @@ fn change_within(
     );
     let now = in_ms(SystemTime::now());
     for (key, value) in is.as_object().into_iter().flatten() {
-        if was.get(key) == Some(value) {
+        if was.get(key) == Some(value) && chosen != Some(key.as_str()) {
             continue;
         }
         // One after now is of a clock set back since.
@@ -405,7 +420,7 @@ fn change_within(
 
 /// Keeps `settings`: what it was read with that this version does not know is written back too
 /// (see the module's notes). It writes over what another Gamme chose since they were read:
-/// [`change`] does not.
+/// [`choose`] does not.
 pub fn save(config: &Path, settings: &Settings) -> std::io::Result<()> {
     let mut file = serde_json::to_value(settings)?;
     if let Value::Object(keys) = &mut file {
@@ -1019,11 +1034,13 @@ mod tests {
         let config = Temp::new("change-late");
         let asked = SystemTime::now() - Duration::from_secs(3);
         change(&config.0, None, |it| it.touch = Touch::Heavy).unwrap();
-        let late = change_asked(asked, &config.0, None, |it| it.touch = Touch::Normal).unwrap();
+        let normal = |it: &mut Settings| it.touch = Touch::Normal;
+        let late = change_asked("touch", asked, &config.0, None, normal).unwrap();
         assert_eq!(late.touch, Touch::Heavy, "an older choice took its place");
         assert_eq!(read(&config.0).unwrap(), late);
         // Another setting was not chosen since.
-        change_asked(asked, &config.0, None, |it| it.latency_ms = 12).unwrap();
+        let latency = |it: &mut Settings| it.latency_ms = 12;
+        change_asked("latency_ms", asked, &config.0, None, latency).unwrap();
         let now = read(&config.0).unwrap();
         assert_eq!((now.touch, now.latency_ms), (Touch::Heavy, 12));
         // Chosen by a clock since set back, a setting can still be changed.
@@ -1032,8 +1049,24 @@ mod tests {
         ahead.chosen_at.insert("touch".into(), in_ms(tomorrow));
         save(&config.0, &ahead).unwrap();
         let now = SystemTime::now();
-        let now = change_asked(now, &config.0, None, |it| it.touch = Touch::Normal).unwrap();
+        let now = change_asked("touch", now, &config.0, None, normal).unwrap();
         assert_eq!(now.touch, Touch::Normal, "a clock set back holds it");
+    }
+
+    /// A switch chosen last as the disk still has it: the choice before it is not written yet.
+    #[test]
+    fn a_choice_of_what_is_already_kept_is_the_last_one_all_the_same() {
+        let config = Temp::new("change-same");
+        let hands = |shown: bool, ago: u64| {
+            let asked = SystemTime::now() - Duration::from_secs(ago);
+            change_asked("hands", asked, &config.0, None, |it| it.hands = shown).unwrap();
+        };
+        hands(true, 60);
+        hands(false, 3600);
+        assert!(
+            read(&config.0).unwrap().hands,
+            "an older choice took the place of a later one"
+        );
     }
 
     #[test]
@@ -1075,7 +1108,8 @@ mod tests {
         let other = File::open(&config.0).unwrap();
         other.lock().unwrap();
         let soon = Duration::from_millis(50);
-        let changed = change_within(soon, Asked::Now, &config.0, None, |it| it.latency_ms = 30);
+        let late = |it: &mut Settings| it.latency_ms = 30;
+        let changed = change_within(soon, Asked::Now, None, &config.0, None, late);
         assert_eq!(
             changed.map_err(|error| error.kind()),
             Err(io::ErrorKind::TimedOut)
