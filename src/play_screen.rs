@@ -4913,8 +4913,8 @@ mod tests {
     };
 
     use super::{
-        Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MESSAGE_SHOWN, MakePlayer, Open,
-        Opening, PlayScreen, State, Strayed, Unsaved, View, kept_progress,
+        Anew, Back, ClockHead, HANDS_UNFIT as UNFIT, Kept, Loaded, MESSAGE_SHOWN, MakePlayer,
+        NOTES_LEAST, Open, Opening, PlayScreen, State, Strayed, Unsaved, View, kept_progress,
     };
     use crate::aid;
     use crate::clock::{Clock, Wait};
