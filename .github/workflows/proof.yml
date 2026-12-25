@@ -1,0 +1,44 @@
+name: proof
+
+on:
+  pull_request:
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        without: [nothing, ties-open, ties-closed, slash-copy]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.95 --profile minimal
+          rustup default 1.95
+          git submodule update --init --depth 1
+      - name: Take one fix out
+        run: python3 tools/take-out.py ${{ matrix.without }} && git diff
+      - run: cargo test -p verovio-sys --test numbers --locked --no-run
+      - name: The three tests, alone
+        id: alone
+        continue-on-error: true
+        run: cargo test -p verovio-sys --test numbers --locked -- each
+      - name: The three tests, beside a loaded processor
+        id: loaded
+        continue-on-error: true
+        run: |
+          for _ in $(seq $(($(nproc) * 4))); do timeout 900 sh -c 'while :; do :; done' & done
+          sleep 2; uptime
+          cargo test -p verovio-sys --test numbers --locked -- each
+      - name: What it costs in time, as tested then as released
+        run: |
+          pkill -f 'while :' || true
+          cargo test -p verovio-sys --test figures --locked -- --nocapture --test-threads 1
+          cargo test -p verovio-sys --test figures --locked --release -- --nocapture --test-threads 1
+      - name: The verdict
+        run: |
+          echo "alone: ${{ steps.alone.outcome }}, loaded: ${{ steps.loaded.outcome }}"
+          test "${{ steps.alone.outcome }}" = success
+          test "${{ steps.loaded.outcome }}" = success
