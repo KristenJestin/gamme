@@ -9,12 +9,15 @@ use resvg::{tiny_skia, usvg};
 use crate::score::Score;
 use crate::score_fingers::Shown;
 
-/// The most an image is high, in pixels: what most graphics cards take. Nothing is drawn of an image
-/// higher than its card takes.
+/// The most an image is high, in pixels: many graphics cards take no more, and nothing is drawn of an
+/// image higher than its card takes. A page is never as wide.
+const PART: usize = 8_192;
+
+/// The most a page is high, in pixels, its parts together.
 const HIGHEST: f32 = 16_384.;
 
-/// The most an image weighs, in bytes. A page of a published piece weighs less than half of it at
-/// its widest, on a screen that draws at twice the size.
+/// The most the image of a page weighs, in bytes. A page of a published piece weighs less than half
+/// of it at its widest, on a screen that draws at twice the size.
 const HEAVIEST: f32 = 128. * 1024. * 1024.;
 
 /// How strong the notes of a quiet staff are drawn.
@@ -24,6 +27,45 @@ pub const QUIET: f32 = 0.45;
 /// `score.rs` gives them, all that says what they are once a page is read.
 const TOP: &str = "-top-line";
 const HEAD: &str = "-head";
+
+/// The image of a page, in parts one under another from its top, each [`PART`] high but the last.
+#[derive(Clone)]
+pub struct Sheet {
+    pub parts: Vec<Arc<RenderImage>>,
+}
+
+impl Sheet {
+    fn of(image: image::RgbaImage) -> Self {
+        if image.height() as usize <= PART {
+            return Self {
+                parts: vec![Arc::new(rendered(image))],
+            };
+        }
+        let (wide, row) = (image.width(), image.width() as usize * 4);
+        let parts = image.as_raw().chunks(row * PART).map(|rows| {
+            let high = (rows.len() / row) as u32;
+            let part = image::RgbaImage::from_raw(wide, high, rows.to_vec());
+            Arc::new(rendered(part.expect("whole rows make an image")))
+        });
+        Self {
+            parts: parts.collect(),
+        }
+    }
+
+    /// Its width and its height, in pixels.
+    pub fn size(&self) -> (usize, usize) {
+        let wide = self.parts.first().map_or(0, |part| part.size(0).width.0);
+        let high: i32 = self.parts.iter().map(|part| part.size(0).height.0).sum();
+        (wide as usize, high as usize)
+    }
+
+    /// The bytes of its row `y`, from the top.
+    fn row(&self, y: usize) -> Option<&[u8]> {
+        let bytes = self.parts.get(y / PART)?.as_bytes(0)?;
+        let row = self.size().0 * 4;
+        bytes.get(y % PART * row..)?.get(..row)
+    }
+}
 
 /// `pages` of `score`, `width` device pixels wide, each on a thread of its own, drawn in `ink` on
 /// nothing: the page under it shows through, and the score takes the theme's colours. The notes of
@@ -36,26 +78,27 @@ pub fn pages(
     ink: Rgba,
     quiet: &[bool],
     fingers: Option<&Shown>,
-) -> Vec<Arc<RenderImage>> {
+) -> Vec<Sheet> {
     std::thread::scope(|scope| {
         let pages: Vec<_> = pages
             .iter()
             .map(|&at| {
                 scope.spawn(move || {
-                    let tree = &score.pages()[at];
-                    let mut image = quieted(tree, width, ink, quiet);
+                    // Read here if it must be, not by who asks.
+                    let tree = score.pages()[at].tree();
+                    let mut image = quieted(&tree, width, ink, quiet);
                     if let Some(fingers) = fingers {
                         // As wide as the image came out, which may be less than asked.
                         let scale = image.width() as f32 / tree.size().width();
                         fingers.draw(at, scale, &mut image);
                     }
-                    rendered(image)
+                    Sheet::of(image)
                 })
             })
             .collect();
         pages
             .into_iter()
-            .map(|page| Arc::new(page.join().expect("a page rasterizes")))
+            .map(|page| page.join().expect("a page rasterizes"))
             .collect()
     })
 }
@@ -76,10 +119,10 @@ pub fn weight(size: (f32, f32), width: u32) -> usize {
     width as usize * height as usize * 4
 }
 
-/// One page, `width` device pixels wide, all of it as strong.
+/// One page, `width` device pixels wide, all of it as strong, in one image however high.
 #[cfg(test)]
-pub fn page(tree: &usvg::Tree, width: u32, ink: Rgba) -> RenderImage {
-    rendered(quieted(tree, width, ink, &[]))
+pub fn page(page: &crate::score::Page, width: u32, ink: Rgba) -> RenderImage {
+    rendered(quieted(&page.tree(), width, ink, &[]))
 }
 
 /// One page, `width` device pixels wide, the notes of its `quiet` staves fainter.
@@ -284,17 +327,10 @@ pub fn strips(
     Some(RenderImage::new(vec![image::Frame::new(image)]))
 }
 
-/// The part of `page` (an image of [`page`]) that `area` covers, in its pixels: left, top, width and
-/// height, drawn in `ink`, `gain` times as strong as it is there. None when nothing of it is on the
-/// page.
-pub fn part(
-    page: &RenderImage,
-    area: [f32; 4],
-    ink: Rgba,
-    gain: f32,
-) -> Option<(RenderImage, [f32; 4])> {
-    let size = page.size(0);
-    let (wide, high) = (size.width.0 as usize, size.height.0 as usize);
+/// What `area` covers of `page`, in its pixels: left, top, width and height, drawn in `ink`, `gain`
+/// times as strong as it is there. None when nothing of it is on the page.
+pub fn part(page: &Sheet, area: [f32; 4], ink: Rgba, gain: f32) -> Option<(RenderImage, [f32; 4])> {
+    let (wide, high) = page.size();
     let [left, top, w, h] = area;
     let from = |at: f32| at.floor().max(0.) as usize;
     let to = |at: f32, most: usize| (at.ceil().max(0.) as usize).min(most);
@@ -303,12 +339,14 @@ pub fn part(
     if left >= right || top >= bottom {
         return None;
     }
-    let bytes = page.as_bytes(0)?;
     let [b, g, r] = bgr(ink);
     let data: Vec<u8> = (top..bottom)
-        .flat_map(|y| (left..right).map(move |x| (y * wide + x) * 4 + 3))
-        .flat_map(|alpha| {
-            let there = f32::from(bytes.get(alpha).copied().unwrap_or(0));
+        .flat_map(|y| {
+            let row = page.row(y).unwrap_or_default();
+            (left..right).map(move |x| row.get(x * 4 + 3).copied().unwrap_or(0))
+        })
+        .flat_map(|there| {
+            let there = f32::from(there);
             [b, g, r, (there * gain).min(255.).round() as u8]
         })
         .collect();
@@ -335,7 +373,7 @@ mod tests {
             b: 0.,
             a: 1.,
         };
-        let image = page(&tree, 40, ink);
+        let image = rendered(quieted(&tree, 40, ink, &[]));
         let size = image.size(0);
         assert_eq!((size.width.0, size.height.0), (40, 80));
         let bytes = image.as_bytes(0).unwrap();
@@ -392,10 +430,39 @@ mod tests {
         let tall = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="1000"/>"#;
         let tree = usvg::Tree::from_str(tall, &usvg::Options::default()).unwrap();
         let ink = Rgba::default();
-        let size = page(&tree, 400, ink).size(0);
-        let (wide, high) = (size.width.0, size.height.0);
+        let (wide, high) = Sheet::of(quieted(&tree, 400, ink, &[])).size();
         assert!(high <= 16_384, "{wide} by {high}");
-        assert!((high - 100 * wide).abs() <= 1, "{wide} by {high}");
+        assert!(high.abs_diff(100 * wide) <= 1, "{wide} by {high}");
+    }
+
+    /// A bar that leans from one side of the page to the other: no two rows alike.
+    #[test]
+    fn a_page_higher_than_a_card_takes_is_cut_in_parts_that_are_all_of_it() {
+        let leaning = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="1000">
+<path d="M0 0 L5 0 L10 1000 L5 1000 Z"/></svg>"#;
+        let tree = usvg::Tree::from_str(leaning, &usvg::Options::default()).unwrap();
+        let ink = Rgba {
+            a: 1.,
+            ..Rgba::default()
+        };
+        let whole = quieted(&tree, 120, ink, &[]);
+        assert_eq!(whole.dimensions(), (120, 12_000));
+        let sheet = Sheet::of(whole.clone());
+        for part in &sheet.parts {
+            let high = part.size(0).height.0;
+            assert!(high <= 8_192, "a part is {high} pixels high");
+        }
+        assert_eq!(sheet.size(), (120, 12_000), "as sharp");
+        let parts = sheet.parts.iter().map(|part| part.as_bytes(0).unwrap());
+        assert!(parts.collect::<Vec<_>>().concat() == *whole.as_raw());
+        // What is on both sides of a cut.
+        let (across, place) = part(&sheet, [50., 8_190., 60., 4.], ink, 1.).unwrap();
+        assert_eq!(place, [50., 8_190., 60., 4.]);
+        let there: Vec<u8> = (8_190..8_194)
+            .flat_map(|y| (50..110).map(move |x| (x, y)))
+            .flat_map(|(x, y)| whole.get_pixel(x, y).0)
+            .collect();
+        assert!(across.as_bytes(0).unwrap() == there);
     }
 
     #[test]
@@ -409,7 +476,7 @@ mod tests {
     fn a_part_of_a_page_is_what_is_there_in_another_ink() {
         let tree = usvg::Tree::from_str(SQUARE, &usvg::Options::default()).unwrap();
         let ink = |r, b| Rgba { r, g: 0., b, a: 1. };
-        let page = page(&tree, 40, ink(1., 0.));
+        let page = Sheet::of(quieted(&tree, 40, ink(1., 0.), &[]));
         // Across the edge of the rectangle, at 20: half of it is ink.
         let (part, place) = part(&page, [18.2, 10., 3.6, 2.], ink(0., 1.), 1.).unwrap();
         assert_eq!(place, [18., 10., 4., 2.]);
@@ -467,7 +534,7 @@ mod tests {
             a: 1.,
             ..Rgba::default()
         };
-        let page = rendered(quieted(&tree, 40, ink, &[true, false]));
+        let page = Sheet::of(quieted(&tree, 40, ink, &[true, false]));
         let (part, _) = part(&page, [14., 12., 4., 4.], ink, 1. / QUIET).unwrap();
         assert!(part.as_bytes(0).unwrap()[3] >= 250);
     }

@@ -12,13 +12,12 @@ use gpui_design_system::motion::PANEL;
 use gpui_design_system::{fade, palette};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use resvg::usvg;
 
 use crate::display::surface;
 use crate::engraver::{Engraved, Layout, Source};
 use crate::meter;
 use crate::raster;
-use crate::score::{Area, Measure, Placed, Score};
+use crate::score::{Area, Measure, Page, Placed, Score};
 use crate::score_process::Left;
 
 /// How long a room keeps its size before the bars are engraved again for it.
@@ -65,7 +64,7 @@ pub struct Excerpt {
     piece: String,
     /// The bars drawn, in the order of play: those asked, or the first ones of them.
     pub measures: Range<usize>,
-    page: usvg::Tree,
+    page: Page,
     /// Which page of the score it is.
     at: usize,
     /// The heads of the notes marked, on that page.
@@ -522,7 +521,8 @@ impl ExcerptView {
                     let area = |a: &Area| [a.left, a.top, a.width(), a.height()];
                     let marks: Vec<_> = of.marks.iter().map(area).collect();
                     let marks = (&marks[..], *mark);
-                    let image = raster::strips(&of.page, &of.strips, *scale, *ink, marks);
+                    let page = of.page.tree();
+                    let image = raster::strips(&page, &of.strips, *scale, *ink, marks);
                     (wanted, image)
                 })
                 .await;
@@ -702,7 +702,8 @@ mod tests {
             a: 1.,
             ..Rgba::default()
         };
-        let image = raster::strips(&of.page, &of.strips, 1., black, (&[], black)).unwrap();
+        let page = of.page.tree();
+        let image = raster::strips(&page, &of.strips, 1., black, (&[], black)).unwrap();
         let wide = image.size(0).width.0 as usize;
         let (from, to) = (from as usize, (to as usize).min(wide));
         let pixels = image.as_bytes(0).unwrap().chunks_exact(4).enumerate();
