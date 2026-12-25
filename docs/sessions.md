@@ -12,8 +12,10 @@ variable is not set):
 - `<piece>` is the piece's id, the name of its folder in `$XDG_DATA_HOME/gamme/library`;
 - `<start>` is when the session began, in ms since the epoch, by the computer's clock. When that is no
   later than the `<start>` of a file already there, of any piece, it is 1 more than the highest of them:
-  the names sort the files in the order they were made, though the clock was wrong. The date to show is
-  `started`, in the file. The rest of the name only keeps two of them apart.
+  the names sort the files in the order they were made, though the clock was wrong. A `<start>` of 2^62 or
+  more is left out of this: no clock says it, a file was named so by hand, or by an older Gamme after
+  one that was, and it sorts after all the others. The date to show is `started`, in the file: `<start>` may be no date, and a file that cannot be
+  read has none. The rest of the name only keeps two of them apart.
 
 A session begins with the first thing played once a piece is opened, and ends when the piece is left.
 Half an hour with nothing, 8 MiB written, or the sessions erased meanwhile: what comes next is another
@@ -147,9 +149,11 @@ What was written before is never touched by any of them.
 256 MiB for all the pieces. Past that, the oldest sessions are removed whole when another begins,
 whatever their piece; one being recorded never is, and may go over by its own 8 MiB. The files of a
 newer format are neither counted nor removed. Where files cannot be locked (some network folders), it
-cannot be told which are being recorded: none is removed, and the limit does not hold.
+cannot be told which are being recorded: none is removed, and the limit does not hold. When the lock of a
+file fails only as the file is made, it is tried again every two seconds until it is had: only until then
+may another Gamme that makes room take that session for an old one.
 
-The oldest is the one whose name has the lowest `<start>`. A session dated in the future by a wrong clock
+The oldest is the one whose name has the lowest `<start>`, or `started` in its place from 2^62 on. A session dated in the future by a wrong clock
 is thus older than those played after it, and one dated in the past newer than those played before it.
 The files an older Gamme writes have the clock's word alone: a wrong date among them stays wrong, and one
 written once a file is dated in the future is taken for older than that one and those that follow it.
