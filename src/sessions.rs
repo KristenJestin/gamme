@@ -3,7 +3,7 @@
 //!
 //! - **Where**: `$XDG_DATA_HOME/gamme/sessions/<piece>/<start>-<process>-<count>.jsonl`, a file for
 //!   each session, the piece by its id in the library. Folders `0700`, files `0600`. The names are in
-//!   the order the sessions began, though the clock was wrong ([`Store::name_after`]).
+//!   the order the files were made, though the clock was wrong ([`Store::name_after`]).
 //! - **Written as it goes**: lines are added at the end every [`SAVE_EVERY`] and put on the disk, so
 //!   that a crash or a power cut costs the last seconds at most, and a line cut in two at worst.
 //!   Not written beside and renamed as the progress is (`progress.rs`): an hour played would be
@@ -1360,7 +1360,8 @@ impl Store {
 
     /// What the name of a file made now begins with: `epoch`, when its session begins, or right after
     /// the last of those there are, whatever their piece, when the clock says no later. It was wrong
-    /// then or it is now: the names are in the order the files were made all the same.
+    /// then or it is now: the names are in the order the files were made all the same. A folder that
+    /// cannot be listed is passed over: what is played is kept before its place is.
     fn name_after(&self, epoch: u64) -> u64 {
         epoch
     }
@@ -1478,7 +1479,9 @@ impl Store {
             if left <= self.most {
                 break;
             }
-            let Ok(file) = fs::File::open(&it.path) else {
+            // To be written, though nothing is: NFS locks no other.
+            let mut options = fs::OpenOptions::new();
+            let Ok(file) = options.read(true).write(true).open(&it.path) else {
                 continue;
             };
             // Being written, or it may be where files cannot be locked. Held until it is removed, no
@@ -2389,32 +2392,58 @@ mod tests {
         assert_eq!((started(OTHER), started(ID)), (vec![3], vec![2, 4]));
     }
 
-    /// Sessions of ten notes, one after the other, the clock saying each of `clocks` (in hours), then
-    /// room for all of them but one is made as another begins at `last`: when those left say they began,
-    /// in the order they are listed.
-    fn left_once_room_is_made(clocks: [u64; 3], last: u64) -> Vec<u64> {
+    /// Sessions of ten notes, one after the other, each of a piece at what the clock says (in hours),
+    /// then room for all of them but one is made as another begins at `last`: when those left say they
+    /// began, sorted.
+    fn left_once_room_is_made(played: [(&str, u64); 3], last: u64) -> Vec<u64> {
         let (_home, mut store) = store();
-        for hour in clocks {
-            session(&store, ID, hour * HOUR, 10);
+        for (piece, hour) in played {
+            session(&store, piece, hour * HOUR, 10);
         }
         // One that begins is counted by its first lines.
         let size = fs::metadata(&files(&store, ID)[0]).unwrap().len();
         store.most = size * 5 / 2;
         session(&store, ID, last * HOUR, 10);
-        let sessions = past(&store, ID).sessions;
-        sessions.iter().map(|it| it.started / HOUR).collect()
+        let left = [ID, OTHER].map(|piece| past(&store, piece).sessions);
+        let mut left: Vec<_> = left.iter().flatten().map(|it| it.started / HOUR).collect();
+        left.sort_unstable();
+        left
     }
 
     #[test]
     fn an_old_session_dated_in_the_future_goes_before_those_played_since() {
-        let left = left_once_room_is_made([900_000, 500_000, 500_001], 500_002);
+        let left =
+            left_once_room_is_made([(OTHER, 900_000), (ID, 500_000), (ID, 500_001)], 500_002);
         assert_eq!(left, [500_000, 500_001, 500_002]);
     }
 
     #[test]
     fn a_recent_session_dated_in_the_past_stays_when_an_old_one_goes() {
-        let left = left_once_room_is_made([500_000, 500_001, 1], 500_002);
-        assert_eq!(left, [500_001, 1, 500_002]);
+        let left = left_once_room_is_made([(ID, 500_000), (ID, 500_001), (OTHER, 1)], 500_002);
+        assert_eq!(left, [1, 500_001, 500_002]);
+    }
+
+    #[test]
+    fn room_is_made_where_only_a_file_open_to_be_written_is_locked() {
+        use std::os::fd::AsRawFd as _;
+        let (_home, mut store) = store();
+        // As NFS does.
+        store.lock = |file| {
+            // SAFETY: it only reads how a file that is open was opened.
+            let how = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            match how & libc::O_ACCMODE {
+                libc::O_RDONLY => Err(fs::TryLockError::Error(io::Error::from_raw_os_error(
+                    libc::EBADF,
+                ))),
+                _ => file.try_lock(),
+            }
+        };
+        store.most = 1;
+        session(&store, ID, HOUR, 2);
+        session(&store, ID, 2 * HOUR, 3);
+        let left = past(&store, ID).sessions;
+        let right: Vec<_> = left.iter().map(|it| it.counts.right).collect();
+        assert_eq!(right, [3], "the old one is kept");
     }
 
     #[test]

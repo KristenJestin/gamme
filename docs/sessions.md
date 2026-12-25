@@ -12,7 +12,7 @@ variable is not set):
 - `<piece>` is the piece's id, the name of its folder in `$XDG_DATA_HOME/gamme/library`;
 - `<start>` is when the session began, in ms since the epoch, by the computer's clock. When that is no
   later than the `<start>` of a file already there, of any piece, it is 1 more than the highest of them:
-  the names sort the sessions in the order they began, though the clock was wrong. The date to show is
+  the names sort the files in the order they were made, though the clock was wrong. The date to show is
   `started`, in the file. The rest of the name only keeps two of them apart.
 
 A session begins with the first thing played once a piece is opened, and ends when the piece is left.
@@ -135,7 +135,8 @@ cannot be told which are being recorded: none is removed, and the limit does not
 
 The oldest is the one whose name has the lowest `<start>`. A session dated in the future by a wrong clock
 is thus older than those played after it, and one dated in the past newer than those played before it.
-Only the files an older Gamme wrote have the clock's word alone: a wrong date among them stays wrong.
+The files an older Gamme writes have the clock's word alone: a wrong date among them stays wrong, and one
+written once a file is dated in the future is taken for older than that one and those that follow it.
 
 The player may erase the sessions of a piece, or all of them, while one is recorded too: what was
 played before never comes back. `sessions/erased.json` says when it was, for the windows open then: in
