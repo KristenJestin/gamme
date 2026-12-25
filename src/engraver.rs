@@ -1193,41 +1193,53 @@ fn clear_unfinished(cache: &Path) {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::ExitStatusExt as _;
+
     use super::*;
     use crate::timeline::{Hand, Timeline};
 
     /// The folder [`engraved_apart`] gives its score in, and takes the answer from.
     const APART: &str = "GAMME_TEST_ENGRAVED_APART";
 
+    /// What the checks of a score may take, and its engraving as much, in seconds of the processor's
+    /// work: the time that passes also counts the other tests, and a busy machine ended a score that
+    /// was only waiting for its turn (#359).
+    const MOST_WORK: u64 = 20;
+
+    /// How long a score may take when it does nothing: no measure of its work.
+    const MOST_WAIT: std::time::Duration = std::time::Duration::from_secs(900);
+
+    /// The processor's work for this thread (`RUSAGE_THREAD`), or for the processes this one started
+    /// and that ended (`RUSAGE_CHILDREN`).
+    fn work(of: libc::c_int) -> std::time::Duration {
+        // SAFETY: all zeros is a `rusage`.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: `usage` is only written, and lives through the call.
+        assert_eq!(unsafe { libc::getrusage(of, &mut usage) }, 0);
+        let time = |it: libc::timeval| {
+            std::time::Duration::new(it.tv_sec as u64, it.tv_usec as u32 * 1_000)
+        };
+        time(usage.ru_utime) + time(usage.ru_stime)
+    }
+
     /// What becomes of a score that is opened, checked then engraved, in a process of its own: what
     /// ends that one, or the one it is engraved in, is an error here, and not the end of the tests.
     fn engraved_apart(name: &str, score: &str) -> std::result::Result<Result<String>, String> {
         let folder = tempfile::tempdir().unwrap();
         std::fs::write(folder.path().join(name), score).unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "engraver::tests::the_score_engraved_apart"])
             .env(APART, folder.path().join(name))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .spawn()
+            .status()
             .unwrap();
-        let started = std::time::Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if started.elapsed().as_secs() > 20 {
-                child.kill().unwrap();
-                child.wait().unwrap();
-                return Err("it never ended".into());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        };
         let said = |answer: &str| std::fs::read_to_string(folder.path().join(answer)).ok();
         match (said("keys"), said("refused"), said("fault")) {
             (Some(keys), _, _) => Ok(Ok(keys)),
             (_, Some(why), _) => Ok(Err(why)),
             (_, _, Some(fault)) => Err(fault),
+            _ if status.signal() == Some(libc::SIGXCPU) => Err("its checks never ended".into()),
             _ => Err(format!("the process ended with {status}")),
         }
     }
@@ -1246,17 +1258,39 @@ mod tests {
         };
         // SAFETY: `most` is only read, and lives through the call.
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_AS, &most) }, 0);
-        let engraver = Engraver::start(Some(folder.join("cache")));
+        // The system ends the process that works for longer; the one it starts has as much of its own.
+        let most = libc::rlimit {
+            rlim_cur: MOST_WORK,
+            rlim_max: MOST_WORK + 5,
+        };
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CPU, &most) }, 0);
+        let limits = Limits {
+            time: MOST_WAIT,
+            ..Limits::default()
+        };
+        let cache = folder.join("cache");
         let engraved = crate::library::open_score(&file)
             .map_err(|why| why.to_string())
             .and_then(|(kind, score)| {
                 let score = String::from_utf8(score).unwrap();
-                match engraver.draw(kind, &score, &Left::default()) {
+                let engraved = score_process::engrave(
+                    score_process::again(),
+                    limits,
+                    Some(&cache),
+                    (kind, &score, Layout::Pages),
+                    &Left::default(),
+                );
+                match engraved {
                     Ok(engraved) => engraved,
                     // Not a refusal: it is said as what ended this process.
                     Err(fault) => {
-                        std::fs::write(folder.join("fault"), format!("{fault:?}")).unwrap();
-                        panic!("{fault:?}");
+                        let how = match work(libc::RUSAGE_CHILDREN).as_secs() >= MOST_WORK {
+                            true => "its engraving never ended".to_owned(),
+                            false => format!("{fault:?}"),
+                        };
+                        std::fs::write(folder.join("fault"), &how).unwrap();
+                        panic!("{how}");
                     }
                 }
             });
@@ -3355,9 +3389,10 @@ mod tests {
             );
             let mut toolkit = Toolkit::new(Some(cache.path())).unwrap();
             assert!(ffi::set_input_from(toolkit.0.pin_mut(), "musicxml"));
-            let started = std::time::Instant::now();
+            // Not the time that passes, which another test may take more of from one than the other.
+            let before = work(libc::RUSAGE_THREAD);
             assert!(ffi::load_data(toolkit.0.pin_mut(), &score).is_err());
-            started.elapsed()
+            work(libc::RUSAGE_THREAD) - before
         };
         let single = read(&format!("{}C", "-".repeat(18_000)));
         let several = read(&format!("{}C", "2-".repeat(9_000)));
