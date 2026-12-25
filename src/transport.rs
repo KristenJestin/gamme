@@ -45,6 +45,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
@@ -52,6 +53,7 @@ use gpui_kit::*;
 use crate::clock::{Clock, Spans, Wait, one_wrap};
 use crate::coach::Drive;
 use crate::daily;
+use crate::events::{Bars, What};
 use crate::flash::{self, Flashes};
 use crate::hold::{self, Holds};
 use crate::judge::{Grade, Judgement, Live, PlayedBy};
@@ -145,6 +147,9 @@ pub struct Transport {
     /// When the last round asked for was stopped, a little before its end: its last notes can still be
     /// struck.
     stopped: Option<Instant>,
+    /// The exercise or the repeat that is over, to be announced, and its last pass: its last notes can
+    /// still be struck.
+    repeated: Option<(What, u32)>,
     /// The hands the piece was heard with, to its end, with no keyboard: said until it plays again.
     heard: Option<Playing>,
     /// The step the ladder plays, or played last, as it is recorded.
@@ -174,8 +179,8 @@ pub fn unwritten(cx: &App) -> Vec<async_channel::Receiver<()>> {
 }
 
 /// A run ended and its end was made: said once, for the play screen to keep it with the piece
-/// (`progress.rs`), as the recorder says it.
-pub struct Ended(pub Summary, pub sessions::Over);
+/// (`progress.rs`), as the recorder says it, and to be announced.
+pub struct Ended(pub Summary, pub sessions::Over, pub What);
 
 impl EventEmitter<Choice> for Transport {}
 impl EventEmitter<Ended> for Transport {}
@@ -278,6 +283,7 @@ impl Transport {
             count: Count::default(),
             learned: None,
             stopped: None,
+            repeated: None,
             heard: None,
             step: None,
             passages: Watch::default(),
@@ -329,9 +335,58 @@ impl Transport {
         }
     }
 
-    /// The recorded session's id, once what was played so far is on the disk ([`Recorder::written`]).
-    pub fn session(&self) -> Option<std::sync::mpsc::Receiver<String>> {
+    /// [`Recorder::written`]; none when nothing is recorded.
+    pub fn session(&self) -> Option<Receiver<String>> {
         self.recorder.as_ref().map(Recorder::written)
+    }
+
+    /// The run judged now, as it is announced once the piece ends.
+    fn announced(&self) -> Option<What> {
+        let judge = self.judge.as_ref()?;
+        let said = judge.run().judgements();
+        let first = said.iter().map(|one| one.measure as usize).min()?;
+        let last = self.player.timeline.measure_count().saturating_sub(1);
+        Some(What::RunEnded {
+            bars: Bars::of(self.names(), first, last),
+            hands: judge.playing(),
+            speed: said.iter().map(percent).min()?,
+            accuracy: self.tally.standing().accuracy(),
+        })
+    }
+
+    /// The exercise or the repeat, as it is announced once it is over with the pass `last`: of its own
+    /// rounds alone, all of them.
+    fn announced_rounds(&self, last: u32) -> Option<What> {
+        let spans = self.practice.spans();
+        let bars = (spans.as_slice().first()?.0, spans.as_slice().last()?.1);
+        Some(What::RunEnded {
+            bars: Bars::of(self.names(), bars.0, bars.1),
+            hands: self.judge.as_ref()?.playing(),
+            // Another speed counts the rounds again: it is that of them all.
+            speed: self.player.clock.speed().percent(),
+            accuracy: self.accuracy_of_rounds(last),
+        })
+    }
+
+    /// A last note not struck is missed, though the judge, whose clock stopped, never says it.
+    fn accuracy_of_rounds(&self, last: u32) -> Option<u32> {
+        let judge = self.judge.as_ref()?;
+        let (mut notes, mut accurate) = (judge.open_in_rounds(last), 0);
+        for one in judge.in_rounds(last).filter(|one| one.timed) {
+            notes += usize::from(one.grade != Grade::Wrong);
+            accurate += usize::from(matches!(one.grade, Grade::Perfect | Grade::Good));
+        }
+        u32::try_from((accurate * 100).checked_div(notes)?).ok()
+    }
+
+    /// Whether an exercise or a repeat that is over is still to be announced ([`Self::take_repeat`]).
+    pub fn has_repeat(&self) -> bool {
+        self.repeated.is_some()
+    }
+
+    /// The exercise or the repeat that is over, as it is announced: once.
+    pub fn take_repeat(&mut self) -> Option<What> {
+        self.repeated.take().map(|(what, _)| what)
     }
 
     /// Ends the recording, all of it written.
@@ -461,7 +516,7 @@ impl Transport {
         let learned = rounds.is_some_and(|rounds| rounds.learned);
         let ends = self.practice.exercising() || self.practice.goal() == Some(Goal::Clean);
         if learned && ends && self.learned.is_none() {
-            self.finish();
+            self.finish(self.judge.as_ref().and_then(Live::played));
         }
         changed | self.count_all_rounds()
     }
@@ -495,7 +550,16 @@ impl Transport {
         // Seen too late to stop before it came round, it stops there.
         let over = near || matches!(goal, Goal::Rounds(count) if self.count.over() >= count);
         if over {
-            self.finish();
+            // A key of the round after may have been struck already.
+            let last = self.judge.as_mut().and_then(|judge| {
+                if near {
+                    return Some(judge.pass());
+                }
+                // It came round: the judge is to see it too.
+                judge.tick(&self.player.clock);
+                judge.pass().checked_sub(1)
+            });
+            self.finish(last);
             self.stopped = near.then_some(now);
         }
         round || over
@@ -521,9 +585,10 @@ impl Transport {
         self.passage_at(clock.placed_at(clock.now()).published_ms)
     }
 
-    /// The exercise or the repeat is over: paused.
-    fn finish(&mut self) {
+    /// The exercise or the repeat is over with the pass `last`, none when nothing is judged: paused.
+    fn finish(&mut self, last: Option<u32>) {
         self.learned = Some(self.earned());
+        self.repeated = last.and_then(|last| Some((self.announced_rounds(last)?, last)));
         self.stopped = None;
         self.resting = true;
         self.player.pause();
@@ -878,9 +943,13 @@ impl Transport {
         // The judge knows nothing of it.
         summary.standing.bonus = self.tally.standing().bonus;
         // Before the next run, or another judge.
+        let announced = self.announced();
         let recorder = self.recorder.as_mut();
         let over = recorder.map_or_else(sessions::Over::unrecorded, Recorder::run_over);
-        cx.emit(Ended(summary.clone(), over));
+        // It has judgements: looked at above.
+        if let Some(announced) = announced {
+            cx.emit(Ended(summary.clone(), over, announced));
+        }
         self.end = Some(End {
             summary,
             run,
@@ -1133,15 +1202,20 @@ impl Transport {
         let judged = self.catch_up(Some(played));
         if stopped.is_some() && judged {
             self.learned = Some(self.earned());
+            let last = self.repeated.as_ref().map(|&(_, last)| last);
+            let anew = last.and_then(|last| self.accuracy_of_rounds(last));
+            if let Some((What::RunEnded { accuracy, .. }, _)) = &mut self.repeated {
+                *accuracy = anew.or(*accuracy);
+            }
         }
-        self.count_rounds();
+        let counted = self.count_rounds();
         if said.is_none() {
             self.tell_unjudged(played);
         }
         let released =
             self.practice
                 .key(played.key, played.velocity, played.at, &self.player.clock);
-        if judged || released {
+        if judged || released || counted {
             cx.notify();
         }
     }
@@ -1468,6 +1542,11 @@ impl Transport {
     }
 }
 
+/// The speed `one` was made at.
+fn percent(one: &Judgement) -> u32 {
+    (one.speed * 100.).round() as u32
+}
+
 /// The bar the clock of `player` plays ([`Transport::bar_played`]).
 fn bar_of(player: &Player) -> usize {
     let placed = player.clock.placed_at(player.clock.now());
@@ -1691,6 +1770,7 @@ mod tests {
     };
     use crate::clock::Clock;
     use crate::coach::Drive;
+    use crate::events::{Bars, What};
     use crate::judge::Grade;
     use crate::ladder::Step;
     use crate::midi_in::{MidiIn, Played};
@@ -2260,6 +2340,147 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_repeat_is_announced_with_its_last_note_struck_late(cx: &mut TestAppContext) {
+        let (view, cx) = one_round_near_its_end(cx, 100., false);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            // From the start again, its first note missed.
+            clock.seek_ms(0.);
+            let judge = t.new_judge();
+            t.judge_anew(judge);
+            assert!(!t.has_repeat());
+            assert!(clock.advance(&clock.snapshot(), 1_970_000));
+            t.look(cx);
+            assert!(t.has_repeat());
+            // Heard once the round stopped, for its other note.
+            let late = Played {
+                at: clock.now() + Duration::from_millis(80),
+                ..struck(&clock, 62)
+            };
+            t.key(late, cx);
+            assert_eq!(t.take_repeat(), first_bar(50));
+            assert_eq!(t.take_repeat(), None, "once");
+        });
+    }
+
+    /// The bar of [`one_round_near_its_end`], as it is announced.
+    fn first_bar(accuracy: u32) -> Option<What> {
+        Some(What::RunEnded {
+            bars: Bars::of(&[""; 2], 0, 0),
+            hands: Playing::Right,
+            speed: 100,
+            accuracy: Some(accuracy),
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_last_note_of_a_repeat_never_struck_is_missed_as_it_is_announced(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = one_round_near_its_end(cx, 100., false);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            assert!(clock.advance(&clock.snapshot(), 1_970_000));
+            t.look(cx);
+            assert_eq!(t.take_repeat(), first_bar(50));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_key_struck_for_a_round_after_the_last_is_not_announced(cx: &mut TestAppContext) {
+        let (view, cx) = one_round_near_its_end(cx, 100., false);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            assert!(clock.advance(&clock.snapshot(), 1_900_000));
+            t.key(struck(&clock, 62), cx);
+            assert!(clock.advance(&clock.snapshot(), 20_000));
+            t.look(cx);
+            // 80 ms before the bar would come again: for its first note.
+            t.key(struck(&clock, 60), cx);
+            let run = t.judge.as_ref().unwrap().run();
+            assert_eq!(run.judgements().last().unwrap().grade, Grade::Good);
+            assert!(clock.advance(&clock.snapshot(), 50_000));
+            t.look(cx);
+            // The bar once more would have a note missed of its two: 75.
+            assert_eq!(t.take_repeat(), first_bar(100), "a round too many");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_repeat_is_announced_at_the_speed_chosen_as_its_first_bar_starts(cx: &mut TestAppContext) {
+        let (view, cx) = one_round_near_its_end(cx, 100., false);
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            // Its first note was struck at full speed.
+            t.set_speed(50, cx);
+            assert!(clock.advance(&clock.snapshot(), 1_990_000));
+            t.look(cx);
+            let Some(What::RunEnded { speed, .. }) = t.take_repeat() else {
+                panic!("the round is not over");
+            };
+            assert_eq!(speed, 50);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_repeat_that_ends_as_a_key_is_let_go_is_said_at_once(cx: &mut TestAppContext) {
+        let (view, cx) = one_round_near_its_end(cx, 100., false);
+        let said = Rc::new(std::cell::Cell::new(false));
+        let says = said.clone();
+        cx.update(|_, cx| cx.observe(&view, move |_, _| says.set(true)).detach());
+        view.update(cx, |t, cx| {
+            let clock = t.player.clock.clone();
+            assert!(clock.advance(&clock.snapshot(), 1_970_000));
+            // Before any look: the judge says nothing of it.
+            let_go(t, 90, cx);
+            assert!(t.has_repeat());
+        });
+        assert!(said.get(), "nobody hears that it is over");
+    }
+
+    #[gpui_kit::test]
+    fn a_repeat_is_announced_with_the_figures_of_all_its_rounds_and_of_them_alone(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = transport(cx);
+        view.update(cx, |t, cx| {
+            t.set_speed(50, cx);
+            let clock = t.player.clock.clone();
+            clock.play();
+            t.look(cx);
+            // The first bar and half of the second, nothing struck.
+            go_to(&clock, 3_600);
+            t.look(cx);
+            let run = t.judge.as_ref().unwrap().run();
+            assert!(run.count(Grade::Missed) >= 5);
+            t.set_speed(100, cx);
+            t.repeat((1, 1), cx);
+            t.set_goal(Goal::Rounds(2), cx);
+            clock.play();
+            t.look(cx);
+            let on = |ms: u64| assert!(clock.advance(&clock.snapshot(), ms * 1_000));
+            for round in 0..2 {
+                for key in 65..70 {
+                    // One note of the second round is missed: 9 of 10.
+                    if (round, key) != (1, 66) {
+                        t.key(struck(&clock, key), cx);
+                    }
+                    on(if (round, key) == (1, 69) { 470 } else { 500 });
+                    t.look(cx);
+                }
+            }
+            assert!(!clock.playing(), "it is over");
+            let rounds = What::RunEnded {
+                bars: Bars::of(&[""; 2], 1, 1),
+                hands: Playing::Right,
+                speed: 100,
+                accuracy: Some(90),
+            };
+            assert_eq!(t.take_repeat(), Some(rounds));
+        });
+    }
+
+    #[gpui_kit::test]
     fn under_the_wait_the_last_round_is_not_over_before_its_last_chord(cx: &mut TestAppContext) {
         let (view, cx) = one_round_near_its_end(cx, 20., true);
         view.update(cx, |t, cx| {
@@ -2598,10 +2819,14 @@ mod tests {
     ) -> Vec<Summary> {
         let (view, cx) = transport(cx);
         let kept = Rc::new(RefCell::new(Vec::new()));
-        let keeps = kept.clone();
+        let hands = Rc::new(RefCell::new(Vec::new()));
+        let (keeps, played) = (kept.clone(), hands.clone());
         cx.update(|_, cx| {
             cx.subscribe(&view, move |_, ended: &Ended, _| {
                 keeps.borrow_mut().push(ended.0.clone());
+                if let What::RunEnded { hands, .. } = ended.2 {
+                    played.borrow_mut().push(hands);
+                }
             })
             .detach();
         });
@@ -2613,6 +2838,7 @@ mod tests {
             t.look(cx);
             assert!(t.end().is_none_or(|(_, shown)| !shown), "other hands now");
         });
+        assert_eq!(hands.take(), [Playing::Right], "announced with other hands");
         kept.take()
     }
 

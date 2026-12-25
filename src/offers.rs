@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use gpui_design_system::{Toast, toast};
 use gpui_kit::*;
 
-use crate::exercises::{self, Change, Exercise, Kept};
+use crate::events::{self, Events, What};
+use crate::exercises::{self, Change, Exercise, Kept, Made};
 use crate::last_writes;
 use crate::settings_watch::{EVERY, Version, look};
 
@@ -37,15 +38,37 @@ impl ToWrite {
         held(&self.done).push((id.to_owned(), change));
     }
 
-    /// Writes what is left once the write under way ended. It may wait: never on the main thread.
-    fn write(&self, folder: &Path) -> io::Result<()> {
+    /// Writes what is left once the write under way ended. It may wait: never on the main thread. Gives what
+    /// changed something, whoever asked for it.
+    fn write(&self, folder: &Path) -> io::Result<Vec<Made>> {
         let _turn = held(&self.turn);
         let done = std::mem::take(&mut *held(&self.done));
         match done.is_empty() {
-            true => Ok(()),
+            true => Ok(Vec::new()),
             false => exercises::mark(folder, &done),
         }
     }
+}
+
+/// Announces what was made of an exercise, now that it is on the disk (`docs/events.md`).
+fn announce(events: &Events, made: Made) {
+    let Made {
+        exercise,
+        piece,
+        change,
+    } = made;
+    // A file edited by hand may have anything there.
+    if !events::is_id(&exercise) {
+        return;
+    }
+    let (at, what) = match change {
+        Change::Started(at) => (at, What::ExerciseStarted { exercise }),
+        Change::Finished(at) => (at, What::ExerciseFinished { exercise }),
+        Change::PutAside(at) => (at, What::ExercisePutAside { exercise }),
+        Change::Offered => (exercises::now(), What::ExercisePutBack { exercise }),
+        Change::PlayedIn(_) | Change::Hidden => return,
+    };
+    events.of_an_exercise(at, piece, what);
 }
 
 pub struct Offers {
@@ -189,14 +212,17 @@ impl Offers {
         };
         self.writing += 1;
         let to_write = self.to_write.clone();
+        let events = cx.try_global::<Events>().cloned();
+        // The quit waits for all of it: the events close after the last write.
         let write = async move {
-            let written = to_write.write(&folder);
-            // The window may be gone, and nobody told.
-            if let Err(error) = &written {
+            let made = to_write.write(&folder).inspect_err(|error| {
+                // The window may be gone, and nobody told.
                 eprintln!("gamme: what was done of an exercise was not kept: {error}");
+            })?;
+            if let Some(events) = events {
+                made.into_iter().for_each(|made| announce(&events, made));
             }
-            // #298: once here, it is on the disk, and is announced: started, finished, put aside, put back.
-            written
+            io::Result::Ok(())
         };
         let written = last_writes::spawn(write, cx);
         cx.spawn(async move |this, cx| {
@@ -206,7 +232,7 @@ impl Offers {
             this.update(cx, |this, cx| {
                 this.writing -= 1;
                 if let Err(error) = written {
-                    // The next look shows what is there.
+                    // The next look shows what is there, if it can be read.
                     this.seen = None;
                     let said = Toast::failure("This was not kept for the exercise");
                     toast(said.detail(error.to_string()), cx);
@@ -246,6 +272,7 @@ mod tests {
     use gpui_kit::{App, AppContext as _, Entity, TestAppContext};
 
     use super::Offers;
+    use crate::events::testing::Heard;
     use crate::exercises::testing::{exercise, piece};
     use crate::exercises::{self, Change, State};
     use crate::last_writes::testing::{after_gpui, run_then_quit};
@@ -288,7 +315,10 @@ mod tests {
         let other = std::fs::File::open(folder.path()).unwrap();
         other.lock().unwrap();
         let its = folder.path().to_owned();
+        let heard = Heard::new();
+        let events = heard.events.clone();
         let start = move |cx: &mut App| {
+            cx.set_global(events);
             let offers = cx.new(|cx| Offers::new(Some(its), cx));
             offers.update(cx, |offers, cx| {
                 for change in [
@@ -306,5 +336,51 @@ mod tests {
         let kept = exercises::read(folder.path()).unwrap();
         let one = kept.find("1").unwrap();
         assert_eq!((one.state(), one.hidden), (State::Started, true));
+        let told = ["ExerciseStarted", "ExercisePutAside", "ExercisePutBack"];
+        assert_eq!(heard.names(), told);
+    }
+
+    #[gpui_kit::test]
+    fn each_thing_done_is_announced_once(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let offers = window(folder.path(), cx);
+        let heard = Heard::new();
+        cx.update(|cx| cx.set_global(heard.events.clone()));
+        for change in [
+            Change::Started(2_000),
+            Change::Started(3_000),
+            Change::Finished(4_000),
+            Change::Finished(5_000),
+            Change::Hidden,
+        ] {
+            offers.update(cx, |offers, cx| offers.mark("1", change, cx));
+            cx.run_until_parked();
+        }
+        let told = heard.finish();
+        let told = told
+            .iter()
+            .map(|(name, data)| (*name, &data["at"], &data["exercise"]));
+        let told: Vec<String> = told
+            .map(|(name, at, exercise)| format!("{name} {at} {exercise}"))
+            .collect();
+        let expected = [
+            r#"ExerciseStarted "1970-01-01T00:00:02Z" "1""#,
+            r#"ExerciseFinished "1970-01-01T00:00:04Z" "1""#,
+        ];
+        assert_eq!(told, expected);
+    }
+
+    #[gpui_kit::test]
+    fn what_cannot_be_kept_is_not_announced(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let offers = window(folder.path(), cx);
+        let heard = Heard::new();
+        cx.update(|cx| cx.set_global(heard.events.clone()));
+        std::fs::write(exercises::file(folder.path()), "{ damaged").unwrap();
+        offers.update(cx, |offers, cx| {
+            offers.mark("1", Change::PutAside(3), cx);
+        });
+        cx.run_until_parked();
+        assert!(heard.names().is_empty());
     }
 }

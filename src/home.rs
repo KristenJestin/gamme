@@ -184,6 +184,9 @@ pub struct Home {
     all_exercises: bool,
     exercise_bars: Entity<Bars>,
     exercise_view: Entity<ExcerptView>,
+    /// How many times the page was left or shown again, or an exercise started: one whose bars are still
+    /// looked for opens over nothing else.
+    turns: u64,
 }
 
 impl EventEmitter<OpenSettings> for Home {}
@@ -369,6 +372,7 @@ impl Home {
             all_exercises: false,
             exercise_bars,
             exercise_view: cx.new(|_| ExcerptView::named("The music of the exercise")),
+            turns: 0,
         };
         home.look_inside(true, cx);
         home.look(cx);
@@ -386,6 +390,7 @@ impl Home {
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.update_open = false;
         self.away = true;
+        self.turns += 1;
         self.look_inside(false, cx);
         self.learning.update(cx, |learning, _| learning.rest());
         self.exercise_bars.update(cx, |bars, _| bars.rest());
@@ -394,6 +399,7 @@ impl Home {
     /// It is shown again.
     pub fn enter(&mut self, cx: &mut Context<Self>) {
         self.away = false;
+        self.turns += 1;
         self.look_inside(true, cx);
         self.refused.clear();
         self.take_exercises(cx);
@@ -472,14 +478,21 @@ impl Home {
 
     /// Opens an exercise, from here or from the end of another. When its piece has another file since, its
     /// bars are looked for again first, off the main thread.
-    pub fn start(&self, exercise: &Exercise, piece: &Piece, piano: bool, cx: &mut Context<Self>) {
+    pub fn start(
+        &mut self,
+        exercise: &Exercise,
+        piece: &Piece,
+        piano: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.turns += 1;
         let library = self.shelf.read(cx).library().cloned();
         let Some(library) = library.filter(|_| !exercise.is_on(piece)) else {
             self.open(exercise, piece, exercise.set(), piano, cx);
             return;
         };
         let (exercise, piece) = (exercise.clone(), piece.clone());
-        let away = self.away;
+        let turn = self.turns;
         cx.spawn(async move |this, cx| {
             let of = (exercise.clone(), piece.clone());
             let set = cx
@@ -488,7 +501,7 @@ impl Home {
                 .await;
             this.update(cx, |this, cx| match set {
                 // The player went on to something else.
-                _ if this.away != away => {}
+                _ if this.turns != turn => {}
                 Ok(set) => this.open(&exercise, &piece, set, piano, cx),
                 Err(why) => {
                     let said = Toast::failure("This exercise cannot be played any more");
@@ -513,6 +526,7 @@ impl Home {
         let given = Given {
             exercise: exercise.clone(),
             set,
+            is_on: piano,
             others: others
                 .filter(|(it, _)| it.id != exercise.id)
                 .cloned()

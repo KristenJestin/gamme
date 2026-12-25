@@ -8,8 +8,9 @@
 //!    recording), and GPUI waits for them for its 200 ms.
 //! 3. GPUI returns, its connection to the desktop closed.
 //! 4. [`run`] waits until nothing is being written, for [`BOUND`] at most, however many writes there are.
-//! 5. `main.rs` ends the process, or makes it the build a restart was asked for. A disk that hangs may
-//!    still hold it there: the system ends no process in the middle of a write.
+//! 5. `main.rs` lets the last events leave (`events.rs`), in what is left of [`BOUND`] and never more.
+//! 6. It ends the process, or makes it the build a restart was asked for. A disk that hangs may still
+//!    hold it there: the system ends no process in the middle of a write.
 //!
 //! Whoever writes holds a [`Writing`] from the moment it has something to write, or may have, until it is
 //! on the disk or given up. Once step 4 found nobody writing, nobody is waited for: what a write brings
@@ -83,11 +84,20 @@ pub fn spawn<T: Send + 'static>(
     said
 }
 
-/// Runs `app` until it quits, then waits for what is being written, for `bound` at most: whether all is
-/// written.
-pub fn run(app: Application, start: impl FnOnce(&mut App) + 'static, bound: Duration) -> bool {
+/// Runs `app` until it quits, then waits for what is being written, for `bound` at most: what is left of
+/// `bound` once all is written, none when it is not.
+pub fn run(
+    app: Application,
+    start: impl FnOnce(&mut App) + 'static,
+    bound: Duration,
+) -> Option<Duration> {
     app.run(start);
-    wait(bound)
+    left_after(bound)
+}
+
+fn left_after(bound: Duration) -> Option<Duration> {
+    let asked = Instant::now();
+    wait(bound).then(|| bound.saturating_sub(asked.elapsed()))
 }
 
 /// Waits until nothing is being written, for `bound` at most: whether all is. Blocking: only once the
@@ -117,7 +127,7 @@ pub mod testing {
             // Once the loop runs: asked for before, it is forgotten.
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
         };
-        super::run(gpui_kit::platform::headless(), start, bound)
+        super::run(gpui_kit::platform::headless(), start, bound).is_some()
     }
 
     /// `answer` is called once the app has begun to quit, after three times what GPUI waits.
@@ -219,6 +229,25 @@ mod tests {
             "their waits add up: {took:?}"
         );
         drop(hang);
+    }
+
+    /// What comes after the writes has what they left of the one bound, not a bound of its own.
+    #[test]
+    fn what_the_writes_took_is_no_longer_left() {
+        let bound = Duration::from_secs(60);
+        let last = writing();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            drop(last);
+            Instant::now()
+        });
+        let asked = Instant::now();
+        let left = left_after(bound).expect("it is written");
+        let took = writer.join().unwrap().saturating_duration_since(asked);
+        // As much again for a machine that stalls between two lines.
+        assert!(left <= bound - took / 2, "{left:?} left after {took:?}");
+        let _never = writing();
+        assert_eq!(left_after(Duration::ZERO), None, "it is not written");
     }
 
     #[test]

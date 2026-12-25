@@ -76,6 +76,8 @@ pub struct Given {
     pub exercise: Exercise,
     /// What it sets, on the piece as it is now.
     pub set: Set,
+    /// Whether he is in it: from the start or by its tab, until he changes what it sets.
+    pub is_on: bool,
     /// Those that waited beside it on the home screen, the first prepared first.
     pub others: Vec<(Exercise, Piece)>,
     /// What the home screen would go on with; none for who never played.
