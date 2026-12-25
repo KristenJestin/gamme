@@ -1293,8 +1293,7 @@ static void Share(const Object *what, double totalTime, int tpq)
         for (const Object *child : link->GetChildren()) Share(child, totalTime, tpq);
         return;
     }
-    // A chord, a group of grace notes: its notes keep the times they are written at.
-    if (link) what = link;
+    if (link && element->Is(CHORD)) what = link;
     for (const Object *child : what->GetChildren()) Share(child, totalTime, tpq);
 }
 
@@ -1352,8 +1351,7 @@ const BEAT_ENDS: (&str, &str) = (
 ///
 /// The voices of a staff, and the staves of one track, are played one after the other into that track: a
 /// slash repeated the first one's beat, whatever voice it is in. It is its own voice's, with what that
-/// one shares with another, which is known by its notes (#362). What two voices share and both repeat is
-/// heard once there too. A slash with nothing before it in its voice repeats nothing.
+/// one shares with another, which is known by its notes (#362).
 const BEATS_FROM_NONE: (&str, &str) = (
     "void MIDIBuilder::Build(Doc &doc)\n{\n",
     r#"bool HasSlashes();
@@ -1363,13 +1361,11 @@ struct EventAt {
     int track;
     int at;
 };
-// What a slash played: the events of its track from one to another, and the starts of the notes another
-// slash played for it.
+// What a slash played: the events of its track from one to another.
 struct BeatPlayed {
     int track;
     int from;
     int to;
-    std::vector<EventAt> shared;
 };
 // The slash to play, and when the one it stands for is, if any.
 struct Slash {
@@ -1384,9 +1380,7 @@ static thread_local EventAt t_voice = { 0, 0 };
 // The starts of each note, by its name, then by their time.
 static thread_local std::map<std::string, std::multimap<int, EventAt>> t_notes;
 // Those that are of the voice being played too, but that another plays, by their time.
-static thread_local std::set<std::tuple<int, int, int>> t_shared;
-// The copy of the start of a note, by its track, its place there and the time of the copy.
-static thread_local std::map<std::tuple<int, int, int>, EventAt> t_copies;
+static thread_local std::multimap<int, EventAt> t_shared;
 // What each slash played, at each time it, or one that stands for it, did.
 static thread_local std::map<std::pair<const Object *, int>, BeatPlayed> t_played;
 
@@ -1402,9 +1396,9 @@ void SaySlash(const Object *slash, const Object *named, int namedAt)
 
 static void ShareEvent(int tick, const EventAt &event)
 {
-    CountRepeated();
     if ((event.track == t_voice.track) && (event.at >= t_voice.at)) return;
-    t_shared.insert({ tick, event.track, event.at });
+    CountRepeated();
+    t_shared.insert({ tick, event });
 }
 
 void ShareNote(const std::string &id, int from, int to)
@@ -1436,12 +1430,11 @@ static bool PlaysNamed(smf::MidiFile &file, int track, int at)
     if (!named) return false;
     const auto heard = t_played.find({ named, at });
     if (heard != t_played.end()) {
-        const BeatPlayed &beat = heard->second;
+        const BeatPlayed beat = heard->second;
         for (int i = beat.from; i < beat.to; ++i) {
             smf::MidiEvent &event = file.getEvent(beat.track, i);
             if (event.isNoteOn()) ShareEvent(event.tick, { beat.track, i });
         }
-        for (const EventAt &one : beat.shared) ShareEvent(file.getEvent(one.track, one.at).tick, one);
         return true;
     }
     if (namedAt == at) return true;
@@ -1454,8 +1447,7 @@ static bool PlaysNamed(smf::MidiFile &file, int track, int at)
         CountRepeated();
         file.addEvent(track, event.tick + at - namedAt, event);
     }
-    for (const EventAt &one : beat.shared) CopyNote(file, track, one, at - namedAt);
-    t_played[{ named, at }] = { track, from, file.getEventCount(track), {} };
+    t_played[{ named, at }] = { track, from, file.getEventCount(track) };
     return true;
 }
 
@@ -1464,7 +1456,6 @@ void MIDIBuilder::Build(Doc &doc)
     t_repeated = 0;
     t_notes.clear();
     t_shared.clear();
-    t_copies.clear();
     t_played.clear();
 "#,
 );
@@ -1502,27 +1493,14 @@ const BEAT_LOOKED_AT: (&str, &str) = (
 const BEAT_KEPT: (&str, &str) = (
     "            m_midiFile->addEvent(track, tick, event);\n        }\n    }\n",
     r"            m_midiFile->addEvent(track, tick, event);
-            if (starts) t_copies[{ track, i, tick }] = { track, m_midiFile->getEventCount(track) - 1 };
         }
     }
-    std::vector<EventAt> shared;
-    for (auto one = t_shared.lower_bound({ (int)firstTick, 0, 0 }); one != t_shared.end(); ++one) {
-        const auto [start, from, at] = *one;
-        if (start >= lastTick) break;
-        if (start < firstTick) continue;
-        const int tick = start + (int)tickOffset;
-        // Another voice repeats it here already.
-        const auto copy = t_copies.find({ from, at, tick });
-        if (copy != t_copies.end()) {
-            shared.push_back(copy->second);
-            ShareEvent(tick, copy->second);
-            continue;
-        }
-        t_copies[{ from, at, tick }] = { track, m_midiFile->getEventCount(track) };
-        CopyNote(*m_midiFile, track, { from, at }, (int)tickOffset);
+    const auto last = t_shared.end();
+    for (auto one = t_shared.lower_bound((int)firstTick); (one != last) && (one->first < lastTick); ++one) {
+        if (one->first >= firstTick) CopyNote(*m_midiFile, track, one->second, (int)tickOffset);
     }
     const Object *played = t_slash.named ? t_slash.named : t_slash.slash;
-    t_played[{ played, (int)lastTick }] = { track, eventCount, m_midiFile->getEventCount(track), shared };
+    t_played[{ played, (int)lastTick }] = { track, eventCount, m_midiFile->getEventCount(track) };
 ",
 );
 
@@ -2286,7 +2264,7 @@ const SLIDE_TO_A_SIGN: (&str, &str) = (
     r"        if (accid && (accid->GetAccid() != ACCIDENTAL_WRITTEN_NONE) && accid->HasContentBB()) {
             const int dist = x2 - accid->GetContentLeft() + 0.5 * unit;
             x2 -= dist;
-            y2 = note2->GetDrawingY() - std::clamp(dist * tan(angle), -100.0 * unit, 100.0 * unit);
+            y2 = note2->GetDrawingY() - 3 * unit - std::clamp(dist * tan(angle), -100.0 * unit, 100.0 * unit);
             const double back = dist / std::max(std::abs(cos(angle)), 0.01) - note2->GetDrawingRadius(m_doc) - unit;
             int steps = std::clamp(back / unit, 0.0, 1000.0);
             while ((steps-- > 0) && (((firstLoc",
